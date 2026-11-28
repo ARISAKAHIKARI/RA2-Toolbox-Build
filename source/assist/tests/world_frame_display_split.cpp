@@ -59,9 +59,26 @@ int main(){
  assert(fullGraph.capture(worldframe::Base,{}));assert(full.seal());
  assert(full.read(ActorA+0x6C,&hp,sizeof hp)&&hp==100);
  assert(full.read(Type,&actorType,sizeof actorType));
+ // The six contiguous pages of a cold large record should be acquired in
+ // one call, not six independent RPM calls. Exact fallback stays unchanged.
+ assert(memory.requests(House,6*worldframe::PageSize)>0);
  assert(shallowCalls<full.counters.calls);
  assert(shallowBytes<full.counters.bytes);
  assert(shallowPages<full.pages.size());
+ // A fresh reader dependency (not an explicit request) must not force a
+ // second expensive capture before the display interval has elapsed.
+ worldframe::VisualCache movingHost;
+ auto boundary=std::make_shared<worldframe::Snapshot>();auto boundaryKey=k;
+ boundaryKey.demand=worldframe::BoundaryOnlyKeyBit;boundary->resetBoundary(boundaryKey);assert(boundary->seal());
+ auto first=movingHost.acquire(boundary,worldframe::Resources,200,read);assert(first);
+ constexpr uint32_t missing=0xC12000;memory.put(missing,123u);
+ assert(movingHost.request({missing},201,false,first));
+ memory.put(0xA8ED84,51);auto later=std::make_shared<worldframe::Snapshot>();boundaryKey.frame=51;boundaryKey.serial++;boundaryKey.tick=201;later->resetBoundary(boundaryKey);assert(later->seal());
+ assert(movingHost.acquire(later,worldframe::Resources,201,read)==first);
+ assert(!first->find(missing)&&movingHost.statistics.captures==1);
+ auto refreshed=movingHost.acquire(later,worldframe::Resources,220,read);uint32_t value=0;
+ assert(refreshed&&refreshed!=first&&refreshed->visualTick==220&&refreshed->read(missing,&value,4)&&value==123);
+ assert(movingHost.statistics.captures==2);
  std::printf("PASS display/control separation: game-thread %u reads/%u bytes/%zu pages vs full %u reads/%u bytes/%zu pages; Host recovered actor and Type without mutating command source\n",
    shallowCalls,shallowBytes,shallowPages,
    full.counters.calls,full.counters.bytes,full.pages.size());

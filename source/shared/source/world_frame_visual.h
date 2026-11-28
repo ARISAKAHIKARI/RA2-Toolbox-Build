@@ -60,7 +60,7 @@ class VisualCache {
  Token base_,latest_;std::weak_ptr<const Snapshot> validatedReuseSource_;std::shared_ptr<SnapshotPool>pool_=std::make_shared<SnapshotPool>();
  CaptureScratch scratch_;DemandLeases leases_;std::vector<uint32_t>requests_;
  std::vector<uint32_t> repairPages_;
- bool repairOnly_=false,latestSingleFrame_=false;
+ bool repairOnly_=false,latestSingleFrame_=false,readerRevisionOnly_=false;
  VisualStamp latestStamp_,failedBuildStamp_;
  uint64_t attemptedRevision_=0;uint32_t attemptedDemand_=0;bool failedBuild_=false;
  uint64_t revision_=0,builtRevision_=0,serial_=0;uint32_t builtDemand_=0,attemptedAt_=0;Token attempted_;
@@ -107,6 +107,8 @@ public:
    if(repaired&&covered){retry=false;++statistics.repairedReports;}
   }
   if(added||retry){
+   const bool readerReport=sameVisualWorld&&!pages.empty();
+   readerRevisionOnly_=(revision_==builtRevision_?true:readerRevisionOnly_)&&readerReport;
    if(revision_==builtRevision_){repairPages_.clear();repairOnly_=true;}
    repairOnly_=repairOnly_&&retry&&latest_&&reported==latest_&&boundaryOnlySource(latest_->key);
    if(repairOnly_){
@@ -140,7 +142,7 @@ public:
  }
  template<class Live>Token acquire(const Token&source,uint32_t demand,uint32_t now,Live live){
   if(!source||source->controlSource||!source->sealed())return {};
-  if((base_&&!base_->key.sameWorld(source->key))||(!base_&&attempted_&&!attempted_->key.sameWorld(source->key))){latest_.reset();base_.reset();attempted_.reset();validatedReuseSource_.reset();leases_.clear();revision_=builtRevision_=0;builtDemand_=demanded_=0;failedBuild_=repairOnly_=latestSingleFrame_=false;repairPages_.clear();}
+  if((base_&&!base_->key.sameWorld(source->key))||(!base_&&attempted_&&!attempted_->key.sameWorld(source->key))){latest_.reset();base_.reset();attempted_.reset();validatedReuseSource_.reset();leases_.clear();revision_=builtRevision_=0;builtDemand_=demanded_=0;failedBuild_=repairOnly_=latestSingleFrame_=readerRevisionOnly_=false;repairPages_.clear();}
   // Host visual profiles are NOT Runtime command demand. Only this
   // read-only Host cache expands them into actor/passenger/combat graph
   // ranges; the published game-thread boundary remains small.
@@ -216,6 +218,19 @@ public:
   // scheduled capture. Keep the old immutable view at its original timestamp.
   if(repairProfile&&before.frame>latestStamp_.frame&&latestStamp_.sameWorld(before)&&
      uint32_t(now-latest_->visualTick)<visualReuseWindow(latest_->pageCount())){
+   ++statistics.deferredRepairs;return latest_;
+  }
+  // A dependency report from a display reader may invalidate an entire
+  // graph even when it cannot be repaired incrementally. During moving
+  // boundary-only frames, coalesce those reports into the normal visual
+  // cadence instead of forcing another full capture. Explicit requests,
+  // new profiles, paused-frame repairs and world changes stay immediate.
+  // The returned immutable token retains its original age and provenance.
+  if(readerRevisionOnly_&&builtRevision_!=revision_&&latest_&&base_&&
+     boundaryOnlySource(source->key)&&boundaryOnlySource(base_->key)&&
+     base_->key.sameWorld(source->key)&&source->key.frame>base_->key.frame&&
+     before.frame>latestStamp_.frame&&latestStamp_.sameWorld(before)&&
+     !(combined&~builtDemand_)&&uint32_t(now-latest_->visualTick)<visualReuseWindow(latest_->pageCount())){
    ++statistics.deferredRepairs;return latest_;
   }
   // Actual graph build attempts: mutually exclusive reasons, with same-source
