@@ -24,22 +24,25 @@ static asyncwork::Latest<Request,Frame> worker([](const Request&r)->std::shared_
 static std::shared_ptr<const Frame> frame;
 static std::shared_ptr<const formation::Preview> geometry;
 static uint32_t geometryPid=0,lastRequestAt=0,lastRequestRevision=0;
+static long geometrySeq=0;
+static const void*geometryMapping=nullptr;
 static nativeviewhost::Transform lastRequestTransform;
 static bool visible(){return shared&&extra.formationEnabled&&!snap.chat&&
  (shared->formationPreview.active||(geometry&&geometryPid==pid&&geometry->match==commandMatch()&&(shared->formationSeq&1)));}
 static void clearPreview(){
  if(frame||geometry){frame.reset();geometry.reset();++paintRevision;worker.invalidate();}
- geometryPid=lastRequestAt=lastRequestRevision=0;
+ geometryPid=lastRequestAt=lastRequestRevision=0;geometrySeq=0;geometryMapping=nullptr;
 }
 static void update(){
  if(!shared||!extra.formationEnabled||snap.chat||!foregroundGame()){clearPreview();return;}
  // Geometry has its own seqlock and does not depend on a complete resource
  // sample. A concurrent publication is not an inactive gesture.
  long seq=shared->formationSeq;
- if(!(seq&1)){
+ if(!(seq&1)&&(!geometry||geometryMapping!=shared||geometryPid!=pid||geometry->match!=commandMatch()||geometrySeq!=seq)){
   auto preview=std::make_shared<formation::Preview>();
   MemoryBarrier();*preview=shared->formationPreview;MemoryBarrier();
   if(seq==shared->formationSeq){
+   geometrySeq=seq;geometryMapping=shared;
    if(!preview->active||preview->match!=commandMatch()||preview->count<0||preview->count>formation::Maximum){clearPreview();return;}
    if(!geometry||geometryPid!=pid||geometry->match!=preview->match||geometry->revision!=preview->revision){
     if(!geometry||geometryPid!=pid||geometry->match!=preview->match){worker.invalidate();frame.reset();lastRequestAt=0;}

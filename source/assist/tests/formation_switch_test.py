@@ -142,6 +142,12 @@ int main(){
  // A transient null entry in the selected vector must be rejected before
  // the bridge reads an object's vtable or identity.
  setup();activate();selected[0]=0;assert(!formationSelectionMatchesPreview());++cases;
+ // Repeated mouse messages mapping to the same cell keep the frozen cohort
+ // and the previous layout rather than issuing height/cell queries again.
+ setup();activate();{const auto before=sh->formationPreview;const int cells=cellQueries,heights=heightQueries;
+ clockValue+=20;dispatch(WM_MOUSEMOVE,0,false,100,100);
+ assert(sameSlots(before,sh->formationPreview)&&cellQueries==cells&&heightQueries==heights&&sh->formationPreview.revision==before.revision);}
+ ++cases;
  // No WM_MOUSEMOVE or clock advancement occurs between distinct shape keys.
  setup();activate();std::set<Geometry> shapes;
  for(int shape=0;shape<6;++shape){auto before=sh->formationPreview;int samples=selections;message(WM_SYSKEYDOWN,shapeKeys[shape]);auto p=sh->formationPreview;
