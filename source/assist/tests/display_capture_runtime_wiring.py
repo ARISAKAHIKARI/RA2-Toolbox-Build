@@ -61,8 +61,15 @@ assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 direct_admission=bridge.split("const bool directRuntime=",1)[1].split(";",1)[0]
 assert "sh->pointer.request==sh->pointer.ack" not in direct_admission
 assert "AutoOreReturn|AntiTheft" in direct_admission
+assert "|AirWaypoints|" in direct_admission
+assert "!newMatch" not in direct_admission
 graph_jobs=bridge.split("const bool noGraphJobs=",1)[1].split(";",1)[0]
 assert "scrollRefreshHz" not in graph_jobs and "scrollRefreshActive" not in graph_jobs
+assert "moOrdersNeedWorldSample()" in graph_jobs
+assert "loadCalculationPending" not in graph_jobs and "ownground::job.pending" not in graph_jobs
+no_command_work=bridge.split("const bool noCommandWork=",1)[1].split(";",1)[0]
+assert all(job in no_command_work for job in ("!loadCalculationPending","!ownground::job.pending","!moOrdersPending()"))
+assert "commandsampling::directInput(sh->command)" in bridge and "commandsampling::directInput(c)" in bridge
 assert "!graphCatalogueDue" in direct_admission
 assert "hostDemand==uint32_t(worldframe::Base|worldframe::HostDisplayOnly)" in direct_admission
 assert "(!hostDemand&&runtimeWorldDemands.empty()&&!runtimeDemandOverflow)" in direct_admission
@@ -109,6 +116,8 @@ assert "worldframe::HostVisualCombat" in display
 assert "worldframe::Passengers" not in display
 assert "worldframe::Combat" not in display
 assert "worldframe::Base" not in display
+air_path=(root/"air_path_host.h").read_text(encoding="utf-8")
+assert "externalReader.setWorldDemand(worldframe::HostVisualBase|worldframe::HostVisualCombat)" in air_path
 assert "source->read(0xA8ED84,&observedFrame,sizeof observedFrame)" in passenger
 assert "observedFrame!=externalData->frame" in passenger
 assert "source->key.tick!=externalData->sampledTick" in passenger

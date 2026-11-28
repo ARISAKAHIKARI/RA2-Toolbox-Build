@@ -80,6 +80,14 @@ int main(){
  assert(!q.peek(7081,123,8,true,out)&&q.size==0);
 
  using namespace assist::commandsampling;
+ assert(directInput(assist::Repair)==DirectInput::Local);
+ assert(directInput(assist::ProduceDeferred)==DirectInput::Local);
+ assert(directInput(assist::AirPathMove)==DirectInput::Roster);
+ assert(directInput(assist::ProduceReserved)==DirectInput::Roster);
+ assert(directInput(assist::IdleTransport)==DirectInput::Roster);
+ assert(directInput(assist::AttackOwnGround)==DirectInput::Roster);
+ assert(directInput(assist::OpenTech)==DirectInput::Graph);
+ assert(directInput(assist::None)==DirectInput::Graph);
  SelectionReceipt receipt;
  SelectionMember live[]={{0x40000,31,4},{0x50000,32,0}};
  const auto first=receipt.capture(live,2);

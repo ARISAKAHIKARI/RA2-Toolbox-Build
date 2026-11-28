@@ -1379,6 +1379,13 @@ static void stageManualRepair(DWORD now){
  resetRepairBatch();
  manualRepairPending=manualRepairNeedsInput=true;manualRepairStarted=now;
 }
+static bool readRepairTypeFilter(uint32_t type,bool&allowed){
+ allowed=true;
+ if(!featureConfig.filters[featuretypes::RepairBuilding].custom)return true;
+ char id[24]{};
+ if(!read(type+0x24,id,23))return false;
+ allowed=featuretypes::allowed(featureConfig,featuretypes::RepairBuilding,id);return true;
+}
 static int collectRepairs(uint32_t house,DWORD now,bool refresh=false){
  if(repairCalculationPending&&!refresh)return -6;
  const bool internal=compute::inside(sh->computeApplied,compute::Repair);
@@ -1392,14 +1399,29 @@ static int collectRepairs(uint32_t house,DWORD now,bool refresh=false){
   if(last&&last->sourceSerial==key.serial&&last->input.frame==key.frame)return false;
  }
  Vec v{};if(!sampleRoster(0xA8EB40,v))return false;
+ const long filterRevision=sh->featureConfigSeq;
+ if(!refreshFeatureTypes())return false;
+ const bool allowUnrepairable=(sh->flags&RepairUnrepairable)!=0;
+ // Type metadata is shared by all buildings of a type during this one
+ // collection. The actual command still checks each building live.
+ struct TypeInfo {uint32_t type=0;int maximum=0;bool allowed=false;};
+ TypeInfo types[64]{};
  candidate.sourceSerial=key.serial;
  in.match=match;in.tick=now;in.frame=key.frame;in.count=0;
  for(int i=0;i<v.count&&count<8192;++i){
   const uint32_t p=item(v,i);if(!p||!own(p,house))continue;
   const uint32_t t=typeOf(p,3),id=get<uint32_t>(p+0x10);
-  if(!id||!t||!featureTypeAllowed(featuretypes::RepairBuilding,t)||
-     (!(sh->flags&RepairUnrepairable)&&!get<uint8_t>(t+0x157A)))continue;
-  const decisions::RepairView view{get<int>(p+0x6C),get<int>(t+0xA0),true,get<bool>(p+0x6E8),pendingRepairs.contains(id,p)};
+  if(!id||t<0x10000)continue;
+  auto&metadata=types[((t>>4)^(t>>12)^(t>>20))&63];
+  if(metadata.type!=t){
+   int maximum=0;uint8_t repairable=1;bool allowed=false;
+   if(!readRepairTypeFilter(t,allowed)||
+      (allowed&&!allowUnrepairable&&!read(t+0x157A,&repairable,1))||
+      (allowed&&repairable&&!read(t+0xA0,&maximum,4)))return false;
+   metadata={t,maximum,allowed&&repairable};
+  }
+  if(!metadata.allowed)continue;
+  const decisions::RepairView view{get<int>(p+0x6C),metadata.maximum,true,get<bool>(p+0x6E8),pendingRepairs.contains(id,p)};
   if(internal){
    if(decisions::shouldRepair(view))candidate.identities[count++]={id,p,manualVersions.get(id)};
   }else if(in.count<8192){
@@ -1407,7 +1429,7 @@ static int collectRepairs(uint32_t house,DWORD now,bool refresh=false){
    candidate.identities[in.count++]={id,p,manualVersions.get(id)};
   }
  }
- return true;
+ return filterRevision==sh->featureConfigSeq;
  };
  if(internal&&runtimeDirectActions){
   worldframe::Key key{};key.match=match;key.frame=get<int>(0xA8ED84);key.tick=now;
@@ -1545,7 +1567,10 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
  const int c=sh->command,arg=sh->arg;
  // A command posted after direct-lane admission must wait for its own full
  // graph; never acknowledge an unmigrated command against a zero-page source.
- if(runtimeDirectActions&&worldFrameBoundaryOnly&&c!=Repair&&((c!=AutoBoard&&c!=SmartUnload&&(c<CombatSelection||c>IdleTransport))||!commandRosterReady()))return;
+ if(runtimeDirectActions&&worldFrameBoundaryOnly){
+  const auto input=commandsampling::directInput(c);
+  if(input==commandsampling::DirectInput::Graph||(input==commandsampling::DirectInput::Roster&&!commandRosterReady()))return;
+ }
  const bool candidateOnly=sample!=commandsampling::Sample::Exact;
  int result=1,n=0;
  if(sh->requestMatch!=match||DWORD(now-sh->requestTick)>3500){result=-7;}
@@ -1695,14 +1720,9 @@ static RepairAdmission checkedRepairAdmission(const repairdelivery::Source&sourc
  if(type<0x10000)return RepairAdmission::Skip;
  if(!read(type+0xA0,&maximum,sizeof maximum)||!read(type+0x157A,&repairable,sizeof repairable))return RepairAdmission::Unknown;
  if(!refreshFeatureTypes())return RepairAdmission::Unknown;
- // When customized, the TypeID source itself must be readable; a failed
- // read is not proof that the building was explicitly filtered out.
- if(featureConfig.filters[featuretypes::RepairBuilding].custom){
-  char typeName[24]{};
-  if(!read(type+0x24,typeName,23))return RepairAdmission::Unknown;
- }
- if(!featureTypeAllowed(featuretypes::RepairBuilding,type)||
-    (!((sh->flags&RepairUnrepairable)!=0)&&!repairable))return RepairAdmission::Skip;
+ bool allowed=false;
+ if(!readRepairTypeFilter(type,allowed))return RepairAdmission::Unknown;
+ if(!allowed||(!(sh->flags&RepairUnrepairable)&&!repairable))return RepairAdmission::Skip;
  const bool recent=pendingRepairs.contains(id,pointer);
  return decisions::shouldRepair({hp,maximum,true,repairing!=0,recent})?
    RepairAdmission::Issue:RepairAdmission::Skip;
@@ -2166,8 +2186,8 @@ static void tick(){
  // Scene refresh is native camera/composition work, not a world graph consumer.
  // Bomb boarding, formation and direct aircraft gestures use current native
  // objects. They still participate in command-index and frame scheduling.
- // An enabled gesture preference does not itself require a graph. A live
- // gesture still escalates through moOrdersPending(), including retries.
+ // A live area discovery needs a graph. Patrol/queued input runs from the
+ // saved selection, current roster and bounded local reads.
  // Input-lock and trigger-view maintenance read their own live local
  // state. They still wake the dispatcher, but do not consume CaptureGraph.
  // The native placement preview/completion reads only the current offer,
@@ -2178,15 +2198,14 @@ static void tick(){
   !(sh->runtimeTracking&~uint32_t(AdvancedInput|MagnetronInput|AutoOreReturn))&&!sh->plannerTracking&&
   // Retired Burst flags are ABI compatibility fields, not graph demand.
   !stickyCount&&
-  !burstCount&&!loadCalculationPending&&
-  !ownground::job.pending&&
-  !moOrdersPending()&&
+  !burstCount&&!moOrdersNeedWorldSample()&&
   !directSellPending()&&!privateOutPending()&&
   !sh->privateOutMode&&!techPending&&!techDataPending()&&!snap.techOpen;
  // Match start by itself is not a command or display graph consumer.
  // Native catalogue publication above is independent; if catalogue data
  // still needs a graph, TypeCatalogue in worldDemand excludes this lane.
  const bool noCommandWork=!cmd&&!resultsDue&&noGraphJobs&&
+   !loadCalculationPending&&!ownground::job.pending&&!moOrdersPending()&&
    !sh->bombBoardEnabled&&!sh->formationPolicy.enabled&&!formationJobCount&&!directAirPending()&&
    !sh->runtimeTracking&&!sh->minerDefenseEnabled&&!minerDefensePending()&&!oreHarvestNeedsWork()&&!manualVersions.pausedCount&&!sh->magnetronGlobal&&!sh->magnetronDrop&&!sh->dodgeEnabled&&!dodgeCount&&!nativeCount&&
    !sh->missileEnabled&&!missileHoldCount&&!missileSendCount&&!loadLedger.count&&
@@ -2201,13 +2220,13 @@ static void tick(){
  // Only the remaining graph-dependent collectors and command mailboxes
  // retain their old path. Pointer admission is independent of visual publication.
  const bool directCommand=sh->request==sh->ack||
-  sh->command==Repair||sh->command==AutoBoard||sh->command==SmartUnload||(sh->command>=CombatSelection&&sh->command<=IdleTransport);
+  commandsampling::directInput(sh->command)!=commandsampling::DirectInput::Graph;
  // A missing Host subscription is not a graph consumer either. Preserve
  // the existing direct-command eligibility and retain pending Runtime page
  // requests when no Host display boundary is available.
- const bool directRuntime=noGraphJobs&&!newMatch&&!resultsDue&&!graphCatalogueDue&&
+ const bool directRuntime=noGraphJobs&&!resultsDue&&!graphCatalogueDue&&
   !worldFrameCommandWorker.enabled()&&sh->externalDisplay&&
-  !(sh->flags&~(capturepolicy::PassiveVisualFlags|capturepolicy::LocalDispatchFlags|AutoRepair|RepairUnrepairable|AdvancedInput|MagnetronInput|NativeOrders|CustomCS|SmartUnloadOrders|EjectAssist|AdvancedEnter|AircraftSpread|AutoOreReturn|AntiTheft|NativeAirWaypoints))&&
+  !(sh->flags&~(capturepolicy::PassiveVisualFlags|capturepolicy::LocalDispatchFlags|AutoRepair|RepairUnrepairable|AdvancedInput|MagnetronInput|NativeOrders|CustomCS|SmartUnloadOrders|EjectAssist|AdvancedEnter|AircraftSpread|AutoOreReturn|AntiTheft|AirWaypoints|NativeAirWaypoints))&&
   !capturepolicy::pointerNeedsGraph(sh->flags,sh->pointer.request,sh->pointer.ack)&&
   !selectionPending&&!planPending&&!cooperativePending&&
   directCommand&&!repairCalculationPending&&

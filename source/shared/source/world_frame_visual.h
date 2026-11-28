@@ -59,6 +59,8 @@ inline uint32_t visualReuseWindow(size_t pages){return pages<=256?10u:16u;}
 class VisualCache {
  Token base_,latest_;std::weak_ptr<const Snapshot> validatedReuseSource_;std::shared_ptr<SnapshotPool>pool_=std::make_shared<SnapshotPool>();
  CaptureScratch scratch_;DemandLeases leases_;std::vector<uint32_t>requests_;
+ std::vector<uint32_t> repairPages_;
+ bool repairOnly_=false,latestSingleFrame_=false;
  VisualStamp latestStamp_,failedBuildStamp_;
  uint64_t attemptedRevision_=0;uint32_t attemptedDemand_=0;bool failedBuild_=false;
  uint64_t revision_=0,builtRevision_=0,serial_=0;uint32_t builtDemand_=0,attemptedAt_=0;Token attempted_;
@@ -69,6 +71,7 @@ public:
   uint64_t captures=0,reused=0,failed=0;
   uint64_t buildInitial=0,buildRevision=0,buildProfile=0,buildRefresh=0,buildSameSource=0;
   uint64_t coveredLeases=0,repairedReports=0,retiredReports=0,deferredFailedBuilds=0;
+  uint64_t repairAttempts=0,repairedPages=0,deferredRepairs=0;
  };Statistics statistics;
  // Report whether this request invalidated the built visual observation.
  // A full lease table can evict an expired page and admit a new one without
@@ -104,6 +107,26 @@ public:
    if(repaired&&covered){retry=false;++statistics.repairedReports;}
   }
   if(added||retry){
+   if(revision_==builtRevision_){repairPages_.clear();repairOnly_=true;}
+   repairOnly_=repairOnly_&&retry&&latest_&&reported==latest_&&boundaryOnlySource(latest_->key);
+   if(repairOnly_){
+    bool missing=false;
+    for(uint32_t page:pages){
+     if((page&(PageSize-1))||!range(page,PageSize))continue;
+     const auto*previous=latest_->find(page);
+     // Partial pages may be normal narrow successes. Only retry a known
+     // failed page or an address absent from the previous publication.
+     if(previous&&previous->full)continue;
+     if(previous&&std::none_of(previous->failed.begin(),previous->failed.end(),[](uint64_t bits){return bits!=0;})){
+      repairOnly_=false;break;
+     }
+     missing=true;
+     if(std::find(repairPages_.begin(),repairPages_.end(),page)!=repairPages_.end())continue;
+     if(repairPages_.size()==32){repairOnly_=false;break;}
+     repairPages_.push_back(page);
+    }
+    repairOnly_=repairOnly_&&missing;
+   }
    // Repeated reports from a pinned display observation still invalidate
    // reuse, but do not create new dependencies for a failed graph attempt.
    // Never absorb a genuinely new dependency or an explicit refresh.
@@ -117,7 +140,7 @@ public:
  }
  template<class Live>Token acquire(const Token&source,uint32_t demand,uint32_t now,Live live){
   if(!source||source->controlSource||!source->sealed())return {};
-  if((base_&&!base_->key.sameWorld(source->key))||(!base_&&attempted_&&!attempted_->key.sameWorld(source->key))){latest_.reset();base_.reset();attempted_.reset();validatedReuseSource_.reset();leases_.clear();revision_=builtRevision_=0;builtDemand_=demanded_=0;failedBuild_=false;}
+  if((base_&&!base_->key.sameWorld(source->key))||(!base_&&attempted_&&!attempted_->key.sameWorld(source->key))){latest_.reset();base_.reset();attempted_.reset();validatedReuseSource_.reset();leases_.clear();revision_=builtRevision_=0;builtDemand_=demanded_=0;failedBuild_=repairOnly_=latestSingleFrame_=false;repairPages_.clear();}
   // Host visual profiles are NOT Runtime command demand. Only this
   // read-only Host cache expands them into actor/passenger/combat graph
   // ranges; the published game-thread boundary remains small.
@@ -135,7 +158,7 @@ public:
   // Only zero-page read-only boundaries may share a successful guard result.
   // Do not extend the original visual age or retain another full snapshot.
   if(compatible&&boundaryOnlySource(source->key)&&validatedReuseSource_.lock()==source&&
-     uint32_t(now-latest_->visualTick)<visualReuseWindow(latest_->pages.size())){++statistics.reused;return latest_;}
+     uint32_t(now-latest_->visualTick)<visualReuseWindow(latest_->pageCount())){++statistics.reused;return latest_;}
   validatedReuseSource_.reset();
   if(attempted_==source&&uint32_t(now-attemptedAt_)<16&&
      (!failedBuild_||(attemptedRevision_==revision_&&(combined&~attemptedDemand_)==0)))return {};
@@ -147,7 +170,7 @@ public:
    // never retag its original frame or treat it as command authority.
   if(compatible&&base_&&base_->key.sameWorld(source->key)&&
       source->key.frame>=base_->key.frame&&before.frame>=latestStamp_.frame&&
-      uint32_t(now-latest_->visualTick)<visualReuseWindow(latest_->pages.size())&&latestStamp_.sameWorld(before)){
+      uint32_t(now-latest_->visualTick)<visualReuseWindow(latest_->pageCount())&&latestStamp_.sameWorld(before)){
    if(boundaryOnlySource(source->key))validatedReuseSource_=source;
    ++statistics.reused;return latest_;
   }
@@ -160,6 +183,40 @@ public:
      failedBuildStamp_.sameWorld(before)&&revision_==attemptedRevision_&&
      (combined&~attemptedDemand_)==0&&uint32_t(now-attemptedAt_)<16){
    ++statistics.deferredFailedBuilds;return {};
+  }
+  const bool repairProfile=repairOnly_&&latest_&&boundaryOnlySource(source->key)&&!(combined&~builtDemand_);
+  if(repairProfile&&latestSingleFrame_&&latestStamp_.same(before)&&uint32_t(now-latest_->visualTick)<=150){
+   ++statistics.repairAttempts;
+   attempted_=source;attemptedAt_=now;attemptedRevision_=revision_;attemptedDemand_=combined;
+   std::shared_ptr<Snapshot> next;
+   std::array<uint8_t,PageSize> bytes;
+   uint32_t recovered=0,reads=0;bool stable=true;
+   for(uint32_t page:repairPages_){
+    ++reads;
+    if(!live(page,bytes.data(),bytes.size()))continue;
+    if(!next){
+     next=SnapshotPool::acquire(pool_);
+     if(!next->extendVisualCoverage(latest_)){stable=false;break;}
+    }
+    if(!next->applyVisualPage(page,bytes)){stable=false;break;}
+    ++recovered;
+   }
+   const auto after=visualStamp(live,*source);
+   if(!stable||!before.same(after)){repairOnly_=false;return {};}
+   if(!recovered)return {};
+   next->counters.calls+=reads;next->counters.pageAttempts+=reads;next->counters.bytes+=reads*PageSize;
+   next->counters.failedReads+=reads-recovered;
+   if(!next->seal())return {};
+   next->visualFrame=latest_->visualFrame;next->visualTick=latest_->visualTick;next->visualSerial=++serial_;
+   latest_=std::move(next);builtRevision_=revision_;failedBuild_=repairOnly_=false;repairPages_.clear();
+   validatedReuseSource_=source;
+   statistics.repairedPages+=recovered;return latest_;
+  }
+  // Once the game has advanced, fold the missing addresses into the next
+  // scheduled capture. Keep the old immutable view at its original timestamp.
+  if(repairProfile&&before.frame>latestStamp_.frame&&latestStamp_.sameWorld(before)&&
+     uint32_t(now-latest_->visualTick)<visualReuseWindow(latest_->pageCount())){
+   ++statistics.deferredRepairs;return latest_;
   }
   // Actual graph build attempts: mutually exclusive reasons, with same-source
   // counted independently. Guard failures before this point are not builds.
@@ -184,7 +241,7 @@ public:
   const auto after=visualStamp(live,*source);
   if(!collected||!coherentVisualCapture(before,after,uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count()))||!next->seal()){++statistics.failed;return {};}
   next->visualFrame=after.frame;next->visualTick=now;next->visualSerial=++serial_;
-  failedBuild_=false;base_=source;latest_=std::move(next);latestStamp_=after;builtRevision_=revision_;builtDemand_=combined;++statistics.captures;return latest_;
+  failedBuild_=repairOnly_=false;repairPages_.clear();base_=source;latest_=std::move(next);latestStamp_=after;latestSingleFrame_=before.same(after);builtRevision_=revision_;builtDemand_=combined;++statistics.captures;return latest_;
  }
 };
 }

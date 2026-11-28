@@ -275,20 +275,25 @@ public:
   if(stable){state_=*stable;enemies::copyFrame(enemies_,publishedEnemies_);enemies::copyFrame(specialEnemies_,publishedSpecialEnemies_);statuses_=publishedStatuses_;}else enemies_.count=specialEnemies_.count=statuses_.count=0;
   if(stable&&stable->match==publishedAircraft_.match){aircraftSample_=publishedAircraft_;idleAircraftTick=publishedAircraft_.tick;idleAircraftCount=publishedAircraft_.count;aircraftTotal=publishedAircraft_.total;std::copy_n(publishedAircraftIDs_.begin(),idleAircraftCount,idleAircraftIDs);}
   else{clearAircraftCandidate();publishedAircraft_={};}aircraftChanged_=false;}
- // Camera-only refresh for ordinary local UI. Failure never mutates the
- // last sample or its tick, and no world-page request is made here.
- bool refreshOwnedCamera(){
+ // Live viewport read, without changing or renewing the object sample.
+ bool cameraPosition(int&x,int&y){
   if(state_.status!=1||!house_)return false;
   uint32_t tactical=0,house=0;int xy[2]{};
   if(!current(read_,0xA83D4C,&house,4,0)||house!=house_||
      !current(read_,0x887324,&tactical,4,0)||tactical<0x10000||
-     !current(read_,tactical+0xB0,xy,sizeof xy,0))return false;
-  if(state_.cameraX==xy[0]&&state_.cameraY==xy[1])return false;
-  rebaseCamera(xy[0],xy[1]);return true;
+     !current(read_,tactical+0xB0,xy,sizeof xy,0)||
+     std::abs(int64_t(xy[0]))>=1000000||std::abs(int64_t(xy[1]))>=1000000)return false;
+  x=xy[0];y=xy[1];return true;
  }
- void refreshCamera(uint32_t now){
-  if(state_.status!=1)return;catalogueDependencies_.maintain(read_);uint32_t tactical=uiValue<uint32_t>(0x887324);if(tactical<0x10000)return;
-  rebaseCamera(uiValue<int>(tactical+0xB0),uiValue<int>(tactical+0xB4));
+ bool refreshCameraPosition(){
+  int x=0,y=0;
+  if(!cameraPosition(x,y)||(state_.cameraX==x&&state_.cameraY==y))return false;
+  rebaseCamera(x,y);return true;
+ }
+ void refreshCamera(uint32_t){
+  if(state_.status!=1)return;
+  catalogueDependencies_.maintain(read_);
+  refreshCameraPosition();
  }
  void rebaseCamera(int x,int y){
   const int64_t dx=int64_t(x)-state_.cameraX,dy=int64_t(y)-state_.cameraY;
@@ -338,10 +343,11 @@ public:
    }
   }
   state_.status=1;state_.renderStatus=display_.visible()?1:0;state_.frame=frame;state_.match=sharedMatch_?sharedMatch_:serial_;state_.session=get<int>(0xA8B238);state_.chat=uiValue<uint8_t>(0xA8BC60+25);state_.credits=get<int>(house+0x30C);
-  uint32_t tactical=uiValue<uint32_t>(0x887324);Projection proj;proj.width=state_.width=uiValue<int>(0x8A00A4);proj.height=state_.height=uiValue<int>(0x8A00A8);
+  Projection proj;proj.width=state_.width=uiValue<int>(0x8A00A4);proj.height=state_.height=uiValue<int>(0x8A00A8);
   if(viewport_.active){if(!nativeviewportprojection::valid(viewport_.logical)||!nativeviewportprojection::valid(viewport_.physical)){state_.renderStatus=0;return state_;}proj.width=viewport_.logical.w;proj.height=viewport_.logical.h;}
   int priorX=state_.cameraX,priorY=state_.cameraY;
-  proj.cameraX=state_.cameraX=uiValue<int>(tactical+0xB0);proj.cameraY=state_.cameraY=uiValue<int>(tactical+0xB4);proj.zScale=get<double>(0xB0CD48,0.0866025403784);
+  if(!cameraPosition(proj.cameraX,proj.cameraY)){state_.renderStatus=0;return state_;}
+  state_.cameraX=proj.cameraX;state_.cameraY=proj.cameraY;proj.zScale=get<double>(0xB0CD48,0.0866025403784);
   const bool showEnemies=enemyMarkers&&state_.renderStatus==1,showSpecial=specialMarkers&&state_.renderStatus==1,showEnemyData=showEnemies||showSpecial;Projection enemyProj=proj;
   if(showEnemyData){enemyOwners(houses,house);int w=uiValue<int>(0xB0CE30),h=uiValue<int>(0xB0CE34);
    if(w>0&&w<=proj.width)enemyProj.width=w;if(h>0&&h<=proj.height)enemyProj.height=h;
@@ -404,7 +410,7 @@ public:
    int iron=(flags&assist::Iron)?assist::remaining(get<int>(p+0x18C),get<int>(p+0x194),frame):0;
    int freeze=(flags&assist::Frozen)?frozen(p):0;
    uint32_t id=get<uint32_t>(p+0x10);int advanced=local&&get<int>(p+0xAC)==6?2:local&&stopped_.count(id);
-   if(!capacity&&!iron&&!freeze&&!advanced)continue;int sx,sy;if(!tactical||!project(proj,get<int>(p+0x9C),get<int>(p+0xA0),get<int>(p+0xA4),sx,sy)||state_.labels>=assist::MaxLabels)continue;
+   if(!capacity&&!iron&&!freeze&&!advanced)continue;int sx,sy;if(!project(proj,get<int>(p+0x9C),get<int>(p+0xA0),get<int>(p+0xA4),sx,sy)||state_.labels>=assist::MaxLabels)continue;
    uint8_t rgb[3]={255,255,255};if(owner>=0x10000)read_(owner+22265,rgb,3);uint32_t color=0xff000000u|(uint32_t(rgb[0])<<16)|(uint32_t(rgb[1])<<8)|rgb[2];
    labelSources_[state_.labels]={p,id,t,owner,k,selected};auto&l=state_.label[state_.labels++];l={id,sx,sy,used,capacity?cap:0,iron,get<int>(p+0x1C4)!=0,advanced,color,freeze};
   }
@@ -464,7 +470,7 @@ public:
    productionTabsY=uiValue<int>(0x87F7E8+0x1544+44,200)-32;if(productionTabsY<100||productionTabsY>state_.height-32)productionTabsY=168;
    captureAircraft(house,frame,now,sourceSerial);
   }
-  if((flags&assist::Crates)&&tactical){uint32_t cells=get<uint32_t>(0x87F7E8+316);int capacity=get<int>(0x87F7E8+320);auto overlays=vec(0xA83D80,4096);
+  if(flags&assist::Crates){uint32_t cells=get<uint32_t>(0x87F7E8+316);int capacity=get<int>(0x87F7E8+320);auto overlays=vec(0xA83D80,4096);
    if(cells>=0x10000&&capacity>0&&capacity<=512*512)for(int i=0;i<256&&state_.crateCount<assist::MaxCrates;++i){uint32_t c=0x87F7E8+344+i*16;int x=get<int16_t>(c+12),y=get<int16_t>(c+14);if(x<=0||y<=0||x>=512||y>=512||y*512+x>=capacity||!assist::remaining(get<int>(c),get<int>(c+8),frame))continue;
     uint32_t cell=get<uint32_t>(cells+(y*512+x)*4);int overlay=get<int>(cell+0x44,-1);if(overlay<0||overlay>=int(overlays.size())||!get<uint8_t>(overlays[overlay]+0x2AA))continue;
     int level=get<int8_t>(cell+0x11B),height=get<int>(0x89E7C0,104);if(height<=0||height>1024)height=104;int z=level*height,slope=get<uint8_t>(cell+0x11C);

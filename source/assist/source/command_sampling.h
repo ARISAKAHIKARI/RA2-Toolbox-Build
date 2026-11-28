@@ -3,6 +3,23 @@
 
 namespace assist { namespace commandsampling {
 enum class Sample { Exact, LocalCandidate, Missing };
+enum class DirectInput { Graph, Local, Roster };
+
+// Current House/sidebar state and current actor membership are independent
+// of the sealed world graph. Keep dispatch on the game thread in both cases.
+constexpr DirectInput directInput(int command){
+ if(command>=CombatSelection&&command<=IdleTransport)return DirectInput::Roster;
+ switch(command){
+ case Repair: // Intake only. Repair has its own per-building admission.
+ case Cheer: case Taunt: case ClearBeacons:
+ case SelectSuper: case SelectIron: case SelectChrono: case ProduceDeferred:
+  return DirectInput::Local;
+ case AutoBoard: case SmartUnload: case AirPathMove: case ProduceReserved: case AttackOwnGround:
+  return DirectInput::Roster;
+ default:
+  return DirectInput::Graph;
+ }
+}
 
 inline bool selectionBound(int command){
  return command==SmartUnload||command==SelectVariant||command==StickyGuard||

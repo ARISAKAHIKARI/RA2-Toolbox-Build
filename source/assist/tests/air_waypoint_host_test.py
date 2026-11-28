@@ -36,7 +36,9 @@ static bool queueCommand(int c,int arg,int arg2,uint32_t match,int,DWORD,uint32_
 static std::map<uint32_t,uint8_t> memory;
 template<class T>static void put(uint32_t at,T value){auto*p=reinterpret_cast<uint8_t*>(&value);for(size_t n=0;n<sizeof value;++n)memory[at+n]=p[n];}
 struct Reader:fixtureframe::SealedHostReader<Reader>{
- bool readLive(uint32_t at,void*out,size_t n){for(size_t j=0;j<n;++j){auto i=memory.find(at+j);if(i==memory.end())return false;static_cast<uint8_t*>(out)[j]=i->second;}return true;}
+ unsigned liveCalls=0;uint32_t demand=0;
+ void setWorldDemand(uint32_t flags){demand=flags;}
+ bool readLive(uint32_t at,void*out,size_t n){++liveCalls;for(size_t j=0;j<n;++j){auto i=memory.find(at+j);if(i==memory.end())return false;static_cast<uint8_t*>(out)[j]=i->second;}return true;}
  void capture(uint32_t epoch,int frame){
   auto next=std::make_shared<worldframe::Snapshot>();worldframe::Key key{};key.match=epoch;key.frame=frame;next->reset(key);
   auto read=[&](uint32_t at,void*out,size_t n){return readLive(at,out,n);};
@@ -74,6 +76,7 @@ int main(){for(int mode:{3,4}){
  held['Z']=false;airway::service();assert(commandQueue.size==1);
  auto q=commandQueue.slots[0];assert(q.command==AirPathMove&&q.arg2==30020&&q.token==2);commandQueue.discard(0);
  airway::result(1,1,40,2);clockNow+=20;airway::service();assert(commandQueue.size==0); // accepted is not arrived
+ assert(externalReader.liveCalls==4&&worldframe::visualDemand(externalReader.demand));
  position(30020);airway::service();assert(commandQueue.size==1&&commandQueue.slots[0].arg2==30030);
  commandQueue.discard(0);airway::result(1,1,40,2);position(30030);airway::service();assert(airway::jobs.empty());
  initialize(mode);box.result=-4;unsigned n=diagnostics;airway::capture(input,box);assert(airway::jobs.empty()&&!lastNotice.empty()&&diagnostics==n+1);
@@ -123,7 +126,7 @@ int main(){for(int mode:{3,4}){
 # Each legacy service step represents a new simulated logic frame. The separate
 # host_tactical_frame_sampling fixture covers repeated same-frame observations.
 program=program.replace('airway::service();','fixtureService();')
-program+='\nstatic void fixtureService(){externalReader.capture(epoch,++snap.frame);airway::service();}\n'
+program+='\nstatic void fixtureService(){externalReader.capture(epoch,++snap.frame);externalReader.liveCalls=0;airway::service();}\n'
 with tempfile.TemporaryDirectory() as d:
  p = Path(d)/'air.cpp'; exe = Path(d)/'air'; p.write_text(program)
  subprocess.run(['g++', '-std=c++17', '-O2', '-I', str(r/'assist/source'), '-I', str(r/'assist/tests'), str(p), '-o', str(exe)], check=True)

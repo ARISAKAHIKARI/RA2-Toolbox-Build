@@ -18,18 +18,16 @@
 #include "../source/repair_delivery.h"
 #include "../source/object_index.h"
 #include "../source/repair_result_filter.h"
+#include "../source/feature_type_config.h"
 using namespace assist;
 using DWORD=uint32_t;
 constexpr uint32_t AutoRepair=64,RepairUnrepairable=134217728;
-namespace featuretypes {constexpr int RepairBuilding=1;}
-struct StubFeatureFilter {bool custom=false;};
-struct StubFeatureConfig {StubFeatureFilter filters[3];};
-static StubFeatureConfig featureConfig;
+static featuretypes::Config featureConfig;
 static bool repairFilterKnown=true;
 static bool refreshFeatureTypes(){return repairFilterKnown;}
 struct Shared {
  uint32_t flags=0,repairMs=2000,computeApplied=compute::Default,repairTask=0,repairComputed=0;
- int32_t repairResultSeq=0;compute::RepairInput repairInput;compute::RepairResult repairResult;int result=0,count=0;
+ int32_t repairResultSeq=0,featureConfigSeq=0;compute::RepairInput repairInput;compute::RepairResult repairResult;int result=0,count=0;
 };
 static Shared shared,*sh=&shared;
 struct Snapshot{uint32_t autoRepair=0,repairTotal=0;int frame=0;};static Snapshot snap;
@@ -37,7 +35,7 @@ struct Building{uint32_t pointer,type,id,house;int hp=50,maximum=100;bool repair
 static std::vector<Building> buildings;
 static uint32_t match=1,lastHouse=0x200000;
 static int currentFrame=0;static bool chat=false,externalInputFrame=false,queueAvailable=true;
-static unsigned buildingScans=0,notifications=0,queueAttempts=0;static int perFrameBudget=64;
+static unsigned buildingScans=0,notifications=0,queueAttempts=0,typeReads=0;static int perFrameBudget=64;
 struct Queued{uint32_t id;int frame;};static std::vector<Queued> sent;
 static repairdelivery::Source repairOrders[8192];
 static int repairCount,repairAt,repairCursor;
@@ -59,6 +57,7 @@ static uint32_t runtimeDemandRevision=1;
 struct Vec{uint32_t vt,items;int capacity;uint32_t flags;int count,step;};
 static uint32_t missingLiveRead=0;
 static bool read(uint32_t at,void*out,size_t n){
+ for(const auto&b:buildings)if(at==b.type+0x24||at==b.type+0xA0||at==b.type+0x157A){++typeReads;break;}
  if(!sampleReadDepth){
   if(missingLiveRead&&uint64_t(at)<=missingLiveRead&&uint64_t(at)+n>missingLiveRead)return false;
   auto copy=[&](const auto&value){if(n!=sizeof value)return false;std::memcpy(out,&value,n);return true;};
@@ -74,6 +73,7 @@ static bool read(uint32_t at,void*out,size_t n){
    if(at==b.pointer+0x6E8)return copy(uint8_t(b.repairing));
    if(at==b.type+0xA0)return copy(b.maximum);
    if(at==b.type+0x157A)return copy(uint8_t(b.repairable));
+   if(at==b.type+0x24&&n==23){std::memset(out,0,n);std::memcpy(out,b.allowed?"FACTORY":"BLOCKED",8);return true;}
   }
   return false;
  }
@@ -101,7 +101,6 @@ static uint32_t worldByID(uint32_t id){
 static bool own(uint32_t p,uint32_t house){if(sampleReadDepth)return get<bool>(p+0x74)&&get<uint32_t>(p+0x21C)==house;auto*b=byPointer(p);return b&&b->alive&&b->house==house;}
 static int kind(uint32_t p){if(sampleReadDepth)return get<bool>(p+0x74)?3:-1;auto*b=byPointer(p);return b&&b->alive?3:-1;}
 static uint32_t typeOf(uint32_t p,int){if(sampleReadDepth)return get<uint32_t>(p+0x520);auto*b=byPointer(p);return b?b->type:0;}
-static bool featureTypeAllowed(int,uint32_t t){for(const auto&b:buildings)if(b.type==t)return b.allowed;return false;}
 template<class T>static T get(uint32_t at){
  if(sampleReadDepth){T out{};readWorldSample(at,&out,sizeof out);return out;}
  if(at==0xA8ED84)return T(currentFrame);if(at==0xA8BC60+25)return T(chat);if(at==lastHouse+0x30)return T(0);
@@ -115,7 +114,7 @@ static void prepareSample(){
  auto set=[&](uint32_t at,const auto&value){std::memcpy(bytes.data()+at,&value,sizeof value);};
  Vec list{0,0x100000,int(buildings.size()),0,int(buildings.size()),0};
  set(0xA8EB40,list);set(0xA8EC78,list);set(0xA8ED84,currentFrame);
- for(size_t i=0;i<buildings.size();++i){const auto&b=buildings[i];set(list.items+uint32_t(i)*4,b.pointer);set(b.pointer,uint32_t(0x7E3EBC));set(b.pointer+0x10,b.id);set(b.pointer+0x6C,b.hp);set(b.pointer+0x74,b.alive);set(b.pointer+0x90,b.alive);set(b.pointer+0x81,uint8_t(!b.alive));set(b.pointer+0x21C,b.house);set(b.pointer+0x520,b.type);set(b.pointer+0x6E8,b.repairing);set(b.type+0xA0,b.maximum);set(b.type+0x157A,b.repairable);}
+ for(size_t i=0;i<buildings.size();++i){const auto&b=buildings[i];set(list.items+uint32_t(i)*4,b.pointer);set(b.pointer,uint32_t(0x7E3EBC));set(b.pointer+0x10,b.id);set(b.pointer+0x6C,b.hp);set(b.pointer+0x74,b.alive);set(b.pointer+0x90,b.alive);set(b.pointer+0x81,uint8_t(!b.alive));set(b.pointer+0x21C,b.house);set(b.pointer+0x520,b.type);set(b.pointer+0x6E8,b.repairing);set(b.type+0xA0,b.maximum);set(b.type+0x157A,b.repairable);std::memcpy(bytes.data()+b.type+0x24,b.allowed?"FACTORY":"BLOCKED",8);}
  worldframe::Key key{};key.match=match;key.frame=currentFrame;key.house=lastHouse;worldFrame.reset(key);
  auto acquire=[&](uint32_t at,void*out,size_t n){if(missingSamplePage&&at<missingSamplePage+4096&&uint64_t(at)+n>missingSamplePage)return false;std::memcpy(out,bytes.data()+at,n);return true;};
  worldFrame.prefetch(acquire,0xA8EB40,sizeof list);worldFrame.prefetch(acquire,list.items,buildings.size()*4);
@@ -147,7 +146,7 @@ static unsigned checks=0,failed=0,cases=0;static bool regressionOnly=false;
 static void expect(bool condition,const char*name){++checks;if(!condition)throw std::runtime_error(name);}
 static void setup(bool automatic=true,bool internal=true,unsigned count=1){
  shared={};snap={};sh=&shared;sh->flags=automatic?AutoRepair:0;sh->computeApplied=internal?compute::Default:0;
- ++match;lastHouse=0x200000;currentFrame=0;chat=externalInputFrame=false;queueAvailable=true;perFrameBudget=64;buildingScans=notifications=queueAttempts=0;sent.clear();buildings.clear();
+ ++match;lastHouse=0x200000;currentFrame=0;chat=externalInputFrame=false;queueAvailable=true;perFrameBudget=64;buildingScans=notifications=queueAttempts=typeReads=0;sent.clear();buildings.clear();
  for(unsigned i=0;i<count;++i)buildings.push_back({0x300000+i*0x10000,0x800000+i*0x10000,100+i,lastHouse});
  resetRepairBatch();manualRepairPending=manualRepairNeedsInput=pendingAckReady=false;manualRepairStarted=pendingAck=0;autoWas=false;lastAuto=0;pendingRepairs.clear();manualVersions.clear();missingCandidateId=0;
  worldFrameReady=false;indexedFrame=-1;runtimeDemandOverflow=false;runtimeDemandBufferPrepared=false;workerRoster.invalidate();workerRosterScratch.clear();sampleAvailable=true;sampleReadDepth=0;sampleReadComplete=true;missingSamplePage=missingLiveRead=0;indexedFrame=-1;featureConfig={};repairFilterKnown=true;runtimeDemandBits.fill(0);runtimeWorldDemands.clear();
@@ -158,6 +157,18 @@ static WorkerResult calculate(){return {sh->repairTask,compute::repair(sh->repai
 static void deliver(const WorkerResult&r){++sh->repairResultSeq;sh->repairResult=r.value;sh->repairComputed=r.task;++sh->repairResultSeq;}
 template<class F>static void run(const char*name,bool regression,F fn){if(regressionOnly&&!regression)return;const unsigned before=checks;++cases;try{fn();std::printf("CASE\t%s\tPASS\t%u\n",name,checks-before);}catch(const std::exception&e){++failed;std::printf("CASE\t%s\tFAIL\t%u\t%s\n",name,checks-before,e.what());}}
 int main(int argc,char**argv){regressionOnly=argc>1&&std::string(argv[1])=="--regression-only";
+ run("shared_building_type_metadata_per_collection_only",false,[]{
+  setup(true,true,32);
+  for(auto&building:buildings)building.type=buildings.front().type;
+  auto&filter=featureConfig.filters[featuretypes::RepairBuilding];
+  filter.custom=1;filter.count=1;std::memcpy(filter.ids[0],"FACTORY",8);
+  currentFrame=1;prepareSample();
+  expect(collectRepairs(lastHouse,1000)==32&&typeReads==3,"type name, policy and strength read once for 32 buildings");
+  typeReads=0;
+  expect(checkedRepairAdmission(repairOrders[0],lastHouse,true)==RepairAdmission::Issue&&typeReads==3,"live admission rereads current type metadata once");
+  missingLiveRead=buildings[0].type+0x24;
+  expect(checkedRepairAdmission(repairOrders[0],lastHouse,true)==RepairAdmission::Unknown,"unreadable filtered TypeID is unknown");
+ });
  run("missing_sample_preserves_immediate_retry",false,[]{
   setup();sampleAvailable=false;tick(1000,1);expect(!autoWas&&lastAuto==0&&sent.empty(),"missing frame must not consume automatic interval");sampleAvailable=true;tick(1016,2);expect(sent.size()==1&&lastAuto==1016&&autoWas,"next complete frame retries without two-second delay");
  });

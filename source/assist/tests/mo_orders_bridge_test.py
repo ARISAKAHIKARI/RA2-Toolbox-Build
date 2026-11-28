@@ -75,11 +75,11 @@ static void graph(bool closed=false){uint32_t actor=actors[0],token=0x400000;put
 }
 static void submitRoute(){check(messageMo(WM_MBUTTONDOWN)&&moHolding);check(messageMo(WM_MBUTTONUP)&&moStage==1);for(int i=0;i<4;++i)step();check(moStage==2&&events.size()==4);}
 int main(){
- begin();check(messageMo(WM_MBUTTONDOWN)&&moHolding);
+ begin();check(messageMo(WM_MBUTTONDOWN)&&moHolding&&!moOrdersNeedWorldSample());
  clockValue+=410;shared.heartbeat=clockValue;
  moOrdersTick(lastHouse,snap.frame,clockValue,false);
  check(moPreview.active&&moPreview.tick==clockValue&&events.empty());
- check(messageMo(WM_MBUTTONUP)&&moStage==1);
+ check(messageMo(WM_MBUTTONUP)&&moStage==1&&!moOrdersNeedWorldSample());
  moOrdersTick(lastHouse,snap.frame,clockValue,false);
  check(moStage==1&&moNodeAt==0&&events.empty());
  moOrdersTick(lastHouse,snap.frame,clockValue,true);
@@ -115,16 +115,16 @@ int main(){
  begin();held.fill(false);held[17]=true;sh->moFeatures=1;sampleAvailable=false;
  const uint32_t target=0x180000;actors.push_back(target);put(target+0x10,900u);put(target+0x21C,lastHouse+0x1000u);put(target+0x6C,100);put(target+0x6C4,0x190000u);
  sampleAddress=readMapCell(30,30)+0xE4;put(sampleAddress,0u);sampleValue=target;
- check(messageMo(WM_MBUTTONDOWN)&&moHolding&&moPreviewTargetRetry);
+ check(messageMo(WM_MBUTTONDOWN)&&moHolding&&moPreviewTargetRetry&&moOrdersNeedWorldSample());
  const auto firstPreview=moPreviewAt;
  sampleAvailable=true;step();
  check(!moPreviewTargetRetry&&moPreviewAt-firstPreview==30&&events.empty());
  // Release still waits if its own fresh observation is unavailable.
  sampleAvailable=false;
- check(messageMo(WM_MBUTTONUP)&&moWaitingForTargets&&sh->moOrderStatus==3&&events.empty());
+ check(messageMo(WM_MBUTTONUP)&&moWaitingForTargets&&moOrdersNeedWorldSample()&&sh->moOrderStatus==3&&events.empty());
  sampleAvailable=true;sampleMissing=sampleAddress;step();check(moWaitingForTargets&&events.empty());
  snap.frame+=1900;sampleMissing=0;step();
- check(!moWaitingForTargets&&events.size()==1&&events[0].b==900);
+ check(!moWaitingForTargets&&!moOrdersNeedWorldSample()&&events.size()==1&&events[0].b==900);
  step();check(events.size()==1);
  sampleAddress=0;sampleValue=0;
  begin();held.fill(false);held[17]=true;sh->moFeatures=3;sh->moGestures.keys[1]=17;check(messageMo(WM_MBUTTONDOWN)&&!moHolding&&int32_t(sh->moOrderStatus)==-14&&events.empty());

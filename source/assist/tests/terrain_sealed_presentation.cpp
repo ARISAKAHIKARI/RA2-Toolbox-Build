@@ -157,7 +157,13 @@ int main(int argc,char**argv){
  // offscreen probe is still finishing. Only measure the completed bank.
  for(int n=0;n<4;++n)draw(crop,true);
  uint64_t cropLights=0,cropGeometry=0;for(int n=0;n<8;++n){auto ready=draw(crop,true);assert(ready&&renderer.preparedWorld()&&reader.worldFrameComplete());cropLights+=renderer.stageStats().terrainLightCells;cropGeometry+=renderer.stageStats().terrainGeometryChecks;}
- assert(cropLights==0&&cropGeometry==0);crop.x+=128;draw(crop,true);assert(renderer.stageStats().terrainGeometryChecks>0);
+ assert(cropLights==0&&cropGeometry==0);
+ const auto stableCrop=draw(crop,true);assert(stableCrop);
+ frame.sourceFrame=memory.seal(2,1,2);
+ const auto nextCrop=draw(crop,true);
+ assert(nextCrop&&nextCrop->pixels==stableCrop->pixels&&reader.worldFrameComplete());
+ assert(renderer.stageStats().terrainGeometryChecks==0&&renderer.stageStats().terrainSealedCells>0);
+ crop.x+=128;draw(crop,true);assert(renderer.stageStats().terrainGeometryChecks>0);
  std::printf("sealed_prepared_world: cells=10000 repeats=8 light_cells_per_draw=%llu geometry_per_draw=%llu\n",(unsigned long long)(cropLights/8),(unsigned long long)(cropGeometry/8));
  // A Frame token alone is not proof that an arbitrary callback is frozen.
  Renderer liveRenderer;Assets liveAssets;liveRenderer.outputSized(true);LiveRead live{&memory};frame.terrain=terrain;

@@ -581,7 +581,8 @@ static void logSamplingHealth(DWORD now){
     v.captures<old.captures||v.failed<old.failed||v.reused<old.reused||
     v.buildInitial<old.buildInitial||v.buildRevision<old.buildRevision||v.buildProfile<old.buildProfile||
     v.buildRefresh<old.buildRefresh||v.buildSameSource<old.buildSameSource||
-    v.coveredLeases<old.coveredLeases||v.repairedReports<old.repairedReports||v.retiredReports<old.retiredReports;
+    v.coveredLeases<old.coveredLeases||v.repairedReports<old.repairedReports||v.retiredReports<old.retiredReports||
+    v.repairAttempts<old.repairAttempts||v.repairedPages<old.repairedPages||v.deferredRepairs<old.deferredRepairs;
   if(resetVisual)old=v;
   autolog::write(L"sampling-visual-cache pid="+std::to_wstring(pid)+
    L" match="+std::to_wstring(incoming.match)+
@@ -598,6 +599,9 @@ static void logSamplingHealth(DWORD now){
    L" coveredLeases="+std::to_wstring(v.coveredLeases-old.coveredLeases)+
    L" repairedReports="+std::to_wstring(v.repairedReports-old.repairedReports)+
    L" retiredReports="+std::to_wstring(v.retiredReports-old.retiredReports)+
+   L" repairAttempts="+std::to_wstring(v.repairAttempts-old.repairAttempts)+
+   L" repairedPages="+std::to_wstring(v.repairedPages-old.repairedPages)+
+   L" deferredRepairs="+std::to_wstring(v.deferredRepairs-old.deferredRepairs)+
    L" scope=shared-host-visual-cache;build-reasons-exclusive-except-same-source");
   old=v;visualGeneration=externalReader.generation();visualMatch=incoming.match;visualAt=now;
  }
@@ -1678,7 +1682,7 @@ static void sampleExternal(DWORD now){
     (!commandMatch()||externalWorldSource->key.match==commandMatch())&&
     externalSampler.state().match==externalData->match&&
     externalSampler.sampledViewport()==viewportTransform&&
-    externalSampler.refreshOwnedCamera()){
+    externalSampler.refreshCameraPosition()){
   ++cameraDiagnostics.localRefresh;
   externalPublished=externalSampler.state();externalPublished.sampledTick=externalWorldSource->key.tick;
   externalData=&externalPublished;mergeExternal();
@@ -2018,18 +2022,21 @@ struct Surface{HDC dc{};HBITMAP bitmap{},old{};BYTE*bits{};int w{},h{};~Surface(
 #include "world_presentation.h"
 #include "../../shared/source/frame_pool.h"
 namespace worldrender {
-struct Job {uint32_t pid,match,tick;int w,h,clientW,clientH;POINT origin;std::function<void(Graphics&)> draw;overlaycompositor::Context context;POINT relative{};uint64_t projection=0;DWORD sourceTick=0;};
-struct Frame {uint32_t pid,match,tick;int w,h,clientW,clientH;POINT origin;std::vector<uint32_t> pixels;overlaycompositor::Context context;POINT relative{};uint64_t projection=0;DWORD sourceTick=0;};
+struct Job {uint32_t pid,match,tick;int w,h,clientW,clientH;POINT origin;std::function<void(Graphics&)> draw;overlaycompositor::Context context;POINT relative{};uint64_t projection=0;DWORD sourceTick=0;worldpresentation::ScrollGeometry scroll;};
+struct Frame {uint32_t pid,match,tick;int w,h,clientW,clientH;std::vector<uint32_t> pixels;overlaycompositor::Context context;POINT relative{};uint64_t projection=0;DWORD sourceTick=0;worldpresentation::ScrollGeometry scroll;};
 static std::shared_ptr<const Frame> rasterize(const Job&j){
  if(j.w<1||j.h<1||j.w>8192||j.h>8192||uint64_t(j.w)*j.h>16*1024*1024)return {};
  // Each raster worker owns its pool; published pixels remain immutable until
  // all consumers release them. Bound retained buffers to normal HUD sizes.
  static thread_local asyncwork::FramePool<Frame,3> pool;
- auto out=uint64_t(j.w)*j.h<=4*1024*1024?pool.acquire():std::make_shared<Frame>();out->pid=j.pid;out->match=j.match;out->tick=j.tick;out->w=j.w;out->h=j.h;out->clientW=j.clientW;out->clientH=j.clientH;out->origin=j.origin;out->context=j.context;out->relative=j.relative;out->projection=j.projection;out->sourceTick=j.sourceTick;const auto retained=std::min(out->pixels.size(),size_t(j.w)*j.h);out->pixels.resize(size_t(j.w)*j.h);std::fill_n(out->pixels.begin(),retained,0u);
+ auto out=uint64_t(j.w)*j.h<=4*1024*1024?pool.acquire():std::make_shared<Frame>();out->pid=j.pid;out->match=j.match;out->tick=j.tick;out->w=j.w;out->h=j.h;out->clientW=j.clientW;out->clientH=j.clientH;out->context=j.context;out->relative=j.relative;out->projection=j.projection;out->sourceTick=j.sourceTick;out->scroll=j.scroll;const auto retained=std::min(out->pixels.size(),size_t(j.w)*j.h);out->pixels.resize(size_t(j.w)*j.h);std::fill_n(out->pixels.begin(),retained,0u);
  Bitmap bm(j.w,j.h,j.w*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(out->pixels.data()));{Graphics g(&bm);j.draw(g);}return out;
 }
 static asyncwork::Latest<Job,Frame> worker(rasterize);
 static std::shared_ptr<const Frame> displayed;
+static std::shared_ptr<const Frame> legacyPixels;
+static int displayedCameraX=0,displayedCameraY=0;
+static overlaycomposition::Rect legacyBounds{};
 static void recordPresented(const std::shared_ptr<const Frame>&frame){
  if(frame==displayed)return;
  const DWORD now=GetTickCount(),jobAge=DWORD(now-frame->tick),sourceAge=frame->sourceTick?DWORD(now-frame->sourceTick):0;
@@ -2046,45 +2053,68 @@ static void submit(Job input){
  POINT origin{};ClientToScreen(game,&origin);input.relative={input.origin.x-origin.x,input.origin.y-origin.y};
  worker.submit(std::move(input));
 }
-static void invalidate(){overlaycompositor::host().hide(overlaycompositor::World);if(!submission.invalidate())return;worker.invalidate();displayed.reset();}
-static void present(){auto frame=worker.get();
- nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform)||!frame||frame->projection!=nativeviewhost::key(transform)){overlaycompositor::host().hide(overlaycompositor::World);hideWorldOverlay();return;}
+static void invalidate(){overlaycompositor::host().hide(overlaycompositor::World);if(!submission.invalidate())return;worker.invalidate();displayed.reset();legacyPixels.reset();}
+static void hold(){
+ if(!displayed)return;
+ int x=snap.cameraX,y=snap.cameraY;
+ const auto&view=renderupgrade::informationContext;
+ if(view.token){x=view.cameraX;y=view.cameraY;}
+ else externalSampler.cameraPosition(x,y);
+ if(displayed->pid!=pid||displayed->match!=snap.match||displayedCameraX!=x||displayedCameraY!=y){
+  ++cameraDiagnostics.holdDrop;hideWorldOverlay();return;
+ }
+ overlaycompositor::host().touch(overlaycompositor::World,uintptr_t(game),pid);
+}
+static void present(bool movable){auto frame=worker.get();
+ nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform)||!frame||frame->projection!=nativeviewhost::key(transform)||frame->pid!=pid||frame->match!=snap.match){hideWorldOverlay();return;}
  auto context=overlaycompositor::host().capture(uintptr_t(game),pid);
  if(context.token&&IsWindowVisible(overlay))ShowWindow(overlay,SW_HIDE);
- if(!frame||frame->pid!=pid||frame->match!=snap.match){overlaycompositor::host().hide(overlaycompositor::World);return;}
- RECT client{};GetClientRect(game,&client);if(client.right!=frame->clientW||client.bottom!=frame->clientH)return;
+ RECT client{};if(!GetClientRect(game,&client)||client.right!=frame->clientW||client.bottom!=frame->clientH){hideWorldOverlay();return;}
+ int x=snap.cameraX,y=snap.cameraY;
  if(context.token){
-  // Immutable pixels are shared with the single compositor; no extra HWND is
-  // shown for labels, passenger bubbles, timers, formation or world markers.
+  const auto&view=renderUpgradeEnabled?context:renderupgrade::informationContext;
+  if(frame->context.token!=context.token||view.token!=context.token){hideWorldOverlay();return;}
+  context=view;x=view.cameraX;y=view.cameraY;
+ }else if(!externalSourceConfirmed)externalSampler.cameraPosition(x,y);
+ overlaycomposition::Rect area{frame->relative.x,frame->relative.y,frame->w,frame->h},clip;
+ const DWORD now=GetTickCount();
+ if(!worldpresentation::placeCameraFrame(area,clip,movable?frame->scroll:worldpresentation::ScrollGeometry{},
+                                         now,frame->tick,frame->context.cameraX,frame->context.cameraY,x,y)){
+  if(context.token)++cameraDiagnostics.compositorDrop;else ++cameraDiagnostics.hwndDrop;
+  hideWorldOverlay();return;
+ }
+ if(context.token){
   auto pixels=std::shared_ptr<const std::vector<uint32_t>>(frame,&frame->pixels);
-  if(frame->context.token!=context.token){overlaycompositor::host().hide(overlaycompositor::World);return;}
-  overlaycomposition::Surface layer{overlaycompositor::World,10,frame->context,{frame->relative.x,frame->relative.y,frame->w,frame->h},true,255,std::move(pixels)};
-  if(!renderUpgradeEnabled){
-   const auto&wanted=renderupgrade::informationContext;
-   if(wanted.token!=context.token||!worldpresentation::cameraFrameCurrent(GetTickCount(),frame->tick,frame->context.cameraX,frame->context.cameraY,wanted.cameraX,wanted.cameraY)){if(wanted.token==context.token)++cameraDiagnostics.compositorDrop;overlaycompositor::host().hide(overlaycompositor::World);return;}
-   // Camera and pixels become visible atomically: never clear a complete
-   // layer merely because its replacement is still on the worker thread.
-   overlaycompositor::host().replaceGroupAt(frame->context,{overlaycompositor::World},{std::move(layer)});
-  }else{
-   if(frame->context.cameraX!=context.cameraX||frame->context.cameraY!=context.cameraY){++cameraDiagnostics.compositorDrop;overlaycompositor::host().hide(overlaycompositor::World);return;}
-   overlaycompositor::host().publish(std::move(layer));
-  }
-  if(IsWindowVisible(overlay))ShowWindow(overlay,SW_HIDE);
-  recordPresented(frame);displayed=frame;return;
+  overlaycompositor::Surface layer{overlaycompositor::World,10,context,area,true,255,std::move(pixels),clip};
+  const bool accepted=renderUpgradeEnabled?overlaycompositor::host().publish(std::move(layer)):
+   overlaycompositor::host().replaceGroupAt(context,{overlaycompositor::World},{std::move(layer)});
+  if(accepted){recordPresented(frame);displayed=frame;displayedCameraX=x;displayedCameraY=y;}
+  return;
  }
  overlaycompositor::host().hide(overlaycompositor::World);
  // The compatibility HWND has no per-layer radar cutout. During the
  // radar-only transition, keep it hidden until the compositor can mask it.
  if((shared&&shared->sidebarStatus==3)||(extra.sidebarEnabled&&extra.sidebarMode==1)){hideWorldOverlay();return;}
- // The fallback HWND cannot relocate a mixed overlay bitmap: reject
- // obsolete camera pixels rather than dragging stale markers over the map.
- if(frame->context.cameraX!=snap.cameraX||frame->context.cameraY!=snap.cameraY){++cameraDiagnostics.hwndDrop;hideWorldOverlay();return;}
- if((frame==displayed&&IsWindowVisible(overlay))||DWORD(GetTickCount()-frame->tick)>500)return;
- if(!surface.resize(frame->w,frame->h))return;memcpy(surface.bits,frame->pixels.data(),frame->pixels.size()*4);
- POINT origin{};ClientToScreen(game,&origin);origin.x+=frame->relative.x;origin.y+=frame->relative.y;POINT zero{};
- SIZE size{frame->w,frame->h};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
- bool ok=UpdateLayeredWindow(overlay,nullptr,&origin,&size,surface.dc,&zero,0,&blend,ULW_ALPHA)!=0;
- overlayRecovery.submitted(ok);if(ok){recordPresented(frame);displayed=frame;++displayCounters.uploads;overlaystack::place(overlay,overlaystack::Layer::World,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);}
+ const auto crop=clip.w>0?overlaycomposition::intersection(area,clip):area;
+ POINT origin{};if(!ClientToScreen(game,&origin))return;
+ origin.x+=crop.x;origin.y+=crop.y;
+ const overlaycomposition::Rect bounds{origin.x,origin.y,crop.w,crop.h};
+ const bool shown=frame==displayed&&IsWindowVisible(overlay);
+ if(shown&&bounds==legacyBounds&&displayedCameraX==x&&displayedCameraY==y)return;
+ if(!shown&&DWORD(now-frame->tick)>500)return;
+ if(frame!=legacyPixels){
+  legacyPixels.reset();
+  if(!surface.resize(frame->w,frame->h))return;
+  memcpy(surface.bits,frame->pixels.data(),frame->pixels.size()*4);legacyPixels=frame;
+ }
+ POINT source{crop.x-area.x,crop.y-area.y};
+ SIZE size{crop.w,crop.h};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+ bool ok=UpdateLayeredWindow(overlay,nullptr,&origin,&size,surface.dc,&source,0,&blend,ULW_ALPHA)!=0;
+ overlayRecovery.submitted(ok);
+ if(ok){
+  recordPresented(frame);displayed=frame;displayedCameraX=x;displayedCameraY=y;legacyBounds=bounds;++displayCounters.uploads;
+  overlaystack::place(overlay,overlaystack::Layer::World,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+ }
 }
 }
 #include "sidebar_overlay.h"
@@ -2117,8 +2147,7 @@ static void paint(){
   if(!enabled||!foregroundGame()||snap.chat){unitpanelhost::panel.hide();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hidePrimary();watchwindows::hidePrimary();hideConstruction();clearPassengerDisplay();return;}
   // HOLD is allowed only while the retained bitmap still matches the
   // known camera. A changed camera must not keep the old world pixels.
-  if(worldrender::displayed&&(worldrender::displayed->context.cameraX!=snap.cameraX||worldrender::displayed->context.cameraY!=snap.cameraY)){++cameraDiagnostics.holdDrop;hideWorldOverlay();}
-  else overlaycompositor::host().touch(overlaycompositor::World,uintptr_t(game),pid);
+  worldrender::hold();
   overlaycompositor::host().touch(sidebaroverlay::Layer,uintptr_t(game),pid);return;
  }
  const bool battlefield=displayState.visible();
@@ -2191,7 +2220,9 @@ static void paint(){
  if(sidebaroverlay::update(origin,r,nativeBadges,buildreserve::nativeBadgeTab(),idleTabs,tabPhase,opaquePanels)){nativeBadges.clear();idleTabs=0;}
  bool panel=SendMessageW(check[6],BM_GETCHECK,0,0)==BST_CHECKED;
  bool hasToast=panel&&activeToast(now);bool summary=panel&&snap.transports;
- worldrender::present();
+ const bool movable=enemyCount>0&&!extra.enemySpecialOnly&&!specialDrawing.frame&&!placementDrawing.active&&!moDrawing.active&&
+  !formationhost::visible()&&!hasToast&&!summary&&!idleTabs&&nativeBadges.empty()&&airLines.empty()&&opaquePanels.empty();
+ worldrender::present(movable);
  if(!specialDrawing.frame&&!placementDrawing.active&&!moDrawing.active&&!formationhost::visible()&&!labelCount&&!hasToast&&!summary&&!snap.threatCount&&!snap.crateCount&&!enemyCount&&!statusCount&&!idleTabs&&passengerBubbles.empty()&&airLines.empty()&&nativeBadges.empty()){worldrender::invalidate();overlayRecovery.suspend();hideWorldOverlay();return;}
  viewport::Scale view;if(!view.set(snap.width,snap.height,r.right,r.bottom)){hideWorldOverlay();return;}
  const int physicalW=r.right,physicalH=r.bottom;r.right=view.gameWidth;r.bottom=view.gameHeight;
@@ -2228,7 +2259,7 @@ static void paint(){
  changed=worldpresentation::recoveryDue(overlayRecovery,GetTickCount(),{uintptr_t(game),pid,snap.match,physicalW,physicalH},
   overlaycompositor::host().capture(uintptr_t(game),pid).token!=0,IsWindowVisible(overlay)!=0)||changed;
  changed=worldrender::submission.required(changed);
- if(!changed){if(overlaycompositor::host().capture(uintptr_t(game),pid).token)return;if(!worldrender::displayed)return;RECT shown{};GetWindowRect(overlay,&shown);if(shown.left!=origin.x||shown.top!=origin.y||!IsWindowVisible(overlay))overlaystack::place(overlay,overlaystack::Layer::World,origin.x,origin.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);return;}
+ if(!changed)return;
  int w=((view.width(right-left)+65)/64)*64,h=((view.height(bottom-up)+33)/32)*32;
  drawn.transports=snap.transports;drawn.used=snap.used;drawn.capacity=snap.capacity;drawn.threatCount=snap.threatCount;drawn.crateCount=snap.crateCount;memcpy(drawn.threats,snap.threats,sizeof(Threat)*snap.threatCount);memcpy(drawn.crates,snap.crates,sizeof(CrateMark)*snap.crateCount);drawnCount=labelCount;memcpy(drawnViews,labelViews,sizeof(visual::LabelView)*labelCount);oldW=physicalW;oldH=physicalH;oldMargin=topMargin;revision=paintRevision;lastPanel=panel;lastSummary=summary;lastToast=hasToast;oldToast=toast;
  drawnEnemyCount=enemyCount;drawnEnemyWidth=enemyFrame.width;drawnEnemyHeight=enemyFrame.height;memcpy(drawnEnemies,enemyFrame.items,sizeof(external::enemies::Marker)*enemyCount);memcpy(drawnEnemyViews,enemyViews,sizeof(visual::LabelView)*enemyCount);
@@ -2273,7 +2304,16 @@ static void paint(){
   if(hasToast){SolidBrush bg(Color(155,13,21,31));g.FillRectangle(&bg,panelX,y,panelW,27.f);drawText(g,toast,panelX+10,y+4,12,Color(255,220,233,247));y+=31;}
  };
  if(!nativeviewhost::stable(shared,viewportTransform)){unitpanelhost::panel.hide();worldrender::invalidate();hideWorldOverlay();return;}
- worldrender::Job job{pid,snap.match,GetTickCount(),w,h,physicalW,physicalH,origin,std::move(draw)};job.projection=currentProjection;job.sourceTick=snap.sampledTick;worldrender::submit(std::move(job));
+ worldrender::Job job{pid,snap.match,GetTickCount(),w,h,physicalW,physicalH,origin,std::move(draw)};job.projection=currentProjection;job.sourceTick=snap.sampledTick;
+ if(movable){
+  if(viewportTransform.active){
+   const int x=view.left(mapClip.x),y=view.top(mapClip.y);
+   job.scroll={{x,y,view.left(mapClip.x+mapClip.w)-x,view.top(mapClip.y+mapClip.h)-y},
+               double(view.x)*viewportTransform.physical.w/viewportTransform.logical.w,
+               double(view.y)*viewportTransform.physical.h/viewportTransform.logical.h};
+  }else job.scroll={{0,0,view.left(enemyWidth),view.top(enemyHeight)},view.x,view.y};
+ }
+ worldrender::submit(std::move(job));
 
 }
 #include "frame_clock.h"

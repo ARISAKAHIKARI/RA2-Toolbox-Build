@@ -28,6 +28,9 @@
 #include <chrono>
 namespace external { namespace radar {
 struct SceneRegion {double x=0,y=0,width=0,height=0;bool active=false;};
+inline bool sameRegion(const SceneRegion&a,const SceneRegion&b){
+ return a.active==b.active&&a.x==b.x&&a.y==b.y&&a.width==b.width&&a.height==b.height;
+}
 enum class RenderFailure : uint8_t {None, TerrainPalette, ActorPalette, MissingVoxelArt, VoxelFaceBudget, VoxelRaster, VoxelImageMissing, VoxelIncomplete, VoxelPoseBudget};
 inline const char* renderFailureName(RenderFailure f){switch(f){
  case RenderFailure::TerrainPalette:return "terrain-palette";case RenderFailure::ActorPalette:return "actor-palette";
@@ -130,6 +133,8 @@ template<class Assets>class SceneRenderer {
  std::map<ObjectKey,ImageKey> displayed_;size_t actorCursor_=0,transientCursor_=0;repairvisuals::Assets repairAssets_;
  std::shared_ptr<const Terrain> building_,complete_,blocked_;bool dynamicFailure_=false,materialsReady_=false;
  std::weak_ptr<const worldframe::Snapshot> verifiedTerrainSource_;SceneRegion verifiedTerrainRegion_{};
+ SceneRegion visibleCellRegion_{};double visibleCellHaloX_=0,visibleCellHaloY_=0;
+ std::vector<size_t> visibleCellPositions_;
  struct Paint {lighting::State light;uint64_t signature=0;};
  std::vector<Paint> evaluatedPaint_;std::vector<uint32_t> evaluatedStamp_;uint32_t evaluationEpoch_=0;
  asyncwork::FramePool<Scene> outputPool_;
@@ -258,10 +263,8 @@ public:
   // above still invalidate the background before this decision.
   const auto terrainSource=lighting::sealedSource(read,0);
   const bool exactTerrainSource=terrainSource&&terrainSource==frame.sourceFrame;
-  const auto&verifiedRegion=verifiedTerrainRegion_;
-  const bool sameVerifiedRegion=region.active==verifiedRegion.active&&region.x==verifiedRegion.x&&region.y==verifiedRegion.y&&region.width==verifiedRegion.width&&region.height==verifiedRegion.height;
   const bool reuseTerrain=exactTerrainSource&&verifiedTerrainSource_.lock()==terrainSource&&
-   !building_&&!backgroundIncomplete_&&complete_==frame.terrain&&backgroundLight_==scene&&sameVerifiedRegion;
+   !building_&&!backgroundIncomplete_&&complete_==frame.terrain&&backgroundLight_==scene&&sameRegion(region,verifiedTerrainRegion_);
   if(!reuseTerrain){
   verifiedTerrainSource_.reset();
   // A pending bank cannot combine lighting from two different global states.
@@ -272,7 +275,7 @@ public:
    if(coverageLocal_)pending_.restrictPaint(int(coverage_.left),int(coverage_.top),int(coverage_.right),int(coverage_.bottom));return true;};
   if(!building_){
    building_=frame.terrain;buildingLight_=scene;bankSameSource_=complete_&&(complete_==building_||sameSource(*complete_,*building_,region.active));cursor_=baseCursor_=0;prepared_.clear();probeChanged_=pendingIncomplete_=false;
-   if(!bankSameSource_){cells_.clear();baseCells_.clear();cellReadPlan_.clear();
+   if(!bankSameSource_){cells_.clear();baseCells_.clear();cellReadPlan_.clear();visibleCellRegion_={};visibleCellPositions_.clear();
    for(size_t n=0;n<building_->colors.size();++n)if(building_->colors[n]||building_->art[n].sourceColor){
     int x=int(n%512),y=int(n/512);mapbounds::TileOrigin origin;
     if(!building_->geo.tileOrigin(x,y,building_->art[n].level,origin))continue;
@@ -346,24 +349,36 @@ public:
   // must not make a stable main viewport flash back to the game every pass.
   auto verifyVisible=[&](bool fresh=false){
    if(!evaluatedTerrain||painted_.size()!=cells_.size())return false;
+   if(!region.active){
+    for(size_t n=0;n<cells_.size();++n)if(prepare(cells_[n],fresh).signature!=painted_[n])return false;
+    return true;
+   }
    double haloX=30,haloY=30;
    auto imageExtent=[&](auto&&self,const voxel::Image&i,unsigned nesting)->void{if(nesting>16||i.rasterScale<1)return;
     haloX=std::max({haloX,std::abs(double(i.x)/i.rasterScale),std::abs((double(i.x)+i.width)/i.rasterScale)});
     haloY=std::max({haloY,std::abs(double(i.y)/i.rasterScale)+64.,std::abs((double(i.y)+i.height)/i.rasterScale)+64.});
     for(const auto&part:i.attachments)self(self,part,nesting+1);
    };
-   auto extent=[&](const auto&cache){for(const auto&item:cache){if(item.second.ready)imageExtent(imageExtent,*item.second.image,0);else{haloX=std::max(haloX,512.);haloY=std::max(haloY,512.);}}};
-   if(region.active)extent(tiles_);
-   for(size_t n=0;n<cells_.size();++n){size_t index=cells_[n];
-    // cells_ already belongs to this exact geometry/source. Whole-map views
-    // need every cell's current light, but have no crop to project it against.
-    if(region.active){++stageStats_.terrainGeometryChecks;const auto&cell=evaluatedTerrain->art[index];mapbounds::TileOrigin origin;
+   for(const auto&item:tiles_){
+    if(item.second.ready)imageExtent(imageExtent,*item.second.image,0);
+    else{haloX=std::max(haloX,512.);haloY=std::max(haloY,512.);}
+   }
+   // Reuse the geometry of a stationary crop. Each new observation still
+   // verifies the light and converter bytes for every included cell.
+   if(!sameRegion(visibleCellRegion_,region)||visibleCellHaloX_!=haloX||visibleCellHaloY_!=haloY){
+    visibleCellPositions_.clear();
+    for(size_t n=0;n<cells_.size();++n){
+     const size_t index=cells_[n];++stageStats_.terrainGeometryChecks;
+     const auto&cell=evaluatedTerrain->art[index];mapbounds::TileOrigin origin;
      if(!evaluatedTerrain->geo.tileOrigin(int(index%512),int(index/512),int(cell.level),origin))continue;
      double x=origin.x+30,y=origin.y+15;
      if(x<region.x-haloX||x>region.x+region.width+haloX||y<region.y-haloY||y>region.y+region.height+haloY)continue;
+     visibleCellPositions_.push_back(n);
     }
-    if(prepare(index,fresh).signature!=painted_[n])return false;
-   }return true;
+    visibleCellRegion_=region;visibleCellHaloX_=haloX;visibleCellHaloY_=haloY;
+   }
+   for(size_t n:visibleCellPositions_)if(prepare(cells_[n],fresh).signature!=painted_[n])return false;
+   return true;
   };
   bool visibleVerified=building_&&bankSameSource_&&verifyVisible();
   if(region.active&&bankSameSource_&&!visibleVerified)probeChanged_=true;

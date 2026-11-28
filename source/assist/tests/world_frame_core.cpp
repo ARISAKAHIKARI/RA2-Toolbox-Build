@@ -210,6 +210,85 @@ void hostVisual(){
   auto source=std::make_shared<worldframe::Snapshot>();auto k=key(frame);k.tick=tick;k.serial=uint32_t(frame);k.demand=worldframe::BoundaryOnlyKeyBit;
   source->reset(k);CHECK(source->seal());return source;
  };
+ // One inaccessible dependency out of 257 stays isolated in a paused
+ // display observation. Confirm the remote read set as well as identity.
+ {
+  Memory graphics;setup(graphics);Read reader{&graphics};
+  worldframe::VisualCache recovery;
+  constexpr uint32_t firstPage=0xC00000;
+  std::vector<uint32_t> dependencies;
+  for(uint32_t i=0;i<257;++i){
+   const uint32_t page=firstPage+i*worldframe::PageSize;
+   dependencies.push_back(page);graphics.put(page,i+100u);
+  }
+  const uint32_t missing=dependencies.back();
+  graphics.partialPages.insert(missing);
+  const auto paused=boundary(50,100);
+  CHECK(recovery.request(dependencies,100,false));
+  const auto original=recovery.acquire(paused,worldframe::Resources,100,reader);
+  CHECK(original&&original->visualFrame==50&&original->visualTick==100);
+  CHECK(!original->read(missing,&value,4)&&original->read(firstPage,&value,4)&&value==100);
+  CHECK(recovery.request(dependencies,101,true,original));
+  CHECK(!recovery.acquire(paused,worldframe::Resources,101,reader));
+  graphics.calls.clear();
+  CHECK(!recovery.acquire(paused,worldframe::Resources,116,reader));
+  CHECK(graphics.requests(missing,worldframe::PageSize)==1&&graphics.calls.size()==17);
+  CHECK(recovery.statistics.captures==1&&recovery.statistics.repairAttempts==1&&recovery.statistics.repairedPages==0);
+
+  graphics.partialPages.clear();graphics.calls.clear();
+  const auto repaired=recovery.acquire(paused,worldframe::Resources,132,reader);
+  CHECK(repaired&&repaired!=original&&repaired->read(missing,&value,4)&&value==356);
+  CHECK(!original->read(missing,&value,4)&&repaired->visualFrame==original->visualFrame&&repaired->visualTick==original->visualTick);
+  CHECK(repaired->visualSerial>original->visualSerial&&worldframe::authoritative(repaired)==paused);
+  CHECK(repaired->pages.size()==1&&repaired->find(firstPage)==original->find(firstPage));
+  CHECK(repaired->pageCount()==original->pageCount()+(original->find(missing)?0:1));
+  CHECK(graphics.requests(missing,worldframe::PageSize)==1&&graphics.calls.size()==17);
+  CHECK(recovery.statistics.captures==1&&recovery.statistics.repairedPages==1);
+  CHECK(recovery.acquire(paused,worldframe::Resources,133,reader)==repaired);
+
+  const uint32_t newPage=missing+worldframe::PageSize;
+  CHECK(recovery.request({newPage},133,true,repaired));
+  graphics.beforeRead=[&](uint32_t address,size_t){if(address==newPage)graphics.put(0xA8ED84,51);};
+  CHECK(!recovery.acquire(paused,worldframe::Resources,148,reader));
+  CHECK(!repaired->read(newPage,&value,4)&&recovery.statistics.repairedPages==1);
+  graphics.beforeRead={};
+  const auto advanced=recovery.acquire(boundary(51,149),worldframe::Resources,149,reader);
+  CHECK(advanced&&advanced->visualFrame==51&&advanced->read(newPage,&value,4));
+  CHECK(recovery.statistics.captures==2&&recovery.statistics.repairedPages==1);
+  std::puts("PASS display dependency recovery: 256 complete pages shared, one missing page copied, and moving frames recapture");
+ }
+ // A new boundary in the same logic frame can complete dependencies
+ // without a graph rebuild. When the game advances, use the normal cadence.
+ {
+  Memory graphics;setup(graphics);Read liveGraphics{&graphics};
+  worldframe::VisualCache recovery;
+  constexpr uint32_t first=0xC12000,second=0xC13000,third=0xC14000;
+  graphics.put(first,123u);graphics.put(second,124u);graphics.put(third,125u);
+  const auto start=boundary(50,300);
+  auto original=recovery.acquire(start,worldframe::Resources,300,liveGraphics);
+  CHECK(original&&!original->find(first)&&recovery.request({first},301,true,original));
+  graphics.calls.clear();
+  auto repaired=recovery.acquire(boundary(50,301),worldframe::Resources,301,liveGraphics);
+  CHECK(repaired&&repaired->read(first,&value,4)&&value==123&&repaired->visualTick==300);
+  CHECK(worldframe::authoritative(repaired)==start&&recovery.statistics.captures==1&&graphics.calls.size()==17);
+  CHECK(recovery.request({second},302,true,repaired));
+  auto extended=recovery.acquire(boundary(50,302),worldframe::Resources,302,liveGraphics);
+  CHECK(extended&&extended->pages.size()==2&&extended->read(first,&value,4)&&value==123);
+  CHECK(!repaired->find(second)&&extended->read(second,&value,4)&&value==124);
+  CHECK(extended->find(ActorA&~4095u)==original->find(ActorA&~4095u));
+  CHECK(recovery.request({third},303,true,extended));
+  graphics.put(0xA8ED84,51);graphics.put(ActorA+0x6C,73);
+  const auto moving=boundary(51,303);graphics.calls.clear();
+  CHECK(recovery.acquire(moving,worldframe::Resources,303,liveGraphics)==extended);
+  CHECK(recovery.statistics.deferredRepairs==1&&recovery.statistics.captures==1);
+  CHECK(graphics.requests(third,worldframe::PageSize)==0&&!extended->find(third));
+  CHECK(extended->read(ActorA+0x6C,&value,4)&&value==100);
+  auto refreshed=recovery.acquire(moving,worldframe::Resources,320,liveGraphics);
+  CHECK(refreshed&&refreshed->visualFrame==51&&refreshed->visualTick==320);
+  CHECK(refreshed->read(third,&value,4)&&value==125&&refreshed->read(ActorA+0x6C,&value,4)&&value==73);
+  CHECK(recovery.statistics.captures==2&&recovery.statistics.repairedPages==2);
+  std::puts("PASS display recovery: same-frame boundary repair, unmodified base bytes, and moving misses folded into the next paced capture");
+ }
  // A failed graph must not be retried on every new display boundary.
  {
   worldframe::VisualCache retry;

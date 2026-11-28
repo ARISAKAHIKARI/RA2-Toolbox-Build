@@ -16,6 +16,7 @@ int main(){
  auto vec=[&](uint32_t p,uint32_t storage,const std::vector<uint32_t>&v){put(p+4,storage);put(p+8,int(v.size()));put(p+16,int(v.size()));memcpy(memory.data()+storage,v.data(),v.size()*4);};
  put(0xA8E378,uint8_t(1));put(external::radar::Map+0xF4,32);put(external::radar::Map+0xF8,64);put(external::radar::Map+0x104,32);put(external::radar::Map+0x108,64);
  uint32_t cells=0x200000;put(external::radar::Map+0x13C,cells);put(external::radar::Map+0x140,512*512);
+ put(0xA8B230,0x1F0000u);put(0xA8E9A0,uint8_t(1));assert(watchhost::synchronizeWorld());
  std::vector<uint32_t> actors;
  for(int i=0;i<3;++i){uint32_t p=0x10000+i*0x1000,t=0x800000+i*0x2000,c=0x400000+i*0x150;int x=30+i,y=30;actors.push_back(p);
   put(p,0x7F5C70u);put(p+0x10,uint32_t(i+1));put(p+0x6C,100);put(p+0x74,uint8_t(1));put(p+0x90,uint8_t(1));put(p+0x6C4,t);put(p+0x21C,0x180000u);put(p+0x9C,x*256+128);put(p+0xA0,y*256+128);put(t+0xB0,1u);put(t+0xCA1,uint8_t(1));
@@ -87,5 +88,5 @@ int main(){
 
 with tempfile.TemporaryDirectory() as tmp:
  cpp=Path(tmp)/'watch_async.cpp';exe=Path(tmp)/'watch_async';cpp.write_text(prefix+scenario)
- subprocess.run(['g++','-std=c++17','-O1','-pthread','-I'+str(root/'assist/tests'),str(cpp),str(root/'third_party/xbrz/xbrz.cpp'),'-o',str(exe)],check=True)
+ subprocess.run(['g++','-std=c++17','-O1','-pthread','-I'+str(root/'assist/tests'),'-I'+str(root/'assist/source'),str(cpp),str(root/'third_party/xbrz/xbrz.cpp'),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True,timeout=20)

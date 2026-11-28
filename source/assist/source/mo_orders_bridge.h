@@ -42,6 +42,11 @@ static bool moCapturedPolicy(bool captured=false);
 #include "mo_patrol_planning_bridge.h"
 static moorders::Preview moPreview;
 static bool moOrdersPending(){return moHolding||moStage||moWaitingForTargets||moQueueAt<moQueueCount||moPlanningUI.draining;}
+static bool moOrdersNeedWorldSample(){
+ // Area discovery reads sealed object and cell chains. Patrol drawing and
+ // already prepared jobs use their captured inputs and live actor validation.
+ return moWaitingForTargets||(moHolding&&moMode!=int(moorders::Patrol));
+}
 static void moOrdersPublish(){
  if(!sh)return;moPreview.match=match;moPreview.tick=sampleClock(sh);double scale=0;if(read(0xB0CD48,&scale,8)&&std::isfinite(scale)&&scale>0&&scale<=1)moPreview.zScale=scale;
  InterlockedIncrement(&sh->moOrdersPreviewSeq);MemoryBarrier();sh->moOrdersPreview=moPreview;MemoryBarrier();InterlockedIncrement(&sh->moOrdersPreviewSeq);notifyHost();

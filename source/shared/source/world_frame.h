@@ -184,7 +184,10 @@ inline void mark(std::array<uint64_t,64>&bits,size_t at,size_t n){
   bits[at>>6]|=mask;at+=count;n-=count;}
 }
 class Snapshot {
+ static constexpr size_t MaxVisualRepairPages=32;
  std::array<uint32_t,IndexSize> index_{};
+ std::shared_ptr<const Snapshot> visualBase_;
+ size_t addedVisualPages_=0;
  bool sealed_=false,overflow_=false,indexFresh_=true;
  bool capacityFailure(){overflow_=true;++counters.overflows;return false;}
  // Optionally report whether this page was already present, so capture
@@ -246,24 +249,30 @@ public:
   swap(key,other.key);swap(counters,other.counters);pages.swap(other.pages);
   swap(catalogue,other.catalogue);
   controlSource.swap(other.controlSource);
+  visualBase_.swap(other.visualBase_);
+  swap(addedVisualPages_,other.addedVisualPages_);
   swap(visualFrame,other.visualFrame);swap(visualTick,other.visualTick);
   swap(visualSerial,other.visualSerial);
  }
- void reset(const Key&next){controlSource.reset();visualFrame=-1;visualTick=0;visualSerial=0;key=next;counters={};catalogue={};pages.clear();index_.fill(0);indexFresh_=true;sealed_=overflow_=false;}
+ void reset(const Key&next){controlSource.reset();visualBase_.reset();addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;key=next;counters={};catalogue={};pages.clear();index_.fill(0);indexFresh_=true;sealed_=overflow_=false;}
  // No page buffer or key-index contents can become command authority on a
  // HostDisplayOnly Key. Defer clearing the large lookup until the next page add.
  void resetBoundary(const Key&next){
-  controlSource.reset();visualFrame=-1;visualTick=0;visualSerial=0;
+  controlSource.reset();visualBase_.reset();addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;
   key=next;counters={};catalogue={};pages.clear();indexFresh_=false;sealed_=overflow_=false;
  }
  bool sealed()const{return sealed_;}bool overflow()const{return overflow_;}
  bool seal(){sealed_=true;return !overflow_;}
+ size_t pageCount()const{return visualBase_?visualBase_->pages.size()+addedVisualPages_:pages.size();}
  const Page*find(uint32_t address)const{
-  if(!indexFresh_)return nullptr; // Never examine stale page indices after zero reset.
-  uint32_t slot=bucket(address);
-  for(uint32_t count=0;count<IndexSize;++count,slot=(slot+1)&(IndexSize-1)){
-   const uint32_t i=index_[slot];if(!i)return nullptr;if(pages[i-1].address==address)return &pages[i-1];}
-  return nullptr;
+  if(indexFresh_){
+   uint32_t slot=bucket(address);
+   for(uint32_t count=0;count<IndexSize;++count){
+    const uint32_t i=index_[slot];if(!i)break;
+    if(pages[i-1].address==address)return &pages[i-1];slot=(slot+1)&(IndexSize-1);
+   }
+  }
+  return visualBase_?visualBase_->find(address):nullptr;
  }
  bool read(uint32_t address,void*out,size_t n)const{
   if(!sealed_||!out||!range(address,n))return false;
@@ -418,6 +427,28 @@ public:
   if(!source||source.get()==this||source->controlSource||!source->sealed()||source->overflow())return false;
   if(!import(source->key,source->counters,source->pages.data(),source->pages.size()))return false;
   controlSource=source;sealed_=false;return true;
+ }
+ // Keep one immutable base and at most 32 repaired pages. Repeated repairs
+ // copy the small overlay instead of growing a lookup chain or copying the world.
+ bool extendVisualCoverage(const std::shared_ptr<const Snapshot>&source){
+  if(!source||source.get()==this||source->visualBase_.get()==this||!source->controlSource||
+     !boundaryOnlySource(source->key)||!source->sealed()||source->overflow())return false;
+  const bool patched=bool(source->visualBase_);
+  if(!import(source->key,source->counters,source->pages.data(),patched?source->pages.size():0))return false;
+  visualBase_=patched?source->visualBase_:source;
+  addedVisualPages_=source->addedVisualPages_;controlSource=source->controlSource;sealed_=false;return true;
+ }
+ bool applyVisualPage(uint32_t base,const std::array<uint8_t,PageSize>&bytes){
+  if(sealed_||overflow_||!visualBase_||pages.size()==MaxVisualRepairPages||(base&(PageSize-1))||!range(base,PageSize))return false;
+  const Page*prior=find(base);
+  if(prior?prior->full:pageCount()>=MaxPages)return false;
+  // The newly readable page must agree with bytes already observed on a
+  // partial page. A change requires a fresh graph, even on a paused frame.
+  if(prior)for(size_t n=0;n<PageSize;++n)
+   if((prior->valid[n>>6]&(uint64_t(1)<<(n&63)))&&prior->bytes[n]!=bytes[n])return false;
+  Page*page=add(base);if(!page)return false;
+  if(!prior)++addedVisualPages_;
+  page->full=1;page->bytes=bytes;return true;
  }
 };
 using Token=std::shared_ptr<const Snapshot>;
