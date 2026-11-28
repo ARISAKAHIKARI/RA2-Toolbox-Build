@@ -72,17 +72,20 @@ class NativePassengerDirectory {
  uint32_t pointers_[Capacity]{};
  NativePassengerLink links_[Capacity]{};
 public:
- template<class Read>NativePassengerView capture(uint32_t items,int count,Read read){
+ template<class Read,class CarrierRead>NativePassengerView capture(uint32_t items,int count,Read read,CarrierRead carrierRead){
   if(count<0||count>Capacity)return {};
   if(count&&(!items||!read(items,pointers_,size_t(count)*sizeof(uint32_t))))return {};
   int loaded=0;
   for(int n=0;n<count;++n){
    const uint32_t p=pointers_[n];if(!p)continue;
    uint32_t carrier=0;
-   if(p<0x10000||p>0x7ffffedfu||!read(p+0x11C,&carrier,sizeof carrier))return {};
+   if(p<0x10000||p>0x7ffffedfu||!carrierRead(p,carrier))return {};
    if(carrier)links_[loaded++]={p,carrier};
   }
   return {links_,loaded};
+ }
+ template<class Read>NativePassengerView capture(uint32_t items,int count,Read read){
+  return capture(items,count,read,[&](uint32_t p,uint32_t&carrier){return read(p+0x11C,&carrier,sizeof carrier);});
  }
 };
 // A bounded, target-keyed observation for ONE pure planning pass. It is

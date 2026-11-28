@@ -554,7 +554,7 @@ static void watchEjections(uint32_t house,int frame){
  pendingIndex.clear();int pendingCount=0,observed=0;
  const auto collect=[&]()->bool{
  Vec inf{};if(!sampleRoster(0xA83DE8,inf))return false;
- const auto passengers=nativePassengerView(inf);
+ const auto passengers=nativePassengerView(inf,true);
  for(int j=0;j<passengerRosterCount(passengers,inf);++j){
   const uint32_t p=passengerRosterPointer(passengers,inf,j);if(!p||!worldObjects.contains(p))continue;
   uint32_t owner=0,carrier=0;

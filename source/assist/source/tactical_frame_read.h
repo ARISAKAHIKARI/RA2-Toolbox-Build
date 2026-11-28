@@ -12,7 +12,7 @@ static bool sampleRoster(uint32_t address,Vec&out,int limit=16384){
 // Standalone model/legacy fixtures retain the ordinary scoped item reader.
 #ifndef ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE
 static NativeRosterView nativeRosterView(const Vec&,NativeRosterGroup=NativeRosterGroup::All){return {};}
-static NativePassengerView nativePassengerView(const Vec&){return {};}
+static NativePassengerView nativePassengerView(const Vec&,bool=false){return {};}
 #endif
 static uint32_t rosterPointer(const NativeRosterView& view,const Vec& roster,int ordinal){
  return view?view.pointers[view.ordinal(ordinal)]:item(roster,ordinal);

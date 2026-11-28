@@ -43,10 +43,10 @@ struct SampleReadScope {
 static bool sampleRoster(uint32_t,Vec&out){out.count=int(infantry.size());return true;}
 static uint32_t item(Vec,int at){return infantry.at(size_t(at));}
 // Extracted collector fixtures retain their scoped roster reader.
-static assist::NativePassengerView nativePassengerView(const Vec&){return {};}
+static assist::NativePassengerView nativePassengerView(const Vec&,bool=false){return {};}
 static int passengerRosterCount(const assist::NativePassengerView&v,const Vec&r){return v?v.count:r.count;}
 static uint32_t passengerRosterPointer(const assist::NativePassengerView&v,const Vec&r,int n){return v?v.links[n].pointer:item(r,n);}
-static uint32_t passengerRosterCarrier(const assist::NativePassengerView&v,uint32_t p,int n){return v?v.links[n].carrier:(p?get<uint32_t>(p+0x11C):0);}
+// watchEjections uses the checked reader on its fallback path; no get stub needed.
 
 static bool nativeMember(uint32_t p){return worldObjects.contains(p);}
 namespace featuretypes{enum Feature{EscapePassenger,EscapeTransport};}

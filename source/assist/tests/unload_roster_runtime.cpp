@@ -10,6 +10,7 @@
 #include <algorithm>
 #include "../source/native_orders.h"
 #include "../source/unload_policy.h"
+#include "../source/object_index.h"
 using namespace assist;
 using DWORD=uint32_t;
 constexpr uint32_t SmartUnloadOrders=16384;
@@ -32,8 +33,9 @@ struct SampleReadScope {
  bool complete()const{return sampleComplete;}
 };
 static bool sampleRoster(uint32_t at,Vec& out){out=vec(at);return out.count>=0;}
+template<class T>static T get(uint32_t at);
 // Extracted collector fixtures retain their scoped roster reader.
-static assist::NativePassengerView nativePassengerView(const Vec&){return {};}
+static assist::NativePassengerView nativePassengerView(const Vec&,bool=false){return {};}
 static int passengerRosterCount(const assist::NativePassengerView&v,const Vec&r){return v?v.count:r.count;}
 static uint32_t passengerRosterPointer(const assist::NativePassengerView&v,const Vec&r,int n){return v?v.links[n].pointer:item(r,n);}
 static uint32_t passengerRosterCarrier(const assist::NativePassengerView&v,uint32_t p,int n){return v?v.links[n].carrier:(p?get<uint32_t>(p+0x11C):0);}

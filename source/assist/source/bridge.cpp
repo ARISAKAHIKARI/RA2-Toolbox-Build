@@ -278,9 +278,16 @@ static NativeRosterView nativeRosterView(const Vec& all,NativeRosterGroup group=
  auto full=nativeRosterDirectory.view(match,lastHouse,snap.frame,all.items,all.count,readLiveWorld);
  return nativeRosterDirectory.select(full,group,[](uint32_t p){return kind(p);});
 }
-static NativePassengerView nativePassengerView(const Vec& infantry){
+static NativePassengerView nativePassengerView(const Vec& infantry,bool checked=false){
  if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return {};
- return nativePassengerDirectory.capture(infantry.items,infantry.count,readLiveWorld);
+ // Match each old consumer's read domain. History and explicit Ctrl+D
+ // already used direct carrier reads under the Runtime fault boundary.
+ // Do not replace those cheap loads with one RPM syscall per infantry.
+ return nativePassengerDirectory.capture(infantry.items,infantry.count,readLiveWorld,
+  [=](uint32_t p,uint32_t&carrier){
+   if(checked)return readLiveWorld(p+0x11C,&carrier,sizeof carrier);
+   carrier=get<uint32_t>(p+0x11C);return true;
+  });
 }
 // tactical_frame_read.h supplies a no-directory fallback for standalone fixtures.
 #define ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE 1

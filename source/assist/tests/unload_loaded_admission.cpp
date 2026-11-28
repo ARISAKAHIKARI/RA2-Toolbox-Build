@@ -56,7 +56,7 @@ struct SampleReadScope {
 static int infantryScans=0;
 static bool sampleRoster(uint32_t address,Vec&out){++infantryScans;out=vec(address);return out.count>=0;}
 // Extracted collector fixtures retain their scoped roster reader.
-static assist::NativePassengerView nativePassengerView(const Vec&){return {};}
+static assist::NativePassengerView nativePassengerView(const Vec&,bool=false){return {};}
 static int passengerRosterCount(const assist::NativePassengerView&v,const Vec&r){return v?v.count:r.count;}
 static uint32_t passengerRosterPointer(const assist::NativePassengerView&v,const Vec&r,int n){return v?v.links[n].pointer:item(r,n);}
 static uint32_t passengerRosterCarrier(const assist::NativePassengerView&v,uint32_t p,int n){return v?v.links[n].carrier:(p?get<uint32_t>(p+0x11C):0);}
