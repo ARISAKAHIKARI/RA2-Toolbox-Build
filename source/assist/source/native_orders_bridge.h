@@ -139,6 +139,7 @@ static void observeUnloadRoster(uint32_t house,int frame,DWORD now){
  int stagedCount=recentPassengerCount;
  const auto collect=[&]()->bool{
  Vec inf{};if(!sampleRoster(0xA83DE8,inf))return false;
+ const auto passengers=nativePassengerView(inf);
  std::memcpy(staged,recentPassengers,sizeof(RecentPassenger)*stagedCount);
  for(int n=0;n<stagedCount;){auto&r=staged[n];
   const bool expired=DWORD(now-r.tick)>1500||frame<r.frame;
@@ -150,7 +151,7 @@ static void observeUnloadRoster(uint32_t house,int frame,DWORD now){
  }
  static unloadpolicy::RosterLookup<nativeorders::MaxPassengers> history;history.clear();
  for(int n=0;n<stagedCount;++n)history.add(staged[n].p,n);
- for(int n=0;n<inf.count;++n){uint32_t p=item(inf,n);if(!p)continue;uint32_t carrier=get<uint32_t>(p+0x11C);
+ for(int n=0;n<passengerRosterCount(passengers,inf);++n){uint32_t p=passengerRosterPointer(passengers,inf,n);if(!p)continue;uint32_t carrier=passengerRosterCarrier(passengers,p,n);
   // Normal loaded passengers must be remembered too. 0x83 is an
   // exceptional vehicle state used by EjectAssist; requiring it here
   // left ordinary Ctrl+D with no pre-ejection passenger history.
@@ -202,21 +203,28 @@ static UnloadRosterEntry unloadRoster[nativeorders::MaxPassengers*3];static Unlo
 static bool buildUnloadAdmissionRoster(uint32_t house){
  unloadRosterCount=0;
  const auto collect=[&]()->bool{
- Vec inf{};if(!sampleRoster(0xA83DE8,inf))return false;
- for(int n=0;n<inf.count&&unloadRosterCount<nativeorders::MaxPassengers;++n){uint32_t p=item(inf,n),carrier=p?get<uint32_t>(p+0x11C):0;
-  if(!carrier||!worldObjects.contains(carrier)||queuedUnload.find(carrier,get<uint32_t>(carrier+0x10))<0||!unloadPassengerEligible(p,house)||!featureObjectAllowed(featuretypes::UnloadPassenger,p))continue;
-  unloadRoster[unloadRosterCount++]={carrier,p,get<uint32_t>(p+0x10),manualVersions.get(get<uint32_t>(p+0x10)),-1};
- }
- // A click-scoped frozen cohort owns this carrier's initial passengers.
- // Do not enroll other occupants that arrived AFTER Ctrl+D was accepted.
+ // A click-scoped frozen cohort owns the carrier's initial passengers.
+ // Determine coverage before touching the live infantry vector. The native
+ // cargo chain and frozen UID/manual-token checks still run at admission.
  static unloadpolicy::RosterLookup<nativeorders::MaxPassengers> frozenCarriers;frozenCarriers.clear();
  for(int n=0;n<frozenUnloadCount;++n){const auto&r=frozenUnloadPassengers[n];
   if(queuedUnload.find(r.carrier,r.carrierID)>=0)frozenCarriers.add(r.carrier,n);
  }
- int kept=0;
- for(int n=0;n<unloadRosterCount;++n)if(frozenCarriers.find(unloadRoster[n].carrier)<0)
-  unloadRoster[kept++]=unloadRoster[n];
- unloadRosterCount=kept;
+ bool discover=!runtimeDirectActions||!queuedUnload.count;
+ for(int n=0;!discover&&n<queuedUnload.count;++n)
+  discover=frozenCarriers.find(queuedUnload.carriers[n].pointer)<0;
+ if(discover){
+  Vec inf{};if(!sampleRoster(0xA83DE8,inf))return false;
+  const auto passengers=nativePassengerView(inf);
+  for(int n=0;n<passengerRosterCount(passengers,inf)&&unloadRosterCount<nativeorders::MaxPassengers;++n){
+   uint32_t p=passengerRosterPointer(passengers,inf,n),carrier=passengerRosterCarrier(passengers,p,n);
+   if(!carrier||frozenCarriers.find(carrier)>=0||!worldObjects.contains(carrier)||
+      queuedUnload.find(carrier,get<uint32_t>(carrier+0x10))<0||!unloadPassengerEligible(p,house)||
+      !featureObjectAllowed(featuretypes::UnloadPassenger,p))continue;
+   const uint32_t id=get<uint32_t>(p+0x10);
+   unloadRoster[unloadRosterCount++]={carrier,p,id,manualVersions.get(id),-1};
+  }
+ }
  for(int n=0;n<recentPassengerCount&&unloadRosterCount<nativeorders::MaxPassengers*3;++n){const auto&r=recentPassengers[n];
   if(frozenCarriers.find(r.carrier)<0&&queuedUnload.find(r.carrier,r.carrierID)>=0)
    unloadRoster[unloadRosterCount++]={r.carrier,r.p,r.id,r.token,n};
@@ -432,13 +440,14 @@ static int smartUnload(uint32_t house,bool candidateOnly=false){
  if(count&&!candidateOnly){
   const auto capture=[&](SampleReadScope* sample)->bool{
    Vec inf{};if(!sampleRoster(0xA83DE8,inf))return false;
+   const auto passengers=nativePassengerView(inf);
    static RecentPassenger staged[nativeorders::MaxPassengers];
    int stagedCount=recentPassengerCount;
    std::memcpy(staged,recentPassengers,sizeof(RecentPassenger)*stagedCount);
    static unloadpolicy::RosterLookup<nativeorders::MaxPassengers> tracked;tracked.clear();
    for(int n=0;n<stagedCount;++n)tracked.add(staged[n].p,n);
-   for(int n=0;n<inf.count;++n){uint32_t q=item(inf,n);if(!q)continue;
-   uint32_t carrier=get<uint32_t>(q+0x11C);
+   for(int n=0;n<passengerRosterCount(passengers,inf);++n){uint32_t q=passengerRosterPointer(passengers,inf,n);if(!q)continue;
+   uint32_t carrier=passengerRosterCarrier(passengers,q,n);
    if(selected.find(carrier)<0||!unloadPassengerEligible(q,house)||!featureObjectAllowed(featuretypes::UnloadPassenger,q))continue;
    const uint32_t id=get<uint32_t>(q+0x10),carrierID=get<uint32_t>(carrier+0x10);
    int at=tracked.find(q);
@@ -545,11 +554,14 @@ static void watchEjections(uint32_t house,int frame){
  pendingIndex.clear();int pendingCount=0,observed=0;
  const auto collect=[&]()->bool{
  Vec inf{};if(!sampleRoster(0xA83DE8,inf))return false;
- for(int j=0;j<inf.count;++j){
-  const uint32_t p=item(inf,j);if(!p||!worldObjects.contains(p))continue;
+ const auto passengers=nativePassengerView(inf);
+ for(int j=0;j<passengerRosterCount(passengers,inf);++j){
+  const uint32_t p=passengerRosterPointer(passengers,inf,j);if(!p||!worldObjects.contains(p))continue;
   uint32_t owner=0,carrier=0;
   // No default-zero owner/carrier can justify a new ejection ticket.
-  if(!read(p+0x21C,&owner,sizeof owner)||!read(p+0x11C,&carrier,sizeof carrier))continue;
+  if(!read(p+0x21C,&owner,sizeof owner))continue;
+  if(passengers)carrier=passengers.links[j].carrier;
+  else if(!read(p+0x11C,&carrier,sizeof carrier))continue;
   if(owner!=house||!carrier||!nativeMember(carrier)||
      !featureObjectAllowed(featuretypes::EscapePassenger,p))continue;
   uint32_t transportVT=0,carrierID=0,carrierOwner=0,carrierType=0;int carrierHP=0;

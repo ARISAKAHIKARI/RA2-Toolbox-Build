@@ -32,6 +32,12 @@ struct SampleReadScope {
  bool complete()const{return sampleComplete;}
 };
 static bool sampleRoster(uint32_t at,Vec& out){out=vec(at);return out.count>=0;}
+// Extracted collector fixtures retain their scoped roster reader.
+static assist::NativePassengerView nativePassengerView(const Vec&){return {};}
+static int passengerRosterCount(const assist::NativePassengerView&v,const Vec&r){return v?v.count:r.count;}
+static uint32_t passengerRosterPointer(const assist::NativePassengerView&v,const Vec&r,int n){return v?v.links[n].pointer:item(r,n);}
+static uint32_t passengerRosterCarrier(const assist::NativePassengerView&v,uint32_t p,int n){return v?v.links[n].carrier:(p?get<uint32_t>(p+0x11C):0);}
+
 
 static Object* object(uint32_t p){auto at=objects.find(p);return at==objects.end()?nullptr:&at->second;}
 template<class T>static T get(uint32_t at){uint32_t p=at&~0xFFFu;auto*o=object(p);if(!o)return T{};switch(at-p){case 0x10:return T(o->id);case 0x11C:return T(o->carrier);case 0x21C:return T(o->owner);case 0x83:return T(o->selected);default:throw std::runtime_error("unexpected field");}}

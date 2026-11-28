@@ -133,6 +133,7 @@ static uint8_t techAllowed[MaxTypes];static bool enhancementChangedCatalogue=fal
 static uint32_t typePointers[MaxTypes];
 static ManualVersions manualVersions;static ObjectIndexView worldObjects;static int indexedFrame=-1,indexedCount=-1;static uint32_t indexedItems;
 static NativeRosterDirectory nativeRosterDirectory;
+static NativePassengerDirectory nativePassengerDirectory;
 // Reuse the mandatory world-index traversal for global magnetron discovery.
 // Input and planning still revalidate identities and native eligibility.
 static int globalVehicleCandidateCount=0;static uint32_t globalVehicleCandidates[16384]{};static bool indexedGlobalVehicles=false;static uint32_t indexedVehicleHouse=0;
@@ -276,6 +277,10 @@ static NativeRosterView nativeRosterView(const Vec& all,NativeRosterGroup group=
  if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return {};
  auto full=nativeRosterDirectory.view(match,lastHouse,snap.frame,all.items,all.count,readLiveWorld);
  return nativeRosterDirectory.select(full,group,[](uint32_t p){return kind(p);});
+}
+static NativePassengerView nativePassengerView(const Vec& infantry){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return {};
+ return nativePassengerDirectory.capture(infantry.items,infantry.count,readLiveWorld);
 }
 // tactical_frame_read.h supplies a no-directory fallback for standalone fixtures.
 #define ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE 1

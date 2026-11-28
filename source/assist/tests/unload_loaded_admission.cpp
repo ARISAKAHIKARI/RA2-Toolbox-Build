@@ -53,7 +53,14 @@ struct SampleReadScope {
  explicit operator bool() const{return true;}
  bool complete() const{return sampleComplete;}
 };
-static bool sampleRoster(uint32_t address,Vec&out){out=vec(address);return out.count>=0;}
+static int infantryScans=0;
+static bool sampleRoster(uint32_t address,Vec&out){++infantryScans;out=vec(address);return out.count>=0;}
+// Extracted collector fixtures retain their scoped roster reader.
+static assist::NativePassengerView nativePassengerView(const Vec&){return {};}
+static int passengerRosterCount(const assist::NativePassengerView&v,const Vec&r){return v?v.count:r.count;}
+static uint32_t passengerRosterPointer(const assist::NativePassengerView&v,const Vec&r,int n){return v?v.links[n].pointer:item(r,n);}
+static uint32_t passengerRosterCarrier(const assist::NativePassengerView&v,uint32_t p,int n){return v?v.links[n].carrier:(p?get<uint32_t>(p+0x11C):0);}
+
 
 static unloadadmission::Queue queuedUnload;
 struct RecentPassenger {uint32_t p,id,carrier,carrierID,carrierType,token,tick;int frame;};
@@ -91,6 +98,10 @@ int main(){try{
  sampleComplete=true;
  check(buildUnloadAdmissionRoster(1)&&unloadRosterCount==1,
        "next complete sample restores passenger admission");
+ reset();check(smartUnload(1)==1&&frozenUnloadCount==1,"freeze before native discovery skip");
+ runtimeDirectActions=true;infantryScans=0;
+ check(buildUnloadAdmissionRoster(1)&&unloadRosterCount==1&&infantryScans==0,"frozen cohort needs no infantry scan");
+ runtimeDirectActions=false;
 #endif
  reset();check(!own(passenger,1),"production own must reject loaded off-map passenger");buildUnloadAdmissionRoster(1);check(smartUnloadNow(1,transport)==1,"loaded carrier admission");check(unloadCount==1,"loaded passenger lost before Deploy");check(deployments==1&&unloadPassengers[0].id==11&&unloadPassengers[0].carrier==transport,"job must exist before unload");
  reset();objects[transport].passengers=0;objects[passenger].carrier=0;objects[passenger].limbo=false;objects[passenger].onMap=true;recentPassengers[0]={passenger,11,transport,10,44,0,1000,10};recentPassengerCount=1;buildUnloadAdmissionRoster(1);check(smartUnloadNow(1,transport)==1&&unloadCount==1&&deployments==0,"native-first history must still enrol");

@@ -58,6 +58,33 @@ public:
   return {pointers_,ids_,groupCounts_[at],groups_[at]};
  }
 };
+// Fresh projection of the actual InfantryClass array, not the Techno array:
+// loaded/limbo infantry can have different membership in the two lists.
+// The caller owns a pure observation pass. Never reuse carrier links after
+// a native command. A failed read leaves the previous result unpublished.
+struct NativePassengerLink {uint32_t pointer,carrier;};
+struct NativePassengerView {
+ const NativePassengerLink* links=nullptr;int count=0;
+ explicit operator bool()const{return links!=nullptr;}
+};
+class NativePassengerDirectory {
+ static constexpr int Capacity=16384;
+ uint32_t pointers_[Capacity]{};
+ NativePassengerLink links_[Capacity]{};
+public:
+ template<class Read>NativePassengerView capture(uint32_t items,int count,Read read){
+  if(count<0||count>Capacity)return {};
+  if(count&&(!items||!read(items,pointers_,size_t(count)*sizeof(uint32_t))))return {};
+  int loaded=0;
+  for(int n=0;n<count;++n){
+   const uint32_t p=pointers_[n];if(!p)continue;
+   uint32_t carrier=0;
+   if(p<0x10000||p>0x7ffffedfu||!read(p+0x11C,&carrier,sizeof carrier))return {};
+   if(carrier)links_[loaded++]={p,carrier};
+  }
+  return {links_,loaded};
+ }
+};
 // A bounded, target-keyed observation for ONE pure planning pass. It is
 // intentionally not an execution-capacity cache: callers must not carry it
 // across engine calls or order submission. Preserve native roster order.

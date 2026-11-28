@@ -12,8 +12,19 @@ static bool sampleRoster(uint32_t address,Vec&out,int limit=16384){
 // Standalone model/legacy fixtures retain the ordinary scoped item reader.
 #ifndef ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE
 static NativeRosterView nativeRosterView(const Vec&,NativeRosterGroup=NativeRosterGroup::All){return {};}
+static NativePassengerView nativePassengerView(const Vec&){return {};}
 #endif
 static uint32_t rosterPointer(const NativeRosterView& view,const Vec& roster,int ordinal){
  return view?view.pointers[view.ordinal(ordinal)]:item(roster,ordinal);
 }
 static int rosterCount(const NativeRosterView& view,const Vec& roster){return view?view.count:roster.count;}
+
+// Native consumers share the loaded-infantry observation API. The fallback
+// retains the exact scoped reader semantics, including missing-page handling.
+static int passengerRosterCount(const NativePassengerView& view,const Vec& roster){return view?view.count:roster.count;}
+static uint32_t passengerRosterPointer(const NativePassengerView& view,const Vec& roster,int ordinal){
+ return view?view.links[ordinal].pointer:item(roster,ordinal);
+}
+static uint32_t passengerRosterCarrier(const NativePassengerView& view,uint32_t pointer,int ordinal){
+ return view?view.links[ordinal].carrier:(pointer?get<uint32_t>(pointer+0x11C):0);
+}

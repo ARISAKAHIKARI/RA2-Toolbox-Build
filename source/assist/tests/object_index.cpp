@@ -39,4 +39,22 @@ static void entryPlanningTests(){
  assert(!index->add(1,100,100));index->seal();
  r=index->range(1);assert(r.last-r.first==5462);
 }
-int main(){directoryTests();entryPlanningTests();auto index=std::make_unique<assist::ObjectIndex>();for(unsigned i=1;i<16000;++i)index->add(0x10000+i*16,i);for(unsigned i=1;i<16000;++i){assert(index->contains(0x10000+i*16));assert(index->byId(i)==0x10000+i*16);}assert(!index->contains(0x100));index->clear();assert(!index->byId(50));index->add(0x30000,77,3);assert(index->contains(0x30000)&&index->byId(77)==3);index->add(0x30000,77,9);assert(index->byId(77)==9);index->epoch=0xFFFFFFFFu;index->clear();assert(index->epoch==1&&!index->contains(0x30000)&&!index->byId(77));index->add(0x30000,77);assert(index->byId(77)==0x30000);assist::ManualVersions v;v.change(100);v.change(100+8192);assert(v.get(100)==1&&v.get(100+8192)==1);v.change(100);assert(v.get(100)==2&&v.get(100+8192)==1);}
+static void passengerDirectoryTests(){
+ auto directory=std::make_unique<assist::NativePassengerDirectory>();
+ uint32_t raw[]={0x10000,0x20000,0,0x30000};
+ uint32_t carriers[]={0x40000,0,0x50000};int reads=0;bool fail=false;
+ auto read=[&](uint32_t at,void*out,size_t n){
+  ++reads;if(at==0x90000&&n==sizeof raw){std::memcpy(out,raw,n);return true;}
+  if(fail&&at==0x30000+0x11C)return false;
+  for(unsigned i=0;i<3;++i)if(at==(i+1)*0x10000+0x11C&&n==4){std::memcpy(out,&carriers[i],4);return true;}
+  return false;
+ };
+ auto view=directory->capture(0x90000,4,read);
+ assert(view&&view.count==2&&view.links[0].pointer==0x10000&&view.links[1].carrier==0x50000&&reads==4);
+ carriers[0]=0;carriers[1]=0x60000;view=directory->capture(0x90000,4,read);
+ assert(view&&view.count==2&&view.links[0].pointer==0x20000&&view.links[0].carrier==0x60000);
+ fail=true;assert(!directory->capture(0x90000,4,read));
+ assert(directory->capture(0,0,read).count==0);
+ assert(!directory->capture(0,16385,read));
+}
+int main(){directoryTests();entryPlanningTests();passengerDirectoryTests();auto index=std::make_unique<assist::ObjectIndex>();for(unsigned i=1;i<16000;++i)index->add(0x10000+i*16,i);for(unsigned i=1;i<16000;++i){assert(index->contains(0x10000+i*16));assert(index->byId(i)==0x10000+i*16);}assert(!index->contains(0x100));index->clear();assert(!index->byId(50));index->add(0x30000,77,3);assert(index->contains(0x30000)&&index->byId(77)==3);index->add(0x30000,77,9);assert(index->byId(77)==9);index->epoch=0xFFFFFFFFu;index->clear();assert(index->epoch==1&&!index->contains(0x30000)&&!index->byId(77));index->add(0x30000,77);assert(index->byId(77)==0x30000);assist::ManualVersions v;v.change(100);v.change(100+8192);assert(v.get(100)==1&&v.get(100+8192)==1);v.change(100);assert(v.get(100)==2&&v.get(100+8192)==1);}
