@@ -1,0 +1,26 @@
+name: Verify primary shortcut layout 04ac5b6
+on:
+  push:
+    branches: [verify/shortcut-layout-04ac5b6]
+    paths: ['.github/workflows/verify-shortcut-layout-04ac5b6.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 04ac5b6a82c304b745ca313d1841341d77f8868c
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check exact source and frontend regressions
+        run: |
+          test "$(git rev-parse HEAD)" = "04ac5b6a82c304b745ca313d1841341d77f8868c"
+          node --check source/suite/frontend/app.js
+          for test in source/suite/tests/*.mjs; do
+            echo "$test"
+            node "$test"
+          done
