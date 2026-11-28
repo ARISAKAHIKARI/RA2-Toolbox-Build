@@ -42,4 +42,12 @@ int main(){
  for(uint32_t id:keys)assert(collisions.find(id)>=0&&!collisions.canIssue(id,1));
  collisions.begin(44,2);
  for(uint32_t id:keys)assert(collisions.record(id,1,Owner::Generic));
+ LeaseArbiter<4> leases;Lease superseded;
+ assert(leases.record(42,100,20,0x10000,0,Owner::Scatter,40));
+ assert(leases.record(42,101,20,0x10000,0,Owner::Unload,41,&superseded));
+ assert(superseded.owner==Owner::Scatter&&superseded.serial==40);
+ assert(!leases.canIssue(42,102,20,0x10000,0,Owner::Scatter));
+ assert(leases.record(42,100,21,0x11000,0,Owner::Dodge,42));
+ assert(!leases.canIssue(42,101,21,0x11000,0,Owner::Unload));
+ assert(leases.canIssue(42,102,20,0x10000,1,Owner::Scatter));
 }

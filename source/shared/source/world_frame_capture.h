@@ -162,20 +162,28 @@ template<class Read>class CaptureGraph {
     block(value<uint32_t>(factory+88),0x6C8);
    }
  }
- void type(uint32_t p){
-  if(!working()||p<0x10000||!scratch_->types.insert(p).second)return;block(p,0x2000);auxiliary(value<uint32_t>(p+0x60),128);
-  if(demand_&Ore){auto&docks=scratch_->docks;if(vector(p+0x3E8,256,docks))for(uint32_t dock:docks)block(dock,0x2000);}
-  if(!(demand_&Combat))return;
+ void weaponDependencies(uint32_t p){
   for(unsigned slot=0;slot<18;++slot)for(uint32_t base:{0x898u,0xA94u}){
    if(!working())return;
    const uint32_t weapon=value<uint32_t>(p+base+slot*28);if(weapon<0x10000||!scratch_->small.insert(weapon).second)continue;
    block(weapon,0x200);auxiliary(value<uint32_t>(weapon+0xA0),0x400);auxiliary(value<uint32_t>(weapon+0xAC),0x200);
   }
  }
+ void type(uint32_t p){
+  if(!working()||p<0x10000||!scratch_->types.insert(p).second)return;block(p,0x2000);auxiliary(value<uint32_t>(p+0x60),128);
+  if(demand_&Ore){auto&docks=scratch_->docks;if(vector(p+0x3E8,256,docks))for(uint32_t dock:docks)block(dock,0x2000);}
+  if(demand_&Combat)weaponDependencies(p);
+ }
  void actor(uint32_t p){
   block(p,0x800);const uint32_t vt=value<uint32_t>(p);
   const int kind=vt==0x7F5C70?2:vt==0x7EB058?1:vt==0x7E3EBC?3:vt==0x7E22A4?0:-1;
-  if(kind<0)return;type(value<uint32_t>(p+(kind==3?0x520:kind==1?0x6C0:0x6C4)));house(value<uint32_t>(p+0x21C));
+  if(kind<0)return;
+  const uint32_t actorType=value<uint32_t>(p+(kind==3?0x520:kind==1?0x6C0:0x6C4));
+  type(actorType);house(value<uint32_t>(p+0x21C));
+  // Watch classifies loaded units' weapon warheads without building the
+  // full combat graph or adding work to Runtime command capture.
+  if(frame_.controlSource&&(demand_&Passengers)&&!(demand_&Combat)&&kind!=3&&
+     actorType>=0x10000&&value<uint32_t>(p+0x11C)>=0x10000)weaponDependencies(actorType);
   // A visual publication must include the native disguise as well as the
   // real type. Main-view replacement needs BOTH bounds from the same epoch.
   if((demand_&Visual)&&(kind==1||kind==2)&&value<uint8_t>(p+0x1D8)){

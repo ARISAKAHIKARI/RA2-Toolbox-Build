@@ -4,6 +4,7 @@
 #include "../../shared/source/world_frame_capture.h"
 #include "../../shared/source/world_frame_catalogue.h"
 #include "../../shared/source/world_frame_visual.h"
+#include "../../external_reader/source/watch_view.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -60,8 +61,9 @@ static void setup(){
 }
 // One actual producer capture per simulated logic frame. Consumers use the
 // real shared-memory client to acquire the exact publication subsequently.
-static void publish(uint32_t omittedPage=0,bool failedPage=false){
- CHECK(!externalReader.worldFrameActive());configureDemand();
+static void publish(uint32_t omittedPage=0,bool failedPage=false,uint32_t demand=0){
+ CHECK(!externalReader.worldFrameActive());
+ if(demand)externalReader.setWorldDemand(demand);else configureDemand();
  // Keep the lease alive without making a fresh visual capture from the
  // previous publication just before this test injects a missing page.
  const auto client=worldframe::acquireClient(externalReader.pid(),externalReader.generation());
@@ -181,5 +183,18 @@ int main(){
   extra.passengerBubbles=false;extra.dangerPassengers=false;configureDemand();CHECK(externalReader.worldDemand()==(worldframe::Base|worldframe::HostVisualBase));CHECK(worldframe::runtimeDemand(externalReader.worldDemand())==worldframe::Base);CHECK(passengerSample(8161,token).empty());zeroLiveReads();
   std::printf("PASS passenger modes: %zu checks; own/hover/always/danger/options/empty/dead/lease; zero live RPM\n",fixture::checks-before);
  }
+ // A stand-alone tracking camera requests Visual | HostVisualPassengers.
+ // Mind-control warheads must work even with all other overlays switched off.
+ constexpr uint32_t watchDemand=worldframe::Visual|worldframe::HostVisualPassengers;
+ memory.put(Carrier+0x21C,fixture::House);memory.put(Carrier+0x114,1);memory.put(Carrier+0x118,Passenger);
+ memory.put(fixture::Weapon+0x144,uint8_t(0));memory.put(fixture::Warhead+0x155,uint8_t(1));
+ fixture::clock=8400;publish(0,false,watchDemand);
+ CHECK(worldframe::runtimeDemand(watchDemand)==worldframe::Base&&token->controlSource&&!token->controlSource->find(fixture::Warhead&~4095u));
+ CHECK(externalReader.beginWorldFrame(match,token));
+ auto read=[](uint32_t p,void*out,size_t n){return externalReader.read(p,out,n);};
+ external::watch::Target focus,expected{Carrier,42};
+ CHECK(external::watch::chooseDanger(read,{},focus)&&focus==expected&&externalReader.worldFrameComplete());
+ externalReader.endWorldFrame();zeroLiveReads();
+ std::puts("PASS watch-only visual graph: local mind-control cargo is recognized from sealed pages without Runtime combat demand");
  std::printf("passenger frame sampling: %zu checks passed\n",fixture::checks);
 }

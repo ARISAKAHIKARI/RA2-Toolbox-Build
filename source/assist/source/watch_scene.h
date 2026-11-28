@@ -22,7 +22,7 @@ template<class Reader,class Assets>class Renderer {
  external::radar::SceneRenderer<Assets> preparer_;
  std::array<external::worldscene::Pipeline,3> scenes_;
  uint32_t controls_=0;bool haveControls_=false;int sourceFrame_=-1;bool reveal_=false;
- worldframe::Token automaticSource_;int automaticFrame_=-1;bool automaticDanger_=false;
+ worldframe::Token automaticSource_;
  external::presentation::Profile profile_;Observation motion_;
  static double clock(){return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 public:
@@ -32,16 +32,17 @@ public:
  bool autoSuppressed=false,revealMap=false,danger=false;int width=800,height=600;uint32_t process=0,epoch=0,sourceTick=0;
  bool sharedSource=false,gpuAttempted=false,gpuUsed=false;
  struct Timings {double sample=0,prepare=0,total=0;std::array<double,3>draw{};std::array<bool,3>attempted{},reused{};bool prepared=false,sampled=false,prepareComplete=false;std::array<bool,3>drawComplete{};
-  enum Failure {None,FrameUnavailable,SceneUnavailable,SceneStale,TerrainUnavailable,AnchorUnavailable,PrepareFailed,DrawFailed,SourceIncomplete,FailureCount};Failure failure=None;} timings;
+  enum Failure {None,FrameUnavailable,SceneUnavailable,SceneStale,TerrainUnavailable,AnchorUnavailable,PrepareFailed,DrawFailed,SourceIncomplete,DangerIncomplete,FailureCount};Failure failure=None;} timings;
  std::array<std::array<int,2>,3> outputSizes{{{{320,256}},{{320,256}},{{320,256}}}};
  Renderer(Reader&r,Assets&a):reader_(r),assets_(a),read_{&r}{}
- void reset(){motion_.reset();preparer_.reset();automaticSource_.reset();automaticFrame_=-1;sourceFrame_=-1;haveControls_=false;automatic={};autoSuppressed=false;for(auto&t:tracks)t={};for(auto&v:views)v={};for(auto&s:scenes_)s.reset();}
+ void reset(){motion_.reset();preparer_.reset();automaticSource_.reset();sourceFrame_=-1;haveControls_=false;automatic={};autoSuppressed=false;for(auto&t:tracks)t={};for(auto&v:views)v={};for(auto&s:scenes_)s.reset();}
  void features(const external::presentation::Profile&p){if(p!=profile_){preparer_.reset();for(auto&s:scenes_)s.reset();for(auto&v:views)v.scene.reset();sourceFrame_=-1;profile_=p;}}
  void syncTracks(uint32_t revision,const std::array<external::watch::Track,3>&next,bool suppressed){if(haveControls_&&controls_==revision)return;std::copy(next.begin(),next.end(),tracks);autoSuppressed=suppressed;controls_=revision;haveControls_=true;}
  bool update(uint32_t now){
   timings={};sharedSource=gpuAttempted=gpuUsed=false;auto failed=[&](typename Timings::Failure reason){timings.failure=reason;return false;};const double started=clock();struct Total {double start;Timings&out;~Total(){out.total=watchpresentation::now()-start;if(!out.sampled)out.sample=out.total;}} total{started,timings};
+  const auto empty=[&]{for(auto&v:views)v={};sourceTick=now;return true;};
   bool wanted=false;for(const auto&t:tracks)wanted|=bool(t);
-  if(!wanted&&(!danger||autoSuppressed)){for(auto&v:views)v={};sourceTick=now;sharedSource=gpuAttempted=gpuUsed=false;return true;}
+  if(!wanted&&(!danger||autoSuppressed)){automatic={};automaticSource_.reset();return empty();}
   auto fresh=[this](uint32_t p,void*out,size_t n){return external::radar::liveRead(reader_,p,out,n);};
   const auto recent=[&](const external::radar::Frame&frame){
    return external::radar::recentMarkers(frame,external::radar::publicationContext(fresh),now+uint32_t(clock()-started));
@@ -62,14 +63,17 @@ public:
    if(!*recoveryScope)return failed(Timings::FrameUnavailable);
   }
   auto proof=[&](uint32_t p,void*out,size_t n){return external::radar::completeFrame(reader_)&&fresh(p,out,n);};
-  bool manual=false;for(auto&t:tracks){bool had=bool(t);external::watch::follow(read_,t,proof);if(had&&!t)autoSuppressed=true;manual|=bool(t);}
-  if(!manual&&!autoSuppressed){
-   const auto source=external::radar::sourceFrame(reader_);int frame=-1;read_(0xA8ED84,&frame,4);
-   if(!source||source!=automaticSource_||frame!=automaticFrame_||danger!=automaticDanger_){automatic=external::watch::choose(read_,{},automatic,danger);automaticSource_=source;automaticFrame_=frame;automaticDanger_=danger;}
-  }else{automatic={};automaticSource_.reset();automaticFrame_=-1;}
-  // With automatic tracking explicitly off/suppressed and no pinned target,
-  // there is no camera to draw. Do not sample/decode a world for empty panels.
-  if(!manual&&(!danger||autoSuppressed)){for(auto&v:views)v={};sourceTick=now;sharedSource=gpuAttempted=gpuUsed=false;return true;}
+  bool manual=false;for(auto&t:tracks){external::watch::follow(read_,t,proof);manual|=bool(t);}
+  if(!manual&&danger&&!autoSuppressed){
+   const auto source=external::radar::sourceFrame(reader_);
+   if(!source||source!=automaticSource_){
+    external::watch::Target next;
+    if(!external::watch::chooseDanger(read_,automatic,next)||!external::radar::completeFrame(reader_))
+     return failed(Timings::DangerIncomplete);
+    automatic=next;automaticSource_=source;
+   }
+  }else{automatic={};automaticSource_.reset();}
+  if(!manual&&!automatic)return empty();
   if(!bank){
    bank=external::radar::sharedScene(reader_,process,epoch,revealMap,now,external::radar::SceneConsumer::Watch,true,profile_.particles,profile_.lasers);
    if(!bank)bank=recoverScene();
@@ -119,7 +123,8 @@ public:
    next.focus=target;next.center=center;next.bounds=data.terrain->geo.bounds;next.zScale=zscale;next.reveal=revealMap;
    double cx=(int64_t(center.x)-center.y)*30./256,cy=(int64_t(center.x)+center.y)*15./256-external::screenHeight(center.z,zscale)+external::camera::anchorY(center.kind);
    if(!next.bounds.clampCamera(cx,cy,Width,Height))continue;next.cameraX=cx;next.cameraY=cy;next.cameraReady=true;
-   next.passengers.clear();next.dangerous=false;if(target)external::passengers::contents(read_,target.pointer,next.passengers,next.dangerous);
+   next.passengers.clear();next.dangerous=bool(automatic)&&target==automatic;
+   if(tracks[i]&&target)external::passengers::contents(read_,target.pointer,next.passengers,next.dangerous);
    // Prepare the shared visible area once for all three cameras. Each camera
    // records the same pass sequence at its own current position; following a
    // fast target never translates pixels or invalidates native terrain pages.

@@ -142,6 +142,10 @@ static void updateDodgeJobs(uint32_t house,int frame,DWORD now,bool candidateOnl
   if(eligible<0&&!candidateOnly){cancelDodge(j.id);continue;}
   if(eligible<=0||(candidateOnly&&!dodgeSource(p,house))){++n;continue;}
   if(j.active){
+   const auto owner=j.receipt.owner==taskarbiter::Owner::Scatter?taskarbiter::Owner::Scatter:taskarbiter::Owner::Dodge;
+   if(owner==taskarbiter::Owner::Scatter&&!actorLeaseArbiter.canIssue(match,frame,j.id,p,j.token,owner)){
+    finishDodge(j,true);++n;continue;
+   }
    int x=0,y=0,queued=0,rotatingStart=0,rotatingDuration=0;uint32_t destination=0;
    short rotatingFlag=0;uint8_t marker=0;
    // Validate all fields before changing a receipt, quiet clock or position.
@@ -160,7 +164,7 @@ static void updateDodgeJobs(uint32_t house,int frame,DWORD now,bool candidateOnl
    }
    if(moved||busy)j.quietFrame=frame;
    j.x=x;j.y=y;
-   actorLeaseArbiter.record(match,frame,j.id,p,j.token,taskarbiter::Owner::Dodge,j.receipt.serial);
+   actorLeaseArbiter.record(match,frame,j.id,p,j.token,owner,j.receipt.serial);
   }
   ++n;
  }

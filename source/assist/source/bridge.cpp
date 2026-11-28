@@ -968,7 +968,7 @@ static bool nativeObjectEvent(int houseIndex,int eventType,uint32_t objectId,Ord
  const gateway::Intent objIntent{match,submittedAt,objectId,0,rev};
  if(gateway::validate(ctx,objIntent,3500)!=gateway::Failure::None){++snap.commandRejected;return false;}
  const int frame=get<int>(0xA8ED84);
- const auto objOwner=eventType==0x06?(hazardDrop?taskarbiter::Owner::MagnetronDrop:taskarbiter::Owner::Magnetron):eventType==0x07?taskarbiter::Owner::Dodge:eventType==0x16?taskarbiter::Owner::Sell:taskarbiter::Owner::Repair;
+ const auto objOwner=eventType==0x06?(hazardDrop?taskarbiter::Owner::MagnetronDrop:taskarbiter::Owner::Magnetron):eventType==0x07?taskarbiter::Owner::Scatter:eventType==0x16?taskarbiter::Owner::Sell:taskarbiter::Owner::Repair;
  actorFrameArbiter.begin(match,frame);
  if(!actorFrameArbiter.canIssue(objectId,rev)||
     !actorLeaseArbiter.canIssue(match,frame,objectId,object,rev,objOwner)){

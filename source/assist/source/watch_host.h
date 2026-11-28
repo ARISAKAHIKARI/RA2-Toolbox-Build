@@ -38,9 +38,9 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
  if(renderReader.worldFirstMissingAddress){if(!firstMissing)firstMissing=renderReader.worldFirstMissingAddress;lastMissing=renderReader.worldLastMissingAddress;}
  unsigned directViews=0;for(const auto&v:renderer.views)directViews+=bool(v.scene)&&bool(v.scene->gpu);
  const uint32_t finished=GetTickCount();if(uint32_t(finished-reported)>=5000){char line[1200];std::snprintf(line,sizeof line,
-  "watch render jobs=%llu fail=%llu direct=%u shared=%d reused=%llu source-age=%u ms queue=%.2f/max%.2f sample=%.2f prepare=%.2f/fail%llu draw=%.2f/%.2f/%.2f total=%.2f/max%.2f reasons[frame/scene/stale/terrain/anchor/prepare/draw/incomplete]=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu missing-reads=%llu unreadable-reads=%llu invalid-reads=%llu first=%08X last=%08X",
+  "watch render jobs=%llu fail=%llu direct=%u shared=%d reused=%llu source-age=%u ms queue=%.2f/max%.2f sample=%.2f prepare=%.2f/fail%llu draw=%.2f/%.2f/%.2f total=%.2f/max%.2f reasons[frame/scene/stale/terrain/anchor/prepare/draw/incomplete/danger]=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu danger-target=%d missing-reads=%llu unreadable-reads=%llu invalid-reads=%llu first=%08X last=%08X",
   (unsigned long long)work.count,(unsigned long long)work.failed,directViews,renderer.sharedSource,(unsigned long long)reused,watchpresentation::queueDelay(finished,renderer.sourceTick),queue.average(),queue.maximum,sampling.average(),preparation.average(),(unsigned long long)preparation.failed,draws[0].average(),draws[1].average(),draws[2].average(),work.average(),work.maximum,
-  (unsigned long long)reasons[1],(unsigned long long)reasons[2],(unsigned long long)reasons[3],(unsigned long long)reasons[4],(unsigned long long)reasons[5],(unsigned long long)reasons[6],(unsigned long long)reasons[7],(unsigned long long)reasons[8],(unsigned long long)missing,(unsigned long long)unreadable,(unsigned long long)invalid,firstMissing,lastMissing);
+  (unsigned long long)reasons[1],(unsigned long long)reasons[2],(unsigned long long)reasons[3],(unsigned long long)reasons[4],(unsigned long long)reasons[5],(unsigned long long)reasons[6],(unsigned long long)reasons[7],(unsigned long long)reasons[8],(unsigned long long)reasons[9],bool(renderer.automatic),(unsigned long long)missing,(unsigned long long)unreadable,(unsigned long long)invalid,firstMissing,lastMissing);
   // Log on the worker even during a continuous run of rejected frames.
   critical(std::wstring(line,line+std::strlen(line)));reported=finished;queue=work=sampling=preparation={};for(auto&d:draws)d={};reused=missing=unreadable=invalid=0;reasons={};firstMissing=lastMissing=0;
  }
@@ -70,7 +70,7 @@ static void arrange(){bool visible[3]{};external::watch::Box boxes[3]{};shown=fa
 template<class Read,class Proof>static bool followTracks(Read read,Proof proof,int slot){
  bool changed=false;
  for(int i=0;i<3;++i){if(slot>=0&&i!=slot)continue;auto&track=tracks[i];auto before=track.target;external::watch::follow(read,track,proof);
-  if(!(before==track.target)){changed=true;views[i]={};if(!track)autoSuppressed=true;}
+  if(!(before==track.target)){changed=true;views[i]={};}
  }
  if(changed){worker.invalidate();++controls;applied.reset();arrange();++paintRevision;}
  return changed;
@@ -89,7 +89,11 @@ static bool synchronizeWorld(){
  if(decision.ready)epoch=match;
  return lifetimeReady&&valid;
 }
-static void close(int slot){if(slot<0||slot>=3)return;worker.invalidate();++controls;tracks[slot]={};views[slot]={};autoSuppressed=true;arrange();++paintRevision;}
+static void close(int slot){
+ if(slot<0||slot>=3)return;
+ if(!tracks[slot]&&views[slot].shown&&views[slot].frame.focus)autoSuppressed=true;
+ worker.invalidate();++controls;tracks[slot]={};views[slot]={};arrange();++paintRevision;
+}
 static void acceptPin(uint32_t key,external::watch::Track next){
  if(!next){notify(L"请先选中单位，或将鼠标放到单位上。");return;}
  // Deferred input can only target the exact same object, never a recycled pointer.
@@ -102,7 +106,7 @@ static void acceptPin(uint32_t key,external::watch::Track next){
  if(result==R::NoTarget){notify(L"请先选中单位，或将鼠标放到单位上。");return;}
  if(result==R::Full){notify(L"此快捷键绑定的跟踪窗口已满；Shift＋右击窗口可关闭。");return;}
  if(result==R::AlreadyTracked){notify(L"此单位已在该快捷键的窗口中跟踪。");return;}
- worker.invalidate();++controls;applied.reset();autoSuppressed=true;++paintRevision;
+ worker.invalidate();++controls;applied.reset();++paintRevision;
  notify(L"已添加跟踪窗口 "+std::to_wstring(slot+1)+L"；左击跳转，Shift＋右击关闭。");
 }
 static void pin(uint32_t key){

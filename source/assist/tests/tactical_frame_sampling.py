@@ -55,6 +55,7 @@ def production():
                       "static bool dodgeSeen(", "static void dodgeObserve(", "static bool collectDodgeInput("):
         add(function(dodge, signature))
     add("static void cancelDodge(uint32_t);static void recordReceipt(const gateway::Receipt&);")
+    add(function(dodge, "static void finishDodge("))
     add(function(dodge, "static int dodgeSourceKnowledge("))
     add(function(dodge, "static void updateDodgeJobs("))
     add('#include "combat_query_bridge.h"\n#include "combat_probe_bridge.h"')

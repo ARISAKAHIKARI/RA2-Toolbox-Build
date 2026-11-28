@@ -258,7 +258,7 @@ toggle(9060,L"游戏内小窗跟踪",extra.watchEnabled);next();
 toggle(9163,L"第二显示器显示小窗跟踪",extra.watchSecondary);next();
 label(L"副屏跟踪组位置 X / Y",20,260);edit(9164,std::to_wstring(extra.watchSecondaryX),290,90,true);edit(9165,std::to_wstring(extra.watchSecondaryY),405,90,true);next();
 note(L"位置范围 0–10000：0 为左／上，10000 为右／下；在副屏小窗顶部拖动可整体移动三个窗口。",44);
-toggle(9061,L"自动跟随危险载员的敌方载具",extra.watchDanger);next();
+toggle(9061,L"危险载员自动跟踪",extra.watchDanger);next();
 for(int n=0;n<3;++n){const wchar_t* names[]={L"跟踪窗口 1 快捷键",L"跟踪窗口 2 快捷键",L"跟踪窗口 3 快捷键"};label(names[n],20,306);key(9062+n,extra.watchKeys[n]);next();}
 note(L"同键每按一次添加一个窗口，只使用该键绑定的空位。左击跳转；Shift＋右击关闭。组内目标死亡时，接替原选中组中距它 5 格内的最近单位。",44);
 toggle(798,L"空闲飞机指示器",extra.idleAircraft);next();

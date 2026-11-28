@@ -51,6 +51,13 @@ inline bool nativeExitOrder(int mission,int queued,uint32_t target,uint32_t dest
  return (mission==7||mission==2||((mission==0||mission==5)&&queued==2))&&
   (queued<0||queued==2||queued==7)&&(!target||target==carrier)&&(!destination||destination==carrier);
 }
+// The game can give an exiting passenger a nearby cell as its Move goal.
+// This is only used for a frozen Ctrl+D job with an unchanged manual token.
+inline bool exitMove(int mission,int queued,uint32_t target,uint32_t destination,uint32_t carrier){
+ if(nativeExitOrder(mission,queued,target,destination,carrier))return true;
+ return (mission==2||((mission==0||mission==5)&&queued==2))&&
+  (queued<0||queued==2)&&(!target||target==carrier);
+}
 struct ExitWait {
  static constexpr uint32_t StallMs=500;
  uint32_t since=0;
@@ -84,7 +91,7 @@ struct BuildingSearch {
  void noteProbe(uint32_t now){probed=true;probedAt=now;}
  bool awaitOrder(bool approaching,uint32_t sentAt,uint32_t now)const{
   if(approaching)return uint32_t(now-sentAt)<NoProgressMs||uint32_t(now-positionAt)<NoProgressMs;
-  return !settled||uint32_t(now-sentAt)<CommandGraceMs;
+  return uint32_t(now-sentAt)<CommandGraceMs;
  }
 };
 } // namespace unloadfollowup

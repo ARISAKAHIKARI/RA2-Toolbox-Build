@@ -33,7 +33,7 @@ int main(){
  watchhost::update(clockValue+=1);assert(watchtest::awaitFresh());
  put(actors[0]+0x6C,0);auto freshFollow=[](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);};
  auto oldControl=watchhost::controls;assert(watchhost::followTracks(freshFollow,0));
- assert(watchhost::controls==oldControl+1&&!watchhost::tracks[0]&&!watchhost::views[0].shown&&!watchhost::worker.get());
+ assert(watchhost::controls==oldControl+1&&!watchhost::tracks[0]&&!watchhost::views[0].shown&&!watchhost::worker.get()&&!watchhost::autoSuppressed);
  watchtest::hold();watchhost::update(clockValue+=1);watchtest::releaseFresh();assert(watchtest::awaitEntry());
  assert(!watchhost::worker.get()&&!watchhost::tracks[0]); // obsolete job was discarded, replacement is still blocked
  watchtest::release();auto afterForeground=awaitResult(watchhost::controls,beforeForeground);
@@ -63,7 +63,7 @@ int main(){
  watchhost::update(clockValue+=1);assert(!watchhost::tracks[0]);
  // A close while rendering invalidates both the running completion and its
  // queued obsolete snapshot. Only the remaining third slot may return.
- watchhost::close(1);watchhost::update(clockValue+=1);assert(!watchhost::tracks[1]&&!watchhost::views[1].shown);
+ watchhost::close(1);watchhost::update(clockValue+=1);assert(!watchhost::tracks[1]&&!watchhost::views[1].shown&&!watchhost::autoSuppressed);
  watchtest::release();auto final=awaitResult(watchhost::controls);assert(final&&!final->views[0].shown&&!final->views[1].shown&&final->views[2].shown);
  watchtest::hold();watchhost::update(clockValue+=1);assert(watchtest::awaitEntry());
  assert(!watchhost::tracks[0]&&!watchhost::tracks[1]&&watchhost::tracks[2]);assert(!watchhost::views[0].shown&&!watchhost::views[1].shown&&watchhost::views[2].shown);

@@ -8,27 +8,46 @@ struct Group {uint32_t type=0;int count=0;bool dangerous=false;uint16_t name[40]
 struct Bubble {uint32_t id=0,color=0;int x=0,y=0;bool dangerous=false;std::vector<Group> groups;};
 // TechnoClass::Passengers +114/+118, NextObject +30. All links are bounded
 // and verified against Transporter; a torn/cyclic list is never shown.
-template<class Read> bool contents(Read read,uint32_t carrier,std::vector<Group>&out,bool&danger,bool dangerousOnly=false){
- GameView<Read> game(read);out.clear();danger=false;int count=game.template get<int>(carrier+0x114,-1);
- uint32_t q=game.template get<uint32_t>(carrier+0x118);if(count<=0||count>256||q<0x10000)return false;
+template<class Read,class Visit> bool visitCargo(GameView<Read>&game,uint32_t carrier,Visit visit){
+ int count=game.template get<int>(carrier+0x114,-1);
+ uint32_t q=game.template get<uint32_t>(carrier+0x118);
+ if(!count)return !q;
+ if(count<0||count>256||q<0x10000)return false;
  uint32_t seen[256]{};int n=0;
  while(q&&n<count){if(q<0x10000||game.template get<uint32_t>(q+0x11C)!=carrier||game.template get<int>(q+0x6C)<=0)return false;
   for(int i=0;i<n;++i)if(seen[i]==q)return false;seen[n++]=q;
   int kind=game.kind(q);uint32_t t=game.type(q,kind);if(kind<0||kind>2||!t)return false;
-  bool special=kind==1&&(game.template get<uint8_t>(t+0xEC3)||game.template get<uint8_t>(t+0xEBE)||game.template get<uint8_t>(t+0xEC2)||game.template get<uint8_t>(t+0xEAE));
-  // Infantry Ivan/C4/Engineer/Infiltrate are native type capabilities.
-  if(!special){
-   const auto actor=game.combat(q,0,true);
-   for(const auto&w:actor.weapons){
-    if(dangerousOnly){
-     special|=(w.flags&assist::planner::MindControlWeapon)!=0;
-    }else if(w.slot>=0&&w.slot<18){
-     // The independent persistent warning also recognizes suicide weapons.
-     uint32_t weapon=game.template get<uint32_t>(t+0x898+w.slot*28);
-     special|=weapon>=0x10000&&game.template get<uint8_t>(weapon+0x144);
-    }
-   }
+  visit(q,t,kind);
+  q=game.template get<uint32_t>(q+0x30);
+ }
+ return n==count&&!q;
+}
+template<class Read> bool dangerous(GameView<Read>&game,uint32_t p,uint32_t type,int kind,bool includeSuicide){
+ // Ivan, C4, Engineer and Infiltrate are native infantry type capabilities.
+ if(kind==1&&(game.template get<uint8_t>(type+0xEC3)||game.template get<uint8_t>(type+0xEBE)||
+             game.template get<uint8_t>(type+0xEC2)||game.template get<uint8_t>(type+0xEAE)))return true;
+ const auto actor=game.combat(p,0,true);
+ for(const auto&w:actor.weapons){
+  if(w.flags&assist::planner::MindControlWeapon)return true;
+  // The persistent warning and camera also recognize suicide weapons.
+  if(includeSuicide&&w.slot>=0&&w.slot<18){
+   const uint32_t weapon=game.template get<uint32_t>(type+0x898+w.slot*28);
+   if(weapon>=0x10000&&game.template get<uint8_t>(weapon+0x144))return true;
   }
+ }
+ return false;
+}
+template<class Read> bool containsDanger(GameView<Read>&game,uint32_t carrier,bool&danger){
+ danger=false;
+ return visitCargo(game,carrier,[&](uint32_t p,uint32_t type,int kind){
+  if(!danger)danger=dangerous(game,p,type,kind,true);
+ });
+}
+template<class Read> bool contents(Read read,uint32_t carrier,std::vector<Group>&out,bool&danger,bool dangerousOnly=false){
+ GameView<Read> game(read);out.clear();danger=false;bool occupied=false;
+ const bool complete=visitCargo(game,carrier,[&](uint32_t p,uint32_t t,int kind){
+  occupied=true;
+  const bool special=dangerous(game,p,t,kind,!dangerousOnly);
   danger|=special;
   if(!dangerousOnly||special){
    auto found=std::find_if(out.begin(),out.end(),[&](const Group&g){return g.type==t;});
@@ -38,9 +57,8 @@ template<class Read> bool contents(Read read,uint32_t carrier,std::vector<Group>
    }
    found->dangerous|=special;++found->count;
   }
-  q=game.template get<uint32_t>(q+0x30);
- }
- return n==count&&!q;
+ });
+ return complete&&occupied;
 }
 struct Sample {std::vector<Bubble> bubbles;bool complete=true;};
 template<class Read> Sample sampleChecked(Read source,uint32_t house,const Projection&proj,bool inspect,bool persistent,bool showOwn=false,bool always=false,bool dangerousOnly=false){

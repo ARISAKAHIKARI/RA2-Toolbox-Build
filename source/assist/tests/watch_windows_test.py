@@ -64,7 +64,7 @@ template<class Reader,class Assets>struct Renderer:watchengine::Renderer<Reader,
  struct View {external::watch::Frame frame;external::watch::Box box;bool shown=false;std::shared_ptr<const external::radar::Scene> scene;};
  std::array<View,3> views;
  struct Timings {
-  static constexpr size_t FailureCount=9;
+  static constexpr size_t FailureCount=10;
   double sample=0,prepare=0;bool prepared=false,prepareComplete=false;
   std::array<bool,3> attempted{},drawComplete{},reused{};std::array<double,3> draw{};unsigned failure=0;
  } timings;

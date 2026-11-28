@@ -13,18 +13,23 @@ parser.add_argument('--out', type=Path, required=True)
 a = parser.parse_args()
 a.out.mkdir(parents=True, exist_ok=True)
 text = source.read_text()
-signature = 'static void smartUnloadTick('
-start = text.index(signature)
-at = text.index('{', start)
-end, depth = at + 1, 1
-while depth:
-    depth += (text[end] == '{') - (text[end] == '}')
-    end += 1
+def extract(signature):
+    start = text.index(signature)
+    at = text.index('{', start)
+    end, depth = at + 1, 1
+    while depth:
+        depth += (text[end] == '{') - (text[end] == '}')
+        end += 1
+    return text[start:end]
+
 extracted = a.out / 'smart_unload_tick.inc'
-extracted.write_text(text[start:end] + '\n')
+state = a.out / 'unload_passenger.inc'
+extracted.write_text(extract('static void smartUnloadTick(') + '\n')
+state.write_text(extract('struct UnloadPassenger ') + ';\n')
 exe = a.out / 'fixture'
 cmd = ['g++', '-std=c++17', '-O1', '-Wall', '-Wextra', '-UNDEBUG',
        '-DUNLOAD_TICK_HEADER="' + str(extracted.resolve()) + '"',
+       '-DUNLOAD_STATE_HEADER="' + str(state.resolve()) + '"',
        str(here / 'unload_followup_tick_runtime.cpp'), '-o', str(exe)]
 for command in (cmd, [str(exe)]):
     run = subprocess.run(command, capture_output=True, text=True, timeout=120)

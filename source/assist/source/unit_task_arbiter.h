@@ -8,7 +8,7 @@
 namespace assist {namespace taskarbiter {
 enum class Owner : uint8_t {
  Generic, AutoLoad, Ore, Unload, Cooperative, Combat, Magnetron,
- Repair, Sell, Production, SuperWeapon, MissileDefense, BurstRefresh, Dodge, Formation, MagnetronDrop, HarvesterDefense, BombBoard
+ Repair, Sell, Production, SuperWeapon, MissileDefense, BurstRefresh, Dodge, Formation, MagnetronDrop, HarvesterDefense, BombBoard, Scatter
 };
 // Synthetic actor identities for player-level events (Production / SuperWeapon)
 // so they can participate in unified gateway validation and same-frame arbitration.
@@ -84,7 +84,7 @@ inline int priority(Owner o){
  case Owner::Sell:return 8;
  case Owner::MagnetronDrop:return 7; // explicit global hazard-release policy
  case Owner::Formation:case Owner::Generic:case Owner::SuperWeapon:case Owner::Production:return 6;
- case Owner::Dodge:case Owner::Unload:case Owner::BombBoard:return 5;
+ case Owner::Dodge:case Owner::Unload:case Owner::BombBoard:case Owner::Scatter:return 5;
  case Owner::Magnetron:case Owner::HarvesterDefense:return 4;
  case Owner::BurstRefresh:case Owner::Combat:case Owner::MissileDefense:return 4;
  case Owner::Cooperative:return 3;
@@ -117,7 +117,7 @@ template<int Capacity=8192> struct LeaseArbiter {
   if(!actor||!object)return false;
   int i=find(actor);if(i<0)return count<Capacity;
   const Lease &l=leases[i];if(!current(l,m,frame,object,revision))return true;
-  return l.owner==owner||priority(owner)>priority(l.owner);
+  return l.owner==owner||(owner==Owner::Unload&&l.owner==Owner::Scatter)||priority(owner)>priority(l.owner);
  }
  // Commit only AFTER the original EventClass was actually enqueued.
  bool record(uint32_t m,int frame,uint32_t actor,uint32_t object,uint32_t revision,Owner owner,uint32_t serial,Lease* replaced=nullptr){

@@ -8,11 +8,19 @@ static unloadadmission::Queue queuedUnload;
 struct NativeOrder {uint32_t p,id,cell,nearest,token,mode;int gx,gy;nativeorders::Progress progress;uint32_t target;int sentFrame;bool attacking,stopped,global;};
 struct UnloadPassenger : unloadcompute::State {
  uint32_t p,id,carrier,carrierID,carrierType,followTarget,followTargetPointer,job;
- int frame,mode,landedFrame;
+ int frame,mode,landedFrame,followMission;
  uint32_t followTicket,followQueuedAt,manualToken;
  bool cancelled,followObserved;
  unloadfollowup::ExitWait exitWait;
  unloadfollowup::BuildingSearch buildingSearch;
+ uint32_t viewOptions(const unloadcompute::View&v,uint32_t target,uint32_t destination,uint32_t now)const{
+  if(mode!=0)return 0;
+  uint32_t options=0;
+  if(!v.deployer&&(v.engineer||v.spy)&&buildingSearch.keepSearching(now))options|=unloadcompute::KeepBuildingSearch;
+  if(unloadfollowup::exitMove(v.mission,v.queued,target,destination,carrier))options|=unloadcompute::ExitMotion;
+  if(stage==2&&uint32_t(now-followQueuedAt)>=unloadfollowup::BuildingSearch::CommandGraceMs)options|=unloadcompute::RetryDeploy;
+  return options;
+ }
 };
 static uint32_t unloadJobSerial;
 static void resetUnloadCalculation();
@@ -642,6 +650,8 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
   r.exitWait.observe(nativeExit,live.x,live.y,now);
   const int currentMission=r.exitWait.stalled?0:live.mission;
   const int currentQueued=r.exitWait.stalled?-1:live.queued;
+  const bool exitMotion=r.mode==0&&onFoot&&
+   unloadfollowup::exitMove(currentMission,currentQueued,live.target,live.destination,r.carrier);
   const bool specialist=!ejectDeployer&&(live.engineer||live.spy);
   const bool explicitBuilding=specialist&&r.mode==0;
   if(explicitBuilding&&onFoot)
@@ -651,16 +661,16 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
    worldObjects.byId(r.followTarget)==r.followTargetPointer;
   if(live.carrier&&(live.carrier!=r.carrier||!carrierValid||r.stage!=0||r.landedFrame))done=true;
   if(onFoot&&!r.landedFrame)r.landedFrame=frame;
-  const bool mayContinue=nativeExit||retryingBuilding||(explicitBuilding&&currentMission==2)||
+  const bool mayContinue=exitMotion||retryingBuilding||
    unloadpolicy::initialMayContinue(currentMission,r.mode,frame-r.landedFrame,
     unloadfollowup::unloadExit(live,r.carrier,r.mode,r.landedFrame,frame),ejectDeployer);
-  if(onFoot&&!r.stage&&!mayContinue)done=true;
+  if(onFoot&&(currentMission==13||currentQueued==13||(!r.stage&&!mayContinue)))done=true;
   if(!done&&(r.stage==1||r.stage==2)&&onFoot){
    const int mission=currentMission;
    if(r.stage==1&&r.sleepObserved&&(mission==13||mission==7))done=true;
    else if(mission!=0&&mission!=5&&mission!=6&&mission!=11&&
-       !(ejectDeployer&&mission==2&&frame-r.landedFrame<=unloadpolicy::ScatterFrames)&&
-       !(r.stage==2&&mission==16)&&!(mission==7&&live.destination==r.carrier))done=true;
+       !exitMotion&&!(r.mode!=0&&ejectDeployer&&mission==2&&frame-r.landedFrame<=unloadpolicy::ScatterFrames)&&
+       !(r.stage==2&&(mission==16||currentQueued==16))&&!(mission==7&&live.destination==r.carrier))done=true;
    else if(r.stage==1&&mission==0)r.sleepObserved=true;
   }
   bool release=!done&&(r.cancelled||(r.mode==0&&!(sh->flags&SmartUnloadOrders))||
@@ -675,13 +685,14 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
    if(target&&!read(target+0x21C,&targetHouse,sizeof targetHouse))continue;
    const int mission=live.mission;
    const bool linked=target&&(live.target==target||live.destination==target);
-   const bool approaching=linked&&(mission==8||mission==7||mission==2);
+   const bool following=linked&&(mission==r.followMission||live.queued==r.followMission);
+   const bool approaching=linked&&(mission==2||(specialist&&(mission==8||mission==7)));
    if(live.x!=r.x||live.y!=r.y){r.x=live.x;r.y=live.y;r.stableSince=frame;}
-   if(approaching)r.followObserved=true;
-   if(target&&targetHouse==house){r.followObserved=true;done=true;}
+   if(approaching||following)r.followObserved=true;
+   if((target&&targetHouse==house)||(r.mode==0&&!specialist&&following)){r.followObserved=true;done=true;}
    else if(mission==13||live.queued==13)done=true;
    else if(mission!=0&&mission!=5&&mission!=6&&mission!=11&&mission!=2&&mission!=7&&mission!=8)done=true;
-   else if(explicitBuilding?r.buildingSearch.awaitOrder(approaching,r.followQueuedAt,now):
+   else if(r.mode==0?r.buildingSearch.awaitOrder(explicitBuilding&&(approaching||following),r.followQueuedAt,now):
       ((approaching&&frame-r.stableSince<120)||frame-r.sentFrame<30||frame-r.stableSince<2))continue;
    else if(++r.retries>=6){
     if(mission==0){if(budget<=0||!nativeMission(house,r.id,5,0,0,0,0,0,taskarbiter::Owner::Unload))continue;--budget;}
@@ -706,21 +717,18 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
    }else done=true;
   }
   if(!done&&r.mode!=1&&onFoot){
-   if(r.mode==0&&currentMission==7&&nativeExit)continue;
-   if(r.mode==0&&!specialist&&(currentMission==2||currentQueued==2)){
-    r.x=live.x;r.y=live.y;r.stableSince=frame;continue;
-   }
+   const bool probeLimited=explicitBuilding||(exitMotion&&!live.deployer);
    if(!r.stage&&!mayContinue)done=true;
-   else if(explicitBuilding&&!r.buildingSearch.mayProbe(now))continue;
+   else if(probeLimited&&!r.buildingSearch.mayProbe(now))continue;
    else if(compute::inside(sh->computeApplied,r.mode==0?compute::Unload:compute::Escape)){
-    if(explicitBuilding)r.buildingSearch.noteProbe(now);
+    if(probeLimited)r.buildingSearch.noteProbe(now);
     auto&input=unloadLocalInput;input.count=0;input.targetCount=0;input.match=match;input.tick=sampleClock(sh);input.frame=frame;
     if(collectUnloadSource(input,r,house,frame,candidateOnly)){
      auto decision=unloadcompute::decide(input.sources[0],input.targets,input.actions[0],input.targetCount);
      done=applyUnloadDecision(r,input,0,decision,house,frame,budget,false);
     }
    }else if(!candidateOnly&&externalInputFrame&&unloadExternalInput.count<unloadcompute::MaxSources){
-    if(explicitBuilding)r.buildingSearch.noteProbe(now);
+    if(probeLimited)r.buildingSearch.noteProbe(now);
     collectUnloadSource(unloadExternalInput,r,house,frame);
    }
   }

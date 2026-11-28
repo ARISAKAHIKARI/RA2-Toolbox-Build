@@ -11,15 +11,14 @@ static unloadcompute::View unloadView(const UnloadPassenger&r,int frame,uint32_t
  v.frame=frame;v.mode=r.mode;
  v.mission=get<int>(p+0xAC);v.queued=get<int>(p+0xB4);v.sequence=get<int>(p+0x6C4);
  v.x=get<int>(p+0x9C);v.y=get<int>(p+0xA0);
- if(r.exitWait.stalled){
-  uint32_t target=0,destination=0;
-  if(read(p+0x2B4,&target,sizeof target)&&read(p+0x5A4,&destination,sizeof destination)&&
-     r.exitWait.idle(v.mission,v.queued,v.x,v.y,target,destination,r.carrier)){
+ v.deployer=get<bool>(t+0xEC8);v.engineer=get<bool>(t+0xEC3);v.spy=get<bool>(t+0xEBE);v.c4=get<bool>(t+0xEC2);
+ if(r.mode==0){
+  const uint32_t target=get<uint32_t>(p+0x2B4),destination=get<uint32_t>(p+0x5A4);
+  if(r.exitWait.idle(v.mission,v.queued,v.x,v.y,target,destination,r.carrier)){
    v.mission=0;v.queued=-1;
   }
+  v.options=r.viewOptions(v,target,destination,now);
  }
- v.deployer=get<bool>(t+0xEC8);v.engineer=get<bool>(t+0xEC3);v.spy=get<bool>(t+0xEBE);v.c4=get<bool>(t+0xEC2);
- v.keepBuildingSearch=r.mode==0&&!v.deployer&&(v.engineer||v.spy)&&r.buildingSearch.keepSearching(now);
  if(v.deployer&&query)v.ready=call<bool>(get<uint32_t>(get<uint32_t>(p)+0x314),p);
  return v;
 }
@@ -58,17 +57,17 @@ static bool unloadSourceCurrent(const UnloadPassenger&r,const unloadcompute::Sou
   current.mission=0;current.queued=-1;
  }
  current.deployer=native.deployer;current.engineer=native.engineer;current.spy=native.spy;current.c4=c4;
- current.keepBuildingSearch=r.mode==0&&!current.deployer&&(current.engineer||current.spy)&&
-   r.buildingSearch.keepSearching(sampleClock(sh));
+ current.options=r.viewOptions(current,native.target,native.destination,sampleClock(sh));
  if(current.deployer){
   uint32_t vt=0,method=0;
   if(!read(r.p,&vt,sizeof vt)||vt<0x10000||!read(vt+0x314,&method,sizeof method))return false;
   current.ready=call<bool>(method,r.p);
  }
  current.queryFailed=s.view.queryFailed;
- // Native Move may change a specialist's coordinates between capture and
- // admission; not mission, queued status, animation, identity or target.
- if(!current.deployer&&(current.engineer||current.spy)&&current.mission==2&&s.view.mission==2){
+ // The native exit can move the passenger between capture and admission.
+ // Mission, queued status, animation and each order's target are rechecked.
+ if((current.options&s.view.options&unloadcompute::ExitMotion)||
+    (!current.deployer&&(current.engineer||current.spy)&&current.mission==2&&s.view.mission==2)){
   current.x=s.view.x;current.y=s.view.y;
  }
  return !memcmp(&current,&s.view,sizeof current);
@@ -179,9 +178,11 @@ static bool applyUnloadDecision(UnloadPassenger&r,const unloadcompute::Input&inp
  --budget;state=decision.accepted;
  if(decision.mission!=5)state.sentFrame=frame;
  if(decision.mission==5||decision.mission==16||decision.target)++snap.unloadIssued;
+ if(decision.mission==16&&r.mode==0)r.followQueuedAt=sampleClock(sh);
  if(decision.follow){
   finishUnloadFollowup(r,frame);r.followTarget=decision.target;r.followTargetPointer=worldByID(decision.target);
-  r.followTicket=ticket;r.followQueuedAt=sampleClock(sh);r.followObserved=false;missionObserver.dismissTicket(match,ticket);
+  r.followMission=decision.mission;r.followTicket=ticket;r.followQueuedAt=sampleClock(sh);
+  r.followObserved=false;missionObserver.dismissTicket(match,ticket);
  }
  return decision.doneAfter!=0;
 }
