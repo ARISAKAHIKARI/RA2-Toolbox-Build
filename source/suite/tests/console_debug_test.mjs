@@ -23,7 +23,7 @@ function setup(controls=[entry(9001)]){
 const normalize=(...items)=>items.map(canonical);
 
 test('debug navigation is category 7 and preserves independent category caches',()=>{
-  const {store,messages}=setup();assert.equal(messages[0].module,2);assert.equal(messages[0].category,5);
+  const {store,messages}=setup();assert.equal(messages[0].module,2);assert.equal(messages[0].category,7);
   assert.equal(store.getControl(9001).debug.address,0x4f7870);store.navigate(2,4);assert.equal(store.state,null);
   store.navigate(2,7);assert.equal(store.getControl(9001).label,'CanBuild');assert.equal(store.navigate(2,8),false);
 });
