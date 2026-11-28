@@ -61,6 +61,9 @@ assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 direct_admission=bridge.split("const uint32_t directGraphBlockers=",1)[1].split(";",1)[0]
 policy=(root/"world_capture_admission.h").read_text(encoding="utf-8")
 assert "const bool directRuntime=directGraphBlockers==0;" in bridge
+assert "compute::hostResultDue(sh->computeApplied,compute::MissileDefense," in bridge
+assert "compute::hostResultDue(sh->computeApplied,compute::Dodge," in bridge
+assert "missileResultDue||dodgeResultDue" in bridge
 assert "sh->pointer.request==sh->pointer.ack" not in direct_admission
 assert "AutoOreReturn|AntiTheft" in policy
 assert "|AirWaypoints|" in policy

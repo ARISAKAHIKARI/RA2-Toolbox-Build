@@ -19,6 +19,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <shellapi.h>
+#include <psapi.h>
 #include <algorithm>
 #include <atomic>
 #include <string>
@@ -608,10 +609,39 @@ static void logSamplingHealth(DWORD now){
   old=v;visualGeneration=externalReader.generation();visualMatch=incoming.match;visualAt=now;
  }
 }
+// Low-frequency Host-side evidence, independent of the game callback.
+ // Resolve PSAPI dynamically so no new import-library dependency is required.
+ static void logResourcePressure(const wchar_t*stage,bool force=false){
+  static DWORD loggedAt=0;const DWORD now=GetTickCount();
+  if(!force&&loggedAt&&DWORD(now-loggedAt)<10000)return;loggedAt=now;
+  MEMORYSTATUSEX mem{};mem.dwLength=sizeof(mem);const bool memoryOK=GlobalMemoryStatusEx(&mem)!=FALSE;
+  using MemoryInfo=BOOL(WINAPI*)(HANDLE,PPROCESS_MEMORY_COUNTERS,DWORD);
+  using PerformanceInfo=BOOL(WINAPI*)(PPERFORMANCE_INFORMATION,DWORD);
+  static const auto memoryInfo=reinterpret_cast<MemoryInfo>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"K32GetProcessMemoryInfo"));
+  static const auto performanceInfo=reinterpret_cast<PerformanceInfo>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"K32GetPerformanceInfo"));
+  PROCESS_MEMORY_COUNTERS_EX host{};host.cb=sizeof(host);
+  const bool hostOK=memoryInfo&&memoryInfo(GetCurrentProcess(),reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&host),sizeof(host));
+  PERFORMANCE_INFORMATION system{};system.cb=sizeof(system);
+  const bool systemOK=performanceInfo&&performanceInfo(&system,sizeof(system));
+  DWORD handles=0;const bool handlesOK=GetProcessHandleCount(GetCurrentProcess(),&handles)!=FALSE;
+  const auto mb=[](uint64_t bytes){return std::to_wstring(bytes/(1024*1024));};
+  autolog::write(std::wstring(L"resource-pressure stage=")+stage+L" pid="+std::to_wstring(pid)+
+   L" memoryValid="+std::to_wstring(memoryOK)+L" ramTotalMiB="+mb(mem.ullTotalPhys)+
+   L" ramAvailableMiB="+mb(mem.ullAvailPhys)+L" ramLoadPct="+std::to_wstring(mem.dwMemoryLoad)+
+   L" commitValid="+std::to_wstring(systemOK)+L" commitMiB="+mb(uint64_t(system.CommitTotal)*system.PageSize)+
+   L" commitLimitMiB="+mb(uint64_t(system.CommitLimit)*system.PageSize)+
+   L" hostMemoryValid="+std::to_wstring(hostOK)+L" hostPrivateMiB="+mb(host.PrivateUsage)+
+   L" hostWorkingSetMiB="+mb(host.WorkingSetSize)+L" hostPeakWorkingSetMiB="+mb(host.PeakWorkingSetSize)+
+   L" hostPageFaults="+std::to_wstring(host.PageFaultCount)+
+   L" handleCountValid="+std::to_wstring(handlesOK)+L" handles="+std::to_wstring(handles)+
+   L" gdi="+std::to_wstring(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS))+
+   L" user="+std::to_wstring(GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS))+
+   L" readPageMiB="+mb(uint64_t(external::readpages::sharedBudget().used())*external::readpages::PageBytes));
+ }
 static void logBridgeHealth(bool force=false){
  // Independent five-second interval, even when bridge-health logs more often
  // for command changes. File I/O happens on this Host caller only.
- logSamplingHealth(GetTickCount());
+ logSamplingHealth(GetTickCount());logResourcePressure(L"periodic");
  static DWORD loggedAt=0,previousPid=0;static LONG previousStage=0;static DWORD previousError=0,previousFault=0;static int previousStatus=0;
  static bool previousData=false,previousSubscribed=false,previousHostEnabled=false;static uint32_t previousMatch=0;
  static int previousCS=0;static uint32_t previousQueued=0,previousRejected=0;
@@ -1379,7 +1409,7 @@ static void releaseBridge(){
  else{if(hook)gameinput::release(gameentry::Client::Assist,hook);if(shared)UnmapViewOfFile(shared);if(mapping)CloseHandle(mapping);}
  hook=0;shared=nullptr;mapping=nullptr;module=nullptr;lastData=attachAt=lastPulse=0;incoming={};snapshotSeq=~0u;lastReceiptWrite=lastReceiptMatch=0;reapBridges();
 }
-static void detach(const wchar_t*reason=L"unspecified"){renderupgrade::retireSession();watchhost::retireSession();clearPassengerDisplay();watchwindows::hide();minimap::clear();hideAircraftButton();resetConstruction();resetAirPath();resetPlacementEvent();hotkeyPending.clear();pointerMatches.clear();
+static void detach(const wchar_t*reason=L"unspecified"){logResourcePressure(L"detach-begin",true);renderupgrade::retireSession();watchhost::retireSession();overlaycompositor::host().retireSession();clearPassengerDisplay();watchwindows::hide();minimap::clear();hideAircraftButton();resetConstruction();resetAirPath();resetPlacementEvent();hotkeyPending.clear();pointerMatches.clear();
  resetPlanning();submittedPlan.clear();worldRevision=-1;plannerAck=0;hasSelection=false;selectionAck=0;
  DWORD exitCode=0;bool exitKnown=gameProcess&&GetExitCodeProcess(gameProcess,&exitCode);
  critical(L"detach pid="+std::to_wstring(pid)+L" reason="+reason+L" hostEnabled="+std::to_wstring(enabled)+L" processExitCode="+(exitKnown?hex32(exitCode):L"unavailable")+
@@ -1387,6 +1417,7 @@ static void detach(const wchar_t*reason=L"unspecified"){renderupgrade::retireSes
  releaseBridge();externalData=nullptr;externalWorldSource.reset();externalSourceConfirmed=false;externalPublished={};externalSampler.reset();externalReader.close();externalAt=0;
  bridgeAttempts=0;bridgeBlocked=false;bridgeRetryAt=0;bridgeFailure.clear();
  if(gameProcess)CloseHandle(gameProcess);gameProcess=nullptr;lastProcessCheck=0;game=nullptr;pid=0;gameThread=0;snap={};overlayRecovery.suspend();motion.clear();statusMotion.clear();labelRasters.clear();clearEnemyDisplay();clearOwnedDisplay();hideWorldOverlay();hideSidebarOverlay();
+ logResourcePressure(L"detach-dispatched",true); // asynchronous retire may still be in flight
 }
 static bool boundGameAlive(){
  if(!game||!IsWindow(game))return false;

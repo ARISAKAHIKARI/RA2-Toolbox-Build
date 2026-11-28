@@ -28,6 +28,13 @@ int main(){
    case 4:d.magnetronGlobal=true;break;case 5:d.magnetronDrop=true;break;
   }assert(needsFrameNotification(d));d.placement=All;assert(!needsFrameNotification(d));
  }
+ // A stale Host serial cannot keep the native capture lane in graph mode.
+ for(auto lane:{MissileDefense,Dodge}){
+  assert(!hostResultDue(All,lane,true,true));
+  assert(hostResultDue(All&~(1u<<lane),lane,true,true));
+  assert(!hostResultDue(0,lane,false,true));
+  assert(!hostResultDue(0,lane,true,false));
+ }
  // Pending completions must continue waking even when the user disabled the
  // feature or changed the requested placement. They are independent of the
  // newly selected mask, so no auto-computation can be mistaken for a command.

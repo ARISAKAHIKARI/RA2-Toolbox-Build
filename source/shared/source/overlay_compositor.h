@@ -45,7 +45,7 @@ struct UploadStatistics {uint64_t count=0,lastTick=0,intervalMs=0,maxGapMs=0,fai
 class Host {
  std::mutex mutex;asyncwork::DeadlineWake cv;std::thread thread;
  std::map<uint64_t,Node> nodes;Context context{};overlaycomposition::Rect mapExclusion{};
- uint64_t generation=0,revision=0,heartbeat=0;bool enabled=false,stop=false,top=false;
+ uint64_t generation=0,revision=0,heartbeat=0;bool enabled=false,stop=false,top=false,retirePending=false;
  int rate=60;DWORD error=0;bool startupFailed=false;std::atomic<HWND> ownedWindow{nullptr};
  UploadStatistics uploadStatistics_{};bool uploadContinuous_=false;
  std::atomic<pipelineperf::Sink> diagnosticsSink_{nullptr};
@@ -105,20 +105,30 @@ class Host {
     }
    timings.report(diagnosticsSink_.load(std::memory_order_relaxed));
    MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(message.message==WM_DISPLAYCHANGE){displayRate.invalidate();cpu.lost();submission.failed();}TranslateMessage(&message);DispatchMessageW(&message);}
-   Context current;std::vector<Surface> layers;uint64_t version;bool active,highest;int hz;
+   Context current;std::vector<Surface> layers;uint64_t version;bool active,highest,retire=false;int hz;
    {
     std::unique_lock<std::mutex>lock(mutex);if(stop)break;
     const auto wait=overlaypublication::pollDelay(std::chrono::steady_clock::now(),wakeAt,wakeScheduled);
     // No periodic work when disabled/empty. New content, activation and stop
     // carry revisions; live layers retain the existing focus/TTL poll bound.
-    auto ready=[&]{return stop||submission.changed(revision);};
+    auto ready=[&]{return stop||retirePending||submission.changed(revision);};
     if(!enabled||nodes.empty())cv.wait(lock,ready);
     else cv.wait_until(lock,std::chrono::steady_clock::now()+wait,ready);
     wakeScheduled=false;if(stop)break;
+    retire=retirePending;retirePending=false;
     const auto now=GetTickCount64();
     for(auto i=nodes.begin();i!=nodes.end();)if(now-i->second.lastSeen>750){i=nodes.erase(i);++revision;}else ++i;
     current=context;version=revision;submission.observe(version);active=enabled&&now-heartbeat<500;highest=top;hz=rate;
     stage=L"layers";for(const auto&n:nodes)if(overlaycomposition::valid(n.second.surface,current)){layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);}
+   }
+   // Explicit session retirement is distinct from brief focus loss. Process
+   // it even if a replacement session was configured before this wake.
+   // All DIB/D3D resources are owned by this compositor thread.
+   if(retire){
+    ShowWindow(window,SW_HIDE);visible=false;cpu.reset();dib.clear();gpuComposition.reset();
+    if(gpuWindow){auto style=GetWindowLongPtrW(window,GWL_EXSTYLE)&~WS_EX_NOREDIRECTIONBITMAP;
+     SetWindowLongPtrW(window,GWL_EXSTYLE,style&~WS_EX_LAYERED);SetWindowLongPtrW(window,GWL_EXSTYLE,style|WS_EX_LAYERED);gpuWindow=false;}
+    cpuPrepared=false;presented=~uint64_t(0);token=0;windowRegion.clear();submission.failed();
    }
    const HWND target=reinterpret_cast<HWND>(current.window);DWORD fg=0;GetWindowThreadProcessId(GetForegroundWindow(),&fg);
    RECT client{};POINT origin{};
@@ -292,6 +302,8 @@ public:
  bool touch(uint64_t id,uintptr_t window,uint32_t pid){std::lock_guard<std::mutex>lock(mutex);if(!enabled||startupFailed||context.window!=window||context.pid!=pid)return false;auto i=nodes.find(id);if(i!=nodes.end()&&overlaycomposition::valid(i->second.surface,context)){i->second.lastSeen=GetTickCount64();return true;}return false;}
  void hide(uint64_t id){std::lock_guard<std::mutex>lock(mutex);if(nodes.erase(id)){++revision;cv.notify_one();}}
  void suspend(){std::lock_guard<std::mutex>lock(mutex);if(enabled){enabled=false;nodes.clear();++generation;++revision;cv.notify_one();}}
+ // Nonblocking notification; the owning thread releases its surfaces.
+ void retireSession(){std::lock_guard<std::mutex>lock(mutex);if(stop)return;enabled=false;nodes.clear();++generation;++revision;retirePending=true;cv.notify_one();}
  HWND window()const{return ownedWindow.load();}
  size_t layerCount(){std::lock_guard<std::mutex>lock(mutex);return nodes.size();}
  DWORD lastError(){std::lock_guard<std::mutex>lock(mutex);return error;}
