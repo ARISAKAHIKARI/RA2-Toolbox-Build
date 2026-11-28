@@ -14,6 +14,7 @@ static void building(uint32_t p,uint32_t id,int cap,int present=0,int flag=0x16A
  uint32_t t=p==targetA?0x1A0000u:0x1B0000u;put(p,0x7E3EBCu);put(p+0x10,id);put(p+0x21C,lastHouse);put(p+0x520,t);put(p+0x6C,100);put<uint8_t>(p+0x74,1);put<uint8_t>(p+0x90,1);put(t+0xA0,100);put(t+0x634,1);put<uint8_t>(t+flag,1);put(t+0x5E0,cap);put(t+0x388,128.0);put(p+0x9C,(p==targetA?30:45)*256+128);put(p+0xA0,30*256+128);used(p,present);
 }
 static void start(int n=10,int a=10,int b=10,int au=0,int bu=0){
+ nativeRosterDirectory.invalidateObservation();
  moPlanningUI={};setup();resetMoOrders();posted=0;actors.clear();selected.clear();entryReservationCount=0;loadLedger.clear();actorLeaseArbiter.clear();actorFrameArbiter.frame=-1;missionObserver.clear();events.clear();commands.clear();beforeQueue={};highLevelCalls=constructCalls=0;highBackend=false;actionValue=3;actionOK=true;failAt=0;
  for(int i=0;i<n;++i){uint32_t p=actorAt(i);actor(p,100+i);actors.push_back(p);selected.push_back(p);}
  building(targetA,900,a,au);building(targetB,901,b,bu);actors.push_back(targetA);actors.push_back(targetB);put(targetA+0x30,targetB);put(readMapCell(30,30)+0xE4,targetA);
@@ -66,17 +67,22 @@ int main(){
  put(queuedActor+0xB4,5);check(entryReserved(targetA,100,lastHouse,&evidence)==0&&evidence);
  put(queuedActor+0xAC,7);check(entryReserved(targetA,100,lastHouse,&evidence)==1&&evidence);
  put(queuedActor+0x500,targetB);check(entryReserved(targetA,100,lastHouse,&evidence)==0&&evidence);
- // The pure batch must be equivalent to independent live target queries;
- // after the batch is discarded, a changed destination must be observed.
+ // The shared observation agrees with specific live target queries and
+ // rebuilds after a native boundary even when the logic frame is unchanged.
  start(4,4,4);put(actorAt(0)+0xAC,7);put(actorAt(0)+0x500,targetA);
  put(actorAt(1)+0xB4,7);put(actorAt(1)+0x500,targetB);
- static NativeEntryPlanningIndex planning;check(buildEntryPlanningIndex(planning,lastHouse));
+ const int readsBefore=rosterReads;
+ const auto* planning=sharedEntryPlanningIndex(lastHouse);
+ check(planning&&planning==sharedEntryPlanningIndex(lastHouse)&&rosterReads==readsBefore+1);
  for(uint32_t target:{targetA,targetB})for(uint32_t ignore:{0u,100u,101u}){
   bool liveEvidence=false,batchEvidence=false;
   const int liveCount=entryReserved(target,ignore,lastHouse,&liveEvidence);
-  check(entryReserved(target,ignore,lastHouse,&batchEvidence,&planning)==liveCount&&liveEvidence&&batchEvidence);
+  check(entryReserved(target,ignore,lastHouse,&batchEvidence,planning)==liveCount&&liveEvidence&&batchEvidence);
  }
- planning.begin(0);put(actorAt(1)+0x500,targetA);
+ nativeRosterDirectory.invalidateObservation();put(actorAt(1)+0x500,targetA);
+ const int readsAfter=rosterReads;
+ planning=sharedEntryPlanningIndex(lastHouse);
+ check(planning&&rosterReads==readsAfter+1&&entryReserved(targetA,0,lastHouse,nullptr,planning)==2&&entryReserved(targetB,0,lastHouse,nullptr,planning)==0);
  check(entryReserved(targetA,0,lastHouse)==2&&entryReserved(targetB,0,lastHouse)==0);
  // A native reservation and its pending record refer to one actor, not two.
  start(4,4,0);uint32_t prior=0x70000;actor(prior,50,1,2);actors.push_back(prior);put(prior+0xAC,7);put(prior+0x500,targetA);entryReservations[entryReservationCount++]={50,900,typeOf(targetA,3),0,100,2};allocate();check(moQueueCount==2&&count(targetA)==2);

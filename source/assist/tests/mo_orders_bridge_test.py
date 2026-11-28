@@ -48,11 +48,19 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
 static bool nativeReady(){return simulationReady();}static bool stickyOwns(uint32_t){return false;}
 static bool nativeEnemy(uint32_t p,uint32_t h){return get<uint32_t>(p+0x21C)!=h;}
 static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){*out=5;return true;}
-static struct {struct Capacity{int occupants=0,maximum=0,used=0;};bool entryCompatible(uint32_t,uint32_t,uint32_t){return false;}Capacity capacity(uint32_t){return {};}int entrySlots(uint32_t,uint32_t){return 1;}uint32_t entryDestination(uint32_t){return 0;}}clickView;
+namespace external {struct EntryCapacity{int occupants=0,maximum=0,used=0;};}
+static struct EntryView{
+ bool entryCompatible(uint32_t,uint32_t,uint32_t,const external::EntryCapacity* =nullptr){return false;}
+ external::EntryCapacity capacity(uint32_t){return {};}
+ int entrySlots(uint32_t,const external::EntryCapacity&){return 1;}
+ uint32_t entryDestination(uint32_t){return 0;}
+}clickView;
 #include "cooperative_types.h"
 struct EnterReservation{uint32_t id,target,type,token;DWORD queuedAt;int slots;};
 static EnterReservation entryReservations[cooperative::MaxSources];static int entryReservationCount=0;
-static int entryReserved(uint32_t,uint32_t,uint32_t){return 0;}
+namespace assist {class NativeEntryPlanningIndex;}
+using assist::NativeEntryPlanningIndex;
+static int entryReserved(uint32_t,uint32_t,uint32_t,bool* =nullptr,const NativeEntryPlanningIndex* =nullptr,const external::EntryCapacity* =nullptr){return 0;}
 static bool IsWindow(HWND h){return h==1;}static int posted=0;static bool PostMessageW(HWND,UINT,WPARAM,LPARAM){++posted;return true;}
 struct ObservationReadScope {
  ObservationReadScope(){assert(!sampleActive);sampleActive=sampleAvailable;sampleComplete=sampleActive;}

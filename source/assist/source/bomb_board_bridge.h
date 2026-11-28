@@ -11,22 +11,24 @@ static void reset(){jobs.clear();armed.clear();vehicles.clear();epoch=owner=0;sa
  if(sh)sh->bombBoardActive=sh->bombBoardWaiting=0;}
 static bool sourceValid(const Job&j){return sh&&sh->bombBoardEnabled&&worldByID(j.unit.id)==j.unit.p&&own(j.unit.p,lastHouse)&&kind(j.unit.p)==1&&live(j.unit.p)&&
  get<uint32_t>(j.unit.p+0x38)==j.unit.bomb&&j.unit.bomb>=0x10000&&!get<uint32_t>(j.unit.p+0x11C)&&!get<bool>(j.unit.p+0x1C8)&&manualVersions.get(j.unit.id)==j.token&&!j.cancelled;}
-static int reserved(uint32_t target,uint32_t ignore){
- // entryReserved now includes both producer ledgers. No duplicate sum.
- return entryReserved(target,ignore,lastHouse);
-}
-static bool targetValid(const Job&j,uint32_t target,int slots){
- if(!sourceValid(j)||!target||!worldObjects.contains(target)||!own(target,lastHouse)||kind(target)!=2||!live(target)||get<bool>(target+0x1C8)||get<uint32_t>(target+0x11C))return false;
+static int targetSlots(const Job&j,uint32_t target,const int* expected=nullptr){
+ if(!sourceValid(j)||!target||!worldObjects.contains(target)||!own(target,lastHouse)||kind(target)!=2||!live(target)||get<bool>(target+0x1C8)||get<uint32_t>(target+0x11C))return 0;
  const int radius=std::clamp(int(sh->bombBoardRangeCells),1,64);
  int64_t dx=int64_t(get<int>(j.unit.p+0x9C))-get<int>(target+0x9C),dy=int64_t(get<int>(j.unit.p+0xA0))-get<int>(target+0xA0),limit=int64_t(radius)*256;
- if(dx*dx+dy*dy>limit*limit||!clickView.entryCompatible(j.unit.p,target,lastHouse)||slots<=0||slots!=clickView.entrySlots(j.unit.p,target))return false;
+ if(dx*dx+dy*dy>limit*limit)return 0;
  const auto capacity=clickView.capacity(target);
- return capacity.maximum>0&&capacity.used>=0&&int64_t(capacity.used)+reserved(target,j.unit.id)+slots<=capacity.maximum;
+ const int slots=clickView.entrySlots(j.unit.p,capacity);
+ if(slots<=0||(expected&&slots!=*expected)||capacity.used<0||int64_t(capacity.used)+slots>capacity.maximum||
+    !clickView.entryCompatible(j.unit.p,target,lastHouse,&capacity))return 0;
+ // Discovery can reuse the incoming list until the next engine call.
+ const auto* planning=expected?nullptr:sharedEntryPlanningIndex(lastHouse);
+ const int reserved=entryReserved(target,j.unit.id,lastHouse,nullptr,planning,&capacity);
+ return int64_t(capacity.used)+reserved+slots<=capacity.maximum?slots:0;
 }
 static bool validate(const intent::EventOrder&o){
  if(!submitting)return true;const auto&j=*submitting;
  return sh&&sh->bombBoardEnabled&&o.domain==vanilla::Domain::MegaMission&&!o.appendWaypoint&&o.player==get<int>(lastHouse+0x30)&&
- uint32_t(o.a)==j.unit.id&&o.mission==7&&!o.b&&o.tagC==0x34&&worldByID(uint32_t(o.c))==destination&&targetValid(j,destination,destinationSlots);
+ uint32_t(o.a)==j.unit.id&&o.mission==7&&!o.b&&o.tagC==0x34&&worldByID(uint32_t(o.c))==destination&&targetSlots(j,destination,&destinationSlots)>0;
 }
 static bool collectNative(){
  // Reuse the current pointer sequence. The checked object reads below
@@ -103,8 +105,10 @@ static void tick(uint32_t house,int frame){
   std::vector<std::pair<int64_t,uint32_t>> nearby;nearby.reserve(vehicles.size());
   for(const auto&v:vehicles){int64_t dx=int64_t(j.unit.x)-v.x,dy=int64_t(j.unit.y)-v.y,d=dx*dx+dy*dy;if(d<=limit*limit)nearby.push_back({d,v.p});}
   std::sort(nearby.begin(),nearby.end());
-  for(const auto&v:nearby){uint32_t target=v.second;int slots=clickView.entrySlots(j.unit.p,target);
-   if(entryReservationCount>=cooperative::MaxSources||!targetValid(j,target,slots)||!canEnter(j.unit.p,target))continue;
+  for(const auto&v:nearby){uint32_t target=v.second;
+   if(entryReservationCount>=cooperative::MaxSources)break;
+   const int slots=targetSlots(j,target);
+   if(!slots||!canEnter(j.unit.p,target))continue;
    bool sent=false;runtimeunwind::run([&]{submitting=&j;destination=target;destinationSlots=slots;
     sent=nativeMission(house,j.unit.id,7,0,get<uint32_t>(target+0x10),0x34,0,0,taskarbiter::Owner::BombBoard,nullptr,-1,OrderAuthority::Local,false,false,true);
     if(sent){for(int n=0;n<entryReservationCount;)if(entryReservations[n].id==j.unit.id)entryReservations[n]=entryReservations[--entryReservationCount];else ++n;

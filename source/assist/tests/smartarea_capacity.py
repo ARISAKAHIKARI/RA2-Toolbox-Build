@@ -56,28 +56,39 @@ static readonly::RuntimeState readOnlyState;
 static bool minerDefenseOwns(uint32_t){return false;}
 static gateway::MissionObserver<> missionObserver;static void showOrderLines(uint32_t){}static void cancelReceiptTicket(uint32_t,uint32_t){}static void recordReceipt(const gateway::Receipt&){}
 '''+native+'\n'+text[end:]
- text=text.replace('static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){*out=5;return true;}',r'''static unsigned actionValue=3;static bool actionOK=true;static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){*out=actionValue;return actionOK;}''')
- start=text.index('static struct {struct Capacity');end=text.index('#include "cooperative_types.h"',start)
+ text=text.replace('static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){*out=5;return true;}',r'''
+#include "object_index.h"
+static NativeRosterDirectory nativeRosterDirectory;
+static unsigned actionValue=3;
+static bool actionOK=true;
+static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){
+ nativeRosterDirectory.invalidateObservation();
+ *out=actionValue;return actionOK;
+}
+''')
+ start=text.index('namespace external {struct EntryCapacity');end=text.index('#include "cooperative_types.h"',start)
  game=(ROOT/'external_reader/source/game_view.h').read_text(encoding='utf-8-sig')
  entry=game[game.index('struct EntryCapacity'):game.index('template<class Read>')]
- generated='#include "autoload.h"\nstruct FixtureRead{bool operator()(uint32_t at,void*out,size_t n)const{return read(at,out,n);}};\n'+entry+'\nclass EntryView{FixtureRead read_;public:\n'
- for needle in ['template<class T>T get(','bool bytes(','int kind(','uint32_t type(','bool live(','bool neutral(','bool allied(','int radioContacts(','bool radioLinked(','EntryCapacity capacity(','int entrySlots(','uint32_t entryDestination(','bool entered(','bool entryCompatible(']:generated+=block(game,needle)+'\n'
- generated+='};static EntryView clickView;\nstatic loading::Ledger<> loadLedger;\n'
+ generated='#include "autoload.h"\nstruct FixtureRead{bool operator()(uint32_t at,void*out,size_t n)const{return read(at,out,n);}};\nnamespace external {\n'+entry+'\nclass EntryView{FixtureRead read_;public:\n'
+ for needle in ['template<class T>T get(','bool bytes(','int kind(','uint32_t type(','bool live(','bool neutral(','bool allied(','int radioContacts(','bool radioLinked(','EntryCapacity capacity(','int entrySlots(uint32_t source,const EntryCapacity&','int entrySlots(uint32_t source,uint32_t target','uint32_t entryDestination(','bool entered(','bool entryCompatible(']:generated+=block(game,needle)+'\n'
+ generated+='};}\nstatic external::EntryView clickView;\nstatic loading::Ledger<> loadLedger;\n'
  text=text[:start]+generated+text[end:]
  coop=(SOURCE/'cooperative_bridge.h').read_text(encoding='utf-8-sig')
  native_roster=r'''
 #include "object_index.h"
 static bool runtimeDirectActions=true;
+static unsigned sampleReadDepth=0;
 static void indexWorld(int){}
 struct SampleReadScope{explicit operator bool()const{return true;}bool complete()const{return true;}};
 struct {bool enabled()const{return false;}} worldFrameCommandWorker;
 struct {struct Member{uint32_t pointer,id;};std::vector<Member> members;} worldFrameCommandRoster;
-static bool sampleRoster(uint32_t at,Vec&out){if(at!=0xA8EC78)return false;out=vec(at);return true;}
+static int rosterReads=0;
+static bool sampleRoster(uint32_t at,Vec&out){if(at!=0xA8EC78)return false;++rosterReads;out=vec(at);return true;}
 #define ASSIST_FIXTURE_ROSTER_READER
 #include "tactical_frame_read.h"
 #undef ASSIST_FIXTURE_ROSTER_READER
 '''
- text=text.replace('static int entryReserved(uint32_t,uint32_t,uint32_t){return 0;}',native_roster+'\n'+block(coop,'static bool cooperativePendingActor(')+'\n'+block(coop,'static int cooperativePendingSlots(')+'\n'+block(coop,'static bool buildEntryPlanningIndex(')+'\n#define ASSIST_ENTRY_PLANNING_BATCH 1\n'+block(coop,'static int entryReserved('))
+ text=text.replace(block(text,'static int entryReserved('),native_roster+'\n'+block(coop,'static bool cooperativePendingActor(')+'\n'+block(coop,'static int cooperativePendingSlots(')+'\n'+block(coop,'static bool buildEntryPlanningIndex(')+'\n'+block(coop,'static const NativeEntryPlanningIndex* sharedEntryPlanningIndex(')+'\n#define ASSIST_ENTRY_PLANNING_BATCH 1\n'+block(coop,'static int entryReserved('))
  text=text.replace('#include "mo_orders_bridge.h"','#include '+json.dumps(str(orders)))
  text=text.replace('static int checks=0;static void check(bool b){++checks;assert(b);}', 'static int checks=0;static void checkAt(bool b,int line,const char*expression){++checks;if(!b){std::fprintf(stderr,"check %d line %d failed: %s\\n",checks,line,expression);std::abort();}}\n#define check(x) checkAt(bool(x),__LINE__,#x)')
  return text+'\n'+((HERE/'smartarea_capacity.cpp').read_text(encoding='utf-8-sig') if body is None else body)

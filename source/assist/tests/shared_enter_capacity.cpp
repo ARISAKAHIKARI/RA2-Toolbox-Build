@@ -42,12 +42,14 @@ struct SampleReadScope{
  void finish()const{}
 };
 static bool commandRosterReady(){return pageComplete;}
+namespace external {
+struct EntryCapacity{int maximum=0,used=0;bool singleVehicle=false,occupants=false;};
+}
 struct EntryView{
- struct Capacity{bool singleVehicle=false,occupants=false;int maximum=8;};
- Capacity capacity(uint32_t)const{return {};}
+ external::EntryCapacity capacity(uint32_t)const{return {8};}
  uint32_t entryDestination(uint32_t p)const{return get<uint32_t>(p+0x500);}
  bool radioLinked(uint32_t,uint32_t)const{return false;}
- int entrySlots(uint32_t,uint32_t)const{return 1;}
+ int entrySlots(uint32_t,const external::EntryCapacity&)const{return 1;}
 };static EntryView clickView;
 struct CandidateVector {uint32_t vt,items;int capacity;uint32_t flags;int count,step;};
 static constexpr uint32_t vectorItems=0x60000;
@@ -79,14 +81,13 @@ namespace eventdelivery {bool isSingleplayer(int){return localSession;}}
 namespace preciseclock {uint64_t time=0,step=0;uint64_t micros(){return time+=step;}}
 static bool candidateRosterReady(){return candidateReady;}
 namespace external {
-struct EntryCapacity{int maximum=0,used=0;bool singleVehicle=false;};
 template<class Read>struct GameView {
  Read read;
  explicit GameView(Read reader):read(reader){}
  template<class T>T get(uint32_t p,T fallback={})const{T v{};return read(p,&v,sizeof v)?v:fallback;}
  int kind(uint32_t)const{return 1;}
  EntryCapacity capacity(uint32_t target)const{return {8,get<int>(target+0x114),false};}
- int entrySlots(uint32_t,uint32_t)const{return 1;}
+ int entrySlots(uint32_t,const EntryCapacity&)const{return 1;}
  uint32_t entryDestination(uint32_t p)const{return get<uint32_t>(p+0x500);}
  bool radioLinked(uint32_t,uint32_t)const{return false;}
 };

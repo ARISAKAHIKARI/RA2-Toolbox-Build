@@ -25,4 +25,35 @@ int main(int argc,char**){
  // its read complexity; normal regression requires fixed per-object work.
  if(argc==1)assert(maximum<=5&&total<=5000);
  auto assignments=cooperative::allocate(input);assert(assignments.size()==1&&assignments[0].target==1999);
+
+ // An unchanged transport is shared by every source's compatibility and
+ // allocation pass. A different planning request must read its new occupants.
+ constexpr uint32_t transport=0x400000,transportType=0x420000,passenger=0x440000,infantryType=0x460000;
+ constexpr int sources=32;
+ object(transport,0x7F5C70,transportType,8000);
+ put(transportType+0x5E0,64);put(transportType+0x388,2.);
+ put(infantryType+0x380,1.);put(passenger,0x7EB058u);put(passenger+0x6C0,infantryType);
+ put(transport+0x114,1);put(transport+0x118,passenger);put(pointers,transport);
+ request.target=8000;request.type=transportType;request.count=sources;
+ for(int i=0;i<sources;++i){
+  const uint32_t p=0x480000u+uint32_t(i)*0x1000,id=8100u+uint32_t(i);
+  object(p,0x7EB058,infantryType,id);put(p+0x6C0,infantryType);
+  put(pointers+uint32_t(i+1)*4,p);request.sources[i]={id,0};
+ }
+ put(0xA8EC78+8,sources+1);put(0xA8EC78+16,sources+1);
+ unsigned traversals=0;
+ const auto counted=[&](uint32_t p,void*out,size_t size){
+  if(p==transport+0x118)++traversals;
+  return read(p,out,size);
+ };
+ const auto quota=[](uint32_t){return cooperative::Quota{};};
+ input=external::cooperativeInput(counted,request,quota);
+ assert(input.units.size()==sources&&input.targets.size()==1);
+ assert(input.targets[0].used==1&&input.targets[0].free==63&&cooperative::allocate(input).size()==sources);
+ std::cout<<"32 infantry, one transport: passenger-chain traversals="<<traversals<<'\n';
+ if(argc==1)assert(traversals==1);
+ put(transport+0x114,0);put(transport+0x118,0u);
+ traversals=0;input=external::cooperativeInput(counted,request,quota);
+ assert(input.targets.size()==1&&input.targets[0].used==0&&input.targets[0].free==64);
+ if(argc==1)assert(traversals==1);
 }

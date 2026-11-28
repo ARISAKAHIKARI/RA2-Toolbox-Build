@@ -147,7 +147,7 @@ public:
   return observed;
  }
 };
-// A bounded, target-keyed observation for ONE pure planning pass. It is
+// A bounded, target-keyed index shared by pure planning in one observation. It is
 // intentionally not an execution-capacity cache: callers must not carry it
 // across engine calls or order submission. Preserve native roster order.
 class NativeEntryPlanningIndex {

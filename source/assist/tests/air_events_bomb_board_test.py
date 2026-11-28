@@ -23,16 +23,27 @@ def source():
     text=text.replace('Formation,Generic}', 'Formation,Generic,BombBoard}')
     text=text.replace('if(!validateMoSubmission(o)||constructors::admit(o)', 'if(beforeSubmit)beforeSubmit();if(!validateDirectAirSubmission(o)||!validateBombBoardSubmission(o)||!validateMoSubmission(o)||constructors::admit(o)')
     text=text.replace('static int outgoingRoom(){return 256-int(commands.size());}', 'static int queueRoom=256;static int outgoingRoom(){return queueRoom-int(commands.size());}')
-    start=text.index('static struct {struct Capacity')
+    start=text.index('static struct EntryView')
     end=text.index('#include "cooperative_types.h"',start)
     text=text[:start]+r'''
-static struct {struct Capacity{int occupants=0,maximum=0,used=0;};
- bool entryCompatible(uint32_t,uint32_t target,uint32_t){return kind(target)==2;}
- Capacity capacity(uint32_t target){return {0,get<int>(typeOf(target,2)+0x5E0),get<int>(target+0x114)};}
- int entrySlots(uint32_t,uint32_t){return 1;}uint32_t entryDestination(uint32_t p){return get<uint32_t>(p+0x5A4);}
+static struct EntryView{
+ bool entryCompatible(uint32_t,uint32_t target,uint32_t,const external::EntryCapacity* =nullptr){return kind(target)==2;}
+ external::EntryCapacity capacity(uint32_t target){return {0,get<int>(typeOf(target,2)+0x5E0),get<int>(target+0x114)};}
+ int entrySlots(uint32_t,const external::EntryCapacity&){return 1;}
+ uint32_t entryDestination(uint32_t p){return get<uint32_t>(p+0x5A4);}
 }clickView;
 ''' + text[end:]
-    text=text.replace('static int entryReserved(uint32_t,uint32_t,uint32_t){return 0;}', 'static int fixtureAutoPendingSeats(uint32_t,uint32_t);static int entryReserved(uint32_t target,uint32_t ignore,uint32_t){int n=0;for(int i=0;i<entryReservationCount;++i){auto&r=entryReservations[i];if(r.id!=ignore&&r.target==get<uint32_t>(target+0x10))n+=r.slots;}return n+fixtureAutoPendingSeats(target,ignore);}')
+    start=text.index('static int entryReserved(')
+    end=text.index('\n',start)
+    text=text[:start]+r'''
+static int fixtureAutoPendingSeats(uint32_t,uint32_t);
+static const NativeEntryPlanningIndex* sharedEntryPlanningIndex(uint32_t){return nullptr;}
+static int entryReserved(uint32_t target,uint32_t ignore,uint32_t,bool* =nullptr,const NativeEntryPlanningIndex* =nullptr,const external::EntryCapacity* =nullptr){
+ int n=0;
+ for(int i=0;i<entryReservationCount;++i){auto&r=entryReservations[i];if(r.id!=ignore&&r.target==get<uint32_t>(target+0x10))n+=r.slots;}
+ return n+fixtureAutoPendingSeats(target,ignore);
+}
+''' + text[end:]
     text+=r'''
 static bool readLiveWorld(uint32_t p,void*out,size_t n){return read(p,out,n);}
 constexpr uint32_t NativeAirWaypoints=0x80000000u;
@@ -45,6 +56,10 @@ static int fixtureAutoPendingSeats(uint32_t target,uint32_t ignore){int n=0;for(
 static bool loadQueryFailed=false;static std::set<uint32_t> illegal;
 static bool canEnter(uint32_t,uint32_t target){return !illegal.count(target);}
 static bool runtimeDirectActions=false;
+#include "object_index.h"
+#define ASSIST_FIXTURE_ROSTER_READER
+#include "tactical_frame_read.h"
+#undef ASSIST_FIXTURE_ROSTER_READER
 #include "bomb_board_bridge.h"
 static bool airMessage(UINT m,unsigned vk=0,int x=100,int y=100){MSG msg;msg.message=m;msg.wParam=vk;msg.lParam=MAKELPARAM(x,y);return directair::message(&msg);}
 static void keyTable(){

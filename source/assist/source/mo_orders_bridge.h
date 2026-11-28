@@ -125,8 +125,9 @@ static int moActionMission(uint32_t p,uint32_t q){
  if(moBuildingEnterFallback(p,q,action,engineer))return 7;
  // Tank bunkers / repair docks use the already verified native radio/Enter
  // route. Their building destination must not be treated as infantry sabotage.
- if((action==3||action==9||action==16||action==26)&&clickView.entryCompatible(p,q,lastHouse)){
-  auto capacity=clickView.capacity(q);if(!capacity.occupants)return 7;
+ if(action==3||action==9||action==16||action==26){
+  const auto capacity=clickView.capacity(q);
+  if(!capacity.occupants&&clickView.entryCompatible(p,q,lastHouse,&capacity))return 7;
  }
  // Reproduce the per-class native action remap before mapping an event.
  if(sk==1){if(action==28||action==29)action=9;else if(action==27||action==57)action=5;}
@@ -185,12 +186,12 @@ static bool moFindTargets(){
 }
 static moorders::Point moGround(moorders::Point p){bool valid=readMapCell(p.x,p.y)!=0;p.x=p.x*256+128;p.y=p.y*256+128;p.z=valid?call<int>(0x578080,0x87F7E8,&p):0;return p;}
 static void moLine(moorders::Point a,moorders::Point b){if(moPreview.count<moorders::Lines)moPreview.lines[moPreview.count++]={a,b};}
-static int moPendingEntry(const MoActor&a,const MoTarget&t){
+static int moPendingEntry(const MoActor&a,const MoTarget&t,const external::EntryCapacity& capacity){
  // Most candidates have no prior entry order. Scan the world once per target,
  // not once per candidate pair; only an actor replacing its own reservation
  // needs the existing exact ignore-ID query.
- if(clickView.entryDestination(a.pointer)==t.pointer)return entryReserved(t.pointer,a.id,lastHouse);
- for(int i=0;i<entryReservationCount;++i)if(entryReservations[i].id==a.id&&entryReservations[i].target==t.id)return entryReserved(t.pointer,a.id,lastHouse);
+ if(clickView.entryDestination(a.pointer)==t.pointer)return entryReserved(t.pointer,a.id,lastHouse,nullptr,nullptr,&capacity);
+ for(int i=0;i<entryReservationCount;++i)if(entryReservations[i].id==a.id&&entryReservations[i].target==t.id)return entryReserved(t.pointer,a.id,lastHouse,nullptr,nullptr,&capacity);
  return t.pending;
 }
 static bool moAssign(int actor,int target,bool commit,int*missionOut=nullptr){
@@ -200,7 +201,14 @@ static bool moAssign(int actor,int target,bool commit,int*missionOut=nullptr){
  bool single=entry&&((engineer&&tk==3&&(get<uint32_t>(t.pointer+0x21C)==lastHouse||moNeutral(t.pointer)))||
                        (tk==2&&(mission==8||(mission==7&&get<uint32_t>(t.pointer+0x21C)!=lastHouse))));
  if(single&&t.assigned)return false;
- if(entry&&!engineer){auto capacity=clickView.capacity(t.pointer);if(capacity.maximum>0){slots=clickView.entrySlots(a.pointer,t.pointer);int pending=moPendingEntry(a,t);if(slots<=0||int64_t(capacity.used)+pending+t.reserved+slots>capacity.maximum)return false;}else if(moOwnInfantryAbsorb(t.pointer))return false;}
+ if(entry&&!engineer){
+  const auto capacity=clickView.capacity(t.pointer);
+  if(capacity.maximum>0){
+   slots=clickView.entrySlots(a.pointer,capacity);
+   const int pending=moPendingEntry(a,t,capacity);
+   if(slots<=0||int64_t(capacity.used)+pending+t.reserved+slots>capacity.maximum)return false;
+  }else if(moOwnInfantryAbsorb(t.pointer))return false;
+ }
  if(missionOut)*missionOut=mission;if(!commit)return true;
  ++t.assigned;t.reserved+=slots;moLine(a.position,t.position);
  if(!moHolding&&moQueueCount<moorders::Actors)moQueue[moQueueCount++]={a,t.id,t.pointer,t.type,mission,slots};return true;
@@ -213,11 +221,13 @@ static bool moAssignments(bool preview){
  // Share one incoming-actor scan across all facilities, but discard this
  // observation BEFORE moAssign/GuardedEnterAction or the gateway can run.
 #ifdef ASSIST_ENTRY_PLANNING_BATCH
- static NativeEntryPlanningIndex entryPlanning;
- const bool batch=moMode==int(moorders::Area)&&targets>1&&buildEntryPlanningIndex(entryPlanning,lastHouse);
- for(int j=0;j<targets;++j){auto&t=moTargets[j];t.pending=moMode==int(moorders::Area)&&clickView.capacity(t.pointer).maximum>0?
-  entryReserved(t.pointer,0,lastHouse,nullptr,batch?&entryPlanning:nullptr):0;}
- entryPlanning.begin(0);
+ const auto* entryPlanning=moMode==int(moorders::Area)&&targets>1?sharedEntryPlanningIndex(lastHouse):nullptr;
+ for(int j=0;j<targets;++j){
+  auto& t=moTargets[j];t.pending=0;
+  if(moMode!=int(moorders::Area))continue;
+  const auto capacity=clickView.capacity(t.pointer);
+  if(capacity.maximum>0)t.pending=entryReserved(t.pointer,0,lastHouse,nullptr,entryPlanning,&capacity);
+ }
 #else
  for(int j=0;j<targets;++j){auto&t=moTargets[j];t.pending=moMode==int(moorders::Area)&&clickView.capacity(t.pointer).maximum>0?entryReserved(t.pointer,0,lastHouse):0;}
 #endif
@@ -275,9 +285,9 @@ static bool moEntryDispatchable(const MoQueued&q){
  if(q.entrySlots<=0||q.mission!=7||!moActorValid(q.actor)||!moEntryReservationRoom(q.actor.id)||
     worldByID(q.target)!=q.targetPointer||!live(q.targetPointer)||typeOf(q.targetPointer,kind(q.targetPointer))!=q.targetType||
     moActionMission(q.actor.pointer,q.targetPointer)!=q.mission)return false;
- const auto c=clickView.capacity(q.targetPointer);const int slots=clickView.entrySlots(q.actor.pointer,q.targetPointer);
+ const auto c=clickView.capacity(q.targetPointer);const int slots=clickView.entrySlots(q.actor.pointer,c);
  return c.maximum>0&&c.used>=0&&slots==q.entrySlots&&
-  int64_t(c.used)+entryReserved(q.targetPointer,q.actor.id,lastHouse)+slots<=c.maximum;
+  int64_t(c.used)+entryReserved(q.targetPointer,q.actor.id,lastHouse,nullptr,nullptr,&c)+slots<=c.maximum;
 }
 static void moRememberEntry(const MoQueued&q,DWORD queuedAt){
  // Share pending reservations with the existing boarding path: orders already
