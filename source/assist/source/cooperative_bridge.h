@@ -188,7 +188,29 @@ static int cooperativePendingSlots(uint32_t targetID,uint32_t targetPointer){
  }
  return reserved;
 }
-static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* evidenceReady=nullptr){
+// This directory is only consumed by the pure initial target-capacity loop
+// in moAssignments. Native admission and the post-clock gateway always run
+// the independent live path; no cached seat count authorizes an event.
+static bool buildEntryPlanningIndex(NativeEntryPlanningIndex& index,uint32_t house){
+ index.begin(house);
+ if(!runtimeDirectActions||!commandRosterReady())return false;
+ Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
+ const auto directory=nativeRosterView(all);
+ for(int n=0;n<all.count;++n){
+  const uint32_t p=directory?directory.pointers[n]:item(all,n);
+  if(!p)continue;
+  const int k=kind(p);
+  if((k!=1&&k!=2)||get<uint32_t>(p+0x21C)!=house)continue;
+  const uint32_t id=get<uint32_t>(p+0x10);
+  if(!id)continue;
+  const uint32_t target=clickView.entryDestination(p);
+  if(target&&!index.add(target,p,id))return false;
+ }
+ index.seal();return true;
+}
+#define ASSIST_ENTRY_PLANNING_BATCH 1
+static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* evidenceReady=nullptr,
+ const NativeEntryPlanningIndex* planning=nullptr){
  // An incomplete frame is UNKNOWN, not a permanent capacity denial.
  if(evidenceReady)*evidenceReady=false;
  struct Candidate {uint32_t pointer,id;};static Candidate candidates[16384];
@@ -221,7 +243,7 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
      if(!entering(mission)&&!entering(queued))continue;
     }
     // The final worldByID check still verifies the live UID.
-    const uint32_t id=directory?directory.ids[n]:get<uint32_t>(p+0x10);
+    const uint32_t id=get<uint32_t>(p+0x10); // address reuse can preserve the roster pointer
     if(!id||id==ignore)continue;
     if(count>=16384)return false;
     candidates[count++]={p,id};
@@ -229,7 +251,14 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
   }
   return true;
  };
- if(runtimeDirectActions){if(!collectRoster())return 1024;}
+ if(runtimeDirectActions&&planning&&planning->ready(house)){
+  const auto range=planning->range(target);
+  for(auto member=range.first;member!=range.last;++member){
+   if(member->id==ignore)continue;
+   if(count>=16384)return 1024;
+   candidates[count++]={member->pointer,member->id};
+  }
+ }else if(runtimeDirectActions){if(!collectRoster())return 1024;}
  else{
   SampleReadScope frameRead;if(!frameRead)return 1024;
   if(worldFrameCommandWorker.enabled()){

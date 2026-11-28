@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <memory>
 #include <cstring>
+#include <algorithm>
 namespace assist {
 // Immutable native identity directory, published alongside ObjectIndex.
 // Do not cache mutable owner/mission/cargo/type fields here. Reuse requires
@@ -55,6 +56,39 @@ public:
    classified_=true;
   }
   return {pointers_,ids_,groupCounts_[at],groups_[at]};
+ }
+};
+// A bounded, target-keyed observation for ONE pure planning pass. It is
+// intentionally not an execution-capacity cache: callers must not carry it
+// across engine calls or order submission. Preserve native roster order.
+class NativeEntryPlanningIndex {
+public:
+ struct Member {uint32_t target,pointer,id;unsigned ordinal;};
+ struct Range {const Member* first;const Member* last;};
+ static constexpr unsigned Capacity=16384;
+private:
+ Member members_[Capacity]{};
+ unsigned count_=0;
+ uint32_t house_=0;
+ bool ready_=false;
+public:
+ void begin(uint32_t house){count_=0;house_=house;ready_=false;}
+ bool add(uint32_t target,uint32_t pointer,uint32_t id){
+  if(!target||!pointer||!id)return true;
+  if(ready_||count_==Capacity)return false;
+  members_[count_]={target,pointer,id,count_};++count_;return true;
+ }
+ void seal(){
+  std::sort(members_,members_+count_,[](const Member&a,const Member&b){
+   return a.target<b.target||(a.target==b.target&&a.ordinal<b.ordinal);
+  });ready_=true;
+ }
+ bool ready(uint32_t house)const{return ready_&&house_==house;}
+ Range range(uint32_t target)const{
+  if(!ready_)return {members_,members_};
+  auto first=std::lower_bound(members_,members_+count_,target,[](const Member&m,uint32_t t){return m.target<t;});
+  auto last=std::upper_bound(first,members_+count_,target,[](uint32_t t,const Member&m){return t<m.target;});
+  return {first,last};
  }
 };
 // Fixed storage: no allocator or OS reads in input hooks.

@@ -209,7 +209,18 @@ static bool moAssignments(bool preview){
  if(!moFindTargets())return false;
  moPreview.count=0;if(!preview)moQueueCount=moQueueAt=0;
  const int count=std::min(moActorCount,preview?64:moorders::Actors),targets=std::min(moTargetCount,preview?96:moorders::Targets);
+ // No engine calls or native submissions inside this initial capacity loop.
+ // Share one incoming-actor scan across all facilities, but discard this
+ // observation BEFORE moAssign/GuardedEnterAction or the gateway can run.
+#ifdef ASSIST_ENTRY_PLANNING_BATCH
+ static NativeEntryPlanningIndex entryPlanning;
+ const bool batch=moMode==int(moorders::Area)&&targets>1&&buildEntryPlanningIndex(entryPlanning,lastHouse);
+ for(int j=0;j<targets;++j){auto&t=moTargets[j];t.pending=moMode==int(moorders::Area)&&clickView.capacity(t.pointer).maximum>0?
+  entryReserved(t.pointer,0,lastHouse,nullptr,batch?&entryPlanning:nullptr):0;}
+ entryPlanning.begin(0);
+#else
  for(int j=0;j<targets;++j){auto&t=moTargets[j];t.pending=moMode==int(moorders::Area)&&clickView.capacity(t.pointer).maximum>0?entryReserved(t.pointer,0,lastHouse):0;}
+#endif
  bool assigned[moorders::Actors]{};
  if(moMode==int(moorders::Fuzzy)){
   int groups=moorders::groups(count,targets,int(moCapturedOptions.squad));for(int i=0;i<count&&groups;++i){int first=moorders::groupTarget(i,count,groups);

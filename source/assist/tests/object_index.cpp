@@ -26,4 +26,17 @@ static void directoryTests(){
  d->invalidate();assert(!d->view(1,2,3,0x90000,3,read));
  assert(d->begin(3,2,0,0,0,nullptr));d->publish();assert(d->view(3,2,0,0,0,read));
 }
-int main(){directoryTests();auto index=std::make_unique<assist::ObjectIndex>();for(unsigned i=1;i<16000;++i)index->add(0x10000+i*16,i);for(unsigned i=1;i<16000;++i){assert(index->contains(0x10000+i*16));assert(index->byId(i)==0x10000+i*16);}assert(!index->contains(0x100));index->clear();assert(!index->byId(50));index->add(0x30000,77,3);assert(index->contains(0x30000)&&index->byId(77)==3);index->add(0x30000,77,9);assert(index->byId(77)==9);index->epoch=0xFFFFFFFFu;index->clear();assert(index->epoch==1&&!index->contains(0x30000)&&!index->byId(77));index->add(0x30000,77);assert(index->byId(77)==0x30000);assist::ManualVersions v;v.change(100);v.change(100+8192);assert(v.get(100)==1&&v.get(100+8192)==1);v.change(100);assert(v.get(100)==2&&v.get(100+8192)==1);}
+static void entryPlanningTests(){
+ auto index=std::make_unique<assist::NativeEntryPlanningIndex>();index->begin(7);
+ assert(index->add(30,100,1)&&index->add(20,200,2)&&index->add(30,300,3));
+ assert(index->add(0,400,4)&&!index->ready(7));index->seal();
+ assert(index->ready(7)&&!index->ready(8));
+ auto r=index->range(30);assert(r.last-r.first==2&&r.first[0].id==1&&r.first[1].id==3);
+ r=index->range(20);assert(r.last-r.first==1&&r.first->pointer==200);
+ r=index->range(99);assert(r.first==r.last);
+ index->begin(8);assert(!index->ready(7)&&!index->ready(8));
+ for(unsigned n=0;n<index->Capacity;++n)assert(index->add(n%3+1,n+1,n+1));
+ assert(!index->add(1,100,100));index->seal();
+ r=index->range(1);assert(r.last-r.first==5462);
+}
+int main(){directoryTests();entryPlanningTests();auto index=std::make_unique<assist::ObjectIndex>();for(unsigned i=1;i<16000;++i)index->add(0x10000+i*16,i);for(unsigned i=1;i<16000;++i){assert(index->contains(0x10000+i*16));assert(index->byId(i)==0x10000+i*16);}assert(!index->contains(0x100));index->clear();assert(!index->byId(50));index->add(0x30000,77,3);assert(index->contains(0x30000)&&index->byId(77)==3);index->add(0x30000,77,9);assert(index->byId(77)==9);index->epoch=0xFFFFFFFFu;index->clear();assert(index->epoch==1&&!index->contains(0x30000)&&!index->byId(77));index->add(0x30000,77);assert(index->byId(77)==0x30000);assist::ManualVersions v;v.change(100);v.change(100+8192);assert(v.get(100)==1&&v.get(100+8192)==1);v.change(100);assert(v.get(100)==2&&v.get(100+8192)==1);}

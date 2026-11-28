@@ -610,6 +610,7 @@ static bool gameSendTiming(uint32_t& result){
  DWORD protection=mbi.Protect&0xFF;
  if(protection!=PAGE_EXECUTE&&protection!=PAGE_EXECUTE_READ&&
     protection!=PAGE_EXECUTE_READWRITE&&protection!=PAGE_EXECUTE_WRITECOPY)return false;
+ nativeRosterDirectory.invalidateCategories(); // external engine/clock boundary
  result=invokeGameClock(callback);
  return true;
 }

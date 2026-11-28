@@ -66,6 +66,18 @@ int main(){
  put(queuedActor+0xB4,5);check(entryReserved(targetA,100,lastHouse,&evidence)==0&&evidence);
  put(queuedActor+0xAC,7);check(entryReserved(targetA,100,lastHouse,&evidence)==1&&evidence);
  put(queuedActor+0x500,targetB);check(entryReserved(targetA,100,lastHouse,&evidence)==0&&evidence);
+ // The pure batch must be equivalent to independent live target queries;
+ // after the batch is discarded, a changed destination must be observed.
+ start(4,4,4);put(actorAt(0)+0xAC,7);put(actorAt(0)+0x500,targetA);
+ put(actorAt(1)+0xB4,7);put(actorAt(1)+0x500,targetB);
+ static NativeEntryPlanningIndex planning;check(buildEntryPlanningIndex(planning,lastHouse));
+ for(uint32_t target:{targetA,targetB})for(uint32_t ignore:{0u,100u,101u}){
+  bool liveEvidence=false,batchEvidence=false;
+  const int liveCount=entryReserved(target,ignore,lastHouse,&liveEvidence);
+  check(entryReserved(target,ignore,lastHouse,&batchEvidence,&planning)==liveCount&&liveEvidence&&batchEvidence);
+ }
+ planning.begin(0);put(actorAt(1)+0x500,targetA);
+ check(entryReserved(targetA,0,lastHouse)==2&&entryReserved(targetB,0,lastHouse)==0);
  // A native reservation and its pending record refer to one actor, not two.
  start(4,4,0);uint32_t prior=0x70000;actor(prior,50,1,2);actors.push_back(prior);put(prior+0xAC,7);put(prior+0x500,targetA);entryReservations[entryReservationCount++]={50,900,typeOf(targetA,3),0,100,2};allocate();check(moQueueCount==2&&count(targetA)==2);
  tick();check(events.size()==2&&entryReservationCount==3);selected={actorAt(2),actorAt(3)};check(moCapture());allocate();check(moQueueCount==0); // already queued entrants still consume room
