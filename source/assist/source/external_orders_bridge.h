@@ -202,8 +202,9 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  static NativeActorRef nativeActors[2][16384];
  int nativeCounts[2]{};
  if(native&&actorsNeeded){
+  const auto directory=nativeRosterView(all);
   for(int i=0;i<all.count;++i){
-   const auto p=item(all,i);const int k=p?kind(p):-1;
+   const auto p=rosterPointer(directory,all,i);const int k=p?kind(p):-1;
    if(k<0||get<int>(p+0x6C)<=0)continue;
    const bool ownActor=get<uint32_t>(p+0x21C)==house;
    const bool onMap=get<bool>(p+0x74);

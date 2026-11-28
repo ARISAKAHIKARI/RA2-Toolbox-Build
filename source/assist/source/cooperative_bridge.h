@@ -205,8 +205,9 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
  };
  const auto collectRoster=[&]()->bool{
   Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
+  const auto directory=nativeRosterView(all);
   for(int n=0;n<all.count;++n){
-   const uint32_t p=item(all,n);if(!p)continue;
+   const uint32_t p=directory?directory.pointers[n]:item(all,n);if(!p)continue;
    // The native lane has no callback/engine call between this prefilter
    // and the final capacity proof. An actor without Enter/Repair/Move in
    // either mission field cannot have an entry destination (GameView).
@@ -219,7 +220,8 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
      const auto entering=[](int m){return m==2||m==7||m==9;};
      if(!entering(mission)&&!entering(queued))continue;
     }
-    const uint32_t id=get<uint32_t>(p+0x10);
+    // The final worldByID check still verifies the live UID.
+    const uint32_t id=directory?directory.ids[n]:get<uint32_t>(p+0x10);
     if(!id||id==ignore)continue;
     if(count>=16384)return false;
     candidates[count++]={p,id};

@@ -58,6 +58,8 @@ static gateway::MissionObserver<> missionObserver;static void showOrderLines(uin
  coop=(SOURCE/'cooperative_bridge.h').read_text(encoding='utf-8-sig')
  native_roster=r'''
 static bool runtimeDirectActions=true;
+struct FixtureNativeRosterView{const uint32_t* pointers=nullptr;const uint32_t* ids=nullptr;explicit operator bool()const{return pointers&&ids;}};
+static FixtureNativeRosterView nativeRosterView(const Vec&){return {};}
 static bool commandRosterReady(){return true;}
 struct SampleReadScope{explicit operator bool()const{return true;}bool complete()const{return true;}};
 struct {bool enabled()const{return false;}} worldFrameCommandWorker;

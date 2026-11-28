@@ -1,7 +1,38 @@
 #pragma once
 #include <stdint.h>
 #include <memory>
+#include <cstring>
 namespace assist {
+// Immutable native identity directory, published alongside ObjectIndex.
+// Do not cache mutable owner/mission/cargo/type fields here. Reuse requires
+// exact world/frame/header AND pointer sequence; IDs are candidate identities,
+// not permission to execute a native command.
+struct NativeRosterView {
+ const uint32_t* pointers=nullptr;const uint32_t* ids=nullptr;int count=0;
+ explicit operator bool()const{return pointers&&ids;}
+};
+class NativeRosterDirectory {
+ static constexpr int Capacity=16384;
+ uint32_t pointers_[Capacity]{},ids_[Capacity]{},verify_[Capacity]{};
+ uint32_t match_=0,house_=0,items_=0;int frame_=-1,count_=0;
+ bool published_=false;
+public:
+ void invalidate(){published_=false;}
+ bool begin(uint32_t match,uint32_t house,int frame,uint32_t items,int count,const uint32_t* pointers){
+  invalidate();if(count<0||count>Capacity||(count&&!pointers))return false;
+  match_=match;house_=house;frame_=frame;items_=items;count_=count;
+  if(count){std::memcpy(pointers_,pointers,size_t(count)*sizeof(uint32_t));std::memset(ids_,0,size_t(count)*sizeof(uint32_t));}
+  return true;
+ }
+ void identity(int ordinal,uint32_t id){if(ordinal>=0&&ordinal<count_)ids_[ordinal]=id;}
+ void publish(){published_=true;}
+ template<class Read>NativeRosterView view(uint32_t match,uint32_t house,int frame,uint32_t items,int count,Read read){
+  if(!published_||match!=match_||house!=house_||frame!=frame_||items!=items_||count!=count_)return {};
+  const size_t bytes=size_t(count)*sizeof(uint32_t);
+  if(bytes&&(!read(items,verify_,bytes)||std::memcmp(pointers_,verify_,bytes)))return {};
+  return {pointers_,ids_,count_};
+ }
+};
 // Fixed storage: no allocator or OS reads in input hooks.
 struct ObjectIndex {
  static constexpr unsigned Size=32768;

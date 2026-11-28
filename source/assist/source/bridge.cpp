@@ -132,6 +132,7 @@ static uint32_t lastIdle[3];static int prevBusy,prevPaused,prevCompleted;static 
 static uint8_t techAllowed[MaxTypes];static bool enhancementChangedCatalogue=false;
 static uint32_t typePointers[MaxTypes];
 static ManualVersions manualVersions;static ObjectIndexView worldObjects;static int indexedFrame=-1,indexedCount=-1;static uint32_t indexedItems;
+static NativeRosterDirectory nativeRosterDirectory;
 // Reuse the mandatory world-index traversal for global magnetron discovery.
 // Input and planning still revalidate identities and native eligibility.
 static int globalVehicleCandidateCount=0;static uint32_t globalVehicleCandidates[16384]{};static bool indexedGlobalVehicles=false;static uint32_t indexedVehicleHouse=0;
@@ -270,10 +271,16 @@ static bool verifyCandidatePointer(uint32_t pointer){
         observed&&worldFrameCandidateRoster.objects&&
         worldFrameCandidateRoster.objects->byId(observed)==pointer;
 }
+static NativeRosterView nativeRosterView(const Vec& all){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return {};
+ return nativeRosterDirectory.view(match,lastHouse,snap.frame,all.items,all.count,readLiveWorld);
+}
+// tactical_frame_read.h supplies a no-directory fallback for standalone fixtures.
+#define ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE 1
 static void indexWorld(int frame){
- Vec all{};
+ Vec all{};const bool native=runtimeDirectActions&&!sampleReadDepth;
  const auto unknown=[](){
-  worldObjects.unbind();worldObjects.clear();indexedFrame=indexedCount=-1;
+  nativeRosterDirectory.invalidate();worldObjects.unbind();worldObjects.clear();indexedFrame=indexedCount=-1;
   indexedItems=0;globalVehicleCandidateCount=0;indexedGlobalVehicles=false;indexedVehicleHouse=0;
  };
  if(!read(0xA8EC78,&all,sizeof all)||all.count<0||all.count>16384||
@@ -281,7 +288,8 @@ static void indexWorld(int frame){
   unknown();return;
  }
  if(indexedFrame==frame&&indexedCount==all.count&&indexedItems==all.items&&
-    indexedGlobalVehicles==bool(sh&&sh->magnetronGlobal)&&indexedVehicleHouse==lastHouse)return;
+    indexedGlobalVehicles==bool(sh&&sh->magnetronGlobal)&&indexedVehicleHouse==lastHouse&&
+    (!native||nativeRosterDirectory.view(match,lastHouse,frame,all.items,all.count,readLiveWorld)))return;
  // One bounded roster read. A failed header, item span or UID read is UNKNOWN,
  // never an empty world and never permission to use a partial index.
  static uint32_t pointers[16384];
@@ -294,16 +302,18 @@ static void indexWorld(int frame){
   if(all.count&&!read(all.items,pointers,size_t(all.count)*4)){unknown();return;}
   roster=pointers;
  }
+ nativeRosterDirectory.invalidate();
+ if(native&&!nativeRosterDirectory.begin(match,lastHouse,frame,all.items,all.count,roster)){unknown();return;}
  worldObjects.unbind();worldObjects.clear();globalVehicleCandidateCount=0;
  indexedGlobalVehicles=bool(sh&&sh->magnetronGlobal);indexedVehicleHouse=lastHouse;
  bool complete=true;
  for(int i=0;i<all.count;++i){
   const uint32_t p=roster[i];if(p<0x10000)continue;
-  const bool native=runtimeDirectActions&&!sampleReadDepth;
   if(native&&p>0x7ffffddfu){complete=false;continue;}
   uint32_t id=0;
   if(native)id=get<uint32_t>(p+0x10);
   else if(!read(p+0x10,&id,4)){complete=false;continue;}
+  if(native)nativeRosterDirectory.identity(i,id);
   if(id)worldObjects.add(p,id);
   if(id&&indexedGlobalVehicles&&kind(p)==2){
    uint32_t owner=0;
@@ -314,6 +324,7 @@ static void indexWorld(int frame){
  }
  if(!complete||(sampleReadDepth&&!sampleReadComplete)){unknown();return;}
  indexedFrame=frame;indexedCount=all.count;indexedItems=all.items;
+ if(native)nativeRosterDirectory.publish();
  static int prunedFrame=-100000;
  if((!sampleReadDepth||sampleReadComplete)&&manualVersions.used>=ManualVersions::Size/2&&
     (frame<prunedFrame||frame-prunedFrame>=300)){
@@ -325,6 +336,7 @@ static void indexWorld(int frame){
 static bool refreshWorldIndex(int frame,bool executionGuards=true){
  static uint32_t failedMatch=0,failedAt=0;static int failedFrame=-1;
  if(worldFrameCommandWorker.enabled()){
+  nativeRosterDirectory.invalidate();
   const bool strict=commandRosterReady()&&frame==worldFrame.key.frame;
   const bool candidate=!strict&&candidateRosterReady();
   if(!strict&&!candidate){
@@ -426,7 +438,7 @@ static bool prepareWorldIndex(int frame){
 #include "../../shared/source/key_gesture.h"
 static keygesture::Tracker runtimeKeys;
 static void reset(bool retireHooks=true,bool preserveMissile=false){retireWorldFrame();restorePrivateOut();minerDefenseReset();restoreTriggerInput();restoreSinglePlayerFPS();resetOwnGround();superweaponGrantReset();restoreMapVisibilityParameters();restoreControlParameters();restoreTechEnhanceParameters();restoreTechParameters();nativePlacementReset();if(retireHooks)nativePlacementCompletionReset();restorePauseView();resetMoOrders();resetDirectAir();resetDirectSell();resetBombBoard();if(retireHooks){restoreSidebarView();resetHookReadiness();restoreCrcMapShadow();restoreBuildTimeTooltip();restorePrivateOut();restoreNativeSellCursor();restoreNativeMegaGateway();restoreControlObjectOwner();restoreControlCommandOwner();restoreNetworkSender();restoreTechEnhancement();enhancementChangedCatalogue=false;stickyTick(true);restoreViewZoom();}stickyCount=0;runtimeKeys.clear();resetLoadCalculation();resetRuntimePlanner();nativeCatalogueProbe.reset();catalogueReady=false;catalogueHash=0;catalogueAt=0;catalogueDirty=true;resetFeatureTypes();resetPointerInput();if(sh&&sh->pointer.request!=sh->pointer.ack){sh->pointer.result=-7;sh->pointer.accepted=0;sh->pointer.rejected=sh->pointer.intent.count;MemoryBarrier();sh->pointer.ack=sh->pointer.request;}nativeMegaQueueCallDepth=nativeObjectQueueCallDepth=0;snap.lastSubmitError=0;missionObserver.clear();actorFrameArbiter.clear();actorLeaseArbiter.clear();snap.megaQueueStatus=0;snap.megaQueueAccepted=snap.megaQueueRejected=0;snap.objectQueueStatus=0;snap.objectQueueAccepted=snap.objectQueueRejected=0;
- snap.queueSent=snap.queueFull=snap.queueTimingFailure=snap.planDeferred=snap.queuedEvents=snap.observedEvents=snap.commandRejected=snap.receiptCancelled=snap.receiptExpired=snap.receiptDropped=0;snap.receiptWrite=snap.receiptCount=0;if(retireHooks)restoreClickHooks();resetCooperativeState();resetFormation();if(!preserveMissile)resetMissileControl();resetBurstControl();resetDodgeControl();if(retireHooks&&sh)sh->clickHookStatus=0;clearOreOrders();if(retireHooks)restorePlacement();indexedFrame=indexedCount=-1;globalVehicleScan.reset();outgoingFrame=-1;clearNativeOrders(retireHooks);snap.labels=snap.selected=snap.transports=snap.used=snap.capacity=snap.swCount=0;snap.unloadIssued=0;if(retireHooks){snap.nativeHookStatus=0;snap.techOpen=0;restoreTech();restoreCSHook();}clearFlashes();resetProduction();if(retireHooks)snap.inputPatchMask=0;resetRepairBatch();manualRepairPending=manualRepairNeedsInput=false;selectionReceipt.clear();for(auto&v:lastIdle)v=0;productionBaseline=false;snap.typeCount=0;snap.threatCount=snap.crateCount=crateCount=0;cratesOn=false;autoWas=false;snap.autoRepair=0;snap.repairTotal=0;if(retireHooks){snap.techVisible=snap.techUnavailable=0;snap.techError=techDataPending()?-44:0;}snap.crateHookStatus=snap.crateResultCount=0;snap.crateResultSerial=0;sceneResultSerial=0;if(retireHooks)snap.csHookStatus=0;snap.csConverted=0;loadLedger.clear();snap.loadUnits=snap.loadVehicles=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;if(retireHooks)memset(techAllowed,0,sizeof techAllowed);pendingRepairs.clear();}
+ snap.queueSent=snap.queueFull=snap.queueTimingFailure=snap.planDeferred=snap.queuedEvents=snap.observedEvents=snap.commandRejected=snap.receiptCancelled=snap.receiptExpired=snap.receiptDropped=0;snap.receiptWrite=snap.receiptCount=0;if(retireHooks)restoreClickHooks();resetCooperativeState();resetFormation();if(!preserveMissile)resetMissileControl();resetBurstControl();resetDodgeControl();if(retireHooks&&sh)sh->clickHookStatus=0;clearOreOrders();if(retireHooks)restorePlacement();nativeRosterDirectory.invalidate();indexedFrame=indexedCount=-1;globalVehicleScan.reset();outgoingFrame=-1;clearNativeOrders(retireHooks);snap.labels=snap.selected=snap.transports=snap.used=snap.capacity=snap.swCount=0;snap.unloadIssued=0;if(retireHooks){snap.nativeHookStatus=0;snap.techOpen=0;restoreTech();restoreCSHook();}clearFlashes();resetProduction();if(retireHooks)snap.inputPatchMask=0;resetRepairBatch();manualRepairPending=manualRepairNeedsInput=false;selectionReceipt.clear();for(auto&v:lastIdle)v=0;productionBaseline=false;snap.typeCount=0;snap.threatCount=snap.crateCount=crateCount=0;cratesOn=false;autoWas=false;snap.autoRepair=0;snap.repairTotal=0;if(retireHooks){snap.techVisible=snap.techUnavailable=0;snap.techError=techDataPending()?-44:0;}snap.crateHookStatus=snap.crateResultCount=0;snap.crateResultSerial=0;sceneResultSerial=0;if(retireHooks)snap.csHookStatus=0;snap.csConverted=0;loadLedger.clear();snap.loadUnits=snap.loadVehicles=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;if(retireHooks)memset(techAllowed,0,sizeof techAllowed);pendingRepairs.clear();}
 static void mapName(wchar_t*out,DWORD p){mappingName(out,p);}
 static HANDLE controllerProcess;static DWORD controllerPID,controllerCheckAt;
 static void disconnect(){
