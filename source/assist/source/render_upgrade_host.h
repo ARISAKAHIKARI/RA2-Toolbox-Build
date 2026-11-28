@@ -75,9 +75,10 @@ static std::wstring lastStatusText;
 static void statusText(const std::wstring&text){
  if(lastStatusText==text)return;lastStatusText=text;SetWindowTextW(GetDlgItem(ui,9303),text.c_str());
 }
+static std::shared_ptr<const Observation> sampleLast;
 static asyncwork::Recurring<Request,Observation> samplingWorker([](const Request&r)->std::shared_ptr<const Observation>{
  static pipelineperf::Window timings(L"world-observation",{L"attempt",L"duplicate",L"capture"});pipelineperf::Scope attempt(timings,0,critical);
- static std::shared_ptr<const Observation> last;
+ auto&last=sampleLast;
  static uint64_t sampleGeneration=0;static uint32_t sampleProcess=0,sampleMatch=0,sampleReveal=~0u;
  if(sampleGeneration!=r.generation||sampleProcess!=r.pid||sampleMatch!=r.match||sampleReveal!=r.reveal){
   sampleReader.close();last.reset();sampleGeneration=r.generation;sampleProcess=r.pid;sampleMatch=r.match;sampleReveal=r.reveal;
@@ -255,6 +256,11 @@ static asyncwork::Recurring<Request,Frame> worker([](const Request&r)->std::shar
 static void suspendScene(){patchMasks.clear();groupLease.reset();if(active){active=false;++generation;worker.invalidate();samplingWorker.invalidate();}feedback::hide();imageToken=0;overlaycompositor::host().hide(overlaycompositor::RenderUpgrade);}
 static void suspend(){viewLease.reset();suspendScene();sidebarhud::stop();}
 static void stop(){suspend();overlaycompositor::host().suspend();}
+static void retireSession(){
+ stop();
+ samplingWorker.retire([]{sampleLast.reset();sampleReader.close();});
+ worker.retire([]{worldPipeline.reset();renderer.reset();preparationMotion.reset();reader.close();assets.retire();process=epoch=0;hasFrameCompleteTime=false;});
+}
 static void shutdown(){stop();worker.shutdown();samplingWorker.shutdown();feedback::shutdown();sidebarhud::shutdown();overlaycompositor::host().shutdown();}
 static bool syncRadarExclusion(const RECT&client){
  int width=0,height=0;const int status=shared?shared->sidebarStatus:0;const uint32_t mode=shared?shared->sidebarMode:0;

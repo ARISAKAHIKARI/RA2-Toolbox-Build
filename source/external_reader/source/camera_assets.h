@@ -94,8 +94,12 @@ public:
  int presentationRasterScale()const{return detail_?(resolution_.valid?resolution_.rasterScale:0):1;}
  void presentationPalette(pixelupgrade::PaletteRange mode){paletteRange_=mode;}
  explicit Context(Reader&r):reader_(r),read{&r},resourceRead{&r},artINI(resourceRead,external::assets::LiveINI::ArtObject),rulesINI(resourceRead,external::assets::LiveINI::RulesPointer,true),cameoCatalog(resourceRead){}
+ void clearWorldCaches(){presentationRevision_=0;presentationRevisionKnown_=false;presentationPalettes_.clear();presentationArt_.clear();overlayPalettes_.clear();gpuPackets_.clear();voxelGeometry_.clear();gpuPalettes_.clear();gpuVplSnapshot_.reset();gpuVplSignature_=0;terrainPaletteLive_=presentation_=presentationVplFresh_=false;voxelLight={};voxelChecked=voxelNative=false;voxelRevision=~uint64_t(0);}
+ // The reader is already closed. Drop per-session bytes without performing
+ // any live resource lookup; shared bounded installation caches stay shared.
+ void retire(){clearWorldCaches();process_=match_=0;files.clear();}
  void identity(uint32_t process,uint32_t match){
-  if(process_!=process||match_!=match){presentationRevision_=0;presentationRevisionKnown_=false;presentationPalettes_.clear();presentationArt_.clear();overlayPalettes_.clear();gpuPackets_.clear();voxelGeometry_.clear();gpuPalettes_.clear();gpuVplSnapshot_.reset();gpuVplSignature_=0;terrainPaletteLive_=presentation_=presentationVplFresh_=false;voxelLight={};voxelChecked=voxelNative=false;voxelRevision=~uint64_t(0);}
+  if(process_!=process||match_!=match)clearWorldCaches();
   process_=process;match_=match;update();
  }
 

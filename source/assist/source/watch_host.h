@@ -77,6 +77,7 @@ template<class Read,class Proof>static bool followTracks(Read read,Proof proof,i
 }
 template<class Read>static bool followTracks(Read read,int slot=-1){return followTracks(read,read,slot);}
 static void reset(){suspended=false;worker.invalidate();applied.reset();++controls;for(auto&t:tracks)t={};for(auto&v:views)v={};autoSuppressed=false;shown=false;lifetime.reset();lifetimeSample=0;lifetimeReady=false;pendingPin={};}
+static void retireSession(){reset();process=epoch=0;worker.retire([]{renderer.reset();renderReader.close();renderAssets.retire();renderer.process=renderer.epoch=renderer.sourceTick=0;});}
 static void suspend(){if(suspended)return;suspended=true;worker.invalidate();applied.reset();++controls;for(auto&v:views)v.shown=false;shown=false;}
 static bool synchronizeWorld(){
  const bool valid=externalData&&externalData->status==1&&externalData->sampledTick&&uint32_t(GetTickCount()-externalData->sampledTick)<2000;

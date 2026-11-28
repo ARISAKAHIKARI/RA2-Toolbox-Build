@@ -50,7 +50,7 @@ struct ReadSession {
 };
 struct SharedReadView {ReadSession*reader;bool operator()(uint32_t p,void*out,size_t n)const{return reader->read(p,out,n);}};
 namespace cameraassets {template<class Reader>struct Context:Backend {
- explicit Context(Reader&){}struct Files{size_t count(){return 1;}}files;
+ explicit Context(Reader&){}void retire(){}struct Files{size_t count(){return 1;}}files;
  std::string text(uint32_t p,int n){return gameassets::text(p,n);}
 };}
 }

@@ -22,17 +22,18 @@ template<class Input,class Output>class Recurring {
  std::mutex mutex_;DeadlineWake cv_;std::thread thread_;
  std::shared_ptr<const Input> input_;std::shared_ptr<const Output> latest_;
  std::function<std::shared_ptr<const Output>(const Input&)> work_;
- std::function<void()> completed_;
+ std::function<void()> completed_,retirement_;
  std::function<SignalWait()> signalSource_;
  std::function<bool(const Input&,const Input&)> configurationChanged_;
  Clock::time_point due_{},expires_{};int rate_=60;uint64_t epoch_=0,schedule_=0;bool stop_=false;
  Clock::time_point retryAfter_{};WorkerFailureState failures_;
- void run(){SignalWait source;for(;;){std::shared_ptr<const Input> input;uint64_t epoch,schedule;Clock::time_point started;
+ void run(){SignalWait source;for(;;){std::shared_ptr<const Input> input;std::function<void()> cleanup;uint64_t epoch=0,schedule=0;Clock::time_point started;
   {
    std::unique_lock<std::mutex>lock(mutex_);
    for(;;){
+    if(retirement_){cleanup=std::move(retirement_);break;}
     if(stop_)return;
-    if(!input_){source={};cv_.wait(lock,[&]{return stop_||input_;});continue;}
+    if(!input_){source={};cv_.wait(lock,[&]{return stop_||input_||retirement_;});continue;}
     auto now=Clock::now();
     if(now>=expires_){auto input=std::move(input_);auto output=std::move(latest_);lock.unlock();input.reset();output.reset();lock.lock();continue;}
     const auto ready=std::max(due_,retryAfter_);
@@ -46,6 +47,7 @@ template<class Input,class Output>class Recurring {
     due_=now+std::chrono::nanoseconds(1000000000ll/rate_);break;
    }
   }
+  if(cleanup){source={};try{cleanup();}catch(...){failures_.workFailed();}continue;}
   std::shared_ptr<const Output> result;
   SignalWait nextSource;
   try { result=work_(*input);if(signalSource_&&cv_.canWaitForSignal())nextSource=signalSource_(); }
@@ -94,6 +96,9 @@ public:
  std::shared_ptr<const Output> get(){std::lock_guard<std::mutex>lock(mutex_);return latest_;}
  WorkerFailures failures()const noexcept{return failures_.get();}
  void invalidate(){std::shared_ptr<const Input> input;std::shared_ptr<const Output> output;{std::lock_guard<std::mutex>lock(mutex_);++epoch_;retryAfter_={};input=std::move(input_);output=std::move(latest_);cv_.notify_one();}}
+ // Retire on the owning thread before any replacement configuration runs.
+ // This is separate from temporary visibility/cadence invalidation.
+ void retire(std::function<void()> cleanup){std::shared_ptr<const Input> input;std::shared_ptr<const Output> output;{std::lock_guard<std::mutex>lock(mutex_);if(stop_)return;++epoch_;retryAfter_={};input=std::move(input_);output=std::move(latest_);if(thread_.joinable())retirement_=std::move(cleanup);cv_.notify_one();}}
  void shutdown(){
   std::shared_ptr<const Input> input;std::shared_ptr<const Output> output;
   {std::lock_guard<std::mutex>lock(mutex_);stop_=true;++epoch_;input=std::move(input_);output=std::move(latest_);cv_.notify_one();}
