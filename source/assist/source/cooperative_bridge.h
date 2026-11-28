@@ -11,23 +11,26 @@ static external::GameView<LocalRawRead> clickView(LocalRawRead{});
 // conversion consumes only the manager's already sealed world sample.
 struct CooperativeFrameRead {bool operator()(uint32_t a,void*out,size_t n)const{return read(a,out,n);}};
 static bool collectCooperativeInput(const cooperative::Request&r,const compute::QuotaConfig& quotas,cooperative::Input&out,worldframe::Key*source=nullptr,cooperative::CapturedIdentities*identities=nullptr){
- const auto collect=[&](){
+ const auto collect=[&](const external::CooperativeRoster& roster){
  auto input=external::cooperativeInput(CooperativeFrameRead{},r,[&](uint32_t type){
   char id[24]{};if(!read(type+0x24,id,23))return quotas.defaults;
   for(int i=0;i<quotas.count;++i)if(sameid(id,quotas.entries[i].id))return quotas.entries[i].quota;return quotas.defaults;
- },identities);
+ },identities,roster);
  const auto feature=r.mode==cooperative::Enter?featuretypes::EnterSource:featuretypes::Aircraft;
  for(size_t i=0;i<input.units.size();++i)for(size_t j=0;j<input.targets.size();++j)
   if(!featureTypeAllowed(feature,input.units[i].type)||(r.mode==cooperative::Enter&&!featureTypeAllowed(featuretypes::EnterTarget,input.targets[j].type)))input.compatible[i*input.targets.size()+j]=0;
  return input;
  };
  if(runtimeDirectActions&&compute::inside(sh->computeApplied,r.mode==cooperative::Enter?compute::Enter:compute::Aircraft)){
-  auto input=collect();
+  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
+  const auto directory=all.capacity<=65536?nativeRosterView(all):NativeRosterView{};
+  const external::CooperativeRoster roster{directory.pointers,directory.count,worldByID};
+  auto input=collect(roster);
   if(source){*source={};source->match=match;source->house=lastHouse;source->frame=get<int>(0xA8ED84);source->tick=sampleClock(sh);}
   out=std::move(input);return true;
  }
  ObservationReadScope frameRead;if(!frameRead)return false;
- auto input=collect();
+ auto input=collect({});
  if(!frameRead.complete())return false;
  if(source)*source=sampleWorldSource->key;
  out=std::move(input);return true;
@@ -195,12 +198,12 @@ static bool buildEntryPlanningIndex(NativeEntryPlanningIndex& index,uint32_t hou
  index.begin(house);
  if(!runtimeDirectActions||!commandRosterReady())return false;
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
- const auto directory=nativeRosterView(all);
- for(int n=0;n<all.count;++n){
-  const uint32_t p=directory?directory.pointers[n]:item(all,n);
-  if(!p)continue;
-  const int k=kind(p);
-  if((k!=1&&k!=2)||get<uint32_t>(p+0x21C)!=house)continue;
+ const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
+ for(int n=0;n<rosterCount(directory,all);++n){
+  const uint32_t p=rosterPointer(directory,all,n);
+  const auto* actor=nativeRosterBasic(directory,n,BasicClass|BasicOwner);
+  const int k=actor?actor->kind:(p?kind(p):-1);
+  if((k!=1&&k!=2)||(actor?actor->owner:get<uint32_t>(p+0x21C))!=house)continue;
   const uint32_t id=get<uint32_t>(p+0x10);
   if(!id)continue;
   const uint32_t target=clickView.entryDestination(p);
@@ -227,15 +230,15 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
  };
  const auto collectRoster=[&]()->bool{
   Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
-  const auto directory=nativeRosterView(all);
-  for(int n=0;n<all.count;++n){
-   const uint32_t p=directory?directory.pointers[n]:item(all,n);if(!p)continue;
+  const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
+  for(int n=0;n<rosterCount(directory,all);++n){
+   const uint32_t p=rosterPointer(directory,all,n);if(!p)continue;
    // The native lane has no callback/engine call between this prefilter
    // and the final capacity proof. An actor without Enter/Repair/Move in
    // either mission field cannot have an entry destination (GameView).
    // A failed probe is UNKNOWN: retain the original full validation path.
    if(runtimeDirectActions){
-    const int k=kind(p);if(k!=1&&k!=2)continue;
+    if(!directory){const int k=kind(p);if(k!=1&&k!=2)continue;}
     if(get<uint32_t>(p+0x21C)!=house)continue;
     int mission=0,queued=0;
     if(read(p+0xAC,&mission,sizeof mission)&&read(p+0xB4,&queued,sizeof queued)){

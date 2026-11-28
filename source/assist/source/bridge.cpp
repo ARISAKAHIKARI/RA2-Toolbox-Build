@@ -134,6 +134,7 @@ static uint32_t typePointers[MaxTypes];
 static ManualVersions manualVersions;static ObjectIndexView worldObjects;static int indexedFrame=-1,indexedCount=-1;static uint32_t indexedItems;
 static NativeRosterDirectory nativeRosterDirectory;
 static NativePassengerDirectory nativePassengerDirectory;
+extern "C" void AssistInvalidateNativeRosterObservation(){nativeRosterDirectory.invalidateObservation();}
 // Reuse the mandatory world-index traversal for global magnetron discovery.
 // Input and planning still revalidate identities and native eligibility.
 static int globalVehicleCandidateCount=0;static uint32_t globalVehicleCandidates[16384]{};static bool indexedGlobalVehicles=false;static uint32_t indexedVehicleHouse=0;
@@ -183,14 +184,14 @@ static int sceneFrame=-2147483647,sceneWidth,sceneHeight;static uint32_t sceneFl
 static DWORD sceneTick;static int cameraX,cameraY;static double sceneZoom;static uint32_t sceneResultSerial;
 #include "world_frame_runtime.h"
 template<class T> static T get(uint32_t p){if(sampleReadDepth){T v{};readWorldSample(p,&v,sizeof v);return v;}return *(T*)(uintptr_t)p;}
-template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist)){nativeRosterDirectory.invalidateCategories();*(T*)(uintptr_t)p=v;}}
+template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist)){nativeRosterDirectory.invalidateObservation();*(T*)(uintptr_t)p=v;}}
 static bool readLiveWorld(uint32_t p,void*out,size_t n){SIZE_T got=0;return p>=0x10000&&uint64_t(p)+n<0x80000000ull&&ReadProcessMemory(GetCurrentProcess(),(void*)(uintptr_t)p,out,n,&got)&&got==n;}
 static bool read(uint32_t p,void*out,size_t n){return sampleReadDepth?readWorldSample(p,out,n):readLiveWorld(p,out,n);}
-template<class R,class...Args> static R call(uint32_t address,uint32_t self,Args...args){if(sampleReadDepth){sampleReadComplete=false;return R();}if(!gameentry::active(gameentry::Client::Assist))return R();nativeRosterDirectory.invalidateCategories();return ((R(__thiscall*)(void*,Args...))(uintptr_t)address)((void*)(uintptr_t)self,args...);}
+template<class R,class...Args> static R call(uint32_t address,uint32_t self,Args...args){if(sampleReadDepth){sampleReadComplete=false;return R();}if(!gameentry::active(gameentry::Client::Assist))return R();nativeRosterDirectory.invalidateObservation();return ((R(__thiscall*)(void*,Args...))(uintptr_t)address)((void*)(uintptr_t)self,args...);}
 template<class R,class...Args> static R callFast(uint32_t address,Args...args){
  if(sampleReadDepth){sampleReadComplete=false;return R();}
  if(!gameentry::active(gameentry::Client::Assist))return R();
- nativeRosterDirectory.invalidateCategories();
+ nativeRosterDirectory.invalidateObservation();
  return ((R(__fastcall*)(Args...))(uintptr_t)address)(args...);
 }
 struct Vec {uint32_t vt,items;int capacity;uint32_t flags;int count,step;};
@@ -275,15 +276,14 @@ static bool verifyCandidatePointer(uint32_t pointer){
 }
 static NativeRosterView nativeRosterView(const Vec& all,NativeRosterGroup group=NativeRosterGroup::All){
  if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return {};
- auto full=nativeRosterDirectory.view(match,lastHouse,snap.frame,all.items,all.count,readLiveWorld);
+ const auto full=nativeRosterDirectory.observe(match,lastHouse,snap.frame,all.items,all.count,readLiveWorld);
  return nativeRosterDirectory.select(full,group,[](uint32_t p){return kind(p);});
 }
-// Only read-only native collectors use this cache. Every collector starts
-// its own observation epoch, and ordinary engine boundaries retire it too.
-static void beginNativeRosterObservation(){if(runtimeDirectActions&&!sampleReadDepth)nativeRosterDirectory.beginObservation();}
-static bool nativeRosterBasic(const NativeRosterView& view,int ordinal,uint32_t fields,NativeRosterBasic&out){
- if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
- return nativeRosterDirectory.basic(view,ordinal,fields,out,[](uint32_t p,uint32_t missing,NativeRosterBasic&v){
+// Projection fields are for pure discovery only. Strict lane admission has
+// already been checked for the view. An expired view cannot supply fields.
+static const NativeRosterBasic* nativeRosterBasic(const NativeRosterView& view,int ordinal,uint32_t fields){
+ if(!runtimeDirectActions||sampleReadDepth)return nullptr;
+ return nativeRosterDirectory.basic(view,ordinal,fields,[](uint32_t p,uint32_t missing,NativeRosterBasic&v){
   if(missing&BasicClass)v.kind=kind(p);
   if(missing&BasicOwner)v.owner=get<uint32_t>(p+0x21C);
   if(missing&BasicHealth)v.hp=get<int>(p+0x6C);
@@ -291,6 +291,12 @@ static bool nativeRosterBasic(const NativeRosterView& view,int ordinal,uint32_t 
   if(missing&BasicLife){v.limbo=get<bool>(p+0x81);v.alive=get<bool>(p+0x90);}
   if(missing&BasicCarrier)v.carrier=get<uint32_t>(p+0x11C);
   if(missing&BasicDisabled)v.disabled=get<bool>(p+0x1C8);
+  if(missing&BasicType)v.type=typeOf(p,v.kind);
+  if(missing&BasicPosition){v.x=get<int>(p+0x9C);v.y=get<int>(p+0xA0);v.z=get<int>(p+0xA4);}
+  if(missing&BasicMissions){v.mission=get<int>(p+0xAC);v.queued=get<int>(p+0xB4);}
+  if(missing&BasicTarget)v.target=get<uint32_t>(p+0x2B4);
+  if(missing&BasicDestination)v.destination=v.kind==3?0:get<uint32_t>(p+0x5A4);
+  if(missing&BasicQueuedTarget)v.queuedTarget=get<uint32_t>(p+0x500);
  });
 }
 static NativePassengerView nativePassengerView(const Vec& infantry,bool checked=false){
@@ -298,7 +304,8 @@ static NativePassengerView nativePassengerView(const Vec& infantry,bool checked=
  // Match each old consumer's read domain. History and explicit Ctrl+D
  // already used direct carrier reads under the Runtime fault boundary.
  // Do not replace those cheap loads with one RPM syscall per infantry.
- return nativePassengerDirectory.capture(infantry.items,infantry.count,readLiveWorld,
+ return nativePassengerDirectory.observe(nativeRosterDirectory.observationEpoch(),
+  infantry.items,infantry.count,checked,readLiveWorld,
   [=](uint32_t p,uint32_t&carrier){
    if(checked)return readLiveWorld(p+0x11C,&carrier,sizeof carrier);
    carrier=get<uint32_t>(p+0x11C);return true;
@@ -318,7 +325,7 @@ static void indexWorld(int frame){
  }
  if(indexedFrame==frame&&indexedCount==all.count&&indexedItems==all.items&&
     indexedGlobalVehicles==bool(sh&&sh->magnetronGlobal)&&indexedVehicleHouse==lastHouse&&
-    (!native||nativeRosterDirectory.view(match,lastHouse,frame,all.items,all.count,readLiveWorld)))return;
+    (!native||nativeRosterDirectory.observe(match,lastHouse,frame,all.items,all.count,readLiveWorld)))return;
  // One bounded roster read. A failed header, item span or UID read is UNKNOWN,
  // never an empty world and never permission to use a partial index.
  static uint32_t pointers[16384];
@@ -331,8 +338,9 @@ static void indexWorld(int frame){
   if(all.count&&!read(all.items,pointers,size_t(all.count)*4)){unknown();return;}
   roster=pointers;
  }
- nativeRosterDirectory.invalidate();
- if(native&&!nativeRosterDirectory.begin(match,lastHouse,frame,all.items,all.count,roster)){unknown();return;}
+ if(native){
+  if(!nativeRosterDirectory.begin(match,lastHouse,frame,all.items,all.count,roster)){unknown();return;}
+ }else nativeRosterDirectory.invalidate();
  worldObjects.unbind();worldObjects.clear();globalVehicleCandidateCount=0;
  indexedGlobalVehicles=bool(sh&&sh->magnetronGlobal);indexedVehicleHouse=lastHouse;
  bool complete=true;
@@ -637,7 +645,7 @@ static bool gameSendTiming(uint32_t& result){
  DWORD protection=mbi.Protect&0xFF;
  if(protection!=PAGE_EXECUTE&&protection!=PAGE_EXECUTE_READ&&
     protection!=PAGE_EXECUTE_READWRITE&&protection!=PAGE_EXECUTE_WRITECOPY)return false;
- nativeRosterDirectory.invalidateCategories(); // external engine/clock boundary
+ nativeRosterDirectory.invalidateObservation(); // external engine/clock boundary
  result=invokeGameClock(callback);
  return true;
 }
@@ -1113,7 +1121,12 @@ static bool repairEvent(uint32_t house,uint32_t id){return nativeObjectEvent(get
 #include "feature_type_bridge.h"
 #include "autoload_bridge.h"
 static bool selection(uint32_t p){return nativeDependencyReady(0x6FBFA0)&&call<bool>(0x6FBFA0,p);}
-static void unselect(){if(gameentry::active(gameentry::Client::Assist)&&nativeDependencyReady(0x48DC90))((void(__cdecl*)())0x48DC90)();}
+static void unselect(){
+ if(gameentry::active(gameentry::Client::Assist)&&nativeDependencyReady(0x48DC90)){
+  nativeRosterDirectory.invalidateObservation();
+  ((void(__cdecl*)())0x48DC90)();
+ }
+}
 static int selectFilter(uint32_t house,int action){
  static uint32_t chosen[4096],ids[4096];int n=0;
  if(!commandRosterReady())return -12;
@@ -2085,7 +2098,8 @@ static bool serviceReadOnlyRuntime(DWORD now){
 }
 static void tick(){
  LARGE_INTEGER start{},end{},controlEnd{},worldEnd{};static LARGE_INTEGER frequency{};if(!frequency.QuadPart)QueryPerformanceFrequency(&frequency);QueryPerformanceCounter(&start);
- nativeRosterDirectory.invalidateCategories(); // never retain class facts across callbacks
+ nativeRosterDirectory.invalidateObservation(); // game state can change between callbacks
+ nativePassengerDirectory.invalidate();
  sampleReadDepth=0;sampleReadComplete=true;runtimeDirectActions=false; // A platform unwind must never leak the sample domain.
  // A detached legacy fault may still own asynchronous retirement. Finish it
  // before opening a fresh mailbox; mapped failures retain their Host below.

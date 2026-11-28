@@ -5,42 +5,53 @@
 #include <algorithm>
 namespace assist {
 // Immutable native identity directory, published alongside ObjectIndex.
-// Reuse requires exact world/frame/header AND pointer sequence; IDs are
-// candidate identities, not permission to execute a native command. Mutable
-// facts below are lazy and confined to a caller's explicit pure observation.
+// A native observation starts with a verified pointer sequence and ends
+// before an engine call, live write or return to the game dispatcher.
+// These views supply candidate facts. Submission still reads live fields.
 enum class NativeRosterGroup:uint8_t {All,Aircraft,Infantry,Vehicle,Building,Ground};
 struct NativeRosterView {
  const uint32_t* pointers=nullptr;const uint32_t* ids=nullptr;int count=0;
  const uint16_t* ordinals=nullptr;
+ uint32_t epoch=0;
  explicit operator bool()const{return pointers&&ids;}
  int ordinal(int i)const{return ordinals?ordinals[i]:i;}
 };
 enum NativeBasicField:uint32_t {
  BasicClass=1u,BasicOwner=2u,BasicHealth=4u,BasicMap=8u,
- BasicLife=16u,BasicCarrier=32u,BasicDisabled=64u
+ BasicLife=16u,BasicCarrier=32u,BasicDisabled=64u,BasicType=128u,
+ BasicPosition=256u,BasicMissions=512u,BasicTarget=1024u,
+ BasicDestination=2048u,BasicQueuedTarget=4096u
 };
 struct NativeRosterBasic {
- int kind=-1,hp=0;
- uint32_t owner=0,carrier=0;
+ int kind=0,hp=0,x=0,y=0,z=0,mission=0,queued=0;
+ uint32_t owner=0,carrier=0,type=0,target=0,destination=0,queuedTarget=0;
  bool onMap=false,limbo=false,alive=false,disabled=false;
+ bool live()const{return hp>0&&onMap&&!limbo&&alive;}
 };
 class NativeRosterDirectory {
  static constexpr int Capacity=16384;
  uint32_t pointers_[Capacity]{},ids_[Capacity]{},verify_[Capacity]{};
  uint32_t match_=0,house_=0,items_=0;int frame_=-1,count_=0;
- bool published_=false,classified_=false;
- // Compact original-order projections. Ground is the stable merge of
- // infantry and vehicles. Mutable basic facts have a separate lifetime:
- // a fresh pure observer starts a new epoch, not a full-array memset.
+ bool published_=false,verified_=false,classified_=false;
+ // Compact projections preserve native array order, including Ground.
  uint16_t groups_[5][Capacity]{};int groupCounts_[5]{};
  int8_t kinds_[Capacity]{};
  struct BasicSlot {NativeRosterBasic value{};uint32_t epoch=0,mask=0;};
  BasicSlot basics_[Capacity]{};
  uint32_t observationEpoch_=1;
+ bool matches(uint32_t match,uint32_t house,int frame,uint32_t items,int count)const{
+  return published_&&match==match_&&house==house_&&frame==frame_&&items==items_&&count==count_;
+ }
+ bool current(const NativeRosterView& view)const{
+  return published_&&verified_&&view.pointers==pointers_&&view.ids==ids_&&view.epoch==observationEpoch_;
+ }
 public:
- void beginObservation(){if(++observationEpoch_==0){for(auto&slot:basics_)slot.epoch=0;observationEpoch_=1;}}
- void invalidateCategories(){classified_=false;beginObservation();}
- void invalidate(){published_=false;invalidateCategories();}
+ void invalidateObservation(){
+  verified_=classified_=false;
+  if(++observationEpoch_==0){for(auto&slot:basics_)slot.epoch=0;observationEpoch_=1;}
+ }
+ void invalidate(){published_=false;invalidateObservation();}
+ uint32_t observationEpoch()const{return observationEpoch_;}
  bool begin(uint32_t match,uint32_t house,int frame,uint32_t items,int count,const uint32_t* pointers){
   invalidate();if(count<0||count>Capacity||(count&&!pointers))return false;
   match_=match;house_=house;frame_=frame;items_=items;count_=count;
@@ -48,15 +59,20 @@ public:
   return true;
  }
  void identity(int ordinal,uint32_t id){if(ordinal>=0&&ordinal<count_)ids_[ordinal]=id;}
- void publish(){published_=true;}
- template<class Read>NativeRosterView view(uint32_t match,uint32_t house,int frame,uint32_t items,int count,Read read){
-  if(!published_||match!=match_||house!=house_||frame!=frame_||items!=items_||count!=count_)return {};
-  const size_t bytes=size_t(count)*sizeof(uint32_t);
-  if(bytes&&(!read(items,verify_,bytes)||std::memcmp(pointers_,verify_,bytes))){invalidate();return {};}
-  return {pointers_,ids_,count_};
+ void publish(){published_=verified_=true;}
+ // Verify the full sequence once after a native boundary. All projections
+ // and pure collectors of the same observation then borrow that sequence.
+ template<class Read>NativeRosterView observe(uint32_t match,uint32_t house,int frame,uint32_t items,int count,Read read){
+  if(!matches(match,house,frame,items,count))return {};
+  if(!verified_){
+   const size_t bytes=size_t(count)*sizeof(uint32_t);
+   if(bytes&&(!read(items,verify_,bytes)||std::memcmp(pointers_,verify_,bytes))){invalidate();return {};}
+   verified_=true;
+  }
+  return {pointers_,ids_,count_,nullptr,observationEpoch_};
  }
  template<class Kind>NativeRosterView select(NativeRosterView full,NativeRosterGroup group,Kind kind){
-  if(!full||!published_||full.pointers!=pointers_||full.ordinals||full.count!=count_)return {};
+  if(!current(full)||full.ordinals||full.count!=count_)return {};
   if(group==NativeRosterGroup::All)return full;
   const unsigned at=unsigned(group)-1;
   if(at>=5)return {};
@@ -64,32 +80,34 @@ public:
    for(int&n:groupCounts_)n=0;
    for(int i=0;i<count_;++i){
     const uint32_t p=pointers_[i];kinds_[i]=-1;if(p<0x10000)continue;
-    const int k=kind(p);if(k<0||k>3)continue;kinds_[i]=int8_t(k);
+    const auto&slot=basics_[i];
+    const int k=slot.epoch==observationEpoch_&&(slot.mask&BasicClass)?slot.value.kind:kind(p);
+    if(k<0||k>3)continue;kinds_[i]=int8_t(k);
     groups_[k][groupCounts_[k]++]=uint16_t(i);
     if(k==1||k==2)groups_[4][groupCounts_[4]++]=uint16_t(i);
    }
    classified_=true;
   }
-  return {pointers_,ids_,groupCounts_[at],groups_[at]};
+  return {pointers_,ids_,groupCounts_[at],groups_[at],observationEpoch_};
  }
- template<class Read>bool basic(const NativeRosterView& view,int index,uint32_t fields,NativeRosterBasic&out,Read read){
-  if(!published_||!view||view.pointers!=pointers_||index<0||index>=view.count)return false;
+ // Only the requested fields are valid until the next native boundary.
+ template<class Read>const NativeRosterBasic* basic(const NativeRosterView& view,int index,uint32_t fields,Read read){
+  if(!current(view)||index<0||index>=view.count)return nullptr;
   const int n=view.ordinal(index);
-  if(n<0||n>=count_||pointers_[n]<0x10000)return false;
+  if(n<0||n>=count_||pointers_[n]<0x10000)return nullptr;
   auto&slot=basics_[n];
-  if(slot.epoch!=observationEpoch_){slot.epoch=observationEpoch_;slot.mask=0;slot.value={};}
+  if(slot.epoch!=observationEpoch_){slot.epoch=observationEpoch_;slot.mask=0;}
+  if(fields&(BasicType|BasicDestination))fields|=BasicClass;
   if((fields&BasicClass)&&!(slot.mask&BasicClass)&&classified_){
    slot.value.kind=kinds_[n];slot.mask|=BasicClass;
   }
   const uint32_t missing=fields&~slot.mask;
   if(missing){read(pointers_[n],missing,slot.value);slot.mask|=missing;}
-  out=slot.value;return true;
+  return &slot.value;
  }
 };
-// Fresh projection of the actual InfantryClass array, not the Techno array:
-// loaded/limbo infantry can have different membership in the two lists.
-// The caller owns a pure observation pass. Never reuse carrier links after
-// a native command. A failed read leaves the previous result unpublished.
+// InfantryClass has its own roster, including loaded or limbo infantry.
+// Share a complete projection only within the same native observation.
 struct NativePassengerLink {uint32_t pointer,carrier;};
 struct NativePassengerView {
  const NativePassengerLink* links=nullptr;int count=0;
@@ -99,8 +117,13 @@ class NativePassengerDirectory {
  static constexpr int Capacity=16384;
  uint32_t pointers_[Capacity]{};
  NativePassengerLink links_[Capacity]{};
+ uint32_t epoch_=0,items_=0;
+ int count_=0,loaded_=0;
+ bool checked_=false;
 public:
+ void invalidate(){epoch_=0;}
  template<class Read,class CarrierRead>NativePassengerView capture(uint32_t items,int count,Read read,CarrierRead carrierRead){
+  invalidate();
   if(count<0||count>Capacity)return {};
   if(count&&(!items||!read(items,pointers_,size_t(count)*sizeof(uint32_t))))return {};
   int loaded=0;
@@ -114,6 +137,14 @@ public:
  }
  template<class Read>NativePassengerView capture(uint32_t items,int count,Read read){
   return capture(items,count,read,[&](uint32_t p,uint32_t&carrier){return read(p+0x11C,&carrier,sizeof carrier);});
+ }
+ template<class Read,class CarrierRead>
+ NativePassengerView observe(uint32_t epoch,uint32_t items,int count,bool checked,Read read,CarrierRead carrierRead){
+  if(epoch&&epoch_==epoch&&items_==items&&count_==count&&(!checked||checked_))
+   return {links_,loaded_};
+  const auto observed=capture(items,count,read,carrierRead);
+  if(observed){epoch_=epoch;items_=items;count_=count;loaded_=observed.count;checked_=checked;}
+  return observed;
  }
 };
 // A bounded, target-keyed observation for ONE pure planning pass. It is

@@ -96,10 +96,11 @@ static bool advancedTargetInRange(uint32_t id,uint32_t house){
  // Keep native selectors outside the observation scope in both cases.
  const auto collect=[&]()->bool{
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
+ const auto directory=nativeRosterView(all);
  for(int n=0;n<all.count&&count<16384;++n){
-  const uint32_t q=item(all,n);if(!q||!nativeEnemy(q,house)||
+  const uint32_t q=rosterPointer(directory,all,n);if(!q||!nativeEnemy(q,house)||
      get<uint32_t>(q+0x11C)||get<int>(q+0x220))continue;
-  const int k=kind(q);const uint32_t targetID=get<uint32_t>(q+0x10);
+  const int k=rosterKind(directory,n,q);const uint32_t targetID=get<uint32_t>(q+0x10);
   if(k<0||!targetID)continue;
   candidates[count++]={q,targetID};
  }

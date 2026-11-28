@@ -28,8 +28,17 @@ static bool collectDodgeThreats(){
  }
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
  const auto directory=nativeRosterView(all,NativeRosterGroup::Vehicle);
- for(int n=0;n<rosterCount(directory,all)&&count<8192;++n){uint32_t q=rosterPointer(directory,all,n);if(!q||kind(q)!=2)continue;
-  uint32_t t=get<uint32_t>(q+0x2B4);if(!worldObjects.contains(t))t=get<uint32_t>(q+0x5A4);if(worldObjects.contains(t))next[count++]={q,t,false,get<uint32_t>(q+0x10)};}
+ for(int n=0;n<rosterCount(directory,all)&&count<8192;++n){
+  const uint32_t q=rosterPointer(directory,all,n);
+  if(!q||(!directory&&kind(q)!=2))continue;
+  const auto* actor=nativeRosterBasic(directory,n,BasicTarget);
+  uint32_t target=actor?actor->target:get<uint32_t>(q+0x2B4);
+  if(!worldObjects.contains(target)){
+   actor=nativeRosterBasic(directory,n,BasicDestination);
+   target=actor?actor->destination:get<uint32_t>(q+0x5A4);
+  }
+  if(worldObjects.contains(target))next[count++]={q,target,false,get<uint32_t>(q+0x10)};
+ }
  return true;
  };
  if(runtimeDirectActions){if(!collect())return false;}
@@ -59,11 +68,22 @@ static void finishDodge(DodgeJob&j,bool cancelled=false){
 }
 static void cancelDodge(uint32_t id){int n=dodgeIndex(id);if(n>=0){finishDodge(dodgeJobs[n],true);dodgeJobs[n]=dodgeJobs[--dodgeCount];}}
 static void resetDodgeControl(){dodgeCount=dodgeCursor=dodgeJobCursor=0;dodgePending=false;dodgeFrames.clear();dodgeApplied=sh?sh->dodgeComputed:0;if(sh)sh->dodgeActive=sh->dodgeIssued=0;}
-static bool dodgeSource(uint32_t p,uint32_t house){
- if(!p||stickyOwns(p))return false;int k=kind(p);if((k!=1&&k!=2)||!own(p,house)||!live(p)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||!featureObjectAllowed(featuretypes::Dodge,p))return false;
- const uint32_t type=typeOf(p,k);if(!type)return false;
+static bool dodgeSource(uint32_t p,uint32_t house,const NativeRosterView* view=nullptr,int ordinal=0){
+ if(!p||stickyOwns(p))return false;
+ const auto* actor=view?nativeRosterBasic(*view,ordinal,BasicClass|BasicOwner):nullptr;
+ const int k=actor?actor->kind:kind(p);if(k!=1&&k!=2)return false;
+ if(actor){
+  if(actor->owner!=house)return false;
+  actor=nativeRosterBasic(*view,ordinal,BasicHealth|BasicMap|BasicLife|BasicCarrier|BasicDisabled);
+  if(!actor||!actor->live()||actor->disabled||actor->carrier)return false;
+  actor=nativeRosterBasic(*view,ordinal,BasicType);
+ }else if(!own(p,house)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C))return false;
+ const uint32_t type=actor?actor->type:typeOf(p,k);
+ if(!type||!featureTypeAllowed(featuretypes::Dodge,type))return false;
  planner::Actor a{};rawCombatInfo(p,type,k,a,false);if(a.flags&(planner::Airborne|planner::Manipulated|planner::Protected))return false;
- int m=get<int>(p+0xAC);return m==1||m==2||m==5||m==6||m==11||m==13||m==29;
+ actor=view?nativeRosterBasic(*view,ordinal,BasicMissions):nullptr;
+ const int m=actor?actor->mission:get<int>(p+0xAC);
+ return m==1||m==2||m==5||m==6||m==11||m==13||m==29;
 }
 static int dodgeThreat(uint32_t p,uint32_t q,uint32_t house){
  if(!q||q==p||!live(q)||get<uint32_t>(q+0x11C)||get<int>(q+0x220))return 0;
@@ -253,7 +273,10 @@ static bool collectDodgeInput(uint32_t house,int frame,DWORD now,int&nextCursor,
  }
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;int visited=0,checked=0;
  const auto directory=nativeRosterView(all);
- if(sh->dodgeEnabled)for(;visited<all.count&&i.count<dodgecompute::MaxSources&&checked<dodgecompute::MaxSources;++visited){uint32_t p=rosterPointer(directory,all,(dodgeCursor+visited)%all.count);if(!dodgeSource(p,house)||dodgeOwns(get<uint32_t>(p+0x10)))continue;++checked;
+ if(sh->dodgeEnabled)for(;visited<all.count&&i.count<dodgecompute::MaxSources&&checked<dodgecompute::MaxSources;++visited){
+  const int n=(dodgeCursor+visited)%all.count;
+  const uint32_t p=rosterPointer(directory,all,n);
+  if(!dodgeSource(p,house,&directory,n)||dodgeOwns(get<uint32_t>(p+0x10)))continue;++checked;
   dodgecompute::Source source{};dodgeObserve(p,house,source,index);if(source.count)i.sources[i.count++]=source;
  }
  nextCursor=all.count?(dodgeCursor+visited)%all.count:0;

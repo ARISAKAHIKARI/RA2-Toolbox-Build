@@ -93,9 +93,17 @@ static bool collectUnloadTargets(uint32_t house,int frame){
  static unloadcompute::Target next[unloadcompute::MaxTargets];int count=0;
  const auto collect=[&]()->bool{
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
- for(int n=0;n<all.count&&count<unloadcompute::MaxTargets;++n){uint32_t p=item(all,n);
-  if(!p||!live(p)||get<uint32_t>(p+0x21C)==house)continue;
-  next[count++]={get<uint32_t>(p+0x10),p,get<int>(p+0x9C),get<int>(p+0xA0)};
+ const auto directory=nativeRosterView(all);
+ for(int n=0;n<all.count&&count<unloadcompute::MaxTargets;++n){
+  const uint32_t p=rosterPointer(directory,all,n);
+  const auto* actor=nativeRosterBasic(directory,n,BasicOwner);
+  if(actor){
+   if(actor->owner==house)continue;
+   actor=nativeRosterBasic(directory,n,BasicHealth|BasicMap|BasicLife);
+   if(!actor||!actor->live())continue;
+   actor=nativeRosterBasic(directory,n,BasicPosition);
+  }else if(!p||!live(p)||get<uint32_t>(p+0x21C)==house)continue;
+  next[count++]={get<uint32_t>(p+0x10),p,actor?actor->x:get<int>(p+0x9C),actor?actor->y:get<int>(p+0xA0)};
  }
  return true;
  };

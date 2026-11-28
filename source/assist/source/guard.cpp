@@ -34,7 +34,9 @@ extern "C" int GuardedReadObjectIdentity(unsigned object,unsigned* id){
 }
 // A failed native legality query rejects this batch before submission. SEH
 // bounds faults, not side effects of platform/MOD overrides. UI marks this risk.
+extern "C" void AssistInvalidateNativeRosterObservation();
 extern "C" int GuardedEnterAction(unsigned address,unsigned source,unsigned target,unsigned* action){
+ AssistInvalidateNativeRosterObservation();
  __try {*action=((unsigned(__thiscall*)(void*,void*,bool))address)((void*)source,(void*)target,true);return 1;}
  __except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
 }
@@ -42,6 +44,7 @@ extern "C" int GuardedEnterAction(unsigned address,unsigned source,unsigned targ
 // Explicit experimental compatibility path. Platform/MOD virtual-method side
 // effects are not verified; default callers use the raw query wrapper instead.
 extern "C" int GuardedCombatWeapon(unsigned source,unsigned target,unsigned* weapon,int* selected,int* close,int* airborne){
+ AssistInvalidateNativeRosterObservation();
  __try {
   auto table=*(unsigned**)source;
   // Only buildings have a meaningful powered-defense gate here.
@@ -56,6 +59,7 @@ extern "C" int GuardedCombatWeapon(unsigned source,unsigned target,unsigned* wea
  }__except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0 ){return -1;}
 }
 extern "C" int GuardedObjectAir(unsigned object,int* airborne){
+ AssistInvalidateNativeRosterObservation();
  __try {*airborne=((bool(__thiscall*)(void*))(*(unsigned**)object)[0x54/4])((void*)object);return 1;}
  __except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
 }

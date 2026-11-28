@@ -20,15 +20,22 @@ def block(text,needle):
 def source(bridge,orders,body=None):
  text=mo.source();text=text[:text.index('static void begin(){')]
  text=text.replace('#include <vector>','#include <vector>\n#include <functional>\n#include <cstdio>')
- text=text.replace('static int kind(uint32_t p){return worldObjects.contains(p)?1:0;}',r'''static int kind(uint32_t p){uint32_t v=get<uint32_t>(p);return v==0x7F5C70?2:v==0x7EB058?1:v==0x7E3EBC?3:v==0x7E22A4?0:-1;}''')
+ text=text.replace(block(text,'static int kind(uint32_t p)'),r'''static int kind(uint32_t p){uint32_t v=get<uint32_t>(p);return v==0x7F5C70?2:v==0x7EB058?1:v==0x7E3EBC?3:v==0x7E22A4?0:-1;}''')
  text=text.replace('static uint32_t typeOf(uint32_t p,int){return get<uint32_t>(p+0x6C4);}','static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4)):0;}')
- text=text.replace('struct Vec{int count=0;};static Vec vec(uint32_t p){assert(p==0xA8ECB8);return {int(selected.size())};}\nstatic uint32_t item(Vec,int n){return selected.at(n);}',r'''struct Vec{int count=0;uint32_t at=0;};static Vec vec(uint32_t p){assert(p==0xA8ECB8||p==0xA8EC78);return {int(p==0xA8ECB8?selected.size():actors.size()),p};}
-static uint32_t item(Vec v,int n){return v.at==0xA8ECB8?selected.at(n):actors.at(n);}''')
- text=text.replace('namespace taskarbiter{enum class Owner{Formation,Generic};}', '#include "command_gateway.h"\n#include "order_policy.h"')
+ text=text.replace(block(text,'static Vec vec('),r'''static Vec vec(uint32_t p){
+ assert(p==0xA8ECB8||p==0xA8EC78);
+ const auto& list=p==0xA8ECB8?selected:actors;
+ const uint32_t items=p==0xA8ECB8?0x110000u:0x120000u;
+ for(size_t i=0;i<list.size();++i)put(items+uint32_t(i)*4,list[i]);
+ return {int(list.size()),items};
+}''')
+ text=text.replace(block(text,'static uint32_t item('),'static uint32_t item(Vec v,int n){return get<uint32_t>(v.items+uint32_t(n)*4);}')
+ text=text.replace('namespace taskarbiter{enum class Owner{Formation,Generic};}',
+                   '#include "command_gateway.h"\n#include "order_policy.h"\n#include "execution_proof.h"\n#include "read_only_lifecycle.h"')
  text=text.replace('enum class OrderAuthority{Local};','enum class OrderAuthority{Local,PlayerTest};')
  text=text.replace('static struct {bool allowed=true;bool canIssue(uint32_t,int,uint32_t,uint32_t,uint32_t,taskarbiter::Owner){return allowed;}}actorLeaseArbiter;','static taskarbiter::LeaseArbiter<> actorLeaseArbiter;')
- text=text.replace('int status=1,commandStatus=1,frame=100,session=0,chat=0;', 'int status=1,commandStatus=1,frame=100,session=0,chat=0,commandRejected=0,receiptDropped=0;')
- text=text.replace('bool stop=false,foreground=true;uint32_t heartbeat=1000;', 'bool stop=false,foreground=true;uint32_t heartbeat=1000,controlAll=0;')
+ text=text.replace('int status=1,commandStatus=1,frame=100,session=0,chat=0;', 'int status=1,commandStatus=1,frame=100,session=0,chat=0,commandRejected=0,receiptDropped=0,lastSubmitError=0;')
+ text=text.replace('bool stop=false,foreground=true;uint32_t heartbeat=1000;', 'bool stop=false,foreground=true;uint32_t heartbeat=1000,controlAll=0,readOnly=0,readOnlyRequest=0,readOnlyAck=0;')
  start=text.index('static bool submitConstructed(');end=text.index('static void inputFeedback',start)
  native=block(bridge,'static bool nativeMission(')
  text=text[:start]+r'''
@@ -45,6 +52,8 @@ static bool submitMegaMission(uint32_t house,uint32_t id,int mission,uint32_t ta
 }
 namespace controlmode{static bool proxyOrders(uint32_t){return false;}}
 static bool playableHouse(uint32_t){return true;}static bool loadInterfaces(){return true;}static bool missileCleanup=false;
+static readonly::RuntimeState readOnlyState;
+static bool minerDefenseOwns(uint32_t){return false;}
 static gateway::MissionObserver<> missionObserver;static void showOrderLines(uint32_t){}static void cancelReceiptTicket(uint32_t,uint32_t){}static void recordReceipt(const gateway::Receipt&){}
 '''+native+'\n'+text[end:]
  text=text.replace('static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){*out=5;return true;}',r'''static unsigned actionValue=3;static bool actionOK=true;static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){*out=actionValue;return actionOK;}''')
@@ -59,13 +68,14 @@ static gateway::MissionObserver<> missionObserver;static void showOrderLines(uin
  native_roster=r'''
 #include "object_index.h"
 static bool runtimeDirectActions=true;
-struct FixtureNativeRosterView{const uint32_t* pointers=nullptr;const uint32_t* ids=nullptr;explicit operator bool()const{return pointers&&ids;}};
-static FixtureNativeRosterView nativeRosterView(const Vec&){return {};}
-static bool commandRosterReady(){return true;}
+static void indexWorld(int){}
 struct SampleReadScope{explicit operator bool()const{return true;}bool complete()const{return true;}};
 struct {bool enabled()const{return false;}} worldFrameCommandWorker;
 struct {struct Member{uint32_t pointer,id;};std::vector<Member> members;} worldFrameCommandRoster;
 static bool sampleRoster(uint32_t at,Vec&out){if(at!=0xA8EC78)return false;out=vec(at);return true;}
+#define ASSIST_FIXTURE_ROSTER_READER
+#include "tactical_frame_read.h"
+#undef ASSIST_FIXTURE_ROSTER_READER
 '''
  text=text.replace('static int entryReserved(uint32_t,uint32_t,uint32_t){return 0;}',native_roster+'\n'+block(coop,'static bool cooperativePendingActor(')+'\n'+block(coop,'static int cooperativePendingSlots(')+'\n'+block(coop,'static bool buildEntryPlanningIndex(')+'\n#define ASSIST_ENTRY_PLANNING_BATCH 1\n'+block(coop,'static int entryReserved('))
  text=text.replace('#include "mo_orders_bridge.h"','#include '+json.dumps(str(orders)))

@@ -40,10 +40,7 @@ def production():
                       "static bool rawOreCompatible(", "static bool rawDockBusy(", "static bool rawDockLinked("):
         add(function(orders, signature))
     add('#include "raw_combat.h"')
-    # The harness runs the worker-owned index path. Keep a trap stub so the
-    # synchronous Runtime fallback compiles but fails the existing no-live-scan
-    # counters if it is ever reached while the worker reports enabled.
-    add("static void indexWorld(int frame){(void)frame;++liveRosterReads;}")
+    add(function(source["bridge.cpp"], "static void indexWorld("))
     add(function(source["bridge.cpp"], "static bool refreshWorldIndex("))
     add(function(source["bridge.cpp"], "static void sweepActiveLeases("))
     add(function(source["bridge.cpp"], "static gateway::MissionState observeMissionReceipt("))
@@ -111,7 +108,9 @@ def production():
         function(scope, signature) + (";" if signature.startswith("class ") else "")
         for signature in ("static void requestWorldRange(", "static bool readWorldSample(",
                           "class SampleReadScope", "class ObservationReadScope")) + "\n"
-    return "\n\n".join(parts) + "\n", scope_text, names
+    native_roster = "\n".join(function(source["bridge.cpp"], signature) for signature in
+                              ("static NativeRosterView nativeRosterView(", "static const NativeRosterBasic* nativeRosterBasic("))
+    return "\n\n".join(parts) + "\n", scope_text, native_roster, names
 
 
 def main():
@@ -120,11 +119,12 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--negative-control", action="store_true")
     args = parser.parse_args()
-    content, scope, names = production()
+    content, scope, native_roster, names = production()
     out = args.out.resolve() if args.out else Path(tempfile.mkdtemp(prefix="tactical-frame-"))
     out.mkdir(parents=True, exist_ok=True)
     (out / "tactical_frame_production.h").write_text(content)
     (out / "sample_scope_production.h").write_text(scope)
+    (out / "native_roster_production.h").write_text(native_roster)
     exe = out / "tactical-frame-sampling"
     flags = ["-std=c++17", "-O2", "-UNDEBUG", "-I", str(out), "-I", str(SRC)]
     build = subprocess.run([args.cxx, *flags, str(HERE / "tactical_frame_sampling.cpp"), "-o", str(exe)], capture_output=True, text=True)
@@ -154,14 +154,15 @@ def main():
         negative["passed"] = all(negative.values())
         print("Runtime sync index / async worker isolation:", negative["passed"])
         assert negative["passed"], negative
-    paths = [SRC / n for n in names] + [SRC / "planner_world_copy.h", SRC / "anti_theft_sample_bridge.h", SRC / "tactical_frame_read.h", SRC / "raw_combat.h",
+    paths = [SRC / n for n in names] + [SRC / "object_index.h", SRC / "planner_world_copy.h", SRC / "anti_theft_sample_bridge.h", SRC / "tactical_frame_read.h", SRC / "raw_combat.h",
             SRC / "combat_probe_bridge.h", SRC / "ore_harvest_bridge.h", SHARED / "world_frame.h",
             HERE / "tactical_frame_sampling.cpp", SHARED / "world_frame_command_index.h", Path(__file__).resolve(),
             HERE / "fixtures/tactical_frame/autoload_before.h"]
     report = {"pass": True, "identity_negative_control": negative, "scope": __doc__, "flags": flags, "output": run.stdout,
               "windows_executed": False, "game_process_tested": False, "multiplayer_tested": False,
               "extracted_sha256": {"tactical_frame_production.h": hashlib.sha256(content.encode()).hexdigest(),
-                                   "sample_scope_production.h": hashlib.sha256(scope.encode()).hexdigest()},
+                                   "sample_scope_production.h": hashlib.sha256(scope.encode()).hexdigest(),
+                                   "native_roster_production.h": hashlib.sha256(native_roster.encode()).hexdigest()},
               "source_sha256": {str(p.relative_to(SRC.parents[1])): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               "executable_sha256": hashlib.sha256(exe.read_bytes()).hexdigest()}
     (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")

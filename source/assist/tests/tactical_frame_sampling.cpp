@@ -32,6 +32,7 @@ static bool fault=false,externalInputFrame=true;static DWORD clockNow=1000;
 static uint64_t readRequests=0;
 static unsigned leaseChecks=0;static bool leaseAllowed=true;
 static unsigned nativeCalls=0,hostNotifies=0,submissions=0,liveReads=0,liveRosterReads=0,missingLiveReads=0;
+static unsigned liveTechnoItemReads=0;
 static unsigned liveMapHeaderReads=0;
 static bool denyLivePage=false;static uint32_t missingPage=0,nextAddress=0x100000;static int enterResult=3;
 static std::vector<uint8_t> memory(0xC00000);
@@ -61,7 +62,7 @@ static std::array<uint64_t,8192> runtimeDemandBits{};
 static std::vector<uint32_t> runtimeWorldDemands;
 static bool runtimeDemandOverflow=false,runtimeDemandBufferPrepared=false;
 static uint32_t runtimeDemandRevision=1;
-struct CommandWorkerFixture {static bool enabled(){return true;}};static CommandWorkerFixture worldFrameCommandWorker;
+struct CommandWorkerFixture {bool active=true;bool enabled()const{return active;}};static CommandWorkerFixture worldFrameCommandWorker;
 static worldframe::CommandRoster worldFrameCommandRoster;
 // The fixture models the canonical worker as already completed for each
 // sealed synthetic frame. Observation-only candidates remain a separate type
@@ -85,10 +86,12 @@ static bool commandRosterReady();
 static bool liveRead(uint32_t at,void*out,size_t n){
  ++liveReads;if(at==0x87F7E8+316||at==0x87F7E8+320)++liveMapHeaderReads;
  if(at==0xA8EC78||(at>=0x800000&&at<0x810000))++liveRosterReads;
+ if(at>=0x800000&&at<0x810000)++liveTechnoItemReads;
  if(missingPage&&at<missingPage+4096&&uint64_t(at)+n>missingPage){++missingLiveReads;if(denyLivePage)return false;}
  if(at<0x10000||uint64_t(at)+n>memory.size())return false;
  std::memcpy(out,memory.data()+at,n);return true;
 }
+static bool readLiveWorld(uint32_t at,void*out,size_t n){return liveRead(at,out,n);}
 static bool read(uint32_t at,void*out,size_t n){++readRequests;return sampleReadDepth?readWorldSample(at,out,n):liveRead(at,out,n);}
 template<class T>static T get(uint32_t at){T value{};read(at,&value,sizeof value);return value;}
 template<class T>static void set(uint32_t at,T value){assert(uint64_t(at)+sizeof value<=memory.size());std::memcpy(memory.data()+at,&value,sizeof value);}
@@ -96,10 +99,16 @@ static uint32_t alloc(){const uint32_t out=nextAddress;nextAddress+=0x2000;asser
 struct Vec {uint32_t vt,items;int capacity;uint32_t flags;int count,step;};
 static Vec vec(uint32_t at,int limit=16384){Vec v{};if(!read(at,&v,sizeof v)||v.count<0||v.count>limit||v.count>v.capacity||v.items<0x10000)return {};return v;}
 static uint32_t item(Vec v,int n){return n>=0&&n<v.count?get<uint32_t>(v.items+uint32_t(n)*4):0;}
-#include "tactical_frame_read.h"
 static ObjectIndexView worldObjects;static ManualVersions manualVersions;
+static NativeRosterDirectory nativeRosterDirectory;
 static int kind(uint32_t p){const uint32_t vt=get<uint32_t>(p);return vt==0x7F5C70?2:vt==0x7EB058?1:vt==0x7E3EBC?3:vt==0x7E22A4?0:-1;}
 static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4)):0;}
+// Techno views use the real Runtime adapter. Passenger-only tests use their
+// own fixtures with an independent InfantryClass array.
+#include "native_roster_production.h"
+#define ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE
+static NativePassengerView nativePassengerView(const Vec&,bool=false){return {};}
+#include "tactical_frame_read.h"
 static bool live(uint32_t p){return p>=0x10000&&get<int>(p+0x6C)>0&&get<bool>(p+0x74)&&!get<bool>(p+0x81)&&get<bool>(p+0x90);}
 static bool own(uint32_t p,uint32_t h){return live(p)&&get<uint32_t>(p+0x21C)==h;}
 static uint32_t worldByID(uint32_t id){uint32_t p=worldObjects.byId(id),actual=0;return p&&read(p+0x10,&actual,4)&&actual==id?p:0;}
@@ -130,7 +139,7 @@ static DWORD sampleClock(Shared*){return clockNow;}
 static void MemoryBarrier(){}
 template<class T>static void InterlockedIncrement(volatile T*p){assert(!sampleReadDepth);++*p;}
 static void notifyHost(){assert(!sampleReadDepth);++hostNotifies;}
-static void nativeBoundary(){assert(!sampleReadDepth);++nativeCalls;if(nativeMutation){auto mutation=std::move(nativeMutation);nativeMutation={};mutation();}}
+static void nativeBoundary(){assert(!sampleReadDepth);nativeRosterDirectory.invalidateObservation();++nativeCalls;if(nativeMutation){auto mutation=std::move(nativeMutation);nativeMutation={};mutation();}}
 template<class R,class...Args>static R call(uint32_t address,uint32_t,Args...){nativeBoundary();return R(address!=PickupWalkMethod);}
 static bool nativeExecutableRange(uint32_t address,unsigned){return address==PickupWalkMethod||address==0x578460||address==0x5F5F00;}
 static bool rawMagnetronDrop(uint32_t p,uint32_t q,uint32_t){nativeBoundary();return p&&q;}
@@ -253,6 +262,7 @@ static void seal(uint32_t omit=0,bool knownFailure=false){
 static void advance(uint32_t omit=0,bool failure=false){++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);seal(omit,failure);}
 static void reset(){
  check(!sampleReadDepth,"scope leaked between tests");memory.assign(memory.size(),0);::new(static_cast<void*>(sh)) Shared{};std::memset(&snap,0,sizeof snap);
+ nativeRosterDirectory.invalidate();worldFrameCommandWorker.active=true;liveTechnoItemReads=0;
  leaseChecks=0;leaseAllowed=true;worldObjects.unbind();worldObjects.clear();worldFrameCommandRoster.invalidate();worldFrameCandidateRoster.invalidate();worldFrameCandidateAvailable=false;indexedFrame=indexedCount=-1;indexedItems=0;globalVehicleCandidateCount=0;indexedGlobalVehicles=false;indexedVehicleHouse=0;manualVersions.clear();actorLeaseArbiter.clear();loadLedger.clear();nextAddress=0x100000;lastHouse=0x20000;++match;clockNow=1000;snap.status=snap.commandStatus=1;snap.frame=100;snap.session=3;snap.match=match;
  worldFrameReady=false;worldFrameCaptureScratch.reset();nativeCalls=hostNotifies=submissions=liveReads=liveRosterReads=0;missingPage=missingLiveReads=0;denyLivePage=false;nativeMutation={};airOverride.clear();forbiddenEnter.clear();assignments.clear();enterResult=3;nativeCount=dodgeCount=missileHoldCount=0;oreConfig={};oreConfigRevision=0;fault=false;
  loadCalculationPending=loadCaptureWaiting=loadVehicleOnly=false;loadPickupOptions=0;candidateReadyForCooperative=false;
@@ -855,6 +865,42 @@ static void testDirectCombatDodge(){
  runtimeDirectActions=worldFrameBoundaryOnly=worldFrameReady=false;
  std::puts("PASS direct native combat and dodge collectors without copied world pages");
 }
+static void testNativeRosterObservation(){
+ reset();
+ runtimeDirectActions=true;worldFrameCommandWorker.active=false;sh->computeApplied=compute::All;sh->dodgeEnabled=1;
+ const uint32_t type=makeType(),enemyType=makeType();
+ const uint32_t infantry=object(type,1,21),vehicle=object(type,2,22),enemy=object(enemyType,2,23,0x30000,1200,1000);
+ const uint32_t replacement=object(enemyType,2,24,0x30000,1400,1000);
+ set<int>(type+0x5E0,5);set<double>(type+0x388,4.);set<double>(type+0x380,1.);
+ vectorAt(0xA8EC78,0x800000,{enemy,infantry,vehicle});
+ check(refreshWorldIndex(snap.frame)&&liveTechnoItemReads==1,"native identity index did not batch the Techno entries");
+ Vec all{};check(sampleRoster(0xA8EC78,all),"native roster header");
+ const auto ground=nativeRosterView(all,NativeRosterGroup::Ground);
+ check(ground&&ground.count==3,"native ground projection rejected current membership");
+ check(collectDodgeThreats()&&collectUnloadTargets(lastHouse,snap.frame)&&unloadSampleTargetCount==1,
+       "multiple collectors could not use the current roster");
+ cooperative::Input input;
+ cooperative::Request request{};
+ request.serial=1;request.match=match;request.pointerRequest=1;request.target=22;request.type=type;
+ request.mode=cooperative::Enter;request.count=1;request.sources[0]={21,0};
+ request.viewWidth=640;request.viewHeight=480;
+ check(collectCooperativeInput(request,{},input)&&input.units.size()==1&&input.targets.size()==1&&input.targets[0].id==22,
+       "native cooperative reader lost its target or source identity");
+ check(refreshWorldIndex(snap.frame)&&liveTechnoItemReads==1,"overlapping collectors repeated the pointer array read");
+ const auto* before=nativeRosterBasic(ground,0,BasicPosition|BasicMissions);
+ check(before&&before->x==1200&&before->mission==5,"initial position or mission observation");
+ set<int>(enemy+0x9C,1300);set<int>(enemy+0xAC,7);
+ nativeBoundary();
+ check(!nativeRosterBasic(ground,0,BasicPosition),"a native call left an old observation accessible");
+ const auto current=nativeRosterView(all,NativeRosterGroup::Ground);
+ const auto* after=nativeRosterBasic(current,0,BasicPosition|BasicMissions);
+ check(after&&after->x==1300&&after->mission==7&&liveTechnoItemReads==2,"post-call observation did not refresh precisely once");
+ nativeBoundary();vectorAt(0xA8EC78,0x800000,{replacement,infantry,vehicle});
+ check(!nativeRosterView(all),"same-count pointer replacement kept the old roster live");
+ check(refreshWorldIndex(snap.frame)&&worldByID(24)==replacement&&!worldByID(23),"native identity index did not rebuild after replacement");
+ runtimeDirectActions=false;worldFrameCommandWorker.active=true;
+ std::puts("PASS native roster array shared across collectors; engine boundary and same-count replacement refresh identities and mutable facts");
+}
 static void testDirectMissileLoad(){
  reset();sh->computeApplied=compute::All;
  const uint32_t type=makeType(),airType=makeType(),p=object(type,2,20),q=object(airType,0,40,0x30000,1300,1000);
@@ -1017,5 +1063,5 @@ static void testDefenseIndex(){
  std::puts("PASS harvester-defense shared refinery/radio index, missing retention and frame identity");
 }
 #ifndef TACTICAL_FRAME_NO_MAIN
-int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
+int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
 #endif

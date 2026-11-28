@@ -7,31 +7,50 @@
 #include <unordered_map>
 #include <unordered_set>
 namespace external {
-template<class Read,class Quotas> assist::cooperative::Input cooperativeInput(Read read,const assist::cooperative::Request&r,Quotas quota,assist::cooperative::CapturedIdentities*identities=nullptr){
+struct CooperativeRoster {
+ const uint32_t* pointers=nullptr;
+ int count=0;
+ uint32_t(*resolve)(uint32_t)=nullptr;
+};
+template<class Read,class Quotas> assist::cooperative::Input cooperativeInput(Read read,const assist::cooperative::Request&r,Quotas quota,assist::cooperative::CapturedIdentities*identities=nullptr,const CooperativeRoster&roster={}){
  using namespace assist;cooperative::Input out;out.mode=r.mode;out.clicked=r.target;out.centerX=r.cameraX;out.centerY=r.cameraY;out.radiusCells=cooperative::radiusCells(r.airRadiusCells);out.coveragePercent=cooperative::damagePercent(r.airDamagePercent);if(!cooperative::valid(r))return out;
  GameView<Read> game(read);uint32_t house=game.template get<uint32_t>(0xA83D4C);int frame=game.template get<int>(0xA8ED84,-1);
  if(house<0x10000||frame<0||!game.template get<uint8_t>(0xA8E9A0))return out;
- auto all=game.vec(0xA8EC78);std::unordered_map<uint32_t,uint32_t> byID;byID.reserve(all.size());for(uint32_t p:all){uint32_t id=game.template get<uint32_t>(p+0x10);if(id)byID.emplace(id,p);}
- auto clicked=byID.find(r.target);if(clicked==byID.end()||game.type(clicked->second,game.kind(clicked->second))!=r.type||(cooperative::damageMode(r.mode)&&r.centerObject!=clicked->second))return out;
+ const bool native=roster.pointers&&roster.resolve;
+ const auto decoded=native?std::vector<uint32_t>{}:game.vec(0xA8EC78);
+ const uint32_t* all=native?roster.pointers:decoded.data();
+ const size_t count=native?size_t(roster.count):decoded.size();
+ std::unordered_map<uint32_t,uint32_t> byID;
+ if(!native){
+  byID.reserve(count);
+  for(uint32_t p:decoded){const auto id=game.template get<uint32_t>(p+0x10);if(id)byID.emplace(id,p);}
+ }
+ const auto resolve=[&](uint32_t id){
+  if(native)return roster.resolve(id);
+  const auto found=byID.find(id);return found==byID.end()?0u:found->second;
+ };
+ const uint32_t clicked=resolve(r.target);
+ if(!clicked||game.type(clicked,game.kind(clicked))!=r.type||(cooperative::damageMode(r.mode)&&r.centerObject!=clicked))return out;
  // Freeze the screen bounds at click time, before the user scrolls again.
  Projection projection;projection.width=r.viewWidth;projection.height=r.viewHeight;projection.cameraX=r.cameraX;projection.cameraY=r.cameraY;projection.zScale=game.template get<double>(0xB0CD48,0.0866025403784);
  std::vector<uint32_t> sources,targets;std::vector<planner::Actor> sourceCombat,targetCombat;
- for(int i=0;i<r.count;++i){auto found=byID.find(r.sources[i].id);if(found==byID.end())continue;uint32_t p=found->second;int k=game.kind(p);uint32_t t=game.type(p,k);
+ for(int i=0;i<r.count;++i){uint32_t p=resolve(r.sources[i].id);if(!p)continue;int k=game.kind(p);uint32_t t=game.type(p,k);
   if(!game.live(p)||game.template get<uint32_t>(p+0x21C)!=house||game.template get<uint8_t>(p+0x1C8)||game.template get<uint32_t>(p+0x11C)||!t)continue;
   auto combat=game.combat(p,frame,r.mode!=cooperative::Enter);
-  if(r.mode==cooperative::Enter){if((k!=1&&k!=2)||!game.entryCompatible(p,clicked->second,house))continue;}
+  if(r.mode==cooperative::Enter){if((k!=1&&k!=2)||!game.entryCompatible(p,clicked,house))continue;}
   else if(!((k==0||k==2)&&(combat.flags&planner::Airborne))||(combat.flags&(planner::Manipulated|planner::TemporalTarget)))continue;
-  int slots=r.mode==cooperative::Enter?game.entrySlots(p,clicked->second):1;
+  int slots=r.mode==cooperative::Enter?game.entrySlots(p,clicked):1;
   uint32_t destination=r.mode==cooperative::Enter?game.entryDestination(p):0;
   uint32_t reserved=destination&&game.capacity(destination).singleVehicle&&game.radioLinked(destination,p)?game.template get<uint32_t>(destination+0x10):0;
   out.units.push_back({r.sources[i],t,game.template get<int>(p+0x9C),game.template get<int>(p+0xA0),slots,reserved});sources.push_back(p);sourceCombat.push_back(combat);
  }
  if(sources.empty())return out;
  struct Candidate {uint32_t pointer,id;int64_t distance;};std::vector<Candidate> candidates;
- for(uint32_t p:all){if(!game.live(p))continue;int k=game.kind(p);uint32_t t=game.type(p,k);
-  if(r.mode==cooperative::Enter){if(t!=r.type||k!=game.kind(clicked->second)||!game.capacity(p).maximum)continue;}
+ const int clickedKind=game.kind(clicked);
+ for(size_t n=0;n<count;++n){uint32_t p=all[n];if(!game.live(p))continue;int k=game.kind(p);uint32_t t=game.type(p,k);
+  if(r.mode==cooperative::Enter){if(t!=r.type||k!=clickedKind||!game.capacity(p).maximum)continue;}
   else if(!game.enemy(p,house))continue;
-  if(r.mode==cooperative::AirSingle){if(p!=clicked->second)continue;}
+  if(r.mode==cooperative::AirSingle){if(p!=clicked)continue;}
   else if(r.mode==cooperative::AirDamage){auto combat=game.combat(p,frame,false);
    if(k!=2||(combat.flags&(planner::Airborne|planner::Manipulated))||cooperative::distance(r.cameraX,r.cameraY,combat.x,combat.y)>int64_t(cooperative::radiusCells(r.airRadiusCells)*256)*(cooperative::radiusCells(r.airRadiusCells)*256))continue;
   }else {int sx,sy;if(!project(projection,game.template get<int>(p+0x9C),game.template get<int>(p+0xA0),game.template get<int>(p+0xA4),sx,sy)||sx<0||sy<0||sx>=projection.width||sy>=projection.height)continue;}
@@ -40,10 +59,10 @@ template<class Read,class Quotas> assist::cooperative::Input cooperativeInput(Re
  // A busy screen is bounded without depending on engine vector ordering.
  // Freeze every key once: reading moving units inside std::sort both repeats
  // process reads and can violate the comparator's strict ordering contract.
- std::sort(candidates.begin(),candidates.end(),[&](const Candidate&a,const Candidate&b){const bool ac=a.pointer==clicked->second,bc=b.pointer==clicked->second;if(ac!=bc)return ac;return a.distance!=b.distance?a.distance<b.distance:a.id<b.id;});
+ std::sort(candidates.begin(),candidates.end(),[&](const Candidate&a,const Candidate&b){const bool ac=a.pointer==clicked,bc=b.pointer==clicked;if(ac!=bc)return ac;return a.distance!=b.distance?a.distance<b.distance:a.id<b.id;});
  std::unordered_map<uint32_t,int> incoming;
  std::unordered_set<uint32_t> selectedSources(sources.begin(),sources.end());
- if(r.mode==cooperative::Enter)for(uint32_t q:all){if(!game.live(q)||game.template get<uint32_t>(q+0x21C)!=house||game.template get<uint32_t>(q+0x11C)||selectedSources.count(q))continue;
+ if(r.mode==cooperative::Enter)for(size_t n=0;n<count;++n){const uint32_t q=all[n];if(!game.live(q)||game.template get<uint32_t>(q+0x21C)!=house||game.template get<uint32_t>(q+0x11C)||selectedSources.count(q))continue;
   uint32_t target=game.entryDestination(q);
   if(game.type(target,game.kind(target))!=r.type)continue;
   // Single-vehicle facilities count actual radio contacts in used already.

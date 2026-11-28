@@ -80,10 +80,10 @@ static bool read(uint32_t at,void*out,size_t n){
  if(at==0xA8EB40)++buildingScans;
  return readWorldSample(at,out,n);
 }
-#include "../source/tactical_frame_read.h"
 template<class T>static T get(uint32_t at);
 static Vec vec(uint32_t at){Vec out{};read(at,&out,sizeof out);return out;}
 static uint32_t item(Vec v,int i){return get<uint32_t>(v.items+uint32_t(i)*4);}
+#include "../source/tactical_frame_read.h"
 static Building* byPointer(uint32_t p){for(auto&b:buildings)if(b.pointer==p)return &b;return nullptr;}
 static int indexedFrame=-1;
 static uint32_t missingCandidateId=0;

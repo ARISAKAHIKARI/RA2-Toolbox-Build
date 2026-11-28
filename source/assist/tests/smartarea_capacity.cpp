@@ -80,7 +80,9 @@ int main(){
  check(entryReserved(targetA,0,lastHouse)==2&&entryReserved(targetB,0,lastHouse)==0);
  // A native reservation and its pending record refer to one actor, not two.
  start(4,4,0);uint32_t prior=0x70000;actor(prior,50,1,2);actors.push_back(prior);put(prior+0xAC,7);put(prior+0x500,targetA);entryReservations[entryReservationCount++]={50,900,typeOf(targetA,3),0,100,2};allocate();check(moQueueCount==2&&count(targetA)==2);
- tick();check(events.size()==2&&entryReservationCount==3);selected={actorAt(2),actorAt(3)};check(moCapture());allocate();check(moQueueCount==0); // already queued entrants still consume room
+ tick();check(events.size()==2&&entryReservationCount==3);
+ for(int i=1;i<entryReservationCount;++i)check(entryReservations[i].queuedAt==clockValue);
+ selected={actorAt(2),actorAt(3)};check(moCapture());allocate();check(moQueueCount==0); // already queued entrants still consume room
  // Cross-feature ledger: an AutoLoad Enter not reflected by the engine
  // must occupy the same physical seats as a cooperative Enter event.
  start(2,2,0);uint32_t loadingActor=0x70000;

@@ -3,6 +3,7 @@
 // This does not execute a running game or multiplayer network.
 #include "autoload.h"
 #include "entry_cohort.h"
+#include "object_index.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
@@ -31,6 +32,9 @@ static struct {bool enabled()const{return true;}}worldFrameCommandWorker;
 struct Vec{int count=0;};
 static bool sampleRoster(uint32_t,Vec&v){v.count=int(worldFrameCommandRoster.members.size());return true;}
 static uint32_t item(Vec,int n){return worldFrameCommandRoster.members[n].pointer;}
+#define ASSIST_FIXTURE_ROSTER_READER
+#include "tactical_frame_read.h"
+#undef ASSIST_FIXTURE_ROSTER_READER
 static bool pageComplete=true;
 struct SampleReadScope{
  explicit operator bool()const{return pageComplete;}
@@ -39,7 +43,7 @@ struct SampleReadScope{
 };
 static bool commandRosterReady(){return pageComplete;}
 struct EntryView{
- struct Capacity{bool singleVehicle=false;};
+ struct Capacity{bool singleVehicle=false,occupants=false;int maximum=8;};
  Capacity capacity(uint32_t)const{return {};}
  uint32_t entryDestination(uint32_t p)const{return get<uint32_t>(p+0x500);}
  bool radioLinked(uint32_t,uint32_t)const{return false;}
@@ -64,6 +68,7 @@ static bool readLiveWorld(uint32_t at,void*out,size_t bytes){
  const uint32_t v=at==0xA8ED84?uint32_t(snap.frame):get<uint32_t>(at);
  std::memcpy(out,&v,bytes);return true;
 }
+static bool read(uint32_t at,void*out,size_t bytes){return readLiveWorld(at,out,bytes);}
 static struct {bool read(uint32_t at,void*out,size_t bytes)const{
  if(at!=vectorItems||bytes>sizeof frozenMembers)return false;
  std::memcpy(out,frozenMembers.data(),bytes);return true;

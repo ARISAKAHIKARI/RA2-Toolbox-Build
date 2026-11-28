@@ -318,24 +318,37 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  auto&in=loadSample;in.match=match;in.tick=sampleClock(sh);in.frame=frame;in.ns=in.nv=0;in.mode=sh->loadMode==1;in.radius=std::clamp(sh->loadRadius,1,512);in.composition.clear();
  loadPickupCount=loadFactCount=0;loadVehicleOnly=false;
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
- beginNativeRosterObservation();
  const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
- // Same pure collection, two overlapping views (carriers and ground).
- // Resolve common classification/life/owner fields lazily once per ordinal.
- // The later submitLoading path deliberately does not use these facts.
+ // Both projections use the same native observation. submitLoading still
+ // computes current capacity and validates the live actors before sending.
  const auto observedLoading=[&](const NativeRosterView&view,int n,uint32_t p,int expected)->bool{
-  NativeRosterBasic v{};
-  if(!nativeRosterBasic(view,n,BasicClass|BasicOwner,v))return loadingObject(p,house,expected);
-  if(v.kind!=expected||v.owner!=house||!worldObjects.contains(p))return false;
-  if(!nativeRosterBasic(view,n,BasicHealth|BasicMap|BasicLife|BasicCarrier|BasicDisabled,v))return false;
-  return v.hp>0&&v.onMap&&!v.limbo&&v.alive&&!v.disabled&&!v.carrier;
+  const auto* actor=nativeRosterBasic(view,n,BasicClass|BasicOwner);
+  if(!actor)return loadingObject(p,house,expected);
+  if(actor->kind!=expected||actor->owner!=house||!worldObjects.contains(p))return false;
+  actor=nativeRosterBasic(view,n,BasicHealth|BasicMap|BasicLife|BasicCarrier|BasicDisabled);
+  return actor&&actor->live()&&!actor->disabled&&!actor->carrier;
+ };
+ const auto incoming=[&](const NativeRosterView&view,int n,uint32_t p)->uint32_t{
+  const auto* actor=nativeRosterBasic(view,n,BasicCarrier|BasicMissions);
+  if(!actor)return incomingVehicle(p);
+  if(actor->carrier||(actor->mission!=7&&actor->queued!=7))return 0;
+  actor=nativeRosterBasic(view,n,BasicQueuedTarget);
+  if(actor->queuedTarget>=0x10000)return actor->queuedTarget;
+  actor=nativeRosterBasic(view,n,BasicDestination|BasicTarget);
+  return actor->destination?actor->destination:actor->target;
+ };
+ const auto idle=[&](const NativeRosterView&view,int n,uint32_t p){
+  const auto* actor=nativeRosterBasic(view,n,BasicMissions|BasicTarget|BasicDestination);
+  return idleForPickup(actor?Observation{actor->mission,actor->queued,actor->target,actor->destination}:loadingObservation(p));
  };
  bool selectedCarrier=false;
  for(int n=0;n<loadSelectionCount;++n){uint32_t p=selected[n];
   if(p&&own(p,house)&&kind(p)==2&&featureObjectAllowed(featuretypes::LoadTransport,p)){uint32_t t=typeOf(p,2);if(t&&get<int>(t+0x5E0)>0){selectedCarrier=true;break;}}
  }
- const auto addCarrier=[&](uint32_t p,uint32_t token,bool observed=false){
-  if(!p||in.nv>=MaxVehicles||(!observed&&!loadingObject(p,house,2))||incomingVehicle(p))return;uint32_t t=typeOf(p,2);if(!t||!featureTypeAllowed(featuretypes::LoadTransport,t))return;
+ const auto addCarrier=[&](uint32_t p,uint32_t token,const NativeRosterView& view,int n){
+  if(!p||in.nv>=MaxVehicles||!observedLoading(view,n,p,2)||incoming(view,n,p))return;
+  const auto* actor=nativeRosterBasic(view,n,BasicType);
+  const uint32_t t=actor?actor->type:typeOf(p,2);if(!t||!featureTypeAllowed(featuretypes::LoadTransport,t))return;
   int capacity=get<int>(t+0x5E0),count=get<int>(p+0x114);double limit=get<double>(t+0x388);if(capacity<=0||capacity>1024||count<0||count>256||!(limit>0&&limit<=128))return;
   for(auto&number:in.composition.numbers[in.nv])number=0;
   int used=0;uint32_t q=get<uint32_t>(p+0x118),seen[256]{};int steps=0;
@@ -345,10 +358,13 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   if(used>capacity||steps!=count)return;
   uint32_t id=get<uint32_t>(p+0x10);if(!id)return;
   for(int j=0;j<in.nv;++j)if(in.vehicles[j].id==id)return;
-  const int index=in.nv++;in.vehicles[index]={p,id,get<int>(p+0x9C),get<int>(p+0xA0),capacity,used,0,limit,count};loadAcceptRoom[index]=freeSlots(in.vehicles[index]);
+  actor=nativeRosterBasic(view,n,BasicPosition);
+  const int index=in.nv++;
+  in.vehicles[index]={p,id,actor?actor->x:get<int>(p+0x9C),actor?actor->y:get<int>(p+0xA0),capacity,used,0,limit,count};
+  loadAcceptRoom[index]=freeSlots(in.vehicles[index]);
   loadPickupTokens[index]=token;
  };
- if(selectedCarrier)for(int n=0;n<loadSelectionCount&&in.nv<MaxVehicles;++n)addCarrier(selected[n],loadSelection[n].token);
+ if(selectedCarrier)for(int n=0;n<loadSelectionCount&&in.nv<MaxVehicles;++n)addCarrier(selected[n],loadSelection[n].token,{},-1);
  bool selectedInfantry=false,onlyVehicles=loadSelectionCount!=0;
  if(loadPickupOptions&&in.nv)for(int n=0;n<loadSelectionCount;++n){
   const int k=selected[n]?kind(selected[n]):-1;
@@ -359,33 +375,33 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  if(paired||loadVehicleOnly)loadPickupCount=in.nv;
  if(!in.nv||paired){
   const auto carriers=nativeRosterView(all,NativeRosterGroup::Vehicle);
-  for(int n=0;n<rosterCount(carriers,all)&&in.nv<MaxVehicles;++n){
-   const uint32_t p=rosterPointer(carriers,all,n);
-   if(carriers){if(observedLoading(carriers,n,p,2))addCarrier(p,0,true);}
-   else addCarrier(p,0);
-  }
+  for(int n=0;n<rosterCount(carriers,all)&&in.nv<MaxVehicles;++n)
+   addCarrier(rosterPointer(carriers,all,n),0,carriers,n);
  }
- const auto passengerFact=[&](uint32_t p,int k,uint32_t token,LoadSelectionFact&fact){
-  fact={};uint32_t t=typeOf(p,k);if(!t||!featureTypeAllowed(featuretypes::LoadPassenger,t))return;
-  fact.unit={p,get<uint32_t>(p+0x10),get<int>(p+0x9C),get<int>(p+0xA0),slots(get<double>(t+0x380)),t,k};fact.acceptable=fact.unit.slots>0;fact.token=token;
+ const auto passengerFact=[&](uint32_t p,int k,uint32_t token,LoadSelectionFact&fact,const NativeRosterView& view,int n){
+  fact={};const auto* actor=nativeRosterBasic(view,n,BasicType);
+  const uint32_t t=actor?actor->type:typeOf(p,k);if(!t||!featureTypeAllowed(featuretypes::LoadPassenger,t))return;
+  actor=nativeRosterBasic(view,n,BasicPosition);
+  fact.unit={p,get<uint32_t>(p+0x10),actor?actor->x:get<int>(p+0x9C),actor?actor->y:get<int>(p+0xA0),slots(get<double>(t+0x380)),t,k};
+  fact.acceptable=fact.unit.slots>0;fact.token=token;
   if(get<bool>(p+0x134)||get<int>(p+0x94)==3||get<bool>(p+0x84)||get<bool>(p+0x8D))return;
-  fact.candidate=true;fact.waiting=incomingVehicle(p)||loadLedger.contains(fact.unit.id)||cooperativePendingActor(fact.unit.id);
+  fact.candidate=true;fact.waiting=incoming(view,n,p)||loadLedger.contains(fact.unit.id)||cooperativePendingActor(fact.unit.id);
  };
  for(int n=0;!loadVehicleOnly&&n<loadSelectionCount;++n){
   const uint32_t p=selected[n];const int k=p?kind(p):-1;
-  if((k==1||k==2)&&loadingObject(p,house,k))passengerFact(p,k,loadSelection[n].token,loadSelectionFacts[loadFactCount++]);
+  if((k==1||k==2)&&loadingObject(p,house,k))passengerFact(p,k,loadSelection[n].token,loadSelectionFacts[loadFactCount++],{},-1);
  }
  const VehicleLookup byPointer(in.vehicles,in.nv),byID(in.vehicles,in.nv,true);
  // The original incoming roster is shared with every other collector; this
  // capacity observation is independent of the later live submit revalidation.
  for(int n=0;n<rosterCount(directory,all);++n){
-  uint32_t p=rosterPointer(directory,all,n);NativeRosterBasic v{};
-  const int k=nativeRosterBasic(directory,n,BasicClass,v)?v.kind:(p?kind(p):-1);
+  const uint32_t p=rosterPointer(directory,all,n);
+  const int k=rosterKind(directory,n,p);
   if((k!=1&&k!=2)||!observedLoading(directory,n,p,k))continue;
-  uint32_t target=incomingVehicle(p);
-  if(loadVehicleOnly&&k==1&&!target&&loadFactCount<MaxInfantry&&idleForPickup(loadingObservation(p))){
+  const uint32_t target=incoming(directory,n,p);
+  if(loadVehicleOnly&&k==1&&!target&&loadFactCount<MaxInfantry&&idle(directory,n,p)){
    LoadSelectionFact fact{};const uint32_t uid=get<uint32_t>(p+0x10);
-   passengerFact(p,1,manualVersions.get(uid),fact);
+   passengerFact(p,1,manualVersions.get(uid),fact,directory,n);
    if(uid&&fact.candidate&&fact.acceptable&&!fact.waiting){
     const int j=nearest(fact.unit,in.vehicles,in.nv,[&](const Infantry&actor,const Vehicle&v){
      const int64_t dx=int64_t(actor.x)-v.x,dy=int64_t(actor.y)-v.y,limit=int64_t(in.radius)*256;
@@ -395,7 +411,13 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
    }
   }
   if(!target)continue;
-  const int j=byPointer.find(target);if(j>=0){int size=passengerSlots(p);in.vehicles[j].reserved+=size?size:in.vehicles[j].capacity;++in.vehicles[j].passengers;in.composition.add(j,typeOf(p,k));}
+  const int j=byPointer.find(target);
+  if(j>=0){
+   const auto* actor=nativeRosterBasic(directory,n,BasicType);
+   const uint32_t t=actor?actor->type:typeOf(p,k);
+   const int size=t?slots(get<double>(t+0x380)):0;
+   in.vehicles[j].reserved+=size?size:in.vehicles[j].capacity;++in.vehicles[j].passengers;in.composition.add(j,t);
+  }
  }
  for(int n=0;n<loadLedger.count;++n){const auto&r=loadLedger.records[n];
   // An invalid retained pointer cannot be dereferenced on the native lane.

@@ -279,12 +279,12 @@ static bool moEntryDispatchable(const MoQueued&q){
  return c.maximum>0&&c.used>=0&&slots==q.entrySlots&&
   int64_t(c.used)+entryReserved(q.targetPointer,q.actor.id,lastHouse)+slots<=c.maximum;
 }
-static void moRememberEntry(const MoQueued&q,int frame){
+static void moRememberEntry(const MoQueued&q,DWORD queuedAt){
  // Share pending reservations with the existing boarding path: orders already
  // in OutList are not yet reflected in Passengers. Replace this actor's prior
  // reservation only AFTER the replacement event actually queued.
  for(int i=0;i<entryReservationCount;)if(entryReservations[i].id==q.actor.id)entryReservations[i]=entryReservations[--entryReservationCount];else ++i;
- if(entryReservationCount<cooperative::MaxSources)entryReservations[entryReservationCount++]={q.actor.id,q.target,q.targetType,q.actor.token,frame,q.entrySlots};
+ if(entryReservationCount<cooperative::MaxSources)entryReservations[entryReservationCount++]={q.actor.id,q.target,q.targetType,q.actor.token,queuedAt,q.entrySlots};
 }
 static bool validateMoSubmission(const intent::EventOrder&order){
  const bool connect=order.domain==vanilla::Domain::Waypoints;
@@ -483,7 +483,7 @@ static void moOrdersTick(uint32_t house,int frame,DWORD now,bool indexedWorkRead
    // The optional native high-level MP backend bypasses our post-clock guard.
    // Capacity-bound Enter always selects the ordinary constructed transport.
    queued=nativeMission(house,q.actor.id,q.mission,attack?q.target:0,attack?0:q.target,attack?0:0x34,0,0,taskarbiter::Owner::Generic,nullptr,-1,OrderAuthority::Local,false,false,guardedEntry);
-   if(!queued)return;if(guardedEntry)moRememberEntry(q,frame);++sh->moOrderAccepted;++moQueueAt;if(moFeedback){moFeedback=false;inputFeedback(q.actor.pointer,q.targetPointer,!attack);}
+   if(!queued)return;if(guardedEntry)moRememberEntry(q,now);++sh->moOrderAccepted;++moQueueAt;if(moFeedback){moFeedback=false;inputFeedback(q.actor.pointer,q.targetPointer,!attack);}
   });
   if(!queued)break;
  }

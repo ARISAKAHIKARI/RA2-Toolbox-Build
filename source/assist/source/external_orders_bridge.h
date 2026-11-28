@@ -198,20 +198,23 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  // collector performs no game calls in this loop, so the membership/class
  // facts need only be read once per invocation. The legacy snapshot lane
  // preserves its original demand/discovery order.
- struct NativeActorRef{uint32_t pointer;int kind;bool onMap;};
+ struct NativeActorRef{uint32_t pointer;uint16_t ordinal;int8_t kind;bool onMap;};
  static NativeActorRef nativeActors[2][16384];
  int nativeCounts[2]{};
+ const auto directory=native&&actorsNeeded?nativeRosterView(all):NativeRosterView{};
  if(native&&actorsNeeded){
-  const auto directory=nativeRosterView(all);
   for(int i=0;i<all.count;++i){
-   const auto p=rosterPointer(directory,all,i);const int k=p?kind(p):-1;
-   if(k<0||get<int>(p+0x6C)<=0)continue;
-   const bool ownActor=get<uint32_t>(p+0x21C)==house;
-   const bool onMap=get<bool>(p+0x74);
+   const uint32_t p=rosterPointer(directory,all,i);
+   const auto* actor=nativeRosterBasic(directory,i,BasicClass|BasicHealth);
+   const int k=actor?actor->kind:(p?kind(p):-1);
+   if(k<0||(actor?actor->hp:get<int>(p+0x6C))<=0)continue;
+   actor=nativeRosterBasic(directory,i,BasicOwner|BasicMap);
+   const bool ownActor=(actor?actor->owner:get<uint32_t>(p+0x21C))==house;
+   const bool onMap=actor?actor->onMap:get<bool>(p+0x74);
    if(!onMap&&!(ore&&ownActor&&k==2&&get<bool>(p+0x6D1)))continue;
    if(!advanced&&!minerDefense&&!defense&&!drop&&(!ownActor||(k!=2&&k!=3)))continue;
    const int group=ownActor?0:1;
-   nativeActors[group][nativeCounts[group]++]={p,k,onMap};
+   nativeActors[group][nativeCounts[group]++]={p,uint16_t(i),int8_t(k),onMap};
   }
  }
  if(actorsNeeded)for(int pass=0;pass<2;++pass)for(int i=0;i<(native?nativeCounts[pass]:all.count)&&w.count<planner::MaxActors;++i){
@@ -227,7 +230,9 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
    if(ownActor!=(pass==0))continue;
    if(!advanced&&!minerDefense&&!defense&&!drop&&(!ownActor||(k!=2&&k!=3)))continue;
   }
-  uint32_t type=typeOf(p,k);if(!type)continue;
+  const int ordinal=native?nativeActors[pass][i].ordinal:-1;
+  const auto* actor=nativeRosterBasic(directory,ordinal,BasicType);
+  const uint32_t type=actor?actor->type:typeOf(p,k);if(!type)continue;
   bool tracked=advanced&&ownActor&&orderIndex(p)>=0;
   bool dropSource=drop&&ownActor&&rawMagnetron(p,featuretypes::MagnetronDrop);
   bool harvester=ore&&ownActor&&k==2&&oreMiner(type);
@@ -241,15 +246,20 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   bool enemy=!ownActor&&(advanced||threat||spider)&&nativeEnemy(p,house);
   if(!tracked&&!harvester&&!oreDock&&!enemy&&!turret&&!dropSource&&!spiderSource)continue;
   auto&a=w.actors[w.count++];memset(&a,0,sizeof a);a.combatFirst=-1;oreParticipant[w.count-1]=harvester||defenseMiner;
-  a.id=get<uint32_t>(p+0x10);a.sourcePointer=p;a.type=type;a.kind=k;a.x=get<int>(p+0x9C);a.y=get<int>(p+0xA0);a.z=get<int>(p+0xA4);
-  a.mission=get<int>(p+0xAC);a.queued=get<int>(p+0xB4);a.cost=get<int>(type+0x610);a.veterancy=get<float>(p+0x150);a.manualVersion=manualVersions.get(a.id);
+  actor=nativeRosterBasic(directory,ordinal,BasicPosition|BasicMissions|BasicLife|BasicDisabled|BasicCarrier|BasicTarget|BasicDestination);
+  a.id=get<uint32_t>(p+0x10);a.sourcePointer=p;a.type=type;a.kind=k;
+  a.x=actor?actor->x:get<int>(p+0x9C);a.y=actor?actor->y:get<int>(p+0xA0);a.z=actor?actor->z:get<int>(p+0xA4);
+  a.mission=actor?actor->mission:get<int>(p+0xAC);a.queued=actor?actor->queued:get<int>(p+0xB4);
+  a.cost=get<int>(type+0x610);a.veterancy=get<float>(p+0x150);a.manualVersion=manualVersions.get(a.id);
   if(ownActor)a.flags|=planner::Own;else if(enemy)a.flags|=planner::Enemy;
-  if(get<bool>(p+0x83))a.flags|=planner::Selected;if(get<bool>(p+0x1C8))a.flags|=planner::Disabled;
-  if(get<bool>(p+0x81))a.flags|=planner::Limbo;
+  if(get<bool>(p+0x83))a.flags|=planner::Selected;if(actor?actor->disabled:get<bool>(p+0x1C8))a.flags|=planner::Disabled;
+  if(actor?actor->limbo:get<bool>(p+0x81))a.flags|=planner::Limbo;
   // Same invocation, before native queries: reuse the observed map bit.
-  if(!(native?nativeActors[pass][i].onMap:get<bool>(p+0x74))||!get<bool>(p+0x90))a.flags|=planner::OffMap;
-  if(get<uint32_t>(p+0x11C))a.flags|=planner::Transported;if(get<int>(p+0x220)!=0)a.flags|=planner::Cloaked;
-  a.target=rawObjectID(get<uint32_t>(p+0x2B4));uint32_t destination=k!=3?get<uint32_t>(p+0x5A4):0;a.destination=rawObjectID(destination);
+  if(!(native?nativeActors[pass][i].onMap:get<bool>(p+0x74))||!(actor?actor->alive:get<bool>(p+0x90)))a.flags|=planner::OffMap;
+  if(actor?actor->carrier:get<uint32_t>(p+0x11C))a.flags|=planner::Transported;if(get<int>(p+0x220)!=0)a.flags|=planner::Cloaked;
+  a.target=rawObjectID(actor?actor->target:get<uint32_t>(p+0x2B4));
+  const uint32_t destination=actor?actor->destination:(k!=3?get<uint32_t>(p+0x5A4):0);
+  a.destination=rawObjectID(destination);
   if(destination>=0x10000&&!a.destination){int x=get<short>(destination+0x24),y=get<short>(destination+0x26);if(readMapCell(x,y)==destination)a.destinationCell=uint32_t(y*1000+x);}
   if(turret)a.flags|=planner::PointDefense;if(threat)a.flags|=planner::Saboteur;
   if(spider)a.flags|=planner::ParasiteThreat;if(minerDefenseOwns(a.id))a.flags|=planner::HarvesterDefending;

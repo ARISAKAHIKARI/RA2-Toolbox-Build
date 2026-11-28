@@ -29,6 +29,13 @@ extern "C" void CursorResourceFault(){++localFailures;}
 extern "C" int AssistControlWorldEligible(){++routeCalls[6];fault();return 1;}
 // Unused entrypoint callbacks required to link the complete product guard.
 // None is invoked by these routing tests; there is no engine/game fixture.
+extern "C" void AssistInvalidateNativeRosterObservation(){assert(false);}
+extern "C" unsigned AssistReadObjectIdentity(unsigned){assert(false);return 0;}
+extern "C" int AssistNativePipAction(unsigned,unsigned){assert(false);return 0;}
+extern "C" int AssistNativePipRestore(){assert(false);return 0;}
+extern "C" void AssistNativePipFailed(){assert(false);}
+extern "C" void AssistNativePipUnlock(){assert(false);}
+extern "C" void AssistNativePipEnd(){assert(false);}
 extern "C" int AssistNetworkSend(unsigned,unsigned,int,int,int){assert(false);return 0;}
 extern "C" void AssistNetworkSenderAbort(){assert(false);}
 extern "C" unsigned AssistBuildTimeTooltip(unsigned,unsigned original){assert(false);return original;}

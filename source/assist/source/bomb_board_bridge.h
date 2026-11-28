@@ -29,15 +29,16 @@ static bool validate(const intent::EventOrder&o){
  uint32_t(o.a)==j.unit.id&&o.mission==7&&!o.b&&o.tagC==0x34&&worldByID(uint32_t(o.c))==destination&&targetValid(j,destination,destinationSlots);
 }
 static bool collectNative(){
- // The dispatcher has a strict native UID index. Read the current roster
- // once; failed field reads must not retire existing bomb jobs.
+ // Reuse the current pointer sequence. The checked object reads below
+ // still decide whether the whole observation may replace existing jobs.
  if(!commandRosterReady())return false;
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
+ const auto directory=nativeRosterView(all);
  static uint32_t pointers[16384];
- if(all.count&& !read(all.items,pointers,size_t(all.count)*sizeof(uint32_t)))return false;
+ if(!directory&&all.count&&!read(all.items,pointers,size_t(all.count)*sizeof(uint32_t)))return false;
  candidateArmed.clear();candidateVehicles.clear();
  for(int i=0;i<all.count;++i){
-  const uint32_t p=pointers[i];if(!p)continue;
+  const uint32_t p=directory?directory.pointers[i]:pointers[i];if(!p)continue;
   uint32_t house=0;if(!read(p+0x21C,&house,4))return false;if(house!=lastHouse)continue;
   uint32_t vt=0;if(!read(p,&vt,4))return false;
   const int k=vt==0x7EB058?1:vt==0x7F5C70?2:-1;if(k<0)continue;

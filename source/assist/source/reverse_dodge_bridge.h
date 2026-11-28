@@ -67,8 +67,13 @@ static bool captureReverseTargetIndex(uint32_t house){
  reverseTargetStamp={match,key.serial,house,uint32_t(featureConfigRevision),uint32_t(sh->featureConfigSeq),false,true};reverseTargetIndex.clear();
  if(reverseTargetStamp.requested&1u)return false;
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
- for(int n=0;n<all.count;++n){uint32_t p=item(all,n);if(!dodgeSource(p,house))continue;
-  const uint32_t cell=readMapCell(get<int>(p+0x9C)/256,get<int>(p+0xA0)/256);
+ const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
+ for(int n=0;n<rosterCount(directory,all);++n){
+  const uint32_t p=rosterPointer(directory,all,n);
+  if(!dodgeSource(p,house,&directory,n))continue;
+  const auto* actor=nativeRosterBasic(directory,n,BasicPosition);
+  const int x=actor?actor->x:get<int>(p+0x9C),y=actor?actor->y:get<int>(p+0xA0);
+  const uint32_t cell=readMapCell(x/256,y/256);
   if(!reverseTargetIndex.add(cell,p,get<uint32_t>(p+0x10)))return false;
  }
  reverseTargetStamp.ready=(runtimeDirectActions||sampleReadComplete)&&reverseTargetStamp.config==uint32_t(featureConfigRevision)&&reverseTargetStamp.requested==uint32_t(sh->featureConfigSeq);return reverseTargetStamp.ready;

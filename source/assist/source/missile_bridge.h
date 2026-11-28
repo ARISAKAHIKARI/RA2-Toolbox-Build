@@ -284,9 +284,21 @@ static bool collectMissileInput(uint32_t house,int frame,DWORD now,int&nextSourc
   // Retain the real observation age across the deferred native query phase.
   i.tick=sampleWorldSource&&sampleWorldSource->key.tick?sampleWorldSource->key.tick:now;
   Vec all{};if(!sampleRoster(0xA8EC78,all))return false;allCount=all.count;
-  for(;visited<all.count&&candidateCount<(deferredAir?16384:missilecompute::MaxTargets);++visited){uint32_t q=item(all,(missileTargetCursor+visited)%all.count);if(!missileTarget(q,house,true,deferredAir))continue;
-   uint32_t victim=get<uint32_t>(q+0x2B4);if(!worldObjects.contains(victim))victim=0;
-   candidates[candidateCount++]={{get<uint32_t>(q+0x10),q,get<int>(q+0x6C),uint32_t(victim&&own(victim,house)?(std::abs(int64_t(get<int>(q+0x9C))-get<int>(victim+0x9C))+std::abs(int64_t(get<int>(q+0xA0))-get<int>(victim+0xA0))<=3*256?2:1):0)},visited+1};
+  const auto directory=nativeRosterView(all);
+  for(;visited<all.count&&candidateCount<(deferredAir?16384:missilecompute::MaxTargets);++visited){
+   const int ordinal=(missileTargetCursor+visited)%all.count;
+   const uint32_t q=rosterPointer(directory,all,ordinal);
+   if(!missileTarget(q,house,true,deferredAir))continue;
+   const auto* actor=nativeRosterBasic(directory,ordinal,BasicHealth|BasicTarget);
+   uint32_t victim=actor?actor->target:get<uint32_t>(q+0x2B4);if(!worldObjects.contains(victim))victim=0;
+   uint32_t priority=0;
+   if(victim&&own(victim,house)){
+    const auto* position=nativeRosterBasic(directory,ordinal,BasicPosition);
+    const int x=position?position->x:get<int>(q+0x9C),y=position?position->y:get<int>(q+0xA0);
+    const int64_t distance=std::abs(int64_t(x)-get<int>(victim+0x9C))+std::abs(int64_t(y)-get<int>(victim+0xA0));
+    priority=distance<=3*256?2:1;
+   }
+   candidates[candidateCount++]={{get<uint32_t>(q+0x10),q,actor?actor->hp:get<int>(q+0x6C),priority},visited+1};
   }
   return true;
  };
@@ -308,6 +320,7 @@ static bool collectMissileInput(uint32_t house,int frame,DWORD now,int&nextSourc
  static int motionIndices[missilecompute::MaxTargets];std::fill_n(motionIndices,missilecompute::MaxTargets,-2);
  const auto collectSources=[&]()->bool{
   Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
+  const auto directory=nativeRosterView(all);
   for(int t=0;t<i.targetCount;++t){const auto&target=i.targets[t];if(direct&&worldByID(target.id)!=target.pointer)return false;sampleMissileMotion(target.pointer,frame);}
   static CombatProbeTargetSample targetSamples[missilecompute::MaxTargets];
   struct TargetPosition {int x,y;};
@@ -359,7 +372,8 @@ static bool collectMissileInput(uint32_t house,int frame,DWORD now,int&nextSourc
   int revisited=0,managedBudget=i.targetCount?missilecompute::MaxSources/2:missilecompute::MaxSources;
   for(;revisited<missileSendCount&&i.count<managedBudget;++revisited){const auto&r=missileSends[(missileManagedCursor+revisited)%missileSendCount];if(r.held||r.controlled)add(worldByID(r.id));}
   nextManagedCursor=missileSendCount?(missileManagedCursor+revisited)%missileSendCount:0;
-  visited=0;if(i.targetCount)for(;visited<all.count&&i.count<missilecompute::MaxSources;++visited)add(item(all,(missileSourceCursor+visited)%all.count));
+  visited=0;if(i.targetCount)for(;visited<all.count&&i.count<missilecompute::MaxSources;++visited)
+   add(rosterPointer(directory,all,(missileSourceCursor+visited)%all.count));
   nextSourceCursor=all.count?(missileSourceCursor+visited)%all.count:0;
   return true;
  };

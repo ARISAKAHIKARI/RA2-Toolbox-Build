@@ -9,6 +9,7 @@
 #include "reverse_dodge.h"
 #include "reverse_target_index.h"
 #include "dodge_compute.h"
+#include "object_index.h"
 using namespace assist;
 using DWORD=uint32_t;
 struct DodgeThreatRef {uint32_t pointer,target;bool projectile;uint32_t id;};
@@ -42,6 +43,9 @@ static int kind(uint32_t p){return worldObjects.contains(p)?2:-1;}
 struct Vec{int count;};
 static bool sampleRoster(uint32_t,Vec&v){v.count=int(units.size());return sampleReady;}
 static uint32_t item(Vec,int i){++rosterVisits;return units[size_t(i)];}
+#define ASSIST_FIXTURE_ROSTER_READER
+#include "tactical_frame_read.h"
+#undef ASSIST_FIXTURE_ROSTER_READER
 class SampleReadScope {
  bool ready_;
 public:
@@ -50,7 +54,7 @@ public:
 };
 static uint32_t readMapCell(int x,int y){return x==40&&y==40?Cell:0;}
 static uint32_t worldByID(uint32_t id){for(auto p:units)if(get<uint32_t>(p+0x10)==id)return p;return 0;}
-static bool dodgeSource(uint32_t p,uint32_t){return sourceEnabled&&worldObjects.contains(p);}
+static bool dodgeSource(uint32_t p,uint32_t,const NativeRosterView* =nullptr,int=0){return sourceEnabled&&worldObjects.contains(p);}
 static int dodgeThreat(uint32_t,uint32_t,uint32_t){return 1;}
 static void dodgeObserve(uint32_t p,uint32_t,dodgecompute::Source&s){++observations;s.pointer=p;s.id=get<uint32_t>(p+0x10);s.frame=currentFrame;s.count=1;s.freshThreat=1;for(int n=0;n<dodgeCount;++n)if(dodgeJobs[n].pointer==p)s.active=dodgeJobs[n].active;}
 static bool outgoingRoom(){return queueReady;}

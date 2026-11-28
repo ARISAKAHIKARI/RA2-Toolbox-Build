@@ -50,7 +50,7 @@ static bool nativeEnemy(uint32_t p,uint32_t h){return get<uint32_t>(p+0x21C)!=h;
 static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){*out=5;return true;}
 static struct {struct Capacity{int occupants=0,maximum=0,used=0;};bool entryCompatible(uint32_t,uint32_t,uint32_t){return false;}Capacity capacity(uint32_t){return {};}int entrySlots(uint32_t,uint32_t){return 1;}uint32_t entryDestination(uint32_t){return 0;}}clickView;
 #include "cooperative_types.h"
-struct EnterReservation{uint32_t id,target,type,token;int frame,slots;};
+struct EnterReservation{uint32_t id,target,type,token;DWORD queuedAt;int slots;};
 static EnterReservation entryReservations[cooperative::MaxSources];static int entryReservationCount=0;
 static int entryReserved(uint32_t,uint32_t,uint32_t){return 0;}
 static bool IsWindow(HWND h){return h==1;}static int posted=0;static bool PostMessageW(HWND,UINT,WPARAM,LPARAM){++posted;return true;}
