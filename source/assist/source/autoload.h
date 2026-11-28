@@ -8,6 +8,9 @@ namespace assist { namespace loading {
 constexpr int MaxInfantry=1024, MaxVehicles=256, GraceFrames=90;
 constexpr uint32_t FirstRetryMs=133,RetryIntervalMs=500,NoProgressMs=2000,RetryBackoffMs=100;
 constexpr uint32_t PickupWindowMs=12000,StationaryPickupWindowMs=30000,PickupStartMs=750;
+constexpr uint32_t BoardingStallMs=12000;
+// Infantry sequence 27 is Deploy; 28..30 are its deployed states.
+inline bool deployedInfantry(int sequence){return sequence>=27&&sequence<=30;}
 constexpr int PickupTravelCells=12;
 inline bool elapsed(uint32_t now,uint32_t since,uint32_t duration){return uint32_t(now-since)>=duration;}
 inline bool deadlineReached(uint32_t now,uint32_t deadline){return int32_t(now-deadline)>=0;}
@@ -52,6 +55,10 @@ struct Reservation {uint32_t object,id,vehicle,vehicleID;int slots,frame;int las
  bool pickup=false,stationaryPickup=false,approachAttempted=false;
  uint32_t pickupAt=0,vehicleManual=0,meeting=0,meetingAddress=0,meetingAt=0,approachAddress=0;
 };
+inline bool boardingStalled(const Reservation&r,uint32_t now){
+ // Pickup has its own arrival window until the first Enter is issued.
+ return (r.lastSent>=0||!r.pickup)&&elapsed(now,r.progressAt,BoardingStallMs);
+}
 inline bool pickupCancelled(const Reservation&r,uint32_t vehicleManual,uint32_t now){
  const uint32_t limit=r.stationaryPickup?StationaryPickupWindowMs:PickupWindowMs;
  return r.pickup&&(vehicleManual!=r.vehicleManual||(r.lastSent<0&&elapsed(now,r.pickupAt,limit)));
@@ -150,6 +157,14 @@ inline bool coordinate(int n){return n>=-1048576&&n<=1048576;}
 inline bool pickupNearby(int x,int y,int vx,int vy){
  return coordinate(x)&&coordinate(y)&&coordinate(vx)&&coordinate(vy)&&
   std::max(std::abs(x/256-vx/256),std::abs(y/256-vy/256))<=2;
+}
+inline bool pickupArrived(uint32_t meeting,int vx,int vy){
+ if(!meeting||!coordinate(vx)||!coordinate(vy))return false;
+ const int x=int(meeting%1000)*256+128,y=int(meeting/1000)*256+128;
+ return std::max(std::abs(int64_t(vx)-x),std::abs(int64_t(vy)-y))<=256;
+}
+inline bool freeToBoardPickup(const Reservation&r,const ReservationView&v){
+ return pickupNearby(v.x,v.y,v.vehicleX,v.vehicleY)||(r.meetingAddress&&pickupArrived(r.meeting,v.vehicleX,v.vehicleY));
 }
 inline int freeSlots(const Vehicle&v){
  if(v.capacity<1||v.capacity>1024||v.used<0||v.reserved<0)return 0;

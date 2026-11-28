@@ -101,5 +101,12 @@ int main(){
  r=make(2);
  test(sample(r).state==loading::ReservationState::Active,"vehicle passenger uses passenger filter, not carrier filter");
  r=make();test(sample(r,99).state==loading::ReservationState::Unknown,"older frame cannot retire newer task");
+ for(int sequence=26;sequence<=31;++sequence)test(loading::deployedInfantry(sequence)==(sequence>=27&&sequence<=30),"infantry deployment sequence");
+ r=make();r.progressAt=1000;r.lastSent=100;test(!loading::boardingStalled(r,12999)&&loading::boardingStalled(r,13000),"retry timestamps do not extend real progress timeout");
+ r.pickup=true;r.lastSent=-1;test(!loading::boardingStalled(r,13000),"pickup has independent travel deadline");
+ r.meeting=30030;r.meetingAddress=Other;v={};v.x=25*256;v.y=30*256;v.vehicleX=30*256+128;v.vehicleY=30*256+128;
+ test(loading::freeToBoardPickup(r,v),"arrived carrier allows passenger to walk remaining distance");
+ v.vehicleX=20*256;test(!loading::freeToBoardPickup(r,v),"distant carrier still approaching");
+ v.vehicleX=26*256;test(loading::freeToBoardPickup(r,v),"actual nearby carrier does not wait for exact rally");
  std::printf("PASS %d production boarding state-machine assertions (no live game)\n",checks);
 }
