@@ -6,9 +6,9 @@ static compute::FrameHistory<unloadcompute::Input> unloadFrames;static uint32_t 
 static bool unloadCalculationPending;
 static uint32_t unloadCalculationSerial;
 static void resetUnloadCalculation(){unloadCalculationPending=false;unloadFrames.clear();unloadApplied=sh?sh->unloadComputed:0;unloadExternalInput.count=0;}
-static unloadcompute::View unloadView(const UnloadPassenger&r,int frame,bool query=true){
+static unloadcompute::View unloadView(const UnloadPassenger&r,int frame,uint32_t now,bool query=true){
  unloadcompute::View v{};const uint32_t p=r.p,t=typeOf(p,1);
- v.frame=frame;v.mode=r.mode;v.landedFrame=r.landedFrame;
+ v.frame=frame;v.mode=r.mode;
  v.mission=get<int>(p+0xAC);v.queued=get<int>(p+0xB4);v.sequence=get<int>(p+0x6C4);
  v.x=get<int>(p+0x9C);v.y=get<int>(p+0xA0);
  if(r.exitWait.stalled){
@@ -19,6 +19,7 @@ static unloadcompute::View unloadView(const UnloadPassenger&r,int frame,bool que
   }
  }
  v.deployer=get<bool>(t+0xEC8);v.engineer=get<bool>(t+0xEC3);v.spy=get<bool>(t+0xEBE);v.c4=get<bool>(t+0xEC2);
+ v.keepBuildingSearch=r.mode==0&&!v.deployer&&(v.engineer||v.spy)&&r.buildingSearch.keepSearching(now);
  if(v.deployer&&query)v.ready=call<bool>(get<uint32_t>(get<uint32_t>(p)+0x314),p);
  return v;
 }
@@ -50,13 +51,15 @@ static bool unloadSourceCurrent(const UnloadPassenger&r,const unloadcompute::Sou
  if(!read(r.p+0x6C4,&sequence,sizeof sequence)||
     !read(native.type+0xEC2,&c4,sizeof c4))return false;
  unloadcompute::View current{};
- current.frame=s.view.frame;current.mode=r.mode;current.landedFrame=r.landedFrame;
+ current.frame=s.view.frame;current.mode=r.mode;
  current.mission=native.mission;current.queued=native.queued;current.sequence=sequence;
  current.x=native.x;current.y=native.y;
  if(r.exitWait.idle(native.mission,native.queued,native.x,native.y,native.target,native.destination,r.carrier)){
   current.mission=0;current.queued=-1;
  }
  current.deployer=native.deployer;current.engineer=native.engineer;current.spy=native.spy;current.c4=c4;
+ current.keepBuildingSearch=r.mode==0&&!current.deployer&&(current.engineer||current.spy)&&
+   r.buildingSearch.keepSearching(sampleClock(sh));
  if(current.deployer){
   uint32_t vt=0,method=0;
   if(!read(r.p,&vt,sizeof vt)||vt<0x10000||!read(vt+0x314,&method,sizeof method))return false;
@@ -110,7 +113,7 @@ static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger
   if(runtimeDirectActions&&worldObjects.byId(r.id)!=r.p)return false;
   if(get<uint32_t>(r.p+0x10)!=r.id||kind(r.p)!=1)return false;
   next.job=r.job;next.id=r.id;next.pointer=r.p;next.type=typeOf(r.p,1);next.token=manualVersions.get(r.id);
-  next.state=static_cast<const unloadcompute::State&>(r);next.view=unloadView(r,frame,false);
+  next.state=static_cast<const unloadcompute::State&>(r);next.view=unloadView(r,frame,input.tick,false);
   if(deployerOnly&&!next.view.deployer)return false;
   if(!next.view.deployer&&frame>=r.sentFrame){
    if(!collectUnloadTargets(house,frame))return false;targets=true;

@@ -345,6 +345,7 @@ test('all page types share flat neutral feature surfaces and consistent nested c
 test('compact shortcuts retain trigger, double-click, special keys and clear',()=>{
  const f=setup(),row=f.row(3);
  assert.equal(row.input.textContent,'未绑定');
+ assert.equal(row.hotkeySummary.textContent,'未设置');
  assert.equal(row.mode.hidden,true);assert.equal(row.doubleLabel.hidden,true);assert.equal(row.clear.hidden,true);
  assert.equal(row.special.disabled,false);assert.ok(!row.hotkeyDetails.open);
  f.dispatch(row.hotkeySummary,'click');
@@ -356,18 +357,43 @@ test('compact shortcuts retain trigger, double-click, special keys and clear',()
  ]});
  row.control=f.store.getControl(3);f.context.__consoleDomFixture.patchRow(row);
  assert.equal(row.input.textContent,'Ctrl + K');
+ assert.equal(row.hotkeySummary.textContent,'Ctrl + K');
  assert.equal(row.mode.hidden,false);assert.equal(row.doubleLabel.hidden,false);assert.equal(row.clear.hidden,false);
  f.dispatch(row.hotkeySummary,'click');
  row.mode.value='8192';f.dispatch(row.mode,'change');
  assert.equal(f.actions().at(-1).value,0x224b);
  row.double.checked=true;f.dispatch(row.double,'change');
  assert.equal(f.actions().at(-1).value,0xa24b);
+ f.context.__consoleDomFixture.patchRow(row);
+ assert.equal(row.hotkeySummary.textContent,'双击 Ctrl + K');
  row.special.value='27';f.dispatch(row.special,'change');
  assert.equal(f.actions().at(-1).value,0xa21b);
  assert.equal(row.hotkeyDetails.open,true);
  f.dispatch(row.hotkeySummary,'click');f.dispatch(row.clear,'click');
  assert.equal(f.actions().at(-1).value,0);
+ f.context.__consoleDomFixture.patchRow(row);
+ assert.equal(row.hotkeySummary.textContent,'未设置');
  assert.equal(row.hotkeyDetails.open,false);
+});
+
+test('paired shortcut launchers display the effective keyboard and mouse gesture',()=>{
+ const f=setup();
+ f.dispatch(navButton(f.document.getElementById('navigation'),4),'click');
+ const group='高级移动攻击', row=20;
+ const state=(revision,selected,index)=>f.receive({kind:'state',protocol:1,module:2,category:2,generation:1,revision,controls:[
+  {id:8458,nativeId:458,type:'toggle',label:group,group,groupHeader:true,featureId:458,row,column:20},
+  {id:8450,nativeId:450,type:'hotkey',label:group,group,featureId:458,row,column:240,selected,options:['hold']},
+  {id:8729,nativeId:729,type:'choice',label:'鼠标',group,featureId:458,row,column:510,
+    options:['停用','中键','侧键 1','侧键 2','右键','左键'],selected:index}
+ ]});
+ const label=()=>f.find('hotkey-options')[0].children[0].textContent;
+ state(1,18,1);f.render();assert.equal(label(),'Alt + 中键');
+ state(2,0,4);f.render();assert.equal(label(),'右键');
+ assert.ok(f.store.act(8729,'select',2));f.render();assert.equal(label(),'侧键 1');
+ const pending=f.actions().at(-1);
+ f.receive({kind:'ack',protocol:1,module:2,generation:1,id:8729,seq:pending.seq,ok:false});
+ f.render();assert.equal(label(),'右键');
+ state(3,18,0);f.render();assert.equal(label(),'已停用');
 });
 
 test('named type filters fold independently and edit the original control token',()=>{

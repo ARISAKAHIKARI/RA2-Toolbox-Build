@@ -66,4 +66,25 @@ struct ExitWait {
   return stalled&&px==x&&py==y&&nativeExitOrder(mission,queued,target,destination,carrier);
  }
 };
+struct BuildingSearch {
+ static constexpr uint32_t ProbeMs=100, SettleMs=350, SearchMs=1800;
+ static constexpr uint32_t CommandGraceMs=750, NoProgressMs=2500;
+ uint32_t positionAt=0, settledAt=0, probedAt=0;
+ int x=0,y=0;
+ bool observed=false,settled=false,probed=false;
+ void observe(int px,int py,bool scattering,uint32_t now){
+  if(!observed||px!=x||py!=y){
+   observed=true;x=px;y=py;positionAt=now;settled=false;
+  }
+  if(scattering&&uint32_t(now-positionAt)<SettleMs){settled=false;return;}
+  if(!settled){settled=true;settledAt=now;}
+ }
+ bool keepSearching(uint32_t now)const{return !settled||uint32_t(now-settledAt)<SearchMs;}
+ bool mayProbe(uint32_t now)const{return !probed||uint32_t(now-probedAt)>=ProbeMs;}
+ void noteProbe(uint32_t now){probed=true;probedAt=now;}
+ bool awaitOrder(bool approaching,uint32_t sentAt,uint32_t now)const{
+  if(approaching)return uint32_t(now-sentAt)<NoProgressMs||uint32_t(now-positionAt)<NoProgressMs;
+  return !settled||uint32_t(now-sentAt)<CommandGraceMs;
+ }
+};
 } // namespace unloadfollowup

@@ -6,7 +6,14 @@ static unloadadmission::Queue queuedUnload;
 // All simulation commands go through EventClass constructors and the game's
 // outgoing queue. This file NEVER writes a unit's mission, target, or locomotor.
 struct NativeOrder {uint32_t p,id,cell,nearest,token,mode;int gx,gy;nativeorders::Progress progress;uint32_t target;int sentFrame;bool attacking,stopped,global;};
-struct UnloadPassenger : unloadcompute::State {uint32_t p,id,carrier,carrierID,carrierType,followTarget,followTargetPointer,job;int frame,mode,landedFrame;uint32_t followTicket,followQueuedAt,manualToken;bool cancelled,followObserved;unloadfollowup::ExitWait exitWait;};
+struct UnloadPassenger : unloadcompute::State {
+ uint32_t p,id,carrier,carrierID,carrierType,followTarget,followTargetPointer,job;
+ int frame,mode,landedFrame;
+ uint32_t followTicket,followQueuedAt,manualToken;
+ bool cancelled,followObserved;
+ unloadfollowup::ExitWait exitWait;
+ unloadfollowup::BuildingSearch buildingSearch;
+};
 static uint32_t unloadJobSerial;
 static void resetUnloadCalculation();
 static NativeOrder nativeOrders[nativeorders::MaxOrders];static int nativeCount,nativeCursor,nativeFrame=-1;
@@ -635,12 +642,19 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
   r.exitWait.observe(nativeExit,live.x,live.y,now);
   const int currentMission=r.exitWait.stalled?0:live.mission;
   const int currentQueued=r.exitWait.stalled?-1:live.queued;
+  const bool specialist=!ejectDeployer&&(live.engineer||live.spy);
+  const bool explicitBuilding=specialist&&r.mode==0;
+  if(explicitBuilding&&onFoot)
+   r.buildingSearch.observe(live.x,live.y,currentMission==2||currentQueued==2||(nativeExit&&currentMission==7),now);
+  const bool retryingBuilding=explicitBuilding&&(currentMission==7||currentMission==8)&&
+   r.followTargetPointer&&(live.target==r.followTargetPointer||live.destination==r.followTargetPointer)&&
+   worldObjects.byId(r.followTarget)==r.followTargetPointer;
   if(live.carrier&&(live.carrier!=r.carrier||!carrierValid||r.stage!=0||r.landedFrame))done=true;
-  if(onFoot){
-   if(!r.landedFrame)r.landedFrame=frame;
-   if(r.stage==0&&!nativeExit&&!unloadpolicy::initialMayContinue(currentMission,r.mode,frame-r.landedFrame,
-       unloadfollowup::unloadExit(live,r.carrier,r.mode,r.landedFrame,frame),ejectDeployer))done=true;
-  }
+  if(onFoot&&!r.landedFrame)r.landedFrame=frame;
+  const bool mayContinue=nativeExit||retryingBuilding||(explicitBuilding&&currentMission==2)||
+   unloadpolicy::initialMayContinue(currentMission,r.mode,frame-r.landedFrame,
+    unloadfollowup::unloadExit(live,r.carrier,r.mode,r.landedFrame,frame),ejectDeployer);
+  if(onFoot&&!r.stage&&!mayContinue)done=true;
   if(!done&&(r.stage==1||r.stage==2)&&onFoot){
    const int mission=currentMission;
    if(r.stage==1&&r.sleepObserved&&(mission==13||mission==7))done=true;
@@ -661,12 +675,14 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
    if(target&&!read(target+0x21C,&targetHouse,sizeof targetHouse))continue;
    const int mission=live.mission;
    const bool linked=target&&(live.target==target||live.destination==target);
+   const bool approaching=linked&&(mission==8||mission==7||mission==2);
    if(live.x!=r.x||live.y!=r.y){r.x=live.x;r.y=live.y;r.stableSince=frame;}
+   if(approaching)r.followObserved=true;
    if(target&&targetHouse==house){r.followObserved=true;done=true;}
    else if(mission==13||live.queued==13)done=true;
-   else if(linked&&(mission==8||mission==7||mission==2)&&frame-r.stableSince<120){r.followObserved=true;continue;}
    else if(mission!=0&&mission!=5&&mission!=6&&mission!=11&&mission!=2&&mission!=7&&mission!=8)done=true;
-   else if(frame-r.sentFrame<30||frame-r.stableSince<2)continue;
+   else if(explicitBuilding?r.buildingSearch.awaitOrder(approaching,r.followQueuedAt,now):
+      ((approaching&&frame-r.stableSince<120)||frame-r.sentFrame<30||frame-r.stableSince<2))continue;
    else if(++r.retries>=6){
     if(mission==0){if(budget<=0||!nativeMission(house,r.id,5,0,0,0,0,0,taskarbiter::Owner::Unload))continue;--budget;}
     done=true;
@@ -691,20 +707,20 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
   }
   if(!done&&r.mode!=1&&onFoot){
    if(r.mode==0&&currentMission==7&&nativeExit)continue;
-   const bool earlySpecialist=!ejectDeployer&&(live.engineer||live.spy);
-   if(r.mode==0&&!earlySpecialist&&(currentMission==2||currentQueued==2)){
+   if(r.mode==0&&!specialist&&(currentMission==2||currentQueued==2)){
     r.x=live.x;r.y=live.y;r.stableSince=frame;continue;
    }
-   if(!r.landedFrame)r.landedFrame=frame;
-   if(!r.stage&&!unloadpolicy::initialMayContinue(currentMission,r.mode,frame-r.landedFrame,
-      unloadfollowup::unloadExit(live,r.carrier,r.mode,r.landedFrame,frame),ejectDeployer))done=true;
+   if(!r.stage&&!mayContinue)done=true;
+   else if(explicitBuilding&&!r.buildingSearch.mayProbe(now))continue;
    else if(compute::inside(sh->computeApplied,r.mode==0?compute::Unload:compute::Escape)){
+    if(explicitBuilding)r.buildingSearch.noteProbe(now);
     auto&input=unloadLocalInput;input.count=0;input.targetCount=0;input.match=match;input.tick=sampleClock(sh);input.frame=frame;
     if(collectUnloadSource(input,r,house,frame,candidateOnly)){
      auto decision=unloadcompute::decide(input.sources[0],input.targets,input.actions[0],input.targetCount);
      done=applyUnloadDecision(r,input,0,decision,house,frame,budget,false);
     }
    }else if(!candidateOnly&&externalInputFrame&&unloadExternalInput.count<unloadcompute::MaxSources){
+    if(explicitBuilding)r.buildingSearch.noteProbe(now);
     collectUnloadSource(unloadExternalInput,r,house,frame);
    }
   }

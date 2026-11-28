@@ -814,7 +814,7 @@
     const clear=document.createElement('button');
     button.type='button';button.className='hotkey-capture';
     button.addEventListener('click',()=>{if(capture?.row===row)stopCapture();else startCapture(row);});
-    details.className='hotkey-options';summary.textContent='快捷键';menu.className='hotkey-menu';
+    details.className='hotkey-options';menu.className='hotkey-menu';
     summary.addEventListener('click',event=>{
       event.preventDefault();
       const wasOpen=details.open;
@@ -906,13 +906,18 @@
       row.mode.disabled = row.double.disabled = row.clear.disabled = disabled || !bound;
       row.special.disabled = disabled;
       row.specialLabel.hidden=keyboardOnly||Boolean(row.pairedMouse);
-      row.hotkeySummary.textContent='快捷键';
       const binding=keyName(value);
+      const mouse=row.pairedMouse;
+      const buttonName=mouse?.options[Number(store.value(mouse,'select'))] || '';
+      const keyLabel=bound?(value & 0x8000 ? '双击 '+binding : binding):'';
+      const shortcut=buttonName==='停用'?'已停用':[keyLabel,buttonName].filter(Boolean).join(' + ')||'未设置';
+      row.hotkeySummary.textContent=shortcut;
+      row.hotkeySummary.dataset.bound=String(shortcut!=='未设置'&&shortcut!=='已停用');
       row.input.dataset.bound=String(bound);
       row.input.title=binding;
       row.input.textContent=capture?.row===row?'请按键…':binding;
-      row.hotkeySummary.setAttribute('aria-label','快捷键选项 · '+control.label);
-      row.hotkeySummary.title='快捷键选项';
+      row.hotkeySummary.setAttribute('aria-label',[control.label,shortcut,'编辑快捷键'].filter(Boolean).join(' · '));
+      row.hotkeySummary.title=shortcut+' · 编辑快捷键';
       row.hotkeyDetails.hidden=disabled;
       if(disabled&&hotkeyOptions===row)closeHotkeyOptions();
       row.input.classList.toggle('capturing',capture?.row === row);

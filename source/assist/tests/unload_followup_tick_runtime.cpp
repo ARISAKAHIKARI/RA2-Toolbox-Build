@@ -16,6 +16,7 @@ using DWORD=uint32_t;
 static std::unordered_map<uint32_t,uint8_t> memory;
 static uint32_t bad=0,match=1,House=0x770000,Type=0x440000;
 static int checked=0,doneCount=0,observedCount=0,frameNow=100,indexedFrame=100,unloadCursor=0;
+static uint32_t nowMs=1600;
 static bool commandRosterReady(){return indexedFrame==frameNow;}
 static int unloadCount=0;
 static unsigned rawCalls=0;
@@ -53,7 +54,7 @@ static bool read(uint32_t at,void*out,size_t n){
  }
  return true;
 }
-static uint32_t sampleClock(Shared*){return uint32_t(frameNow*16);}
+static uint32_t sampleClock(Shared*){return nowMs;}
 static int outgoingRoom(){return 8;}
 namespace taskarbiter {enum class Owner {Unload};}
 template<class... Args>static bool nativeMission(Args...){return true;}
@@ -64,6 +65,7 @@ struct UnloadPassenger : unloadcompute::State {
  uint32_t followTicket=0,followQueuedAt=0,manualToken=0;
  bool cancelled=false,followObserved=false;
  unloadfollowup::ExitWait exitWait;
+ unloadfollowup::BuildingSearch buildingSearch;
 };
 static UnloadPassenger unloadPassengers[16];
 static int budgetUsed=0;
@@ -80,19 +82,30 @@ static void watchEjections(uint32_t,int){}
 static void serviceUnloadCalculation(uint32_t,int,int&){}
 static void publishUnloadCalculation(){}
 static std::vector<std::pair<uint32_t,int>> missions;
+static uint8_t buildingAction=0;
+static constexpr uint32_t Building=0x310000, BuildingID=901;
 static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger&r,uint32_t house,int frame,bool=false){
  unloadfollowup::Observation live{};
  if(unloadfollowup::observe(r.p,r.id,house,read,live)!=unloadfollowup::Knowledge::Current)return false;
  auto&s=input.sources[0];s={};s.state=r;
  auto&v=s.view;v.frame=frame;v.mode=r.mode;v.x=live.x;v.y=live.y;
  v.deployer=live.deployer;v.ready=live.deployer;
+ v.engineer=live.engineer;v.spy=live.spy;
+ v.keepBuildingSearch=(v.engineer||v.spy)&&r.buildingSearch.keepSearching(nowMs);
  const bool idle=r.exitWait.idle(live.mission,live.queued,live.x,live.y,live.target,live.destination,r.carrier);
  v.mission=idle?0:live.mission;v.queued=idle?-1:live.queued;
+ if(buildingAction){
+  input.targetCount=1;input.targets[0]={BuildingID,Building,1400,2100};
+  input.actions[0][0]=buildingAction;
+ }
  return true;
 }
 static bool applyUnloadDecision(UnloadPassenger&r,const unloadcompute::Input&,int,const unloadcompute::Decision&decision,uint32_t,int,int&,bool){
  static_cast<unloadcompute::State&>(r)=decision.mission>=0?decision.accepted:decision.observed;
  if(decision.mission>=0)missions.emplace_back(r.id,decision.mission);
+ if(decision.follow){
+  r.followTarget=decision.target;r.followTargetPointer=Building;r.followQueuedAt=nowMs;
+ }
  return decision.done||decision.doneAfter;
 }
 #include UNLOAD_TICK_HEADER
@@ -121,11 +134,18 @@ static void push(uint32_t pointer,uint32_t uid,int stage,int mode=0){
 static void reset(){
  memory.clear();worldObjects.idToPointer.clear();manualVersions.versions.clear();
  shared={};featureConfig={};bad=0;frameNow=indexedFrame=100;
+ nowMs=1600;buildingAction=0;
  unloadCount=unloadCursor=doneCount=observedCount=budgetUsed=0;rawCalls=0;missions.clear();
 }
-static void tick(int frame){
- frameNow=indexedFrame=frame;int budget=8;smartUnloadTick(House,frame,budget);
+static void tick(int frame,uint32_t now=0){
+ frameNow=indexedFrame=frame;nowMs=now?now:uint32_t(frame*16);
+ int budget=8;smartUnloadTick(House,frame,budget);
  budgetUsed+=8-budget;
+}
+static void building(uint8_t action){
+ worldObjects.idToPointer[BuildingID]=Building;
+ put<uint32_t>(Building+0x21C,House+0x10000);
+ buildingAction=uint8_t((action+1)|64);
 }
 int main(){
  reset();spawn(0x210000,101,5);spawn(0x220000,102,13);
@@ -195,5 +215,38 @@ int main(){
  check(unloadCount==1&&missions.empty(),"a passenger still moving through the exit must not be woken early");
  put<uint32_t>(0x210000+0x5A4,0x610000);tick(170);
  check(unloadCount==0&&missions.empty(),"Enter toward another carrier must never be replaced");
+
+ reset();spawn(0x210000,101,2);push(0x210000,101,0);
+ put<uint8_t>(Type+0xEC3,1);put<uint32_t>(0x210000+0x5A4,0x630000);
+ shared.computeApplied=1;
+ tick(100,1000);tick(450,1150);
+ put<int>(0x210000+0x9C,1300);tick(1300,1300);
+ check(unloadCount==1&&missions.empty(),"frame count retired an engineer before scatter ended");
+ put<int>(0x210000+0xAC,5);tick(2150,1450);
+ building(8);tick(3090,1590);
+ check(missions.size()==1&&missions[0]==std::make_pair(101u,8),
+       "an eligible building after scatter did not receive Capture");
+
+ reset();spawn(0x210000,101,2);push(0x210000,101,0);
+ put<uint8_t>(Type+0xEBE,1);put<uint32_t>(0x210000+0x5A4,0x630000);
+ shared.computeApplied=1;building(7);tick(100,1000);
+ put<int>(0x210000+0x9C,1600);tick(470,1200);
+ put<int>(0x210000+0x9C,1950);tick(1450,1520);
+ check(missions.size()==1&&unloadCount==1&&unloadPassengers[0].stage==3,
+       "scatter consumed the infiltration retry before the first command could run");
+ put<int>(0x210000+0xAC,5);tick(1800,1760);
+ check(missions.size()==2&&missions[1]==std::make_pair(101u,7),
+       "native scatter overwrote infiltration without a safe retry after stopping");
+
+ reset();spawn(0x210000,101,8);push(0x210000,101,3);
+ put<uint8_t>(Type+0xEC3,1);put<uint32_t>(0x210000+0x5A4,Building);
+ shared.computeApplied=1;building(8);
+ unloadPassengers[0].followTarget=BuildingID;unloadPassengers[0].followTargetPointer=Building;
+ unloadPassengers[0].followQueuedAt=1000;
+ tick(100,1000);tick(2200,1700);
+ check(missions.empty()&&unloadCount==1,"linked Capture retried based only on game frames");
+ tick(4000,3600);
+ check(missions.size()==1&&missions[0]==std::make_pair(101u,8)&&unloadCount==1,
+       "stalled Capture referencing its original building was silently dropped");
  std::printf("PASS %d source-extracted smartUnloadTick multi-passenger, target, Sleep, manual and retry checks\n",checked);
 }

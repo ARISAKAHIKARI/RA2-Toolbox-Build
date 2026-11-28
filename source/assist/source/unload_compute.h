@@ -10,7 +10,7 @@ struct State {
  uint32_t sleepObserved=0;
 };
 struct View {
- int frame=0,mode=0,landedFrame=0,mission=0,queued=0,sequence=0,x=0,y=0;
+ int frame=0,mode=0,keepBuildingSearch=0,mission=0,queued=0,sequence=0,x=0,y=0;
  uint32_t deployer=0,ready=0,engineer=0,spy=0,c4=0,queryFailed=0;
 };
 struct Source {uint32_t job=0,id=0,pointer=0,type=0,token=0;State state;View view;};
@@ -59,9 +59,10 @@ inline Decision decide(const Source&s,const Target*targets,const uint8_t*actions
  }
  if(v.x!=r.x||v.y!=r.y||!r.stableSince){r.x=v.x;r.y=v.y;r.stableSince=frame;}
  const bool specialist=v.engineer||v.spy;
+ const bool explicitBuildingSearch=specialist&&v.mode==0;
  if(v.sequence==31||(!specialist&&(frame-r.stableSince<2||v.mission==2||v.queued==2)))return d;
  if(frame<r.sentFrame)return d;
- if(v.queryFailed){r.sentFrame=frame+6;return d;}
+ if(v.queryFailed){if(!explicitBuildingSearch)r.sentFrame=frame+6;return d;}
  int best=-1;int64_t distance=INT64_MAX;bool special=false;
  for(int i=0;i<count;++i){const uint8_t action=actions[i];if(!action)continue;
   const bool candidateSpecial=(action&64)!=0;
@@ -75,7 +76,8 @@ inline Decision decide(const Source&s,const Target*targets,const uint8_t*actions
  if(best>=0){
   send(int(actions[best]&63)-1,!(v.engineer||v.spy));d.target=targets[best].id;
   if(v.engineer||v.spy){d.follow=1;d.accepted.stage=3;d.accepted.sentFrame=frame;}
- }else if((v.engineer||v.spy)&&frame-r.stableSince<90)r.sentFrame=frame+6;
+ }else if(explicitBuildingSearch&&v.keepBuildingSearch)return d;
+ else if(specialist&&!explicitBuildingSearch&&frame-r.stableSince<90)r.sentFrame=frame+6;
  else if(v.mission!=0)d.done=1;
  else send(5,true);
  return d;
