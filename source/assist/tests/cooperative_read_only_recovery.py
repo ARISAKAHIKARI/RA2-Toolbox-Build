@@ -121,6 +121,15 @@ def run(ROOT, OUT, old_header=None):
      sh->cooperativeRequest=freshRequest;sh->cooperativeRequest.serial=6;sh->cooperativeRequest.tick=observedNow;sh->cooperativeRequest.pointerRequest=2;sh->pointer.request=sh->pointer.ack=2;
      runtimeCooperativeTick(0x10000,observedFrame,observedNow);
      check(sh->runtimeCoopDone==6,"new explicit click after resume remains admissible");
+     init();sh->pointer.ack=0;
+     runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     check(!submissions&&!collects&&!sh->runtimeCoopDone,"unsealed pointer batch is not allocated or completed");
+     sh->pointer.ack=1;runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     check(submissions==1&&sh->runtimeCoopDone==5,"sealed batch is consumed exactly once");
+     init();admissionResult=-2;runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     sh->pointer.request=2;admissionResult=1;
+     runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     check(submissions==1&&sh->runtimeCoopDone==5,"superseded pointer batch cannot emit old orders");
      init();admissionResult=-2;runtimeCooperativeTick(0x10000,observedFrame,observedNow);
      check(submissions==1&&sh->runtimeCoopDone==0,"unknown destination capacity must not complete cooperative request");
      check(sh->runtimeCoopRejected==0&&sh->runtimeCoopAccepted==0,"missing page must not become a rejected unit");

@@ -4,12 +4,30 @@
 #include <vector>
 #include <numeric>
 #include <cmath>
+#include <unordered_map>
+#include <unordered_set>
 namespace assist { namespace cooperative {
 struct Unit {Source source;uint32_t type;int x,y,slots;uint32_t reservedTarget=0;};
 struct Target {uint32_t id,type;int x,y,free,used;Quota quota;int prior=0,hp=0;double priorDamage=0;int kind=-1;bool enemy=false,airborne=false;};
 struct Input {int mode=Enter;uint32_t clicked=0;std::vector<Unit> units;std::vector<Target> targets;std::vector<uint8_t> compatible;std::vector<double> expectedDamage;int centerX=0,centerY=0;int radiusCells=DefaultDamageRadiusCells,coveragePercent=DefaultDamagePercent;};
 inline int64_t distance(int x,int y,int a,int b){int64_t dx=int64_t(x)-a,dy=int64_t(y)-b;if(dx< -2097152||dx>2097152||dy< -2097152||dy>2097152)return INT64_MAX;return dx*dx+dy*dy;}
 inline bool validDamage(double value){return std::isfinite(value)&&value>0&&value<=MaximumExpectedDamage;}
+// The configuration is immutable within this capture. Resolve each distinct
+// type once per feature, then apply the decision to all its matrix edges.
+template<class SourceAllowed,class TargetAllowed>
+inline void filterTypes(Input&w,SourceAllowed sourceAllowed,TargetAllowed targetAllowed){
+ const size_t ns=w.units.size(),nt=w.targets.size();if(!ns||!nt||w.compatible.size()!=ns*nt)return;
+ std::unordered_map<uint32_t,bool> sourceTypes,targetTypes;
+ std::vector<uint8_t> sources(ns),targets(nt,1);
+ auto allowed=[](auto&cache,uint32_t type,auto&predicate){
+  auto it=cache.find(type);if(it!=cache.end())return it->second;
+  bool value=predicate(type);cache.emplace(type,value);return value;
+ };
+ for(size_t i=0;i<ns;++i)sources[i]=allowed(sourceTypes,w.units[i].type,sourceAllowed);
+ if(w.mode==Enter)for(size_t j=0;j<nt;++j)targets[j]=allowed(targetTypes,w.targets[j].type,targetAllowed);
+ for(size_t i=0;i<ns;++i)if(!sources[i])std::fill_n(w.compatible.begin()+i*nt,nt,uint8_t(0));
+ else if(w.mode==Enter)for(size_t j=0;j<nt;++j)if(!targets[j])w.compatible[i*nt+j]=0;
+}
 // Both host and Runtime replan only the unprocessed suffix. Already accepted
 // orders retain their SNAPSHOT estimate, even if ammo/weapon/HP changes later.
 inline void reserveAccepted(Input&w,const std::vector<Assignment>&accepted){
@@ -26,8 +44,9 @@ inline std::vector<Assignment> allocate(const Input&w){
  if(ns>MaxSources||nt>MaxTargets||w.compatible.size()!=ns*nt||w.mode<Enter||w.mode>AirSingle)return out;
  // A repeated identity makes the compatibility matrix/capacity ambiguous.
  // Reject the snapshot rather than issuing twice or counting one target twice.
- for(size_t i=0;i<ns;++i)for(size_t k=0;k<i;++k)if(w.units[i].source.id&&w.units[i].source.id==w.units[k].source.id)return out;
- for(size_t j=0;j<nt;++j)for(size_t k=0;k<j;++k)if(w.targets[j].id&&w.targets[j].id==w.targets[k].id)return out;
+ std::unordered_set<uint32_t> ids;ids.reserve(std::max(ns,nt));
+ for(const auto&u:w.units)if(u.source.id&&!ids.insert(u.source.id).second)return out;
+ ids.clear();for(const auto&t:w.targets)if(t.id&&!ids.insert(t.id).second)return out;
  if(damageMode(w.mode)){
   if(w.mode==AirDamage&&(w.radiusCells<MinDamageRadiusCells||w.radiusCells>MaxDamageRadiusCells||w.coveragePercent<MinDamagePercent||w.coveragePercent>MaxDamagePercent))return out;
   if(w.expectedDamage.size()!=ns*nt||w.centerX< -1048576||w.centerX>1048576||w.centerY< -1048576||w.centerY>1048576)return out;

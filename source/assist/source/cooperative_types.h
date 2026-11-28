@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <vector>
+#include <unordered_set>
 namespace assist { namespace cooperative {
 constexpr int MaxSources=1024,MaxTargets=1024;
 enum Mode { Enter=1,AirFirst=2,AirSecond=3,AirDamage=4,AirSingle=5 };
@@ -39,7 +40,9 @@ inline bool retryRemaining(Request&r,const Assignment*orders,int count,int proce
 // rather than losing every unused replacement with the old order suffix.
 inline bool retrySourcePool(Request&r,const Request&original,const std::vector<Assignment>&processed){
  r=original;if(original.count<0||original.count>MaxSources||processed.size()>MaxSources){r.count=0;return false;}
- r.count=0;for(int i=0;i<original.count;++i){bool done=false;for(const auto&o:processed)if(o.id==original.sources[i].id&&o.token==original.sources[i].token){done=true;break;}if(!done)r.sources[r.count++]=original.sources[i];}
+ std::unordered_set<uint64_t> done;done.reserve(processed.size());
+ for(const auto&o:processed)done.insert((uint64_t(o.id)<<32)|o.token);
+ r.count=0;for(int i=0;i<original.count;++i){const auto&s=original.sources[i];if(!done.count((uint64_t(s.id)<<32)|s.token))r.sources[r.count++]=s;}
  return r.count!=0;
 }
 inline Quota bounded(Quota q){if(q.first<0)q.first=0;if(q.first>512)q.first=512;if(q.second<0)q.second=0;if(q.second>512)q.second=512;if(q.maximum<0)q.maximum=0;if(q.maximum>512)q.maximum=512;return q;}

@@ -17,8 +17,8 @@ static bool collectCooperativeInput(const cooperative::Request&r,const compute::
   for(int i=0;i<quotas.count;++i)if(sameid(id,quotas.entries[i].id))return quotas.entries[i].quota;return quotas.defaults;
  },identities);
  const auto feature=r.mode==cooperative::Enter?featuretypes::EnterSource:featuretypes::Aircraft;
- for(size_t i=0;i<input.units.size();++i)for(size_t j=0;j<input.targets.size();++j)
-  if(!featureTypeAllowed(feature,input.units[i].type)||(r.mode==cooperative::Enter&&!featureTypeAllowed(featuretypes::EnterTarget,input.targets[j].type)))input.compatible[i*input.targets.size()+j]=0;
+ cooperative::filterTypes(input,[&](uint32_t type){return featureTypeAllowed(feature,type);},
+  [&](uint32_t type){return featureTypeAllowed(featuretypes::EnterTarget,type);});
  return input;
  };
  if(runtimeDirectActions&&compute::inside(sh->computeApplied,r.mode==cooperative::Enter?compute::Enter:compute::Aircraft)){
@@ -445,9 +445,12 @@ static void runtimeCooperativeTick(uint32_t house,int frame,DWORD now){
  const auto&request=sh->cooperativeRequest;
  bool internal=compute::inside(sh->computeApplied,request.mode==cooperative::Enter?compute::Enter:compute::Aircraft);
  const bool newRequest=request.serial!=runtimeCoopRequest.serial;
- if(!internal||!cooperative::valid(request)||request.match!=match||(newRequest&&!freshness::intentAlive(request.tick,now))||get<bool>(0xA8BC60+25)){
+ if(!internal||!cooperative::valid(request)||request.match!=match||request.pointerRequest!=sh->pointer.request||(newRequest&&!freshness::intentAlive(request.tick,now))||get<bool>(0xA8BC60+25)){
   if(runtimeCoopPending)sh->runtimeCoopDone=runtimeCoopRequest.serial;resetRuntimeCooperative();return;
  }
+ // The pointer mailbox adds selected identities across callbacks. Do not
+ // freeze a partial cohort or mark it done before the original input seals.
+ if(sh->pointer.ack!=request.pointerRequest)return;
  if(newRequest){resetRuntimeCooperative();runtimeCoopRequest=request;sh->runtimeCoopAccepted=sh->runtimeCoopRejected=0;runtimeCoopPending=true;}
  if(!runtimeCoopPending)return;
  bool recalc=runtimeCoopOrders.empty()||(cooperative::damageMode(request.mode)&&frame!=runtimeCoopFrame)||!freshness::valid(runtimeCoopRequest.match,match,runtimeCoopTick,runtimeCoopFrame,now,frame,freshness::Cooperative);
