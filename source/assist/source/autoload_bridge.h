@@ -25,10 +25,12 @@ static bool loadingObject(uint32_t p,uint32_t house,int expected){
 }
 // Only read the infantry-specific sequence for a verified infantry object.
 // Do not force undeploy. An unreadable state is not permission to issue Enter.
-static bool loadingPassengerMovable(uint32_t p,int k){
- if(k!=1)return true;
- int sequence=0;return read(p+0x6C4,&sequence,sizeof sequence)&&!loading::deployedInfantry(sequence);
+static int loadingPassengerMobility(uint32_t p,int k){
+ if(k!=1)return 1;
+ int sequence=0;if(!read(p+0x6C4,&sequence,sizeof sequence))return -1;
+ return loading::deployedInfantry(sequence)?0:1;
 }
+static bool loadingPassengerMovable(uint32_t p,int k){return loadingPassengerMobility(p,k)==1;}
 static uint32_t incomingVehicle(uint32_t p){
  if(get<uint32_t>(p+0x11C))return 0;
  if(get<int>(p+0xAC)!=7&&get<int>(p+0xB4)!=7)return 0;
@@ -505,7 +507,8 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
  FaultPhase phase(runtimefault::LoadRetry);loadQueryFailed=false;const DWORD now=sampleClock(sh);
  static int processed[2]={-1,-1};static uint32_t processedMatch[2];
  const int lane=candidateOnly?1:0;
- if(frame==processed[lane]&&match==processedMatch[lane])return;
+ if((frame==processed[lane]&&match==processedMatch[lane])||
+    (candidateOnly&&frame==processed[0]&&match==processedMatch[0]))return;
  processed[lane]=frame;processedMatch[lane]=match;
  if(!loadLedger.count)return;
  if(!loadInterfaces()){
@@ -514,16 +517,24 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
  }
  int budget=outgoingRoom()?recurringBudget(EventLane::Boarding):0;
  bool candidateProbed=false;
- static int candidateCursor=0;
- int i=candidateOnly?candidateCursor:0;
- int budgeted=candidateOnly?std::min(loadLedger.count,4):loadLedger.count;
+ static int cursor[2]={0,0};static uint32_t cursorMatch=0;
+ if(cursorMatch!=match){cursorMatch=match;cursor[0]=cursor[1]=0;}
+ int i=cursor[lane];
+ int budgeted=loading::retryInspectCount(loadLedger.count,candidateOnly);
  while(budgeted--&&loadLedger.count){
   if(i>=loadLedger.count)i=0;auto&r=loadLedger.records[i];
   // A player order cancels the original AutoLoad permission.
   if(manualVersions.get(r.id)!=r.manualToken){finishLoadingReservation(r,match,frame,false);loadLedger.erase(i);continue;}
   if(candidateOnly&&(!worldObjects.contains(r.object)||!worldObjects.contains(r.vehicle))){++i;continue;}
   const auto view=loadingReservationView(r,house,frame);
-  if(view.state==loading::ReservationState::Unknown){++i;continue;}
+  if(view.state==loading::ReservationState::Unknown){
+   // Unknown bytes do not prove a terminal state. A verified disabled actor,
+   // however, must not reserve seats indefinitely without making progress.
+   if(view.restricted&&(loading::boardingStalled(r,now)||loading::pickupCancelled(r,manualVersions.get(r.vehicleID),now))){
+    finishLoadingReservation(r,match,frame,false);++snap.loadUnassigned;loadLedger.erase(i);continue;
+   }
+   ++i;continue;
+  }
   const bool boarded=view.state==loading::ReservationState::Boarded;
   if(boarded||view.state==loading::ReservationState::Invalid||
      (r.pickup&&loading::pickupCancelled(r,manualVersions.get(r.vehicleID),now))||
@@ -538,9 +549,10 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
   }
   bool due=loading::retryDue(now,r.lastSent<0,r.lastSentAt,r.progressAt,r.retryAfterAt,incoming!=0);
   if(due&&budget>0&&outgoingRoom()>0&&loadingObject(r.object,house,r.kind)&&loadingObject(r.vehicle,house,2)){
-   if(!loadingPassengerMovable(r.object,r.kind)){
-    // A deployed passenger must not occupy seats or generate repeated orders.
-    int sequence=0;if(r.kind==1&&read(r.object+0x6C4,&sequence,sizeof sequence)&&loading::deployedInfantry(sequence)){
+   const int mobility=loadingPassengerMobility(r.object,r.kind);
+   if(mobility!=1){
+    // Distinguish a deployed infantryman from a failed sequence read.
+    if(mobility==0){
      finishLoadingReservation(r,match,frame,false);++snap.loadUnassigned;loadLedger.erase(i);continue;
     }
     ++i;continue;
@@ -590,7 +602,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
   ++i;
   if(candidateProbed)break;
  }
- if(candidateOnly)candidateCursor=i;
+ cursor[lane]=loadLedger.count?i%loadLedger.count:0;
  snap.loadWaiting=loadLedger.count;
 }
 

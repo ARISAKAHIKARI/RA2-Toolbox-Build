@@ -9,6 +9,8 @@ constexpr int MaxInfantry=1024, MaxVehicles=256, GraceFrames=90;
 constexpr uint32_t FirstRetryMs=133,RetryIntervalMs=500,NoProgressMs=2000,RetryBackoffMs=100;
 constexpr uint32_t PickupWindowMs=12000,StationaryPickupWindowMs=30000,PickupStartMs=750;
 constexpr uint32_t BoardingStallMs=12000;
+constexpr int RetryInspectBudget=64,CandidateInspectBudget=4;
+inline int retryInspectCount(int count,bool candidateOnly){return std::min(count,candidateOnly?CandidateInspectBudget:RetryInspectBudget);}
 // Infantry sequence 27 is Deploy; 28..30 are its deployed states.
 inline bool deployedInfantry(int sequence){return sequence>=27&&sequence<=30;}
 constexpr int PickupTravelCells=12;
@@ -72,7 +74,7 @@ enum class ReservationState : uint8_t { Unknown, Active, Boarded, Invalid };
 struct ReservationView {
  ReservationState state=ReservationState::Unknown;
  Observation mission{};uint32_t incoming=0;int x=0,y=0;
- Observation transport{};int vehicleX=0,vehicleY=0;
+ Observation transport{};int vehicleX=0,vehicleY=0;bool restricted=false;
 };
 template<class Reader,class Present,class Allowed>
 ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,Reader read,Present present,Allowed allowed){
@@ -114,7 +116,7 @@ ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,
  if(sourceVT!=expectedSource||vehicleVT!=0x7F5C70u||sourceHouse!=house||vehicleHouse!=house||
     sourceHP<=0||vehicleHP<=0||!sourceAlive||!vehicleAlive||!sourceMap||!vehicleMap||
     sourceLimbo||vehicleLimbo){view.state=ReservationState::Invalid;return view;}
- if(sourceDisabled||vehicleDisabled)return view; // Recheck temporary native restrictions.
+ if(sourceDisabled||vehicleDisabled){view.restricted=true;return view;} // Proven temporary native restriction, not missing data.
  const int passengerAllowed=allowed(r.object,r.kind,false),transportAllowed=allowed(r.vehicle,2,true);
  if(passengerAllowed<0||transportAllowed<0)return view;
  if(!passengerAllowed||!transportAllowed){view.state=ReservationState::Invalid;return view;}

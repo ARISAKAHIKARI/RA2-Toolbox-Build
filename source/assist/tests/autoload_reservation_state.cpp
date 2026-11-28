@@ -79,7 +79,7 @@ int main(){
  test(!loading::takenOver(r,{5,-1,0,0},0),"engine guard after blocked Enter remains retryable");
  test(loading::takenOver(r,{5,-1,Other,0},0),"different native target cancels retry");
  put<uint8_t>(Carrier+0x1C8,1);
- test(sample(r).state==loading::ReservationState::Unknown,"temporary unavailable carrier leaves its reservation intact");
+ v=sample(r);test(v.state==loading::ReservationState::Unknown&&v.restricted,"temporary unavailable carrier is a known restriction");
  put<uint8_t>(Carrier+0x1C8,0);
  bad=0;put<uint32_t>(Passenger+0x11C,Carrier);present.erase(Passenger);
  v=sample(r);test(v.state==loading::ReservationState::Boarded,"boarded passenger may leave live roster");
@@ -108,5 +108,7 @@ int main(){
  test(loading::freeToBoardPickup(r,v),"arrived carrier allows passenger to walk remaining distance");
  v.vehicleX=20*256;test(!loading::freeToBoardPickup(r,v),"distant carrier still approaching");
  v.vehicleX=26*256;test(loading::freeToBoardPickup(r,v),"actual nearby carrier does not wait for exact rally");
+ test(loading::retryInspectCount(1024,false)==64&&loading::retryInspectCount(1024,true)==4&&loading::retryInspectCount(3,false)==3,"bounded retry traversal");
+ r=make();bad=Passenger+0x9C;v=sample(r);test(v.state==loading::ReservationState::Unknown&&!v.restricted,"missing bytes are not a confirmed restriction");
  std::printf("PASS %d production boarding state-machine assertions (no live game)\n",checks);
 }
