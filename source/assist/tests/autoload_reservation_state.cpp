@@ -73,6 +73,14 @@ int main(){
  v=sample(r);test(v.state==loading::ReservationState::Active&&v.incoming==Carrier,"complete queued Enter");
  bad=Passenger+0x500;v=sample(r);
  test(v.state==loading::ReservationState::Unknown,"missing queued target cannot become absent Enter");
+ bad=0;test(!loading::takenOver(r,v.mission,0),"unknown work must not invent a manual takeover");
+ v=sample(r);
+ test(!loading::takenOver(r,v.mission,v.incoming)&&r.enterObserved,"boarding observation retained");
+ test(!loading::takenOver(r,{5,-1,0,0},0),"engine guard after blocked Enter remains retryable");
+ test(loading::takenOver(r,{5,-1,Other,0},0),"different native target cancels retry");
+ put<uint8_t>(Carrier+0x1C8,1);
+ test(sample(r).state==loading::ReservationState::Unknown,"temporary unavailable carrier leaves its reservation intact");
+ put<uint8_t>(Carrier+0x1C8,0);
  bad=0;put<uint32_t>(Passenger+0x11C,Carrier);present.erase(Passenger);
  v=sample(r);test(v.state==loading::ReservationState::Boarded,"boarded passenger may leave live roster");
  bad=Carrier+0x10;v=sample(r);test(v.state==loading::ReservationState::Unknown,"boarded confirmation needs carrier identity");

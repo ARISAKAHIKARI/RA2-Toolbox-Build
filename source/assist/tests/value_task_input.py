@@ -60,7 +60,7 @@ def main():
     assert 'missilecompute::beginCapture(i);' in missile
     assert 'missilecompute::resetActiveRow(i,n);' in missile
     load = (source / 'autoload_bridge.h').read_text()
-    assert 'compute::copyInput(loadCaptureCohort,sh->loadInput);' in load
+    assert 'autoLoad(house,true,candidateOnly)' in load
     assert 'compute::copyInput(sh->loadInput,in);' in load
     command = [a.cxx, '-std=c++17', '-O2', '-I' + str(source), '-pthread', '-UNDEBUG', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0', '-fno-builtin-memcpy',
                '-Wl,--wrap=memcpy', '-fsanitize=undefined', '-fno-sanitize-recover=all',

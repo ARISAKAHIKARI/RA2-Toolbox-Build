@@ -45,4 +45,25 @@ inline bool unloadExit(const Observation&view,uint32_t formerCarrier,int mode,in
  return view.destination==formerCarrier||
     (mode==0&&!view.destination&&!view.target&&frame-landedFrame<=180);
 }
+// A landed passenger can retain the original scatter/Enter mission after it
+// has stopped. A different goal or a queued new mission is still respected.
+inline bool nativeExitOrder(int mission,int queued,uint32_t target,uint32_t destination,uint32_t carrier){
+ return (mission==7||mission==2||((mission==0||mission==5)&&queued==2))&&
+  (queued<0||queued==2||queued==7)&&(!target||target==carrier)&&(!destination||destination==carrier);
+}
+struct ExitWait {
+ static constexpr uint32_t StallMs=500;
+ uint32_t since=0;
+ int x=0,y=0;
+ bool watching=false,stalled=false;
+ void observe(bool exiting,int px,int py,uint32_t now){
+  if(!exiting){watching=stalled=false;return;}
+  if(!watching||px!=x||py!=y){
+   watching=true;stalled=false;since=now;x=px;y=py;
+  }else stalled=uint32_t(now-since)>=StallMs;
+ }
+ bool idle(int mission,int queued,int px,int py,uint32_t target,uint32_t destination,uint32_t carrier)const{
+  return stalled&&px==x&&py==y&&nativeExitOrder(mission,queued,target,destination,carrier);
+ }
+};
 } // namespace unloadfollowup

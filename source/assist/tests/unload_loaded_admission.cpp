@@ -22,6 +22,7 @@ struct Shared{uint32_t flags=1;} shared,*sh=&shared;
 constexpr uint32_t SmartUnloadOrders=1;
 static bool loadInterfaces(){return true;}
 static bool simulationReady(){return true;}
+static int outgoingRoom(){return 8;}
 static DWORD nowClock=1000;
 static DWORD sampleClock(Shared*){return nowClock;}
 template<class T>static T get(uint32_t address){
@@ -58,7 +59,7 @@ static unloadadmission::Queue queuedUnload;
 struct RecentPassenger {uint32_t p,id,carrier,carrierID,carrierType,token,tick;int frame;};
 static RecentPassenger recentPassengers[nativeorders::MaxPassengers];static int recentPassengerCount;static DWORD lastUnloadHistoryTick;
 static RecentPassenger frozenUnloadPassengers[nativeorders::MaxPassengers];static int frozenUnloadCount;
-struct UnloadPassenger {uint32_t job,p,id,carrier,carrierID,carrierType;int frame;uint32_t manualToken;};
+struct UnloadPassenger {uint32_t job,p,id,carrier,carrierID,carrierType;int frame;uint32_t manualToken;int mode;};
 static UnloadPassenger unloadPassengers[nativeorders::MaxPassengers];static int unloadCount;static uint32_t unloadJobSerial;
 namespace taskarbiter {enum class Owner {Unload};}
 static bool nativeMission(uint32_t,uint32_t,int mission,int,int,int,int,int,taskarbiter::Owner){if(mission!=16)throw std::runtime_error("unexpected mission");++deployments;return true;}
@@ -148,9 +149,13 @@ int main(){try{
  objects[transport].passengers=0;objects[transport].deployed=true;objects[transport].mission=16;
  objects[passenger].carrier=0;objects[passenger].limbo=false;objects[passenger].onMap=true;
  check(smartUnload(1)==1&&queuedUnload.count==1,"native D preceding hotkey must still select the carrier from history");
- buildUnloadAdmissionRoster(1);
- check(smartUnloadNow(1,transport)==1&&unloadCount==1&&deployments==0,
+ int workBudget=8;
+ smartUnloadAdmissionTick(1,10,workBudget);
+ check(unloadCount==1&&deployments==0,
   "single Ctrl+D must continue after D already ejected the passenger");
+ const uint32_t originalJob=unloadPassengers[0].job;
+ check(smartUnload(1)==1&&queuedUnload.count==0&&unloadCount==1&&unloadPassengers[0].job==originalJob,
+  "repeated Ctrl+D must leave the active passenger job intact");
  reset();check(smartUnload(1)==1&&recentPassengerCount==1&&queuedUnload.count==1,
   "first Ctrl+D must latch selected passenger identity before game unloads");
  objects[transport].deployed=true;objects[transport].passengers=0;objects[transport].mission=16;
@@ -209,6 +214,10 @@ int main(){try{
  infantry.push_back(second);infantry.push_back(third);
  check(smartUnload(1)==1&&frozenUnloadCount==3,
        "Ctrl+D must freeze all three loaded passengers at the click boundary");
+ const int pending=queuedUnload.find(transport,10);
+ queuedUnload.carriers[pending].attempted=true;
+ check(smartUnload(1)==1&&frozenUnloadCount==3&&queuedUnload.carriers[pending].attempted,
+       "repeat before admission reset the native Deploy acknowledgement");
  objects[transport].passengers=0;objects[transport].head=0;
  for(uint32_t q:{passenger,second,third}){objects[q].carrier=0;
   objects[q].active=true;objects[q].limbo=false;objects[q].onMap=true;}

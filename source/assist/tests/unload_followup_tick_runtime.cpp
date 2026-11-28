@@ -12,6 +12,7 @@
 #include "../source/unload_policy.h"
 #include "../source/unload_followup_state.h"
 using namespace assist;
+using DWORD=uint32_t;
 static std::unordered_map<uint32_t,uint8_t> memory;
 static uint32_t bad=0,match=1,House=0x770000,Type=0x440000;
 static int checked=0,doneCount=0,observedCount=0,frameNow=100,indexedFrame=100,unloadCursor=0;
@@ -62,6 +63,7 @@ struct UnloadPassenger : unloadcompute::State {
  int frame=0,mode=0,landedFrame=0;
  uint32_t followTicket=0,followQueuedAt=0,manualToken=0;
  bool cancelled=false,followObserved=false;
+ unloadfollowup::ExitWait exitWait;
 };
 static UnloadPassenger unloadPassengers[16];
 static int budgetUsed=0;
@@ -70,15 +72,29 @@ static void finishUnloadFollowup(const UnloadPassenger&r,int){
 }
 static bool externalInputFrame=false;
 static unloadcompute::Input unloadExternalInput,unloadLocalInput;
-namespace compute{enum Lane{Unload,Escape};static bool inside(int,Lane){return false;}}
+namespace compute{enum Lane{Unload,Escape};static bool inside(int enabled,Lane){return enabled!=0;}}
 struct Vec {};
 static Vec vec(uint32_t){return {};}
 static bool nativeMember(uint32_t p){return worldObjects.contains(p);}
 static void watchEjections(uint32_t,int){}
 static void serviceUnloadCalculation(uint32_t,int,int&){}
 static void publishUnloadCalculation(){}
-static bool collectUnloadSource(unloadcompute::Input&,const UnloadPassenger&,uint32_t,int,bool=false){return false;}
-static bool applyUnloadDecision(UnloadPassenger&,const unloadcompute::Input&,int,const unloadcompute::Decision&,uint32_t,int,int&,bool){return false;}
+static std::vector<std::pair<uint32_t,int>> missions;
+static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger&r,uint32_t house,int frame,bool=false){
+ unloadfollowup::Observation live{};
+ if(unloadfollowup::observe(r.p,r.id,house,read,live)!=unloadfollowup::Knowledge::Current)return false;
+ auto&s=input.sources[0];s={};s.state=r;
+ auto&v=s.view;v.frame=frame;v.mode=r.mode;v.x=live.x;v.y=live.y;
+ v.deployer=live.deployer;v.ready=live.deployer;
+ const bool idle=r.exitWait.idle(live.mission,live.queued,live.x,live.y,live.target,live.destination,r.carrier);
+ v.mission=idle?0:live.mission;v.queued=idle?-1:live.queued;
+ return true;
+}
+static bool applyUnloadDecision(UnloadPassenger&r,const unloadcompute::Input&,int,const unloadcompute::Decision&decision,uint32_t,int,int&,bool){
+ static_cast<unloadcompute::State&>(r)=decision.mission>=0?decision.accepted:decision.observed;
+ if(decision.mission>=0)missions.emplace_back(r.id,decision.mission);
+ return decision.done||decision.doneAfter;
+}
 #include UNLOAD_TICK_HEADER
 static void check(bool pass,const char*label){
  ++checked;if(!pass){std::fprintf(stderr,"FAIL %s\n",label);std::abort();}
@@ -105,7 +121,7 @@ static void push(uint32_t pointer,uint32_t uid,int stage,int mode=0){
 static void reset(){
  memory.clear();worldObjects.idToPointer.clear();manualVersions.versions.clear();
  shared={};featureConfig={};bad=0;frameNow=indexedFrame=100;
- unloadCount=unloadCursor=doneCount=observedCount=budgetUsed=0;rawCalls=0;
+ unloadCount=unloadCursor=doneCount=observedCount=budgetUsed=0;rawCalls=0;missions.clear();
 }
 static void tick(int frame){
  frameNow=indexedFrame=frame;int budget=8;smartUnloadTick(House,frame,budget);
@@ -151,5 +167,33 @@ int main(){
        "14 consecutive missing queued-mission reads consumed follow retries");
  bad=0;put<int>(0x210000+0xAC,13);tick(114);
  check(unloadCount==0&&doneCount==1,"resumed followup could not complete after consecutive missing pages");
+
+ reset();spawn(0x210000,101,7);spawn(0x220000,102,2);
+ push(0x210000,101,0);push(0x220000,102,0);
+ put<uint32_t>(0x210000+0x5A4,0x600000);
+ shared.computeApplied=1;
+ tick(100);tick(130);
+ check(unloadCount==2&&missions.empty(),"normal unload exit must have time to complete");
+ tick(132);tick(134);
+ check(unloadCount==0&&missions.size()==2&&missions[0].second==5&&missions[1].second==5,
+       "stationary landed passengers stranded in Enter or Move must wake independently");
+
+ reset();spawn(0x210000,101,7);push(0x210000,101,0);
+ put<uint32_t>(0x210000+0x5A4,0x600000);
+ put<uint8_t>(Type+0xEC8,1);
+ shared.computeApplied=1;
+ tick(100);tick(132);
+ check(missions.size()==1&&missions[0]==std::make_pair(101u,16),
+       "a ready deployer must deploy when the carrier's old exit stalls");
+ tick(133);
+ check(unloadCount==1&&missions.size()==1,"native Deploy awaiting dispatch lost its passenger or was repeated");
+
+ reset();spawn(0x210000,101,7);push(0x210000,101,0);
+ put<uint32_t>(0x210000+0x5A4,0x600000);
+ shared.computeApplied=1;
+ tick(100);put<int>(0x210000+0x9C,5000);tick(132);
+ check(unloadCount==1&&missions.empty(),"a passenger still moving through the exit must not be woken early");
+ put<uint32_t>(0x210000+0x5A4,0x610000);tick(170);
+ check(unloadCount==0&&missions.empty(),"Enter toward another carrier must never be replaced");
  std::printf("PASS %d source-extracted smartUnloadTick multi-passenger, target, Sleep, manual and retry checks\n",checked);
 }

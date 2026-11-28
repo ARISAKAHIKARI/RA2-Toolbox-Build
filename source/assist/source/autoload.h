@@ -82,7 +82,8 @@ ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,
  const uint32_t expectedSource=r.kind==1?0x7EB058u:r.kind==2?0x7F5C70u:0;
  if(sourceVT!=expectedSource||vehicleVT!=0x7F5C70u||sourceHouse!=house||vehicleHouse!=house||
     sourceHP<=0||vehicleHP<=0||!sourceAlive||!vehicleAlive||!sourceMap||!vehicleMap||
-    sourceLimbo||vehicleLimbo||sourceDisabled||vehicleDisabled){view.state=ReservationState::Invalid;return view;}
+    sourceLimbo||vehicleLimbo){view.state=ReservationState::Invalid;return view;}
+ if(sourceDisabled||vehicleDisabled)return view; // Recheck temporary native restrictions.
  const int passengerAllowed=allowed(r.object,r.kind,false),transportAllowed=allowed(r.vehicle,2,true);
  if(passengerAllowed<0||transportAllowed<0)return view;
  if(!passengerAllowed||!transportAllowed){view.state=ReservationState::Invalid;return view;}
@@ -108,7 +109,10 @@ inline bool takenOver(Reservation&r,const Observation&now,uint32_t incoming){
     (now.destination==r.approachAddress||now.queued==2))return false;
  if(now.queued>=0&&now.queued!=7&&now.queued!=r.initial.queued)return true;
  if(incoming==r.vehicle&&(now.mission==7||now.queued==7)){r.enterObserved=true;return false;}
- if(now.mission==0||now.mission==5)return r.enterObserved;
+ // The engine may abandon a blocked Enter and fall back to idle. The frozen
+ // manual version is checked by the caller; a new target is still a takeover.
+ if(now.mission==0||now.mission==5)return r.enterObserved&&
+  ((now.target&&now.target!=r.vehicle)||(now.destination&&now.destination!=r.vehicle));
  if(now.mission==7&&!incoming)return false;
  return r.enterObserved||now.mission!=r.initial.mission||now.target!=r.initial.target||now.destination!=r.initial.destination;
 }

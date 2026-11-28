@@ -6,7 +6,7 @@ static unloadadmission::Queue queuedUnload;
 // All simulation commands go through EventClass constructors and the game's
 // outgoing queue. This file NEVER writes a unit's mission, target, or locomotor.
 struct NativeOrder {uint32_t p,id,cell,nearest,token,mode;int gx,gy;nativeorders::Progress progress;uint32_t target;int sentFrame;bool attacking,stopped,global;};
-struct UnloadPassenger : unloadcompute::State {uint32_t p,id,carrier,carrierID,carrierType,followTarget,followTargetPointer,job;int frame,mode,landedFrame;uint32_t followTicket,followQueuedAt,manualToken;bool cancelled,followObserved;};
+struct UnloadPassenger : unloadcompute::State {uint32_t p,id,carrier,carrierID,carrierType,followTarget,followTargetPointer,job;int frame,mode,landedFrame;uint32_t followTicket,followQueuedAt,manualToken;bool cancelled,followObserved;unloadfollowup::ExitWait exitWait;};
 static uint32_t unloadJobSerial;
 static void resetUnloadCalculation();
 static NativeOrder nativeOrders[nativeorders::MaxOrders];static int nativeCount,nativeCursor,nativeFrame=-1;
@@ -358,7 +358,7 @@ static int smartUnloadNow(uint32_t house,uint32_t p,bool firstAttempt=true,bool 
  // unload and empty historical carriers never receive a second Deploy.
  // Original D can already have initiated unloading. Never queue a second
  // native Deploy while its in-progress state is present.
- if(loaded&&!get<bool>(p+0x1C8)&&get<int>(p+0xAC)!=16&&get<int>(p+0xB4)!=16&&
+ if(loaded&&firstAttempt&&!get<bool>(p+0x1C8)&&get<int>(p+0xAC)!=16&&get<int>(p+0xB4)!=16&&
     !nativeMission(house,get<uint32_t>(p+0x10),16,0,0,0,0,0,taskarbiter::Owner::Unload))return -6;
  // A NEW Ctrl+D supersedes this carrier's prior unload episode. Moving
  // the carrier does not; the passenger's own manual order does.
@@ -380,22 +380,33 @@ static int smartUnload(uint32_t house,bool candidateOnly=false){
  for(int n=0;!candidateOnly&&n<recentPassengerCount;++n){const auto&r=recentPassengers[n];
   if(DWORD(now-r.tick)<=1500&&frame>=r.frame)recent.add(r.carrier,n);
  }
- int count=0,added=0;Vec v=vec(0xA8ECB8);
+ static unloadpolicy::RosterLookup<nativeorders::MaxPassengers> active;active.clear();
+ for(int n=0;n<unloadCount;++n)if(unloadPassengers[n].mode==0)
+  active.add(unloadPassengers[n].carrier,n);
+ int count=0,added=0,ongoing=0;Vec v=vec(0xA8ECB8);
  if(candidateOnly&&(v.count<=0||v.count>64))return -30;
  for(int n=0;n<v.count;++n){uint32_t p=item(v,n);
   if(candidateOnly&&(!p||!worldObjects.contains(p)))return -30;
   if(!unloadCarrierEligible(p,house)||selected.find(p)>=0)continue;
   uint32_t id=get<uint32_t>(p+0x10);int old=recent.find(p);
-  if(candidateOnly&&!get<int>(p+0x114)){
+  const int cargo=get<int>(p+0x114);
+  const uint32_t token=manualVersions.get(id);
+  const int pending=queuedUnload.find(p,id),working=active.find(p);
+  if((pending>=0&&queuedUnload.carriers[pending].token==token&&queuedUnload.carriers[pending].frozen)||
+     (working>=0&&unloadPassengers[working].carrierID==id&&
+      (cargo<=0||get<bool>(p+0x1C8)||get<int>(p+0xAC)==16||get<int>(p+0xB4)==16))){
+   ++ongoing;continue;
+  }
+  if(candidateOnly&&!cargo){
    const uint32_t type=typeOf(p,2);
    if(type&&get<int>(type+0x5E0)>0)return -30;
   }
-  if(get<int>(p+0x114)<=0&&(old<0||recentPassengers[old].carrierID!=id||recentPassengers[old].carrierType!=typeOf(p,2)))continue;
+  if(cargo<=0&&(old<0||recentPassengers[old].carrierID!=id||recentPassengers[old].carrierType!=typeOf(p,2)))continue;
   if(count==unloadadmission::Capacity)return -42;
-  selected.add(p,count);candidates[count++]={p,id,manualVersions.get(id)};
-  if(queuedUnload.find(p,id)<0)++added;
+  selected.add(p,count);candidates[count++]={p,id,token};
+  if(pending<0)++added;
  }
- if(candidateOnly&&!count)return -30;
+ if(candidateOnly&&!count&&!ongoing)return -30;
  // Preflight the whole request; never report a silently truncated prefix.
  if(added>unloadadmission::Capacity-queuedUnload.count)return -42;
  for(int n=0;n<count;++n)queuedUnload.add(candidates[n]);
@@ -449,6 +460,11 @@ static int smartUnload(uint32_t house,bool candidateOnly=false){
      if(!append(r)){complete=false;break;}
     }
     if(complete&&(!sample||sample->complete())){
+     for(int n=0;n<cohortCount;++n){
+      const auto&r=cohort[n];
+      const int at=queuedUnload.find(r.carrier,r.carrierID);
+      if(at>=0)queuedUnload.carriers[at].frozen=true;
+     }
      frozenUnloadCount=cohortCount;
      std::memcpy(frozenUnloadPassengers,cohort,sizeof(RecentPassenger)*cohortCount);
      recentPassengerCount=stagedCount;
@@ -460,7 +476,7 @@ static int smartUnload(uint32_t house,bool candidateOnly=false){
   if(runtimeDirectActions)capture(nullptr);
   else {SampleReadScope sample;if(sample)capture(&sample);}
  }
- return count; // acknowledgement means arranged, not physically unloaded
+ return count+ongoing;
 }
 static void smartUnloadAdmissionTick(uint32_t house,int frame,int&budget,bool candidateOnly=false){
  const DWORD now=sampleClock(sh);
@@ -472,7 +488,7 @@ static void smartUnloadAdmissionTick(uint32_t house,int frame,int&budget,bool ca
   static uint32_t lastMatch=0;static int lastFrame=-1;
   if(lastMatch==match&&lastFrame==frame)return;
   lastMatch=match;lastFrame=frame;
- }else queuedUnload.frame=frame;
+ }
  queuedUnload.reindex();
  if(budget<=0||!outgoingRoom())return;
  // Reserve delivery room for passengers already on the ground. Enlarging
@@ -480,6 +496,7 @@ static void smartUnloadAdmissionTick(uint32_t house,int frame,int&budget,bool ca
  int admissionBudget=std::min(budget,nativeorders::EventBudget);
  if(unloadCount)admissionBudget=std::min(admissionBudget,outgoingRoom()/2);
  if(admissionBudget<=0)return;
+ if(!candidateOnly)queuedUnload.frame=frame;
  if(!candidateOnly&&!buildUnloadAdmissionRoster(house))return;
  int todo=std::min(queuedUnload.count,candidateOnly?2:nativeorders::WorkPerFrame);
  while(todo--&&queuedUnload.count&&budget>0&&admissionBudget>0&&outgoingRoom()){
@@ -498,7 +515,7 @@ static void smartUnloadAdmissionTick(uint32_t house,int frame,int&budget,bool ca
   }else if(result==1){
    queuedUnload.cancel(task.pointer,task.id);queuedUnload.lastProgress=now;--budget;--admissionBudget;
   }
-  // Zero/negative admission is deferred, never silently acknowledged.
+  // A result without a native Deploy or an enrolled cohort may be retried.
  }
 }
 static void watchEjections(uint32_t house,int frame){
@@ -558,6 +575,7 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
  // A complete identity roster is necessary but not sufficient: a subsequent
  // live mission/owner/position read can still fail after the index was sealed.
  if(!unloadpolicy::completeIdentityIndex(indexedFrame,frame))return;
+ const DWORD now=sampleClock(sh);
  if(candidateOnly){
   static uint32_t observedMatch=0;static int observedFrame=-1;
   if(observedMatch==match&&observedFrame==frame)return;
@@ -612,14 +630,19 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
   if(!featureTypeAllowed(passengerFeature,live.type)||!featureTypeAllowed(transportFeature,r.carrierType))r.cancelled=true;
   const bool ejectDeployer=r.mode!=1&&live.deployer;
   bool done=false;const bool onFoot=!live.carrier&&live.live();
+  const bool nativeExit=r.mode==0&&onFoot&&
+   unloadfollowup::nativeExitOrder(live.mission,live.queued,live.target,live.destination,r.carrier);
+  r.exitWait.observe(nativeExit,live.x,live.y,now);
+  const int currentMission=r.exitWait.stalled?0:live.mission;
+  const int currentQueued=r.exitWait.stalled?-1:live.queued;
   if(live.carrier&&(live.carrier!=r.carrier||!carrierValid||r.stage!=0||r.landedFrame))done=true;
-  if(!live.carrier&&live.live()){
+  if(onFoot){
    if(!r.landedFrame)r.landedFrame=frame;
-   if(r.stage==0&&!unloadpolicy::initialMayContinue(live.mission,r.mode,frame-r.landedFrame,
-      unloadfollowup::unloadExit(live,r.carrier,r.mode,r.landedFrame,frame),ejectDeployer))done=true;
+   if(r.stage==0&&!nativeExit&&!unloadpolicy::initialMayContinue(currentMission,r.mode,frame-r.landedFrame,
+       unloadfollowup::unloadExit(live,r.carrier,r.mode,r.landedFrame,frame),ejectDeployer))done=true;
   }
   if(!done&&(r.stage==1||r.stage==2)&&onFoot){
-   const int mission=live.mission;
+   const int mission=currentMission;
    if(r.stage==1&&r.sleepObserved&&(mission==13||mission==7))done=true;
    else if(mission!=0&&mission!=5&&mission!=6&&mission!=11&&
        !(ejectDeployer&&mission==2&&frame-r.landedFrame<=unloadpolicy::ScatterFrames)&&
@@ -667,10 +690,9 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
    }else done=true;
   }
   if(!done&&r.mode!=1&&onFoot){
-   const int currentMission=live.mission;
-   if(r.mode==0&&currentMission==7&&unloadfollowup::unloadExit(live,r.carrier,r.mode,r.landedFrame,frame))continue;
+   if(r.mode==0&&currentMission==7&&nativeExit)continue;
    const bool earlySpecialist=!ejectDeployer&&(live.engineer||live.spy);
-   if(r.mode==0&&!earlySpecialist&&(currentMission==2||live.queued==2)){
+   if(r.mode==0&&!earlySpecialist&&(currentMission==2||currentQueued==2)){
     r.x=live.x;r.y=live.y;r.stableSince=frame;continue;
    }
    if(!r.landedFrame)r.landedFrame=frame;
@@ -691,7 +713,13 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
  if(!candidateOnly)publishUnloadCalculation();
 }
 static void nativeOrdersTick(uint32_t house,int frame){
- if(frame==nativeFrame)return;nativeFrame=frame;
+ if(frame==nativeFrame){
+  if(queuedUnload.count&&queuedUnload.frame!=frame){
+   int budget=recurringBudget(EventLane::Unload);smartUnloadAdmissionTick(house,frame,budget);
+  }
+  return;
+ }
+ nativeFrame=frame;
  pruneMagnetronPauses(frame); // drop is independently enabled, even without NativeOrders
  if(!(sh->flags&NativeOrders)&&!unloadCount&&!queuedUnload.count){if(nativeCount)advancedObjects.clear();nativeCount=0;snap.advancedUnits=snap.unloadPending=0;return;}
  // Input interception is for advanced click / CS capture ONLY.  An input

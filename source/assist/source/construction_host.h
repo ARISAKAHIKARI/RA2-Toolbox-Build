@@ -345,6 +345,8 @@ struct PanelPainter {
 RECT rect(int x,int y,int r,int bottom){return {layout.x(x),layout.pointY(y),layout.x(r),layout.pointY(bottom)};}
 void paintIcon(HDC dc,int index,int x,int y,bool gray){
  auto found=request.types.find(index);if(found==request.types.end())return;const auto&t=found->second;
+ const auto choice=std::find_if(request.choices.begin(),request.choices.end(),[&](const Choice&c){return c.index==index;});
+ const bool forecast=choice==request.choices.end()||choice->future;
  um::Type type{};
  type.category=t.kind==16?0:t.kind==40?1:t.kind==3?2:3;
  type.ptr=request.pointers.at(index);
@@ -354,7 +356,7 @@ void paintIcon(HDC dc,int index,int x,int y,bool gray){
  static thread_local um::Snapshot palette{};
  static thread_local uint8_t buffer[32+256*1024];
  palette.paletteReady=0;
- const bool ready=um::readCameoWithMetadata(read,[&](um::Type& candidate){assets.resolveCameo(candidate);},
+ const bool ready=um::readCameoWithMetadata(read,[&](um::Type& candidate){assets.resolveCameo(candidate,forecast);},
   icons,type,palette,buffer,sizeof buffer,loadPanelAsset);
  RECT icon=rect(x,y,x+60,y+48);
  if(ready){uint32_t pixels[60*48];for(int i=0;i<60*48;++i){uint32_t color=palette.palette[type.icon[i]];if(gray){unsigned value=(((color>>16)&255)*3+((color>>8)&255)*6+(color&255))/10;color=(value<<16)|(value<<8)|value;}pixels[i]=color&0xFFFFFF;}

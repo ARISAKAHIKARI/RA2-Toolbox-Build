@@ -24,6 +24,9 @@ int main(){
  assert(c.resolve("E1","E1","LIVEOVERRIDE")== "LIVEOVERRIDE.SHP");
  assert(c.resolve("E1","E1","")== "GIICON.SHP");
  assert(c.resolve("E1","","none").empty());
+ assert(c.resolve("E1","NOICON","none",false,true)=="GIICON.SHP");
+ assert(c.resolve("E1","NOICON","LIVEOVERRIDE",false,true)=="GIICON.SHP");
+ assert(c.resolve("EMPTY","GI","LIVEOVERRIDE",false,true).empty());
  assert(c.resolve("e1","","",true)=="GIELITE.SHP");
  assert(c.resolve("LONG","","").size()>24);
  assert(c.resolve("ALIAS","","")=="ALIASICON.SHP");
@@ -66,5 +69,15 @@ int main(){
  future.ptr=0;std::strcpy(future.cameo,"NONE");
  assert(!um::readCameoWithMetadata(unavailable,resolve,cache,future,palette,buffer,sizeof buffer,loadFile));
  assert(!nativeReads&&cache.writes==3);
+ c.live([](bool rules,const std::string&,const std::string& key,std::string& out){
+  if(!rules&&key=="CAMEO"){out.clear();return true;}
+  return false;
+ });
+ const auto resolveForecast=[&](um::Type&t){
+  const auto file=c.resolve(t.id,"NOART",t.cameo,false,true);
+  std::memcpy(t.cameo,file.c_str(),file.size()+1);
+ };
+ assert(um::readCameoWithMetadata(unavailable,resolveForecast,cache,future,palette,buffer,sizeof buffer,loadFile));
+ assert(cache.writes==4&&!nativeReads&&std::string(future.cameo)=="FUTUREICON.SHP"&&future.icon[0]==2);
  std::cout<<"PASS Rules Image -> Art Cameo/AltCameo, aliases, explicit none, flag-2 RLE, and forecasts with unavailable native cameo names or pointers\n";
 }

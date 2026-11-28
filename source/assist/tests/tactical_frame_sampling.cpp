@@ -218,6 +218,8 @@ static void recordReceipt(const gateway::Receipt&){++dodgeObserved;}
 #include "fixtures/tactical_frame/missile_edge_pre1513.h"
 static compute::FrameHistory<compute::LoadInput>legacyLoadFrames;
 static DWORD loadCalculationStarted; // Used only by the frozen pre-migration controls.
+static bool captureLoadSelection(const compute::LoadInput*legacy){assert(!legacy);return captureLoadSelection();}
+static bool collectLoadFacts(uint32_t house,int frame){return collectLoadFacts(house,frame,false);}
 #define loadFrames legacyLoadFrames
 #include "fixtures/tactical_frame/autoload_before.h"
 #include "fixtures/tactical_frame/autoload_pre1513.h"
@@ -254,7 +256,7 @@ static void reset(){
  leaseChecks=0;leaseAllowed=true;worldObjects.unbind();worldObjects.clear();worldFrameCommandRoster.invalidate();worldFrameCandidateRoster.invalidate();worldFrameCandidateAvailable=false;indexedFrame=indexedCount=-1;indexedItems=0;globalVehicleCandidateCount=0;indexedGlobalVehicles=false;indexedVehicleHouse=0;manualVersions.clear();actorLeaseArbiter.clear();loadLedger.clear();nextAddress=0x100000;lastHouse=0x20000;++match;clockNow=1000;snap.status=snap.commandStatus=1;snap.frame=100;snap.session=3;snap.match=match;
  worldFrameReady=false;worldFrameCaptureScratch.reset();nativeCalls=hostNotifies=submissions=liveReads=liveRosterReads=0;missingPage=missingLiveReads=0;denyLivePage=false;nativeMutation={};airOverride.clear();forbiddenEnter.clear();assignments.clear();enterResult=3;nativeCount=dodgeCount=missileHoldCount=0;oreConfig={};oreConfigRevision=0;fault=false;
  loadCalculationPending=loadCaptureWaiting=loadVehicleOnly=false;loadPickupOptions=0;candidateReadyForCooperative=false;
- loadSelectionCount=loadFactCount=loadPickupCount=0;loadCarrierSelectionCount=-1;loadFrames.clear();loadTaskSeen=0;
+ loadSelectionCount=loadFactCount=loadPickupCount=0;loadFrames.clear();loadTaskSeen=0;
  usePickupSubmit=moveBlocked=false;pickupMoves.clear();boardingOrders.clear();
  missileSendCount=missileManualCount=missileMotionCursor=missileSourceCursor=missileTargetCursor=missileManagedCursor=0;for(auto&m:missileMotion)m={};
  dodgeThreatCount=dodgeCursor=dodgeJobCursor=0;unloadSampleTargetFrame=-1;unloadSampleTargetCount=0;planningFrame=-1;planningWorld.count=planningWorld.intentCount=0;planningSerial=inputSerial=0;std::memset(weaponCache,0,sizeof weaponCache);oreHarvestReset();harvestEvents=0;
@@ -367,13 +369,17 @@ static void testLoad(){
   const auto oldLeases=leaseChecks,oldQueries=nativeCalls;assignments.clear();submissions=0;liveRosterReads=0;loadCalculationPending=false;leaseChecks=nativeCalls=0;int next=autoLoad(lastHouse);check(nativeCalls==oldQueries,"load changed native legality queries");check(leaseChecks==1&&oldLeases>1,"load batch repeated manager validation");check(next==old&&assignments==expected,"load assignment changed");check(snap.loadUnits==oldUnits&&snap.loadWaiting==oldWaiting&&snap.loadUnassigned==oldUnassigned,"load cohort counters changed");check(liveRosterReads==0,"load collector reacquired Techno roster");}
  setupLoad(0);uint32_t passenger=get<uint32_t>(0x820000),carrier=get<uint32_t>(0x800000);seal(carrier);const uint32_t task=sh->loadTask;
  check(autoLoad(lastHouse)==-30&&loadCaptureWaiting&&sh->loadTask==task&&!submissions,"load missing page published or executed");check(!missingLiveReads,"load missing raw page fell back live");
- vectorAt(0xA8ECB8,0x820000,{});advance();compute::LoadInput cohort{};check(autoLoad(lastHouse,&cohort)==1&&submissions==1&&!assignments.empty()&&assignments[0].first==get<uint32_t>(passenger+0x10),"load retry lost original click cohort");
+ vectorAt(0xA8ECB8,0x820000,{});advance();check(autoLoad(lastHouse,true)==1&&submissions==1&&!assignments.empty()&&assignments[0].first==get<uint32_t>(passenger+0x10),"load retry lost original click cohort");
  setupLoad(0);passenger=get<uint32_t>(0x820000);const uint32_t replacement=get<uint32_t>(passenger+0x10)+1000;set<uint32_t>(passenger+0x10,replacement);
  check(autoLoad(lastHouse)==-30&&loadCaptureWaiting&&!submissions,"load combined a new click identity with old sealed facts");
- advance();check(autoLoad(lastHouse,&cohort)==1&&submissions==1&&!assignments.empty()&&assignments[0].first==replacement,"load replacement identity did not retry on its own frame");
+ advance();check(autoLoad(lastHouse,true)==1&&submissions==1&&!assignments.empty()&&assignments[0].first==replacement,"load replacement identity did not retry on its own frame");
  setupLoad(0);leaseAllowed=false;const auto beforeQueries=nativeCalls;check(autoLoad(lastHouse)==-12&&nativeCalls==beforeQueries&&!submissions,"load queried native engine without a lease");leaseAllowed=true;
  setupLoad(0);sh->computeApplied=0;
  check(autoLoad(lastHouse)==-30&&loadCalculationPending,"load did not stage the external calculation");
+ const uint32_t originalTask=sh->loadTask;
+ externalInputFrame=true;advance();loadingCalculationTick(lastHouse,clockNow);
+ check(loadCalculationPending&&sh->loadTask==originalTask&&!submissions,
+       "waiting for the worker replaced the original AutoBoard generation");
  static loading::Workspace workspace;
  sh->loadResult=compute::load(sh->loadInput,workspace);sh->loadComputed=sh->loadTask;
  loadingSubmitResult=-30;
@@ -386,7 +392,7 @@ static void testLoad(){
 
  setupLoad(0);passenger=get<uint32_t>(0x820000);carrier=get<uint32_t>(0x800000);
  const uint32_t uid=get<uint32_t>(passenger+0x10),carrierID=get<uint32_t>(carrier+0x10);
- check(autoLoad(lastHouse,nullptr,true)==-30&&loadCalculationPending&&loadSelectionCount>0&&
+ check(autoLoad(lastHouse,false,true)==-30&&loadCalculationPending&&loadSelectionCount>0&&
        !submissions,"candidate input did not retain the saved click");
  const uint32_t other=get<uint32_t>(0x820004);
  vectorAt(0xA8ECB8,0x820000,{other});
@@ -449,9 +455,20 @@ static void arrived(const loading::Reservation&job){
  set<int>(job.vehicle+0xAC,5);
 }
 static void testPickup(){
+ auto moving=setupPickup(true);
+ vectorAt(0xA8ECB8,0x820000,{moving.carrier,moving.first});
+ set<int>(moving.carrier+0xAC,2);forbiddenEnter.insert((uint64_t(20)<<32)|10);seal();
+ check(autoLoad(lastHouse)==2&&loadLedger.count==1&&boardingOrders.empty()&&pickupMoves.empty(),
+       "ordinary AutoBoard should wait for a moving transport without ordering it to move");
+ pickupTime();
+ check(boardingOrders.empty()&&loadLedger.count==1,"native Enter was sent while the engine rejected boarding");
+ set<int>(moving.carrier+0xAC,5);forbiddenEnter.clear();pickupTime();
+ check(boardingOrders==decltype(boardingOrders){{20,10}}&&pickupMoves.empty(),
+       "the original AutoBoard request should issue Enter once the transport is available");
+
  auto f=setupPickup(true);
  set<int>(f.carrier+0xAC,2);forbiddenEnter.insert((uint64_t(20)<<32)|10);forbiddenEnter.insert((uint64_t(21)<<32)|10);seal();
- check(autoLoad(lastHouse,nullptr,false,AutoBoardPickupSelected)==2&&loadLedger.count==3&&
+ check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==2&&loadLedger.count==3&&
        boardingOrders==decltype(boardingOrders){{22,11}}&&pickupMoves.empty(),
        "moving selected transport should reserve a full group and leave overflow on legacy boarding");
  check(loadLedger.records[0].meeting&&loadLedger.records[0].meeting==loadLedger.records[1].meeting,
@@ -468,9 +485,9 @@ static void testPickup(){
        "after verified arrival both reservations must enter instead of losing their own approach missions");
 
  f=setupPickup(false);
- check(autoLoad(lastHouse,nullptr,false,AutoBoardPickupSelected)==1&&!loadLedger.count&&
+ check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==1&&!loadLedger.count&&
        boardingOrders.empty()&&pickupMoves.empty(),"mixed pickup switch should not discover unselected infantry");
- check(autoLoad(lastHouse,nullptr,false,AutoBoardPickupVehiclesOnly)==2&&loadLedger.count==2,
+ check(autoLoad(lastHouse,false,false,AutoBoardPickupVehiclesOnly)==2&&loadLedger.count==2,
        "vehicles-only mode did not find the two idle local unselected infantry");
  const auto first=loadLedger.records[0],second=loadLedger.records[1];
  check(first.object==f.first&&second.object==f.second&&first.vehicle!=second.vehicle&&
@@ -485,7 +502,7 @@ static void testPickup(){
        "unselected infantry should board after arrival and honor a new manual vehicle order");
 
  f=setupPickup(true);
- autoLoad(lastHouse,nullptr,false,AutoBoardPickupVehiclesOnly);
+ autoLoad(lastHouse,false,false,AutoBoardPickupVehiclesOnly);
  check(!loadVehicleOnly&&std::none_of(loadLedger.records,loadLedger.records+loadLedger.count,[](const auto&r){return r.pickup;}),
        "vehicle-only switch leaked into the mixed-selection path");
  std::puts("PASS grouped pickup, ordinary overflow, vehicles-only rendezvous, independent switches, arrival and manual takeover");
@@ -723,6 +740,17 @@ static void testUnload(){
  check(unloadSourceCurrent(r,input.sources[0],lastHouse,snap.frame),
        "unload final admission did not recover after missing live pages");
  set<int>(p+0xAC,2);check(!unloadSourceCurrent(r,input.sources[0],lastHouse,snap.frame),"unload local apply would accept later mission");
+ r.carrier=0x980000;
+ set<int>(p+0xAC,7);set<uint32_t>(p+0x5A4,r.carrier);seal();
+ r.exitWait.observe(true,r.x,r.y,clockNow-unloadfollowup::ExitWait::StallMs);
+ r.exitWait.observe(true,r.x,r.y,clockNow);
+ input.count=0;
+ check(collectUnloadSource(input,r,lastHouse,snap.frame)&&input.sources[0].view.mission==0&&
+       unloadSourceCurrent(r,input.sources[0],lastHouse,snap.frame),
+       "stalled landed passenger cannot run its follow-up through the native gateway");
+ set<uint32_t>(p+0x5A4,r.carrier+0x2000);
+ check(!unloadSourceCurrent(r,input.sources[0],lastHouse,snap.frame),
+       "a new boarding destination must invalidate an already captured follow-up");
  const auto queries=nativeCalls;set<uint32_t>(p+0x10,44);r.id=44;check(!collectUnloadSource(input,r,lastHouse,snap.frame)&&input.count==1&&nativeCalls==queries,"unload combined a new job identity with old sampled fields");r.id=20;set<uint32_t>(p+0x10,20);
  advance(target);const int before=input.count;check(!collectUnloadSource(input,r,lastHouse,snap.frame)&&input.count==before,"unload missing target published partial source");check(!missingLiveReads,"unload missing target fell back live");
  std::puts("PASS unload raw facts/native legality split, source-current guard and failed-source retention");

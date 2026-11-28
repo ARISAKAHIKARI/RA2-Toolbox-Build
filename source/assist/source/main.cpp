@@ -2395,7 +2395,13 @@ static std::wstring submitDiagnostic(){
 }
 static void result(){if(!shared)return;uint32_t a=shared->ack;if(a==ack)return;MemoryBarrier();ack=a;commandLatency=sentAt?DWORD(GetTickCount()-sentAt):0;int r=shared->result,n=shared->count,c=shared->command;
  if(!enabled||!readonly::commands(shared)){sentAt=0;inFlightMatch=0;inFlightRetries=0;inFlightIntent={};return;}
- if(userCommand(c)&&(r!=CommandAwaitingSample||!inFlightIntent.awaitingSample))critical(L"command-result command="+std::to_wstring(c)+L" result="+std::to_wstring(r)+L" count="+std::to_wstring(n)+L" ack="+std::to_wstring(a));
+ if(userCommand(c)&&(r!=CommandAwaitingSample||!inFlightIntent.awaitingSample)){
+  auto report=L"command-result command="+std::to_wstring(c)+L" result="+std::to_wstring(r)+L" count="+std::to_wstring(n)+L" ack="+std::to_wstring(a);
+  if(c==AutoBoard)report+=L" loadUnits="+std::to_wstring(snap.loadUnits)+L" loadVehicles="+std::to_wstring(snap.loadVehicles)+
+    L" loadWaiting="+std::to_wstring(snap.loadWaiting)+L" loadUnassigned="+std::to_wstring(snap.loadUnassigned);
+  if(c==SmartUnload)report+=L" unloadPending="+std::to_wstring(snap.unloadPending)+L" unloadIssued="+std::to_wstring(snap.unloadIssued);
+  critical(report);
+ }
  else diag(L"ack command="+std::to_wstring(c)+L" result="+std::to_wstring(r)+L" count="+std::to_wstring(n)+L" ack="+std::to_wstring(a));
  if(r==CommandAwaitingSample){
   const DWORD now=GetTickCount();
