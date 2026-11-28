@@ -198,8 +198,8 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
  const VehicleLookup byPointer(vehicles,nv),byID(vehicles,nv,true);
  const auto reserveIncoming=[&]()->bool{
   Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
-  const auto directory=nativeRosterView(all);
-  for(int n=0;n<all.count;++n){uint32_t other=rosterPointer(directory,all,n);int k=other?kind(other):-1;if((k!=1&&k!=2)||!own(other,house))continue;uint32_t target=incomingVehicle(other);if(!target)continue;
+  const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
+  for(int n=0;n<rosterCount(directory,all);++n){uint32_t other=rosterPointer(directory,all,n);int k=other?kind(other):-1;if((k!=1&&k!=2)||!own(other,house))continue;uint32_t target=incomingVehicle(other);if(!target)continue;
    const int j=byPointer.find(target);if(j>=0){int size=passengerSlots(other);room[j]-=size?size:1024;pickupBusy[j]=true;}
   }
   return true;
@@ -318,7 +318,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  auto&in=loadSample;in.match=match;in.tick=sampleClock(sh);in.frame=frame;in.ns=in.nv=0;in.mode=sh->loadMode==1;in.radius=std::clamp(sh->loadRadius,1,512);in.composition.clear();
  loadPickupCount=loadFactCount=0;loadVehicleOnly=false;
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
- const auto directory=nativeRosterView(all);
+ const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
  bool selectedCarrier=false;
  for(int n=0;n<loadSelectionCount;++n){uint32_t p=selected[n];
   if(p&&own(p,house)&&kind(p)==2&&featureObjectAllowed(featuretypes::LoadTransport,p)){uint32_t t=typeOf(p,2);if(t&&get<int>(t+0x5E0)>0){selectedCarrier=true;break;}}
@@ -346,7 +346,10 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  loadVehicleOnly=(loadPickupOptions&AutoBoardPickupVehiclesOnly)&&onlyVehicles&&in.nv>0;
  const bool paired=(loadPickupOptions&AutoBoardPickupSelected)&&selectedInfantry;
  if(paired||loadVehicleOnly)loadPickupCount=in.nv;
- if(!in.nv||paired)for(int n=0;n<all.count&&in.nv<MaxVehicles;++n)addCarrier(rosterPointer(directory,all,n),0);
+ if(!in.nv||paired){
+  const auto carriers=nativeRosterView(all,NativeRosterGroup::Vehicle);
+  for(int n=0;n<rosterCount(carriers,all)&&in.nv<MaxVehicles;++n)addCarrier(rosterPointer(carriers,all,n),0);
+ }
  const auto passengerFact=[&](uint32_t p,int k,uint32_t token,LoadSelectionFact&fact){
   fact={};uint32_t t=typeOf(p,k);if(!t||!featureTypeAllowed(featuretypes::LoadPassenger,t))return;
   fact.unit={p,get<uint32_t>(p+0x10),get<int>(p+0x9C),get<int>(p+0xA0),slots(get<double>(t+0x380)),t,k};fact.acceptable=fact.unit.slots>0;fact.token=token;
@@ -360,7 +363,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  const VehicleLookup byPointer(in.vehicles,in.nv),byID(in.vehicles,in.nv,true);
  // The original incoming roster is shared with every other collector; this
  // capacity observation is independent of the later live submit revalidation.
- for(int n=0;n<all.count;++n){uint32_t p=rosterPointer(directory,all,n);int k=p?kind(p):-1;if((k!=1&&k!=2)||!loadingObject(p,house,k))continue;uint32_t target=incomingVehicle(p);
+ for(int n=0;n<rosterCount(directory,all);++n){uint32_t p=rosterPointer(directory,all,n);int k=p?kind(p):-1;if((k!=1&&k!=2)||!loadingObject(p,house,k))continue;uint32_t target=incomingVehicle(p);
   if(loadVehicleOnly&&k==1&&!target&&loadFactCount<MaxInfantry&&idleForPickup(loadingObservation(p))){
    LoadSelectionFact fact{};const uint32_t uid=get<uint32_t>(p+0x10);
    passengerFact(p,1,manualVersions.get(uid),fact);

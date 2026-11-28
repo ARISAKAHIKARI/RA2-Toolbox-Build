@@ -10,6 +10,19 @@ static void directoryTests(){
  assert(!d->view(2,2,3,0x90000,3,read)&&!d->view(1,3,3,0x90000,3,read)&&!d->view(1,2,4,0x90000,3,read));
  raw[2]=0x40000;assert(!d->view(1,2,3,0x90000,3,read)); // same-count replacement
  raw[2]=0x30000;assert(!d->view(1,2,3,0x90000,3,[](uint32_t,void*,size_t){return false;}));
+ // The preceding mismatch invalidates the directory, so publish a new
+ // complete cohort before exercising the ordered typed projections.
+ assert(d->begin(1,2,3,0x90000,3,raw));d->identity(0,10);d->identity(2,30);d->publish();
+ view=d->view(1,2,3,0x90000,3,read);assert(view);
+ int probes=0;auto kind=[&](uint32_t p){++probes;return p==0x10000?2:1;};
+ auto ground=d->select(view,assist::NativeRosterGroup::Ground,kind);
+ assert(ground&&ground.count==2&&ground.ordinal(0)==0&&ground.ordinal(1)==2&&probes==2);
+ auto vehicles=d->select(view,assist::NativeRosterGroup::Vehicle,kind);
+ assert(vehicles&&vehicles.count==1&&vehicles.ordinal(0)==0&&probes==2);
+ auto air=d->select(view,assist::NativeRosterGroup::Aircraft,kind);assert(air&&air.count==0&&probes==2);
+ d->invalidateCategories();
+ auto changed=d->select(view,assist::NativeRosterGroup::Vehicle,[&](uint32_t p){++probes;return p==0x30000?2:1;});
+ assert(changed&&changed.count==1&&changed.ordinal(0)==2&&probes==4);
  d->invalidate();assert(!d->view(1,2,3,0x90000,3,read));
  assert(d->begin(3,2,0,0,0,nullptr));d->publish();assert(d->view(3,2,0,0,0,read));
 }

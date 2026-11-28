@@ -7,17 +7,24 @@ namespace assist {
 // Do not cache mutable owner/mission/cargo/type fields here. Reuse requires
 // exact world/frame/header AND pointer sequence; IDs are candidate identities,
 // not permission to execute a native command.
+enum class NativeRosterGroup:uint8_t {All,Aircraft,Infantry,Vehicle,Building,Ground};
 struct NativeRosterView {
  const uint32_t* pointers=nullptr;const uint32_t* ids=nullptr;int count=0;
+ const uint16_t* ordinals=nullptr;
  explicit operator bool()const{return pointers&&ids;}
+ int ordinal(int i)const{return ordinals?ordinals[i]:i;}
 };
 class NativeRosterDirectory {
  static constexpr int Capacity=16384;
  uint32_t pointers_[Capacity]{},ids_[Capacity]{},verify_[Capacity]{};
  uint32_t match_=0,house_=0,items_=0;int frame_=-1,count_=0;
- bool published_=false;
+ bool published_=false,classified_=false;
+ // Compact original-order projections. No owner, mission, type or cargo
+ // state is retained. Ground is the stable merge of infantry and vehicles.
+ uint16_t groups_[5][Capacity]{};int groupCounts_[5]{};
 public:
- void invalidate(){published_=false;}
+ void invalidateCategories(){classified_=false;}
+ void invalidate(){published_=false;invalidateCategories();}
  bool begin(uint32_t match,uint32_t house,int frame,uint32_t items,int count,const uint32_t* pointers){
   invalidate();if(count<0||count>Capacity||(count&&!pointers))return false;
   match_=match;house_=house;frame_=frame;items_=items;count_=count;
@@ -29,8 +36,25 @@ public:
  template<class Read>NativeRosterView view(uint32_t match,uint32_t house,int frame,uint32_t items,int count,Read read){
   if(!published_||match!=match_||house!=house_||frame!=frame_||items!=items_||count!=count_)return {};
   const size_t bytes=size_t(count)*sizeof(uint32_t);
-  if(bytes&&(!read(items,verify_,bytes)||std::memcmp(pointers_,verify_,bytes)))return {};
+  if(bytes&&(!read(items,verify_,bytes)||std::memcmp(pointers_,verify_,bytes))){invalidate();return {};}
   return {pointers_,ids_,count_};
+ }
+ template<class Kind>NativeRosterView select(NativeRosterView full,NativeRosterGroup group,Kind kind){
+  if(!full||!published_||full.pointers!=pointers_||full.ordinals||full.count!=count_)return {};
+  if(group==NativeRosterGroup::All)return full;
+  const unsigned at=unsigned(group)-1;
+  if(at>=5)return {};
+  if(!classified_){
+   for(int&n:groupCounts_)n=0;
+   for(int i=0;i<count_;++i){
+    const uint32_t p=pointers_[i];if(p<0x10000)continue;
+    const int k=kind(p);if(k<0||k>3)continue;
+    groups_[k][groupCounts_[k]++]=uint16_t(i);
+    if(k==1||k==2)groups_[4][groupCounts_[4]++]=uint16_t(i);
+   }
+   classified_=true;
+  }
+  return {pointers_,ids_,groupCounts_[at],groups_[at]};
  }
 };
 // Fixed storage: no allocator or OS reads in input hooks.

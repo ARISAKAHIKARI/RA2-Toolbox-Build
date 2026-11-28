@@ -26,7 +26,9 @@ static bool collectDodgeThreats(){
   if(!type||get<bool>(type+0xD68)||(k!=0&&!get<bool>(owner+0x134)&&get<int>(owner+0x94)!=3))continue;
   next[count++]={q,get<uint32_t>(q+0x10C),true,get<uint32_t>(q+0x10)};
  }
- Vec all{};if(!sampleRoster(0xA8EC78,all))return false;for(int n=0;n<all.count&&count<8192;++n){uint32_t q=item(all,n);if(!q||kind(q)!=2)continue;
+ Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
+ const auto directory=nativeRosterView(all,NativeRosterGroup::Vehicle);
+ for(int n=0;n<rosterCount(directory,all)&&count<8192;++n){uint32_t q=rosterPointer(directory,all,n);if(!q||kind(q)!=2)continue;
   uint32_t t=get<uint32_t>(q+0x2B4);if(!worldObjects.contains(t))t=get<uint32_t>(q+0x5A4);if(worldObjects.contains(t))next[count++]={q,t,false,get<uint32_t>(q+0x10)};}
  return true;
  };
@@ -250,7 +252,8 @@ static bool collectDodgeInput(uint32_t house,int frame,DWORD now,int&nextCursor,
   nextCursor=dodgeCursor;return true;
  }
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;int visited=0,checked=0;
- if(sh->dodgeEnabled)for(;visited<all.count&&i.count<dodgecompute::MaxSources&&checked<dodgecompute::MaxSources;++visited){uint32_t p=item(all,(dodgeCursor+visited)%all.count);if(!dodgeSource(p,house)||dodgeOwns(get<uint32_t>(p+0x10)))continue;++checked;
+ const auto directory=nativeRosterView(all);
+ if(sh->dodgeEnabled)for(;visited<all.count&&i.count<dodgecompute::MaxSources&&checked<dodgecompute::MaxSources;++visited){uint32_t p=rosterPointer(directory,all,(dodgeCursor+visited)%all.count);if(!dodgeSource(p,house)||dodgeOwns(get<uint32_t>(p+0x10)))continue;++checked;
   dodgecompute::Source source{};dodgeObserve(p,house,source,index);if(source.count)i.sources[i.count++]=source;
  }
  nextCursor=all.count?(dodgeCursor+visited)%all.count:0;

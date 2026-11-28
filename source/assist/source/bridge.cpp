@@ -182,13 +182,14 @@ static int sceneFrame=-2147483647,sceneWidth,sceneHeight;static uint32_t sceneFl
 static DWORD sceneTick;static int cameraX,cameraY;static double sceneZoom;static uint32_t sceneResultSerial;
 #include "world_frame_runtime.h"
 template<class T> static T get(uint32_t p){if(sampleReadDepth){T v{};readWorldSample(p,&v,sizeof v);return v;}return *(T*)(uintptr_t)p;}
-template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist))*(T*)(uintptr_t)p=v;}
+template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist)){nativeRosterDirectory.invalidateCategories();*(T*)(uintptr_t)p=v;}}
 static bool readLiveWorld(uint32_t p,void*out,size_t n){SIZE_T got=0;return p>=0x10000&&uint64_t(p)+n<0x80000000ull&&ReadProcessMemory(GetCurrentProcess(),(void*)(uintptr_t)p,out,n,&got)&&got==n;}
 static bool read(uint32_t p,void*out,size_t n){return sampleReadDepth?readWorldSample(p,out,n):readLiveWorld(p,out,n);}
-template<class R,class...Args> static R call(uint32_t address,uint32_t self,Args...args){if(sampleReadDepth){sampleReadComplete=false;return R();}if(!gameentry::active(gameentry::Client::Assist))return R();return ((R(__thiscall*)(void*,Args...))(uintptr_t)address)((void*)(uintptr_t)self,args...);}
+template<class R,class...Args> static R call(uint32_t address,uint32_t self,Args...args){if(sampleReadDepth){sampleReadComplete=false;return R();}if(!gameentry::active(gameentry::Client::Assist))return R();nativeRosterDirectory.invalidateCategories();return ((R(__thiscall*)(void*,Args...))(uintptr_t)address)((void*)(uintptr_t)self,args...);}
 template<class R,class...Args> static R callFast(uint32_t address,Args...args){
  if(sampleReadDepth){sampleReadComplete=false;return R();}
  if(!gameentry::active(gameentry::Client::Assist))return R();
+ nativeRosterDirectory.invalidateCategories();
  return ((R(__fastcall*)(Args...))(uintptr_t)address)(args...);
 }
 struct Vec {uint32_t vt,items;int capacity;uint32_t flags;int count,step;};
@@ -271,9 +272,10 @@ static bool verifyCandidatePointer(uint32_t pointer){
         observed&&worldFrameCandidateRoster.objects&&
         worldFrameCandidateRoster.objects->byId(observed)==pointer;
 }
-static NativeRosterView nativeRosterView(const Vec& all){
+static NativeRosterView nativeRosterView(const Vec& all,NativeRosterGroup group=NativeRosterGroup::All){
  if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return {};
- return nativeRosterDirectory.view(match,lastHouse,snap.frame,all.items,all.count,readLiveWorld);
+ auto full=nativeRosterDirectory.view(match,lastHouse,snap.frame,all.items,all.count,readLiveWorld);
+ return nativeRosterDirectory.select(full,group,[](uint32_t p){return kind(p);});
 }
 // tactical_frame_read.h supplies a no-directory fallback for standalone fixtures.
 #define ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE 1
@@ -2055,6 +2057,7 @@ static bool serviceReadOnlyRuntime(DWORD now){
 }
 static void tick(){
  LARGE_INTEGER start{},end{},controlEnd{},worldEnd{};static LARGE_INTEGER frequency{};if(!frequency.QuadPart)QueryPerformanceFrequency(&frequency);QueryPerformanceCounter(&start);
+ nativeRosterDirectory.invalidateCategories(); // never retain class facts across callbacks
  sampleReadDepth=0;sampleReadComplete=true;runtimeDirectActions=false; // A platform unwind must never leak the sample domain.
  // A detached legacy fault may still own asynchronous retirement. Finish it
  // before opening a fresh mailbox; mapped failures retain their Host below.
