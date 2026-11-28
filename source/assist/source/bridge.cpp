@@ -278,6 +278,21 @@ static NativeRosterView nativeRosterView(const Vec& all,NativeRosterGroup group=
  auto full=nativeRosterDirectory.view(match,lastHouse,snap.frame,all.items,all.count,readLiveWorld);
  return nativeRosterDirectory.select(full,group,[](uint32_t p){return kind(p);});
 }
+// Only read-only native collectors use this cache. Every collector starts
+// its own observation epoch, and ordinary engine boundaries retire it too.
+static void beginNativeRosterObservation(){if(runtimeDirectActions&&!sampleReadDepth)nativeRosterDirectory.beginObservation();}
+static bool nativeRosterBasic(const NativeRosterView& view,int ordinal,uint32_t fields,NativeRosterBasic&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
+ return nativeRosterDirectory.basic(view,ordinal,fields,out,[](uint32_t p,uint32_t missing,NativeRosterBasic&v){
+  if(missing&BasicClass)v.kind=kind(p);
+  if(missing&BasicOwner)v.owner=get<uint32_t>(p+0x21C);
+  if(missing&BasicHealth)v.hp=get<int>(p+0x6C);
+  if(missing&BasicMap)v.onMap=get<bool>(p+0x74);
+  if(missing&BasicLife){v.limbo=get<bool>(p+0x81);v.alive=get<bool>(p+0x90);}
+  if(missing&BasicCarrier)v.carrier=get<uint32_t>(p+0x11C);
+  if(missing&BasicDisabled)v.disabled=get<bool>(p+0x1C8);
+ });
+}
 static NativePassengerView nativePassengerView(const Vec& infantry,bool checked=false){
  if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return {};
  // Match each old consumer's read domain. History and explicit Ctrl+D

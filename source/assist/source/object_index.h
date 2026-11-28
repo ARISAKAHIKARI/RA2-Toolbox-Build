@@ -5,9 +5,9 @@
 #include <algorithm>
 namespace assist {
 // Immutable native identity directory, published alongside ObjectIndex.
-// Do not cache mutable owner/mission/cargo/type fields here. Reuse requires
-// exact world/frame/header AND pointer sequence; IDs are candidate identities,
-// not permission to execute a native command.
+// Reuse requires exact world/frame/header AND pointer sequence; IDs are
+// candidate identities, not permission to execute a native command. Mutable
+// facts below are lazy and confined to a caller's explicit pure observation.
 enum class NativeRosterGroup:uint8_t {All,Aircraft,Infantry,Vehicle,Building,Ground};
 struct NativeRosterView {
  const uint32_t* pointers=nullptr;const uint32_t* ids=nullptr;int count=0;
@@ -15,16 +15,31 @@ struct NativeRosterView {
  explicit operator bool()const{return pointers&&ids;}
  int ordinal(int i)const{return ordinals?ordinals[i]:i;}
 };
+enum NativeBasicField:uint32_t {
+ BasicClass=1u,BasicOwner=2u,BasicHealth=4u,BasicMap=8u,
+ BasicLife=16u,BasicCarrier=32u,BasicDisabled=64u
+};
+struct NativeRosterBasic {
+ int kind=-1,hp=0;
+ uint32_t owner=0,carrier=0;
+ bool onMap=false,limbo=false,alive=false,disabled=false;
+};
 class NativeRosterDirectory {
  static constexpr int Capacity=16384;
  uint32_t pointers_[Capacity]{},ids_[Capacity]{},verify_[Capacity]{};
  uint32_t match_=0,house_=0,items_=0;int frame_=-1,count_=0;
  bool published_=false,classified_=false;
- // Compact original-order projections. No owner, mission, type or cargo
- // state is retained. Ground is the stable merge of infantry and vehicles.
+ // Compact original-order projections. Ground is the stable merge of
+ // infantry and vehicles. Mutable basic facts have a separate lifetime:
+ // a fresh pure observer starts a new epoch, not a full-array memset.
  uint16_t groups_[5][Capacity]{};int groupCounts_[5]{};
+ int8_t kinds_[Capacity]{};
+ struct BasicSlot {NativeRosterBasic value{};uint32_t epoch=0,mask=0;};
+ BasicSlot basics_[Capacity]{};
+ uint32_t observationEpoch_=1;
 public:
- void invalidateCategories(){classified_=false;}
+ void beginObservation(){if(++observationEpoch_==0){for(auto&slot:basics_)slot.epoch=0;observationEpoch_=1;}}
+ void invalidateCategories(){classified_=false;beginObservation();}
  void invalidate(){published_=false;invalidateCategories();}
  bool begin(uint32_t match,uint32_t house,int frame,uint32_t items,int count,const uint32_t* pointers){
   invalidate();if(count<0||count>Capacity||(count&&!pointers))return false;
@@ -48,14 +63,27 @@ public:
   if(!classified_){
    for(int&n:groupCounts_)n=0;
    for(int i=0;i<count_;++i){
-    const uint32_t p=pointers_[i];if(p<0x10000)continue;
-    const int k=kind(p);if(k<0||k>3)continue;
+    const uint32_t p=pointers_[i];kinds_[i]=-1;if(p<0x10000)continue;
+    const int k=kind(p);if(k<0||k>3)continue;kinds_[i]=int8_t(k);
     groups_[k][groupCounts_[k]++]=uint16_t(i);
     if(k==1||k==2)groups_[4][groupCounts_[4]++]=uint16_t(i);
    }
    classified_=true;
   }
   return {pointers_,ids_,groupCounts_[at],groups_[at]};
+ }
+ template<class Read>bool basic(const NativeRosterView& view,int index,uint32_t fields,NativeRosterBasic&out,Read read){
+  if(!published_||!view||view.pointers!=pointers_||index<0||index>=view.count)return false;
+  const int n=view.ordinal(index);
+  if(n<0||n>=count_||pointers_[n]<0x10000)return false;
+  auto&slot=basics_[n];
+  if(slot.epoch!=observationEpoch_){slot.epoch=observationEpoch_;slot.mask=0;slot.value={};}
+  if((fields&BasicClass)&&!(slot.mask&BasicClass)&&classified_){
+   slot.value.kind=kinds_[n];slot.mask|=BasicClass;
+  }
+  const uint32_t missing=fields&~slot.mask;
+  if(missing){read(pointers_[n],missing,slot.value);slot.mask|=missing;}
+  out=slot.value;return true;
  }
 };
 // Fresh projection of the actual InfantryClass array, not the Techno array:

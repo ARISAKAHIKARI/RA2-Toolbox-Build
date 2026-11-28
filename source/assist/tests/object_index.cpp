@@ -57,4 +57,29 @@ static void passengerDirectoryTests(){
  assert(directory->capture(0,0,read).count==0);
  assert(!directory->capture(0,16385,read));
 }
-int main(){directoryTests();entryPlanningTests();passengerDirectoryTests();auto index=std::make_unique<assist::ObjectIndex>();for(unsigned i=1;i<16000;++i)index->add(0x10000+i*16,i);for(unsigned i=1;i<16000;++i){assert(index->contains(0x10000+i*16));assert(index->byId(i)==0x10000+i*16);}assert(!index->contains(0x100));index->clear();assert(!index->byId(50));index->add(0x30000,77,3);assert(index->contains(0x30000)&&index->byId(77)==3);index->add(0x30000,77,9);assert(index->byId(77)==9);index->epoch=0xFFFFFFFFu;index->clear();assert(index->epoch==1&&!index->contains(0x30000)&&!index->byId(77));index->add(0x30000,77);assert(index->byId(77)==0x30000);assist::ManualVersions v;v.change(100);v.change(100+8192);assert(v.get(100)==1&&v.get(100+8192)==1);v.change(100);assert(v.get(100)==2&&v.get(100+8192)==1);}
+static void basicObservationTests(){
+ using namespace assist;
+ auto d=std::make_unique<NativeRosterDirectory>();
+ uint32_t raw[]={0x10000,0x20000,0x30000};
+ auto read=[&](uint32_t,void*out,size_t n){std::memcpy(out,raw,n);return true;};
+ assert(d->begin(1,2,3,0x90000,3,raw));d->publish();
+ auto full=d->view(1,2,3,0x90000,3,read);
+ int classes=0,owners=0,health=0;uint32_t owner=2;
+ auto ground=d->select(full,NativeRosterGroup::Ground,[&](uint32_t p){++classes;return p==0x20000?1:2;});
+ auto vehicles=d->select(full,NativeRosterGroup::Vehicle,[&](uint32_t){++classes;return 2;});
+ auto fields=[&](uint32_t,uint32_t mask,NativeRosterBasic&v){
+  if(mask&BasicClass){++classes;v.kind=2;}
+  if(mask&BasicOwner){++owners;v.owner=owner;}
+  if(mask&BasicHealth){++health;v.hp=100;}
+ };
+ NativeRosterBasic out{};
+ assert(d->basic(vehicles,1,BasicClass|BasicOwner,out,fields)&&out.kind==2&&out.owner==2);
+ assert(d->basic(ground,2,BasicClass|BasicOwner|BasicHealth,out,fields)&&out.hp==100);
+ assert(classes==3&&owners==1&&health==1);
+ owner=7;d->beginObservation();
+ assert(d->basic(ground,2,BasicOwner,out,fields)&&out.owner==7&&owners==2);
+ assert(!d->basic(ground,3,BasicOwner,out,fields));
+ d->invalidate();
+ assert(!d->basic(ground,2,BasicOwner,out,fields));
+}
+int main(){directoryTests();entryPlanningTests();passengerDirectoryTests();basicObservationTests();auto index=std::make_unique<assist::ObjectIndex>();for(unsigned i=1;i<16000;++i)index->add(0x10000+i*16,i);for(unsigned i=1;i<16000;++i){assert(index->contains(0x10000+i*16));assert(index->byId(i)==0x10000+i*16);}assert(!index->contains(0x100));index->clear();assert(!index->byId(50));index->add(0x30000,77,3);assert(index->contains(0x30000)&&index->byId(77)==3);index->add(0x30000,77,9);assert(index->byId(77)==9);index->epoch=0xFFFFFFFFu;index->clear();assert(index->epoch==1&&!index->contains(0x30000)&&!index->byId(77));index->add(0x30000,77);assert(index->byId(77)==0x30000);assist::ManualVersions v;v.change(100);v.change(100+8192);assert(v.get(100)==1&&v.get(100+8192)==1);v.change(100);assert(v.get(100)==2&&v.get(100+8192)==1);}

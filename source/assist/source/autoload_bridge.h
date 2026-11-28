@@ -318,13 +318,24 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  auto&in=loadSample;in.match=match;in.tick=sampleClock(sh);in.frame=frame;in.ns=in.nv=0;in.mode=sh->loadMode==1;in.radius=std::clamp(sh->loadRadius,1,512);in.composition.clear();
  loadPickupCount=loadFactCount=0;loadVehicleOnly=false;
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
+ beginNativeRosterObservation();
  const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
+ // Same pure collection, two overlapping views (carriers and ground).
+ // Resolve common classification/life/owner fields lazily once per ordinal.
+ // The later submitLoading path deliberately does not use these facts.
+ const auto observedLoading=[&](const NativeRosterView&view,int n,uint32_t p,int expected)->bool{
+  NativeRosterBasic v{};
+  if(!nativeRosterBasic(view,n,BasicClass|BasicOwner,v))return loadingObject(p,house,expected);
+  if(v.kind!=expected||v.owner!=house||!worldObjects.contains(p))return false;
+  if(!nativeRosterBasic(view,n,BasicHealth|BasicMap|BasicLife|BasicCarrier|BasicDisabled,v))return false;
+  return v.hp>0&&v.onMap&&!v.limbo&&v.alive&&!v.disabled&&!v.carrier;
+ };
  bool selectedCarrier=false;
  for(int n=0;n<loadSelectionCount;++n){uint32_t p=selected[n];
   if(p&&own(p,house)&&kind(p)==2&&featureObjectAllowed(featuretypes::LoadTransport,p)){uint32_t t=typeOf(p,2);if(t&&get<int>(t+0x5E0)>0){selectedCarrier=true;break;}}
  }
- const auto addCarrier=[&](uint32_t p,uint32_t token){
-  if(!p||in.nv>=MaxVehicles||!loadingObject(p,house,2)||incomingVehicle(p))return;uint32_t t=typeOf(p,2);if(!t||!featureTypeAllowed(featuretypes::LoadTransport,t))return;
+ const auto addCarrier=[&](uint32_t p,uint32_t token,bool observed=false){
+  if(!p||in.nv>=MaxVehicles||(!observed&&!loadingObject(p,house,2))||incomingVehicle(p))return;uint32_t t=typeOf(p,2);if(!t||!featureTypeAllowed(featuretypes::LoadTransport,t))return;
   int capacity=get<int>(t+0x5E0),count=get<int>(p+0x114);double limit=get<double>(t+0x388);if(capacity<=0||capacity>1024||count<0||count>256||!(limit>0&&limit<=128))return;
   for(auto&number:in.composition.numbers[in.nv])number=0;
   int used=0;uint32_t q=get<uint32_t>(p+0x118),seen[256]{};int steps=0;
@@ -348,7 +359,11 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  if(paired||loadVehicleOnly)loadPickupCount=in.nv;
  if(!in.nv||paired){
   const auto carriers=nativeRosterView(all,NativeRosterGroup::Vehicle);
-  for(int n=0;n<rosterCount(carriers,all)&&in.nv<MaxVehicles;++n)addCarrier(rosterPointer(carriers,all,n),0);
+  for(int n=0;n<rosterCount(carriers,all)&&in.nv<MaxVehicles;++n){
+   const uint32_t p=rosterPointer(carriers,all,n);
+   if(carriers){if(observedLoading(carriers,n,p,2))addCarrier(p,0,true);}
+   else addCarrier(p,0);
+  }
  }
  const auto passengerFact=[&](uint32_t p,int k,uint32_t token,LoadSelectionFact&fact){
   fact={};uint32_t t=typeOf(p,k);if(!t||!featureTypeAllowed(featuretypes::LoadPassenger,t))return;
@@ -363,7 +378,11 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  const VehicleLookup byPointer(in.vehicles,in.nv),byID(in.vehicles,in.nv,true);
  // The original incoming roster is shared with every other collector; this
  // capacity observation is independent of the later live submit revalidation.
- for(int n=0;n<rosterCount(directory,all);++n){uint32_t p=rosterPointer(directory,all,n);int k=p?kind(p):-1;if((k!=1&&k!=2)||!loadingObject(p,house,k))continue;uint32_t target=incomingVehicle(p);
+ for(int n=0;n<rosterCount(directory,all);++n){
+  uint32_t p=rosterPointer(directory,all,n);NativeRosterBasic v{};
+  const int k=nativeRosterBasic(directory,n,BasicClass,v)?v.kind:(p?kind(p):-1);
+  if((k!=1&&k!=2)||!observedLoading(directory,n,p,k))continue;
+  uint32_t target=incomingVehicle(p);
   if(loadVehicleOnly&&k==1&&!target&&loadFactCount<MaxInfantry&&idleForPickup(loadingObservation(p))){
    LoadSelectionFact fact{};const uint32_t uid=get<uint32_t>(p+0x10);
    passengerFact(p,1,manualVersions.get(uid),fact);
