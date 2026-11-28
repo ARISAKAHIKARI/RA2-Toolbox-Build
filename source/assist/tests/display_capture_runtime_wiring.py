@@ -58,21 +58,26 @@ for condition in ("noCommandWork", "sh->externalDisplay", "!graphCatalogueDue", 
 assert "else if(!idleWithoutGraph&&(sharedWorldWanted||frameDue||cmd||resultsDue||fastDue||newMatch||hostFrameCaptureWanted(now)))" in bridge
 assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);" in bridge
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
-direct_admission=bridge.split("const bool directRuntime=",1)[1].split(";",1)[0]
+direct_admission=bridge.split("const uint32_t directGraphBlockers=",1)[1].split(";",1)[0]
+policy=(root/"world_capture_admission.h").read_text(encoding="utf-8")
+assert "const bool directRuntime=directGraphBlockers==0;" in bridge
 assert "sh->pointer.request==sh->pointer.ack" not in direct_admission
-assert "AutoOreReturn|AntiTheft" in direct_admission
-assert "|AirWaypoints|" in direct_admission
+assert "AutoOreReturn|AntiTheft" in policy
+assert "|AirWaypoints|" in policy
 assert "!newMatch" not in direct_admission
-graph_jobs=bridge.split("const bool noGraphJobs=",1)[1].split(";",1)[0]
+graph_jobs=bridge.split("const uint32_t graphJobs=",1)[1].split(";",1)[0]
+assert "stickyCount" not in graph_jobs and "burstCount" not in graph_jobs
+assert "const bool noGraphJobs=graphJobs==0;" in bridge
+assert "sh->reservedAssist91Tail=directGraphBlockers;" in bridge
 assert "scrollRefreshHz" not in graph_jobs and "scrollRefreshActive" not in graph_jobs
 assert "moOrdersNeedWorldSample()" in graph_jobs
 assert "loadCalculationPending" not in graph_jobs and "ownground::job.pending" not in graph_jobs
 no_command_work=bridge.split("const bool noCommandWork=",1)[1].split(";",1)[0]
 assert all(job in no_command_work for job in ("!loadCalculationPending","!ownground::job.pending","!moOrdersPending()"))
 assert "commandsampling::directInput(sh->command)" in bridge and "commandsampling::directInput(c)" in bridge
-assert "!graphCatalogueDue" in direct_admission
-assert "hostDemand==uint32_t(worldframe::Base|worldframe::HostDisplayOnly)" in direct_admission
-assert "(!hostDemand&&runtimeWorldDemands.empty()&&!runtimeDemandOverflow)" in direct_admission
+assert "graphBlock(graphCatalogueDue,capturepolicy::DueCatalogue)" in direct_admission
+assert "hostDemand!=uint32_t(worldframe::Base|worldframe::HostDisplayOnly)" in direct_admission
+assert "!hostDemand&&(!runtimeWorldDemands.empty()||runtimeDemandOverflow)" in direct_admission
 assert "if(graphCatalogueDue)worldDemand|=worldframe::TypeCatalogue;" in bridge
 isolated=bridge.split("if(nativeCatalogue&&catalogueDue){",1)[1].split("uint32_t worldDemand=",1)[0]
 assert "worldFramePublication.takeCatalogue(catalogueKey,catalogue)" in isolated

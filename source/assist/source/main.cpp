@@ -570,6 +570,7 @@ static void logSamplingHealth(DWORD now){
   L" graphNoHost="+std::to_wstring(delta(25))+
   L" graphCatalogue="+std::to_wstring(delta(26))+
   L" graphRequestedPages="+std::to_wstring(delta(27))+
+  L" lastGraphAdmissionMask="+hex32(shared?uint32_t(shared->reservedAssist91Tail):0)+
   L" asyncJobsQueued="+std::to_wstring(delta(3))+
   L" scope=sync-graph-attempts;subscription-context-exclusive;catalogue-requests-overlap");
  prior=values;

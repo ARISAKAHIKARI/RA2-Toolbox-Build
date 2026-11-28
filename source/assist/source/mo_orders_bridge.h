@@ -14,7 +14,7 @@ static moorders::Point moStroke[moorders::Nodes],moRoute[moorders::Waypoints];
 static moorders::Point moCurrent;
 static int moStrokeCount=0,moRouteCount=0,moMode=0,moStage=0,moNodeAt=0,moActorAt=0;
 static uint32_t moEpoch=0,moHouse=0,moStarted=0,moPreviewAt=0,moOutlineAt=0,moHover=0;
-static bool moOutlineDirty=false,moPreviewTargetRetry=false;
+static bool moOutlineDirty=false,moPreviewTargetRetry=false,moPreviewGraphWanted=false;
 static int moStageFrame=0,moStartFrame=0;static bool moHolding=false,moFeedback=false,moWaitingForTargets=false;
 static inputownership::ReleaseWatch moReleaseWatch;
 static bool moWaypointSubmitted=false;static mopatrol::Path moPaths[moorders::Actors];
@@ -45,7 +45,8 @@ static bool moOrdersPending(){return moHolding||moStage||moWaitingForTargets||mo
 static bool moOrdersNeedWorldSample(){
  // Area discovery reads sealed object and cell chains. Patrol drawing and
  // already prepared jobs use their captured inputs and live actor validation.
- return moWaitingForTargets||(moHolding&&moMode!=int(moorders::Patrol));
+ return moWaitingForTargets||(moHolding&&sh&&moMode!=int(moorders::Patrol)&&
+   (moPreviewGraphWanted||moPreviewTargetRetry||DWORD(sampleClock(sh)-moPreviewAt)>=400));
 }
 static void moOrdersPublish(){
  if(!sh)return;moPreview.match=match;moPreview.tick=sampleClock(sh);double scale=0;if(read(0xB0CD48,&scale,8)&&std::isfinite(scale)&&scale>0&&scale<=1)moPreview.zScale=scale;
@@ -55,7 +56,7 @@ static void resetMoOrders(){
  moReleaseWatch.clear();
  if(moWaypointSubmitted&&sh)sh->moOrderStatus=uint32_t(-16);moWaypointSubmitted=false;
  moHolding=moWaitingForTargets=false;moStage=moQueueCount=moQueueAt=moActorCount=moStrokeCount=moTargetCount=moRouteCount=0;
- moFlightCount=moFlightCursor=0;moFlightSample=0;moPreview={};moCurrent={};moOutlineDirty=moPreviewTargetRetry=false;moMode=0;moFeedback=false;moGestureButton=0;if(moEpoch!=match||moHouse!=lastHouse)moSuppressedButton=0;moPlanningReset();moOrdersPublish();
+ moFlightCount=moFlightCursor=0;moFlightSample=0;moPreview={};moCurrent={};moOutlineDirty=moPreviewTargetRetry=moPreviewGraphWanted=false;moMode=0;moFeedback=false;moGestureButton=0;if(moEpoch!=match||moHouse!=lastHouse)moSuppressedButton=0;moPlanningReset();moOrdersPublish();
 }
 static bool moOrdersContext(bool preview=false){
  // A brief host render stall must not destroy a read-only captured preview.
@@ -308,7 +309,7 @@ static void moUpdateOutline(){
  moOutlineDirty=false;moOutlineAt=sampleClock(sh);
 }
 static void moBuildPreview(){
- moPreview={};moPreview.active=moHolding;moPreview.mode=moMode;
+ moPreviewGraphWanted=false;moPreview={};moPreview.active=moHolding;moPreview.mode=moMode;
  moPreviewTargetRetry=moMode!=int(moorders::Patrol)&&!moAssignments(true);
  moUpdateOutline();moPreviewAt=sampleClock(sh);moOrdersPublish();
 }
@@ -316,8 +317,11 @@ static void moSamplePreview(moorders::Point point){
  moOutlineDirty|=moCurrent.x!=point.x||moCurrent.y!=point.y;moCurrent=point;moorders::sample(moStroke,moStrokeCount,point,false,moMode==int(moorders::Patrol)?int(moCapturedOptions.nodeStep):2);
  const DWORD now=sampleClock(sh);
  // Target legality/assignment is bounded separately from visual tracking.
- if(moMode!=int(moorders::Patrol)&&DWORD(now-moPreviewAt)>=80)moBuildPreview();
- else if(moOutlineDirty&&DWORD(now-moOutlineAt)>=16){moUpdateOutline();moOrdersPublish();}
+ // Mouse movement requests a graph; the common dispatcher owns capture.
+ // Keep the inexpensive outline responsive without making every held frame
+ // or mouse message rebuild the whole world. Release still retries strictly.
+ if(moMode!=int(moorders::Patrol)&&DWORD(now-moPreviewAt)>=80)moPreviewGraphWanted=true;
+ if(moOutlineDirty&&DWORD(now-moOutlineAt)>=16){moUpdateOutline();moOrdersPublish();}
 }
 static void moFlightCommit(){
  for(int i=0;i<moActorCount;++i){
@@ -440,7 +444,7 @@ static void moOrdersTick(uint32_t house,int frame,DWORD now,bool indexedWorkRead
  if(moHolding){
   if(!moCapturedHold()){resetMoOrders();return;}
   // The first gesture after a zero-page idle boundary may lack target data.
-  if(indexedWorkReady&&DWORD(now-moPreviewAt)>=(moPreviewTargetRetry?16u:400u))moBuildPreview();
+  if(indexedWorkReady&&(moPreviewGraphWanted||DWORD(now-moPreviewAt)>=(moPreviewTargetRetry?16u:400u)))moBuildPreview();
   else if((moOutlineDirty&&DWORD(now-moOutlineAt)>=16)||DWORD(now-moPreview.tick)>=400){moUpdateOutline();moOrdersPublish();}
   return;
  }

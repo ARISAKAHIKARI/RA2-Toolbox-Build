@@ -119,6 +119,10 @@ int main(){
  const auto firstPreview=moPreviewAt;
  sampleAvailable=true;step();
  check(!moPreviewTargetRetry&&moPreviewAt-firstPreview==30&&events.empty());
+ // Holding an already projected area does not consume a graph each frame.
+ check(!moOrdersNeedWorldSample());
+ moPreviewAt-=80;moSamplePreview(moCurrent);check(moOrdersNeedWorldSample()&&moPreviewGraphWanted);
+ step();check(!moPreviewGraphWanted&&!moPreviewTargetRetry&&!moOrdersNeedWorldSample()&&events.empty());
  // Release still waits if its own fresh observation is unavailable.
  sampleAvailable=false;
  check(messageMo(WM_MBUTTONUP)&&moWaitingForTargets&&moOrdersNeedWorldSample()&&sh->moOrderStatus==3&&events.empty());

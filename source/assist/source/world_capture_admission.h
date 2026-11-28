@@ -9,6 +9,17 @@ constexpr uint32_t PassiveVisualFlags=
 // These preferences use the native placement/sidebar paths or Host input.
 // A pending command still goes through the dispatcher admission checks.
 constexpr uint32_t LocalDispatchFlags=BuildAnywhere|ReserveConstruction|DiskPrimary|SellDrained|SellVehicles;
+constexpr uint32_t NativeDirectFlags=PassiveVisualFlags|LocalDispatchFlags|AutoRepair|RepairUnrepairable|AdvancedInput|MagnetronInput|NativeOrders|CustomCS|SmartUnloadOrders|EjectAssist|AdvancedEnter|AircraftSpread|AutoOreReturn|AntiTheft|AirWaypoints|NativeAirWaypoints;
+// Diagnostics only: which requirements excluded the zero-page native lane.
+// The mask describes the last graph request, not proof a new graph was built.
+enum GraphBlocker : uint32_t {
+ TrackingGraph=1u<<0,HostPlanner=1u<<1,AreaDiscovery=1u<<2,DirectSell=1u<<3,
+ PrivateQueue=1u<<4,TechState=1u<<5,PendingResult=1u<<6,DueCatalogue=1u<<7,
+ CommandWorker=1u<<8,LegacyDisplay=1u<<9,UnknownFlags=1u<<10,PointerGraph=1u<<11,
+ PendingMailbox=1u<<12,GraphCommand=1u<<13,RepairResult=1u<<14,MixedCompute=1u<<15,
+ HostGraph=1u<<16,LocalPageDemand=1u<<17
+};
+constexpr uint32_t graphBlock(bool blocked,GraphBlocker reason){return blocked?uint32_t(reason):0u;}
 inline bool pointerNeedsGraph(uint32_t flags,uint32_t request,uint32_t ack){
  return request!=ack&&(flags&(DiskPrimary|SellDrained|SellVehicles));
 }

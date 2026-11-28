@@ -249,7 +249,7 @@ struct Shared {
  volatile long viewportSerial=0;volatile uint32_t viewportActive=0,viewportGeneration=0,viewportHostCapabilities=0;
  int32_t viewportPhysical[4]{},viewportLogical[4]{};
  volatile uint32_t pointerViewportGeneration=0;
- uint32_t reservedAssist91Tail=0; // retain previous ABI padding before the v92 tail
+ volatile uint32_t reservedAssist91Tail=0; // former v91 padding, now last graph-admission blocker mask (diagnostic only; wire layout unchanged)
  volatile uint32_t techEnhanceImplementation=0; // 0 legacy rule data / 1 exact local TechLevel interception
  volatile int32_t techEnhanceParameterStatus=0;
  volatile uint32_t techEnhanceParameterError=0,techEnhanceParameterSlots=0,techEnhanceParameterExceptions=0;

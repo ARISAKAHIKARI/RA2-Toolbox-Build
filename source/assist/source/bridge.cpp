@@ -2126,7 +2126,7 @@ static void tick(){
  auto matchTransition=sessionTracker.update(true,house,sessionMode,frame);
  const bool houseChanged=!replaced&&matchTransition==sessionepoch::Transition::HouseChanged;
  bool newMatch=replaced||matchTransition!=sessionepoch::Transition::None;
- if(newMatch){if(houseChanged){cancelCooperativePlan(-3);reset(false);}match=sessionTracker.epoch;lastHouse=house;sh->inputUnlockCount=0;sh->triggerInputBlocked=sh->triggerCameraBlocked=0;sh->sellDirectSent=sh->sellDirectRejected=0;sh->inputUnlockStatus=sh->keepInputUnlocked?inputlock::Waiting:inputlock::Off;snap.typeCount=0;catalogueDirty=true;requestTypeCatalogue();slow=now-100;sceneFrame=-2147483647;sceneTick=0;}
+ if(newMatch){sh->reservedAssist91Tail=0;if(houseChanged){cancelCooperativePlan(-3);reset(false);}match=sessionTracker.epoch;lastHouse=house;sh->inputUnlockCount=0;sh->triggerInputBlocked=sh->triggerCameraBlocked=0;sh->sellDirectSent=sh->sellDirectRejected=0;sh->inputUnlockStatus=sh->keepInputUnlocked?inputlock::Waiting:inputlock::Off;snap.typeCount=0;catalogueDirty=true;requestTypeCatalogue();slow=now-100;sceneFrame=-2147483647;sceneTick=0;}
  // A read-only world can predate the first command entry of this epoch.
  // Same-match pause/resume must retain its already latched placement.
  applyCommandComputeEpoch();
@@ -2194,18 +2194,21 @@ static void tick(){
  // cursor and viewport. Superweapon maintenance reads the local House list.
  // All retain their existing wake and command guards; neither needs a
  // tactical snapshot just to service an already active local task.
- const bool noGraphJobs=
-  !(sh->runtimeTracking&~uint32_t(AdvancedInput|MagnetronInput|AutoOreReturn))&&!sh->plannerTracking&&
-  // Retired Burst flags are ABI compatibility fields, not graph demand.
-  !stickyCount&&
-  !burstCount&&!moOrdersNeedWorldSample()&&
-  !directSellPending()&&!privateOutPending()&&
-  !sh->privateOutMode&&!techPending&&!techDataPending()&&!snap.techOpen;
+ // Sticky maintenance uses the current native identity index, not CaptureGraph.
+ // The retired Burst slot only has local cleanup. Neither may force a graph.
+ const uint32_t graphJobs=
+  capturepolicy::graphBlock((sh->runtimeTracking&~uint32_t(AdvancedInput|MagnetronInput|AutoOreReturn))!=0,capturepolicy::TrackingGraph)|
+  capturepolicy::graphBlock(sh->plannerTracking!=0,capturepolicy::HostPlanner)|
+  capturepolicy::graphBlock(moOrdersNeedWorldSample(),capturepolicy::AreaDiscovery)|
+  capturepolicy::graphBlock(directSellPending(),capturepolicy::DirectSell)|
+  capturepolicy::graphBlock(privateOutPending()||sh->privateOutMode,capturepolicy::PrivateQueue)|
+  capturepolicy::graphBlock(techPending||techDataPending()||snap.techOpen,capturepolicy::TechState);
+ const bool noGraphJobs=graphJobs==0;
  // Match start by itself is not a command or display graph consumer.
  // Native catalogue publication above is independent; if catalogue data
  // still needs a graph, TypeCatalogue in worldDemand excludes this lane.
  const bool noCommandWork=!cmd&&!resultsDue&&noGraphJobs&&
-   !loadCalculationPending&&!ownground::job.pending&&!moOrdersPending()&&
+   !loadCalculationPending&&!ownground::job.pending&&!moOrdersPending()&&!stickyCount&&!burstCount&&
    !sh->bombBoardEnabled&&!sh->formationPolicy.enabled&&!formationJobCount&&!directAirPending()&&
    !sh->runtimeTracking&&!sh->minerDefenseEnabled&&!minerDefensePending()&&!oreHarvestNeedsWork()&&!manualVersions.pausedCount&&!sh->magnetronGlobal&&!sh->magnetronDrop&&!sh->dodgeEnabled&&!dodgeCount&&!nativeCount&&
    !sh->missileEnabled&&!missileHoldCount&&!missileSendCount&&!loadLedger.count&&
@@ -2224,15 +2227,20 @@ static void tick(){
  // A missing Host subscription is not a graph consumer either. Preserve
  // the existing direct-command eligibility and retain pending Runtime page
  // requests when no Host display boundary is available.
- const bool directRuntime=noGraphJobs&&!resultsDue&&!graphCatalogueDue&&
-  !worldFrameCommandWorker.enabled()&&sh->externalDisplay&&
-  !(sh->flags&~(capturepolicy::PassiveVisualFlags|capturepolicy::LocalDispatchFlags|AutoRepair|RepairUnrepairable|AdvancedInput|MagnetronInput|NativeOrders|CustomCS|SmartUnloadOrders|EjectAssist|AdvancedEnter|AircraftSpread|AutoOreReturn|AntiTheft|AirWaypoints|NativeAirWaypoints))&&
-  !capturepolicy::pointerNeedsGraph(sh->flags,sh->pointer.request,sh->pointer.ack)&&
-  !selectionPending&&!planPending&&!cooperativePending&&
-  directCommand&&!repairCalculationPending&&
-  sh->computeApplied==compute::All&&
-  (hostDemand==uint32_t(worldframe::Base|worldframe::HostDisplayOnly)||
-   (!hostDemand&&runtimeWorldDemands.empty()&&!runtimeDemandOverflow));
+ const uint32_t directGraphBlockers=graphJobs|
+  capturepolicy::graphBlock(resultsDue,capturepolicy::PendingResult)|
+  capturepolicy::graphBlock(graphCatalogueDue,capturepolicy::DueCatalogue)|
+  capturepolicy::graphBlock(worldFrameCommandWorker.enabled(),capturepolicy::CommandWorker)|
+  capturepolicy::graphBlock(!sh->externalDisplay,capturepolicy::LegacyDisplay)|
+  capturepolicy::graphBlock((sh->flags&~capturepolicy::NativeDirectFlags)!=0,capturepolicy::UnknownFlags)|
+  capturepolicy::graphBlock(capturepolicy::pointerNeedsGraph(sh->flags,sh->pointer.request,sh->pointer.ack),capturepolicy::PointerGraph)|
+  capturepolicy::graphBlock(selectionPending||planPending||cooperativePending,capturepolicy::PendingMailbox)|
+  capturepolicy::graphBlock(!directCommand,capturepolicy::GraphCommand)|
+  capturepolicy::graphBlock(repairCalculationPending,capturepolicy::RepairResult)|
+  capturepolicy::graphBlock(sh->computeApplied!=compute::All,capturepolicy::MixedCompute)|
+  capturepolicy::graphBlock(hostDemand&&hostDemand!=uint32_t(worldframe::Base|worldframe::HostDisplayOnly),capturepolicy::HostGraph)|
+  capturepolicy::graphBlock(!hostDemand&&(!runtimeWorldDemands.empty()||runtimeDemandOverflow),capturepolicy::LocalPageDemand);
+ const bool directRuntime=directGraphBlockers==0;
  // Display-only demand publishes a zero-page world boundary. The Host
  // VisualCache independently samples the read-only display graph; it never
  // becomes a source of Runtime commands or action-planning authority.
@@ -2249,8 +2257,11 @@ static void tick(){
   captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,true);
  else if(directRuntime&&!idleWithoutGraph)
   captureWorldFrame(readLiveWorld,worldSample,house,now,worldframe::Base|worldframe::HostDisplayOnly,true);
- else if(!idleWithoutGraph&&(sharedWorldWanted||frameDue||cmd||resultsDue||fastDue||newMatch||hostFrameCaptureWanted(now)))
+ else if(!idleWithoutGraph&&(sharedWorldWanted||frameDue||cmd||resultsDue||fastDue||newMatch||hostFrameCaptureWanted(now))){
+  // Reuse the ABI's existing reserved 32-bit word; never read it for control.
+  sh->reservedAssist91Tail=directGraphBlockers;
   captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,false);
+ }
  if(!nativeCatalogue&&(worldFrame.catalogue.attempted||worldFrameCandidate.catalogue.attempted)){
   ObservationReadScope sample;
   if(sample&&sampleWorldSource->catalogue.complete){
