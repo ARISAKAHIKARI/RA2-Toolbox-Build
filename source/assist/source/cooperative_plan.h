@@ -52,7 +52,8 @@ inline std::vector<Assignment> allocate(const Input&w){
   if(w.expectedDamage.size()!=ns*nt||w.centerX< -1048576||w.centerX>1048576||w.centerY< -1048576||w.centerY>1048576)return out;
   std::vector<double> committed(nt);std::vector<int> degree(ns),order(ns);std::iota(order.begin(),order.end(),0);
   auto targetValid=[&](size_t j){const auto&t=w.targets[j];return t.id&&t.type&&t.hp>0&&t.enemy&&t.x>=-1048576&&t.x<=1048576&&t.y>=-1048576&&t.y<=1048576&&(w.mode==AirSingle?t.id==w.clicked:t.kind==2&&!t.airborne&&distance(w.centerX,w.centerY,t.x,t.y)<=int64_t(w.radiusCells*256)*(w.radiusCells*256));};
-  auto edgeValid=[&](size_t i,size_t j){return targetValid(j)&&w.compatible[i*nt+j]&&validDamage(w.expectedDamage[i*nt+j]);};
+  std::vector<uint8_t> eligible(nt);for(size_t j=0;j<nt;++j)eligible[j]=targetValid(j);
+  auto edgeValid=[&](size_t i,size_t j){return eligible[j]&&w.compatible[i*nt+j]&&validDamage(w.expectedDamage[i*nt+j]);};
   for(size_t j=0;j<nt;++j){double prior=w.targets[j].priorDamage;if(!std::isfinite(prior)||prior<0||prior>MaximumExpectedDamage*MaxSources)return out;committed[j]=prior;}
   for(size_t i=0;i<ns;++i)for(size_t j=0;j<nt;++j)degree[i]+=edgeValid(i,j);
   std::sort(order.begin(),order.end(),[&](int a,int b){if(degree[a]!=degree[b])return degree[a]<degree[b];
