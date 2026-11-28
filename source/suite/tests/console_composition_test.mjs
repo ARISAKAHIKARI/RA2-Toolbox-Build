@@ -266,6 +266,68 @@ test('one feature-row grammar on every tactical page including independent rows'
   assert.deepEqual(f.find('settings-group').map(node=>node.children[0].children[0].textContent).filter(Boolean).length>0,true);
  }
 });
+test('primary shortcut stays with its owner regardless of old native row',()=>{
+ const core=setup().context.RA2ConsoleCore;
+ const mouse=['停用','中键','侧键 1','侧键 2','右键','左键'];
+ const preset=['仅鼠标','Alt','Ctrl','Shift','自定义'];
+ const cases=[
+  [458,450,729,0],[477,478,730,0],[702,704,732,703],[719,726,735,725],
+  [720,728,737,727],[721,789,738,0],[9400,9440,9441,0],[9401,9442,9443,0],
+  [9402,9444,9445,0],[803,894,0,0],[111,211,0,0],[100,200,0,0],
+  [455,456,0,0],[899,9502,0,0],[804,9506,0,0],[880,9508,0,0],
+  [885,9507,0,0],[9530,9535,0,0],[9496,9505,0,0],[470,9504,0,0],
+  [9050,9051,0,0],[9541,9542,0,0],[9462,9453,0,0],[9094,9095,0,0]
+ ];
+ for(const [master,key,mouseId,presetId] of cases){
+  const title='功能 '+master,featureId=master===9050||master===470?0:master;
+  const field=(nativeId,type,row,column,extra={})=>core.canonical({
+    id:nativeId+10000,nativeId,type,row,column,featureId,group:title,label:title,...extra});
+  const controls=[field(master,'toggle',10,20,{groupHeader:true}),
+    field(9901,'number',20,20,{label:'参数'}),
+    ...(presetId?[field(presetId,'choice',40,240,{options:preset})]:[]),
+    field(key,'hotkey',40,350,{options:['hold']}),
+    ...(mouseId?[field(mouseId,'choice',40,510,{options:mouse})]:[]),
+    field(9902,'hotkey',60,350,{label:'子操作快捷键'})];
+  const block=core.featureBlocks(controls)[0];
+  assert.deepEqual([...block.headers.map(c=>c.nativeId)],[master,...(presetId?[presetId]:[]),key,...(mouseId?[mouseId]:[])],title);
+  assert.deepEqual([...block.details.map(c=>c.nativeId)],[9901,9902],title);
+  assert.equal(core.settingLines(block.headers).length,1,title+' header compound row');
+  assert.equal(core.hasFeatureConfig(block),true);
+  assert.equal(controls.find(c=>c.nativeId===key).row,40,'native input remains unchanged');
+  assert.equal(block.headers.find(c=>c.nativeId===key).id,key+10000,'action token unchanged');
+  const onlyGesture=core.featureBlocks(controls.filter(c=>![9901,9902].includes(c.nativeId)))[0];
+  assert.equal(core.hasFeatureConfig(onlyGesture),false,title+' no empty fold');
+ }
+ for(const [master,keys] of [[705,[707,709]],[9090,[9450,9451,9452]],[9403,[9454,9455]]]){
+  const controls=[{id:master,nativeId:master,type:'toggle',groupHeader:true},...keys.map(id=>({id,nativeId:id,type:'hotkey'}))]
+    .map(c=>core.canonical({...c,featureId:master,group:'多操作功能'}));
+  const block=core.featureBlocks(controls)[0];
+  assert.deepEqual([...block.headers.map(c=>c.id)],[master]);
+  assert.deepEqual([...block.details.map(c=>c.id)],keys);
+ }
+});
+test('collapsed primary gesture remains mounted while child hotkey is folded',()=>{
+ const f=setup(),nav=f.document.getElementById('navigation');
+ f.dispatch(navButton(nav,4),'click');
+ const field=(nativeId,type,row,column,extra={})=>({id:nativeId,nativeId,type,row,column,featureId:458,group:'高级移动攻击',label:'高级移动攻击',...extra});
+ f.receive({kind:'state',protocol:1,module:2,generation:1,revision:1,page:'tactical/2',controls:[
+  field(458,'toggle',10,20,{groupHeader:true}),field(450,'hotkey',40,240,{selected:70,options:['hold']}),
+  field(729,'choice',40,510,{options:['停用','中键','侧键 1','侧键 2','右键','左键'],selected:1}),
+  field(787,'number',70,20,{label:'检测频率',text:'10'}),
+  field(9902,'hotkey',100,240,{label:'子操作快捷键',selected:71})
+ ]});f.render();
+ const [fold]=f.find('feature-config-toggle');
+ const header=f.find('feature-main-control')[0];
+ assert.equal(fold.textContent,'展开');
+ assert.equal(f.find('hotkey-capture',header).length,1);
+ assert.equal(f.find('hotkey-capture').length,1);
+ f.dispatch(fold,'click');
+ assert.equal(f.find('hotkey-capture',header).length,1);
+ assert.equal(f.find('hotkey-capture').length,2);
+ f.dispatch(fold,'click');
+ assert.equal(f.find('feature-details')[0].hidden,true);
+ assert.equal(f.find('hotkey-capture',header).length,1);
+});
 test('all page types share flat neutral feature surfaces and consistent nested controls',()=>{
  const css=fs.readFileSync(path.join(here,'../frontend/app.css'),'utf8');
  const start=css.indexOf('/* Universal feature hierarchy:');
