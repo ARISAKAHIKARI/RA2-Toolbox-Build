@@ -42,6 +42,21 @@ int main(){
  std::vector<uint32_t> alias={44u,0xFFFFF000u,44u,1u};
  worldframe::sortUniquePageAddresses(alias,alias);
  assert((alias==std::vector<uint32_t>{1u,44u,0xFFFFF000u}));
+ // Exercise the aligned fast path at its threshold, across the entire
+ // unsigned 32-bit address space, with duplicates and boundary addresses.
+ for(size_t n:{1023u,1024u,1025u,16384u}){
+  std::vector<uint32_t> pages(n),expected,scratch;
+  for(auto&v:pages)v=rnd()&0xFFFFF000u;
+  pages[0]=0;pages[1]=0xFFFFF000u;pages[2]=0x80000000u;pages[3]=pages[2];
+  expected=pages;std::sort(expected.begin(),expected.end());expected.erase(std::unique(expected.begin(),expected.end()),expected.end());
+  worldframe::sortUniquePageAddresses(pages,scratch);assert(pages==expected);
+  const auto capacity=scratch.capacity();
+  worldframe::sortUniquePageAddresses(pages,scratch);assert(pages==expected&&scratch.capacity()==capacity);
+  // An unaligned address must take the generic path, even at high volume.
+  pages.push_back(0xFFFFFFFEu);pages.push_back(1u);expected=pages;
+  std::sort(expected.begin(),expected.end());expected.erase(std::unique(expected.begin(),expected.end()),expected.end());
+  worldframe::sortUniquePageAddresses(pages,scratch);assert(pages==expected);
+ }
  const size_t size=32768;
  std::vector<uint32_t> seed(size),reference,scratch;
  for(size_t i=0;i<size;++i)seed[i]=(rnd()&0xFFFFF000u);

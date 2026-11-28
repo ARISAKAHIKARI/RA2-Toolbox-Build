@@ -14,8 +14,10 @@ template<class Leases>void prepareRequestedPages(
  out.clear();
  if(boundaryOnly)return; // O(1); preserve pending command dependencies.
  out.assign(host.begin(),host.end());
- out.insert(out.end(),runtime.begin(),runtime.end());
- for(uint32_t page:runtime)leases.retain(page,tick);
+ // Successfully renewed runtime pages are already emitted by append().
+ // Preserve explicit requests even if the lease table is saturated/invalid,
+ // but do not copy and sort the same successful page cohort twice.
+ for(uint32_t page:runtime)if(!leases.retain(page,tick))out.push_back(page);
  leases.append(tick,out);
  if(sortScratch)worldframe::sortUniquePageAddresses(out,*sortScratch);
  else {std::sort(out.begin(),out.end());out.erase(std::unique(out.begin(),out.end()),out.end());}

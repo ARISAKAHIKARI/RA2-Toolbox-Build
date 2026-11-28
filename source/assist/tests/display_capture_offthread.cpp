@@ -6,9 +6,11 @@
 #include <vector>
 struct Leases{
  unsigned retained=0,appended=0;
- std::vector<uint32_t> last;
- void retain(uint32_t,uint32_t){++retained;}
- void append(uint32_t,const std::vector<uint32_t>&out){++appended;last=out;}
+ std::vector<uint32_t> last,active;
+ uint32_t rejected=0;
+ bool retain(uint32_t page,uint32_t){++retained;if(page==rejected)return false;
+  if(std::find(active.begin(),active.end(),page)==active.end())active.push_back(page);return true;}
+ void append(uint32_t,std::vector<uint32_t>&out){++appended;last=out;out.insert(out.end(),active.begin(),active.end());}
 };
 int main(){
  using namespace assist;
@@ -50,7 +52,14 @@ int main(){
  // All command subscriptions survive and are then included/deduplicated.
  host={0x21000,0x15000,0x21000};
  capturepolicy::prepareRequestedPages(false,140,host,live,leases,out);
- assert(leases.retained==3&&leases.appended==1&&leases.last.size()==6);
+ assert(leases.retained==3&&leases.appended==1&&leases.last.size()==3);
  assert((out==std::vector<uint32_t>{0x15000,0x21000,0x35000}));
+ // Explicit requests cannot disappear when a bounded lease table rejects
+ // a new address; existing leases still accompany the request.
+ leases.rejected=0x99000;live={0x99000,0x35000};host.clear();
+ std::vector<uint32_t> scratch;
+ capturepolicy::prepareRequestedPages(false,141,host,live,leases,out,&scratch);
+ assert((leases.last==std::vector<uint32_t>{0x99000}));
+ assert((out==std::vector<uint32_t>{0x21000,0x35000,0x99000}));
  std::puts("PASS passive overlay flags use Host graph; command flags retain authority; 100k display pages bypass game-thread sort; command escalation retains requests");
 }
