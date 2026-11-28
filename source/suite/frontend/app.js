@@ -306,6 +306,37 @@
   const isFeatureHeader=control=>control.groupHeader&&!['label','heading'].includes(control.type);
   const isExplanation=control=>control.type==='label'&&!control.groupHeader&&(!control.featureId||!control.nativeId);
   const hasFeatureConfig=block=>Boolean(block.title||block.headers.length)&&block.details.some(control=>!['label','heading'].includes(control.type));
+  // Primary gestures belong to the feature, not to the old Win32 fold/row.
+  // IDs are stable native presentation IDs; action tokens are never changed.
+  // Multi-action features (aircraft allocation modes, zoom, pause/step, etc.)
+  // intentionally retain their individual action bindings in the details.
+  const PRIMARY_GESTURES=new Map([
+    [458,[450,729]],[459,[451]],[477,[478,730]],[702,[703,704,732]],
+    [719,[725,726,735]],[720,[727,728,737]],[721,[789,738]],
+    [9400,[9440,9441]],[9401,[9442,9443]],[9402,[9444,9445]],
+    [803,[894]],[111,[211]],[100,[200]],[455,[456]],[899,[9502]],
+    [804,[9506]],[880,[9508]],[885,[9507]],[9530,[9535]],[9496,[9505]],
+    [470,[9504]],[9050,[9051]],[9541,[9542]],[9462,[9453]],[9094,[9095]]
+  ]);
+  const gestureChoice=c=>c.type==='choice'&&(
+    c.options.includes('中键')&&c.options.includes('侧键 1')||
+    c.options.includes('仅鼠标')&&c.options.includes('自定义'));
+  function finishFeatureBlock(block){
+    const master=block.headers.find(isFeatureHeader)||block.headers.find(c=>c.type==='toggle');
+    const ids=master&&PRIMARY_GESTURES.get(master.nativeId);
+    if(!ids)return block;
+    const owned=block.controls.filter(c=>ids.includes(c.nativeId)&&(c.type==='hotkey'||gestureChoice(c)));
+    if(!owned.some(c=>c.type==='hotkey'))return block;
+    const tokens=new Set(owned.map(c=>c.id));
+    // Compose the shortcut beside its master even when Win32 put it in a
+    // different row. Keep keyboard, mouse and preset together for the existing
+    // shared shortcut popup, and keep the native action ID and original data.
+    const row=master.row>0?master.row:1;
+    const rest=block.headers.filter(c=>c.id!==master.id&&!tokens.has(c.id));
+    const headers=[{...master,row,column:master.column>0?master.column:1},
+      ...owned.map((c,i)=>({...c,row,column:i+2})),...rest];
+    return {...block,headers,details:block.details.filter(c=>!tokens.has(c.id))};
+  }
   // Keep compound command rows intact and give each marked feature its own settings.
   function featureBlocks(controls) {
     if(controls.flatFeatureBlocks)return controls.flatFeatureBlocks;
@@ -322,8 +353,8 @@
        !controls.some(control=>control.featureId||control.groupHeader)&&
        !tail.some(control=>control.layoutBreak||control.type==='toggle'||control.type==='heading')&&
        tail.some(control=>!['heading','label'].includes(control.type))){
-      return [{key:'inferred:'+main.id,title:main.group,headers:firstLine,
-        details:tail,controls:[...firstLine,...tail]}];
+      return [finishFeatureBlock({key:'inferred:'+main.id,title:main.group,headers:firstLine,
+        details:tail,controls:[...firstLine,...tail]})];
     }
     const blocks=[],named=new Map();let current=null,common=[];
     const flush=()=>{
@@ -343,12 +374,12 @@
           named.set(first.featureId,block);blocks.push(block);
         }
         const primary=line.some(isFeatureHeader);
-        const mouseGesture=line.some(c=>c.type==='choice'&&c.options.includes('中键')&&c.options.includes('侧键 1'));
+        const hasGesture=line.some(c=>c.type==='hotkey');
         for(const control of line){
           const manualTypeScaffold=control.featureId===9610&&
             (control.type==='label'&&control.nativeId===905||control.type==='button'&&control.nativeId===9610);
           if(manualTypeScaffold)continue;
-          const companion=primary&&!mouseGesture&&['hotkey','button'].includes(control.type);
+          const companion=primary&&(control.type==='button'||control.type==='hotkey'||hasGesture&&gestureChoice(control));
           (isFeatureHeader(control)||companion?block.headers:block.details).push(control);
         }
         block.controls.push(...line);
@@ -361,7 +392,7 @@
       }else if(current){current.details.push(...line);current.controls.push(...line);}
       else common.push(...line);
     }
-    flush();return blocks;
+    flush();return blocks.map(finishFeatureBlock);
   }
   // Navigation pages are the only category level. Keep the original native
   // feature boundaries before flattening so parameter ownership survives.
