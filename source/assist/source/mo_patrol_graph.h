@@ -49,8 +49,8 @@ template<class Read>bool empty(Read read,uint32_t house,const Actor*actors,int c
  for(int i=0;i<count;++i){Path p;if(!c.path(actors[i],house,p)||!p.nodes.empty()||p.pending!=-1||p.length!=-1||p.start!=-1)return false;}
  return noOtherPending(c,house,actors,count)&&c.stable();
 }
-template<class Read>bool route(Read read,uint32_t house,Actor actor,const uint32_t*cells,int count,Path&out,bool closed,const Path*bound=nullptr){
- if(!cells||count<4||count>16)return false;Capture<Read> c(read);Path next;
+template<class Read>bool route(Read read,uint32_t house,Actor actor,const uint32_t*cells,int count,Path&out,bool closed,const Path*bound=nullptr,bool aircraftOpen=false){
+ if(!cells||(aircraftOpen?(closed||count<1||count>64):(count<4||count>16)))return false;Capture<Read> c(read);Path next;
  if(!c.path(actor,house,next)||!next.token||int(next.nodes.size())!=count||next.pending!=0)return false;
  if(bound&&(next.token!=bound->token||next.nodes!=bound->nodes))return false;
  if(closed){if(next.start!=0||next.length!=count)return false;}
