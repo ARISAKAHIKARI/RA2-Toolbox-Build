@@ -205,7 +205,26 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
  };
  const auto collectRoster=[&]()->bool{
   Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
-  for(int n=0;n<all.count;++n){const uint32_t p=item(all,n);if(p&&!add(p,get<uint32_t>(p+0x10)))return false;}
+  for(int n=0;n<all.count;++n){
+   const uint32_t p=item(all,n);if(!p)continue;
+   // The native lane has no callback/engine call between this prefilter
+   // and the final capacity proof. An actor without Enter/Repair/Move in
+   // either mission field cannot have an entry destination (GameView).
+   // A failed probe is UNKNOWN: retain the original full validation path.
+   if(runtimeDirectActions){
+    const int k=kind(p);if(k!=1&&k!=2)continue;
+    if(get<uint32_t>(p+0x21C)!=house)continue;
+    int mission=0,queued=0;
+    if(read(p+0xAC,&mission,sizeof mission)&&read(p+0xB4,&queued,sizeof queued)){
+     const auto entering=[](int m){return m==2||m==7||m==9;};
+     if(!entering(mission)&&!entering(queued))continue;
+    }
+    const uint32_t id=get<uint32_t>(p+0x10);
+    if(!id||id==ignore)continue;
+    if(count>=16384)return false;
+    candidates[count++]={p,id};
+   }else if(!add(p,get<uint32_t>(p+0x10)))return false;
+  }
   return true;
  };
  if(runtimeDirectActions){if(!collectRoster())return 1024;}
@@ -217,17 +236,25 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
   if(!frameRead.complete())return 1024;
  }
  if(evidenceReady)*evidenceReady=true;
- int reserved=0;const bool facility=clickView.capacity(target).singleVehicle;
+ int reserved=0;const auto capacity=clickView.capacity(target);const bool facility=capacity.singleVehicle;
  for(int i=0;i<count;++i){
   const auto&candidate=candidates[i];const uint32_t p=candidate.pointer;
   if(worldByID(candidate.id)!=p||!own(p,house)||candidate.id==ignore||
      clickView.entryDestination(p)!=target)continue;
   if(facility&&clickView.radioLinked(target,p))continue;
-  int slots=clickView.entrySlots(p,target);if(!slots)return 1024;
+  // Fixed-seat facilities have identical slot cost for every valid actor.
+  // No native action runs during this pass; reuse the target's capacity.
+  const int slots=(capacity.occupants||facility)?(capacity.maximum?1:0):clickView.entrySlots(p,target);
+  if(!slots)return 1024;
   reserved+=slots;if(reserved>=1024)return 1024;
  }
  const uint32_t targetID=get<uint32_t>(target+0x10);
- for(int i=0;i<entryReservationCount;++i){auto&r=entryReservations[i];uint32_t p=worldByID(r.id);if(r.target==targetID&&r.id!=ignore&&p&&get<uint32_t>(p+0x11C)!=target&&clickView.entryDestination(p)!=target&&!(facility&&clickView.radioLinked(target,p)))reserved+=r.slots;}
+ for(int i=0;i<entryReservationCount;++i){const auto&r=entryReservations[i];
+  // Reservations for other facilities do not need a live UID lookup.
+  if(r.target!=targetID||r.id==ignore)continue;
+  uint32_t p=worldByID(r.id);
+  if(p&&get<uint32_t>(p+0x11C)!=target&&clickView.entryDestination(p)!=target&&!(facility&&clickView.radioLinked(target,p)))reserved+=r.slots;
+ }
  // AutoLoad's pending EventClass may not yet be represented by a native
  // destination. Avoid re-counting actors already in a cooperative reservation.
  for(int i=0;i<loadLedger.count;++i){const auto&r=loadLedger.records[i];

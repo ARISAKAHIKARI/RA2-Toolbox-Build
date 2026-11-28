@@ -58,6 +58,14 @@ int main(){
  start(6,6,6);for(int i=0;i<6;++i)put(typeOf(actorAt(i),1)+0x380,2.0);allocate();check(count(targetA)==3&&count(targetB)==3);
  start(8,2,3);allocate();check(moQueueCount==5&&count(targetA)==2&&count(targetB)==3);
  start(6,4,4);failAt=targetA+0x114;allocate();check(count(targetA)==0&&count(targetB)==4);
+ // Native discovery may reject only mission states that cannot represent
+ // an incoming entry. Queued Enter still counts even when current is Guard.
+ start(2,4,0);uint32_t queuedActor=actorAt(1);
+ put(queuedActor+0xAC,5);put(queuedActor+0xB4,7);put(queuedActor+0x500,targetA);
+ bool evidence=false;check(entryReserved(targetA,100,lastHouse,&evidence)==1&&evidence);
+ put(queuedActor+0xB4,5);check(entryReserved(targetA,100,lastHouse,&evidence)==0&&evidence);
+ put(queuedActor+0xAC,7);check(entryReserved(targetA,100,lastHouse,&evidence)==1&&evidence);
+ put(queuedActor+0x500,targetB);check(entryReserved(targetA,100,lastHouse,&evidence)==0&&evidence);
  // A native reservation and its pending record refer to one actor, not two.
  start(4,4,0);uint32_t prior=0x70000;actor(prior,50,1,2);actors.push_back(prior);put(prior+0xAC,7);put(prior+0x500,targetA);entryReservations[entryReservationCount++]={50,900,typeOf(targetA,3),0,100,2};allocate();check(moQueueCount==2&&count(targetA)==2);
  tick();check(events.size()==2&&entryReservationCount==3);selected={actorAt(2),actorAt(3)};check(moCapture());allocate();check(moQueueCount==0); // already queued entrants still consume room
