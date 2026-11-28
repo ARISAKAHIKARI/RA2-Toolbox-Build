@@ -63,10 +63,13 @@ static bool formationAerial(const formation::Unit&u){
  return u.type&&(get<int>(u.type+0x5B4)==9||get<int>(u.type+0x67C)==4);
 }
 static bool formationSelectionMatchesPreview(bool requireRoster=false){
- Vec selected=vec(0xA8ECB8);bool found[formation::Maximum]{};int count=0;
- for(int n=0;n<selected.count;++n){uint32_t p=item(selected,n);if(!formationActor(p,formationQuick,requireRoster))continue;++count;int j=0;
+ // Membership is the captured selection, not each actor's changing ability
+ // to execute. Commit already revalidates the individual actor and token.
+ (void)requireRoster;Vec selected=vec(0xA8ECB8);bool found[formation::Maximum]{};int count=0;
+ for(int n=0;n<selected.count;++n){uint32_t p=item(selected,n);int j=0;
   for(;j<formationView.count;++j)if(!found[j]&&p==formationView.units[j].pointer&&get<uint32_t>(p+0x10)==formationView.units[j].id)break;
-  if(j==formationView.count)return false;found[j]=true;
+  if(j<formationView.count){found[j]=true;++count;continue;}
+  if(formationActor(p,formationQuick,false))return false;
  }return count==formationView.count&&count>0;
 }
 static void formationSelect(){
@@ -216,7 +219,7 @@ static bool formationMessage(MSG*msg){
  // Release commits the last published layout, never an unseen extra solve.
  if(gestureMouse.up&&gestureMouse.button==formationQuickMouse&&formationQuickCaptured&&!formationQuick){formationQuickCaptured=false;formationQuickMouse=0;return swallow();}
  if(msg->message==formationButtonUp&&formationButton&&(!formationQuick||(gestureMouse.up&&gestureMouse.button==formationQuickMouse))){bool authorized=!formationQuick||formationQuickAuthorized();formationButton=false;formationQuickCaptured=false;formationQuickMouse=0;if(authorized&&formationContext()&&formationView.active&&formationSelectionMatchesPreview()){int x,y,px,py;if(formationPoint(msg,x,y,px,py)){if(formationQuick){if(formationView.dragging)formationQuickPath.push(x/256,y/256,true);formationQuickLayout(x,y,px,py);}formationCommit();}else formationCancel();}else formationCancel();return swallow();}
- if(!formationContext(formationQuick&&formationButton)){if(formationView.active)formationCancel();formationFollow={};if(sh&&!sh->formationPolicy.enabled)formationForget();return false;}
+ if(!formationContext(formationView.active!=0)){if(formationView.active)formationCancel();formationFollow={};if(sh&&!sh->formationPolicy.enabled)formationForget();return false;}
  formationRefreshHold();
  // All four gestures resolve through the same configured policy. The
  // captured button and keyboard hold remain authoritative until release.
@@ -275,7 +278,7 @@ static bool formationMessage(MSG*msg){
 }
 static void formationTick(uint32_t house,int frame,DWORD now,bool indexedWorkReady=true){
  if(formationEpoch!=match){resetFormation();formationEpoch=match;}
- if(!formationContext(formationQuick&&formationButton)){if(formationView.active)formationCancel();formationFollow={};if(!sh->formationPolicy.enabled){formationJobCount=0;formationForget();}}
+ if(!formationContext(formationView.active!=0)){if(formationView.active)formationCancel();formationFollow={};if(!sh->formationPolicy.enabled){formationJobCount=0;formationForget();}}
  // The native mouse-up can be lost when focus/capture changes. Do not
  // infer a click or commit the preview from polling; retire only its input lease.
  const unsigned button=formationQuick?moorders::gestureVK(formationQuickMouse):(formationButtonUp==WM_LBUTTONUP?VK_LBUTTON:VK_RBUTTON);
@@ -287,7 +290,7 @@ static void formationTick(uint32_t house,int frame,DWORD now,bool indexedWorkRea
  }
  formationRefreshHold();if(formationQuick&&!formationQuickAuthorized(true))formationCancel();
  if(formationQuick&&formationQuickPending&&DWORD(now-formationLayoutTick)>=16){
-  if(formationSelectionMatchesPreview(indexedWorkReady))formationQuickLayout(formationQuickX,formationQuickY,formationQuickPX,formationQuickPY);else formationCancel();
+  if(formationSelectionMatchesPreview(false))formationQuickLayout(formationQuickX,formationQuickY,formationQuickPX,formationQuickPY);else formationCancel();
  }
  if(sh->formationKey!=sh->formationKeyAck){if(formationView.active)formationSwitch(sh->formationKeyCode);sh->formationKeyAck=sh->formationKey;formationPublish();}
  if(!indexedWorkReady||!simulationReady()||snap.chat)return;

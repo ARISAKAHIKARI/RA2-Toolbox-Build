@@ -159,6 +159,10 @@ int main(){
  formationTick(lastHouse,snap.frame,clockValue);assert(commands.size()==25);
  std::map<uint32_t,int> actual;for(auto command:commands)++actual[command.cell];
  assert(actual.size()==9);for(auto cell:actual)assert(cell.second<=3);
+ // Eligibility of an individual captured actor may change while the selection
+ // is unchanged. The preview survives, and commit excludes that actor.
+ setup();message(WM_MBUTTONDOWN);const auto blocked=formationView.units[0].pointer;put<uint8_t>(blocked+0x1C8,1);
+ assert(formationSelectionMatchesPreview(false));message(WM_MBUTTONUP);assert(formationJobCount==24&&sh->formationRejected==1);
  // Adding a chord cancels the quick capture and its release cannot commit.
  setup();message(WM_MBUTTONDOWN);assert(formationQuick);held[VK_CONTROL]=true;
  assert(!dispatch(WM_KEYDOWN,VK_CONTROL));assert(!formationQuick&&!sh->formationPreview.active);
