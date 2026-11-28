@@ -195,16 +195,17 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   uint32_t type=typeOf(v.object,2),q=get<uint32_t>(v.object+0x118);room[j]=type?get<int>(type+0x5E0):0;int steps=0;
   while(q>=0x10000&&steps++<256){int size=passengerSlots(q);if(!size){room[j]=0;break;}room[j]-=size;uint32_t next=get<uint32_t>(q+0x30);if(next==q){room[j]=0;break;}q=next;}if(q>=0x10000)room[j]=0;
  }
+ const VehicleLookup byPointer(vehicles,nv),byID(vehicles,nv,true);
  const auto reserveIncoming=[&]()->bool{
   Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
   for(int n=0;n<all.count;++n){uint32_t other=item(all,n);int k=other?kind(other):-1;if((k!=1&&k!=2)||!own(other,house))continue;uint32_t target=incomingVehicle(other);if(!target)continue;
-   for(int j=0;j<nv;++j)if(vehicles[j].object==target){int size=passengerSlots(other);room[j]-=size?size:1024;pickupBusy[j]=true;break;}
+   const int j=byPointer.find(target);if(j>=0){int size=passengerSlots(other);room[j]-=size?size:1024;pickupBusy[j]=true;}
   }
   return true;
  };
  if(runtimeDirectActions&&!candidateOnly){if(!reserveIncoming())return -30;}
  else {SampleReadScope frameRead(candidateOnly);if(!frameRead||!reserveIncoming()||!frameRead.complete())return -30;}
- for(int n=0;n<loadLedger.count;++n){auto&r=loadLedger.records[n];if(!worldObjects.contains(r.object)||incomingVehicle(r.object))continue;for(int j=0;j<nv;++j)if(r.vehicleID==vehicles[j].id){room[j]-=r.slots;pickupBusy[j]=true;break;}}
+ for(int n=0;n<loadLedger.count;++n){auto&r=loadLedger.records[n];if(!worldObjects.contains(r.object)||incomingVehicle(r.object))continue;const int j=byID.find(r.vehicleID);if(j>=0){room[j]-=r.slots;pickupBusy[j]=true;}}
  // Outstanding cooperative Enter packets reserve seats before native fields
  // reflect their destination. Do not let AutoLoad overbook the same carrier.
  for(int j=0;j<nv;++j)if(room[j]>0){
@@ -354,6 +355,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   const uint32_t p=selected[n];const int k=p?kind(p):-1;
   if((k==1||k==2)&&loadingObject(p,house,k))passengerFact(p,k,loadSelection[n].token,loadSelectionFacts[loadFactCount++]);
  }
+ const VehicleLookup byPointer(in.vehicles,in.nv),byID(in.vehicles,in.nv,true);
  // The original incoming roster is shared with every other collector; this
  // capacity observation is independent of the later live submit revalidation.
  for(int n=0;n<all.count;++n){uint32_t p=item(all,n);int k=p?kind(p):-1;if((k!=1&&k!=2)||!loadingObject(p,house,k))continue;uint32_t target=incomingVehicle(p);
@@ -369,13 +371,13 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
    }
   }
   if(!target)continue;
-  for(int j=0;j<in.nv;++j)if(in.vehicles[j].object==target){int size=passengerSlots(p);in.vehicles[j].reserved+=size?size:in.vehicles[j].capacity;++in.vehicles[j].passengers;in.composition.add(j,typeOf(p,k));break;}
+  const int j=byPointer.find(target);if(j>=0){int size=passengerSlots(p);in.vehicles[j].reserved+=size?size:in.vehicles[j].capacity;++in.vehicles[j].passengers;in.composition.add(j,typeOf(p,k));}
  }
  for(int n=0;n<loadLedger.count;++n){const auto&r=loadLedger.records[n];
   // An invalid retained pointer cannot be dereferenced on the native lane.
   if(runtimeDirectActions&&worldObjects.byId(r.id)!=r.object)continue;
   if(incomingVehicle(r.object))continue;
-  for(int j=0;j<in.nv;++j)if(in.vehicles[j].id==r.vehicleID){in.vehicles[j].reserved+=r.slots;++in.vehicles[j].passengers;in.composition.add(j,typeOf(r.object,r.kind));break;}
+  const int j=byID.find(r.vehicleID);if(j>=0){in.vehicles[j].reserved+=r.slots;++in.vehicles[j].passengers;in.composition.add(j,typeOf(r.object,r.kind));}
  }
  for(int j=0;j<in.nv;++j){int pending=cooperativePendingSlots(in.vehicles[j].id,in.vehicles[j].object);
   if(pending>0){in.vehicles[j].reserved+=pending;++in.vehicles[j].passengers;}

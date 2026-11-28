@@ -40,7 +40,19 @@ static void rendezvous(){
  job.lastSent=10;
  assert(!pickupCancelled(job,55,job.pickupAt+PickupWindowMs));
 }
+static void vehicleLookupEquivalence(){
+ Vehicle fleet[MaxVehicles]{};
+ for(int n=0;n<MaxVehicles;++n){fleet[n].object=0x10000u+uint32_t(n%251)*4096u;fleet[n].id=uint32_t(n%239);}
+ fleet[0].object=0;fleet[MaxVehicles-1].object=0xFFFFFFFCu;
+ for(int size:{0,1,2,32,MaxVehicles})for(bool byID:{false,true}){
+  const VehicleLookup lookup(fleet,size,byID);
+  const auto check=[&](uint32_t key){int expected=-1;for(int n=0;n<size;++n)if((byID?fleet[n].id:fleet[n].object)==key){expected=n;break;}assert(lookup.find(key)==expected);};
+  for(const auto&v:fleet)check(byID?v.id:v.object);
+  for(uint32_t key:{0u,1u,0xFFFFFFFFu,0xFFFFFFFCu,0x10000u})check(key);
+ }
+}
 int main(){
+ vehicleLookupEquivalence();
  pickupAssignment();rendezvous();
  assert(!retryDue(1132,true,0,1000,1133,false));
  assert(retryDue(1133,true,0,1000,1133,false));

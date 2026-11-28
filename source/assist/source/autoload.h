@@ -19,6 +19,30 @@ inline bool retryDue(uint32_t now,bool neverSent,uint32_t lastSentAt,uint32_t pr
 }
 struct Infantry {uint32_t object=0,id=0;int x=0,y=0,slots=0;uint32_t type=0;int kind=1;uint32_t ticket=0,queuedAt=0;};
 struct Vehicle {uint32_t object=0,id=0;int x=0,y=0,capacity=0,used=0,reserved=0;double sizeLimit=128;int passengers=0;};
+// A per-pass lookup, never a cross-frame permission cache. Preserve the
+// first matching carrier index, including duplicate/zero keys, exactly as
+// the original linear scan. Only the caller's bounded vehicle array is read.
+class VehicleLookup {
+ static constexpr unsigned Slots=512;
+ static_assert(Slots>=2*MaxVehicles,"bounded load factor");
+ struct Entry{uint32_t key=0;int index=-1;};
+ Entry entries_[Slots]{};
+ static unsigned hash(uint32_t key){key^=key>>16;key*=0x7feb352du;key^=key>>15;return key&(Slots-1);}
+public:
+ VehicleLookup(const Vehicle*vehicles,int count,bool byID=false){
+  for(int i=0;i<count&&i<MaxVehicles;++i){
+   const uint32_t key=byID?vehicles[i].id:vehicles[i].object;
+   unsigned slot=hash(key);
+   while(entries_[slot].index>=0&&entries_[slot].key!=key)slot=(slot+1)&(Slots-1);
+   if(entries_[slot].index<0)entries_[slot]={key,i};
+  }
+ }
+ int find(uint32_t key)const{
+  unsigned slot=hash(key);
+  while(entries_[slot].index>=0){if(entries_[slot].key==key)return entries_[slot].index;slot=(slot+1)&(Slots-1);}
+  return -1;
+ }
+};
 struct Observation {int mission=0,queued=-1;uint32_t target=0,destination=0;};
 inline bool moving(const Observation&state){return state.mission==2||state.queued==2;}
 inline bool idleForPickup(const Observation&state){
