@@ -1,0 +1,88 @@
+name: Package 1.0.53.3 shortcut layout 96f2e7f
+on:
+  push:
+    branches: [build/v1.0.53.3-shortcuts-96f2e7f]
+    paths: ['.github/workflows/package-shortcuts-96f2e7f.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 96f2e7f714e0a6b2fab255082dcef8e8113869b4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify frontend and boarding regressions
+        run: |
+          test "$(git rev-parse HEAD)" = "96f2e7f714e0a6b2fab255082dcef8e8113869b4"
+          node --check source/suite/frontend/app.js
+          for test in source/suite/tests/*.mjs; do
+            echo "$test"
+            node "$test"
+          done
+          g++ -std=c++17 -O2 source/assist/tests/autoload.cpp -o /tmp/autoload-test
+          /tmp/autoload-test
+  update:
+    needs: frontend
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: '1'
+      SOURCE_SHA: 96f2e7f714e0a6b2fab255082dcef8e8113869b4
+      UPDATE_FILENAME: RA2Toolbox-1.0.53.3-96f2e7f-x64-Update.zip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 96f2e7f714e0a6b2fab255082dcef8e8113869b4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned compiler
+        shell: pwsh
+        run: |
+          $ProgressPreference='SilentlyContinue'
+          Invoke-WebRequest 'https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip' -OutFile zig.zip
+          Expand-Archive zig.zip zig
+          Add-Content $env:GITHUB_ENV "ZIG_EXE=$((Resolve-Path 'zig/zig-windows-x86_64-0.13.0/zig.exe').Path)"
+          python -m pip install Pillow==11.3.0
+      - name: Build and verify exact paired outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          export ZIG="$(cygpath -u "$ZIG_EXE")"
+          export RA2_CONSOLE_UI=webview2
+          export RA2_OUTPUT_DIR="$PWD/shortcuts-build"
+          mkdir -p checks
+          bash source/build-zig-x64.sh > checks/build.log 2>&1 || { tail -120 checks/build.log; exit 1; }
+          python source/tools/verify_windows_outputs.py --root shortcuts-build --host-arch x64 --webview2 | tee checks/pe.log
+      - name: Assemble verified Update
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/update
+          for f in RA2Toolbox.exe GameRuntime.dll GameRuntimeHost32.exe WebView2Loader.dll BUILD_TARGET.json BUILD_SOURCE_MANIFEST.json WINDOWS_BUILD_ARTIFACTS.json; do
+            test -s "shortcuts-build/$f"
+            cp "shortcuts-build/$f" dist/update/
+          done
+          if test -f shortcuts-build/CONSOLE_COMPILE.json; then cp shortcuts-build/CONSOLE_COMPILE.json dist/update/; fi
+          if test -d shortcuts-build/licenses; then cp -a shortcuts-build/licenses dist/update/; fi
+          printf '%s\n' "$SOURCE_SHA" > dist/update/BUILD_COMMIT.txt
+          python -c 'from pathlib import Path; import os, zipfile; root=Path("dist/update"); dest=Path("dist")/os.environ["UPDATE_FILENAME"]; z=zipfile.ZipFile(dest,"w",zipfile.ZIP_DEFLATED,compresslevel=9); [z.write(p,p.relative_to(root)) for p in sorted(root.rglob("*")) if p.is_file()]; z.close(); z=zipfile.ZipFile(dest); assert z.testzip() is None; z.close()'
+          (cd dist && sha256sum "$UPDATE_FILENAME" > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RA2Toolbox-1.0.53.3-96f2e7f-x64-Update
+          path: |
+            dist/${{ env.UPDATE_FILENAME }}
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shortcuts-build-checks
+          path: checks/
