@@ -56,6 +56,8 @@ static bool reverseDodgeActor(uint32_t p,uint32_t q,uint32_t house,int frame,DWO
 }
 struct ReverseTarget {uint32_t pointer,id,token;};
 static ReverseTarget reverseTargets[16384];static int reverseTargetCount;
+static uint16_t reverseDodgeRetries[sizeof(dodgeThreatRefs)/sizeof(dodgeThreatRefs[0])];
+static int reverseDodgeRetryCount;
 static reversedodge::TargetIndex reverseTargetIndex;
 struct ReverseTargetStamp {uint32_t epoch=0,serial=0,house=0,config=0,requested=0;bool ready=false,attempted=false;
  bool same(uint32_t h,uint32_t source)const{return attempted&&epoch==match&&serial==source&&house==h&&config==uint32_t(featureConfigRevision)&&requested==uint32_t(sh->featureConfigSeq);}
@@ -113,15 +115,23 @@ static bool collectReverseDodgeInput(uint32_t house,int frame,DWORD now,bool can
  else {SampleReadScope frameRead(candidateOnly);if(!frameRead||!collect()||!frameRead.complete())return false;}
  dodgeInput=i;return true;
 }
-static bool reverseDodgeTick(uint32_t house,int frame,DWORD now,bool candidateOnly=false){
+static bool reverseDodgeTick(uint32_t house,int frame,DWORD now,bool candidateOnly=false,bool retriesOnly=false){
+ if(retriesOnly&&!outgoingRoom())return false;
  if(reverseMatch!=match||!reverseWasEnabled){memset(reverseShots,0,sizeof reverseShots);reverseMatch=match;}
  reverseWasEnabled=true;
- // Eligibility also includes Runtime-owned Sticky state. Share a successful
- // index within this non-pumping dispatch, then refresh it on the next one.
- // A failed immutable observation remains deferred until its source changes.
- if(reverseTargetStamp.ready||runtimeDirectActions)reverseTargetStamp.attempted=false;
- for(int n=0;n<dodgeThreatCount;++n){const auto&ref=dodgeThreatRefs[n];if(!ref.projectile||reverseShotHandled(ref,now))continue;
-  reversedodge::Point delta{};if(!collectReverseTargets(ref,house,delta,candidateOnly))continue;
+ // Retry only pending candidates from this observation. Current actor,
+ // projectile and map-cell checks below still precede every native send.
+ if((!retriesOnly&&reverseTargetStamp.ready)||(runtimeDirectActions&&!reverseTargetStamp.ready))
+  reverseTargetStamp.attempted=false;
+ const bool native=runtimeDirectActions&&!candidateOnly;
+ const int count=retriesOnly?reverseDodgeRetryCount:dodgeThreatCount;
+ int retryCount=0;
+ for(int n=0;n<count;++n){
+  const int ordinal=retriesOnly?reverseDodgeRetries[n]:n;
+  const auto&ref=dodgeThreatRefs[ordinal];if(!ref.projectile||reverseShotHandled(ref,now))continue;
+  const auto retry=[&]{if(native)reverseDodgeRetries[retryCount++]=uint16_t(ordinal);};
+  reversedodge::Point delta{};
+  if(!collectReverseTargets(ref,house,delta,candidateOnly)){retry();continue;}
   // The sample chose candidates; native path legality and submission retain
   // live identity/target checks after the scope. No roster is reacquired here.
   if(!dodgeThreatCurrent(ref))continue;
@@ -132,16 +142,20 @@ static bool reverseDodgeTick(uint32_t house,int frame,DWORD now,bool candidateOn
   if(target!=ref.target)continue;
   // Keep the original pending-shot deadline, but do not run native terrain
   // queries when the common sender has no room to accept a movement event.
-  if(reverseTargetCount&&!outgoingRoom())continue;
+  if(reverseTargetCount&&!outgoingRoom()){retry();continue;}
   for(int k=0;k<reverseTargetCount;++k){const auto&candidate=reverseTargets[k];
    if(worldByID(candidate.id)!=candidate.pointer||manualVersions.get(candidate.id)!=candidate.token)continue;
    if(!worldObjects.contains(target)&&target!=readMapCell(get<int>(candidate.pointer+0x9C)/256,get<int>(candidate.pointer+0xA0)/256))continue;
    done=reverseDodgeActor(candidate.pointer,ref.pointer,house,frame,now,delta)&&done;
   }
   shot->handled=done;
+  if(!done)retry();
  }
- if(!collectReverseDodgeInput(house,frame,now,candidateOnly))return false;
- dispatchDodgeCalculation(house,frame,now,-1,-1,0,candidateOnly);
+ reverseDodgeRetryCount=retryCount;
+ if(!retriesOnly){
+  if(!collectReverseDodgeInput(house,frame,now,candidateOnly))return false;
+  dispatchDodgeCalculation(house,frame,now,-1,-1,0,candidateOnly);
+ }
  sh->dodgeActive=0;for(int n=0;n<dodgeCount;++n)if(dodgeJobs[n].active)++sh->dodgeActive;
  return true;
 }

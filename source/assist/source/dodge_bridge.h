@@ -11,6 +11,8 @@ struct DodgeJob {
 };
 static DodgeJob dodgeJobs[512];static int dodgeCursor,dodgeJobCursor;static uint32_t dodgeSerial,dodgeTask;static bool dodgePending;
 struct DodgeThreatRef {uint32_t pointer,target;bool projectile;uint32_t id;};static DodgeThreatRef dodgeThreatRefs[8192];static int dodgeThreatCount;
+static dodgecompute::DiscoveryFrame dodgeDiscovery;
+static int dodgeRetryAt=-1;
 static bool collectDodgeThreats(){
  // Draining existing jobs after disable never consumes new threats.
  if(!dodgecompute::needsThreatDiscovery(runtimeDirectActions,sh->dodgeEnabled!=0)){dodgeThreatCount=0;return true;}
@@ -67,7 +69,7 @@ static void finishDodge(DodgeJob&j,bool cancelled=false){
  recordReceipt(j.receipt);j.active=false;
 }
 static void cancelDodge(uint32_t id){int n=dodgeIndex(id);if(n>=0){finishDodge(dodgeJobs[n],true);dodgeJobs[n]=dodgeJobs[--dodgeCount];}}
-static void resetDodgeControl(){dodgeCount=dodgeCursor=dodgeJobCursor=0;dodgePending=false;dodgeFrames.clear();dodgeApplied=sh?sh->dodgeComputed:0;if(sh)sh->dodgeActive=sh->dodgeIssued=0;}
+static void resetDodgeControl(){dodgeCount=dodgeCursor=dodgeJobCursor=0;dodgePending=false;dodgeDiscovery={};dodgeRetryAt=-1;dodgeFrames.clear();dodgeApplied=sh?sh->dodgeComputed:0;if(sh)sh->dodgeActive=sh->dodgeIssued=0;}
 static bool dodgeSource(uint32_t p,uint32_t house,const NativeRosterView* view=nullptr,int ordinal=0){
  if(!p||stickyOwns(p))return false;
  const auto* actor=view?nativeRosterBasic(*view,ordinal,BasicClass|BasicOwner):nullptr;
@@ -193,11 +195,12 @@ static void updateDodgeJobs(uint32_t house,int frame,DWORD now,bool candidateOnl
   ++n;
  }
 }
-static void applyDodgeResult(const dodgecompute::Result&r,uint32_t house,int frame,DWORD now,const dodgecompute::Input*source=nullptr,bool candidateOnly=false){
- if(indexedFrame!=frame||(!commandRosterReady()&&!candidateOnly))return;
+// Return the first unprocessed decision when the queue or budget is full.
+static int applyDodgeResult(const dodgecompute::Result&r,uint32_t house,int frame,DWORD now,const dodgecompute::Input*source=nullptr,bool candidateOnly=false,int first=0){
+ if(indexedFrame!=frame||(!commandRosterReady()&&!candidateOnly))return -1;
  const auto&input=source?*source:dodgeInput;
- if(r.match!=input.match||r.tick!=input.tick||r.frame!=input.frame||r.count!=input.count||r.count<0||r.count>dodgecompute::MaxSources)return;
- for(int n=0;n<r.count;++n){if(!freshness::valid(r.match,match,r.tick,r.frame,now,frame,freshness::Tactical)||snap.chat)break;
+ if(r.match!=input.match||r.tick!=input.tick||r.frame!=input.frame||r.count!=input.count||first<0||first>=r.count||r.count>dodgecompute::MaxSources)return -1;
+ for(int n=first;n<r.count;++n){if(!freshness::valid(r.match,match,r.tick,r.frame,now,frame,freshness::Tactical)||snap.chat)break;
   const auto&old=input.sources[n];uint32_t p=worldObjects.byId(old.id);int j=dodgeIndex(old.id);
   if(manualVersions.get(old.id)!=old.token||(p!=old.pointer&&(!candidateOnly||p))){cancelDodge(old.id);continue;}
   if(!p)continue;
@@ -210,7 +213,7 @@ static void applyDodgeResult(const dodgecompute::Result&r,uint32_t house,int fra
   dodgecompute::Source s{};dodgeObserve(p,house,s);auto liveDecision=dodgecompute::decide(s,now);auto d=r.decisions[n];
   if(s.token!=old.token||d.scatter!=liveDecision.scatter||d.release!=liveDecision.release)continue;
   if(d.scatter){
-   if(!planningRoom(4)||!outgoingRoom())break;
+   if(!planningRoom(4)||!outgoingRoom())return n;
    j=createDodge(s,now);if(j<0)continue;
    gateway::Receipt receipt;
    if(!nativeObjectEvent(get<int>(house+0x30),0x07,s.id,OrderAuthority::Local,&receipt))continue;
@@ -220,12 +223,20 @@ static void applyDodgeResult(const dodgecompute::Result&r,uint32_t house,int fra
   }else if(j<0&&(s.busy&&s.count))j=createDodge(s,now);
   if(j>=0){dodgeRemember(dodgeJobs[j],s,now);if(d.release)finishDodge(dodgeJobs[j]);}
  }
+ return -1;
 }
 // Both dodge modes use the same Host calculation/publication path. The third
 // retained cursor records the mode so an old async result cannot cross modes.
 static void dispatchDodgeCalculation(uint32_t house,int frame,DWORD now,int nextCursor,int nextJobCursor,int mode,bool candidateOnly=false){
  const auto&i=dodgeInput;if(!i.count)return;
- if(compute::inside(sh->computeApplied,compute::Dodge)){applyDodgeResult(dodgecompute::calculate(i),house,frame,now,nullptr,candidateOnly);return;}
+ if(compute::inside(sh->computeApplied,compute::Dodge)){
+  const auto result=dodgecompute::calculate(i);
+  if(runtimeDirectActions&&!candidateOnly&&mode==1){
+   dodgeResult=result;
+   dodgeRetryAt=applyDodgeResult(dodgeResult,house,frame,now);
+  }else applyDodgeResult(result,house,frame,now,nullptr,candidateOnly);
+  return;
+ }
  if(!externalInputFrame&&!candidateOnly)return;
  InterlockedIncrement(&sh->dodgeInputSeq);MemoryBarrier();sh->dodgeInput=i;
  dodgeTask=compute::nextTask(sh->dodgeTask);dodgeFrames.retain(dodgeTask,i,{nextCursor,nextJobCursor,mode});
@@ -286,27 +297,75 @@ static bool collectDodgeInput(uint32_t house,int frame,DWORD now,int&nextCursor,
  else {ObservationReadScope frameRead;if(!frameRead||!collect()||!frameRead.complete())return false;}
  dodgeInput=i;return true;
 }
+static int dodgeDiscoveryMode(){return sh->dodgeEnabled?(sh->dodgeMode==0?0:1):2;}
+static bool dodgeRetryReady(int mode){
+ if(mode==0)return reverseDodgeRetryCount&&outgoingRoom();
+ return mode==1&&dodgeRetryAt>=0&&planningRoom(4)&&outgoingRoom();
+}
+static bool dodgeIndexNeeded(uint32_t house,int frame,DWORD now){
+ if(!sh->dodgeEnabled&&!dodgeCount)return false;
+ const int mode=dodgeDiscoveryMode();
+ if(!runtimeDirectActions||!dodgeDiscovery.same(match,house,frame,mode,uint32_t(sh->featureConfigSeq)))return true;
+ if(!dodgeDiscovery.complete)return dodgeDiscovery.retryDue(now);
+ return dodgeRetryReady(mode);
+}
+static void updateDodgeActive(){
+ sh->dodgeActive=0;
+ for(int n=0;n<dodgeCount;++n)if(dodgeJobs[n].active)++sh->dodgeActive;
+}
 static bool dodgeControlTick(uint32_t house,int frame,DWORD now,bool candidateOnly=false){
- if(!sh->dodgeEnabled&&!dodgeCount){dodgePending=false;return false;}if(snap.chat||!simulationReady())return false;
+ if(!sh->dodgeEnabled&&!dodgeCount){dodgePending=false;dodgeDiscovery={};dodgeRetryAt=-1;return false;}
+ if(snap.chat||!simulationReady())return false;
+ const int mode=dodgeDiscoveryMode();
+ const bool native=runtimeDirectActions&&!candidateOnly;
+ if(native){
+  const uint32_t config=uint32_t(sh->featureConfigSeq);
+  if(dodgeDiscovery.same(match,house,frame,mode,config)){
+   if(dodgeDiscovery.complete){
+    if(!dodgeRetryReady(mode))return false;
+    if(mode==0)return reverseDodgeTick(house,frame,now,false,true);
+    dodgeRetryAt=applyDodgeResult(dodgeResult,house,frame,now,nullptr,false,dodgeRetryAt);
+    updateDodgeActive();
+    return true;
+   }
+   if(!dodgeDiscovery.retryDue(now))return false;
+  }else dodgeDiscovery={match,house,config,now,frame,mode};
+  dodgeDiscovery.attemptedAt=now;
+ }else dodgeDiscovery={};
+ dodgeRetryAt=-1;
  const bool outside=!compute::inside(sh->computeApplied,compute::Dodge);
- bool threatsCollected=false;auto collect=[&]{if(!threatsCollected)threatsCollected=collectDodgeThreats();return threatsCollected;};
+ bool threatsCollected=native&&dodgeDiscovery.threatsReady;
+ const auto collect=[&]{
+  if(!threatsCollected){
+   threatsCollected=collectDodgeThreats();
+   if(native)dodgeDiscovery.threatsReady=threatsCollected;
+  }
+  return threatsCollected;
+ };
  // Effect/lease maintenance is live even when no complete raw frame is ready.
  updateDodgeJobs(house,frame,now,candidateOnly);
  if(outside&&compute::newer(sh->dodgeComputed,dodgeApplied)){
   const uint32_t completed=sh->dodgeComputed;long seq=sh->dodgeResultSeq;
   if(!(seq&1)){MemoryBarrier();dodgeResult=sh->dodgeResult;MemoryBarrier();if(seq==sh->dodgeResultSeq&&completed==sh->dodgeComputed){
    const auto*source=dodgeFrames.find(completed);
-   const auto*c=dodgeFrames.cursors(completed);const int mode=sh->dodgeEnabled&&sh->dodgeMode==0?0:1;
-   if(!source||!c||(*c)[2]!=mode)dodgeApplied=completed;
-   else if(collect()){dodgeApplied=completed;applyDodgeResult(dodgeResult,house,frame,now,source,candidateOnly);if(mode){dodgeCursor=(*c)[0];dodgeJobCursor=(*c)[1];}}
+   const auto*c=dodgeFrames.cursors(completed);const int resultMode=dodgeDiscoveryMode()==0?0:1;
+   if(!source||!c||(*c)[2]!=resultMode)dodgeApplied=completed;
+   else if(collect()){dodgeApplied=completed;applyDodgeResult(dodgeResult,house,frame,now,source,candidateOnly);if(resultMode){dodgeCursor=(*c)[0];dodgeJobCursor=(*c)[1];}}
   }}
  }
- if(sh->dodgeEnabled&&sh->dodgeMode==0){if(!collect())return false;return reverseDodgeTick(house,frame,now,candidateOnly);}
+ if(dodgeDiscoveryMode()==0){
+  if(!collect())return false;
+  const bool complete=reverseDodgeTick(house,frame,now,candidateOnly);
+  if(native)dodgeDiscovery.complete=complete;
+  return complete;
+ }
  reverseWasEnabled=false;
  if(outside&&!externalInputFrame&&!candidateOnly)return false;
  int nextCursor=0,nextJobCursor=0;
  if(!collect()||!collectDodgeInput(house,frame,now,nextCursor,nextJobCursor))return false;
+ if(native)dodgeDiscovery.complete=true;
  if(!outside){dodgeCursor=nextCursor;dodgeJobCursor=nextJobCursor;}
- sh->dodgeActive=0;for(int n=0;n<dodgeCount;++n)if(dodgeJobs[n].active)++sh->dodgeActive;
- dispatchDodgeCalculation(house,frame,now,nextCursor,nextJobCursor,1,candidateOnly);return true;
+ dispatchDodgeCalculation(house,frame,now,nextCursor,nextJobCursor,1,candidateOnly);
+ updateDodgeActive();
+ return true;
 }

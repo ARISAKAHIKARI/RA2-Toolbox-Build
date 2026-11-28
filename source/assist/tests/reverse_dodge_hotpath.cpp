@@ -68,6 +68,7 @@ static void reset(int count=4){
  std::fill(memory.begin(),memory.end(),uint8_t(0));units.clear();members.clear();std::memset(reverseShots,0,sizeof reverseShots);
  ++worldFrame.key.serial;reverseMatch=match=1;reverseWasEnabled=false;dodgeThreatCount=dodgeCount=0;shared={};
  currentFrame=100;sampleReady=sampleComplete=actorAccept=sourceEnabled=queueReady=true;actorAttempts=continuations=observations=0;rosterVisits=readCount=0;
+ runtimeDirectActions=false;
  for(int n=0;n<count;++n){uint32_t p=Unit+uint32_t(n)*0x400;units.push_back(p);members.insert(p);set<uint32_t>(p+0x10,1000+uint32_t(n));set<int>(p+0x9C,(40+n)*256);set<int>(p+0xA0,40*256);}
 }
 static void addBullet(unsigned n,uint32_t target=Unit,uint32_t id=700){
@@ -110,6 +111,14 @@ int main(){
 #ifdef REVERSE_QUERY_BUDGET_GUARD
  reset();addBullet(0);queueReady=false;tick();check(!actorAttempts&&!reverseShot(Bullet,100,1000)->handled&&reverseShot(Bullet,100,1000)->frame==100,"full queue ran native placement or changed deadline");queueReady=true;tick(101);check(actorAttempts==1&&reverseShot(Bullet,101,1017)->handled,"pending movement did not recover after room returned");
  reset();addBullet(0);queueReady=false;tick();queueReady=true;tick(109);check(!actorAttempts&&reverseShot(Bullet,109,1153)->handled,"queue wait renewed original pending deadline");
+ reset(512);runtimeDirectActions=true;addBullet(0,Cell);queueReady=false;tick();
+ check(reverseDodgeRetryCount==1&&rosterVisits==512&&!actorAttempts,"blocked native shot did not retain its frame candidate");
+ const auto initialRosterVisits=rosterVisits;
+ check(!reverseDodgeTick(0x600000,100,1001,false,true)&&rosterVisits==initialRosterVisits,"full sender polled the whole native cohort");
+ queueReady=true;
+ check(reverseDodgeTick(0x600000,100,1002,false,true)&&actorAttempts==1&&
+       reverseDodgeRetryCount==0&&rosterVisits==initialRosterVisits&&continuations==1,
+       "same-frame retry did not reuse the observed reverse candidate");
  reset();addBullet(0);sampleReady=false;candidateAvailable=true;sampleWorldSource=&worldFrame;
  worldFrame.key.frame=100;worldFrame.key.tick=1100;currentFrame=107;
  check(reverseDodgeTick(0x600000,107,1212,true)&&actorAttempts==1&&dodgeInput.frame==100,

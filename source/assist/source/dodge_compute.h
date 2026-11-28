@@ -9,6 +9,15 @@ constexpr uint32_t RetentionMs=5000;
 // new threat. Legacy sample consumers keep their original completeness gates.
 constexpr bool needsThreatDiscovery(bool native,bool enabled){return !native||enabled;}
 constexpr bool needsSourceDiscovery(bool native,bool enabled,int threatCount){return !native||(enabled&&threatCount>0);}
+struct DiscoveryFrame {
+ uint32_t match=0,house=0,config=0,attemptedAt=0;
+ int frame=-1,mode=-1;
+ bool threatsReady=false,complete=false;
+ bool same(uint32_t currentMatch,uint32_t currentHouse,int currentFrame,int currentMode,uint32_t currentConfig)const{
+  return match==currentMatch&&house==currentHouse&&frame==currentFrame&&mode==currentMode&&config==currentConfig;
+ }
+ bool retryDue(uint32_t now)const{return uint32_t(now-attemptedAt)>=4;}
+};
 // Callback-local lookup for the raw projectile target / vehicle target and
 // destination. A sorted flat table avoids per-unit full threat traversals.
 // Merge two keys in original collection order so MaxThreats truncation and
