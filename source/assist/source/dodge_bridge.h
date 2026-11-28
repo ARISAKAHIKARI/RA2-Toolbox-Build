@@ -12,6 +12,8 @@ struct DodgeJob {
 static DodgeJob dodgeJobs[512];static int dodgeCursor,dodgeJobCursor;static uint32_t dodgeSerial,dodgeTask;static bool dodgePending;
 struct DodgeThreatRef {uint32_t pointer,target;bool projectile;uint32_t id;};static DodgeThreatRef dodgeThreatRefs[8192];static int dodgeThreatCount;
 static bool collectDodgeThreats(){
+ // Draining existing jobs after disable never consumes new threats.
+ if(!dodgecompute::needsThreatDiscovery(runtimeDirectActions,sh->dodgeEnabled!=0)){dodgeThreatCount=0;return true;}
  static DodgeThreatRef next[8192];int count=0;
  const auto collect=[&]()->bool{
  // BulletClass::Array and fields are checked against YRpp and native
@@ -241,6 +243,12 @@ static bool collectDodgeInput(uint32_t house,int frame,DWORD now,int&nextCursor,
   if(j.active&&(!runtimeDirectActions||worldObjects.byId(j.id)==j.pointer)&&get<uint32_t>(j.pointer+0x10)==j.id)dodgeObserve(j.pointer,house,i.sources[i.count++],index);
  }
  nextJobCursor=dodgeCount?(dodgeJobCursor+checkedJobs)%dodgeCount:0;
+ // A complete empty threat list cannot generate a new scatter decision.
+ // Keep active-job release/receipt observations above and retain the
+ // discovery cursor for the next real threat. No second full Techno walk.
+ if(!dodgecompute::needsSourceDiscovery(runtimeDirectActions,sh->dodgeEnabled!=0,dodgeThreatCount)){
+  nextCursor=dodgeCursor;return true;
+ }
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;int visited=0,checked=0;
  if(sh->dodgeEnabled)for(;visited<all.count&&i.count<dodgecompute::MaxSources&&checked<dodgecompute::MaxSources;++visited){uint32_t p=item(all,(dodgeCursor+visited)%all.count);if(!dodgeSource(p,house)||dodgeOwns(get<uint32_t>(p+0x10)))continue;++checked;
   dodgecompute::Source source{};dodgeObserve(p,house,source,index);if(source.count)i.sources[i.count++]=source;

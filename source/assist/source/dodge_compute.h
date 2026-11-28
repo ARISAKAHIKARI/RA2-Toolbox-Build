@@ -4,6 +4,11 @@
 namespace assist { namespace dodgecompute {
 constexpr int MaxSources=128,MaxThreats=128;
 constexpr uint32_t RetentionMs=5000;
+// Native observations are current and complete at the discovery boundary.
+// Existing jobs still require observation/receipt handling even without a
+// new threat. Legacy sample consumers keep their original completeness gates.
+constexpr bool needsThreatDiscovery(bool native,bool enabled){return !native||enabled;}
+constexpr bool needsSourceDiscovery(bool native,bool enabled,int threatCount){return !native||(enabled&&threatCount>0);}
 // Callback-local lookup for the raw projectile target / vehicle target and
 // destination. A sorted flat table avoids per-unit full threat traversals.
 // Merge two keys in original collection order so MaxThreats truncation and

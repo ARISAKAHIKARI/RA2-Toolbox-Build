@@ -22,6 +22,16 @@ static bool reverseDodgeTick(uint32_t h,int f,DWORD n,bool candidateOnly){++reve
 static void reset(int mode,bool internal){data={};sh=&data;data.dodgeMode=mode;data.computeApplied=internal?(1u<<compute::Dodge):0;externalInputFrame=readable=ready=true;reverseWasEnabled=dodgePending=false;dodgeCount=dodgeCursor=dodgeJobCursor=0;dodgeTask=dodgeApplied=notifies=applications=maintenance=reverseCalls=collections=candidateApplications=0;dodgeFrames.clear();sourceFrame=-1;snap.chat=false;}
 static void complete(){data.dodgeResult=dodgecompute::calculate(data.dodgeInput);data.dodgeComputed=data.dodgeTask;}
 int main(){unsigned cases=0;
+ // No-threat or disabled native discovery skips only the new-source walk.
+ // Host/legacy observations must still prove their original source scope.
+ for(bool native:{false,true})for(bool enabled:{false,true})for(int threats:{0,1,8192}){
+  assert(dodgecompute::needsThreatDiscovery(native,enabled)==(!native||enabled));
+  assert(dodgecompute::needsSourceDiscovery(native,enabled,threats)==(!native||(enabled&&threats>0)));
+  ++cases;
+ }
+ // A quiet native job still releases via the common calculator.
+ dodgecompute::Source quiet{};quiet.active=1;quiet.observed=1;quiet.frame=52;quiet.quietFrame=50;
+ assert(dodgecompute::decide(quiet,1000).release==1);
  dodgecompute::Source pending{};pending.frame=100;pending.active=1;pending.sentAt=1000;
  assert(!dodgecompute::decide(pending,6000).release);
  assert(dodgecompute::decide(pending,6001).release);

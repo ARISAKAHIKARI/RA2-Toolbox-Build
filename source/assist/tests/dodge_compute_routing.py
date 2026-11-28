@@ -8,6 +8,9 @@ def function(marker):
  start=s.index(marker);brace=s.index('{',start);end=brace+1;depth=1
  while depth:depth+=(s[end]=='{')-(s[end]=='}');end+=1
  return s[start:end]
+assert 'needsThreatDiscovery(runtimeDirectActions,sh->dodgeEnabled!=0)' in function('static bool collectDodgeThreats(')
+collector=function('static bool collectDodgeInput(')
+assert collector.index('nextJobCursor=dodgeCount?') < collector.index('needsSourceDiscovery(') < collector.index('Vec all{};')
 (out/'routing.h').write_text(function('static void dispatchDodgeCalculation(')+'\n'+function('static bool dodgeControlTick(')+'\n')
 r=subprocess.run(['g++','-std=c++17','-O2','-UNDEBUG','-I'+str(out),'-I'+str(here.parent/'source'),str(here/'dodge_compute_routing.cpp'),'-o',str(out/'routing')],capture_output=True,text=True);(out/'build.log').write_text(r.stdout+r.stderr);print(r.stdout+r.stderr,end='');r.check_returncode()
 r=subprocess.run([str(out/'routing')],capture_output=True,text=True,timeout=20);(out/'run.log').write_text(r.stdout+r.stderr);print(r.stdout+r.stderr,end='');r.check_returncode()
