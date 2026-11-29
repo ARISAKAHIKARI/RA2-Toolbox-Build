@@ -110,5 +110,11 @@ int main(){
  v.vehicleX=26*256;test(loading::freeToBoardPickup(r,v),"actual nearby carrier does not wait for exact rally");
  test(loading::retryInspectCount(1024,false)==64&&loading::retryInspectCount(1024,true)==4&&loading::retryInspectCount(3,false)==3,"bounded retry traversal");
  r=make();bad=Passenger+0x9C;v=sample(r);test(v.state==loading::ReservationState::Unknown&&!v.restricted,"missing bytes are not a confirmed restriction");
+ loading::RetryCompletion done;loading::Ledger<4> ledger;
+ test(!done.matches(1,100,ledger.revision),"no result before computation");
+ done.finish(1,100,ledger.revision,false);test(!done.matches(1,100,ledger.revision),"failed observation can retry in same frame");
+ done.finish(1,100,ledger.revision,true);test(done.matches(1,100,ledger.revision),"completed observation is reusable");
+ ledger.add(r);test(!done.matches(1,100,ledger.revision),"new reservation in same frame wakes service");
+ test(!done.matches(1,101,0),"new frame is independent");
  std::printf("PASS %d production boarding state-machine assertions (no live game)\n",checks);
 }

@@ -76,7 +76,7 @@ static void basicObservationTests(){
  assert(d->basic(vehicles,1,BasicClass|BasicOwner,out,fields)&&out.kind==2&&out.owner==2);
  assert(d->basic(ground,2,BasicClass|BasicOwner|BasicHealth,out,fields)&&out.hp==100);
  assert(classes==3&&owners==1&&health==1);
- owner=7;d->beginObservation();
+ owner=7;const auto priorEpoch=d->observationRevision();d->beginObservation();assert(priorEpoch!=d->observationRevision());
  assert(d->basic(ground,2,BasicOwner,out,fields)&&out.owner==7&&owners==2);
  assert(!d->basic(ground,3,BasicOwner,out,fields));
  d->invalidate();

@@ -201,14 +201,36 @@ static bool buildEntryPlanningIndex(NativeEntryPlanningIndex& index,uint32_t hou
  for(int n=0;n<rosterCount(directory,all);++n){
   const uint32_t p=rosterPointer(directory,all,n);
   if(!p)continue;
-  const int k=kind(p);
-  if((k!=1&&k!=2)||get<uint32_t>(p+0x21C)!=house)continue;
+  NativeRosterBasic basic{};
+  const bool cached=nativeRosterBasic(directory,n,BasicClass|BasicOwner,basic);
+  const int k=cached?basic.kind:kind(p);
+  if((k!=1&&k!=2)||(cached?basic.owner:get<uint32_t>(p+0x21C))!=house)continue;
+  int missions[3]{};if(!read(p+0xAC,missions,sizeof missions))return false;
+  auto enters=[](int m){return m==2||m==7||m==9;};
+  if(!enters(missions[0])&&!enters(missions[2]))continue;
   const uint32_t id=get<uint32_t>(p+0x10);
   if(!id)continue;
   const uint32_t target=clickView.entryDestination(p);
   if(target&&!index.add(target,p,id))return false;
  }
  index.seal();return true;
+}
+// Share the incoming destination index across pure native consumers within
+// the current observation epoch. No failed/partial build is published.
+// The existing native call/write and dispatcher boundaries retire this epoch.
+static const NativeEntryPlanningIndex* sharedEntryPlanning(uint32_t house){
+#ifdef ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE
+ static NativeEntryPlanningIndex index;
+ static uint32_t session=0,revision=0;static int frame=-1;
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return nullptr;
+ const uint32_t current=nativeRosterDirectory.observationRevision();
+ if(session==match&&frame==snap.frame&&revision==current&&index.ready(house))return &index;
+ if(!buildEntryPlanningIndex(index,house))return nullptr;
+ session=match;frame=snap.frame;revision=nativeRosterDirectory.observationRevision();
+ return &index;
+#else
+ return nullptr;
+#endif
 }
 #define ASSIST_ENTRY_PLANNING_BATCH 1
 static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* evidenceReady=nullptr,
@@ -253,6 +275,7 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
   }
   return true;
  };
+ if(runtimeDirectActions&&!planning)planning=sharedEntryPlanning(house);
  if(runtimeDirectActions&&planning&&planning->ready(house)){
   const auto range=planning->range(target);
   for(auto member=range.first;member!=range.last;++member){

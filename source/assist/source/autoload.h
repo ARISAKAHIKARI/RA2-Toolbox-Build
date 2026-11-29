@@ -295,11 +295,17 @@ template<class Compatible> int nearest(const Infantry&p,const Vehicle*v,int n,Co
   if((d<distance||(d==distance&&(best<0||v[i].id<v[best].id)))&&compatible(p,v[i])){best=i;distance=d;}
  }return best;
 }
+// Completion, not entry into a function, permits suppressing duplicate work.
+struct RetryCompletion {
+ uint32_t match=0,revision=0;int frame=-1;bool valid=false;
+ bool matches(uint32_t m,int f,uint32_t r)const{return valid&&match==m&&frame==f&&revision==r;}
+ void finish(uint32_t m,int f,uint32_t r,bool complete){if(complete){match=m;frame=f;revision=r;valid=true;}}
+};
 template<int N=MaxInfantry> struct Ledger {
- Reservation records[N]{};int count=0;
- void clear(){count=0;}
+ Reservation records[N]{};int count=0;uint32_t revision=0;
+ void clear(){count=0;++revision;}
  bool contains(uint32_t id)const{for(int i=0;i<count;++i)if(records[i].id==id)return true;return false;}
- bool add(const Reservation&r){if(count>=N||contains(r.id))return false;records[count++]=r;return true;}
- void erase(int i){if(i>=0&&i<count)records[i]=records[--count];}
+ bool add(const Reservation&r){if(count>=N||contains(r.id))return false;records[count++]=r;++revision;return true;}
+ void erase(int i){if(i>=0&&i<count){records[i]=records[--count];++revision;}}
 };
 } }

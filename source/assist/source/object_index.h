@@ -38,6 +38,7 @@ class NativeRosterDirectory {
  BasicSlot basics_[Capacity]{};
  uint32_t observationEpoch_=1;
 public:
+ uint32_t observationRevision()const{return observationEpoch_;}
  void beginObservation(){if(++observationEpoch_==0){for(auto&slot:basics_)slot.epoch=0;observationEpoch_=1;}}
  void invalidateCategories(){classified_=false;beginObservation();}
  void invalidate(){published_=false;invalidateCategories();}

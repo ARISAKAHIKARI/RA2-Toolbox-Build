@@ -511,12 +511,12 @@ static void cancelLoadingJobs(uint32_t p){
 }
 static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
  FaultPhase phase(runtimefault::LoadRetry);loadQueryFailed=false;const DWORD now=sampleClock(sh);
- static int processed[2]={-1,-1};static uint32_t processedMatch[2];
+ static loading::RetryCompletion processed[2];
  const int lane=candidateOnly?1:0;
- if((frame==processed[lane]&&match==processedMatch[lane])||
-    (candidateOnly&&frame==processed[0]&&match==processedMatch[0]))return;
- processed[lane]=frame;processedMatch[lane]=match;
  if(!loadLedger.count)return;
+ if(processed[lane].matches(match,frame,loadLedger.revision)||
+    (candidateOnly&&processed[0].matches(match,frame,loadLedger.revision)))return;
+ bool complete=true;
  if(!loadInterfaces()){
   // Missing gateway evidence is UNKNOWN. Keep same selected UID/manual token.
   snap.loadWaiting=loadLedger.count;return;
@@ -531,9 +531,10 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
   if(i>=loadLedger.count)i=0;auto&r=loadLedger.records[i];
   // A player order cancels the original AutoLoad permission.
   if(manualVersions.get(r.id)!=r.manualToken){finishLoadingReservation(r,match,frame,false);loadLedger.erase(i);continue;}
-  if(candidateOnly&&(!worldObjects.contains(r.object)||!worldObjects.contains(r.vehicle))){++i;continue;}
+  if(candidateOnly&&(!worldObjects.contains(r.object)||!worldObjects.contains(r.vehicle))){complete=false;++i;continue;}
   const auto view=loadingReservationView(r,house,frame);
   if(view.state==loading::ReservationState::Unknown){
+   if(!view.restricted)complete=false;
    // Unknown bytes do not prove a terminal state. A verified disabled actor,
    // however, must not reserve seats indefinitely without making progress.
    if(view.restricted&&(loading::boardingStalled(r,now)||loading::pickupCancelled(r,manualVersions.get(r.vehicleID),now))){
@@ -561,7 +562,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
     if(mobility==0){
      finishLoadingReservation(r,match,frame,false);++snap.loadUnassigned;loadLedger.erase(i);continue;
     }
-    ++i;continue;
+    complete=false;++i;continue;
    }
    if(r.meeting&&r.lastSent<0&&!incoming&&!loading::freeToBoardPickup(r,view)){
     if(candidateOnly){++i;continue;}
@@ -580,7 +581,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
    }
    if(candidateOnly){
     candidateProbed=true;
-    if(!candidateLoadAdmission(r.object,r.vehicle,r.id,house,r.slots)){++i;break;}
+    if(!candidateLoadAdmission(r.object,r.vehicle,r.id,house,r.slots)){complete=false;++i;break;}
    }
    if(canEnter(r.object,r.vehicle)){
     r.lastAttempt=frame;
@@ -609,6 +610,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
   if(candidateProbed)break;
  }
  cursor[lane]=loadLedger.count?i%loadLedger.count:0;
+ processed[lane].finish(match,frame,loadLedger.revision,complete);
  snap.loadWaiting=loadLedger.count;
 }
 
