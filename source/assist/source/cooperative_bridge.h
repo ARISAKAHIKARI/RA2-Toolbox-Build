@@ -309,7 +309,7 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
  }
  // AutoLoad's pending EventClass may not yet be represented by a native
  // destination. Avoid re-counting actors already in a cooperative reservation.
- for(int i=0;i<loadLedger.count;++i){const auto&r=loadLedger.records[i];
+ for(const auto&row:loadLedger.targetRows(targetID)){const auto&r=loadLedger.records[row.row];
   if(r.id==ignore||r.vehicleID!=targetID||r.vehicle!=target||r.slots<=0||
      manualVersions.get(r.id)!=r.manualToken||countedEntries.count(r.id))continue;
   uint32_t p=worldByID(r.id);
@@ -372,9 +372,12 @@ static bool candidateEntryCapacity(uint32_t target,uint32_t actor,uint32_t ignor
   if(!represented(roster.objects->byId(r.id)))reserved+=r.slots;
  }
  std::sort(sharedIDs.begin(),sharedIDs.begin()+sharedCount);
- for(int i=0;i<loadLedger.count;++i){
-  if((i&15)==0&&!withinBudget())return false;
-  const auto&r=loadLedger.records[i];
+ const auto targetRows=loadLedger.targetRows(targetID);
+ if(!withinBudget())return false;
+ int inspected=0;
+ for(const auto&row:targetRows){
+  if((inspected++&15)==0&&!withinBudget())return false;
+  const auto&r=loadLedger.records[row.row];
   if(r.id==ignore||r.vehicleID!=targetID||r.vehicle!=target||r.slots<=0||
      manualVersions.get(r.id)!=r.manualToken)continue;
   const uint32_t pointer=roster.objects->byId(r.id);
