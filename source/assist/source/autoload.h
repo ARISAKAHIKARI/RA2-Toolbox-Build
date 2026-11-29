@@ -46,18 +46,23 @@ public:
 // Changing epoch drops the cache without touching every slot on ordinary
 // native boundaries. Clear on epoch rewind/wrap as well as explicit reset.
 template<class T,unsigned N=128> class ObservationTypeValues {
- TypeValueCache<T,N> values_;
+ static_assert(N&&!(N&(N-1)),"power of two");
+ struct Slot{uint32_t epoch=0,type=0;T value{};};
+ Slot slots_[N]{};
  uint32_t epoch_=0;
+ static unsigned index(uint32_t key){key^=key>>16;key*=0x7feb352du;key^=key>>15;return key&(N-1);}
 public:
  template<class Read> bool read(uint32_t epoch,uint32_t type,T&out,Read reader){
   if(!epoch||!type)return false;
-  if(epoch_!=epoch){values_={};epoch_=epoch;}
-  if(values_.lookup(type,out))return true;
+  if(epoch<epoch_)clear();
+  epoch_=epoch;
+  auto&slot=slots_[index(type)];
+  if(slot.epoch==epoch&&slot.type==type){out=slot.value;return true;}
   T value{};
   if(!reader(type,value))return false;
-  values_.store(type,value);out=value;return true;
+  slot={epoch,type,value};out=value;return true;
  }
- void clear(){epoch_=0;values_={};}
+ void clear(){for(auto&slot:slots_)slot.epoch=0;epoch_=0;}
 };
 // A per-pass lookup, never a cross-frame permission cache. Preserve the
 // first matching carrier index, including duplicate/zero keys, exactly as
