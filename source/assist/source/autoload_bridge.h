@@ -533,11 +533,16 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
    if(knownCompatibleActor[j]||waitForMovingTransport(p,in.vehicles[j])){accepts[j]=true;break;}
   }
  if(loadQueryFailed)return -15;
+ // Only accepted carriers exclude a selected actor. Preserve first
+ // passenger UID/order and all counters, without scanning the lists per fact.
+ UniqueKeys<MaxVehicles> acceptedCarriers;
+ for(int j=0;j<in.nv;++j)if(accepts[j]||j<loadPickupCount)acceptedCarriers.insert(in.vehicles[j].object);
+ UniqueKeys<MaxInfantry> acceptedPassengers;
  for(int n=0;n<loadFactCount;++n){const auto&fact=loadSelectionFacts[n];const auto&p=fact.unit;if(!fact.candidate)continue;
-  bool carrier=false;for(int j=0;j<in.nv;++j)if((accepts[j]||j<loadPickupCount)&&in.vehicles[j].object==p.object)carrier=true;if(carrier)continue;
+  if(acceptedCarriers.contains(p.object))continue;
   ++snap.loadUnits;if(!p.id)continue;if(fact.waiting){++snap.loadWaiting;continue;}
   if(!p.slots||in.ns>=MaxInfantry){++snap.loadUnassigned;continue;}
-  bool duplicate=false;for(int j=0;j<in.ns;++j)if(in.soldiers[j].id==p.id)duplicate=true;if(duplicate)continue;
+  if(!acceptedPassengers.insert(p.id))continue;
   in.tokens[in.ns]=fact.token;in.soldiers[in.ns++]=p;
  }
  if(!in.nv){snap.loadUnassigned+=in.ns;return 1;}

@@ -94,6 +94,28 @@ public:
   return -1;
  }
 };
+// Per-pass nonzero keys, with exact equality on collisions. At most N
+// distinct keys are inserted; no heap allocation or quadratic duplicate scan.
+template<unsigned N>class UniqueKeys {
+ static_assert(N&&!(N&(N-1)),"power of two");
+ static constexpr unsigned Slots=N*2;
+ uint32_t keys_[Slots]{};
+ static unsigned hash(uint32_t key){key^=key>>16;key*=0x7feb352du;key^=key>>15;return key&(Slots-1);}
+public:
+ bool contains(uint32_t key)const{
+  if(!key)return false;unsigned at=hash(key);
+  for(unsigned n=0;n<Slots;++n,at=(at+1)&(Slots-1)){
+   if(keys_[at]==key)return true;if(!keys_[at])return false;
+  }return false;
+ }
+ bool insert(uint32_t key){
+  if(!key)return false;unsigned at=hash(key);
+  for(unsigned n=0;n<Slots;++n,at=(at+1)&(Slots-1)){
+   if(keys_[at]==key)return false;
+   if(!keys_[at]){keys_[at]=key;return true;}
+  }return false;
+ }
+};
 // One capacity batch for all carrier targets. The caller supplies the
 // current identity and destination observations; no result survives a native call.
 template<class Entry,class Identity,class Token,class Represented>

@@ -197,6 +197,12 @@ int main(){
   shared.clear();test(shared.read(1,22,out,reader)&&out==27&&reads==5,"explicit reset retires same-epoch facts");
   test(!shared.read(0,22,out,reader)&&reads==5,"invalid observation does not read or cache");
  }
+ {loading::UniqueKeys<1024> keys;
+  test(!keys.insert(0)&&!keys.contains(0),"zero UID is not a key");
+  for(uint32_t i=1;i<=1024;++i)test(keys.insert(i*8192+7),"unique selection UID");
+  for(uint32_t i=1;i<=1024;++i)test(keys.contains(i*8192+7)&&!keys.insert(i*8192+7),"colliding duplicate UID");
+  for(uint32_t i=1;i<=1024;++i)test(!keys.contains(i*8192+8),"missing UID does not alias");
+ }
  loading::RetryCompletion done;loading::Ledger<4> ledger;
  test(!done.matches(1,100,ledger.revision),"no result before computation");
  done.finish(1,100,ledger.revision,false);test(!done.matches(1,100,ledger.revision),"failed observation can retry in same frame");
