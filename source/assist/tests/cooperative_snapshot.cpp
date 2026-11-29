@@ -7,9 +7,9 @@
 #include <iostream>
 #include <map>
 int main(int argc,char**){
- using namespace assist;std::vector<uint8_t> memory(0xC00000);std::map<uint32_t,unsigned> coordinates;
+ using namespace assist;std::vector<uint8_t> memory(0xC00000);std::map<uint32_t,unsigned> coordinates,capacityReads;
  auto put=[&](uint32_t p,auto v){std::memcpy(memory.data()+p,&v,sizeof v);};
- auto read=[&](uint32_t p,void*out,size_t n){if(uint64_t(p)+n>memory.size())return false;if(n==4&&p>=0x100000&&p<0x300000&&(p&0x7ff)==0x9c)++coordinates[p];std::memcpy(out,memory.data()+p,n);return true;};
+ auto read=[&](uint32_t p,void*out,size_t n){if(uint64_t(p)+n>memory.size())return false;if(n==4&&p>=0x100000&&p<0x300000&&(p&0x7ff)==0x9c)++coordinates[p];if(n==4&&p>=0x100000&&p<0x300000&&(p&0x7ff)==0xE8)++capacityReads[p];std::memcpy(out,memory.data()+p,n);return true;};
  constexpr uint32_t house=0x10000,tt=0x50000,bt=0x52000,unit=0x60000,pointers=0x90000;
  put(0xA83D4C,house);put(0xA8ED84,100);put(0xA8E9A0,uint8_t(1));put(tt+0x380,3.);put(tt+0xD2E,uint8_t(1));put(bt+0x16AB,uint8_t(1));
  auto object=[&](uint32_t p,uint32_t vt,uint32_t type,uint32_t id){put(p,vt);put(p+0x10,id);put(p+(vt==0x7e3ebc?0x520:0x6c4),type);put(p+0x21c,house);put(p+0x6c,100);put(p+0x74,uint8_t(1));put(p+0x90,uint8_t(1));put(p+0x9c,25600);put(p+0xa0,25600);};
@@ -24,6 +24,6 @@ int main(int argc,char**){
  std::cout<<"1000 candidates: x-coordinate reads="<<total<<", maximum per candidate="<<maximum<<"; clicked-first and ID tie order preserved\n";
  // The optional benchmark switch measures the old reader without asserting
  // its read complexity; normal regression requires fixed per-object work.
- if(argc==1){assert(maximum<=5&&total<=5000);assert(quotaCalls==1);}
+ if(argc==1){assert(maximum<=5&&total<=5000);assert(quotaCalls==1);assert(capacityReads.size()==1000);for(auto c:capacityReads)assert(c.second==1);}
  auto assignments=cooperative::allocate(input);assert(assignments.size()==1&&assignments[0].target==1999);
 }

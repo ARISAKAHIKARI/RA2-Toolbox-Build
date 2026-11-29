@@ -60,7 +60,10 @@ public:
   if(out.maximum<=0||out.maximum>1024||out.used<0||!(out.limit>0&&out.limit<=128))return {};
   return out;
  }
- int entrySlots(uint32_t source,uint32_t target)const{auto c=capacity(target);if(!c.maximum)return 0;if(c.occupants||c.singleVehicle)return 1;uint32_t t=type(source,kind(source));return t?assist::loading::slots(get<double>(t+0x380)):0;}
+ // Reuse capacity only inside a single read-only observation, never across
+ // a native callback or event submission.
+ int entrySlots(uint32_t source,const EntryCapacity&c)const{if(!c.maximum)return 0;if(c.occupants||c.singleVehicle)return 1;uint32_t t=type(source,kind(source));return t?assist::loading::slots(get<double>(t+0x380)):0;}
+ int entrySlots(uint32_t source,uint32_t target)const{return entrySlots(source,capacity(target));}
  uint32_t entryDestination(uint32_t source)const{
   if(get<uint32_t>(source+0x11C)||get<uint32_t>(source+0x2E4))return 0;
   int mission=get<int>(source+0xAC,-1),queued=get<int>(source+0xB4,-1);bool entering=mission==7||queued==7,repairing=mission==9||queued==9;
@@ -73,12 +76,12 @@ public:
   if(get<uint32_t>(source+0x11C)==target)return true;
   return kind(target)==3&&get<uint8_t>(type(target,3)+0x16AB)&&get<uint32_t>(source+0x2E4)==target&&get<uint32_t>(target+0x2E4)==source;
  }
- bool entryCompatible(uint32_t source,uint32_t target,uint32_t house)const{
+ bool entryCompatible(uint32_t source,uint32_t target,uint32_t house,const EntryCapacity*observed=nullptr)const{
   int sk=kind(source),tk=kind(target);uint32_t st=type(source,sk),tt=type(target,tk),owner=get<uint32_t>(target+0x21C);
   if(source==target||!live(source)||!live(target)||!st||!tt||(sk!=1&&sk!=2)||get<uint8_t>(source+0x1C8)||get<uint32_t>(source+0x11C)||get<uint32_t>(source+0x2E4)||get<uint32_t>(source+0x21C)!=house)return false;
   if(!allied(owner,house)&&!(tk==3&&neutral(owner)&&get<uint8_t>(tt+0x157B)))return false;
   if(get<uint8_t>(source+0x134)||get<int>(source+0x94)==3||get<uint8_t>(source+0x84)||get<uint8_t>(source+0x8D))return false;
-  auto c=capacity(target);int slots=entrySlots(source,target);if(!c.maximum||!slots||slots>c.limit)return false;
+  auto c=observed?*observed:capacity(target);int slots=entrySlots(source,c);if(!c.maximum||!slots||slots>c.limit)return false;
   if(tk==3){if(c.occupants)return sk==1&&get<uint8_t>(st+0xEB4);
    if(get<uint8_t>(tt+0x16AB))return sk==2&&get<uint8_t>(st+0xD2E)&&!get<uint32_t>(target+0x2E4)&&!get<int>(target+0x114); // Empty bunker; radio contact alone is only a reservation.
    if(get<uint8_t>(tt+0x16A9))return sk==2;

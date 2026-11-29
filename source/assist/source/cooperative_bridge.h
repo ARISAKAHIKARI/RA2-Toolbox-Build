@@ -195,9 +195,9 @@ static bool buildEntryPlanningIndex(NativeEntryPlanningIndex& index,uint32_t hou
  index.begin(house);
  if(!runtimeDirectActions||!commandRosterReady())return false;
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
- const auto directory=nativeRosterView(all);
- for(int n=0;n<all.count;++n){
-  const uint32_t p=directory?directory.pointers[n]:item(all,n);
+ const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
+ for(int n=0;n<rosterCount(directory,all);++n){
+  const uint32_t p=rosterPointer(directory,all,n);
   if(!p)continue;
   const int k=kind(p);
   if((k!=1&&k!=2)||get<uint32_t>(p+0x21C)!=house)continue;
@@ -210,7 +210,7 @@ static bool buildEntryPlanningIndex(NativeEntryPlanningIndex& index,uint32_t hou
 }
 #define ASSIST_ENTRY_PLANNING_BATCH 1
 static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* evidenceReady=nullptr,
- const NativeEntryPlanningIndex* planning=nullptr){
+ const NativeEntryPlanningIndex* planning=nullptr,const external::EntryCapacity* observedCapacity=nullptr){
  // An incomplete frame is UNKNOWN, not a permanent capacity denial.
  if(evidenceReady)*evidenceReady=false;
  struct Candidate {uint32_t pointer,id;};static Candidate candidates[16384];
@@ -227,9 +227,9 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
  };
  const auto collectRoster=[&]()->bool{
   Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
-  const auto directory=nativeRosterView(all);
-  for(int n=0;n<all.count;++n){
-   const uint32_t p=directory?directory.pointers[n]:item(all,n);if(!p)continue;
+  const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
+  for(int n=0;n<rosterCount(directory,all);++n){
+   const uint32_t p=rosterPointer(directory,all,n);if(!p)continue;
    // The native lane has no callback/engine call between this prefilter
    // and the final capacity proof. An actor without Enter/Repair/Move in
    // either mission field cannot have an entry destination (GameView).
@@ -237,10 +237,10 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
    if(runtimeDirectActions){
     const int k=kind(p);if(k!=1&&k!=2)continue;
     if(get<uint32_t>(p+0x21C)!=house)continue;
-    int mission=0,queued=0;
-    if(read(p+0xAC,&mission,sizeof mission)&&read(p+0xB4,&queued,sizeof queued)){
+    int missions[3]{};
+    if(read(p+0xAC,missions,sizeof missions)){
      const auto entering=[](int m){return m==2||m==7||m==9;};
-     if(!entering(mission)&&!entering(queued))continue;
+     if(!entering(missions[0])&&!entering(missions[2]))continue;
     }
     // The final worldByID check still verifies the live UID.
     const uint32_t id=get<uint32_t>(p+0x10); // address reuse can preserve the roster pointer
@@ -267,7 +267,7 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
   if(!frameRead.complete())return 1024;
  }
  if(evidenceReady)*evidenceReady=true;
- int reserved=0;const auto capacity=clickView.capacity(target);const bool facility=capacity.singleVehicle;
+ int reserved=0;const auto capacity=observedCapacity?*observedCapacity:clickView.capacity(target);const bool facility=capacity.singleVehicle;
  for(int i=0;i<count;++i){
   const auto&candidate=candidates[i];const uint32_t p=candidate.pointer;
   if(worldByID(candidate.id)!=p||!own(p,house)||candidate.id==ignore||
@@ -275,7 +275,7 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
   if(facility&&clickView.radioLinked(target,p))continue;
   // Fixed-seat facilities have identical slot cost for every valid actor.
   // No native action runs during this pass; reuse the target's capacity.
-  const int slots=(capacity.occupants||facility)?(capacity.maximum?1:0):clickView.entrySlots(p,target);
+  const int slots=clickView.entrySlots(p,capacity);
   if(!slots)return 1024;
   reserved+=slots;if(reserved>=1024)return 1024;
  }
@@ -325,7 +325,7 @@ static bool candidateEntryCapacity(uint32_t target,uint32_t actor,uint32_t ignor
  if(!entrycohort::verify(read,[&](uint32_t at,void*out,size_t n){return worldFrameCandidate.read(at,out,n);},
   [&](uint32_t id){return roster.objects->byId(id);},roster.items,roster.count,members))return false;
  external::GameView<decltype(read)> current(read);
- capacity=current.capacity(target);slots=current.entrySlots(actor,target);reserved=0;
+ capacity=current.capacity(target);slots=current.entrySlots(actor,capacity);reserved=0;
  const uint32_t targetID=current.get<uint32_t>(target+0x10);
  auto represented=[&](uint32_t pointer){
   return pointer&&(current.get<uint32_t>(pointer+0x11C)==target||
@@ -338,7 +338,7 @@ static bool candidateEntryCapacity(uint32_t target,uint32_t actor,uint32_t ignor
   if((k!=1&&k!=2)||current.get<uint32_t>(pointer+0x21C)!=house||
      current.entryDestination(pointer)!=target)continue;
   if(capacity.singleVehicle&&current.radioLinked(target,pointer))continue;
-  const int seats=current.entrySlots(pointer,target);
+  const int seats=current.entrySlots(pointer,capacity);
   if(!seats)return false;
   reserved+=seats;
  }
@@ -391,11 +391,11 @@ static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t ho
    if(candidateEntry){
     if(!proof||!candidateEntryCapacity(t,p,o.id,house,c,slots,reserved))return -2;
    }else{
-    bool capacityEvidence=false;c=clickView.capacity(t);slots=clickView.entrySlots(p,t);
-    reserved=entryReserved(t,o.id,house,&capacityEvidence);
+    bool capacityEvidence=false;c=clickView.capacity(t);slots=clickView.entrySlots(p,c);
+    reserved=entryReserved(t,o.id,house,&capacityEvidence,nullptr,&c);
     if(!capacityEvidence)return -2;
    }
-   valid=featureObjectAllowed(featuretypes::EnterSource,p)&&featureObjectAllowed(featuretypes::EnterTarget,t)&&clickView.entryCompatible(p,t,house);
+   valid=featureObjectAllowed(featuretypes::EnterSource,p)&&featureObjectAllowed(featuretypes::EnterTarget,t)&&clickView.entryCompatible(p,t,house,&c);
    bool ownContact=c.singleVehicle&&clickView.entryDestination(p)==t&&clickView.radioLinked(t,p);
    valid=valid&&entryReservationCount<cooperative::MaxSources&&slots>0&&int64_t(c.used)-(ownContact?1:0)+reserved+slots<=c.maximum;
    if(valid){int action=call<int>(get<uint32_t>(get<uint32_t>(p)+0x74),p,t,true);bool bunker=kind(t)==3&&get<bool>(o.type+0x16AB);valid=action==3||action==11||(bunker&&(action==1||ownContact));
