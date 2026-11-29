@@ -35,7 +35,7 @@ struct Building{uint32_t pointer,type,id,house;int hp=50,maximum=100;bool repair
 static std::vector<Building> buildings;
 static uint32_t match=1,lastHouse=0x200000;
 static int currentFrame=0;static bool chat=false,externalInputFrame=false,queueAvailable=true;
-static unsigned buildingScans=0,notifications=0,queueAttempts=0,typeReads=0;static int perFrameBudget=64;
+static unsigned buildingScans=0,notifications=0,queueAttempts=0,typeReads=0,frameReads=0,chatReads=0;static int perFrameBudget=64;
 struct Queued{uint32_t id;int frame;};static std::vector<Queued> sent;
 static repairdelivery::Source repairOrders[8192];
 static int repairCount,repairAt,repairCursor;
@@ -103,7 +103,7 @@ static int kind(uint32_t p){if(sampleReadDepth)return get<bool>(p+0x74)?3:-1;aut
 static uint32_t typeOf(uint32_t p,int){if(sampleReadDepth)return get<uint32_t>(p+0x520);auto*b=byPointer(p);return b?b->type:0;}
 template<class T>static T get(uint32_t at){
  if(sampleReadDepth){T out{};readWorldSample(at,&out,sizeof out);return out;}
- if(at==0xA8ED84)return T(currentFrame);if(at==0xA8BC60+25)return T(chat);if(at==lastHouse+0x30)return T(0);
+ if(at==0xA8ED84){++frameReads;return T(currentFrame);}if(at==0xA8BC60+25){++chatReads;return T(chat);}if(at==lastHouse+0x30)return T(0);
  for(const auto&b:buildings){if(at==b.pointer+0x10)return T(b.id);if(at==b.pointer+0x6C)return T(b.hp);if(at==b.pointer+0x6E8)return T(b.repairing);if(at==b.type+0xA0)return T(b.maximum);if(at==b.type+0x157A)return T(b.repairable);}
  throw std::runtime_error("unexpected read");
 }
@@ -146,7 +146,7 @@ static unsigned checks=0,failed=0,cases=0;static bool regressionOnly=false;
 static void expect(bool condition,const char*name){++checks;if(!condition)throw std::runtime_error(name);}
 static void setup(bool automatic=true,bool internal=true,unsigned count=1){
  shared={};snap={};sh=&shared;sh->flags=automatic?AutoRepair:0;sh->computeApplied=internal?compute::Default:0;
- ++match;lastHouse=0x200000;currentFrame=0;chat=externalInputFrame=false;queueAvailable=true;perFrameBudget=64;buildingScans=notifications=queueAttempts=typeReads=0;sent.clear();buildings.clear();
+ ++match;lastHouse=0x200000;currentFrame=0;chat=externalInputFrame=false;queueAvailable=true;perFrameBudget=64;buildingScans=notifications=queueAttempts=typeReads=frameReads=chatReads=0;sent.clear();buildings.clear();
  for(unsigned i=0;i<count;++i)buildings.push_back({0x300000+i*0x10000,0x800000+i*0x10000,100+i,lastHouse});
  resetRepairBatch();manualRepairPending=manualRepairNeedsInput=pendingAckReady=false;manualRepairStarted=pendingAck=0;autoWas=false;lastAuto=0;pendingRepairs.clear();manualVersions.clear();missingCandidateId=0;
  worldFrameReady=false;indexedFrame=-1;runtimeDemandOverflow=false;runtimeDemandBufferPrepared=false;workerRoster.invalidate();workerRosterScratch.clear();sampleAvailable=true;sampleReadDepth=0;sampleReadComplete=true;missingSamplePage=missingLiveRead=0;indexedFrame=-1;featureConfig={};repairFilterKnown=true;runtimeDemandBits.fill(0);runtimeWorldDemands.clear();
@@ -157,6 +157,13 @@ static WorkerResult calculate(){return {sh->repairTask,compute::repair(sh->repai
 static void deliver(const WorkerResult&r){++sh->repairResultSeq;sh->repairResult=r.value;sh->repairComputed=r.task;++sh->repairResultSeq;}
 template<class F>static void run(const char*name,bool regression,F fn){if(regressionOnly&&!regression)return;const unsigned before=checks;++cases;try{fn();std::printf("CASE\t%s\tPASS\t%u\n",name,checks-before);}catch(const std::exception&e){++failed;std::printf("CASE\t%s\tFAIL\t%u\t%s\n",name,checks-before,e.what());}}
 int main(int argc,char**argv){regressionOnly=argc>1&&std::string(argv[1])=="--regression-only";
+ run("idle_repair_no_native_reads_first_enable_immediate",false,[]{
+  setup(false,true);
+  for(int n=0;n<100;++n)repairTick(lastHouse,1000+n,false);
+  expect(frameReads==0&&chatReads==0&&buildingScans==0&&sent.empty(),"idle repair touches no live frame or chat fields");
+  sh->flags=AutoRepair;tick(1100,1);
+  expect(sent.size()==1&&autoWas,"first callback after enable executes immediately");
+ });
  run("shared_building_type_metadata_per_collection_only",false,[]{
   setup(true,true,32);
   for(auto&building:buildings)building.type=buildings.front().type;

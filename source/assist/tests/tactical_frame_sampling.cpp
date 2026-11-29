@@ -2,6 +2,7 @@
 // Memory/native seams are synthetic; no original game or Windows is executed.
 #include "protocol.h"
 #include "object_index.h"
+#include "autoload.h"
 #include "ore_queue.h"
 #include "native_orders.h"
 #include "unload_followup_state.h"

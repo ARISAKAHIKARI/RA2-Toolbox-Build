@@ -1867,10 +1867,15 @@ static RepairAdmission checkedRepairAdmission(const repairdelivery::Source&sourc
    RepairAdmission::Issue:RepairAdmission::Skip;
 }
 static void repairTick(uint32_t house,DWORD now,bool localCandidate){
- const int frame=get<int>(0xA8ED84);
- const bool currentRoster=indexedFrame==frame&&commandRosterReady();
  const bool automatic=(sh->flags&AutoRepair)!=0;
  snap.autoRepair=automatic;
+ // Quiescent disabled repair has no native observation or budget work.
+ // Keep transitions, manual intake and already queued toggles on the old
+ // path; the current flag/request is inspected on every callback.
+ if(!automatic&&!autoWas&&!manualRepairPending&&!manualRepairNeedsInput&&
+    !repairCalculationPending&&repairAt>=repairCount&&!pendingRepairs.count)return;
+ const int frame=get<int>(0xA8ED84);
+ const bool currentRoster=indexedFrame==frame&&commandRosterReady();
  if(manualRepairPending&&DWORD(now-manualRepairStarted)>3000){
   resetRepairBatch();manualRepairPending=manualRepairNeedsInput=false;
  }
