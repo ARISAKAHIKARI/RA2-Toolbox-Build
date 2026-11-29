@@ -351,20 +351,28 @@ public:
   const Row* begin()const{return first;}const Row* end()const{return last;}
  };
 private:
- Row rows_[N]{};
- int indexedCount_=-1;
-public:
- void invalidate(){indexedCount_=-1;}
- template<class Entry> Range range(const Entry* entries,int count,uint32_t target){
-  if(count<0||count>N)return {rows_,rows_};
-  if(indexedCount_!=count){
-   for(int i=0;i<count;++i)rows_[i]={entries[i].target,i};
-   std::sort(rows_,rows_+count,[](const Row&a,const Row&b){return a.target<b.target||(a.target==b.target&&a.row<b.row);});
-   indexedCount_=count;
+ Row rows_[N]{},actors_[N]{};
+ int indexedCount_=-1,actorCount_=-1;
+ template<class Entry,class Key> static Range find(Row* rows,int& indexed,const Entry* entries,int count,uint32_t key,Key entryKey){
+  if(count<0||count>N)return {rows,rows};
+  if(indexed!=count){
+   for(int i=0;i<count;++i)rows[i]={entryKey(entries[i]),i};
+   std::sort(rows,rows+count,[](const Row&a,const Row&b){return a.target<b.target||(a.target==b.target&&a.row<b.row);});
+   indexed=count;
   }
-  const auto first=std::lower_bound(rows_,rows_+count,target,[](const Row&a,uint32_t t){return a.target<t;});
-  const auto last=std::upper_bound(first,rows_+count,target,[](uint32_t t,const Row&a){return t<a.target;});
+  const auto first=std::lower_bound(rows,rows+count,key,[](const Row&a,uint32_t t){return a.target<t;});
+  const auto last=std::upper_bound(first,rows+count,key,[](uint32_t t,const Row&a){return t<a.target;});
   return {first,last};
+ }
+public:
+ void invalidate(){indexedCount_=actorCount_=-1;}
+ template<class Entry> Range range(const Entry* entries,int count,uint32_t target){
+  return find(rows_,indexedCount_,entries,count,target,[](const Entry&e){return e.target;});
+ }
+ // Keep actor lookups separate and lazy: one crowded target must not make
+ // each actor/target candidate scan all the other reservations at that target.
+ template<class Entry> Range actorRange(const Entry* entries,int count,uint32_t id){
+  return find(actors_,actorCount_,entries,count,id,[](const Entry&e){return e.id;});
  }
 };
 template<int N=MaxInfantry> struct Ledger {

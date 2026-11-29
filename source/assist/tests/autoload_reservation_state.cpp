@@ -150,10 +150,15 @@ int main(){
   loading::EntryReservationRows<4> index;
   auto rows=index.range(entries,3,22);
   test(rows.last-rows.first==2&&rows.first[0].row==0&&rows.first[1].row==2,"shared entry index preserves order");
+  auto actorRows=index.actorRange(entries,3,3);
+  test(actorRows.last-actorRows.first==1&&actorRows.first->row==2,"shared actor index finds exact actor on crowded target");
   entries[0].slots=8;rows=index.range(entries,3,22);
   test(entries[rows.first->row].slots==8,"shared entry facts remain live");
   entries[0]=entries[2];entries[2]={33,4,1};index.invalidate();
   rows=index.range(entries,3,22);test(rows.last-rows.first==1&&entries[rows.first->row].id==3,"same-count replacement invalidates entry index");
+  actorRows=index.actorRange(entries,3,3);
+  test(actorRows.last-actorRows.first==1&&actorRows.first->row==0,"same-count replacement updates actor row");
+  actorRows=index.actorRange(entries,3,1);test(actorRows.first==actorRows.last,"removed actor not retained");
   rows=index.range(entries,0,22);test(rows.first==rows.last,"empty entry table has no members");
  }
  loading::RetryCompletion done;loading::Ledger<4> ledger;

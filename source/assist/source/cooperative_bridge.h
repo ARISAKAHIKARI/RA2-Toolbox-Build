@@ -177,8 +177,8 @@ static void clickHooksTick(uint32_t flags){sh->clickHookStatus=(flags&SpecialCli
 // Cross-feature seat reservations are read-only and never grant permission
 // to issue a native order: live UID, token and capacity are checked again.
 static bool cooperativePendingActor(uint32_t id){
- for(int i=0;i<entryReservationCount;++i)
-  if(entryReservations[i].id==id&&manualVersions.get(id)==entryReservations[i].token)return true;
+ for(const auto&row:entryReservationIndex.actorRange(entryReservations,entryReservationCount,id))
+  if(entryReservations[row.row].id==id&&manualVersions.get(id)==entryReservations[row.row].token)return true;
  return false;
 }
 static void cooperativePendingActors(std::unordered_set<uint32_t>&out){

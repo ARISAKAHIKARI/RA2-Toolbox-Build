@@ -191,7 +191,7 @@ static int moPendingEntry(const MoActor&a,const MoTarget&t,const external::Entry
  // not once per candidate pair; only an actor replacing its own reservation
  // needs the existing exact ignore-ID query.
  if(clickView.entryDestination(a.pointer)==t.pointer)return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
- for(const auto&row:entryReservationIndex.range(entryReservations,entryReservationCount,t.id))if(entryReservations[row.row].id==a.id&&entryReservations[row.row].target==t.id)return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
+ for(const auto&row:entryReservationIndex.actorRange(entryReservations,entryReservationCount,a.id))if(entryReservations[row.row].id==a.id&&entryReservations[row.row].target==t.id)return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
  return t.pending;
 }
 static bool moAssign(int actor,int target,bool commit,moorders::PairMissionCache&missions,int*missionOut=nullptr){
@@ -273,7 +273,8 @@ static bool moGraphCommitReady(){
 }
 static bool moEntryReservationRoom(uint32_t actor){
  if(entryReservationCount<cooperative::MaxSources)return true;
- for(int i=0;i<entryReservationCount;++i)if(entryReservations[i].id==actor)return true;return false;
+ const auto rows=entryReservationIndex.actorRange(entryReservations,entryReservationCount,actor);
+ return rows.first!=rows.last;
 }
 static bool moQueuedCurrent(const MoQueued&q){
  return moActorValid(q.actor)&&worldByID(q.target)==q.targetPointer&&
