@@ -258,7 +258,7 @@ class Panel {
    const auto hit=panelmetrics::modeHit(x,y,bx,modeTop,showUnitModes(),showMagModes());
    if(!right&&modeReady_){
     if(hit.row==0&&hit.index>0&&unitChanged_)unitChanged_(hit.index);
-    else if(hit.row==1&&hit.index>=0&&magnetronChanged_&&hit.index!=magnetronMode_)magnetronChanged_(hit.index);
+    else if(hit.row==1&&hit.index>=0&&magnetronChanged_)magnetronChanged_(hit.index);
    }
    return; // Gaps/disabled buttons never leak into pagination or grid.
   }
