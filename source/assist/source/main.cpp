@@ -558,6 +558,14 @@ static void logSamplingHealth(DWORD now){
   L" hostReaderScope=externalReader-only"+ 
   L" starved="+std::to_wstring(summary.starved)+
   L" reasonBreakdown=sampling-work");
+ // Attribute the same physical RPM totals to disjoint acquisition paths.
+ // This is diagnostic only; no additional read or game-thread request.
+ {static decltype(externalReader.remoteBySource) previous{};
+  const wchar_t*names[]={L"visual",L"pageFill",L"prefetch",L"fresh",L"explicitLive"};
+  std::wstring line=L"sampling-rpm-sources pid="+std::to_wstring(pid)+L" match="+std::to_wstring(input.match)+L" windowMs="+std::to_wstring(summary.periodMs);
+  for(unsigned i=0;i<unsigned(external::RemoteReadSource::Count);++i){const auto&v=externalReader.remoteBySource[i];const auto&p=previous[i];
+   line+=L" "+std::wstring(names[i])+L"Calls="+std::to_wstring(externalReset?0:v.calls-p.calls)+L" "+names[i]+L"Bytes="+std::to_wstring(externalReset?0:v.bytes-p.bytes)+L" "+names[i]+L"Failures="+std::to_wstring(externalReset?0:v.failures-p.failures);}
+  previous=externalReader.remoteBySource;autolog::write(line+L" scope=externalReader-only");}
  // Version 112: detailed failure reasons and worker throughput, again only
  // in the five-second Host summary. Counters can change independently while
  // the x86 worker is running, so deltas are approximate diagnostic evidence.

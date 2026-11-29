@@ -575,7 +575,9 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
  int i=cursor[lane];
  int budgeted=loading::retryInspectCount(loadLedger.count,candidateOnly);
  while(budgeted--&&loadLedger.count){
-  if(i>=loadLedger.count)i=0;auto&r=loadLedger.records[i];
+  // Do not wrap and inspect the same surviving reservation twice after
+  // swap-erasing boarded passengers. The next tick resumes at the start.
+  if(i>=loadLedger.count)break;auto&r=loadLedger.records[i];
   // A player order cancels the original AutoLoad permission.
   if(manualVersions.get(r.id)!=r.manualToken){finishLoadingReservation(r,match,frame,false);loadLedger.erase(i);continue;}
   if(candidateOnly&&(!worldObjects.contains(r.object)||!worldObjects.contains(r.vehicle))){complete=false;++i;continue;}
@@ -612,12 +614,13 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
     complete=false;++i;continue;
    }
    if(r.meeting&&r.lastSent<0&&!incoming){
-    if(candidateOnly){complete=false;++i;continue;}
     if(!r.meetingAddress&&!loading::freeToBoardPickup(r,view)){
+     if(candidateOnly){complete=false;++i;continue;}
      if(startPickupRally(house,r,view,now)){--budget;++i;continue;}
      if(r.meeting){++i;continue;}
     }
     if(r.meetingAddress&&pickupVehicleApproaching(r,view,now)){
+     if(candidateOnly){complete=false;++i;continue;}
      if(!r.stationaryPickup&&!r.approachAttempted&&pickupApproach(house,r,now)){--budget;r.retryAfterAt=now+loading::FirstRetryMs;}
      ++i;continue;
     }
