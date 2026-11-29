@@ -55,6 +55,14 @@ static loading::ReservationView sample(const loading::Reservation&r,int frame=10
   [](uint32_t p){return present.count(p)!=0;},allowed);
 }
 int main(){
+ {loading::Vehicle vehicles[2]{};vehicles[0].object=Carrier;vehicles[0].id=22;vehicles[1].object=Other;vehicles[1].id=33;
+  loading::Reservation jobs[5]{};for(auto&job:jobs){job.vehicle=Carrier;job.vehicleID=22;job.pickup=true;}
+  jobs[0].meeting=1001;jobs[1].vehicle=Other;jobs[1].vehicleID=33;jobs[2].pickup=false;jobs[3].approachAddress=Other;jobs[4].vehicleID=99;
+  const loading::PickupGroups groups(vehicles,2,jobs,5,1);
+  test(groups.first[0]==3&&groups.next[3]==-1&&groups.first[1]==1&&groups.next[1]==-1,"rally groups exclude prior, non-pickup and stale carrier identity");
+  loading::PickupOccupancy occupied(jobs,5,true);test(occupied.occupied(1001,0)&&occupied.occupied(2002,Other)&&!occupied.occupied(2002,Carrier),"separate meeting and approach reservations");
+  occupied.meetings.insert(2002);test(occupied.occupied(2002,Carrier),"later carrier observes earlier reserved meeting");
+ }
  test(loading::enterDestination(7,-1,Other,Carrier,0)==Carrier,"active Enter ignores drained queued Move target");
  test(loading::enterDestination(2,7,Carrier,Other,0)==Carrier,"queued Enter prefers queued carrier");
  test(loading::enterDestination(7,-1,Other,0,Carrier)==Carrier,"active Enter can use live target");

@@ -137,24 +137,25 @@ static bool pickupMove(uint32_t house,uint32_t id,uint32_t actor,uint32_t token,
  return submitProvenMission(house,id,2,0,cell,11,taskarbiter::Owner::AutoLoad,proof);
 }
 static void planPickupRallies(uint32_t house,const loading::Vehicle*vehicles,int prior){
+ const loading::PickupGroups groups(vehicles,loadPickupCount,loadLedger.records,loadLedger.count,prior);
+ loading::PickupOccupancy occupied(loadLedger.records,loadLedger.count,false);
  for(int j=0;j<loadPickupCount;++j){
+  if(groups.first[j]<0)continue;
   const auto&v=vehicles[j];int x[loading::MaxInfantry],y[loading::MaxInfantry],count=0;
   const uint32_t token=loadPickupTokens[j];
   if(worldByID(v.id)!=v.object||!loadingObject(v.object,house,2)||manualVersions.get(v.id)!=token)continue;
-  for(int n=prior;n<loadLedger.count;++n){const auto&r=loadLedger.records[n];
-   if(r.pickup&&r.vehicle==v.object){x[count]=r.x;y[count++]=r.y;}
-  }
+  for(int n=groups.first[j];n>=0;n=groups.next[n]){const auto&r=loadLedger.records[n];x[count]=r.x;y[count++]=r.y;}
   if(!count)continue;
   const int vx=get<int>(v.object+0x9C),vy=get<int>(v.object+0xA0);
   const PickupWalk walk(v.object,vx,vy);
   const uint32_t meeting=loading::meetingCell(vx,vy,x,y,count,loading::moving(loadingObservation(v.object)),[&](int tx,int ty){
    const uint32_t key=uint32_t(ty*1000+tx);
-   for(int n=0;n<loadLedger.count;++n)if(loadLedger.records[n].meeting==key)return false;
+   if(occupied.meetings.count(key))return false;
    return walk(tx,ty)!=0;
   },loadVehicleOnly);
   if(!meeting)continue;
-  for(int n=prior;n<loadLedger.count;++n)if(loadLedger.records[n].pickup&&loadLedger.records[n].vehicle==v.object)
-   loadLedger.records[n].meeting=meeting;
+  occupied.meetings.insert(meeting);
+  for(int n=groups.first[j];n>=0;n=groups.next[n])loadLedger.records[n].meeting=meeting;
  }
 }
 static bool startPickupRally(uint32_t house,loading::Reservation&r,const loading::ReservationView&view,DWORD now){
@@ -186,12 +187,11 @@ static bool pickupApproach(uint32_t house,loading::Reservation&r,DWORD now){
   if(a.distance!=b.distance)return a.distance<b.distance;
   return a.y!=b.y?a.y<b.y:a.x<b.x;
  });
+ const loading::PickupOccupancy occupied(loadLedger.records,loadLedger.count,true);
  for(int i=0;i<count;++i){
   const auto&point=cells[i];const uint32_t key=uint32_t(point.y*1000+point.x),cell=readMapCell(point.x,point.y);
   if(!cell)continue;
-  bool occupied=false;
-  for(int n=0;n<loadLedger.count;++n)if(loadLedger.records[n].meeting==key||loadLedger.records[n].approachAddress==cell){occupied=true;break;}
-  if(occupied||!walk(point.x,point.y))continue;
+  if(occupied.occupied(key,cell)||!walk(point.x,point.y))continue;
   if(!pickupMove(house,r.id,r.object,r.manualToken,key)){r.retryAfterAt=now+loading::RetryBackoffMs;return false;}
   r.approachAttempted=true;
   r.approachAddress=cell;return true;

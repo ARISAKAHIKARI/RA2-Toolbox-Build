@@ -77,6 +77,31 @@ struct Reservation {uint32_t object,id,vehicle,vehicleID;int slots,frame;int las
  bool pickup=false,stationaryPickup=false,approachAttempted=false;
  uint32_t pickupAt=0,vehicleManual=0,meeting=0,meetingAddress=0,meetingAt=0,approachAddress=0;
 };
+// A frozen planning-pass index of reservation rows by carrier. Preserve
+// ledger order and exclude rows from earlier requests. It owns no live facts.
+struct PickupGroups {
+ int first[MaxVehicles],next[MaxInfantry];
+ PickupGroups(const Vehicle* vehicles,int nv,const Reservation* jobs,int count,int prior){
+  std::fill_n(first,MaxVehicles,-1);std::fill_n(next,MaxInfantry,-1);
+  const VehicleLookup byPointer(vehicles,nv);
+  for(int n=std::min(count,MaxInfantry)-1;n>=std::max(0,prior);--n){
+   const auto&r=jobs[n];if(!r.pickup)continue;
+   const int j=byPointer.find(r.vehicle);if(j<0||vehicles[j].id!=r.vehicleID)continue;
+   next[n]=first[j];first[j]=n;
+  }
+ }
+};
+// The index is built from the current ledger, not cached across native calls
+// or ledger compaction. Cell keys and native addresses have separate domains.
+struct PickupOccupancy {
+ std::unordered_set<uint32_t> meetings,approaches;
+ PickupOccupancy(const Reservation* jobs,int count,bool includeApproaches){
+  meetings.reserve(count);if(includeApproaches)approaches.reserve(count);
+  for(int i=0;i<count;++i){const auto&r=jobs[i];if(r.meeting)meetings.insert(r.meeting);
+   if(includeApproaches&&r.approachAddress)approaches.insert(r.approachAddress);}
+ }
+ bool occupied(uint32_t key,uint32_t address)const{return meetings.count(key)||approaches.count(address);}
+};
 inline bool boardingStalled(const Reservation&r,uint32_t now){
  // Pickup has its own arrival window until the first Enter is issued.
  return (r.lastSent>=0||!r.pickup)&&elapsed(now,r.progressAt,BoardingStallMs);
