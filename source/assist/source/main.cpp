@@ -2296,9 +2296,30 @@ static void paint(){
  if(unitPanelEnabled&&externalData&&externalSourceConfirmed&&selectionModel.match==externalData->match&&
     selectionModel.frame==externalData->frame&&snap.width>0&&snap.height>0&&
     mapClip.w>0&&mapClip.h>0){
-  const int screenX=origin.x+2;
-  const int screenBottom=origin.y+int(r.bottom)-2;
-  const int available=std::max(0,int(r.right)-4);
+  // Anchor to the native tactical area, not the full client rectangle:
+  // the latter includes the bottom command toolbar and sidebar.
+  auto panelClip=mapClip;int nativeRect[4]{};
+  if(!viewportTransform.active){
+   if(externalReader.readFresh(0x886FA0,nativeRect,sizeof nativeRect)&&nativeRect[0]>=0&&nativeRect[1]>=0&&nativeRect[2]>0&&nativeRect[3]>0&&int64_t(nativeRect[0])+nativeRect[2]<=r.right&&int64_t(nativeRect[1])+nativeRect[3]<=r.bottom)
+    panelClip={nativeRect[0],nativeRect[1],nativeRect[2],nativeRect[3]};
+   else panelClip.h=std::max(0,panelClip.h-32);
+  }
+  const int screenX=origin.x+panelClip.x+2;
+  const int screenBottom=origin.y+std::min(int(r.bottom)-2,panelClip.y+panelClip.h-2);
+  const int available=std::max(0,panelClip.w-4);
+  // Only a homogeneous selection of Magnetrons exposes this global mode
+  // selector. Cache Type ID discovery outside the paint-time file resolver.
+  static uint32_t modePid=0,modeMatch=0,modeType=0;static bool modeKnown=false,isMagnetron=false;
+  const uint32_t selectedType=selectionModel.groupCount==1?selectionModel.groups[0].type:0;
+  if(modePid!=pid||modeMatch!=selectionModel.match||modeType!=selectedType){modePid=pid;modeMatch=selectionModel.match;modeType=selectedType;modeKnown=false;isMagnetron=false;}
+  if(!modeKnown&&selectedType>=0x10000){char id[5]{};if(externalReader.readLive(selectedType+0x24,id,sizeof id)){modeKnown=true;isMagnetron=std::memcmp(id,"TELE",5)==0;}}
+  const int mode=extra.magnetronDrop?2:extra.magnetronGlobal?1:0;
+  unitpanelhost::panel.magnetronMode(isMagnetron?mode:-1,[](int next){
+   if(!enabled||!foregroundGame()||snap.chat)return;
+   extra.magnetronGlobal=next==1;extra.magnetronDrop=next==2;
+   {ControlUpdate guard;SendDlgItemMessageW(ui,9042,BM_SETCHECK,extra.magnetronGlobal?BST_CHECKED:BST_UNCHECKED,0);SendDlgItemMessageW(ui,899,BM_SETCHECK,extra.magnetronDrop?BST_CHECKED:BST_UNCHECKED,0);}
+   changedSetting();syncAdditional();wakeGame();
+  });
   unitpanelhost::panel.refreshCameos(selectionModel,
    [](uint32_t at,void*out,size_t n){return externalReader.readLive(at,out,n);},
    [](um::Type&t){gameassets::resolveCameo(t);},

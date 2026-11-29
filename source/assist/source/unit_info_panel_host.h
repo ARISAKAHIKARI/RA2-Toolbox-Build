@@ -56,6 +56,8 @@ class Panel {
  uint64_t signature_=0;DWORD lastGoodAt_=0;unitpanelcameo::Cache cameos_{};uint32_t cameoRevision_=0;
  bool folded_=false;
  int page_=0,focused_=-1,width_=390,height_=40;
+ int magnetronMode_=-1;void(*magnetronChanged_)(int)=nullptr;
+ static constexpr int ModeHeight=24;
  static constexpr int Header=38,Footer=30;
  static std::wstring name(const std::array<uint16_t,40>&src){
   std::wstring value;for(uint16_t c:src){if(!c)break;if(c>=32)value.push_back(wchar_t(c));}
@@ -76,7 +78,7 @@ class Panel {
   if(folded_)return ButtonW+3;
   // Preserve the outer border and 20px pagination strip (previously
   // clipped by the five-pixel top offset of the inset grid).
-  return Pad*2+rows()*CellH+(rows()-1)*Gap+(pages()>1?22:0)+6;
+  return Pad*2+rows()*CellH+(rows()-1)*Gap+(pages()>1?22:0)+6+(magnetronMode_>=0?ModeHeight:0);
  }
  // Paint-local text resources: no GDI+ objects survive shutdown or window
  // recreation. Repeated badges share the same font and string format.
@@ -203,6 +205,13 @@ class Panel {
          float(bx+gw/2-9),float(footer+3),10,Color(255,239,242,245));
    text.label(L"▶",float(bx+gw-22),float(footer+1),12,Color(255,230,220,143),true);
   }
+  if(magnetronMode_>=0){
+   const int my=footer+(pageCount>1?22:0);
+   box(g,float(bx),float(my),float(gw),22,Color(255,38,64,79));
+   outline(g,bx,my,gw,22,Color(255,142,189,207));
+   const wchar_t*labels[]={L"原版 ▸",L"无限吸 ▸",L"自动砸 ▸"};
+   text.label(labels[magnetronMode_],float(bx+5),float(my+2),13,Color(255,232,244,249),true);
+  }
  }
  void invalidate(){
   paintBuffer_.valid=false;
@@ -222,6 +231,9 @@ class Panel {
   int bx=ButtonW+4,by=Pad-2;
   const int gh=Pad*2+rows()*CellH+(rows()-1)*Gap;
   int footer=by+gh+2;
+  if(magnetronMode_>=0&&y>=footer+(pages()>1?22:0)&&y<footer+(pages()>1?22:0)+22&&x>=bx&&x<bx+Pad*2+cols()*CellW+(cols()-1)*Gap){
+   if(magnetronChanged_)magnetronChanged_((magnetronMode_+1)%3);return;
+  }
   if(pages()>1&&y>=footer){
    if(x<bx+40)page_=(page_+pages()-1)%pages();
    else if(x>bx+Pad*2+cols()*CellW+(cols()-1)*Gap-42)page_=(page_+1)%pages();
@@ -299,6 +311,7 @@ class Panel {
   return true;
  }
 public:
+ void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,-1,2);if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
  template<class Read,class Resolve>void refreshCameos(
         const external::unitpanel::Model&model,Read read,Resolve resolve,
         um::AssetLoad files,uint32_t pid,uint32_t match,DWORD now){

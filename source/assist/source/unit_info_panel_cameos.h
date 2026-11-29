@@ -61,10 +61,16 @@ class Cache {
   // Resolve from live Type ID, the current game's Art/Rules overrides and
   // MIX directory, rather than assuming a native +0x6F0 pointer exists.
   // The shared decoder attempts the resolved file first, then the native SHP.
-  if(read(type+0x24,t.id,23)&&t.id[0])resolve(t);
-  uint8_t buffer[65536]{};
-  if(!um::readCameo(read,[](uint32_t){return uint32_t(0);},
-                    t,buffer,sizeof buffer,files))return false;
+  const bool identified=read(type+0x24,t.id,23)&&t.id[0];
+  char native[25]{};if(read(type+1750,native,24))std::memcpy(t.cameo,native,sizeof native);
+  bool ok=um::readCameoFile(t,files);
+  if(!ok&&identified){
+   // Resolve Art/Rules independently of an unusable native filename.
+   t.cameo[0]=0;resolve(t);ok=um::readCameoFile(t,files);
+  }
+  uint8_t buffer[32+256*1024]{};
+  if(!ok&&!um::readCameo(read,[](uint32_t){return uint32_t(0);},
+                    t,buffer,sizeof buffer,nullptr))return false;
   for(size_t i=0;i<out.argb.size();++i)out.argb[i]=palette_[t.icon[i]];
   out.ready=true;return true;
  }

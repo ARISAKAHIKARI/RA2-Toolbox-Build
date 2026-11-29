@@ -20,6 +20,11 @@ jobs:
           g++ -std=c++17 -O1 -UNDEBUG -pthread source/assist/tests/special_unit_overlay.cpp source/third_party/xbrz/xbrz.cpp -o checks/special_unit_overlay
           checks/special_unit_overlay | tee checks/special_unit_overlay.log
           python3 source/assist/tests/special_overlay_lifecycle.py --out checks/lifecycle
+          for name in unit_info_panel_mix_cameos unit_info_panel_layout unit_info_panel_model; do
+            g++ -std=c++17 -O1 -UNDEBUG source/assist/tests/$name.cpp -o checks/$name
+            checks/$name | tee checks/$name.log
+          done
+          python3 source/assist/tests/unit_info_panel_host_contract.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

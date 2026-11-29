@@ -91,6 +91,20 @@ int main(){
   assert(c.revision()==rev&&f.loads==loads); // no hot-paint re-decoding
  }
  {
+  // The native TypeClass file name is authoritative when available in MIX.
+  Fixture f;f.setup(type);char native[24]="NATIVE.SHP";f.put(type+1750,native);
+  f.files["NATIVE.SHP"]=Fixture::shape(9);f.files["CAMEO.PAL"]=Fixture::colors();
+  unitpanelcameo::Cache c;run(c,f,model(22,type),1000);
+  assert(c.get(type)&&c.get(type)->argb[0]==0xfffc0000u&&f.resolves==0);
+ }
+ {
+  // An invalid native filename must fall back to the Art/Rules file.
+  Fixture f;f.setup(type);char native[24]="MISSING.SHP";f.put(type+1750,native);
+  f.files["MODUNIT.SHP"]=Fixture::shape(9);f.files["CAMEO.PAL"]=Fixture::colors();
+  unitpanelcameo::Cache c;run(c,f,model(23,type),1000);
+  assert(c.get(type)&&c.get(type)->argb[0]==0xfffc0000u&&f.resolves==1);
+ }
+ {
   // A broken archive SHP cannot suppress the native in-memory cameo.
   Fixture f;f.setup(type);f.files["MODUNIT.SHP"]={1,2,3,4};
   f.files["CAMEO.PAL"]=Fixture::colors();
