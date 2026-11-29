@@ -69,8 +69,23 @@ public:
  int entrySlots(uint32_t source,uint32_t target)const{return entrySlots(source,capacity(target));}
  uint32_t entryDestination(uint32_t source)const{
   if(get<uint32_t>(source+0x11C)||get<uint32_t>(source+0x2E4))return 0;
-  int mission=get<int>(source+0xAC,-1),queued=get<int>(source+0xB4,-1);bool entering=mission==7||queued==7,repairing=mission==9||queued==9;
+  return entryDestinationUnchecked(source,get<int>(source+0xAC,-1),get<int>(source+0xB4,-1));
+ }
+ // Pure roster observers already possess these two fields. Use them only
+ // in their current observation, never for a later execution proof.
+ uint32_t entryDestinationForMissions(uint32_t source,int mission,int queued)const{
+  if(get<uint32_t>(source+0x11C)||get<uint32_t>(source+0x2E4))return 0;
+  return entryDestinationUnchecked(source,mission,queued);
+ }
+ uint32_t entryDestinationUnchecked(uint32_t source,int mission,int queued)const{
+  bool entering=mission==7||queued==7,repairing=mission==9||queued==9;
   bool moving=mission==2||queued==2;if(!entering&&!repairing&&!moving)return 0;
+  if(entering){
+   const uint32_t queuedTarget=queued==7?get<uint32_t>(source+0x500):0;
+   if(queuedTarget>=0x10000)return queuedTarget;
+   const uint32_t destination=get<uint32_t>(source+0x5A4);
+   return assist::loading::enterDestination(mission,queued,0,destination,destination>=0x10000?0:get<uint32_t>(source+0x2B4));
+  }
   uint32_t target=get<uint32_t>(source+0x500);if(target<0x10000)target=get<uint32_t>(source+0x5A4);if(target<0x10000)target=get<uint32_t>(source+0x2B4);
   if(!entering){if(kind(target)!=3)return 0;uint32_t t=type(target,3);if(!(repairing&&get<uint8_t>(t+0x16A9))&&!(moving&&get<uint8_t>(t+0x16AB)))return 0;}
   return target;

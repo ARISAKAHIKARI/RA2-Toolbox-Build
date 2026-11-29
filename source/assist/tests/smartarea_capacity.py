@@ -19,7 +19,7 @@ def block(text,needle):
 
 def source(bridge,orders,body=None):
  text=mo.source();text=text[:text.index('static void begin(){')]
- text=text.replace('#include <vector>','#include <vector>\n#include <functional>\n#include <cstdio>')
+ text=text.replace('#include <vector>','#include <vector>\n#include <functional>\n#include <cstdio>\n#include <array>')
  text=text.replace(block(text,'static int kind(uint32_t p)'),r'''static int kind(uint32_t p){uint32_t v=get<uint32_t>(p);return v==0x7F5C70?2:v==0x7EB058?1:v==0x7E3EBC?3:v==0x7E22A4?0:-1;}''')
  text=text.replace('static uint32_t typeOf(uint32_t p,int){return get<uint32_t>(p+0x6C4);}','static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4)):0;}')
  text=text.replace(block(text,'static Vec vec('),r'''static Vec vec(uint32_t p){
@@ -79,8 +79,8 @@ static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){
  game=(ROOT/'external_reader/source/game_view.h').read_text(encoding='utf-8-sig')
  entry=game[game.index('struct EntryCapacity'):game.index('template<class Read>')]
  generated='#include "autoload.h"\nstruct FixtureRead{bool operator()(uint32_t at,void*out,size_t n)const{return read(at,out,n);}};\nnamespace external {\n'+entry+'\nclass EntryView{FixtureRead read_;public:\n'
- for needle in ['template<class T>T get(','bool bytes(','int kind(','uint32_t type(','bool live(','bool neutral(','bool allied(','int radioContacts(','bool radioLinked(','EntryCapacity capacity(','int entrySlots(uint32_t source,const EntryCapacity&','int entrySlots(uint32_t source,uint32_t target','uint32_t entryDestination(','bool entered(','bool entryCompatible(']:generated+=block(game,needle)+'\n'
- generated+='};}\nstatic external::EntryView clickView;\nstatic loading::Ledger<> loadLedger;\n'
+ for needle in ['template<class T>T get(','bool bytes(','int kind(','uint32_t type(','bool live(','bool neutral(','bool allied(','int radioContacts(','bool radioLinked(','EntryCapacity capacity(','int entrySlots(uint32_t source,const EntryCapacity&','int entrySlots(uint32_t source,uint32_t target','uint32_t entryDestination(','uint32_t entryDestinationForMissions(','uint32_t entryDestinationUnchecked(','bool entered(','bool entryCompatible(']:generated+=block(game,needle)+'\n'
+ generated+='};}\nstatic external::EntryView clickView;\n'
  text=text[:start]+generated+text[end:]
  coop=(SOURCE/'cooperative_bridge.h').read_text(encoding='utf-8-sig')
  native_roster=r'''

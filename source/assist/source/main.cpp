@@ -22,6 +22,8 @@
 #include <psapi.h>
 #include <algorithm>
 #include <atomic>
+#include <future>
+#include <chrono>
 #include <string>
 #include <vector>
 #include <memory>
@@ -204,6 +206,9 @@ static external::TacticalSampler<external::SharedReadView> externalSampler(exter
 static DWORD externalAt,bridgeRetryAt;static int bridgeAttempts;static bool bridgeBlocked;
 static const Snapshot* externalData;
 static Snapshot externalPublished;static worldframe::Token externalWorldSource;static bool externalSourceConfirmed=false;
+// Local presentation generation; distinct even when a new UI setting
+// projects the same sealed source in the same game frame.
+static uint64_t externalProjectionRevision=0;
 static bool ensureBridge();static void mergeExternal();
 static bool updatingControls=false;
 struct ControlUpdate {bool previous=updatingControls;ControlUpdate(){updatingControls=true;}~ControlUpdate(){updatingControls=previous;}};
@@ -548,6 +553,7 @@ static void logSamplingHealth(DWORD now){
   L" scanPeakUs="+std::to_wstring(summary.scanPeakUs)+
   L" worldPeakUs="+std::to_wstring(summary.worldPeakUs)+
   L" controlOver16667Us="+std::to_wstring(summary.controlOver16msSamples)+
+  L" scanOver16667Us="+std::to_wstring(summary.scanOver16msSamples)+
   L" hostReaderRPMCalls="+std::to_wstring(hostRPMCalls)+
   L" hostReaderRPMRequestedBytes="+std::to_wstring(hostRPMBytes)+
   L" hostReaderRPMFailures="+std::to_wstring(hostRPMFailures)+
@@ -555,6 +561,14 @@ static void logSamplingHealth(DWORD now){
   L" hostReaderScope=externalReader-only"+ 
   L" starved="+std::to_wstring(summary.starved)+
   L" reasonBreakdown=sampling-work");
+ // Attribute the same physical RPM totals to disjoint acquisition paths.
+ // This is diagnostic only; no additional read or game-thread request.
+ {static decltype(externalReader.remoteBySource) previous{};
+  const wchar_t*names[]={L"visual",L"pageFill",L"prefetch",L"fresh",L"explicitLive"};
+  std::wstring line=L"sampling-rpm-sources pid="+std::to_wstring(pid)+L" match="+std::to_wstring(input.match)+L" windowMs="+std::to_wstring(summary.periodMs);
+  for(unsigned i=0;i<unsigned(external::RemoteReadSource::Count);++i){const auto&v=externalReader.remoteBySource[i];const auto&p=previous[i];
+   line+=L" "+std::wstring(names[i])+L"Calls="+std::to_wstring(externalReset?0:v.calls-p.calls)+L" "+names[i]+L"Bytes="+std::to_wstring(externalReset?0:v.bytes-p.bytes)+L" "+names[i]+L"Failures="+std::to_wstring(externalReset?0:v.failures-p.failures);}
+  previous=externalReader.remoteBySource;autolog::write(line+L" scope=externalReader-only");}
  // Version 112: detailed failure reasons and worker throughput, again only
  // in the five-second Host summary. Counters can change independently while
  // the x86 worker is running, so deltas are approximate diagnostic evidence.
@@ -1651,8 +1665,8 @@ static void logDiscovery(const external::discovery::Scan&scan,DWORD openError,DW
  critical(L"game-discovery attempt="+std::to_wstring(attachAttempts)+L" hostEnabled="+std::to_wstring(enabled)+
   L" scanMs="+std::to_wstring(elapsed)+L" "+summary);
 }
-static bool attach(){
- ++attachAttempts;const DWORD scanStarted=GetTickCount();const auto scan=external::discovery::scan();const DWORD scanMs=GetTickCount()-scanStarted;
+static bool attach(const external::discovery::Scan&scan,DWORD scanMs,uint64_t expectedCreation){
+ ++attachAttempts;
  if(!scan.best.pid){
   logDiscovery(scan,0,scanMs);
   if(scan.snapshotError)setStatus(L"进程快照失败，Win32="+std::to_wstring(scan.snapshotError));
@@ -1666,6 +1680,11 @@ static bool attach(){
   setStatus(L"找到游戏进程，但只读连接失败 (Win32="+std::to_wstring(code)+L")");
   diag(L"external OpenProcess failed pid="+std::to_wstring(c.pid)+L" error="+std::to_wstring(code));return false;
  }
+ // A result from the discovery worker is only a candidate, not a lease.
+ // Check birth identity again after opening, before accepting its PID.
+ {const auto opened=externalReader.connectionIdentity();FILETIME created{},exited{},kernel{},user{};
+  if(!expectedCreation||!opened||!externalReader.alive()||!GetProcessTimes(opened->handle,&created,&exited,&kernel,&user)||
+     ((uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime)!=expectedCreation){externalReader.close();logDiscovery(scan,ERROR_NOT_FOUND,scanMs);return false;}}
  if(scan.explicitSelection){
   const auto selected=external::targetselection::current();const auto opened=externalReader.connectionIdentity();
   FILETIME created{},exited{},kernel{},user{};
@@ -1689,15 +1708,43 @@ static bool attach(){
  setStatus(L"已连接只读 PID "+std::to_wstring(pid)+
   (game?L"，正在校验内存布局…":L"，尚无可用窗口；控制功能保持关闭"));return true;
 }
+// Single-flight automatic process discovery. Never enumerate system processes
+// or read candidate EXEs in the UI/control tick when no game is connected.
+// Policy changes and explicit reconnects retire outstanding results. A worker
+// publishes only immutable discovery metadata; attachment remains UI-owned.
+struct AutoDiscoveryResult {external::discovery::Scan scan;DWORD elapsed=0,finished=0;uint64_t policy=0,generation=0,creation=0;};
+static std::future<AutoDiscoveryResult> automaticDiscovery;
+static uint64_t automaticDiscoveryGeneration=0;
+static void pollAutomaticDiscovery(DWORD now){
+ if(automaticDiscovery.valid()){
+  if(automaticDiscovery.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
+  try{auto result=automaticDiscovery.get();
+   if(!pid&&!game&&result.policy==external::targetselection::revision()&&result.generation==automaticDiscoveryGeneration&&DWORD(now-result.finished)<5000){
+    attach(result.scan,result.elapsed,result.creation);return;
+   }
+  }catch(...){diag(L"automatic discovery worker failed");}
+ }
+ if(DWORD(now-lastFind)<2000)return;
+ lastFind=now;const auto generation=automaticDiscoveryGeneration;const auto policy=external::targetselection::revision();
+ try{automaticDiscovery=std::async(std::launch::async,[generation,policy]{
+  AutoDiscoveryResult result;result.generation=generation;result.policy=policy;const DWORD started=GetTickCount();
+  result.scan=external::discovery::scan();
+  if(result.scan.best.pid){HANDLE p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,result.scan.best.pid);
+   if(p){FILETIME created{},exited{},kernel{},user{};if(GetProcessTimes(p,&created,&exited,&kernel,&user))result.creation=(uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime;CloseHandle(p);}}
+  result.finished=GetTickCount();result.elapsed=result.finished-started;return result;
+ });}catch(...){diag(L"automatic discovery worker could not start");}
+}
 static EnemyRasterKey enemyRasterKey(const external::enemies::Marker&m){return {m.type,m.owner,m.quantity};}
 static uint32_t statusOptions(){return (extra.parasiteMarker?external::status::Parasite:0)|(extra.crateBuffMarkers?external::status::CrateBuffs:0);}
 static void updateStatusDisplay(const Snapshot&source){
  const auto&f=externalSampler.unitStatuses();
  if(!statusOptions()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSourceConfirmed,external::status::Maximum)){statusMotion.clear();return;}
+ const uint32_t variant=statusOptions();
+ if(statusMotion.reusePublished(externalProjectionRevision,variant,f.match,f.frame,f.tick,source.cameraX,source.cameraY,f.count))return;
  statusSample.labels=f.count;statusSample.match=f.match;statusSample.sampledTick=f.tick;statusSample.frame=f.frame;
  statusSample.cameraX=source.cameraX;statusSample.cameraY=source.cameraY;
  for(int i=0;i<f.count;++i){const auto&m=f.items[i];statusSample.label[i]={m.id,m.x,m.y};}
- statusMotion.update(statusSample,f.frame);
+ statusMotion.updatePublished(statusSample,f.frame,externalProjectionRevision,variant);
 }
 static bool enemyTextEnabled(){return extra.enemyMarkers||(extra.enemySpecialOnly&&extra.enemySpecialMode==0);}
 static const external::enemies::Frame&enemyTextFrame(){return extra.enemyMarkers?externalSampler.enemyMarkers():externalSampler.specialEnemyMarkers();}
@@ -1705,12 +1752,14 @@ static void updateEnemyDisplay(const Snapshot&source){
  const auto&f=enemyTextFrame();
  if(!enemyTextEnabled()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSourceConfirmed,external::enemies::Maximum)){clearEnemyDisplay();return;}
  if(enemyRasterMatch!=f.match){clearEnemyDisplay();enemyRasterMatch=f.match;}
+ // Keep the historical raster bound even on a reused marker publication.
+ if(enemyRasters.size()>4096)enemyRasters.clear();
+ const uint32_t variant=extra.enemyMarkers?1u:2u;
+ if(enemyMotion.reusePublished(externalProjectionRevision,variant,f.match,f.frame,f.tick,source.cameraX,source.cameraY,f.count))return;
  enemySample.labels=f.count;enemySample.match=f.match;enemySample.sampledTick=f.tick;enemySample.frame=f.frame;
  enemySample.cameraX=source.cameraX;enemySample.cameraY=source.cameraY;
  for(int i=0;i<f.count;++i){const auto&m=f.items[i];enemySample.label[i]={m.id,m.x,m.y,0,0,0,0,0,m.color,0};}
- enemyMotion.update(enemySample,f.frame);
- // Count-specific text is shared across equal groups; bound historical counts.
- if(enemyRasters.size()>4096)enemyRasters.clear();
+ enemyMotion.updatePublished(enemySample,f.frame,externalProjectionRevision,variant);
 }
 static void discardExternalWorld(){
  externalData=nullptr;externalPublished={};externalWorldSource.reset();externalSourceConfirmed=false;externalSampler.reset();
@@ -1762,10 +1811,16 @@ static void sampleExternal(DWORD now){
 
  if(!externalReader.valid())return;
  const DWORD displayNow=sampleRenderClock(nullptr);
+ const bool displayActive=(enabled&&foregroundGame())||secondaryDisplayAvailable();
+ const DWORD period=displayActive?DWORD(1000/informationFPS()):250;
+ const bool captureDue=!externalAt||DWORD(displayNow-externalAt)>=period;
  // Do not let a pending world acquisition block ordinary camera motion.
  // This path is restricted to local display; hidden/enemy modes retain
  // their original acquisition and visibility checks.
- if(extra.ownMarkers&&!extra.enemyMarkers&&!extra.enemySpecialOnly&&
+ // The ordinary non-capture path already refreshes the camera. Only the
+ // acquisition path needs this independent preflight before it can return
+ // early with a pending/missing world observation.
+ if(captureDue&&extra.ownMarkers&&!extra.enemyMarkers&&!extra.enemySpecialOnly&&
     !statusOptions()&&!(flags()&(Iron|Frozen|Psychic))&&
     enabled&&foregroundGame()&&externalData&&externalWorldSource&&viewportKnown&&
     externalWorldSource->key.pid==externalReader.pid()&&
@@ -1778,8 +1833,7 @@ static void sampleExternal(DWORD now){
   externalPublished=externalSampler.state();externalPublished.sampledTick=externalWorldSource->key.tick;
   externalData=&externalPublished;mergeExternal();
  }
- const DWORD period=((enabled&&foregroundGame())||secondaryDisplayAvailable())?DWORD(1000/informationFPS()):250;
- if(!externalAt||DWORD(displayNow-externalAt)>=period){
+ if(captureDue){
   const DWORD gap=externalAt?DWORD(displayNow-externalAt):0;
   LARGE_INTEGER sampleStart{},sampleEnd{},sampleFrequency{};QueryPerformanceCounter(&sampleStart);
   externalAt=displayNow;externalReader.begin();externalSourceConfirmed=false;
@@ -1807,9 +1861,9 @@ static void sampleExternal(DWORD now){
   if(externalWorldSource&&(!externalWorldSource->key.sameWorld(source->key)||source->key.frame<externalWorldSource->key.frame))discardExternalWorld();
   // Selection is part of the immutable publication. A live fingerprint
   // cannot change an already bound sample or justify projecting it twice.
-  struct UIKey {uint32_t flags=0,status=0,viewport=0,specialMode=0;bool enemies=false,specialOnly=false,owned=false;};static UIKey previousUI;
-  UIKey ui{flags(),statusOptions(),viewportTransform.generation,uint32_t(extra.enemySpecialMode),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers};
-  const bool sameUI=ui.flags==previousUI.flags&&ui.status==previousUI.status&&ui.viewport==previousUI.viewport&&ui.enemies==previousUI.enemies&&ui.specialOnly==previousUI.specialOnly&&ui.specialMode==previousUI.specialMode&&ui.owned==previousUI.owned;
+  struct UIKey {uint32_t flags=0,status=0,viewport=0,specialMode=0;bool enemies=false,specialOnly=false,owned=false,panel=false,viewportKnown=false;};static UIKey previousUI;
+  UIKey ui{flags(),statusOptions(),viewportTransform.generation,uint32_t(extra.enemySpecialMode),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers,unitPanelEnabled,viewportKnown};
+  const bool sameUI=ui.flags==previousUI.flags&&ui.status==previousUI.status&&ui.viewport==previousUI.viewport&&ui.enemies==previousUI.enemies&&ui.specialOnly==previousUI.specialOnly&&ui.specialMode==previousUI.specialMode&&ui.owned==previousUI.owned&&ui.panel==previousUI.panel&&ui.viewportKnown==previousUI.viewportKnown;
   externalSampler.worldEpoch(source->key.match);
   if(worldframe::sameObservation(externalWorldSource,source)&&sameUI){
    // The 100ms aircraft scan can precede the publication where play paused.
@@ -1817,13 +1871,21 @@ static void sampleExternal(DWORD now){
    // its source tick stays unchanged and never renews command freshness.
    if(!externalSampler.idleAircraftDisplay().current(source->key.match,externalSampler.state().frame,source->key.serial,GetTickCount(),true)){
     if(!externalSampler.refreshAircraft(source->key.tick,source->key.serial)||!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);return;}
-    externalSampler.commitSample();
+    externalSampler.commitAircraftSample();
    }
-   externalSampler.refreshCamera(displayNow);externalPublished=externalSampler.state();externalPublished.sampledTick=source->key.tick;externalData=&externalPublished;externalSourceConfirmed=true;mergeExternal();return;
+   externalSampler.refreshCamera(displayNow);
+   const auto&camera=externalSampler.state();
+   // The same sealed observation and UI key cannot change snapshot payload
+   // except for the camera rebase. Aircraft completion is stored separately.
+   if(!externalData||camera.cameraX!=externalPublished.cameraX||camera.cameraY!=externalPublished.cameraY){
+    externalPublished=camera;externalPublished.sampledTick=source->key.tick;
+   }
+   externalData=&externalPublished;externalSourceConfirmed=true;mergeExternal();return;
   }
   externalSampler.stopped(plannerState.stopped);const auto&candidate=externalSampler.sample(source->key.tick,flags(),extra.enemyMarkers,statusOptions(),source->key.serial,false,extra.enemySpecialOnly,extra.ownMarkers);
   if(!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);return;}
   externalSampler.commitSample();
+  if(++externalProjectionRevision==0)++externalProjectionRevision;
   externalPublished=candidate;externalData=&externalPublished;externalWorldSource=source;externalSourceConfirmed=true;previousUI=ui;
   if(externalData->status==1)attackRecorder.sample([](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);},
    [](const std::string&s){critical(std::wstring(s.begin(),s.end()));},now,externalReader.generation(),externalData->match,
@@ -1876,7 +1938,15 @@ static void sampleExternal(DWORD now){
    }
   }
  }
- else if((enabled&&foregroundGame())||secondaryDisplayAvailable()){externalReader.begin();externalSampler.refreshCamera(displayNow);if(externalData){externalPublished=externalSampler.state();externalData=&externalPublished;}}
+ else if(displayActive){
+  externalReader.begin();externalSampler.refreshCamera(displayNow);
+  const auto&camera=externalSampler.state();
+  // No new capture occurred. Do not copy MaxLabels/MaxTypes/etc. on a
+  // stationary camera merely because the compositor requested another paint.
+  if(externalData&&(camera.cameraX!=externalPublished.cameraX||camera.cameraY!=externalPublished.cameraY)){
+   externalPublished=camera;externalData=&externalPublished;
+  }
+ }
  mergeExternal();
 }
 static void schedulerDiagnostic(){
@@ -2296,9 +2366,39 @@ static void paint(){
  if(unitPanelEnabled&&externalData&&externalSourceConfirmed&&selectionModel.match==externalData->match&&
     selectionModel.frame==externalData->frame&&snap.width>0&&snap.height>0&&
     mapClip.w>0&&mapClip.h>0){
-  const int screenX=origin.x+2;
-  const int screenBottom=origin.y+int(r.bottom)-2;
-  const int available=std::max(0,int(r.right)-4);
+  // Anchor to the native tactical area, not the full client rectangle:
+  // the latter includes the bottom command toolbar and sidebar.
+  auto panelClip=mapClip;int nativeRect[4]{};
+  if(!viewportTransform.active){
+   if(externalReader.readFresh(0x886FA0,nativeRect,sizeof nativeRect)&&nativeRect[0]>=0&&nativeRect[1]>=0&&nativeRect[2]>0&&nativeRect[3]>0&&int64_t(nativeRect[0])+nativeRect[2]<=r.right&&int64_t(nativeRect[1])+nativeRect[3]<=r.bottom)
+    panelClip={nativeRect[0],nativeRect[1],nativeRect[2],nativeRect[3]};
+   else panelClip.h=std::max(0,panelClip.h-32);
+  }
+  const int screenX=origin.x+panelClip.x+2;
+  const int screenBottom=origin.y+std::min(int(r.bottom)-2,panelClip.y+panelClip.h-2);
+  const int available=std::max(0,panelClip.w-4);
+  // Only a homogeneous selection of Magnetrons exposes this global mode
+  // selector. Cache Type ID discovery outside the paint-time file resolver.
+  static uint32_t modePid=0,modeMatch=0,modeType=0;static bool modeKnown=false,isMagnetron=false;
+  const uint32_t selectedType=selectionModel.groupCount==1?selectionModel.groups[0].type:0;
+  if(modePid!=pid||modeMatch!=selectionModel.match||modeType!=selectedType){modePid=pid;modeMatch=selectionModel.match;modeType=selectedType;modeKnown=false;isMagnetron=false;}
+  if(!modeKnown&&selectedType>=0x10000){char id[5]{};if(externalReader.readLive(selectedType+0x24,id,sizeof id)){modeKnown=true;isMagnetron=std::memcmp(id,"TELE",5)==0;}}
+  unitpanelhost::panel.unitMode(selectionModel.commonMode,[](int next){
+   // Do not park a panel click while the command connection is busy.
+   if(!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
+      shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
+      shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
+   if(next==1)send(SetGuard);
+   else if(next==2)send(SetGuard,11); // Explicit AreaGuard variant of the existing selected-mode batch.
+   else if(next==3)send(SetHarmless);
+  });
+  const int mode=extra.magnetronDrop?2:extra.magnetronGlobal?1:0;
+  unitpanelhost::panel.magnetronMode(isMagnetron?mode:-1,[](int next){
+   if(!enabled||!foregroundGame()||snap.chat)return;
+   extra.magnetronGlobal=next==1;extra.magnetronDrop=next==2;
+   {ControlUpdate guard;SendDlgItemMessageW(ui,9042,BM_SETCHECK,extra.magnetronGlobal?BST_CHECKED:BST_UNCHECKED,0);SendDlgItemMessageW(ui,899,BM_SETCHECK,extra.magnetronDrop?BST_CHECKED:BST_UNCHECKED,0);}
+   changedSetting();syncAdditional();wakeGame();
+  });
   unitpanelhost::panel.refreshCameos(selectionModel,
    [](uint32_t at,void*out,size_t n){return externalReader.readLive(at,out,n);},
    [](um::Type&t){gameassets::resolveCameo(t);},
@@ -2923,7 +3023,7 @@ static void requestGameReconnect(){
   commandQueue.clear();hotkeyPending.clear();pointerMatches.clear();sentAt=0;inFlightMatch=0;
   resetConstruction();resetAirPath();releaseBridge();
  }
- lastFind=now-2000;lastProcessCheck=now-250;
+ ++automaticDiscoveryGeneration;lastFind=now-2000;lastProcessCheck=now-250;
  if(!shared){bridgeBlocked=false;bridgeAttempts=0;bridgeRetryAt=0;bridgeFailure.clear();}
  registerKeys(); // Also re-arm the physical-key fallback on an existing connection.
  if(shared&&!commandFresh(now))gameinput::repair(hook);
@@ -3031,7 +3131,7 @@ static void tick(){
     return;
    }
   }
-  if(DWORD(now-lastFind)>=2000){lastFind=now;attach();}
+  pollAutomaticDiscovery(now);
   return;
  }
  if(diagEnabled)hostFeatureDiag.begin(GetTickCount(),snap.match,snap.frame);else hostFeatureDiag.stop();

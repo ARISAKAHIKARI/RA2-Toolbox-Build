@@ -31,6 +31,13 @@ template<class Read> class TacticalSampler {
  nativeviewportprojection::Transform viewport_{},sampledViewport_{};bool viewportReady_=true;
  status::Frame statuses_{},publishedStatuses_{};uint32_t statusOptions_=0,sceneStatusOptions_=0;
  enemies::Frame enemies_{},publishedEnemies_{},specialEnemies_{},publishedSpecialEnemies_{};
+ int publishedCameraX_=0,publishedCameraY_=0;
+ static void shiftCoordinate(int&v,int64_t delta){v=int(std::clamp(int64_t(v)-delta,int64_t(INT32_MIN),int64_t(INT32_MAX)));}
+ void shiftMarkers(int64_t dx,int64_t dy){
+  if(!dx&&!dy)return;
+  for(auto*f:{&enemies_,&specialEnemies_})for(int i=0;i<f->count;++i){shiftCoordinate(f->items[i].x,dx);shiftCoordinate(f->items[i].y,dy);}
+  for(int i=0;i<statuses_.count;++i){shiftCoordinate(statuses_.items[i].x,dx);shiftCoordinate(statuses_.items[i].y,dy);}
+ }
  // Owned-only display data. Positions are camera-independent screen anchors.
  enemies::Frame owned_{},publishedOwned_{};bool sceneOwned_=false;
  std::unordered_map<uint32_t, std::array<uint16_t,40>> ownedNames_;
@@ -269,10 +276,19 @@ public:
  const unitpanel::Model&selectionPanel()const{return panel_;}
  void unitPanelEnabled(bool on){if(on!=unitPanelEnabled_){unitPanelEnabled_=on;sceneFrame_=-1;panel_=publishedPanel_={};}}
  void worldEpoch(uint32_t epoch){if(epoch!=sharedMatch_){owned_=publishedOwned_={};ownedNames_.clear();sceneOwned_=false;catalogueDependencies_.clear();catalogueReady_=false;catalogueHash_=0;catalogueAt_=0;state_.typeCount=0;sceneFrame_=-1;productionAt_=0;clearAircraftCandidate();publishedAircraft_=failedAircraftRefresh_={};aircraftChanged_=false;}sharedMatch_=epoch;}
+ // A derived aircraft publication is independent of tactical marker payload.
+ void commitAircraftSample(){
+  if(aircraftChanged_){publishedAircraft_=aircraftSample_;std::copy_n(idleAircraftIDs,idleAircraftCount,publishedAircraftIDs_.begin());aircraftChanged_=false;}
+ }
  void commitSample(){if(state_.status!=1||state_.renderStatus!=1)owned_.count=0;enemies::copyFrame(publishedOwned_,owned_);publishedPanel_=panel_;enemies::copyFrame(publishedEnemies_,enemies_);enemies::copyFrame(publishedSpecialEnemies_,specialEnemies_);publishedStatuses_=statuses_;
-  if(aircraftChanged_){publishedAircraft_=aircraftSample_;std::copy_n(idleAircraftIDs,idleAircraftCount,publishedAircraftIDs_.begin());aircraftChanged_=false;}}
+  publishedCameraX_=state_.cameraX;publishedCameraY_=state_.cameraY;commitAircraftSample();
+ }
  void invalidateSample(const assist::Snapshot*stable=nullptr){enemies::copyFrame(owned_,publishedOwned_);panel_=publishedPanel_;sceneFrame_=-1;catalogueReady_=false;catalogueHash_=0;sceneAt_=0;productionAt_=0;for(auto&f:factories_)f={};enemyNames_.clear();enemyOwnerCount_=0;
-  if(stable){state_=*stable;enemies::copyFrame(enemies_,publishedEnemies_);enemies::copyFrame(specialEnemies_,publishedSpecialEnemies_);statuses_=publishedStatuses_;}else enemies_.count=specialEnemies_.count=statuses_.count=0;
+  if(stable){state_=*stable;enemies::copyFrame(enemies_,publishedEnemies_);enemies::copyFrame(specialEnemies_,publishedSpecialEnemies_);statuses_=publishedStatuses_;
+   // The stable Snapshot may already have followed a newer camera. Restore
+   // marker coordinates in that same basis, not their original capture camera.
+   shiftMarkers(int64_t(stable->cameraX)-publishedCameraX_,int64_t(stable->cameraY)-publishedCameraY_);
+  }else enemies_.count=specialEnemies_.count=statuses_.count=0;
   if(stable&&stable->match==publishedAircraft_.match){aircraftSample_=publishedAircraft_;idleAircraftTick=publishedAircraft_.tick;idleAircraftCount=publishedAircraft_.count;aircraftTotal=publishedAircraft_.total;std::copy_n(publishedAircraftIDs_.begin(),idleAircraftCount,idleAircraftIDs);}
   else{clearAircraftCandidate();publishedAircraft_={};}aircraftChanged_=false;}
  // Live viewport read, without changing or renewing the object sample.
@@ -298,12 +314,10 @@ public:
  void rebaseCamera(int x,int y){
   const int64_t dx=int64_t(x)-state_.cameraX,dy=int64_t(y)-state_.cameraY;
   if(!dx&&!dy)return;state_.cameraX=x;state_.cameraY=y; // Camera-only updates cannot freshen the object sample.
-  auto shift=[](int&v,int64_t delta){v=int(std::clamp(int64_t(v)-delta,int64_t(INT32_MIN),int64_t(INT32_MAX)));};
-  for(int i=0;i<state_.labels;++i){shift(state_.label[i].x,dx);shift(state_.label[i].y,dy);}
-  for(int i=0;i<state_.crateCount;++i){shift(state_.crates[i].x,dx);shift(state_.crates[i].y,dy);}
-  for(int i=0;i<state_.threatCount;++i){auto&t=state_.threats[i];shift(t.x,dx);shift(t.y,dy);shift(t.tx,dx);shift(t.ty,dy);}
-  for(auto*f:{&enemies_,&specialEnemies_})for(int i=0;i<f->count;++i){shift(f->items[i].x,dx);shift(f->items[i].y,dy);}
-  for(int i=0;i<statuses_.count;++i){shift(statuses_.items[i].x,dx);shift(statuses_.items[i].y,dy);}
+  for(int i=0;i<state_.labels;++i){shiftCoordinate(state_.label[i].x,dx);shiftCoordinate(state_.label[i].y,dy);}
+  for(int i=0;i<state_.crateCount;++i){shiftCoordinate(state_.crates[i].x,dx);shiftCoordinate(state_.crates[i].y,dy);}
+  for(int i=0;i<state_.threatCount;++i){auto&t=state_.threats[i];shiftCoordinate(t.x,dx);shiftCoordinate(t.y,dy);shiftCoordinate(t.tx,dx);shiftCoordinate(t.ty,dy);}
+  shiftMarkers(dx,dy);
  }
  const assist::Snapshot&sample(uint32_t now,uint32_t flags,bool enemyMarkers=false,uint32_t statusOptions=0,uint32_t sourceSerial=0,bool specialOnly=false,bool specialMarkers=false,bool ownMarkers=false){
   specialOnly_=specialOnly;collectGeneral_=enemyMarkers;collectSpecial_=specialMarkers;
@@ -388,6 +402,7 @@ public:
     ++state_.selected;
     if(unitPanelEnabled_&&t>=0x10000){
      auto*g=panel_.selectedType(t,k);
+     panel_.observeMission(get<int>(p+0xAC,-1),get<int>(p+0xB4,-1));
      if(g)name(t,g->name.data());
      if(panel_.selected==1){
       panelCarrier=p;

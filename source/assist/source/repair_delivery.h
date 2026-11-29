@@ -8,11 +8,11 @@ struct Observation {bool valid=false,repairing=false,healthy=false,uncertain=fal
 // scan when only a few tickets are waiting for native acknowledgement.
 template<unsigned Size=16384> struct Pending {
  static_assert(Size&&!(Size&(Size-1)),"power-of-two capacity required");
- struct Slot {uint32_t id=0,pointer=0,generation=0;uint8_t state=0;}; // 0 empty, 1 used, 2 tombstone
+ struct Slot {uint32_t id=0,pointer=0,generation=0,observedPass=0;uint8_t state=0;}; // 0 empty, 1 used, 2 tombstone
  Slot slots[Size]{};
  unsigned active[Size]{};
  unsigned count=0,cursor=0;
- uint32_t generation=1;
+ uint32_t generation=1,observationPass=0;
  static constexpr unsigned MaxObservationsPerTick=64;
  unsigned find(uint32_t id,bool insert=false)const{
   unsigned first=Size,s=(id*2654435761u)&(Size-1);
@@ -30,7 +30,7 @@ template<unsigned Size=16384> struct Pending {
   unsigned i=find(id,true);
   if(i==Size)return false;
   auto&r=slots[i];
-  if(r.generation!=generation||r.state!=1){active[count++]=i;}
+  if(r.generation!=generation||r.state!=1){active[count++]=i;r.observedPass=0;}
   r.id=id;r.pointer=pointer;r.state=1;r.generation=generation;
   return true;
  }
@@ -38,13 +38,20 @@ template<unsigned Size=16384> struct Pending {
  // When a ticket is retired, inspect its swapped-in successor before moving
  // the cursor. This preserves fairness and keeps UNKNOWN tickets pending.
  template<class Read>void observeBudgeted(Read read,unsigned budget=MaxObservationsPerTick){
-  if(!count)return;
-  // A single pending repair gets one live check, not 64 duplicate reads.
-  // Cap each pass to the number of tickets present when it began.
+  if(!count||!budget)return;
   const unsigned limit=budget<count?budget:count;
-  for(unsigned visited=0;count&&visited<limit;++visited){
+  // After a wrap, swap-erasing a terminal ticket can move an already
+  // observed survivor back under the cursor. Stamp each visited slot, so
+  // that survivor never consumes another budget unit in the same pass.
+  if(++observationPass==0){
+   for(unsigned i=0;i<count;++i)slots[active[i]].observedPass=0;
+   observationPass=1;
+  }
+  for(unsigned visited=0;count&&visited<limit;){
    if(cursor>=count)cursor=0;
    const unsigned index=active[cursor];auto&r=slots[index];
+   if(r.observedPass==observationPass){++cursor;continue;}
+   r.observedPass=observationPass;++visited;
    const Observation o=read(r.id,r.pointer);
    if(o.uncertain||(o.valid&&!o.repairing&&!o.healthy)){
     if(++cursor>=count)cursor=0;

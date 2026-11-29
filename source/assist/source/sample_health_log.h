@@ -18,13 +18,13 @@ struct Summary {
  int32_t lastFrameLag=-1,maxFrameLag=-1;
  uint32_t lastPublicationObservedAgoMs=0;
  uint32_t controlPeakUs=0,scanPeakUs=0,worldPeakUs=0;
- uint32_t controlOver16msSamples=0,observations=0;
+ uint32_t controlOver16msSamples=0,scanOver16msSamples=0,observations=0;
  bool sampleEverSeen=false,starved=false;
 };
 class Monitor {
  Input first_{},last_{};
  uint32_t publicationSeenAt_=0,controlPeak_=0,scanPeak_=0,worldPeak_=0;
- uint32_t overBudget_=0,observations_=0;
+ uint32_t overBudget_=0,scanOverBudget_=0,observations_=0;
  int32_t maxLag_=-1;
  bool active_=false,publicationSeen_=false;
  static int32_t lag(const Input&i){
@@ -34,7 +34,7 @@ class Monitor {
  void begin(const Input&i){
   first_=last_=i;active_=true;publicationSeen_=i.sampleFrame>=0&&i.serial!=0;
   publicationSeenAt_=i.tick;controlPeak_=scanPeak_=worldPeak_=0;
-  overBudget_=observations_=0;maxLag_=-1;
+  overBudget_=scanOverBudget_=observations_=0;maxLag_=-1;
  }
 public:
  void reset(){active_=false;publicationSeen_=false;}
@@ -53,6 +53,7 @@ public:
   scanPeak_=std::max(scanPeak_,i.scanUs);
   worldPeak_=std::max(worldPeak_,i.worldUs);
   if(i.controlUs>16667)++overBudget_;
+  if(i.scanUs>16667)++scanOverBudget_;
   ++observations_;last_=i;
   if(uint32_t(i.tick-first_.tick)<intervalMs)return false;
   out={};
@@ -64,7 +65,7 @@ public:
   out.lastFrameLag=currentLag;out.maxFrameLag=maxLag_;
   out.lastPublicationObservedAgoMs=publicationSeen_?uint32_t(i.tick-publicationSeenAt_):out.periodMs;
   out.controlPeakUs=controlPeak_;out.scanPeakUs=scanPeak_;out.worldPeakUs=worldPeak_;
-  out.controlOver16msSamples=overBudget_;out.observations=observations_;
+  out.controlOver16msSamples=overBudget_;out.scanOver16msSamples=scanOverBudget_;out.observations=observations_;
   out.sampleEverSeen=publicationSeen_;
   // State is for diagnosis only; no command eligibility decisions use it.
   out.starved=!publicationSeen_||currentLag<0||currentLag>4||

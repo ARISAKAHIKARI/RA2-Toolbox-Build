@@ -38,7 +38,12 @@ template<class Read,class Resolve> class Sampler {
  }
  int find(uint32_t p){return typeIndex_.find(p);}
  auto artReader(){return [this](uint32_t at,void*out,size_t n){return art?art(at,out,n):read(at,out,n);};}
- bool loadIcon(Type&t){return readCameo(artReader(),resolve,t,iconBuffer,sizeof iconBuffer,files);}
+ bool loadIcon(Type&t){
+  if(readCameoFile(t,files))return true;
+  if(resolveCameo){Type alternate=t;alternate.cameo[0]=0;resolveCameo(alternate,state.match);
+   if(alternate.cameo[0]&&strcmp(alternate.cameo,t.cameo)&&readCameoFile(alternate,files)){t=alternate;return true;}}
+  return readCameo(artReader(),resolve,t,iconBuffer,sizeof iconBuffer,nullptr);
+ }
  void palette(){state.paletteReady=0;readCameoPalette(artReader(),state,files);}
  bool types(bool buildings) {
   // Artwork survives a match. Rebuilding Type pointers must not start a new

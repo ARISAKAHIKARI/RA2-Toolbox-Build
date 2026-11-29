@@ -11,7 +11,7 @@ import argparse, hashlib, json, re, subprocess
 
 FIXTURE = Path(__file__).resolve().parent / 'fixtures/read_only_pre_cooperative/read_only_lifecycle.h'
 FIXTURE_SHA = '8bb040dd7ee9081d1ed0b1fbc09bf36445a173a22e19dd45d9934cb228281d87'
-CHECK_COUNT = 23
+CHECK_COUNT = 25
 EXPECTED = [
  'FAIL completed old cooperative click must not be replayed after pause/resume',
  'FAIL unconsumed old cooperative click must be cancelled by pause',
@@ -109,6 +109,11 @@ def run(ROOT, OUT, old_header=None):
      observedNow=1100;observedFrame=101;
     }
     int main(){
+     init();auto idleFresh=sh->cooperativeRequest;sh->cooperativeRequest={};
+     for(int n=0;n<100;++n)runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     check(!submissions&&!collects&&!runtimeCoopPending&&!runtimeCoopRequest.serial,"idle cooperative callbacks do not allocate work");
+     sh->cooperativeRequest=idleFresh;runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     check(submissions==1&&sh->runtimeCoopDone==5,"first request after idle executes without an extra callback");
      init();runtimeCooperativeTick(0x10000,observedFrame,observedNow);
      check(submissions==1&&sh->runtimeCoopDone==5,"normal request accepted once");
      runtimeCooperativeTick(0x10000,observedFrame,observedNow);

@@ -50,7 +50,6 @@ constexpr uint32_t NativeAirWaypoints=0x80000000u;
 struct SampleReadScope{static bool available;explicit operator bool()const{return available;}bool complete()const{return available;}};bool SampleReadScope::available=true;
 static bool sampleRoster(uint32_t at,Vec&v){v=vec(at);return true;}
 static uint32_t incomingVehicle(uint32_t p){return get<uint32_t>(p+0x5A4);}
-static struct {struct Reservation{uint32_t id=0,vehicle=0,object=0;int slots=1;}records[16];int count=0;bool contains(uint32_t id){for(int i=0;i<count;++i)if(records[i].id==id)return true;return false;}}loadLedger;
 static int fixtureAutoPendingSeats(uint32_t target,uint32_t ignore){int n=0;for(int i=0;i<loadLedger.count;++i){auto&r=loadLedger.records[i];if(r.id!=ignore&&r.vehicle==target&&incomingVehicle(r.object)!=target)n+=r.slots;}return n;}
 static bool loadQueryFailed=false;static std::set<uint32_t> illegal;
 static bool canEnter(uint32_t,uint32_t target){return !illegal.count(target);}
@@ -68,7 +67,7 @@ static void keyTable(){
 static void airBegin(){begin();directair::reset();directair::planning={};beforeSubmit=nullptr;events.clear();posted=0;queueRoom=256;sh->moFeatures=0;sh->flags=NativeAirWaypoints;kinds.clear();kinds[actors[0]]=0;put<uint32_t>(actors[0],0x7E22A4);put<uint8_t>(actors[0]+0x74,1);put<uint8_t>(actors[0]+0x90,1);held['Z']=true;keyTable();put(0x87F7E8+0x11B3,true);}
 static void airStep(){++snap.frame;put(0xA8ED84,snap.frame);clockValue+=30;sh->heartbeat=clockValue;directair::tick(lastHouse,snap.frame,clockValue);}
 static uint32_t unit(unsigned id,int k,int x,int y){uint32_t p=0x10000+id*0x1000,t=0x500000+id*0x2000;actors.push_back(p);kinds[p]=k;put(p+0x10,id);put(p+0x21C,lastHouse);put(p+0x6C,100);put(p+0x6C4,t);put(p+0x9C,x*256);put(p+0xA0,y*256);if(k==2)put(t+0x5E0,1);return p;}
-static void bombBegin(){begin();bombboard::reset();directair::reset();directair::planning={};beforeSubmit=nullptr;kinds.clear();actors.clear();selected.clear();events.clear();commands.clear();illegal.clear();entryReservationCount=loadLedger.count=0;queueRoom=256;SampleReadScope::available=true;runtimeDirectActions=false;sh->bombBoardEnabled=1;}
+static void bombBegin(){begin();bombboard::reset();directair::reset();directair::planning={};beforeSubmit=nullptr;kinds.clear();actors.clear();selected.clear();events.clear();commands.clear();illegal.clear();entryReservationIndex.invalidate();entryReservationCount=0;loadLedger.clear();queueRoom=256;SampleReadScope::available=true;runtimeDirectActions=false;sh->bombBoardEnabled=1;}
 static void bombStep(){++snap.frame;put(0xA8ED84,snap.frame);clockValue+=30;sh->heartbeat=clockValue;bombboard::tick(lastHouse,snap.frame);}
 int main(){
  // An aircraft-only planning key works without vanilla PlanningMode. The
@@ -76,10 +75,15 @@ int main(){
  airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
  check(airMessage(WM_KEYDOWN,'Z')&&directAirPending());
  check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));
+ airStep();check(events.size()==1&&events[0].appendWaypoint&&events[0].c==30030&&held['Z']);
+ // No extra node or commit while Z stays down, even during a pause.
+ for(int n=0;n<110;++n)airStep();
+ check(events.size()==1&&directAirPending());
  check(airMessage(WM_LBUTTONDOWN,0,160,100)&&airMessage(WM_LBUTTONUP,0,160,100));
- airStep();check(events.empty());held['Z']=false;check(airMessage(WM_KEYUP,'Z'));
- airStep();airStep();check(events.size()==2&&events[0].appendWaypoint&&events[1].appendWaypoint&&posted==0);
- moRouteCount=2;for(int n=0;n<2;++n){moRoute[n].x=int(directair::cells[n]%1000);moRoute[n].y=int(directair::cells[n]/1000);}graph();
+ airStep();check(events.size()==2&&events[1].appendWaypoint&&events[1].c==30032&&held['Z']);
+ held['Z']=false;check(airMessage(WM_KEYUP,'Z'));
+ airStep();airStep();check(events.size()==2&&posted==0);
+ moRouteCount=2;for(int n=0;n<2;++n){moRoute[n].x=int(directair::orders[n].destination%1000);moRoute[n].y=int(directair::orders[n].destination/1000);}graph();
  airStep();airStep();check(events.size()==3&&events.back().eventKind==vanilla::EventType::PlanCommit&&!directAirPending()&&posted==0);
  // Null, unmapped and freed selections must be rejected without raw pointer dereferences.
  airBegin();selected[0]=0;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
@@ -121,7 +125,7 @@ int main(){
  // Two bombed infantry cannot overbook a one-seat transport.
  bombBegin();p=unit(1,1,20,20);uint32_t q=unit(4,1,20,21);near=unit(2,2,21,20);put(p+0x38,0x700000u);put(q+0x38,0x710000u);bombStep();check(events.size()==1&&entryReservationCount==1);
  // Existing AutoBoard holds its seat before its event reaches the receiver.
- bombBegin();p=unit(1,1,20,20);q=unit(4,1,20,21);near=unit(2,2,21,20);put(p+0x38,0x700000u);loadLedger.count=1;loadLedger.records[0]={4,near,q,1};bombStep();check(events.empty());loadLedger.count=0;bombStep();check(events.size()==1);
+ bombBegin();p=unit(1,1,20,20);q=unit(4,1,20,21);near=unit(2,2,21,20);put(p+0x38,0x700000u);check(loadLedger.add(loading::Reservation{q,4,near,2,1,snap.frame}));bombStep();check(events.empty());loadLedger.clear();bombStep();check(events.size()==1);
  // No target, radius limit, then a newly available vehicle; token change
  // latches manual ownership for this bomb even if it later stays idle.
  bombBegin();p=unit(1,1,20,20);near=unit(2,2,30,20);put(p+0x38,0x700000u);bombStep();check(events.empty());put(near+0x9C,21*256);++manualVersions.tokens[1];bombStep();check(events.empty()&&bombboard::jobs[0].cancelled);put(p+0x38,0x720000u);bombStep();check(events.size()==1);
@@ -134,6 +138,10 @@ int main(){
  check(bombboard::collect()&&bombboard::armed.size()==1&&bombboard::vehicles.size()==1);
  failAt=p+0x38;check(!bombboard::collect()&&bombboard::armed.size()==1);
  failAt=0;put(p+0x38,0u);check(bombboard::collect()&&bombboard::armed.empty());
+ // A proven non-candidate does not require dynamic status reads; a
+ // candidate still needs all the original checked evidence.
+ failAt=p+0x6C;check(bombboard::collect()&&bombboard::armed.empty());
+ put(p+0x38,0x700000u);check(!bombboard::collect()&&bombboard::armed.empty());failAt=0;
  // Final queue guard rechecks a bomb removed across an external callback.
  bombBegin();p=unit(1,1,20,20);near=unit(2,2,21,20);put(p+0x38,0x700000u);beforeSubmit=[](){put(actors[0]+0x38,0u);beforeSubmit=nullptr;};bombStep();check(events.empty()&&!entryReservationCount);bombStep();check(bombboard::jobs.empty());
  bombBegin();p=unit(1,1,20,20);near=unit(2,2,21,20);put(p+0x38,0x700000u);queueRoom=0;bombStep();check(events.empty());queueRoom=256;bombStep();check(events.size()==1);sh->bombBoardEnabled=0;bombStep();check(bombboard::jobs.empty());

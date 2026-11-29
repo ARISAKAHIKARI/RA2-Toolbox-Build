@@ -55,6 +55,18 @@ static loading::ReservationView sample(const loading::Reservation&r,int frame=10
   [](uint32_t p){return present.count(p)!=0;},allowed);
 }
 int main(){
+ {loading::Vehicle vehicles[2]{};vehicles[0].object=Carrier;vehicles[0].id=22;vehicles[1].object=Other;vehicles[1].id=33;
+  loading::Reservation jobs[5]{};for(auto&job:jobs){job.vehicle=Carrier;job.vehicleID=22;job.pickup=true;}
+  jobs[0].meeting=1001;jobs[1].vehicle=Other;jobs[1].vehicleID=33;jobs[2].pickup=false;jobs[3].approachAddress=Other;jobs[4].vehicleID=99;
+  const loading::PickupGroups groups(vehicles,2,jobs,5,1);
+  test(groups.first[0]==3&&groups.next[3]==-1&&groups.first[1]==1&&groups.next[1]==-1,"rally groups exclude prior, non-pickup and stale carrier identity");
+  loading::PickupOccupancy occupied(jobs,5,true);test(occupied.occupied(1001,0)&&occupied.occupied(2002,Other)&&!occupied.occupied(2002,Carrier),"separate meeting and approach reservations");
+  occupied.meetings.insert(2002);test(occupied.occupied(2002,Carrier),"later carrier observes earlier reserved meeting");
+ }
+ test(loading::enterDestination(7,-1,Other,Carrier,0)==Carrier,"active Enter ignores drained queued Move target");
+ test(loading::enterDestination(2,7,Carrier,Other,0)==Carrier,"queued Enter prefers queued carrier");
+ test(loading::enterDestination(7,-1,Other,0,Carrier)==Carrier,"active Enter can use live target");
+ test(loading::enterDestination(2,-1,Carrier,Carrier,0)==0,"Move alone cannot reserve an Enter seat");
  auto r=make();auto v=sample(r);
  test(v.state==loading::ReservationState::Active&&v.x==1234&&v.y==5678&&v.mission.mission==2,"complete source");
  test(v.incoming==0,"no invented Enter destination");
@@ -108,13 +120,100 @@ int main(){
  test(loading::freeToBoardPickup(r,v),"arrived carrier allows passenger to walk remaining distance");
  v.vehicleX=20*256;test(!loading::freeToBoardPickup(r,v),"distant carrier still approaching");
  v.vehicleX=26*256;test(loading::freeToBoardPickup(r,v),"actual nearby carrier does not wait for exact rally");
+ r.pickup=true;r.stationaryPickup=false;r.approachAddress=Other;r.enterObserved=true;
+ test(!loading::takenOver(r,{2,-1,0,Other},0),"own approach remains owned after an Enter handoff");
+ test(!loading::takenOver(r,{5,-1,0,Other},0),"stale own approach destination after guard remains retryable");
+ test(loading::takenOver(r,{5,-1,Carrier+4,Other},0),"different combat target still cancels");
+ v.transport={2,-1,0,0};v.vehicleX=26*256;
+ test(loading::pickupRallyPending(r,v,2000,Other),"nearby moving rally carrier must finish before Enter");
+ v.transport={5,-1,0,0};test(!loading::pickupRallyPending(r,v,2000,0),"stopped nearby carrier may board");
+ r=make();put<int>(Passenger+0xAC,7);put<int>(Passenger+0xB4,-1);put<uint32_t>(Passenger+0x500,Other);put<uint32_t>(Passenger+0x5A4,Carrier);
+ test(sample(r).incoming==Carrier,"executing Enter ignores stale queued movement destination");
  test(loading::retryInspectCount(1024,false)==64&&loading::retryInspectCount(1024,true)==4&&loading::retryInspectCount(3,false)==3,"bounded retry traversal");
  r=make();bad=Passenger+0x9C;v=sample(r);test(v.state==loading::ReservationState::Unknown&&!v.restricted,"missing bytes are not a confirmed restriction");
+ {loading::Ledger<5> indexed;
+  auto a=make(),b=make(),c=make();a.id=10;b.id=11;c.id=12;
+  a.vehicleID=c.vehicleID=22;b.vehicleID=33;
+  indexed.add(a);indexed.add(b);indexed.add(c);
+  auto rows=indexed.targetRows(22);
+  test(rows.last-rows.first==2&&rows.first[0].row==0&&rows.first[1].row==2,"target index preserves ledger order");
+  rows=indexed.targetRows(33);test(rows.last-rows.first==1&&rows.first->row==1,"different carrier has independent membership");
+  indexed.records[0].slots=7;
+  rows=indexed.targetRows(22);test(indexed.records[rows.first->row].slots==7,"target index never freezes capacity facts");
+  indexed.erase(0);
+  rows=indexed.targetRows(22);test(rows.last-rows.first==1&&rows.first->row==0&&indexed.records[0].id==12,"swap erase refreshes target index");
+  a.vehicleID=33;indexed.add(a);
+  rows=indexed.targetRows(33);test(rows.last-rows.first==2&&rows.first[0].row==1&&rows.first[1].row==2,"append refreshes target index");
+  test(indexed.targetIndexReady&&indexed.actorIndexReady,"warm indexes survive append and swap erase");
+  test(!indexed.contains(99)&&indexed.contains(10)&&indexed.contains(12),"actor index agrees after compaction");
+  indexed.erase(1);test(!indexed.contains(11)&&indexed.contains(10),"actor index retires removed row");
+  test(!indexed.add(a),"duplicate actor rejected after compaction");
+  indexed.clear();rows=indexed.targetRows(33);test(rows.first==rows.last,"clear retires target index");
+  test(!indexed.contains(10),"actor index cleared with ledger");
+ }
+ {struct Entry{uint32_t target,id;int slots;};Entry entries[4]={{22,1,1},{33,2,1},{22,3,2}};
+  loading::EntryReservationRows<4> index;
+  auto rows=index.range(entries,3,22);
+  test(rows.last-rows.first==2&&rows.first[0].row==0&&rows.first[1].row==2,"shared entry index preserves order");
+  auto actorRows=index.actorRange(entries,3,3);
+  test(actorRows.last-actorRows.first==1&&actorRows.first->row==2,"shared actor index finds exact actor on crowded target");
+  entries[0].slots=8;rows=index.range(entries,3,22);
+  test(entries[rows.first->row].slots==8,"shared entry facts remain live");
+  entries[0]=entries[2];entries[2]={33,4,1};index.invalidate();
+  rows=index.range(entries,3,22);test(rows.last-rows.first==1&&entries[rows.first->row].id==3,"same-count replacement invalidates entry index");
+  actorRows=index.actorRange(entries,3,3);
+  test(actorRows.last-actorRows.first==1&&actorRows.first->row==0,"same-count replacement updates actor row");
+  actorRows=index.actorRange(entries,3,1);test(actorRows.first==actorRows.last,"removed actor not retained");
+  int count=3;
+  test(index.append(entries,count,Entry{22,3,9})&&count==4,"warm entry append accepts duplicate actor");
+  rows=index.range(entries,count,22);test(rows.last-rows.first==2,"warm target append preserves both rows");
+  actorRows=index.actorRange(entries,count,3);test(actorRows.last-actorRows.first==2,"warm actor append preserves duplicates");
+  index.eraseActor(entries,count,3);test(count==2&&entries[0].target==33,"eraseActor removes all matching rows with swap compaction");
+  rows=index.range(entries,count,22);test(rows.first==rows.last,"warm target erase retires both rows");
+  actorRows=index.actorRange(entries,count,3);test(actorRows.first==actorRows.last,"warm actor erase retires both rows");
+  rows=index.range(entries,0,22);test(rows.first==rows.last,"empty entry table has no members");
+ }
+ {loading::TypeValueCache<int,1> cache;int reads=0,value=0;
+  auto reader=[&](uint32_t type){++reads;return int(type);};
+  test(cache.get(22,reader)==22&&cache.get(22,reader)==22&&reads==1,"same static type read once per pass");
+  test(!cache.lookup(33,value),"colliding type never returns another type's facts");
+  test(cache.get(33,reader)==33&&cache.get(22,reader)==22&&reads==3,"collision only evicts cached value");
+  loading::TypeValueCache<int,1> nextPass;
+  test(nextPass.get(22,reader)==22&&reads==4,"new observation reads type again");
+  test(!cache.lookup(0,value),"null type is never cached");
+  loading::TypeValueCache<int,2> checked;bool readable=false;value=-1;
+  auto checkedReader=[&](uint32_t,int&v){++reads;v=0;return readable;};
+  test(!checked.checked(22,value,checkedReader)&&value==-1,"failed local type read leaves output unchanged");
+  readable=true;test(checked.checked(22,value,checkedReader)&&value==0&&reads==6,"failed read retries; valid zero cached");
+  test(checked.checked(22,value,checkedReader)&&reads==6,"valid zero is reused");
+ }
+ {loading::ObservationTypeValues<int,2> shared;int reads=0,out=-1;bool ready=false;
+  auto reader=[&](uint32_t type,int&value){++reads;if(!ready)return false;value=int(type+reads);return true;};
+  test(!shared.read(1,22,out,reader)&&out==-1,"failed type observation is not published");
+  ready=true;test(shared.read(1,22,out,reader)&&out==24&&reads==2,"same epoch retries failed field");
+  test(shared.read(1,22,out,reader)&&out==24&&reads==2,"second consumer shares checked type fact");
+  test(shared.read(2,22,out,reader)&&out==25&&reads==3,"native boundary retires shared type facts");
+  test(shared.read(1,22,out,reader)&&out==26&&reads==4,"epoch rewind retires prior facts");
+  shared.clear();test(shared.read(1,22,out,reader)&&out==27&&reads==5,"explicit reset retires same-epoch facts");
+  test(!shared.read(0,22,out,reader)&&reads==5,"invalid observation does not read or cache");
+ }
+ {loading::UniqueKeys<1024> keys;
+  test(!keys.insert(0)&&!keys.contains(0),"zero UID is not a key");
+  for(uint32_t i=1;i<=1024;++i)test(keys.insert(i*8192+7),"unique selection UID");
+  for(uint32_t i=1;i<=1024;++i)test(keys.contains(i*8192+7)&&!keys.insert(i*8192+7),"colliding duplicate UID");
+  for(uint32_t i=1;i<=1024;++i)test(!keys.contains(i*8192+8),"missing UID does not alias");
+ }
  loading::RetryCompletion done;loading::Ledger<4> ledger;
  test(!done.matches(1,100,ledger.revision),"no result before computation");
  done.finish(1,100,ledger.revision,false);test(!done.matches(1,100,ledger.revision),"failed observation can retry in same frame");
  done.finish(1,100,ledger.revision,true);test(done.matches(1,100,ledger.revision),"completed observation is reusable");
  ledger.add(r);test(!done.matches(1,100,ledger.revision),"new reservation in same frame wakes service");
  test(!done.matches(1,101,0),"new frame is independent");
+ done.finish(1,100,ledger.revision,true,7,10);
+ test(done.matches(1,100,ledger.revision,7,10),"same input and filter publication can reuse");
+ test(!done.matches(1,100,ledger.revision,8,10),"same-frame manual input wakes retry");
+ test(!done.matches(1,100,ledger.revision,7,12),"same-frame filter publication wakes retry");
+ done.finish(1,100,ledger.revision,false,7,10);
+ test(!done.matches(1,100,ledger.revision,7,10),"incomplete replacement cannot retain success");
  std::printf("PASS %d production boarding state-machine assertions (no live game)\n",checks);
 }

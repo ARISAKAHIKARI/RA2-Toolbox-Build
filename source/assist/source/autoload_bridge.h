@@ -35,15 +35,16 @@ static bool loadingPassengerMovable(uint32_t p,int k){return loadingPassengerMob
 static uint32_t incomingVehicle(uint32_t p,const NativeRosterView& view=NativeRosterView(),int ordinal=-1){
  if(const auto* actor=nativeRosterBasic(view,ordinal,BasicCarrier|BasicMissions)){
   if(actor->carrier||(actor->mission!=7&&actor->queued!=7))return 0;
-  actor=nativeRosterBasic(view,ordinal,BasicQueuedTarget);
-  if(actor->queuedTarget>=0x10000)return actor->queuedTarget;
+  if(actor->queued==7){actor=nativeRosterBasic(view,ordinal,BasicQueuedTarget);if(actor->queuedTarget>=0x10000)return actor->queuedTarget;}
   actor=nativeRosterBasic(view,ordinal,BasicDestination|BasicTarget);
-  return actor->destination?actor->destination:actor->target;
+  return loading::enterDestination(actor->mission,actor->queued,0,actor->destination,actor->target);
  }
  if(get<uint32_t>(p+0x11C))return 0;
- if(get<int>(p+0xAC)!=7&&get<int>(p+0xB4)!=7)return 0;
- uint32_t queued=get<uint32_t>(p+0x500);if(queued>=0x10000)return queued;
- uint32_t destination=get<uint32_t>(p+0x5A4);return destination?destination:get<uint32_t>(p+0x2B4);
+ const int mission=get<int>(p+0xAC),queued=get<int>(p+0xB4);
+ if(mission!=7&&queued!=7)return 0;
+ if(queued==7){const uint32_t target=get<uint32_t>(p+0x500);if(target>=0x10000)return target;}
+ const uint32_t destination=get<uint32_t>(p+0x5A4);
+ return loading::enterDestination(mission,queued,0,destination,destination>=0x10000?0:get<uint32_t>(p+0x2B4));
 }
 static bool enterEvent(uint32_t house,uint32_t infantry,uint32_t vehicle,
  const executionproof::Ticket&proof,uint32_t* receiptID=nullptr){
@@ -136,24 +137,25 @@ static bool pickupMove(uint32_t house,uint32_t id,uint32_t actor,uint32_t token,
  return submitProvenMission(house,id,2,0,cell,11,taskarbiter::Owner::AutoLoad,proof);
 }
 static void planPickupRallies(uint32_t house,const loading::Vehicle*vehicles,int prior){
+ const loading::PickupGroups groups(vehicles,loadPickupCount,loadLedger.records,loadLedger.count,prior);
+ loading::PickupOccupancy occupied(loadLedger.records,loadLedger.count,false);
  for(int j=0;j<loadPickupCount;++j){
+  if(groups.first[j]<0)continue;
   const auto&v=vehicles[j];int x[loading::MaxInfantry],y[loading::MaxInfantry],count=0;
   const uint32_t token=loadPickupTokens[j];
   if(worldByID(v.id)!=v.object||!loadingObject(v.object,house,2)||manualVersions.get(v.id)!=token)continue;
-  for(int n=prior;n<loadLedger.count;++n){const auto&r=loadLedger.records[n];
-   if(r.pickup&&r.vehicle==v.object){x[count]=r.x;y[count++]=r.y;}
-  }
+  for(int n=groups.first[j];n>=0;n=groups.next[n]){const auto&r=loadLedger.records[n];x[count]=r.x;y[count++]=r.y;}
   if(!count)continue;
   const int vx=get<int>(v.object+0x9C),vy=get<int>(v.object+0xA0);
   const PickupWalk walk(v.object,vx,vy);
   const uint32_t meeting=loading::meetingCell(vx,vy,x,y,count,loading::moving(loadingObservation(v.object)),[&](int tx,int ty){
    const uint32_t key=uint32_t(ty*1000+tx);
-   for(int n=0;n<loadLedger.count;++n)if(loadLedger.records[n].meeting==key)return false;
+   if(occupied.meetings.count(key))return false;
    return walk(tx,ty)!=0;
   },loadVehicleOnly);
   if(!meeting)continue;
-  for(int n=prior;n<loadLedger.count;++n)if(loadLedger.records[n].pickup&&loadLedger.records[n].vehicle==v.object)
-   loadLedger.records[n].meeting=meeting;
+  occupied.meetings.insert(meeting);
+  for(int n=groups.first[j];n>=0;n=groups.next[n])loadLedger.records[n].meeting=meeting;
  }
 }
 static bool startPickupRally(uint32_t house,loading::Reservation&r,const loading::ReservationView&view,DWORD now){
@@ -162,7 +164,7 @@ static bool startPickupRally(uint32_t house,loading::Reservation&r,const loading
  const bool sent=cell&&pickupMove(house,r.vehicleID,r.vehicle,r.vehicleManual,key);
  // The budget and start time apply to the carrier and its whole group,
  // including passengers visited in later frames or later in the ledger.
- for(int n=0;n<loadLedger.count;++n){auto&job=loadLedger.records[n];
+ for(const auto&row:loadLedger.targetRows(r.vehicleID)){auto&job=loadLedger.records[row.row];
   if(job.meeting!=key||job.vehicleID!=r.vehicleID)continue;
   if(sent){job.meetingAddress=cell;job.meetingAt=now;}
   else if(!cell)job.meeting=0;
@@ -185,12 +187,11 @@ static bool pickupApproach(uint32_t house,loading::Reservation&r,DWORD now){
   if(a.distance!=b.distance)return a.distance<b.distance;
   return a.y!=b.y?a.y<b.y:a.x<b.x;
  });
+ const loading::PickupOccupancy occupied(loadLedger.records,loadLedger.count,true);
  for(int i=0;i<count;++i){
   const auto&point=cells[i];const uint32_t key=uint32_t(point.y*1000+point.x),cell=readMapCell(point.x,point.y);
   if(!cell)continue;
-  bool occupied=false;
-  for(int n=0;n<loadLedger.count;++n)if(loadLedger.records[n].meeting==key||loadLedger.records[n].approachAddress==cell){occupied=true;break;}
-  if(occupied||!walk(point.x,point.y))continue;
+  if(occupied.occupied(key,cell)||!walk(point.x,point.y))continue;
   if(!pickupMove(house,r.id,r.object,r.manualToken,key)){r.retryAfterAt=now+loading::RetryBackoffMs;return false;}
   r.approachAttempted=true;
   r.approachAddress=cell;return true;
@@ -198,9 +199,8 @@ static bool pickupApproach(uint32_t house,loading::Reservation&r,DWORD now){
  r.approachAttempted=true;return false;
 }
 static bool pickupVehicleApproaching(const loading::Reservation&r,const loading::ReservationView&view,DWORD now){
- if(loading::freeToBoardPickup(r,view))return false;
- if(!loading::elapsed(now,r.meetingAt,loading::PickupStartMs)||view.transport.queued==2)return true;
- return view.transport.mission==2&&get<uint32_t>(r.vehicle+0x5A4)==r.meetingAddress;
+ const uint32_t destination=view.transport.mission==2?get<uint32_t>(r.vehicle+0x5A4):0;
+ return loading::pickupRallyPending(r,view,now,destination);
 }
 static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,const loading::Vehicle*vehicles,int nv,const int*assignment,const uint32_t*tokens,bool candidateOnly=false){
  using namespace loading;int frame=get<int>(0xA8ED84);loadQueryFailed=false;
@@ -316,11 +316,16 @@ static void loadingCalculationTick(uint32_t house,DWORD now,bool candidateOnly=f
 // captures keep this exact cohort and its manual tokens even if selection moves.
 static bool captureLoadSelection(){
  loadSelectionCount=0;
-  Vec selected{};if(!read(0xA8ECB8,&selected,sizeof selected)||selected.count<0||selected.count>4096||selected.capacity<selected.count||(selected.count&&selected.items<0x10000))return false;
-  for(int n=0;n<selected.count;++n){uint32_t p=0,id=0;if(!read(selected.items+uint32_t(n)*4,&p,sizeof p))return false;if(!p)continue;
-   if(!read(p+0x10,&id,sizeof id))return false;if(id)loadSelection[loadSelectionCount++]={p,id,manualVersions.get(id)};
-  }
- return true;
+ Vec selected{};if(!read(0xA8ECB8,&selected,sizeof selected)||selected.count<0||selected.count>4096||selected.capacity<selected.count||(selected.count&&selected.items<0x10000))return false;
+ // Read the selection vector once. Publish only after all UID reads
+ // succeed, so a partial physical-key capture cannot be resumed later.
+ static uint32_t pointers[4096];
+ if(selected.count&&!read(selected.items,pointers,size_t(selected.count)*sizeof(uint32_t)))return false;
+ int count=0;
+ for(int n=0;n<selected.count;++n){const uint32_t p=pointers[n];uint32_t id=0;if(!p)continue;
+  if(!read(p+0x10,&id,sizeof id))return false;if(id)loadSelection[count++]={p,id,manualVersions.get(id)};
+ }
+ loadSelectionCount=count;return true;
 }
 static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  using namespace loading;
@@ -354,6 +359,24 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  loadPickupCount=loadFactCount=0;loadVehicleOnly=false;
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
  const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
+ TypeValueCache<int> typeCapacities;
+ TypeValueCache<double> passengerSizes,typeLimits;
+ bool typeFactsComplete=true;
+ const auto capacityOf=[&](uint32_t type){
+  int value=0;typeFactsComplete&=typeCapacities.checked(type,value,[](uint32_t t,int&v){
+   return nativeObservedTypeCapacity(t,v)||read(t+0x5E0,&v,sizeof v);
+  });return value;
+ };
+ const auto sizeOf=[&](uint32_t type){
+  double value=0;typeFactsComplete&=passengerSizes.checked(type,value,[](uint32_t t,double&v){
+   return nativeObservedPassengerSize(t,v)||read(t+0x380,&v,sizeof v);
+  });return slots(value);
+ };
+ const auto limitOf=[&](uint32_t type){
+  double value=0;typeFactsComplete&=typeLimits.checked(type,value,[](uint32_t t,double&v){
+   return nativeObservedPassengerLimit(t,v)||read(t+0x388,&v,sizeof v);
+  });return value;
+ };
  // Both projections use the same native observation. submitLoading still
  // computes current capacity and validates the live actors before sending.
  const auto observedLoading=[&](const NativeRosterView&view,int n,uint32_t p,int expected)->bool{
@@ -369,18 +392,18 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  };
  bool selectedCarrier=false;
  for(int n=0;n<loadSelectionCount;++n){uint32_t p=selected[n];
-  if(p&&own(p,house)&&kind(p)==2&&featureObjectAllowed(featuretypes::LoadTransport,p)){uint32_t t=typeOf(p,2);if(t&&get<int>(t+0x5E0)>0){selectedCarrier=true;break;}}
+  if(p&&own(p,house)&&kind(p)==2&&featureObjectAllowed(featuretypes::LoadTransport,p)){uint32_t t=typeOf(p,2);if(t&&capacityOf(t)>0){selectedCarrier=true;break;}}
  }
  const auto addCarrier=[&](uint32_t p,uint32_t token,const NativeRosterView& view,int n){
   if(!p||in.nv>=MaxVehicles||!observedLoading(view,n,p,2)||incomingVehicle(p,view,n))return;
   const auto* actor=nativeRosterBasic(view,n,BasicType);
   const uint32_t t=actor?actor->type:typeOf(p,2);if(!t||!featureTypeAllowed(featuretypes::LoadTransport,t))return;
-  int capacity=get<int>(t+0x5E0),count=get<int>(p+0x114);double limit=get<double>(t+0x388);if(capacity<=0||capacity>1024||count<0||count>256||!(limit>0&&limit<=128))return;
+  int capacity=capacityOf(t),count=get<int>(p+0x114);double limit=limitOf(t);if(capacity<=0||capacity>1024||count<0||count>256||!(limit>0&&limit<=128))return;
   for(auto&number:in.composition.numbers[in.nv])number=0;
   int used=0;uint32_t q=get<uint32_t>(p+0x118),seen[256]{};int steps=0;
   while(q>=0x10000&&steps<256){bool cycle=false;for(int j=0;j<steps;++j)if(seen[j]==q)cycle=true;if(cycle){used=capacity;break;}seen[steps++]=q;
    const uint32_t passengerType=typeOf(q,kind(q));
-   const int size=passengerType?slots(get<double>(passengerType+0x380)):0;
+   const int size=passengerType?sizeOf(passengerType):0;
    if(!size){used=capacity;break;}
    used+=size;in.composition.add(in.nv,passengerType);q=get<uint32_t>(q+0x30);
   }
@@ -415,7 +438,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   fact={};const auto* actor=nativeRosterBasic(view,n,BasicType);
   const uint32_t t=actor?actor->type:typeOf(p,k);if(!t||!featureTypeAllowed(featuretypes::LoadPassenger,t))return;
   actor=nativeRosterBasic(view,n,BasicPosition);
-  fact.unit={p,get<uint32_t>(p+0x10),actor?actor->x:get<int>(p+0x9C),actor?actor->y:get<int>(p+0xA0),slots(get<double>(t+0x380)),t,k};
+  fact.unit={p,get<uint32_t>(p+0x10),actor?actor->x:get<int>(p+0x9C),actor?actor->y:get<int>(p+0xA0),sizeOf(t),t,k};
   fact.acceptable=fact.unit.slots>0;fact.token=token;
   if(get<bool>(p+0x134)||get<int>(p+0x94)==3||get<bool>(p+0x84)||get<bool>(p+0x8D))return;
   if(!loadingPassengerMovable(p,k))return;
@@ -425,7 +448,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   const uint32_t p=selected[n];const int k=p?kind(p):-1;
   if((k==1||k==2)&&loadingObject(p,house,k))passengerFact(p,k,loadSelection[n].token,loadSelectionFacts[loadFactCount++],{},-1);
  }
- if(!in.nv)return true;
+ if(!in.nv)return typeFactsComplete;
  const VehicleLookup byPointer(in.vehicles,in.nv),byID(in.vehicles,in.nv,true);
  // The original incoming roster is shared with every other collector; this
  // capacity observation is independent of the later live submit revalidation.
@@ -450,7 +473,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   if(j>=0){
    const auto* actor=nativeRosterBasic(directory,n,BasicType);
    const uint32_t t=actor?actor->type:typeOf(p,k);
-   const int size=t?slots(get<double>(t+0x380)):0;
+   const int size=t?sizeOf(t):0;
    in.vehicles[j].reserved+=size?size:in.vehicles[j].capacity;++in.vehicles[j].passengers;in.composition.add(j,t);
   }
  }
@@ -464,7 +487,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  for(int j=0;j<in.nv;++j){int pending=pendingSeats[j];
   if(pending>0){in.vehicles[j].reserved+=pending;++in.vehicles[j].passengers;}
  }
- return true;
+ return typeFactsComplete;
  };
  if(runtimeDirectActions)return collect();
  ObservationReadScope frameRead;return frameRead&&collect()&&frameRead.complete();
@@ -515,11 +538,16 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
    if(knownCompatibleActor[j]||waitForMovingTransport(p,in.vehicles[j])){accepts[j]=true;break;}
   }
  if(loadQueryFailed)return -15;
+ // Only accepted carriers exclude a selected actor. Preserve first
+ // passenger UID/order and all counters, without scanning the lists per fact.
+ UniqueKeys<MaxVehicles> acceptedCarriers;
+ for(int j=0;j<in.nv;++j)if(accepts[j]||j<loadPickupCount)acceptedCarriers.insert(in.vehicles[j].object);
+ UniqueKeys<MaxInfantry> acceptedPassengers;
  for(int n=0;n<loadFactCount;++n){const auto&fact=loadSelectionFacts[n];const auto&p=fact.unit;if(!fact.candidate)continue;
-  bool carrier=false;for(int j=0;j<in.nv;++j)if((accepts[j]||j<loadPickupCount)&&in.vehicles[j].object==p.object)carrier=true;if(carrier)continue;
+  if(acceptedCarriers.contains(p.object))continue;
   ++snap.loadUnits;if(!p.id)continue;if(fact.waiting){++snap.loadWaiting;continue;}
   if(!p.slots||in.ns>=MaxInfantry){++snap.loadUnassigned;continue;}
-  bool duplicate=false;for(int j=0;j<in.ns;++j)if(in.soldiers[j].id==p.id)duplicate=true;if(duplicate)continue;
+  if(!acceptedPassengers.insert(p.id))continue;
   in.tokens[in.ns]=fact.token;in.soldiers[in.ns++]=p;
  }
  if(!in.nv){snap.loadUnassigned+=in.ns;return 1;}
@@ -557,13 +585,15 @@ static void cancelLoadingJobs(uint32_t p){
   else ++i;
  }
 }
-static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
- FaultPhase phase(runtimefault::LoadRetry);loadQueryFailed=false;const DWORD now=sampleClock(sh);
+static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint32_t inputRevision=0,uint32_t configRevision=0){
  static loading::RetryCompletion processed[2];
  const int lane=candidateOnly?1:0;
  if(!loadLedger.count)return;
- if(processed[lane].matches(match,frame,loadLedger.revision)||
-    (candidateOnly&&processed[0].matches(match,frame,loadLedger.revision)))return;
+ // Manual input and filter publication can change within one logic frame.
+ // Neither may be hidden by an earlier successful reservation service.
+ if(processed[lane].matches(match,frame,loadLedger.revision,inputRevision,configRevision)||
+    (candidateOnly&&processed[0].matches(match,frame,loadLedger.revision,inputRevision,configRevision)))return;
+ FaultPhase phase(runtimefault::LoadRetry);loadQueryFailed=false;const DWORD now=sampleClock(sh);
  bool complete=true;
  if(!loadInterfaces()){
   // Missing gateway evidence is UNKNOWN. Keep same selected UID/manual token.
@@ -576,7 +606,9 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
  int i=cursor[lane];
  int budgeted=loading::retryInspectCount(loadLedger.count,candidateOnly);
  while(budgeted--&&loadLedger.count){
-  if(i>=loadLedger.count)i=0;auto&r=loadLedger.records[i];
+  // Do not wrap and inspect the same surviving reservation twice after
+  // swap-erasing boarded passengers. The next tick resumes at the start.
+  if(i>=loadLedger.count)break;auto&r=loadLedger.records[i];
   // A player order cancels the original AutoLoad permission.
   if(manualVersions.get(r.id)!=r.manualToken){finishLoadingReservation(r,match,frame,false);loadLedger.erase(i);continue;}
   if(candidateOnly&&(!worldObjects.contains(r.object)||!worldObjects.contains(r.vehicle))){complete=false;++i;continue;}
@@ -612,13 +644,14 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
     }
     complete=false;++i;continue;
    }
-   if(r.meeting&&r.lastSent<0&&!incoming&&!loading::freeToBoardPickup(r,view)){
-    if(candidateOnly){++i;continue;}
-    if(!r.meetingAddress){
+   if(r.meeting&&r.lastSent<0&&!incoming){
+    if(!r.meetingAddress&&!loading::freeToBoardPickup(r,view)){
+     if(candidateOnly){complete=false;++i;continue;}
      if(startPickupRally(house,r,view,now)){--budget;++i;continue;}
      if(r.meeting){++i;continue;}
     }
-    if(r.meeting&&pickupVehicleApproaching(r,view,now)){
+    if(r.meetingAddress&&pickupVehicleApproaching(r,view,now)){
+     if(candidateOnly){complete=false;++i;continue;}
      if(!r.stationaryPickup&&!r.approachAttempted&&pickupApproach(house,r,now)){--budget;r.retryAfterAt=now+loading::FirstRetryMs;}
      ++i;continue;
     }
@@ -648,17 +681,18 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
    }else r.retryAfterAt=now+loading::RetryBackoffMs;
   }
   if(loadQueryFailed){
-   // No retry loop on a throwing predicate. Retire the affected reservation;
-   // any previously accepted original event remains owned by the game.
-   finishLoadingReservation(r,match,frame,false);loadLedger.erase(i);loadQueryFailed=false;
-   if(candidateProbed)break;
+   // A failed native predicate is not a negative legality result. Preserve
+   // the reservation and its accepted receipt, back off this actor only,
+   // and allow a later valid observation to resolve it. Do not spin here.
+   complete=false;r.retryAfterAt=now+loading::RetryBackoffMs;loadQueryFailed=false;
+   ++i;if(candidateProbed)break;
    continue;
   }
   ++i;
   if(candidateProbed)break;
  }
  cursor[lane]=loadLedger.count?i%loadLedger.count:0;
- processed[lane].finish(match,frame,loadLedger.revision,complete);
+ processed[lane].finish(match,frame,loadLedger.revision,complete,inputRevision,configRevision);
  snap.loadWaiting=loadLedger.count;
 }
 

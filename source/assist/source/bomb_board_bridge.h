@@ -42,21 +42,29 @@ static bool collectNative(){
  static uint32_t pointers[16384];
  if(!directory&&all.count&&!read(all.items,pointers,size_t(all.count)*sizeof(uint32_t)))return false;
  candidateArmed.clear();candidateVehicles.clear();
+ loading::TypeValueCache<int> typeCapacities;
  for(int i=0;i<all.count;++i){
   const uint32_t p=directory?directory.pointers[i]:pointers[i];if(!p)continue;
   uint32_t house=0;if(!read(p+0x21C,&house,4))return false;if(house!=lastHouse)continue;
   uint32_t vt=0;if(!read(p,&vt,4))return false;
   const int k=vt==0x7EB058?1:vt==0x7F5C70?2:-1;if(k<0)continue;
-  int hp=0;uint8_t active=0,limbo=0,alive=0,disabled=0;uint32_t carrier=0;
-  if(!read(p+0x6C,&hp,4)||!read(p+0x74,&active,1)||!read(p+0x81,&limbo,1)||
-     !read(p+0x90,&alive,1)||!read(p+0x1C8,&disabled,1)||!read(p+0x11C,&carrier,4))return false;
-  if(hp<=0||!active||limbo||!alive||disabled||carrier)continue;
+  // Establish feature eligibility before reading dynamic actor fields.
+  // Unarmed infantry and non-transport vehicles do not need six extra
+  // checked reads every logic frame. Candidate publication remains atomic.
   uint32_t bomb=0;
   if(k==1){if(!read(p+0x38,&bomb,4))return false;if(bomb<0x10000)continue;}
   else {uint32_t type=0;int slots=0;
    if(!read(p+0x6C4,&type,4))return false;if(type<0x10000)continue;
-   if(!read(type+0x5E0,&slots,4))return false;if(slots<=0)continue;
+   if(!typeCapacities.lookup(type,slots)){
+    if(!nativeObservedTypeCapacity(type,slots)&&!read(type+0x5E0,&slots,4))return false;
+    typeCapacities.store(type,slots);
+   }
+   if(slots<=0)continue;
   }
+  int hp=0;uint8_t active=0,limbo=0,alive=0,disabled=0;uint32_t carrier=0;
+  if(!read(p+0x6C,&hp,4)||!read(p+0x74,&active,1)||!read(p+0x81,&limbo,1)||
+     !read(p+0x90,&alive,1)||!read(p+0x1C8,&disabled,1)||!read(p+0x11C,&carrier,4))return false;
+  if(hp<=0||!active||limbo||!alive||disabled||carrier)continue;
   Fact f{p,0,bomb,0,0};
   if(!read(p+0x10,&f.id,4)||!read(p+0x9C,&f.x,4)||!read(p+0xA0,&f.y,4)||
      worldByID(f.id)!=p)return false;
@@ -114,8 +122,8 @@ static void tick(uint32_t house,int frame){
    if(!slots||!canEnter(j.unit.p,target))continue;
    bool sent=false;runtimeunwind::run([&]{submitting=&j;destination=target;destinationSlots=slots;
     sent=nativeMission(house,j.unit.id,7,0,get<uint32_t>(target+0x10),0x34,0,0,taskarbiter::Owner::BombBoard,nullptr,-1,OrderAuthority::Local,false,false,true);
-    if(sent){for(int n=0;n<entryReservationCount;)if(entryReservations[n].id==j.unit.id)entryReservations[n]=entryReservations[--entryReservationCount];else ++n;
-     entryReservations[entryReservationCount++]={j.unit.id,get<uint32_t>(target+0x10),typeOf(target,2),j.token,sampleClock(sh),slots};
+    if(sent){entryReservationIndex.eraseActor(entryReservations,entryReservationCount,j.unit.id);
+     entryReservationIndex.append(entryReservations,entryReservationCount,EnterReservation{j.unit.id,get<uint32_t>(target+0x10),typeOf(target,2),j.token,sampleClock(sh),slots});
      j.target=get<uint32_t>(target+0x10);j.sent=frame;++sh->bombBoardIssued;++sends;
     }
    },[&]{submitting=nullptr;destination=0;destinationSlots=0;});

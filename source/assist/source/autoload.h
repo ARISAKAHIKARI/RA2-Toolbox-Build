@@ -25,6 +25,51 @@ inline bool retryDue(uint32_t now,bool neverSent,uint32_t lastSentAt,uint32_t pr
 }
 struct Infantry {uint32_t object=0,id=0;int x=0,y=0,slots=0;uint32_t type=0;int kind=1;uint32_t ticket=0,queuedAt=0;};
 struct Vehicle {uint32_t object=0,id=0;int x=0,y=0,capacity=0,used=0,reserved=0;double sizeLimit=128;int passengers=0;};
+// Small direct-mapped cache for static TypeClass fields in one pure
+// observation. Collision is a miss, not a false hit. Checked callers only
+// store successful reads; get() is for decoders whose enclosing observation
+// already rejects any failed field read before publishing the result.
+template<class T,unsigned N=128> class TypeValueCache {
+ static_assert(N&&!(N&(N-1)),"power of two");
+ struct Slot{uint32_t key=0;T value{};};
+ Slot slots_[N]{};
+ static unsigned index(uint32_t key){key^=key>>16;key*=0x7feb352du;key^=key>>15;return key&(N-1);}
+public:
+ bool lookup(uint32_t type,T&out)const{
+  if(!type)return false;const auto&s=slots_[index(type)];if(s.key!=type)return false;
+  out=s.value;return true;
+ }
+ void store(uint32_t type,const T&value){if(type)slots_[index(type)]={type,value};}
+ template<class Read> bool checked(uint32_t type,T&out,Read reader){
+  if(lookup(type,out))return true;
+  T value{};
+  if(!type||!reader(type,value))return false;
+  store(type,value);out=value;return true;
+ }
+ template<class Read> T get(uint32_t type,Read read){T value{};if(!lookup(type,value)){value=read(type);store(type,value);}return value;}
+};
+// Checked TypeClass facts shared only inside a verified native observation.
+// Changing epoch drops the cache without touching every slot on ordinary
+// native boundaries. Clear on epoch rewind/wrap as well as explicit reset.
+template<class T,unsigned N=128> class ObservationTypeValues {
+ static_assert(N&&!(N&(N-1)),"power of two");
+ struct Slot{uint32_t epoch=0,type=0;T value{};};
+ Slot slots_[N]{};
+ uint32_t epoch_=0;
+ static unsigned index(uint32_t key){key^=key>>16;key*=0x7feb352du;key^=key>>15;return key&(N-1);}
+public:
+ template<class Read> bool read(uint32_t epoch,uint32_t type,T&out,Read reader){
+  if(!epoch||!type)return false;
+  if(epoch<epoch_)clear();
+  epoch_=epoch;
+  auto&slot=slots_[index(type)];
+  if(slot.epoch==epoch&&slot.type==type){out=slot.value;return true;}
+  T value{};
+  if(!reader(type,value))return false;
+  slot={epoch,type,value};out=value;return true;
+ }
+ void clear(){for(auto&slot:slots_)slot.epoch=0;epoch_=0;}
+};
 // A per-pass lookup, never a cross-frame permission cache. Preserve the
 // first matching carrier index, including duplicate/zero keys, exactly as
 // the original linear scan. Only the caller's bounded vehicle array is read.
@@ -49,6 +94,28 @@ public:
   return -1;
  }
 };
+// Per-pass nonzero keys, with exact equality on collisions. At most N
+// distinct keys are inserted; no heap allocation or quadratic duplicate scan.
+template<unsigned N>class UniqueKeys {
+ static_assert(N&&!(N&(N-1)),"power of two");
+ static constexpr unsigned Slots=N*2;
+ uint32_t keys_[Slots]{};
+ static unsigned hash(uint32_t key){key^=key>>16;key*=0x7feb352du;key^=key>>15;return key&(Slots-1);}
+public:
+ bool contains(uint32_t key)const{
+  if(!key)return false;unsigned at=hash(key);
+  for(unsigned n=0;n<Slots;++n,at=(at+1)&(Slots-1)){
+   if(keys_[at]==key)return true;if(!keys_[at])return false;
+  }return false;
+ }
+ bool insert(uint32_t key){
+  if(!key)return false;unsigned at=hash(key);
+  for(unsigned n=0;n<Slots;++n,at=(at+1)&(Slots-1)){
+   if(keys_[at]==key)return false;
+   if(!keys_[at]){keys_[at]=key;return true;}
+  }return false;
+ }
+};
 // One capacity batch for all carrier targets. The caller supplies the
 // current identity and destination observations; no result survives a native call.
 template<class Entry,class Identity,class Token,class Represented>
@@ -63,12 +130,44 @@ inline void pendingSlotsBatch(const Vehicle*vehicles,int nv,const Entry*entries,
 }
 struct Observation {int mission=0,queued=-1;uint32_t target=0,destination=0;};
 inline bool moving(const Observation&state){return state.mission==2||state.queued==2;}
+// One destination policy for planning, reservation accounting and observation.
+// A drained queued mission cannot lend its stale Move target to active Enter.
+inline uint32_t enterDestination(int mission,int queued,uint32_t queuedTarget,uint32_t destination,uint32_t target){
+ if(mission!=7&&queued!=7)return 0;
+ if(queued==7&&queuedTarget>=0x10000)return queuedTarget;
+ return destination>=0x10000?destination:target>=0x10000?target:0;
+}
 inline bool idleForPickup(const Observation&state){
  return (state.mission==0||state.mission==5)&&state.queued<0&&!state.target&&!state.destination;
 }
 struct Reservation {uint32_t object,id,vehicle,vehicleID;int slots,frame;int lastSent=-1,x=0,y=0,progress=0,lastAttempt=-1,attempts=0;Observation initial{};bool enterObserved=false;int kind=1;uint32_t ticket=0,queuedAt=0,manualToken=0,lastSentAt=0,progressAt=0,retryAfterAt=0;
  bool pickup=false,stationaryPickup=false,approachAttempted=false;
  uint32_t pickupAt=0,vehicleManual=0,meeting=0,meetingAddress=0,meetingAt=0,approachAddress=0;
+};
+// A frozen planning-pass index of reservation rows by carrier. Preserve
+// ledger order and exclude rows from earlier requests. It owns no live facts.
+struct PickupGroups {
+ int first[MaxVehicles],next[MaxInfantry];
+ PickupGroups(const Vehicle* vehicles,int nv,const Reservation* jobs,int count,int prior){
+  std::fill_n(first,MaxVehicles,-1);std::fill_n(next,MaxInfantry,-1);
+  const VehicleLookup byPointer(vehicles,nv);
+  for(int n=std::min(count,MaxInfantry)-1;n>=std::max(0,prior);--n){
+   const auto&r=jobs[n];if(!r.pickup)continue;
+   const int j=byPointer.find(r.vehicle);if(j<0||vehicles[j].id!=r.vehicleID)continue;
+   next[n]=first[j];first[j]=n;
+  }
+ }
+};
+// The index is built from the current ledger, not cached across native calls
+// or ledger compaction. Cell keys and native addresses have separate domains.
+struct PickupOccupancy {
+ std::unordered_set<uint32_t> meetings,approaches;
+ PickupOccupancy(const Reservation* jobs,int count,bool includeApproaches){
+  meetings.reserve(count);if(includeApproaches)approaches.reserve(count);
+  for(int i=0;i<count;++i){const auto&r=jobs[i];if(r.meeting)meetings.insert(r.meeting);
+   if(includeApproaches&&r.approachAddress)approaches.insert(r.approachAddress);}
+ }
+ bool occupied(uint32_t key,uint32_t address)const{return meetings.count(key)||approaches.count(address);}
 };
 inline bool boardingStalled(const Reservation&r,uint32_t now){
  // Pickup has its own arrival window until the first Enter is issued.
@@ -142,7 +241,8 @@ ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,
  }
  if(view.mission.mission==7||view.mission.queued==7){
   uint32_t queued=0;field(source,0x500,queued);
-  view.incoming=queued>=0x10000?queued:view.mission.destination?view.mission.destination:view.mission.target;
+  // Only a queued Enter owns QueuedTarget. Executing Enter may follow Move.
+  view.incoming=enterDestination(view.mission.mission,view.mission.queued,queued,view.mission.destination,view.mission.target);
  }
  view.state=ReservationState::Active;
  return view;
@@ -151,8 +251,9 @@ inline bool takenOver(Reservation&r,const Observation&now,uint32_t incoming){
  if(incoming&&incoming!=r.vehicle)return true;
  // The one-shot approach Move still belongs to this reservation. A player
  // move changes the manual revision before this check is reached.
- if(!incoming&&!r.enterObserved&&r.approachAddress&&moving(now)&&
-    (now.destination==r.approachAddress||now.queued==2))return false;
+ if(!incoming&&r.pickup&&!r.stationaryPickup&&r.approachAddress&&
+    (now.destination==r.approachAddress||(!r.enterObserved&&now.queued==2))&&
+    !now.target&&(moving(now)||now.mission==0||now.mission==5))return false;
  if(now.queued>=0&&now.queued!=7&&now.queued!=r.initial.queued)return true;
  if(incoming==r.vehicle&&(now.mission==7||now.queued==7)){r.enterObserved=true;return false;}
  // The engine may abandon a blocked Enter and fall back to idle. The frozen
@@ -180,6 +281,13 @@ inline bool pickupArrived(uint32_t meeting,int vx,int vy){
 }
 inline bool freeToBoardPickup(const Reservation&r,const ReservationView&v){
  return pickupNearby(v.x,v.y,v.vehicleX,v.vehicleY)||(r.meetingAddress&&pickupArrived(r.meeting,v.vehicleX,v.vehicleY));
+}
+// Do not replace the approach with Enter while the owned rally is moving.
+inline bool pickupRallyPending(const Reservation&r,const ReservationView&v,uint32_t now,uint32_t destination){
+ if(!r.meetingAddress)return false;
+ if(v.transport.queued==2)return true;
+ if(v.transport.mission==2&&destination==r.meetingAddress)return true;
+ return !freeToBoardPickup(r,v)&&!elapsed(now,r.meetingAt,PickupStartMs);
 }
 inline int freeSlots(const Vehicle&v){
  if(v.capacity<1||v.capacity>1024||v.used<0||v.reserved<0)return 0;
@@ -297,15 +405,155 @@ template<class Compatible> int nearest(const Infantry&p,const Vehicle*v,int n,Co
 }
 // Completion, not entry into a function, permits suppressing duplicate work.
 struct RetryCompletion {
- uint32_t match=0,revision=0;int frame=-1;bool valid=false;
- bool matches(uint32_t m,int f,uint32_t r)const{return valid&&match==m&&frame==f&&revision==r;}
- void finish(uint32_t m,int f,uint32_t r,bool complete){if(complete){match=m;frame=f;revision=r;valid=true;}}
+ uint32_t match=0,revision=0,input=0,config=0;int frame=-1;bool valid=false;
+ bool matches(uint32_t m,int f,uint32_t r,uint32_t i=0,uint32_t c=0)const{
+  return valid&&match==m&&frame==f&&revision==r&&input==i&&config==c;
+ }
+ void finish(uint32_t m,int f,uint32_t r,bool complete,uint32_t i=0,uint32_t c=0){
+  if(complete){match=m;frame=f;revision=r;input=i;config=c;valid=true;}
+  else if(matches(m,f,r,i,c))valid=false;
+ }
+};
+// Shared Enter ledger index: row identities only, never live admission facts.
+// Maintain warm indexes after structural edits, including swap-erase followed by append.
+template<int N> class EntryReservationRows {
+public:
+ struct Row{uint32_t target;int row;};
+ struct Range{const Row* first;const Row* last;
+  const Row* begin()const{return first;}const Row* end()const{return last;}
+ };
+private:
+ Row rows_[N]{},actors_[N]{};
+ int indexedCount_=-1,actorCount_=-1;
+ static bool before(const Row&a,const Row&b){return a.target<b.target||(a.target==b.target&&a.row<b.row);}
+ static void insertRow(Row* rows,int n,Row row){
+  auto at=std::lower_bound(rows,rows+n,row,before);std::move_backward(at,rows+n,rows+n+1);*at=row;
+ }
+ static bool removeRow(Row* rows,int n,Row row){
+  auto at=std::lower_bound(rows,rows+n,row,before);
+  if(at==rows+n||at->target!=row.target||at->row!=row.row)return false;
+  std::move(at+1,rows+n,at);return true;
+ }
+ static void appendIndex(Row* rows,int& indexed,int n,uint32_t key){
+  if(indexed!=n){indexed=-1;return;}
+  insertRow(rows,n,{key,n});++indexed;
+ }
+ static void eraseIndex(Row* rows,int& indexed,int n,int row,uint32_t key,uint32_t lastKey){
+  if(indexed!=n||!removeRow(rows,n,{key,row})){indexed=-1;return;}
+  if(row!=n-1){
+   if(!removeRow(rows,n-1,{lastKey,n-1})){indexed=-1;return;}
+   insertRow(rows,n-2,{lastKey,row});
+  }
+  --indexed;
+ }
+ template<class Entry,class Key> static Range find(Row* rows,int& indexed,const Entry* entries,int count,uint32_t key,Key entryKey){
+  if(count<0||count>N)return {rows,rows};
+  if(indexed!=count){
+   for(int i=0;i<count;++i)rows[i]={entryKey(entries[i]),i};
+   std::sort(rows,rows+count,before);
+   indexed=count;
+  }
+  const auto first=std::lower_bound(rows,rows+count,key,[](const Row&a,uint32_t t){return a.target<t;});
+  const auto last=std::upper_bound(first,rows+count,key,[](uint32_t t,const Row&a){return t<a.target;});
+  return {first,last};
+ }
+public:
+ void invalidate(){indexedCount_=actorCount_=-1;}
+ // All structural production writes go through these adapters. Cold
+ // indexes stay cold; warm indexes are updated without a full sort.
+ template<class Entry> bool append(Entry* entries,int& count,const Entry& value){
+  if(count<0||count>=N)return false;
+  entries[count]=value;
+  appendIndex(rows_,indexedCount_,count,value.target);
+  appendIndex(actors_,actorCount_,count,value.id);
+  ++count;return true;
+ }
+ template<class Entry> bool erase(Entry* entries,int& count,int row){
+  if(count<0||count>N||row<0||row>=count)return false;
+  eraseIndex(rows_,indexedCount_,count,row,entries[row].target,entries[count-1].target);
+  eraseIndex(actors_,actorCount_,count,row,entries[row].id,entries[count-1].id);
+  entries[row]=entries[--count];return true;
+ }
+ template<class Entry> void eraseActor(Entry* entries,int& count,uint32_t id){
+  while(count>0){
+   const auto found=actorRange(entries,count,id);
+   if(found.first==found.last)return;
+   if(!erase(entries,count,found.first->row))return;
+  }
+ }
+ template<class Entry> Range range(const Entry* entries,int count,uint32_t target){
+  return find(rows_,indexedCount_,entries,count,target,[](const Entry&e){return e.target;});
+ }
+ // Keep actor lookups separate and lazy: one crowded target must not make
+ // each actor/target candidate scan all the other reservations at that target.
+ template<class Entry> Range actorRange(const Entry* entries,int count,uint32_t id){
+  return find(actors_,actorCount_,entries,count,id,[](const Entry&e){return e.id;});
+ }
 };
 template<int N=MaxInfantry> struct Ledger {
  Reservation records[N]{};int count=0;uint32_t revision=0;
- void clear(){count=0;++revision;}
- bool contains(uint32_t id)const{for(int i=0;i<count;++i)if(records[i].id==id)return true;return false;}
- bool add(const Reservation&r){if(count>=N||contains(r.id))return false;records[count++]=r;++revision;return true;}
- void erase(int i){if(i>=0&&i<count){records[i]=records[--count];++revision;}}
+ struct TargetRow {uint32_t target;int row;};
+ struct TargetRange {const TargetRow* first;const TargetRow* last;
+  const TargetRow* begin()const{return first;}
+  const TargetRow* end()const{return last;}
+ };
+ // Only row membership is cached. Preserve row order on swap erase.
+ // Maintain a warm index incrementally; a cold index is built on demand.
+ mutable TargetRow targetIndex[N]{},actorIndex[N]{};
+ mutable bool targetIndexReady=false,actorIndexReady=false;
+ static bool before(const TargetRow&a,const TargetRow&b){
+  return a.target<b.target||(a.target==b.target&&a.row<b.row);
+ }
+ static TargetRange range(const TargetRow* index,int n,uint32_t key){
+  const auto first=std::lower_bound(index,index+n,key,[](const TargetRow&a,uint32_t t){return a.target<t;});
+  const auto last=std::upper_bound(first,index+n,key,[](uint32_t t,const TargetRow&a){return t<a.target;});
+  return {first,last};
+ }
+ static void insertRow(TargetRow* index,int n,TargetRow row){
+  auto at=std::lower_bound(index,index+n,row,before);
+  std::move_backward(at,index+n,index+n+1);*at=row;
+ }
+ static bool removeRow(TargetRow* index,int n,TargetRow row){
+  auto at=std::lower_bound(index,index+n,row,before);
+  if(at==index+n||at->target!=row.target||at->row!=row.row)return false;
+  std::move(at+1,index+n,at);return true;
+ }
+ static void eraseRow(TargetRow* index,bool& ready,int n,int row,uint32_t key,uint32_t lastKey){
+  if(!ready)return;
+  if(!removeRow(index,n,{key,row})){ready=false;return;}
+  if(row!=n-1){
+   if(!removeRow(index,n-1,{lastKey,n-1})){ready=false;return;}
+   insertRow(index,n-2,{lastKey,row});
+  }
+ }
+ TargetRange targetRows(uint32_t target)const{
+  if(!targetIndexReady){
+   for(int i=0;i<count;++i)targetIndex[i]={records[i].vehicleID,i};
+   std::sort(targetIndex,targetIndex+count,before);targetIndexReady=true;
+  }
+  return range(targetIndex,count,target);
+ }
+ TargetRange actorRows(uint32_t id)const{
+  if(!actorIndexReady){
+   for(int i=0;i<count;++i)actorIndex[i]={records[i].id,i};
+   std::sort(actorIndex,actorIndex+count,before);actorIndexReady=true;
+  }
+  return range(actorIndex,count,id);
+ }
+ void clear(){count=0;targetIndexReady=actorIndexReady=false;++revision;}
+ bool contains(uint32_t id)const{const auto rows=actorRows(id);return rows.first!=rows.last;}
+ bool add(const Reservation&r){
+  if(count>=N||contains(r.id))return false;
+  records[count]=r;
+  if(targetIndexReady)insertRow(targetIndex,count,{r.vehicleID,count});
+  if(actorIndexReady)insertRow(actorIndex,count,{r.id,count});
+  ++count;++revision;return true;
+ }
+ void erase(int i){
+  if(i<0||i>=count)return;
+  eraseRow(targetIndex,targetIndexReady,count,i,records[i].vehicleID,records[count-1].vehicleID);
+  eraseRow(actorIndex,actorIndexReady,count,i,records[i].id,records[count-1].id);
+  records[i]=records[--count];++revision;
+ }
 };
 } }

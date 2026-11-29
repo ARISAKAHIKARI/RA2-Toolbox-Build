@@ -6,9 +6,23 @@
 namespace assist {
 // Immutable native identity directory, published alongside ObjectIndex.
 // A native observation starts with a verified pointer sequence and ends
-// before an engine call, live write or return to the game dispatcher.
+// before an unclassified engine call, relevant live write or dispatcher return.
+// Known presentation-only scalar writes do not affect these world facts.
 // These views supply candidate facts. Submission still reads live fields.
 enum class NativeRosterGroup:uint8_t {All,Aircraft,Infantry,Vehicle,Building,Ground};
+// Scope is about cached world observations, not permission to write memory.
+// Only exact scalar writes to the established local sidebar/viewport globals
+// are unrelated. Unknown addresses, sizes and all native calls stay conservative.
+inline bool nativePresentationOnlyWrite(uint32_t address,size_t bytes){
+ switch(address){
+ case 0x886F90: // sidebar column
+ case 0x886FA8: // visible rectangle width
+  return bytes==4;
+ case 0x884B8E:case 0x884B8F: // local redraw flags
+  return bytes==1;
+ default:return false;
+ }
+}
 struct NativeRosterView {
  const uint32_t* pointers=nullptr;const uint32_t* ids=nullptr;int count=0;
  const uint16_t* ordinals=nullptr;
@@ -39,6 +53,15 @@ class NativeRosterDirectory {
  struct BasicSlot {NativeRosterBasic value{};uint32_t epoch=0,mask=0;};
  BasicSlot basics_[Capacity]{};
  uint32_t observationEpoch_=1;
+ mutable bool observationExposed_=false;
+ void retireEpoch(){
+  // Multiple opaque native calls without any intervening observation only
+  // need one retirement. Every consumer that can publish epoch-keyed facts
+  // obtains the epoch via observationEpoch(), observe(), or publish().
+  if(!observationExposed_)return;
+  observationExposed_=false;
+  if(++observationEpoch_==0){for(auto&slot:basics_)slot.epoch=0;observationEpoch_=1;}
+ }
  bool matches(uint32_t match,uint32_t house,int frame,uint32_t items,int count)const{
   return published_&&match==match_&&house==house_&&frame==frame_&&items==items_&&count==count_;
  }
@@ -48,18 +71,25 @@ class NativeRosterDirectory {
 public:
  void invalidateObservation(){
   verified_=classified_=false;
-  if(++observationEpoch_==0){for(auto&slot:basics_)slot.epoch=0;observationEpoch_=1;}
+  retireEpoch();
+ }
+ // For a proven identity-preserving mutation only. Mutable fields and
+ // external epoch-keyed projections are retired, while membership and
+ // class buckets stay valid. Never use for an opaque native entry.
+ void invalidateMutableFacts(){retireEpoch();}
+ void invalidateWrite(uint32_t address,size_t bytes){
+  if(!nativePresentationOnlyWrite(address,bytes))invalidateObservation();
  }
  void invalidate(){published_=false;invalidateObservation();}
- uint32_t observationEpoch()const{return observationEpoch_;}
+ uint32_t observationEpoch()const{observationExposed_=true;return observationEpoch_;}
  bool begin(uint32_t match,uint32_t house,int frame,uint32_t items,int count,const uint32_t* pointers){
   invalidate();if(count<0||count>Capacity||(count&&!pointers))return false;
   match_=match;house_=house;frame_=frame;items_=items;count_=count;
   if(count){std::memcpy(pointers_,pointers,size_t(count)*sizeof(uint32_t));std::memset(ids_,0,size_t(count)*sizeof(uint32_t));}
   return true;
  }
- void identity(int ordinal,uint32_t id){if(ordinal>=0&&ordinal<count_)ids_[ordinal]=id;}
- void publish(){published_=verified_=true;}
+ void identity(int ordinal,uint32_t id,int kind=-1){if(ordinal>=0&&ordinal<count_){ids_[ordinal]=id;if(kind>=0&&kind<=3){auto&slot=basics_[ordinal];slot.epoch=observationEpoch();slot.mask=BasicClass;slot.value.kind=kind;}}}
+ void publish(){published_=verified_=true;observationExposed_=true;}
  // Verify the full sequence once after a native boundary. All projections
  // and pure collectors of the same observation then borrow that sequence.
  // A successful read of a changed sequence can feed an immediate rebuild.
@@ -76,7 +106,7 @@ public:
    }
    verified_=true;
   }
-  return {pointers_,ids_,count_,nullptr,observationEpoch_};
+  return {pointers_,ids_,count_,nullptr,observationEpoch()};
  }
  template<class Kind>NativeRosterView select(NativeRosterView full,NativeRosterGroup group,Kind kind){
   if(!current(full)||full.ordinals||full.count!=count_)return {};

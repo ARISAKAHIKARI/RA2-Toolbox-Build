@@ -47,13 +47,31 @@ inline Receipt makeQueuedReceipt(uint32_t& serialCounter,const Intent& intent,ui
 // simulation to obtain a receipt; it compares subsequent read-only snapshots.
 // If an order matched the pre-existing task, matching again is not evidence.
 struct MissionState {bool valid=false;int mission=-1,queued=-1;uint32_t carrier=0;};
+// Scope this cache to one pure polling pass. Multiple receipts may concern
+// the same unit, but a failed sample is not evidence and must remain retryable.
+// Reports in the native polling pass only update toolbox telemetry/leases.
+template<unsigned N=64> class MissionPollSamples {
+ static_assert(N&&!(N&(N-1)),"power of two");
+ struct Slot{uint32_t id=0;MissionState state{};};
+ Slot slots_[N]{};
+ static unsigned index(uint32_t id){id^=id>>16;id*=0x7feb352du;id^=id>>15;return id&(N-1);}
+public:
+ template<class Read>MissionState sample(uint32_t id,Read read){
+  if(!id)return {};
+  auto&slot=slots_[index(id)];
+  if(slot.id==id&&slot.state.valid)return slot.state;
+  const auto state=read(id);
+  if(state.valid)slot={id,state};
+  return state;
+ }
+};
 struct MissionTicket {
- Receipt receipt{};uint32_t target=0;int requested=-1,frame=0;MissionState before{};
+ Receipt receipt{};uint32_t target=0;int requested=-1,frame=0;MissionState before{};uint32_t pollEpoch=0;
 };
 template<int Capacity=128> struct MissionObserver {
  static constexpr uint32_t ObservationMs=5000;
- MissionTicket tickets[Capacity]{};int count=0,head=0;uint32_t nextSerial=0;
- void clear(){count=head=0;nextSerial=0;}
+ MissionTicket tickets[Capacity]{};int count=0,head=0;uint32_t nextSerial=0,pollEpoch=0;
+ void clear(){count=head=0;nextSerial=pollEpoch=0;}
  bool pending()const{return count>0;}
  uint32_t allocateSerial(){
   uint32_t serial=++nextSerial;if(!serial)serial=++nextSerial;
@@ -73,11 +91,17 @@ template<int Capacity=128> struct MissionObserver {
  template<class Sample,class OnTerminal>
  int pollWithReceipts(uint32_t match,int frame,uint32_t now,Sample sample,OnTerminal report,int budget=32){
   int confirmations=0;
-  if(budget<0)budget=0;
-  // Round-robin: an unchanging early task must not starve later orders.
-  for(int checked=0;checked<budget&&count>0;++checked){
+  if(budget<=0||!count)return 0;
+  const int limit=budget<count?budget:count;
+  if(++pollEpoch==0){for(int i=0;i<count;++i)tickets[i].pollEpoch=0;pollEpoch=1;}
+  // A budget is a maximum, not a request to revisit a small queue 32 times.
+  // Swap-erase can move an already visited ticket into the current slot.
+  // Preserve round-robin fairness without reading that ticket twice per poll.
+  for(int checked=0;checked<limit&&count>0;){
    if(head>=count)head=0;
-   int i=head++;auto&t=tickets[i];bool remove=false;
+   int i=head++;auto&t=tickets[i];
+   if(t.pollEpoch==pollEpoch)continue;
+   t.pollEpoch=pollEpoch;++checked;bool remove=false;
    if(t.receipt.match!=match||frame<t.frame){cancelled(t.receipt,Failure::WrongMatch);remove=true;}
    else if(frame==t.frame)continue;
    else if(uint32_t(now-t.receipt.queuedAt)>ObservationMs){t.receipt.phase=Phase::Expired;t.receipt.failure=Failure::Stale;remove=true;}

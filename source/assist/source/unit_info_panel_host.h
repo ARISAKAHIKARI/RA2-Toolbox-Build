@@ -14,7 +14,7 @@
 
 // RA2 Toolbox's original unit panel implementation. No MO source/assets,
 // engine hooks, game events or game-memory reads live in this UI object.
-// Only page/collapse interactions are accepted. Expanded single-unit views
+// Page/collapse and explicit mode actions are accepted. Expanded single-unit views
 // show passenger Cameos automatically; folding hides the cargo with the panel.
 namespace unitpanelhost {
 class Panel {
@@ -56,6 +56,12 @@ class Panel {
  uint64_t signature_=0;DWORD lastGoodAt_=0;unitpanelcameo::Cache cameos_{};uint32_t cameoRevision_=0;
  bool folded_=false;
  int page_=0,focused_=-1,width_=390,height_=40;
+ int magnetronMode_=-1;void(*magnetronChanged_)(int)=nullptr;
+ int unitMode_=-1;void(*unitChanged_)(int)=nullptr;
+ bool modeRoom_=false,modeReady_=false;
+ bool showUnitModes()const{return modeRoom_&&unitChanged_&&panelmetrics::groundModes(model_);}
+ bool showMagModes()const{return modeRoom_&&magnetronMode_>=0&&magnetronChanged_;}
+ int modeHeight()const{return panelmetrics::modeHeight(showUnitModes(),showMagModes());}
  static constexpr int Header=38,Footer=30;
  static std::wstring name(const std::array<uint16_t,40>&src){
   std::wstring value;for(uint16_t c:src){if(!c)break;if(c>=32)value.push_back(wchar_t(c));}
@@ -70,13 +76,14 @@ class Panel {
  int rows()const{return panelmetrics::rows(slots());}
  int wantedWidth()const{
   if(folded_)return ButtonW+3;
-  return ButtonW+Pad*2+5+cols()*CellW+(cols()-1)*Gap;
+  const int gridWidth=ButtonW+Pad*2+5+cols()*CellW+(cols()-1)*Gap;
+  return modeHeight()?std::max(gridWidth,panelmetrics::ModeRowsWidth):gridWidth;
  }
  int wantedHeight()const{
   if(folded_)return ButtonW+3;
   // Preserve the outer border and 20px pagination strip (previously
   // clipped by the five-pixel top offset of the inset grid).
-  return Pad*2+rows()*CellH+(rows()-1)*Gap+(pages()>1?22:0)+6;
+  return Pad*2+rows()*CellH+(rows()-1)*Gap+(pages()>1?22:0)+6+modeHeight();
  }
  // Paint-local text resources: no GDI+ objects survive shutdown or window
  // recreation. Repeated badges share the same font and string format.
@@ -203,12 +210,36 @@ class Panel {
          float(bx+gw/2-9),float(footer+3),10,Color(255,239,242,245));
    text.label(L"▶",float(bx+gw-22),float(footer+1),12,Color(255,230,220,143),true);
   }
+  int my=footer+(pageCount>1?22:0);
+  const auto modeButton=[&](int i,const wchar_t*label,bool chosen,bool mag,bool enabled){
+   const int x=bx+i*(panelmetrics::ModeW+panelmetrics::ModeGap);
+   const Color bg=!enabled?Color(255,34,38,44):mag?(chosen?Color(255,77,130,151):Color(255,42,72,89)):
+      (chosen?Color(255,73,92,108):Color(255,45,52,63));
+   const Color border=!enabled?Color(255,70,75,82):mag?(chosen?Color(255,184,230,242):Color(255,100,149,168)):
+      (chosen?Color(255,191,221,235):Color(255,103,113,126));
+   box(g,float(x),float(my),panelmetrics::ModeW,panelmetrics::ModeH,bg);
+   outline(g,x,my,panelmetrics::ModeW,panelmetrics::ModeH,border);
+   const int chars=int(std::wstring(label).size());
+   text.label(label,float(x+(panelmetrics::ModeW-chars*11)/2),float(my+4),11,
+      enabled?Color(255,234,244,249):Color(255,117,123,132),chosen);
+  };
+  if(showUnitModes()){
+   const wchar_t*labels[]={L"攻击",L"警戒",L"区域警戒",L"无害"};
+   // Advanced stationary attack has no independent selection command yet.
+   // Display the intended slot but do not silently substitute normal Attack.
+   for(int i=0;i<4;++i)modeButton(i,labels[i],unitMode_==i,false,modeReady_&&i!=0);
+   my+=panelmetrics::ModePitch;
+  }
+  if(showMagModes()){
+   const wchar_t*labels[]={L"正常",L"无限吸",L"自动砸"};
+   for(int i=0;i<3;++i)modeButton(i,labels[i],magnetronMode_==i,true,modeReady_);
+  }
  }
  void invalidate(){
   paintBuffer_.valid=false;
   if(window_)InvalidateRect(window_,nullptr,FALSE);
  }
- void click(int x,int y,bool /*right*/=false){
+ void click(int x,int y,bool right=false){
   const int oldPage=page_,oldFocus=focused_;
   if(x<ButtonW+3){
    const int foldY=height_-ButtonW-1;
@@ -222,7 +253,16 @@ class Panel {
   int bx=ButtonW+4,by=Pad-2;
   const int gh=Pad*2+rows()*CellH+(rows()-1)*Gap;
   int footer=by+gh+2;
-  if(pages()>1&&y>=footer){
+  const int modeTop=footer+(pages()>1?22:0);
+  if(modeHeight()&&y>=modeTop){
+   const auto hit=panelmetrics::modeHit(x,y,bx,modeTop,showUnitModes(),showMagModes());
+   if(!right&&modeReady_){
+    if(hit.row==0&&hit.index>0&&unitChanged_)unitChanged_(hit.index);
+    else if(hit.row==1&&hit.index>=0&&magnetronChanged_&&hit.index!=magnetronMode_)magnetronChanged_(hit.index);
+   }
+   return; // Gaps/disabled buttons never leak into pagination or grid.
+  }
+  if(pages()>1&&y>=footer&&y<footer+20){
    if(x<bx+40)page_=(page_+pages()-1)%pages();
    else if(x>bx+Pad*2+cols()*CellW+(cols()-1)*Gap-42)page_=(page_+1)%pages();
    focused_=-1;
@@ -299,6 +339,11 @@ class Panel {
   return true;
  }
 public:
+ void unitMode(int mode,void(*changed)(int)){
+  const bool change=unitMode_!=mode||unitChanged_!=changed;unitMode_=mode;unitChanged_=changed;
+  if(change)invalidate();
+ }
+ void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,-1,2);if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
  template<class Read,class Resolve>void refreshCameos(
         const external::unitpanel::Model&model,Read read,Resolve resolve,
         um::AssetLoad files,uint32_t pid,uint32_t match,DWORD now){
@@ -306,13 +351,15 @@ public:
   cameos_.refresh(model,read,resolve,files,pid,match,now);
   if(cameos_.revision()!=before)invalidate();
  }
- void hide(){lastGoodAt_=0;if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
- void miss(){if(lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
+ void hide(){lastGoodAt_=0;modeReady_=false;if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
+ void miss(){if(modeReady_){modeReady_=false;invalidate();}if(lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
  void destroy(){if(window_){DestroyWindow(window_);window_=nullptr;}paintBuffer_.reset();cameos_.clear();model_={};signature_=0;}
  void update(const external::unitpanel::Model&model,int x,int bottom,int availableWidth){
   if(model.selected<=0||model.groupCount<=0||availableWidth<150){miss();return;}
   if(!ensure())return;
   lastGoodAt_=GetTickCount();
+  const bool room=availableWidth>=panelmetrics::ModeRowsWidth;
+  if(!modeReady_||room!=modeRoom_){modeReady_=true;modeRoom_=room;invalidate();}
   const uint64_t key=model.visualSignature();
   const bool differentUnit=model_.match!=model.match||model_.selected!=model.selected||
     (model.selected==1&&model_.single.id!=model.single.id);

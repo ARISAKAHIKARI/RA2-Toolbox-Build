@@ -7,6 +7,26 @@
 namespace unitpanelhost::panelmetrics {
 inline constexpr int CellW=60,CellH=48,PassengerCameoW=44,PassengerCameoH=36;
 inline constexpr int CargoPerPage=7,GroupPerPage=9;
+// Compact equal-width buttons. The same rectangles are used by painting and
+// hit-testing. Never stretch the three-button row to fill the four-button row.
+inline constexpr int ModeW=52,ModeH=22,ModeGap=2,ModePitch=ModeH+ModeGap;
+inline constexpr int ModeWidth=4*ModeW+3*ModeGap;
+inline constexpr int ModeRowsWidth=30+ModeWidth+2;
+struct ModeButton {int row=-1,index=-1;};
+inline ModeButton modeHit(int x,int y,int left,int top,bool unit,bool magnetron){
+ const int dx=x-left,dy=y-top;if(dx<0||dy<0)return {};
+ const int row=dy/ModePitch,index=dx/(ModeW+ModeGap);
+ if(dx%(ModeW+ModeGap)>=ModeW||dy%ModePitch>=ModeH)return {};
+ if(unit&&row==0&&index<4)return {0,index};
+ if(magnetron&&row==int(unit)&&index<3)return {1,index};
+ return {};
+}
+inline int modeHeight(bool unit,bool magnetron){return ModePitch*(int(unit)+int(magnetron));}
+inline bool groundModes(const external::unitpanel::Model&m){
+ if(!m.selected||!m.groupCount||m.groupsTruncated)return false;
+ for(int i=0;i<m.groupCount;++i)if(m.groups[i].kind!=1&&m.groups[i].kind!=2)return false;
+ return true;
+}
 inline bool expandable(const external::unitpanel::Model&m){
  return m.selected==1&&m.passengerCount>0;
 }

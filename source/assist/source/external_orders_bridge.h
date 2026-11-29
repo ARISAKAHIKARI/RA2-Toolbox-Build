@@ -20,16 +20,16 @@ static bool oreMiner(uint32_t type){return type&&oreTypeAllowed(type,true)&&
 // The same pure planner ranks those facts in the configured EXE or Runtime location.
 #include "combat_probe_bridge.h"
 static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial,planningWorldPublication;
-static int pausedOreFrame=-1;
+static int pausedOreFrame=-1;static uint32_t pausedOreInputSerial=0;
 static void oreHarvestReset();
-static void clearOreOrders(){oreHarvestReset();oreConfigRevision=-1;oreConfig={};manualVersions.clear();planningFrame=pausedOreFrame=-1;inputSerial=planningSerial=0;snap.oreQueued=snap.oreDocking=snap.oreIssued=snap.oreManual=0;}
+static void clearOreOrders(){oreHarvestReset();oreConfigRevision=-1;oreConfig={};manualVersions.clear();planningFrame=pausedOreFrame=-1;inputSerial=planningSerial=pausedOreInputSerial=0;snap.oreQueued=snap.oreDocking=snap.oreIssued=snap.oreManual=0;}
 static void cancelOreJob(uint32_t pointer){if(worldObjects.contains(pointer)){int k=kind(pointer);uint32_t type=typeOf(pointer,k);bool miner=k==2&&type&&(minerDefenseMiner(type)||(refreshOreConfig()&&oreMiner(type)));uint32_t id=get<uint32_t>(pointer+0x10);
   manualVersions.change(id,miner?pointer:0,miner);pauseMissileForManual(id,pointer);releaseAutoOwner(id);minerDefenseForget(id);++inputSerial;}}
 static void observePausedOre(uint32_t house,int frame){
- if(frame==pausedOreFrame||!manualVersions.pausedCount)return;
+ if(!manualVersions.pausedCount||(frame==pausedOreFrame&&pausedOreInputSerial==inputSerial))return;
  const auto observe=[&](const auto* roster){
- if(!roster)return;
- pausedOreFrame=frame;
+ if(!roster)return false;
+ bool complete=true;
  // Follow manually suspended miners in the sealed roster. Missing bytes
  // cannot mean that the old manual order ended or that the miner disappeared.
  for(unsigned n=0;n<manualVersions.pausedCount;){unsigned slot=manualVersions.pausedSlots[n];uint32_t id=manualVersions.ids[slot],p=manualVersions.orePointers[slot];uint32_t raw[0x220/4];
@@ -37,13 +37,18 @@ static void observePausedOre(uint32_t house,int frame){
   else if(read(p,raw,sizeof raw)){
    if(raw[0x10/4]!=id||int(raw[0x6C/4])<=0||raw[0x21C/4]!=house)manualVersions.resumeOre(id);
    else manualVersions.observeOre(id,int(raw[0xAC/4]),int(raw[0xB4/4]));
-  }
+  }else complete=false;
   if(n<manualVersions.pausedCount&&manualVersions.pausedSlots[n]==slot)++n;
  }
  snap.oreManual=int(manualVersions.pausedCount);
+ return complete;
  };
- if(runtimeDirectActions){if(commandRosterReady())observe(&worldObjects);}
- else {SampleReadScope sample;observe(sample?sampledObjectIndex():nullptr);}
+ bool complete=false;
+ if(runtimeDirectActions){if(commandRosterReady())complete=observe(&worldObjects);}
+ else {SampleReadScope sample;complete=observe(sample?sampledObjectIndex():nullptr)&&sample.complete();}
+ // A missing field or new manual command within this frame is not a
+ // completed observation. Retrying must not wait for another logic frame.
+ if(complete){pausedOreFrame=frame;pausedOreInputSerial=inputSerial;}
 }
 #include "object_identity_read_leaf.h"
 extern "C" int GuardedReadObjectIdentity(unsigned,unsigned*);

@@ -2,6 +2,7 @@
 // Memory/native seams are synthetic; no original game or Windows is executed.
 #include "protocol.h"
 #include "object_index.h"
+#include "autoload.h"
 #include "ore_queue.h"
 #include "native_orders.h"
 #include "unload_followup_state.h"
@@ -101,6 +102,8 @@ static Vec vec(uint32_t at,int limit=16384){Vec v{};if(!read(at,&v,sizeof v)||v.
 static uint32_t item(Vec v,int n){return n>=0&&n<v.count?get<uint32_t>(v.items+uint32_t(n)*4):0;}
 static ObjectIndexView worldObjects;static ManualVersions manualVersions;
 static NativeRosterDirectory nativeRosterDirectory;
+static loading::ObservationTypeValues<int> nativeBoardingCapacities;
+static loading::ObservationTypeValues<double> nativePassengerSizes,nativePassengerLimits;
 static int kind(uint32_t p){const uint32_t vt=get<uint32_t>(p);return vt==0x7F5C70?2:vt==0x7EB058?1:vt==0x7E3EBC?3:vt==0x7E22A4?0:-1;}
 static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4)):0;}
 // Techno views use the real Runtime adapter. Passenger-only tests use their
@@ -146,8 +149,11 @@ static bool rawMagnetronDrop(uint32_t p,uint32_t q,uint32_t){nativeBoundary();re
 namespace gameentry {enum class Client{Assist};static bool active(Client){++leaseChecks;return leaseAllowed;}}
 static runtimefault::Context faultContext;
 struct FaultPhase {runtimefault::Context previous=faultContext;FaultPhase(unsigned phase,unsigned source=0,unsigned target=0){faultContext={phase,source,target};}~FaultPhase(){faultContext=previous;}};
+static uint32_t failedEnterActor=0;
 extern "C" int GuardedEnterAction(unsigned,unsigned p,unsigned target,unsigned*out){
- if(!leaseAllowed)std::abort();nativeBoundary();const uint64_t key=(uint64_t(get<uint32_t>(p+0x10))<<32)|get<uint32_t>(target+0x10);
+ if(!leaseAllowed)std::abort();nativeBoundary();
+ if(failedEnterActor&&get<uint32_t>(p+0x10)==failedEnterActor)return 0;
+ const uint64_t key=(uint64_t(get<uint32_t>(p+0x10))<<32)|get<uint32_t>(target+0x10);
  *out=live(p)&&live(target)&&!forbiddenEnter.count(key)?unsigned(enterResult):0;return 1;
 }
 extern "C" int GuardedObjectAir(unsigned p,int*out){nativeBoundary();auto found=airOverride.find(p);*out=found==airOverride.end()?(kind(p)==0||get<bool>(p+0x134)):found->second;return 1;}
@@ -268,7 +274,7 @@ static void reset(){
  worldFrameReady=false;worldFrameCaptureScratch.reset();nativeCalls=hostNotifies=submissions=liveReads=liveRosterReads=0;missingPage=missingLiveReads=0;denyLivePage=false;nativeMutation={};airOverride.clear();forbiddenEnter.clear();assignments.clear();enterResult=3;nativeCount=dodgeCount=missileHoldCount=0;oreConfig={};oreConfigRevision=0;fault=false;
  loadCalculationPending=loadCaptureWaiting=loadVehicleOnly=false;loadPickupOptions=0;candidateReadyForCooperative=false;
  loadSelectionCount=loadFactCount=loadPickupCount=0;loadFrames.clear();loadTaskSeen=0;
- usePickupSubmit=moveBlocked=false;pickupMoves.clear();boardingOrders.clear();
+ usePickupSubmit=moveBlocked=false;failedEnterActor=0;pickupMoves.clear();boardingOrders.clear();
  missileSendCount=missileManualCount=missileMotionCursor=missileSourceCursor=missileTargetCursor=missileManagedCursor=0;for(auto&m:missileMotion)m={};
  dodgeThreatCount=dodgeCursor=dodgeJobCursor=0;unloadSampleTargetFrame=-1;unloadSampleTargetCount=0;planningFrame=-1;planningWorld.count=planningWorld.intentCount=0;planningSerial=inputSerial=0;std::memset(weaponCache,0,sizeof weaponCache);oreHarvestReset();harvestEvents=0;
  repairFrames.clear();pendingRepairs.clear();repairCount=repairAt=repairCursor=0;repairTaskSeen=repairCalculationStarted=0;repairCalculationPending=false;
@@ -375,6 +381,17 @@ static void setupLoad(int variant){
  vectorAt(0xA8EC78,0x800000,all);vectorAt(0xA8ECB8,0x820000,selected);seal();
 }
 static void testLoad(){
+ // The physical press is a transaction: one header, one pointer span, and
+ // each UID. A later missing UID must not publish the earlier prefix.
+ setupLoad(0);
+ const auto beforeSelection=readRequests;
+ check(captureLoadSelection()&&loadSelectionCount==6&&readRequests==beforeSelection+8,
+       "physical selection repeated pointer reads");
+ const uint32_t second=get<uint32_t>(0x820004);
+ missingPage=(second+0x10)&~4095u;denyLivePage=true;
+ check(!captureLoadSelection()&&loadSelectionCount==0,"partial selection escaped a failed UID read");
+ denyLivePage=false;missingPage=0;
+ check(captureLoadSelection()&&loadSelectionCount==6,"physical selection did not recover");
  unsigned avoidedQueries=0;
  for(int variant=0;variant<32;++variant){setupLoad(variant);int old=legacyAutoLoad(lastHouse,nullptr);auto expected=assignments;int oldUnits=snap.loadUnits,oldWaiting=snap.loadWaiting,oldUnassigned=snap.loadUnassigned;check(old==1,"legacy load fixture rejected");
   setupLoad(variant);check(pre1513AutoLoad(lastHouse,nullptr)==old&&assignments==expected,"pre.3 assignment reference changed");
@@ -504,14 +521,27 @@ static void testPickup(){
        "moving selected transport should reserve a full group and leave overflow on legacy boarding");
  check(loadLedger.records[0].meeting&&loadLedger.records[0].meeting==loadLedger.records[1].meeting,
        "two passengers assigned to one selected transport need one shared meeting");
- set<int>(f.overflow+0xAC,7);set<uint32_t>(f.overflow+0x500,f.other);
+ // Executing Enter owns Destination, not the stale QueuedTarget. Keep a
+ // different stale queued target to exercise that distinction explicitly.
+ set<int>(f.overflow+0xAC,7);set<uint32_t>(f.overflow+0x500,f.carrier);
+ set<uint32_t>(f.overflow+0x5A4,f.other);
  moveBlocked=true;pickupTime();check(pickupMoves.empty()&&boardingOrders.size()==1,"queue refusal advanced a pickup");
  moveBlocked=false;pickupTime();pickupTime();
  check(pickupMoves.size()==3&&pickupMoves[0].first==10&&pickupMoves[1].first!=pickupMoves[2].first&&
        pickupMoves[1].second!=pickupMoves[2].second&&boardingOrders.size()==1,
        "mixed selection requires one carrier movement and two distinct infantry approaches");
  for(int n=0;n<2;++n){const auto&job=loadLedger.records[n];set<int>(job.object+0xAC,2);set<uint32_t>(job.object+0x5A4,job.approachAddress);}
- arrived(loadLedger.records[0]);forbiddenEnter.clear();pickupTime();
+ arrived(loadLedger.records[0]);forbiddenEnter.clear();
+ // Preserve the behavioral assertion; report the exact ledger and native
+ // evidence if the rendezvous handoff is denied.
+ auto dumpPickup=[&](const char*stage){
+  std::fprintf(stderr,"pickup %s: clock=%u frame=%d moves=%zu boards=%zu ledger=%d\n",stage,clockNow,snap.frame,pickupMoves.size(),boardingOrders.size(),loadLedger.count);
+  for(int j=0;j<loadLedger.count;++j){auto&r=loadLedger.records[j];auto v=loadingReservationView(r,lastHouse,snap.frame);auto copy=r;
+   std::fprintf(stderr," id=%u carrier=%u state=%d mission=%d queued=%d target=%x dest=%x approach=%x meeting=%u meetingAddress=%x transport=%d queued=%d incoming=%x last=%d due=%u takeover=%d nearby=%d rally=%d\n",r.id,r.vehicleID,int(v.state),v.mission.mission,v.mission.queued,v.mission.target,v.mission.destination,r.approachAddress,r.meeting,r.meetingAddress,v.transport.mission,v.transport.queued,v.incoming,r.lastSent,r.retryAfterAt,int(loading::takenOver(copy,v.mission,v.incoming)),int(loading::freeToBoardPickup(r,v)),int(pickupVehicleApproaching(r,v,clockNow)));
+  }
+ };
+ pickupTime();
+ if(boardingOrders.size()!=3||boardingOrders[1].second!=10||boardingOrders[2].second!=10||pickupMoves.size()!=3)dumpPickup("after arrival service");
  check(boardingOrders.size()==3&&boardingOrders[1].second==10&&boardingOrders[2].second==10&&pickupMoves.size()==3,
        "after verified arrival both reservations must enter instead of losing their own approach missions");
 
@@ -553,6 +583,16 @@ static void testBoardingLedgerUnknown(){
   check(loadLedger.count==1&&!loadingFinished&&!loadingResends&&loadLedger.records[0].progress==previousProgress,"missing live boarding field changed ledger");
   denyLivePage=false;missingPage=0;
  }
+ // A fault from an otherwise available native Action query is UNKNOWN
+ // for this passenger only. Its existing reservation remains retryable.
+ failedEnterActor=passengerID;loadLedger.records[0].lastSent=-1;
+ loadLedger.records[0].retryAfterAt=0;
+ advance();autoLoadTick(lastHouse,snap.frame);
+ check(loadLedger.count==1&&!loadingResends,"failed native Action discarded a live reservation");
+ failedEnterActor=0;clockNow+=loading::RetryBackoffMs;
+ advance();autoLoadTick(lastHouse,snap.frame);
+ check(loadLedger.count==1&&loadingResends==1,"native Action recovery did not resume original reservation");
+ loadingFinished=loadingBoarded=loadingResends=0;
  // A temporary query-interface outage does not discard accepted native tickets.
  advance();interfacesReady=false;autoLoadTick(lastHouse,snap.frame);
  check(loadLedger.count==1&&!loadingFinished&&!loadingResends,"interface outage erased pending boarding ticket");
@@ -896,6 +936,10 @@ static void testNativeRosterObservation(){
  vectorAt(0xA8EC78,0x800000,{enemy,infantry,vehicle});
  check(refreshWorldIndex(snap.frame)&&liveTechnoItemReads==1,"native identity index did not batch the Techno entries");
  Vec all{};check(sampleRoster(0xA8EC78,all),"native roster header");
+ const auto headerReads=readRequests;
+ Vec sharedHeader{};check(sampleRoster(0xA8EC78,sharedHeader)&&sharedHeader.items==all.items&&sharedHeader.count==all.count&&readRequests==headerReads,
+       "same-observation collectors repeated the roster header");
+ check(!sampleRoster(0xA8EC78,sharedHeader,2)&&readRequests==headerReads,"shared header bypassed caller count limit");
  const auto ground=nativeRosterView(all,NativeRosterGroup::Ground);
  check(ground&&ground.count==3,"native ground projection rejected current membership");
  check(collectDodgeThreats()&&collectUnloadTargets(lastHouse,snap.frame)&&unloadSampleTargetCount==1,
@@ -913,6 +957,8 @@ static void testNativeRosterObservation(){
  set<int>(enemy+0x9C,1300);set<int>(enemy+0xAC,7);
  nativeBoundary();
  check(!nativeRosterBasic(ground,0,BasicPosition),"a native call left an old observation accessible");
+ const auto beforeHeaderRetry=readRequests;
+ check(sampleRoster(0xA8EC78,sharedHeader)&&readRequests==beforeHeaderRetry+1,"native boundary failed to retire collector header");
  const auto current=nativeRosterView(all,NativeRosterGroup::Ground);
  const auto* after=nativeRosterBasic(current,0,BasicPosition|BasicMissions);
  check(after&&after->x==1300&&after->mission==7&&liveTechnoItemReads==2,"post-call observation did not refresh precisely once");
@@ -923,8 +969,12 @@ static void testNativeRosterObservation(){
  const auto reads=liveTechnoItemReads;
  check(refreshWorldIndex(snap.frame)&&worldByID(23)==enemy&&!worldByID(24)&&liveTechnoItemReads==reads+1,
        "same-frame identity rebuild repeated the pointer array read after finding a replacement");
+ nativeBoundary();set<int>(0xA8EC78+16,-1);
+ check(!sampleRoster(0xA8EC78,sharedHeader),"malformed roster accepted");
+ set<int>(0xA8EC78+16,3);
+ check(sampleRoster(0xA8EC78,sharedHeader)&&sharedHeader.count==3,"failed same-observation roster did not retry");
  runtimeDirectActions=false;worldFrameCommandWorker.active=true;
- std::puts("PASS native roster array shared across collectors; engine boundary and same-count replacement refresh identities and mutable facts");
+ std::puts("PASS native roster array and headers shared across collectors; engine boundary and same-count replacement refresh identities and mutable facts");
 }
 static void testDirectMissileLoad(){
  reset();sh->computeApplied=compute::All;

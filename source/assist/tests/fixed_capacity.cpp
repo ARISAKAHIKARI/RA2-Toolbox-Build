@@ -56,6 +56,21 @@ int main(){
  leases->manual(4097);assert(leases->record(1,10,8193,0x12000,0,taskarbiter::Owner::Ore,8193));
  frame->begin(1,11);assert(frame->record(8193,0,taskarbiter::Owner::Ore));
 
+ {
+  repairdelivery::Pending<8> p;
+  for(uint32_t i=1;i<=4;++i)assert(p.queued(i,0x10000+i));
+  p.cursor=2;
+  int visits[5]{};
+  p.observeBudgeted([&](uint32_t id,uint32_t){
+   ++visits[id];return repairdelivery::Observation{true,id==1,false};
+  });
+  assert(p.count==3&&!p.contains(1,0x10001));
+  for(int i=1;i<=4;++i)assert(visits[i]==1);
+  // Failed evidence remains pending and can be retried next callback.
+  p.observationPass=UINT32_MAX;
+  unsigned retries=0;p.observeBudgeted([&](uint32_t,uint32_t){++retries;return repairdelivery::Observation{false,false,false,true};},1);
+  assert(retries==1&&p.count==3);
+ }
  auto pending=std::make_unique<repairdelivery::Pending<>>();
  for(uint32_t i=1;i<=16384;++i)assert(pending->queued(i,0x10000+i));
  assert(!pending->queued(16385,0x20000));

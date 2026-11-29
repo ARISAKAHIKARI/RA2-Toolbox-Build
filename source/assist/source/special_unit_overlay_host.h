@@ -36,8 +36,12 @@ static void update(const nativeviewhost::Transform&transform){
  auto next=worker.get();
  if(next&&next!=frame&&next->pid==pid&&next->match==source->key.match&&next->source->key.sameWorld(source->key)&&next->source->key.frame<=source->key.frame&&
     (next->source->key.frame==source->key.frame||uint32_t(now-next->source->key.tick)<150)&&next->transform==transform&&next->selection.revision==selection.revision&&specialoverlay::stillPresent(next->identities,markers)){
-  const bool changed=!frame||frame->composite!=next->composite||frame->projection.cameraX!=next->projection.cameraX||frame->projection.cameraY!=next->projection.cameraY;
-  frame=std::move(next);if(changed)++paintRevision;
+  // A partial decode round must not replace a still-valid complete image
+  // with a smaller/empty result. Existing identity/world/age checks continue
+  // to remove stale or no-longer-admitted actors and bound the hold.
+  const bool losesActors=frame&&frame->composite&&next->missing>0&&(!next->composite||next->identities.size()<frame->identities.size());
+  if(!losesActors){const bool changed=!frame||frame->composite!=next->composite||frame->projection.cameraX!=next->projection.cameraX||frame->projection.cameraY!=next->projection.cameraY;
+   frame=std::move(next);if(changed)++paintRevision;}
  }
  if(frame&&frame->source->key.frame!=source->key.frame&&uint32_t(now-frame->source->key.tick)>=150){frame.reset();++paintRevision;}
  const bool same=submittedSource==source&&submittedX==snap.cameraX&&submittedY==snap.cameraY&&submittedSettings==selection.revision;

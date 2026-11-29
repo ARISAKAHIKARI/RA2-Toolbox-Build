@@ -191,12 +191,25 @@ static int moPendingEntry(const MoActor&a,const MoTarget&t,const external::Entry
  // not once per candidate pair; only an actor replacing its own reservation
  // needs the existing exact ignore-ID query.
  if(clickView.entryDestination(a.pointer)==t.pointer)return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
- for(int i=0;i<entryReservationCount;++i)if(entryReservations[i].id==a.id&&entryReservations[i].target==t.id)return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
+ for(const auto&row:entryReservationIndex.actorRange(entryReservations,entryReservationCount,a.id))if(entryReservations[row.row].id==a.id&&entryReservations[row.row].target==t.id)return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
+ // AutoLoad uses the same seats. Replacing this actor's own pending
+ // reservation must use the exact ignore-ID calculation as well.
+ for(const auto&row:loadLedger.actorRows(a.id)){
+  const auto&r=loadLedger.records[row.row];
+  if(r.id==a.id&&r.vehicleID==t.id&&r.vehicle==t.pointer)
+   return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
+ }
  return t.pending;
 }
-static bool moAssign(int actor,int target,bool commit,moorders::PairMissionCache&missions,int*missionOut=nullptr){
- auto&a=moActors[actor];auto&t=moTargets[target];if(!moActorValid(a)||worldByID(t.id)!=t.pointer||!live(t.pointer)||typeOf(t.pointer,kind(t.pointer))!=t.type)return false;
+static bool moAssign(int actor,int target,bool commit,moorders::PairMissionCache&missions,int*missionOut=nullptr,uint32_t requiredMissions=0){
+ auto&a=moActors[actor];auto&t=moTargets[target];
+ const auto valid=[&](){return moActorValid(a)&&worldByID(t.id)==t.pointer&&live(t.pointer)&&typeOf(t.pointer,kind(t.pointer))==t.type;};
+ if(!valid())return false;
  int mission=missions.resolve(actor,target,[&]{return moActionMission(a.pointer,t.pointer);});if(moMode==int(moorders::Fuzzy)&&mission!=1)return false;if(mission<0)return false;
+ // The round-robin prepasses used to evaluate capacity twice for a
+ // successful pair. Keep their post-native identity check, then evaluate
+ // and commit once with the required mission; no new game call intervenes.
+ if(requiredMissions&&(mission>=32||!(requiredMissions&(1u<<mission))||!valid()))return false;
  bool entry=mission==7||mission==8||mission==17;bool engineer=moEngineer(a.pointer);int tk=kind(t.pointer),slots=0;
  bool single=entry&&((engineer&&tk==3&&(get<uint32_t>(t.pointer+0x21C)==lastHouse||moNeutral(t.pointer)))||
                        (tk==2&&(mission==8||(mission==7&&get<uint32_t>(t.pointer+0x21C)!=lastHouse))));
@@ -232,8 +245,8 @@ static bool moAssignments(bool preview){
   }
  }else{
   // Civilian garrisons get a round-robin prepass before attack/capture squads.
-  for(int pass=0;pass<count;++pass){bool progress=false;for(int j=0;j<targets;++j)if(moTargets[j].civilian)for(int i=0;i<count;++i){if(assigned[i]||moActors[i].engineer)continue;int mission=-1;
-    if(moAssign(i,j,false,missions,&mission)&&(mission==8||mission==17)&&moAssign(i,j,true,missions)){assigned[i]=true;progress=true;break;}}
+  for(int pass=0;pass<count;++pass){bool progress=false;for(int j=0;j<targets;++j)if(moTargets[j].civilian)for(int i=0;i<count;++i){if(assigned[i]||moActors[i].engineer)continue;
+    if(moAssign(i,j,true,missions,nullptr,(1u<<8)|(1u<<17))){assigned[i]=true;progress=true;break;}}
    if(!progress)break;
   }
   // Once civilian garrisons have taken their prepass, spread the remaining
@@ -242,7 +255,7 @@ static bool moAssignments(bool preview){
   for(int pass=0;pass<count;++pass){bool progress=false;
    for(int j=0;j<targets;++j)if(moTargets[j].absorber){
     for(int i=0;i<count;++i)if(!assigned[i]&&moActors[i].category==1&&!moActors[i].engineer){
-     int mission=-1;if(moAssign(i,j,false,missions,&mission)&&mission==7&&moAssign(i,j,true,missions)){assigned[i]=true;progress=true;break;}
+     if(moAssign(i,j,true,missions,nullptr,1u<<7)){assigned[i]=true;progress=true;break;}
     }
    }if(!progress)break;
   }
@@ -273,7 +286,8 @@ static bool moGraphCommitReady(){
 }
 static bool moEntryReservationRoom(uint32_t actor){
  if(entryReservationCount<cooperative::MaxSources)return true;
- for(int i=0;i<entryReservationCount;++i)if(entryReservations[i].id==actor)return true;return false;
+ const auto rows=entryReservationIndex.actorRange(entryReservations,entryReservationCount,actor);
+ return rows.first!=rows.last;
 }
 static bool moQueuedCurrent(const MoQueued&q){
  return moActorValid(q.actor)&&worldByID(q.target)==q.targetPointer&&
@@ -293,8 +307,8 @@ static void moRememberEntry(const MoQueued&q,DWORD queuedAt){
  // Share pending reservations with the existing boarding path: orders already
  // in OutList are not yet reflected in Passengers. Replace this actor's prior
  // reservation only AFTER the replacement event actually queued.
- for(int i=0;i<entryReservationCount;)if(entryReservations[i].id==q.actor.id)entryReservations[i]=entryReservations[--entryReservationCount];else ++i;
- if(entryReservationCount<cooperative::MaxSources)entryReservations[entryReservationCount++]={q.actor.id,q.target,q.targetType,q.actor.token,queuedAt,q.entrySlots};
+ entryReservationIndex.eraseActor(entryReservations,entryReservationCount,q.actor.id);
+ entryReservationIndex.append(entryReservations,entryReservationCount,EnterReservation{q.actor.id,q.target,q.targetType,q.actor.token,queuedAt,q.entrySlots});
 }
 static bool validateMoSubmission(const intent::EventOrder&order,bool checkCapacity){
  const bool connect=order.domain==vanilla::Domain::Waypoints;

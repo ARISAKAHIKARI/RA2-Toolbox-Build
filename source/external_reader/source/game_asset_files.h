@@ -5,14 +5,14 @@ namespace external { namespace assets {
 class Files {
  struct Cached {std::vector<uint8_t> bytes;uint64_t used=0;};
  std::map<std::string,Cached> cache;size_t cachedBytes=0;uint64_t clock=0;
- std::wstring root;Directory directory;uint32_t last=0,epoch=0,process=0;uint64_t fingerprint=0;
+ std::wstring root;Directory directory;uint32_t last=0,epoch=0,process=0;uint64_t fingerprint=0,metadataFingerprint=0;
  uint64_t size(const std::string&nm)const{if(!safe(nm))return 0;WIN32_FILE_ATTRIBUTE_DATA a{};std::wstring p=root+std::wstring(nm.begin(),nm.end());if(!GetFileAttributesExW(p.c_str(),GetFileExInfoStandard,&a)||(a.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))return 0;return (uint64_t(a.nFileSizeHigh)<<32)|a.nFileSizeLow;}
  bool read(const std::string&nm,uint64_t offset,void*out,size_t n)const{
   if(!safe(nm)||n>8*1024*1024)return false;std::wstring p=root+std::wstring(nm.begin(),nm.end());HANDLE f=CreateFileW(p.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);if(f==INVALID_HANDLE_VALUE)return false;
   LARGE_INTEGER pos;pos.QuadPart=offset;DWORD got=0;bool ok=SetFilePointerEx(f,pos,nullptr,FILE_BEGIN)&&ReadFile(f,out,DWORD(n),&got,nullptr)&&got==n;CloseHandle(f);return ok;
  }
 public:
- void clear(){root.clear();directory.clear();cache.clear();cachedBytes=0;last=epoch=process=0;fingerprint=0;}
+ void clear(){root.clear();directory.clear();cache.clear();cachedBytes=0;last=epoch=process=0;fingerprint=metadataFingerprint=0;}
  template<class Reader>void update(Reader&r,uint32_t pid,uint32_t match){
   uint32_t now=GetTickCount();if(pid==process&&match==epoch&&last&&uint32_t(now-last)<5000)return;
   if(pid!=process||match!=epoch)clear();process=pid;epoch=match;last=now;
@@ -26,11 +26,22 @@ public:
   uint64_t next=14695981039346656037ull;auto fold=[&](const void*p,size_t n){const auto*b=static_cast<const uint8_t*>(p);for(size_t i=0;i<n;++i){next^=b[i];next*=1099511628211ull;}};
   std::vector<Slice> files;for(const auto&s:stamps){fold(s.slice.file.c_str(),s.slice.file.size()+1);fold(&s.slice.size,sizeof s.slice.size);fold(&s.time,sizeof s.time);files.push_back(s.slice);}
   for(const auto&i:decoded){fold(i.name.c_str(),i.name.size()+1);uint32_t count=uint32_t(i.entries.size());fold(&count,sizeof count);fold(i.entries.data(),i.entries.size()*sizeof(Entry));}
+  // Loose INI/CSF files outrank archived resources, but their metadata
+  // changes do not require rebuilding all MIX indices. Publish a separate
+  // revision so cached parsed Art/Rules and cameo mappings are invalidated.
+  uint64_t metadata=14695981039346656037ull;
+  auto foldMetadata=[&](const void*p,size_t n){const auto*b=static_cast<const uint8_t*>(p);for(size_t i=0;i<n;++i){metadata^=b[i];metadata*=1099511628211ull;}};
+  for(const wchar_t*nm:{L"RULESMD.INI",L"RULES.INI",L"ARTMD.INI",L"ART.INI",L"RA2MD.CSF",L"RA2.CSF"}){
+   WIN32_FILE_ATTRIBUTE_DATA attr{};const auto p=root+nm;
+   const bool exists=GetFileAttributesExW(p.c_str(),GetFileExInfoStandard,&attr)&&!(attr.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY);
+   foldMetadata(&exists,sizeof exists);if(exists){foldMetadata(&attr.ftLastWriteTime,sizeof attr.ftLastWriteTime);foldMetadata(&attr.nFileSizeHigh,sizeof attr.nFileSizeHigh);foldMetadata(&attr.nFileSizeLow,sizeof attr.nFileSizeLow);}
+  }
+  metadataFingerprint=metadata;
   if(next==fingerprint&&directory.count())return;
   cache.clear();cachedBytes=0;directory.build(std::move(files),std::move(decoded),[&](auto&nm,uint64_t at,void*out,size_t n){return read(nm,at,out,n);});fingerprint=next;
  }
  size_t count()const{return directory.count();}
- uint64_t revision()const{return fingerprint^uint64_t(process)<<32^epoch;}
+ uint64_t revision()const{return fingerprint^(metadataFingerprint*0x9e3779b97f4a7c15ull)^(uint64_t(process)<<32)^epoch;}
  bool load(const std::string&nm,std::vector<uint8_t>&out){if(root.empty())return false;auto key=name(nm);auto loose=size(nm);auto found=cache.find(key);if(!loose&&found!=cache.end()){found->second.used=++clock;out=found->second.bytes;return true;}
   if(!directory.load(nm,out,[&](auto&file,uint64_t at,void*p,size_t n){return read(file,at,p,n);},loose))return false;
   if(loose)return true; // Loose mod overrides can appear/change independently of MIX stamps.

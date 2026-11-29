@@ -1,0 +1,7 @@
+# Effective resource precedence (2026-11-29)
+
+For actual in-game objects, the resolved TypeClass fields (including map and engine-extension overrides already applied to the native type) have priority. For text prefer the loaded StringTable and resolved native UI name fields. For metadata not represented by a native field, query the retained CCINI Rules/Art instances using LiveINI. Explicit empty values are not equivalent to a failed memory read. The retained global CCINI instances need not contain all map-local/extension overrides.
+
+Disk fallback: the actual current map's applicable overrides, once its source identity and loading semantics are independently verified; then loose files in the game's effective resource directory; then expansion MIXs in descending sequence, then lower-priority archives. Do not load a random .map file or assume an expansion INI is an additive patch. Existing Directory::load already prefers loose files, and Directory::build ranks EXPANDMD higher than base archives. Existing live INI and CSF readers are read-only; no game function calls or new code hooks.
+
+This commit makes loose Rules/Art INI and base CSF metadata changes participate in the resource revision without rebuilding the MIX directory. It does not implement arbitrary map INI discovery, extension-private INI objects, CSF file merging or a verified reproduction of platform-specific resource search paths. These must not be described as implemented. Existing five-second resource revision cadence is unchanged.

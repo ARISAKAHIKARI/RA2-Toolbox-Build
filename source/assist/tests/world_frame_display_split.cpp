@@ -35,14 +35,15 @@ int main(){
  assert(!shallow->read(ActorA+0x6C,&hp,sizeof hp));
  assert(shallow->key.serial==baseSerial);
  // A steady-state visual reader already knows these three Type pages from
- // the previous observation. Warm the run before discovery, not after
- // actor() has made three separate page calls. No authority or bytes change.
+ // the previous observation. Warm the run before discovery. Cold discovery
+ // also batches contiguous Type pages now, so both paths may cost one read.
+ // No authority or bytes change.
  worldframe::VisualCache warmHost;
  const uint32_t typePage=Type&~4095u;
  warmHost.request({typePage,typePage+4096,typePage+8192},104,false);
  auto warmDisplay=warmHost.acquire(shallow,worldframe::Visual|worldframe::Passengers,104,read);
  assert(warmDisplay&&warmDisplay->controlSource==shallow);
- assert(warmDisplay->counters.calls+2<=display->counters.calls);
+ assert(warmDisplay->counters.calls<=display->counters.calls);
  assert(warmDisplay->counters.bytes==display->counters.bytes);
  assert(warmDisplay->pages.size()==display->pages.size());
  assert(warmDisplay->read(ActorA+0x6C,&hp,sizeof hp)&&hp==100);

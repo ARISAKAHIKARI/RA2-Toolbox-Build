@@ -15,7 +15,7 @@ static void building(uint32_t p,uint32_t id,int cap,int present=0,int flag=0x16A
 }
 static void start(int n=10,int a=10,int b=10,int au=0,int bu=0){
  nativeRosterDirectory.invalidateObservation();
- moPlanningUI={};setup();resetMoOrders();posted=0;actors.clear();selected.clear();entryReservationCount=0;loadLedger.clear();actorLeaseArbiter.clear();actorFrameArbiter.frame=-1;missionObserver.clear();events.clear();commands.clear();beforeQueue={};highLevelCalls=constructCalls=0;highBackend=false;actionValue=3;actionOK=true;failAt=0;
+ moPlanningUI={};setup();resetMoOrders();posted=0;actors.clear();selected.clear();entryReservationIndex.invalidate();entryReservationCount=0;loadLedger.clear();actorLeaseArbiter.clear();actorFrameArbiter.frame=-1;missionObserver.clear();events.clear();commands.clear();beforeQueue={};highLevelCalls=constructCalls=0;highBackend=false;actionValue=3;actionOK=true;failAt=0;
  for(int i=0;i<n;++i){uint32_t p=actorAt(i);actor(p,100+i);actors.push_back(p);selected.push_back(p);}
  building(targetA,900,a,au);building(targetB,901,b,bu);actors.push_back(targetA);actors.push_back(targetB);put(targetA+0x30,targetB);put(readMapCell(30,30)+0xE4,targetA);
  sh->moFeatures=moorders::Area;moEpoch=match;moHouse=lastHouse;moMode=moorders::Area;moHover=targetA;moCurrent={30,30};moStrokeCount=0;moHolding=false;moCapturedGestures=sh->moGestures;moStarted=clockValue;moStartFrame=snap.frame;moStage=0;
@@ -124,6 +124,27 @@ int main(){
  duplicate.manualToken=0;check(loadLedger.add(duplicate));
  entryReservations[entryReservationCount++]={50,900,typeOf(targetA,3),0,clockValue,1};
  allocate();check(moQueueCount==1&&count(targetA)==1);
+ // Only counted reservations for the requested target suppress an AutoLoad
+ // ticket. A stale token or another facility must not hide the seat.
+ start(2,4,4);actor(loadingActor,50,1,1);actors.push_back(loadingActor);
+ loading::Reservation distinct{loadingActor,50,targetA,900,1,snap.frame};
+ distinct.manualToken=0;check(loadLedger.add(distinct));
+ entryReservations[entryReservationCount++]={50,901,typeOf(targetB,3),0,clockValue,1};
+ check(entryReserved(targetA,0,lastHouse)==1&&entryReserved(targetB,0,lastHouse)==1);
+ entryReservationIndex.invalidate();
+ entryReservations[0]={50,900,typeOf(targetA,3),1,clockValue,1};
+ check(entryReserved(targetA,0,lastHouse)==1);
+ // Replacing an actor's own AutoLoad reservation may use that seat;
+ // another actor's reservation must still consume it during planning.
+ start(2,1,0);
+ loading::Reservation ownPending{actorAt(0),100,targetA,900,1,snap.frame};
+ ownPending.manualToken=0;check(loadLedger.add(ownPending));
+ MoActor ownActor{};ownActor.id=100;ownActor.pointer=actorAt(0);
+ MoActor otherActor{};otherActor.id=101;otherActor.pointer=actorAt(1);
+ MoTarget ownTarget{};ownTarget.id=900;ownTarget.pointer=targetA;ownTarget.pending=1;
+ const auto ownCapacity=clickView.capacity(targetA);
+ check(moPendingEntry(ownActor,ownTarget,ownCapacity)==0);
+ check(moPendingEntry(otherActor,ownTarget,ownCapacity)==1);
  // Reverse direction: a cooperative queued Enter consumes AutoLoad's
  // pending capacity until the engine's destination is visible.
  start(1,2,0);actor(loadingActor,50,1,1);actors.push_back(loadingActor);

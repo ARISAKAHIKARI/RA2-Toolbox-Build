@@ -5,7 +5,8 @@
 namespace directair {
 struct Actor {uint32_t pointer=0,id=0,token=0;};
 static Actor actors[airevents::MaxActors];static unsigned count=0,pointCount=0,nodeAt=0,actorAt=0;
-static uint32_t cells[airevents::MaxPoints],epoch=0,house=0,started=0,button=0,accepted=0;
+static mopatrol::NodeOrder orders[airevents::MaxPoints];
+static uint32_t epoch=0,house=0,started=0,button=0,accepted=0;
 static uint32_t lastProgress=0,releasedAt=0;
 static bool down=false,submitting=false,committing=false;static NativePlanningInput planning;
 // An aircraft-only gesture can own the planning key without entering the native editor.
@@ -43,7 +44,7 @@ static bool localGraph(bool initial){
  for(unsigned i=0;i<count;++i){const auto&a=actors[i];if(!valid(a))return false;cohort[i]={a.pointer,a.id};}
  if(initial)return mopatrol::empty(reader,house,cohort,int(count));
  if(!pointCount||nodeAt!=pointCount)return false;
- for(unsigned i=0;i<count;++i){mopatrol::Path found;if(!mopatrol::route(reader,house,cohort[i],cells,int(pointCount),found,false,nullptr,true))return false;}
+ for(unsigned i=0;i<count;++i){mopatrol::Path found;if(!mopatrol::routeOrders(reader,house,cohort[i],orders,int(pointCount),found))return false;}
  return mopatrol::exclusive(reader,house,cohort,int(count));
 }
 static bool validate(const intent::EventOrder&o){
@@ -51,7 +52,8 @@ static bool validate(const intent::EventOrder&o){
   o.domain==vanilla::Domain::NoOptions&&o.eventKind==vanilla::EventType::PlanCommit&&o.player==get<int>(house+0x30)&&localGraph(false);
  if(!submitting)return true;
  return enabled()&&epoch==match&&house==lastHouse&&moOrdersContext()&&actorAt<count&&nodeAt<pointCount&&valid(actors[actorAt])&&
-  o.domain==vanilla::Domain::MegaMission&&o.appendWaypoint&&o.player==get<int>(lastHouse+0x30)&&uint32_t(o.a)==actors[actorAt].id&&o.mission==2&&!o.b&&uint32_t(o.c)==cells[nodeAt]&&o.tagC==11;
+  o.domain==vanilla::Domain::MegaMission&&o.appendWaypoint&&o.player==get<int>(lastHouse+0x30)&&uint32_t(o.a)==actors[actorAt].id&&
+  o.tagA==0x34&&orders[nodeAt].matches(o.mission,uint32_t(o.b),o.tagB,uint32_t(o.c),o.tagC,uint32_t(o.d),o.nearestTag);
 }
 static bool sameSelection(){
  Vec selected=vec(0xA8ECB8);if(selected.count!=int(count))return false;
@@ -113,9 +115,11 @@ static bool message(MSG*msg){
   down=false;int x=0,y=0,px=0,py=0;uint32_t hover=0;
   if(!moOrdersContext()||!sameSelection()||!formationPoint(msg,x,y,px,py,nullptr,&hover)||hover){reset(airevents::Invalid);return swallow();}
   const uint32_t cell=uint32_t(y/256*1000+x/256);
-  if(pointCount&&cells[pointCount-1]==cell){report(airevents::Recorded);return swallow();}
+  if(pointCount&&orders[pointCount-1].matches(2,0,0,cell,11,cell,11)){report(airevents::Recorded);return swallow();}
   if(pointCount>=airevents::MaxPoints){report(airevents::Full,count);return swallow();}
-  cells[pointCount++]=cell;started=sampleClock(sh);report(airevents::Recorded);return swallow();
+  // Keep the currently verified ground-click behavior. The native action
+  // classifier is a separate admission step; do not guess attacks/connections.
+  orders[pointCount++]=mopatrol::NodeOrder::move(cell);started=sampleClock(sh);report(airevents::Recorded);return swallow();
  }
  if(!edge.down||(edge.button!=4&&edge.button!=6)||!enabled()||!moOrdersContext()||localReleased||!held())return false;
  if(moOrdersPending()||formationView.active)return false;
@@ -144,11 +148,11 @@ static void tick(uint32_t currentHouse,int frame,DWORD now){
  }
  if(!moOrdersContext())return;
  if(localKey){
-  // Record the complete open route first. No native events are queued while
-  // the user is still choosing nodes, so Esc before key-up is side-effect free.
-  if(!localReleased||down)return;
-  if(!pointCount){reset();return;}
-  if(DWORD(now-(localReady?lastProgress:releasedAt))>3000){reset(airevents::Partial);return;}
+  // Each completed click can append its node on the next admitted tick.
+  // The key release closes the route, not the append queue. Waiting between
+  // clicks is not a stalled delivery, and a late release gets its own grace.
+  if(!pointCount){if(localReleased&&!down)reset();return;}
+  if(localReleased&&DWORD(now-releasedAt)>3000&&DWORD(now-lastProgress)>3000){reset(airevents::Partial);return;}
   if(!localReady){
    if(!sameSelection()){reset();return;}
    if(!localGraph(true))return;
@@ -160,8 +164,8 @@ static void tick(uint32_t currentHouse,int frame,DWORD now){
  // every selected object on every fast game frame multiplies RPM traffic by
  // selection size; key-up and final commit still validate the whole cohort.
  while(nodeAt<pointCount&&outgoingRoom()>0){
-  auto&a=actors[actorAt];uint32_t cell=cells[nodeAt];
-  bool sent=false;runtimeunwind::run([&]{submitting=true;sent=nativeMission(currentHouse,a.id,2,0,cell,11,cell,11,taskarbiter::Owner::Generic,nullptr,-1,OrderAuthority::Local,true);},[&]{submitting=false;});
+  auto&a=actors[actorAt];const auto&order=orders[nodeAt];
+  bool sent=false;runtimeunwind::run([&]{submitting=true;sent=nativeMission(currentHouse,a.id,order.mission,order.target,order.destination,order.destinationTag,order.nearest,order.nearestTag,taskarbiter::Owner::Generic,nullptr,order.targetTag,OrderAuthority::Local,true);},[&]{submitting=false;});
   if(!sent){if(!valid(a)){reset();return;}break;}
   lastProgress=now;++accepted;if(!actorAt)inputFeedback(a.pointer,0,false); // once per clicked node, never on arrival
   if(++actorAt==count){actorAt=0;++nodeAt;}report(airevents::Sending);

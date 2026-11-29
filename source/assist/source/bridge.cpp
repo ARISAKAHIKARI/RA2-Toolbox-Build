@@ -176,6 +176,8 @@ static uint32_t typePointers[MaxTypes];
 static ManualVersions manualVersions;static ObjectIndexView worldObjects;static int indexedFrame=-1,indexedCount=-1;static uint32_t indexedItems;
 static NativeRosterDirectory nativeRosterDirectory;
 static NativePassengerDirectory nativePassengerDirectory;
+static loading::ObservationTypeValues<int> nativeBoardingCapacities;
+static loading::ObservationTypeValues<double> nativePassengerSizes,nativePassengerLimits;
 extern "C" void AssistInvalidateNativeRosterObservation(){nativeRosterDirectory.invalidateObservation();}
 // Reuse the mandatory world-index traversal for global magnetron discovery.
 // Input and planning still revalidate identities and native eligibility.
@@ -231,7 +233,7 @@ static bool readSealed(uint32_t p,void*out,size_t n){
  return ok;
 }
 template<class T> static T get(uint32_t p){if(sampleReadDepth){T v{};readSealed(p,&v,sizeof v);return v;}return *(T*)(uintptr_t)p;}
-template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist)){nativeRosterDirectory.invalidateObservation();*(T*)(uintptr_t)p=v;}}
+template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist)){nativeRosterDirectory.invalidateWrite(p,sizeof(T));*(T*)(uintptr_t)p=v;}}
 static bool readLiveWorld(uint32_t p,void*out,size_t n){
  SIZE_T got=0;
  const bool ok=p>=0x10000&&uint64_t(p)+n<0x80000000ull&&ReadProcessMemory(GetCurrentProcess(),(void*)(uintptr_t)p,out,n,&got)&&got==n;
@@ -363,6 +365,36 @@ static NativePassengerView nativePassengerView(const Vec& infantry,bool checked=
    carrier=get<uint32_t>(p+0x11C);return true;
   });
 }
+// Shared checked static facts are discovery only; never substitute them
+// into post-clock order admission or a sealed world-frame read.
+static bool nativeObservedTypeCapacity(uint32_t type,int&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
+ return nativeBoardingCapacities.read(nativeRosterDirectory.observationEpoch(),type,out,
+  [](uint32_t t,int&value){return t>=0x10000&&readLiveWorld(t+0x5E0,&value,sizeof value);});
+}
+static bool nativeObservedPassengerSize(uint32_t type,double&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
+ return nativePassengerSizes.read(nativeRosterDirectory.observationEpoch(),type,out,
+  [](uint32_t t,double&value){return t>=0x10000&&readLiveWorld(t+0x380,&value,sizeof value);});
+}
+static bool nativeObservedPassengerLimit(uint32_t type,double&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
+ return nativePassengerLimits.read(nativeRosterDirectory.observationEpoch(),type,out,
+  [](uint32_t t,double&value){return t>=0x10000&&readLiveWorld(t+0x388,&value,sizeof value);});
+}
+// Pure native collectors share successful roster headers within the same
+// observation. Do not cache malformed headers, and keep sealed sampling and
+// authoritative index/dispatch reads on their original read path.
+static bool nativeReadCollectorRoster(uint32_t address,Vec&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady()||
+    (address!=0xA8EC78&&address!=0xA83DE8))return read(address,&out,sizeof out);
+ static loading::ObservationTypeValues<Vec,8> headers;
+ return headers.read(nativeRosterDirectory.observationEpoch(),address,out,
+  [](uint32_t at,Vec&v){
+   return read(at,&v,sizeof v)&&v.count>=0&&v.count<=16384&&v.capacity>=v.count&&
+    (!v.count||(v.items>=0x10000&&uint64_t(v.items)+uint64_t(v.count)*4<0x80000000ull));
+  });
+}
 // tactical_frame_read.h supplies a no-directory fallback for standalone fixtures.
 #define ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE 1
 static void indexWorld(int frame){
@@ -403,9 +435,10 @@ static void indexWorld(int frame){
   uint32_t id=0;
   if(native)id=get<uint32_t>(p+0x10);
   else if(!read(p+0x10,&id,4)){complete=false;continue;}
-  if(native)nativeRosterDirectory.identity(i,id);
+  const int classified=id&&indexedGlobalVehicles?kind(p):-1;
+  if(native)nativeRosterDirectory.identity(i,id,classified);
   if(id)worldObjects.add(p,id);
-  if(id&&indexedGlobalVehicles&&kind(p)==2){
+  if(classified==2){
    uint32_t owner=0;
    if(native)owner=get<uint32_t>(p+0x21C);
    else if(!read(p+0x21C,&owner,4)){complete=false;continue;}
@@ -498,8 +531,15 @@ static gateway::MissionState observeMissionReceipt(uint32_t id){
  if(indexedFrame!=snap.frame||!commandRosterReady())return {};
  const uint32_t p=worldObjects.byId(id);if(!p)return {};
  uint32_t currentID=0,carrier=0;int mission=-1,queued=-1;
- if(!read(p+0x10,&currentID,sizeof currentID)||!read(p+0xAC,&mission,sizeof mission)||
-    !read(p+0xB4,&queued,sizeof queued)||!read(p+0x11C,&carrier,sizeof carrier)||currentID!=id)return {};
+ if(!read(p+0x10,&currentID,sizeof currentID)||currentID!=id)return {};
+ // Native receipt polling can combine the adjacent mission fields. Sealed
+ // pages retain the exact original read set; narrow fallback also preserves
+ // partial-read handling on the live path.
+ int missions[3]{};
+ if(runtimeDirectActions&&!sampleReadDepth&&read(p+0xAC,missions,sizeof missions)){
+  mission=missions[0];queued=missions[2];
+ }else if(!read(p+0xAC,&mission,sizeof mission)||!read(p+0xB4,&queued,sizeof queued))return {};
+ if(!read(p+0x11C,&carrier,sizeof carrier))return {};
  return {true,mission,queued,carrier};
 }
 
@@ -981,7 +1021,7 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
  const gateway::Context ctx{match,submittedAt,sh&&((!sh->stop&&readonly::commands(sh)&&!readOnlyState.active)||missileCleanup)&&!fault&&snap.status==1,
                             get<bool>(0xA8BC60+25)};
  const gateway::Intent intent{match,submittedAt,id,target,manualVersions.get(id)};
- if(gateway::validate(ctx,intent,3500)!=gateway::Failure::None){++snap.commandRejected;return false;}
+ if(const auto failure=gateway::validate(ctx,intent,3500);failure!=gateway::Failure::None){snap.lastSubmitError=100+int(failure);++snap.commandRejected;return false;}
  // The command gateway, not just the planner, owns the final game-thread
  // actor/ownership preflight. Never serialize a vanished/foreign actor ID.
  uint32_t object=worldByID(id);
@@ -992,7 +1032,7 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
  uint32_t destObject=(destTag==0x34&&dest)?worldByID(dest):0;
  auto reject=orderpolicy::missionWithTargetTag(object!=0,object&&own(object,house),object&&live(object),
   mission,resolvedTargetTag,target,targetObject!=0,targetCellValid,destTag==0x34,destObject!=0);
- if(reject!=orderpolicy::Reject::None){++snap.commandRejected;return false;}
+ if(reject!=orderpolicy::Reject::None){snap.lastSubmitError=200+int(reject);++snap.commandRejected;return false;}
  // The original planner's proof is optional on legacy/manual callers, but
  // mandatory for migrated delayed planners. A candidate never grants authority.
  // Verify UID->current pointer, original manual token, House, object-bound
@@ -1005,7 +1045,7 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
       [](uint32_t uid){return manualVersions.get(uid);},
       [](uint32_t p,uint32_t h){return own(p,h);}):orderFailure;
   if(liveFailure!=executionproof::Failure::None){
-   snap.lastSubmitError=7;++snap.commandRejected;return false;
+   snap.lastSubmitError=300+int(liveFailure);++snap.commandRejected;return false;
   }
  }
  const int frame=get<int>(0xA8ED84);
@@ -1014,9 +1054,9 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
  // actors alone. Replace old autonomous ownership only AFTER the new event
  // physically queues; early cancelNative would change every candidate.
  const bool takeover=cooperativeTakeover&&owner==taskarbiter::Owner::Cooperative&&authority==OrderAuthority::Local&&house==lastHouse&&mission==1&&!appendWaypoint;
- if(!actorFrameArbiter.canIssue(id,manualVersions.get(id))||
-    (!actorLeaseArbiter.canIssue(match,frame,id,object,manualVersions.get(id),owner)&&!(takeover&&actorLeaseArbiter.find(id)>=0))){
-  ++snap.commandRejected;return false;
+ if(!actorFrameArbiter.canIssue(id,manualVersions.get(id))){snap.lastSubmitError=401;++snap.commandRejected;return false;}
+ if(!actorLeaseArbiter.canIssue(match,frame,id,object,manualVersions.get(id),owner)&&!(takeover&&actorLeaseArbiter.find(id)>=0)){
+  snap.lastSubmitError=402;++snap.commandRejected;return false;
  }
  gateway::MissionState before{};
  before.valid=true;before.mission=get<int>(object+0xAC);
@@ -1711,7 +1751,7 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
   if(ownground::job.pending)result=-6;
   else{
    if(c==AttackOwnGround){attackOwnGroundCommand(house,now,req);if(!ownground::job.pending)return;}
-   else n=selectedModeCommand(house,selectedmode::mission(selectedmode::index(c)));
+   else n=selectedModeCommand(house,c==SetGuard&&arg==11?11:selectedmode::mission(selectedmode::index(c)));
    if(ownground::job.pending){
     ownground::job.detached=true;result=SelectionBatchStaged;n=ownground::job.sent;
    }else if(n<0){result=n;n=0;}
@@ -1840,10 +1880,15 @@ static RepairAdmission checkedRepairAdmission(const repairdelivery::Source&sourc
    RepairAdmission::Issue:RepairAdmission::Skip;
 }
 static void repairTick(uint32_t house,DWORD now,bool localCandidate){
- const int frame=get<int>(0xA8ED84);
- const bool currentRoster=indexedFrame==frame&&commandRosterReady();
  const bool automatic=(sh->flags&AutoRepair)!=0;
  snap.autoRepair=automatic;
+ // Quiescent disabled repair has no native observation or budget work.
+ // Keep transitions, manual intake and already queued toggles on the old
+ // path; the current flag/request is inspected on every callback.
+ if(!automatic&&!autoWas&&!manualRepairPending&&!manualRepairNeedsInput&&
+    !repairCalculationPending&&repairAt>=repairCount&&!pendingRepairs.count)return;
+ const int frame=get<int>(0xA8ED84);
+ const bool currentRoster=indexedFrame==frame&&commandRosterReady();
  if(manualRepairPending&&DWORD(now-manualRepairStarted)>3000){
   resetRepairBatch();manualRepairPending=manualRepairNeedsInput=false;
  }
@@ -1927,7 +1972,7 @@ static void scan(uint32_t house,int frame,DWORD now){
  }
  for(int i=0;i<selectedCount;++i){
   const uint32_t p=selectedPointers[i];uint32_t liveID=0;
-  if(!readLiveWorld(p+0x10,&liveID,sizeof liveID)||liveID!=selectedIDs[i]||!own(p,house)||!live(p))continue;
+  if(!readLiveWorld(p+0x10,&liveID,sizeof liveID)||liveID!=selectedIDs[i]||!own(p,house))continue;
   const int k=kind(p);if(k<0)continue;
   const bool selected=get<bool>(p+0x83);if(selected)++snap.selected;
   const int iron=(flags&Iron)?remaining(get<int>(p+0x18C),get<int>(p+0x194),frame):0;
@@ -2455,7 +2500,7 @@ static void tick(){
     int budget=recurringBudget(EventLane::Unload);
     FEATURE_MEASURE(UnloadAdmission, smartUnloadAdmissionTick(house,frame,budget,true));FEATURE_MEASURE(Unload, smartUnloadTick(house,frame,budget,true));
    }
-   if(candidateInputFrame&&loadLedger.count)FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,true));
+   if(candidateInputFrame&&loadLedger.count)FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,true,inputSerial,uint32_t(sh->featureConfigSeq)));
    if(sh->planRequest!=sh->planAck){
     if(snap.nativeHookStatus!=1)nativeHooksTick(sh->flags);
     FEATURE_MEASURE(NativeOrders, externalOrdersTick(house,frame,now,true));
@@ -2474,16 +2519,19 @@ static void tick(){
  if(!deferIndexedWork){FEATURE_MEASURE(Aircraft, directair::tick(house,frame,now));FEATURE_MEASURE(BombBoard, bombboard::tick(house,frame));}
  if(!deferIndexedWork||candidateInputFrame)FEATURE_MEASURE(LoadCalculation, loadingCalculationTick(house,now,deferIndexedWork));
  FEATURE_MEASURE(Repair, repairTick(house,now,candidateInputFrame));
- if(!deferIndexedWork){FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame));FEATURE_MEASURE(NativeOrders, nativeOrdersTick(house,frame));}
+ if(!deferIndexedWork){FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,false,inputSerial,uint32_t(sh->featureConfigSeq)));FEATURE_MEASURE(NativeOrders, nativeOrdersTick(house,frame));}
  // Terminal receipts also release ownership. Observe only with a strict roster.
- if(!deferIndexedWork&&missionObserver.pending())snap.observedEvents+=missionObserver.pollWithReceipts(match,frame,now,[](uint32_t id){
-  return observeMissionReceipt(id);
- },[](const gateway::Receipt& receipt){
+ if(!deferIndexedWork&&missionObserver.pending()){
+  gateway::MissionPollSamples<> samples;
+  snap.observedEvents+=missionObserver.pollWithReceipts(match,frame,now,[&](uint32_t id){
+   return samples.sample(id,observeMissionReceipt);
+  },[](const gateway::Receipt& receipt){
   recordReceipt(receipt);
   actorLeaseArbiter.release(receipt.match,receipt.unit,receipt.serial);
   if(receipt.phase==gateway::Phase::Cancelled)++snap.receiptCancelled;
   else if(receipt.phase==gateway::Phase::Expired)++snap.receiptExpired;
- });
+  });
+ }
  // A new setting may arrive after the index admission above. Admit its
  // discovery on a wake with a current index. An idle feature still resets.
  const bool dodgeAdmitted=needsIndex||!runtimeDirectActions||(!sh->dodgeEnabled&&!dodgeCount);

@@ -15,11 +15,16 @@
 #include "../../shared/source/world_frame_transport.h"
 namespace external {
 // Read-only handle. No allocation, injection, protection or write API for the game.
+enum class RemoteReadSource : unsigned { VisualCapture, PageFill, Prefetch, Fresh, ExplicitLive, Count };
+struct RemoteReadCounters {uint64_t calls=0,bytes=0,failures=0;};
 struct ReaderDiagnostics {
  // Lifetime totals are not reset by begin(). Distinguish Host external RPM
  // from GameRuntime's in-process worker graph and sealed-memory page hits.
  // Per-session only: never claim these represent other Host task sessions.
  uint64_t totalRemoteCalls=0,totalRemoteRequestedBytes=0,totalRemoteFailures=0,totalSealedHits=0,totalSealedPageCacheHits=0;
+ std::array<RemoteReadCounters,unsigned(RemoteReadSource::Count)> remoteBySource{};
+ void countRemote(RemoteReadSource source,size_t bytes){++totalRemoteCalls;totalRemoteRequestedBytes+=bytes;auto&v=remoteBySource[unsigned(source)];++v.calls;v.bytes+=bytes;}
+ void countRemoteFailure(RemoteReadSource source){++totalRemoteFailures;++remoteBySource[unsigned(source)].failures;}
  uint32_t reads=0,errors=0,pageHits=0,pageMisses=0,pageFallbacks=0,prefetchedPages=0,prefetchMisses=0,pageEvictions=0,pageCurrentEvictions=0,pageBudgetDenials=0,pageAllocationFailures=0,emergencyPageReads=0,pagePressureRetired=0;
  // Read-only diagnostics: do not change access rights or game memory.
  uint32_t worldMissingReads=0,worldUnreadableReads=0,worldInvalidReads=0,worldFirstMissingAddress=0,worldLastMissingAddress=0;
@@ -119,12 +124,12 @@ class ProcessReader : public ReaderDiagnostics {
   if(emergency_.epoch==epoch_&&emergencyAddress_==page){++pageHits;return &emergency_;}
   ++pageMisses;if(failedPages_.count(page))return nullptr;
   if(it==pages_.end())it=storage(page);
-  const bool pooled=it!=pages_.end();auto&cached=pooled?it->second:emergency_;cached.epoch=0;SIZE_T got=0;++reads;++totalRemoteCalls;totalRemoteRequestedBytes+=cached.bytes.size();
+  const bool pooled=it!=pages_.end();auto&cached=pooled?it->second:emergency_;cached.epoch=0;SIZE_T got=0;++reads;countRemote(RemoteReadSource::PageFill,cached.bytes.size());
   if(!pooled)++emergencyPageReads;
   if(ReadProcessMemory(connection_->handle,(void*)(uintptr_t)page,cached.bytes.data(),cached.bytes.size(),&got)&&got==cached.bytes.size()){
    if(pooled)current(cached);else{cached.epoch=epoch_;emergencyAddress_=page;}return &cached;
   }
-  ++totalRemoteFailures;
+  countRemoteFailure(RemoteReadSource::PageFill);
   if(!failedTrackingBlocked_&&failedPages_.size()<readpages::SessionPages)try{failedPages_.insert(page);}catch(const std::bad_alloc&){failedTrackingBlocked_=true;}
   return nullptr;
  }
@@ -158,7 +163,7 @@ public:
   if(worldframe::visualDemand(worldDemand_)){
    // Display readers always use Host VisualCache, even when a Runtime command
    // snapshot exists. This path is read-only and may lag behind game execution.
-   if(frame&&!frame->controlSource)frame=worldClient_->visual(frame,worldDemand_,[&](uint32_t at,void*out,size_t n){return readLive(at,out,n);});
+   if(frame&&!frame->controlSource)frame=worldClient_->visual(frame,worldDemand_,[&](uint32_t at,void*out,size_t n){return readLiveClassified(at,out,n,RemoteReadSource::VisualCapture);});
   }else{
    frame=worldframe::authoritative(frame);
    // A producer scene boundary is never a command input.
@@ -233,10 +238,10 @@ public:
    if(growthBlocked_&&end-first>pages_.size())end=first+pages_.size();
    // Isolated pages are already optimal in the ordinary lazy reader.
    if(end-first>1){SIZE_T got=0;++reads;size_t n=(end-first)*4096;
-    ++totalRemoteCalls;totalRemoteRequestedBytes+=n;
+    countRemote(RemoteReadSource::Prefetch,n);
     if(ReadProcessMemory(connection_->handle,(void*)(uintptr_t)wanted[first],bytes.data(),n,&got)&&got==n){
      for(size_t i=first;i<end;++i){auto found=storage(wanted[i]);if(found==pages_.end())continue;auto&cached=found->second;std::memcpy(cached.bytes.data(),bytes.data()+(i-first)*4096,4096);current(cached);++prefetchedPages;}
-    }else{++prefetchMisses;++totalRemoteFailures;}
+    }else{++prefetchMisses;countRemoteFailure(RemoteReadSource::Prefetch);}
    }first=end;
   }
  }
@@ -266,22 +271,24 @@ public:
  // 32 MiB resource limit, without increasing the normal cached read limit.
  bool readFresh(uint32_t address,void*out,size_t size){
   if(worldFrame_)return frameRead(address,out,size);
-  return readLive(address,out,size);
+  return readLiveClassified(address,out,size,RemoteReadSource::Fresh);
  }
  bool readOptional(uint32_t address,void*out,size_t size){return worldFrame_?frameRead(address,out,size,true):read(address,out,size);}
  // Explicit non-sample domain: current permission/UI guards and immutable
  // resource decoders. World consumers never use this as a missing-page fallback.
- bool readLive(uint32_t address,void*out,size_t size){
+ bool readLive(uint32_t address,void*out,size_t size){return readLiveClassified(address,out,size,RemoteReadSource::ExplicitLive);}
+private:
+ bool readLiveClassified(uint32_t address,void*out,size_t size,RemoteReadSource source){
   if(!canRead()||!out||address<0x10000||!size||size>32*1024*1024||uint64_t(address)+size>0x80000000ull){
    ++errors;lastReadError=!valid()?ERROR_INVALID_HANDLE:!canRead()?ERROR_ACCESS_DENIED:ERROR_INVALID_PARAMETER;
    lastFailedAddress=address;lastFailedSize=size;lastBytesRead=0;lastRegionQueried=false;return false;
   }
-  SIZE_T got=0;++reads;++totalRemoteCalls;totalRemoteRequestedBytes+=size;
+  SIZE_T got=0;++reads;countRemote(source,size);
   BOOL success=ReadProcessMemory(connection_->handle,(void*)(uintptr_t)address,out,size,&got);
   DWORD error=success?ERROR_SUCCESS:GetLastError();
   bool ok=success&&got==size;
   if(!ok){
-   ++errors;++totalRemoteFailures;lastReadError=error?error:ERROR_PARTIAL_COPY;
+   ++errors;countRemoteFailure(source);lastReadError=error?error:ERROR_PARTIAL_COPY;
    lastFailedAddress=address;lastFailedSize=size;lastBytesRead=got;
    MEMORY_BASIC_INFORMATION mbi{};
    // The region-query privilege is optional, acquired only after a failed
@@ -295,6 +302,7 @@ public:
   }
   return ok;
  }
+public:
  template<class T>T get(uint32_t address,T fallback={}){T v{};return read(address,&v,sizeof v)?v:fallback;}
 };
 class WorldFrameScope {

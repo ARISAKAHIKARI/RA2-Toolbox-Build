@@ -5,7 +5,12 @@
 #ifndef ASSIST_FIXTURE_ROSTER_READER
 static bool sampleRoster(uint32_t address,Vec&out,int limit=16384){
  out={};
- return read(address,&out,sizeof out)&&out.count>=0&&out.count<=limit&&out.capacity>=out.count&&
+#ifdef ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE
+ const bool observed=nativeReadCollectorRoster(address,out);
+#else
+ const bool observed=read(address,&out,sizeof out);
+#endif
+ return observed&&out.count>=0&&out.count<=limit&&out.capacity>=out.count&&
   (!out.count||(out.items>=0x10000&&uint64_t(out.items)+uint64_t(out.count)*4<0x80000000ull));
 }
 #endif
@@ -16,6 +21,9 @@ static bool sampleRoster(uint32_t address,Vec&out,int limit=16384){
 static NativeRosterView nativeRosterView(const Vec&,NativeRosterGroup=NativeRosterGroup::All){return {};}
 static const NativeRosterBasic* nativeRosterBasic(const NativeRosterView&,int,uint32_t){return nullptr;}
 static NativePassengerView nativePassengerView(const Vec&,bool=false){return {};}
+static bool nativeObservedTypeCapacity(uint32_t,int&){return false;}
+static bool nativeObservedPassengerSize(uint32_t,double&){return false;}
+static bool nativeObservedPassengerLimit(uint32_t,double&){return false;}
 #endif
 static uint32_t rosterPointer(const NativeRosterView& view,const Vec& roster,int ordinal){
  return view?view.pointers[view.ordinal(ordinal)]:item(roster,ordinal);

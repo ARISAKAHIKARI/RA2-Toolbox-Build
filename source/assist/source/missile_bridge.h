@@ -82,7 +82,9 @@ static void publishMissileHeld(){missileHoldCount=0;for(int n=0;n<missileSendCou
 static void resetMissileControl(){
  missileManualBlocked=false;missileManualPruneMatch=0;missileManualPruneFrame=-1;
  missileManualCount=0;missileFrames.clear();missileApplied=sh?sh->missileComputed:0;missilePending=missileScanned=false;missileFrame=-1;missileSendCount=missileSourceCursor=missileTargetCursor=missileManagedCursor=missileHoldCount=0;
- for(auto&m:missileMotion)m={};missileMotionCursor=0;
+ // Every first motion observation advances the cursor; an already-empty
+ // history does not need another 256-row write on an idle callback.
+ if(missileMotionCursor){for(auto&m:missileMotion)m={};missileMotionCursor=0;}
  if(sh){sh->missileSources=sh->missileTargets=sh->missileIssued=sh->missileHeld=0;}
 }
 static bool missileTarget(uint32_t p,uint32_t house,bool rawOnly=false,bool deferAir=false){
