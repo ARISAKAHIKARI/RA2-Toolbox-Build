@@ -44,4 +44,18 @@ int main(){
  for(int i=1;i<=4;++i)assert(visits[i]==1);
  // Epoch rollover and budgeted scans keep the same behavior.
  t.pollEpoch=UINT32_MAX;reads=0;assert(t.poll(12,310,108,unchanged,1)==0&&reads==1);
+ // Repeated actor IDs across different tickets share successful evidence.
+ // Missing evidence is retried, including within the current poll.
+ t.clear();reads=0;
+ for(int i=0;i<4;++i)t.record(12,44,0,2,309,106,{true,5,5,0});
+ MissionPollSamples<> batch;
+ auto sometimes=[&](uint32_t){++reads;return reads==1?MissionState{}:MissionState{true,2,5,0};};
+ assert(t.poll(12,310,108,[&](uint32_t id){return batch.sample(id,sometimes);})==3);
+ assert(reads==2&&t.count==1);
+ MissionPollSamples<> retry;
+ assert(t.poll(12,310,108,[&](uint32_t id){return retry.sample(id,sometimes);})==1&&reads==3&&!t.pending());
+ // A hash collision may cause another read, never another actor's result.
+ MissionPollSamples<1> collision;
+ auto keyed=[](uint32_t id){return MissionState{true,int(id),-1,0};};
+ assert(collision.sample(5,keyed).mission==5&&collision.sample(8,keyed).mission==8&&collision.sample(5,keyed).mission==5);
 }

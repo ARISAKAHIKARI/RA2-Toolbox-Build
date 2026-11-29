@@ -47,6 +47,24 @@ inline Receipt makeQueuedReceipt(uint32_t& serialCounter,const Intent& intent,ui
 // simulation to obtain a receipt; it compares subsequent read-only snapshots.
 // If an order matched the pre-existing task, matching again is not evidence.
 struct MissionState {bool valid=false;int mission=-1,queued=-1;uint32_t carrier=0;};
+// Scope this cache to one pure polling pass. Multiple receipts may concern
+// the same unit, but a failed sample is not evidence and must remain retryable.
+// Reports in the native polling pass only update toolbox telemetry/leases.
+template<unsigned N=64> class MissionPollSamples {
+ static_assert(N&&!(N&(N-1)),"power of two");
+ struct Slot{uint32_t id=0;MissionState state{};};
+ Slot slots_[N]{};
+ static unsigned index(uint32_t id){id^=id>>16;id*=0x7feb352du;id^=id>>15;return id&(N-1);}
+public:
+ template<class Read>MissionState sample(uint32_t id,Read read){
+  if(!id)return {};
+  auto&slot=slots_[index(id)];
+  if(slot.id==id&&slot.state.valid)return slot.state;
+  const auto state=read(id);
+  if(state.valid)slot={id,state};
+  return state;
+ }
+};
 struct MissionTicket {
  Receipt receipt{};uint32_t target=0;int requested=-1,frame=0;MissionState before{};uint32_t pollEpoch=0;
 };

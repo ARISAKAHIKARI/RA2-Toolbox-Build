@@ -2521,14 +2521,17 @@ static void tick(){
  FEATURE_MEASURE(Repair, repairTick(house,now,candidateInputFrame));
  if(!deferIndexedWork){FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame));FEATURE_MEASURE(NativeOrders, nativeOrdersTick(house,frame));}
  // Terminal receipts also release ownership. Observe only with a strict roster.
- if(!deferIndexedWork&&missionObserver.pending())snap.observedEvents+=missionObserver.pollWithReceipts(match,frame,now,[](uint32_t id){
-  return observeMissionReceipt(id);
- },[](const gateway::Receipt& receipt){
+ if(!deferIndexedWork&&missionObserver.pending()){
+  gateway::MissionPollSamples<> samples;
+  snap.observedEvents+=missionObserver.pollWithReceipts(match,frame,now,[&](uint32_t id){
+   return samples.sample(id,observeMissionReceipt);
+  },[](const gateway::Receipt& receipt){
   recordReceipt(receipt);
   actorLeaseArbiter.release(receipt.match,receipt.unit,receipt.serial);
   if(receipt.phase==gateway::Phase::Cancelled)++snap.receiptCancelled;
   else if(receipt.phase==gateway::Phase::Expired)++snap.receiptExpired;
- });
+  });
+ }
  // A new setting may arrive after the index admission above. Admit its
  // discovery on a wake with a current index. An idle feature still resets.
  const bool dodgeAdmitted=needsIndex||!runtimeDirectActions||(!sh->dodgeEnabled&&!dodgeCount);
