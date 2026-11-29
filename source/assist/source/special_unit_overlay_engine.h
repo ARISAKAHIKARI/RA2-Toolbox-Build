@@ -16,7 +16,7 @@ inline bool stillPresent(const std::vector<Identity>&drawn,const external::enemi
 template<class Reader,class Assets>class Renderer {
  using Preview=formationengine::Renderer<Reader,Assets>;
  Reader&reader_;Assets&assets_;
- struct Retained {uint32_t type=0,owner=0,tick=0;std::shared_ptr<const external::voxel::Image> image;};
+ struct Retained {uint32_t type=0,owner=0,tick=0;std::shared_ptr<const external::voxel::Image> image,visible;unsigned opacity=255;};
  std::unordered_map<uint64_t,Retained> retained_;
  std::unordered_map<uint64_t,specialpose::IdleClock> idle_;
  using Image=external::voxel::Image;
@@ -113,19 +113,33 @@ public:
     animateShip(game,u,logicFrame,pose,clock);
     if(!Preview::shared(assets_,cache.art,pose,image,0)||!image||image->incomplete)image.reset();
    }
-   if(!image){++paint.missing;auto old=retained_.find(id);
+   const bool fresh=bool(image);auto old=retained_.find(id);
+   const bool hold=old!=retained_.end()&&old->second.type==u.type&&old->second.owner==owner&&uint32_t(now-old->second.tick)<150;
+   if(!image){++paint.missing;
     // Budget pressure must not alternate whole subsets on/off. Reuse only
     // the same live identity's recent pose, at its freshly sampled position.
     // A reused pose never renews this deadline, and dead/removed units never
     // enter candidates, so they cannot inherit the hold.
-    if(old==retained_.end()||old->second.type!=u.type||old->second.owner!=owner||uint32_t(now-old->second.tick)>=150)continue;
+    if(!hold)continue;
     image=old->second.image;renderedAt=old->second.tick;
    }
-   retained.emplace(id,Retained{u.type,owner,renderedAt,image});
    const int cloak=game.template get<int>(u.pointer+0x220),progress=game.template get<int>(u.pointer+0x224);
    int stages=0;if((cloak==1||cloak==3)&&progress>0){const auto rules=game.template get<uint32_t>(0x8871E0);if(rules>=0x10000)stages=game.template get<int>(rules+0x628);}
-   auto visible=presented(image,specialpose::opacity(cloak,progress,stages),room,work);
-   if(!visible){++paint.missing;continue;}
+   const unsigned opacity=specialpose::opacity(cloak,progress,stages);
+   // Decode and premultiply are one admitted actor operation. Checking the
+   // wall-clock budget between them can discard every newly animated frame.
+   // The conversion still uses the existing bounded image/cache limits.
+   ImagePtr visible;
+   if(hold&&old->second.image==image&&old->second.opacity==opacity)visible=old->second.visible;
+   if(!visible)visible=presented(image,opacity,[&]{return fresh||room();},work);
+   if(!visible){
+    if(fresh)++paint.missing;
+    // Keep only a genuinely complete prior presentation of this live actor;
+    // do not renew its deadline on a failed conversion or change cloak state.
+    if(!hold||old->second.opacity!=opacity||!old->second.visible)continue;
+    image=old->second.image;visible=old->second.visible;renderedAt=old->second.tick;
+   }
+   retained.emplace(id,Retained{u.type,owner,renderedAt,image,visible,opacity});
    external::camera::Material material;
    if(u.kind==2){const int waterline=game.template get<int16_t>(u.pointer+0x3CA);
     // Same absolute waterline convention as radar_scene, converted into the

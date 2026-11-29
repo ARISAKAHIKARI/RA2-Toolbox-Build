@@ -53,6 +53,10 @@ int main(){
  ++now;update(transform);assert(worker.submissions==beforeRetry+1);
  worker.result=completed();update(transform);assert(frame&&frame->composite);const int recovered=worker.submissions;
  now+=1000;update(transform);assert(worker.submissions==recovered);
+ // A budget-limited empty completion must not erase a previously complete
+ // current actor, but a later successful frame must replace it.
+ auto good=frame;source(2);auto partial=completed();partial->missing=1;partial->identities.clear();partial->composite.reset();worker.result=partial;update(transform);assert(frame==good);
+ worker.result=completed();update(transform);assert(frame!=good&&frame->composite);
  // A genuinely empty/cull-only result has no pixels to compose and stays idle.
  clear();source();update(transform);auto empty=completed();empty->identities.clear();empty->composite.reset();worker.result=empty;update(transform);
  const int emptySubmissions=worker.submissions;now+=1000;update(transform);assert(worker.submissions==emptySubmissions);

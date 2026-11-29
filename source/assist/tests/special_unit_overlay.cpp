@@ -90,7 +90,12 @@ int main(){
  auto firstComposite=render.compose(false,1);assert(firstComposite);
  seal();render.update(only,projection,initial);assert(assets.poses.back().frame==firstPose&&render.paint.visuals[0].image==firstImage);
  seal();render.update(only,projection,initial+8);assert(assets.poses.back().frame==firstPose+1&&render.paint.visuals[0].image!=firstImage);
- memory.put(a+0x538,3);seal();render.update(only,projection,initial+9);assert(assets.poses.back().frame==firstPose+3);
+ // A new, uncached pose must finish alpha conversion even when the decode
+ // admission used up its entire time slice. Keep the actor visible.
+ render.paint.decodeBudgetMs=-1;memory.put(a+0x538,3);seal();render.update(only,projection,initial+9);
+ assert(assets.poses.back().frame==firstPose+3&&render.paint.visuals.size()==1&&render.identities.size()==1&&render.paint.missing==0);
+ assert((render.paint.visuals[0].image->pixels[0]>>24)==128&&render.paint.visuals[0].image!=firstImage);
+ render.paint.decodeBudgetMs=10000;
  memory.put(a+0x220,3);memory.put(a+0x224,0);seal();render.update(only,projection,initial+10);assert((render.paint.visuals[0].image->pixels[0]>>24)==255);
  memory.put(a+0x3CA,int16_t(100));seal();auto revision=render.paint.paintRevision;render.update(only,projection,initial+10);
  assert(render.paint.visuals[0].material.clipBottom==100-render.paint.visuals[0].y&&render.paint.paintRevision!=revision);
