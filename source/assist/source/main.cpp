@@ -2383,6 +2383,15 @@ static void paint(){
   const uint32_t selectedType=selectionModel.groupCount==1?selectionModel.groups[0].type:0;
   if(modePid!=pid||modeMatch!=selectionModel.match||modeType!=selectedType){modePid=pid;modeMatch=selectionModel.match;modeType=selectedType;modeKnown=false;isMagnetron=false;}
   if(!modeKnown&&selectedType>=0x10000){char id[5]{};if(externalReader.readLive(selectedType+0x24,id,sizeof id)){modeKnown=true;isMagnetron=std::memcmp(id,"TELE",5)==0;}}
+  unitpanelhost::panel.unitMode(selectionModel.commonMode,[](int next){
+   // Do not park a panel click while the command connection is busy.
+   if(!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
+      shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
+      shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
+   if(next==1)send(SetGuard);
+   else if(next==2)send(SetGuard,11); // Explicit AreaGuard variant of the existing selected-mode batch.
+   else if(next==3)send(SetHarmless);
+  });
   const int mode=extra.magnetronDrop?2:extra.magnetronGlobal?1:0;
   unitpanelhost::panel.magnetronMode(isMagnetron?mode:-1,[](int next){
    if(!enabled||!foregroundGame()||snap.chat)return;

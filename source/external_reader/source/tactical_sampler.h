@@ -402,6 +402,7 @@ public:
     ++state_.selected;
     if(unitPanelEnabled_&&t>=0x10000){
      auto*g=panel_.selectedType(t,k);
+     panel_.observeMission(get<int>(p+0xAC,-1),get<int>(p+0xB4,-1));
      if(g)name(t,g->name.data());
      if(panel_.selected==1){
       panelCarrier=p;

@@ -15,6 +15,13 @@ struct Unit {
 struct Model {
  uint32_t match=0;int frame=-1,selected=0,groupCount=0,passengerCount=0;
  bool groupsTruncated=false,passengersComplete=true;
+ int commonMode=-1,modeSamples=0; // -1 = mixed, unknown, or an unrelated native mission.
+ void observeMission(int mission,int queued){
+  const int m=queued>=0?queued:mission;
+  const int mode=m==5?1:m==11?2:m==23?3:-1;
+  if(!modeSamples)commonMode=mode;else if(commonMode!=mode)commonMode=-1;
+  ++modeSamples;
+ }
  std::array<Group,MaxGroups> groups{};Unit single{};std::array<Unit,MaxPassengers> passenger{};
  void reset(uint32_t epoch,int at){*this={};match=epoch;frame=at;}
  Group* selectedType(uint32_t type,int kind){
@@ -32,7 +39,7 @@ struct Model {
  uint64_t visualSignature()const{
   uint64_t hash=1469598103934665603ull;
   auto mix=[&](uint64_t v){for(int i=0;i<8;++i){hash^=uint8_t(v>>(i*8));hash*=1099511628211ull;}};
-  mix(match);mix(selected);mix(groupCount);mix(passengerCount);mix(groupsTruncated);mix(passengersComplete);
+  mix(match);mix(selected);mix(groupCount);mix(passengerCount);mix(groupsTruncated);mix(passengersComplete);mix(uint32_t(commonMode));mix(modeSamples);
   for(int i=0;i<groupCount;++i){const auto&g=groups[i];
    mix(g.type);mix(uint32_t(g.kind));mix(g.count);for(auto c:g.name)mix(c);
   }

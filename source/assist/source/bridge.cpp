@@ -1751,7 +1751,7 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
   if(ownground::job.pending)result=-6;
   else{
    if(c==AttackOwnGround){attackOwnGroundCommand(house,now,req);if(!ownground::job.pending)return;}
-   else n=selectedModeCommand(house,selectedmode::mission(selectedmode::index(c)));
+   else n=selectedModeCommand(house,c==SetGuard&&arg==11?11:selectedmode::mission(selectedmode::index(c)));
    if(ownground::job.pending){
     ownground::job.detached=true;result=SelectionBatchStaged;n=ownground::job.sent;
    }else if(n<0){result=n;n=0;}

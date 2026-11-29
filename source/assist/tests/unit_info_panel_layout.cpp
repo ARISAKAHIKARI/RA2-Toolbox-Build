@@ -25,5 +25,21 @@ int main(){
  assert(p::slots(m,true,0)==m.groupCount&&p::pages(m,true)==1);
  m.reset(200,20);
  assert(!p::expandable(m)&&p::slots(m,false,0)==0);
+ // Shared paint/hit rectangles: four compact buttons then three equal
+ // width buttons. All gaps, trailing space and hidden rows reject clicks.
+ for(int row=0;row<2;++row)for(int i=0;i<(row?3:4);++i){
+  const int x=30+i*(p::ModeW+p::ModeGap),y=70+row*p::ModePitch;
+  auto a=p::modeHit(x,y,30,70,true,true);assert(a.row==row&&a.index==i);
+  a=p::modeHit(x+p::ModeW-1,y+p::ModeH-1,30,70,true,true);assert(a.row==row&&a.index==i);
+  assert(p::modeHit(x+p::ModeW,y,30,70,true,true).row==-1);
+  assert(p::modeHit(x,y+p::ModeH,30,70,true,true).row==-1);
+ }
+ assert(p::modeHit(30+3*(p::ModeW+p::ModeGap),70+p::ModePitch,30,70,true,true).row==-1);
+ assert(p::modeHit(30,70,30,70,false,true).row==1);
+ assert(p::modeHit(30,70,30,70,false,false).row==-1);
+ assert(p::modeHeight(true,true)==2*p::ModePitch);
+ m.reset(200,21);m.selectedType(0x40000,2);m.observeMission(5,-1);assert(m.commonMode==1&&p::groundModes(m));
+ const auto sig=m.visualSignature();m.observeMission(5,11);assert(m.commonMode==-1&&sig!=m.visualSignature());
+ m.selectedType(0x50000,0);assert(!p::groundModes(m));
  std::cout<<"PASS folded unit+HP only; expanded passenger pagination; 44x36 passenger Cameo; group list unaffected\n";
 }
