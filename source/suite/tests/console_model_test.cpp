@@ -116,6 +116,11 @@ void parser() {
     CHECK(parseMessage(action("press"), retained, &error));
     CHECK(error.empty());
 
+    const auto reconnect = parseMessage("{\"kind\":\"reconnect\",\"protocol\":1}");
+    CHECK(reconnect.ok && reconnect.message.kind == MessageKind::Reconnect);
+    CHECK(!parseMessage("{\"kind\":\"reconnect\",\"protocol\":1,\"module\":0}"));
+    CHECK(!parseMessage("{\"kind\":\"reconnect\",\"protocol\":1,\"value\":true}"));
+
     const auto retry = parseMessage("{\"kind\":\"config-retry\",\"protocol\":1,\"seq\":21}");
     CHECK(retry.ok && retry.message.kind == MessageKind::ConfigRetry && retry.message.shell.seq == 21);
     CHECK(!parseMessage("{\"kind\":\"config-retry\",\"protocol\":1}"));

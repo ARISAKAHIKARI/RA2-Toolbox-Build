@@ -13,7 +13,7 @@ inline constexpr Entry Entries[]={
  {OreReturn,470,9504,1804,L"矿车自动卸矿",L"OreReturn"},
  {MinerDefense,9496,9505,1805,L"自动点杀蜘蛛",L"MinerDefense"},
  {AntiTheft,804,9506,1806,L"防御建筑优先攻击渗透单位",L"AntiTheft"},
- {Dodge,885,9507,1807,L"自动躲弹",L"Dodge"},
+ {Dodge,885,9507,1807,L"自动躲避空袭与碾压",L"Dodge"},
  {MissileDefense,880,9508,1808,L"防空火控",L"MissileDefense"},
  {MissileReserve,9181,9509,1809,L"提前休眠留枪",L"MissileReserve"},
  {LowDamageFilter,9182,9510,1810,L"过滤低伤害自动目标",L"LowDamageFilter"},

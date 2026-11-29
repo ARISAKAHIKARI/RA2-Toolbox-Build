@@ -452,7 +452,7 @@ if (!failed && process.argv.includes('--browser')) {
     await page.screenshot({path:screenshotPath,fullPage:false});
     const assertFits = async () => {
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'the shell must fit the viewport');
-      assert.deepEqual(await page.locator('.setting-editor').evaluateAll(editors=>editors.filter(element=>element.getClientRects().length).flatMap(editor=>[...editor.children]).filter(element=>element.getClientRects().length).filter(element=>{const box=element.getBoundingClientRect(),bounds=document.getElementById('contentScroll').getBoundingClientRect();return box.left<bounds.left-1||box.right>bounds.right+1;}).map(element=>element.getAttribute('aria-label')||element.className)),[],'every visible editor must fit inside the settings pane');
+      assert.deepEqual(await page.locator('.setting-editor').evaluateAll(editors=>editors.filter(element=>element.getClientRects().length).flatMap(editor=>[...editor.children]).filter(element=>element.getClientRects().length).filter(element=>{const box=element.getBoundingClientRect(),bounds=document.getElementById('settings').getBoundingClientRect();return box.left<bounds.left-1||box.right>bounds.right+1;}).map(element=>element.getAttribute('aria-label')||element.className)),[],'every mounted editor must fit inside the scrollable settings layout');
     };
     await assertFits();
     assert.equal(await page.locator('#saveState').getAttribute('data-state'),'saved');
@@ -477,7 +477,10 @@ if (!failed && process.argv.includes('--browser')) {
     assert.ok(shortcutLayout.label.right<=shortcutLayout.editor.left,'shortcut label never overlaps its editor');
     await openPage('渲染');
     await page.keyboard.press('Control+f');await page.keyboard.type('绘制方式');
-    await page.waitForFunction(()=>document.getElementById('resultCount').textContent==='找到 2 项设置');
+    await page.getByLabel('目标刷新率',{exact:true}).waitFor({state:'hidden'});
+    await page.getByLabel('绘制方式',{exact:true}).waitFor();
+    assert.equal(await page.locator('#resultCount').count(),0,'raw control counts are not displayed');
+    assert.equal(await page.locator('.page-heading #foldAll').count(),1,'bulk fold shares the search toolbar');
     assert.equal(await page.locator('#foldAll').isVisible(),true,'search results retain their bulk fold action');
     await page.locator('#foldAll').click();
     await page.waitForFunction(()=>document.querySelector('.feature-config-toggle').getAttribute('aria-expanded')==='false');
@@ -490,7 +493,18 @@ if (!failed && process.argv.includes('--browser')) {
     await openPage('鼠标');
     for(const viewport of [{width:720,height:780},{width:540,height:720},{width:390,height:720}]){
       await page.setViewportSize(viewport);await page.locator('.setting-row[data-type="hotkey"]').first().scrollIntoViewIfNeeded();await assertFits();
-      await page.locator('#contentScroll').evaluate(element=>{element.scrollTop=0;});
+      await page.locator('#contentScroll').evaluate(element=>{element.scrollTop=0;element.scrollLeft=0;});
+      const layout=await shortcutRow.evaluate(row=>{
+        const pane=document.getElementById('contentScroll');
+        pane.scrollLeft=pane.scrollWidth;
+        const rect=element=>element.getBoundingClientRect();
+        const label=rect(row.querySelector('.setting-label')),editor=rect(row.querySelector('.setting-editor'));
+        const result={scrollLeft:pane.scrollLeft,labelHeight:label.height,labelRight:label.right,editorLeft:editor.left};
+        pane.scrollLeft=0;
+        return result;
+      });
+      if(viewport.width<=540)assert.ok(layout.scrollLeft>0,'settings wider than the viewport can scroll horizontally');
+      assert.ok(layout.labelHeight<30 && layout.labelRight<=layout.editorLeft,'a narrow viewport preserves the single-line label and editor columns');
       await page.screenshot({path:diagnosticsPrefix+'-'+viewport.width+'.png',fullPage:false});
     }
     await page.setViewportSize({width:1240,height:880});
@@ -655,8 +669,11 @@ if (!failed && process.argv.includes('--browser')) {
     }
     await page.setViewportSize({width:1240,height:880});await page.locator('#control-0-702').click();
     action=await page.evaluate(()=>window.__sent.at(-1));assert.equal(action.id,702);assert.equal(action.action,'toggle');
-    await page.locator('#search').fill('左键');await page.waitForFunction(()=>document.getElementById('resultCount').textContent==='找到 4 项设置');
-    assert.equal(await options.isVisible(),true,'search retains the unified editor and the feature switch');
+    await page.locator('#search').fill('没有匹配的快捷键名称');
+    await page.locator('#emptyState').waitFor();
+    await page.locator('#search').fill('左键');
+    await options.waitFor();
+    assert.equal(await page.locator('#emptyState').isHidden(),true,'search retains the unified editor and the feature switch');
     await options.click();await mouse.waitFor();await compactKey.waitFor();
     await page.keyboard.press('Escape');await page.locator('#search').fill('');
     const pairedShortcut=[

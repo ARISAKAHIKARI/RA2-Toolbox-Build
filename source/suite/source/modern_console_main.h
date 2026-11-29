@@ -291,6 +291,11 @@ static void onMessage(const std::string& json){
  }
  if(message.kind==consolemodel::MessageKind::ConfigRetry){retrySettings(message.shell.seq);return;}
  if(closePhase)return;
+ if(message.kind==consolemodel::MessageKind::Reconnect){
+  if(!servicesStarted||!suite::frontend.post(2,suite::ModuleEnable,TRUE))error=utf8(L"游戏连接服务尚未就绪，请稍后重试。");
+  else error.clear();
+  publishShell();return;
+ }
  if(message.kind==consolemodel::MessageKind::Navigate){
   userNavigated=true;selectedCategory=message.shell.module==2?message.shell.category:0;
   if(message.shell.module<2)videoSection=int(message.shell.module);

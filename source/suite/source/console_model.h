@@ -81,7 +81,7 @@ struct Ack {
     // denotes a legacy/rejection receipt without a state confirmation fence.
     std::uint64_t revision = 0;
 };
-enum class MessageKind { Ready, Navigate, Module, Close, Action, ConfigRetry };
+enum class MessageKind { Ready, Navigate, Module, Close, Action, ConfigRetry, Reconnect };
 struct ShellCommand {
     MessageKind kind = MessageKind::Ready;
     unsigned module = 0;
@@ -361,6 +361,9 @@ public:
             } else if (kind->text == "config-retry") {
                 if (!allowed({"kind","protocol","seq"})) return false;
                 s.kind = parsed.kind = MessageKind::ConfigRetry;
+            } else if (kind->text == "reconnect") {
+                if (!allowed({"kind","protocol"})) return false;
+                s.kind = parsed.kind = MessageKind::Reconnect;
             } else if (kind->text == "navigate") {
                 if (!allowed({"kind","protocol","module","category","pageIndex","seq","width","height"})) return false;
                 s.kind = parsed.kind = MessageKind::Navigate;

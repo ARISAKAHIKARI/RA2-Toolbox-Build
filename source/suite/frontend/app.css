@@ -92,10 +92,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .save-state[data-state="busy"] { color: var(--warning); }
 .save-state[data-state="error"] { color: var(--error); }
 .save-retry { flex: 0 0 auto; white-space: nowrap; }
-.quiet-pill { padding: 3px 7px; border: 1px solid var(--border); border-radius: var(--control-radius); background: var(--field); color: var(--muted); font-size: var(--text-small); white-space: nowrap; }
 
 /* Page tools remain outside the scrolling settings region. */
-.page-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px var(--gutter) 12px; }
+.page-heading { display: flex; justify-content: space-between; align-items: center; gap: 6px 16px; padding: 14px var(--gutter) 8px; }
 .page-heading > div { min-width: 0; }
 .page-title-bar { display:flex; align-items:center; gap:var(--space-2); }
 .page-heading:has(.label-help[open]) { position:relative; z-index:2; }
@@ -119,10 +118,9 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; line-h
 .search-wrap:has(input:not(:placeholder-shown)) kbd { display: none; }
 .search-wrap input:not(:placeholder-shown) { padding-right: 10px; }
 .search-wrap kbd { position: absolute; right: 8px; padding: 1px 4px; border: 1px solid var(--border); border-radius: 3px; color: var(--muted); background: var(--surface); font: 10px/1.5 "Segoe UI", sans-serif; pointer-events: none; }
-.page-info { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 36px; padding: 2px var(--gutter); color: var(--muted); font-size: var(--text-small); }
-.page-info > span { min-width: 0; overflow-wrap: anywhere; }
-.content-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--gutter) 20px; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--border-hover) transparent; }
-.settings { display:flex; flex-direction:column; gap:var(--space-3); width:min(100%,1260px); min-width:0; }
+.content-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 var(--gutter) 20px; scroll-padding-inline: var(--gutter); scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--border-hover) transparent; }
+/* Keep the label and its controls on the same row when the window narrows. */
+.settings { display:flex; flex-direction:column; gap:var(--space-3); width:clamp(640px,100%,1260px); }
 
 /* Shared controls. Neutral actions are the default; task priority is explicit. */
 .setting-button, .subtle-button, .hotkey-capture, .icon-button, .text-button {
@@ -145,6 +143,7 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; line-h
 .icon-button { flex-shrink: 0; width: var(--control-height); padding: 0; background: transparent; color: var(--muted); font-size: 18px; }
 .setting-button:disabled, .subtle-button:disabled, .hotkey-capture:disabled, .icon-button:disabled, .text-button:disabled { border-color: var(--divider); background: var(--field); color: var(--disabled); font-weight: 400; }
 .text-button:disabled, .icon-button:disabled { border-color: transparent; background: transparent; }
+.reconnect-button { flex: none; min-height: 28px; padding-block: 3px; white-space: nowrap; }
 .field, .setting-editor select, .setting-editor textarea, .debug-tools select { min-width: 80px; max-width: 100%; min-height: var(--control-height); padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--control-radius); background: var(--field); color: var(--text); font-size: var(--text-control); line-height: 1.5; transition: border-color .12s; }
 .field:hover:not(:disabled), .setting-editor select:hover:not(:disabled), .setting-editor textarea:hover:not(:disabled), .debug-tools select:hover:not(:disabled), .search-wrap input:hover { border-color: var(--border-hover); }
 .field:focus, .setting-editor select:focus, .setting-editor textarea:focus, .debug-tools select:focus, .search-wrap input:focus { border-color: var(--accent); }
@@ -325,7 +324,7 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; line-h
 .debug-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 var(--gutter) 10px; }
 .debug-tools > label { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--muted); font-size: var(--text-control); }
 .debug-tools select { max-width: 200px; padding-right: 24px; }
-.debug-legend { margin-left: auto; color: var(--muted); font-size: var(--text-small); }
+.debug-summary { margin-inline-start: auto; color: var(--muted); font-size: var(--text-small); }
 #settings:not([hidden]) + #debugPanel:not([hidden]) { margin-top: 8px; }
 .debug-panel { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
 .debug-columns, .debug-row { display: grid; grid-template-columns: minmax(145px, 1.05fr) minmax(160px, 1.3fr) minmax(165px, 1.2fr) 82px; column-gap: 16px; padding: 10px 12px; align-items: start; }
@@ -358,7 +357,7 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; line-h
   .debug-toggle-cell { grid-column: 3; grid-row: 1 / 3; }
   .debug-state-cell .debug-detail { display: inline; margin-left: 6px; }
   .debug-state-cell .debug-badges { display: inline-flex; }
-  .debug-legend { margin-left: 0; }
+  .debug-summary { margin-inline-start: 0; }
 }
 @media (max-width: 1000px) {
   :root { --gutter: 16px; }
@@ -367,7 +366,6 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; line-h
   .brand { gap: 8px; padding-inline: 4px; }
   .brand strong { font-size: 14px; }
   .brand-mark { width: 33px; height: 33px; }
-  .quiet-pill { display: none; }
   .search-wrap { flex: 1; min-width: 180px; }
   .search-wrap input { width: 100%; }
   .setting-editor { max-width: 58%; flex-wrap: wrap; }
@@ -375,41 +373,7 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; line-h
   .setting-editor select { min-width: 125px; max-width: 230px; }
   .range-editor input { width: 100px; }
 }
-@media (max-width: 760px) {
-  .settings-line:not(.compound-row) > .setting-row:not([data-type="toggle"]):not(.label-row) {
-    grid-template-columns:minmax(0,1fr); justify-items:start;
-  }
-  .settings-line:not(.compound-row) > .setting-row:not([data-type="toggle"]):not(.label-row) .setting-editor {
-    width:100%; max-width:100%; justify-content:flex-start;
-  }
-  .setting-row { flex-direction: column; align-items: stretch; gap: 5px; }
-  .setting-row[data-type="hotkey"] { display:flex; flex-flow:row wrap; align-items:center; }
-  .setting-row[data-type="hotkey"] .setting-editor { width:auto; max-width:100%; margin-inline-start:auto; }
-  .setting-copy { flex: 0 1 auto; }
-  .setting-editor { width: 100%; max-width: 100%; justify-content: flex-start; }
-  .switch-companions:has(> .setting-row + .setting-row) { grid-column:1/-1; grid-row:2; }
-  .switch-companions .setting-editor { width:auto; }
-  .field { width: 100%; }
-  .field[type="number"] { width: 108px; }
-  .choice-text { width: 160px; }
-  .setting-editor select { max-width: 100%; }
-  .list-field { width: 100%; }
-  .topbar { gap: 8px; }
-  .page-heading { align-items: flex-start; gap: 12px; }
-  h1 { font-size: 21px; }
-  .compound-row > .setting-row:first-child, .compound-row > .setting-row[data-type="hotkey"] { flex-basis: 100%; }
-  .compound-row:has(> .setting-row:is([data-type="toggle"], [data-type="button"]):first-child + .setting-row[data-type="hotkey"]:last-child) > .setting-row { flex-basis:auto; }
-  .compound-row .setting-copy { max-width: 100%; }
-  .compound-row > .setting-row[data-type="text"], .compound-row > .setting-row[data-type="choice"] { flex-wrap: wrap; }
-  .debug-row { grid-template-columns: minmax(0, 1fr) 74px; }
-  .debug-purpose-cell { grid-column: 1; grid-row: 2; }
-  .debug-state-cell { grid-column: 1 / 3; grid-row: 3; }
-  .debug-toggle-cell { grid-column: 2; grid-row: 1 / 3; }
-  .debug-tools select { max-width: 170px; }
-  .debug-legend { display: none; }
-}
-@media (max-width: 650px) {
-  :root { --gutter: 12px; }
+@media (max-width: 860px) {
   .app-shell { grid-template-columns: 60px minmax(0, 1fr); }
   .sidebar { padding: 16px 7px 12px; }
   .brand div, .nav-label, .nav-group-label, .nav-button span, .sidebar-bottom #connectionText { display: none; }
@@ -417,16 +381,24 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; line-h
   .navigation { margin-top: 20px; }
   .nav-button { justify-content: center; min-height: 40px; padding: 8px; }
   .sidebar-bottom { justify-content: center; margin-inline: 0; }
+}
+@media (max-width: 760px) {
+  .topbar { gap: 8px; }
+  h1 { font-size: 21px; }
+  .debug-row { grid-template-columns: minmax(0, 1fr) 74px; }
+  .debug-purpose-cell { grid-column: 1; grid-row: 2; }
+  .debug-state-cell { grid-column: 1 / 3; grid-row: 3; }
+  .debug-toggle-cell { grid-column: 2; grid-row: 1 / 3; }
+  .debug-tools select { max-width: 170px; }
+}
+@media (max-width: 650px) {
+  :root { --gutter: 12px; }
   .module-toggle > span:first-child { display: none; }
   .module-toggle { min-height: 36px; padding: 3px 6px; }
   .page-description { font-size: var(--text-small); }
   .search-wrap { min-width: 0; flex-basis: 100%; }
   .search-wrap kbd { display: none; }
   .search-wrap input { padding-right: 10px; }
-  .group-summary { padding-inline: 10px; }
-  .group-body, .group-status { padding-inline: 10px; }
-  .feature-card .feature-details { margin-inline-start: var(--space-3); }
-  .switch-companions { grid-column:1/-1; grid-row:2; }
   .statusbar { gap: 8px; }
 }
 @media (max-width: 420px) {
@@ -435,7 +407,6 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; line-h
   .topbar-right { gap: 2px 6px; padding-top: 4px; }
   .save-retry { min-height: 24px; padding-block: 1px; }
   .page-heading { padding-top: 12px; }
-  .group-status { max-width: 100%; }
   .debug-tools > label { flex: 1 1 100%; }
   .debug-tools select { flex: 1; max-width: none; }
 }
@@ -478,18 +449,8 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; line-h
   margin-inline-start: auto;
 }
 
-/* Search shares the existing result/fold toolbar; the production tabs alone
-   retain a separate strip. Empty tab strips take no vertical space. */
+/* Empty production tab strips take no vertical space. */
 .page-tools:not(:has(.production-views:not([hidden]))) { display:none; }
-.page-info { min-height:34px; flex-wrap:wrap; gap:4px 8px; }
-.page-info-actions { display:flex; align-items:center; gap:8px; margin-inline-start:auto; min-width:0; max-width:100%; }
-.page-info-actions .search-wrap { flex:0 1 200px; min-width:0; width:200px; max-width:100%; }
-.page-info-actions .search-wrap input { width:100%; min-height:30px; }
-.page-info-actions #foldAll { flex:none; white-space:nowrap; }
-@media (max-width:650px) {
-  .page-info-actions .search-wrap { width:140px; flex-basis:140px; }
-  .page-info-actions .search-wrap input { padding-left:30px; }
-}
 
 /* One keyboard editor geometry for commands, switches and expanded settings. */
 .settings-group .hotkey-capture {
@@ -517,9 +478,6 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; line-h
   flex: 1 1 auto;
 }
 .settings-group .switch-companions .hotkey-editor { max-width: none; }
-@media (max-width: 650px) {
-  .settings-group .hotkey-capture { inline-size: 96px; min-inline-size: 96px; max-inline-size: 96px; }
-}
 
 /* Compact shortcut launchers. The editors only exist visually when opened. */
 .settings-group .hotkey-options > summary {
@@ -540,6 +498,7 @@ h1 { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -.3px; line-h
 .settings-group .hotkey-mouse-slot .setting-label { font-size:var(--text-small); font-weight:400; }
 .settings-group .hotkey-mouse-slot .setting-editor select { min-width:100px; max-width:145px; }
 .page-heading-actions { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex:0 1 auto; }
+.page-heading-actions #foldAll { flex:none; white-space:nowrap; }
 .page-heading-actions .search-wrap { flex:0 1 238px; min-width:0; width:238px; }
 .page-heading-actions .search-wrap input { width:100%; }
 @media(max-width:650px) {

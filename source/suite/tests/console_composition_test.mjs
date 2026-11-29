@@ -117,6 +117,26 @@ test('top-level display pages route, restore and show only their controls',()=>{
  assert.equal(navButton(restored.document.getElementById('navigation'),1).attributes.get('aria-current'),'page');
 });
 
+test('header reconnect works before loading a tactical settings page',()=>{
+ const f=setup(),node=id=>f.document.getElementById(id),button=node('reconnect');
+ f.render();
+ assert.equal(button.disabled,true);
+ const shell={kind:'shell',protocol:1,servicesReady:true,modules:[{module:2,ready:true,enabled:false}]};
+ f.receive(shell);f.render();
+ assert.equal(button.disabled,false);
+ assert.equal(f.store.current.module,0);
+ f.dispatch(button,'click',{detail:1});
+ assert.deepEqual({...f.sent.at(-1)},{kind:'reconnect',protocol:1});
+ const sent=f.sent.length;
+ f.dispatch(button,'click',{detail:2});
+ assert.equal(f.sent.length,sent,'a double-click submits one reconnect');
+ assert.equal(f.dispatch(button,'keydown',{repeat:true,key:'Enter'}).defaultPrevented,true);
+ f.receive({...shell,closing:true});f.render();
+ assert.equal(button.disabled,true);
+ f.dispatch(button,'click',{detail:1});
+ assert.equal(f.sent.length,sent,'closing blocks a reconnect');
+});
+
 test('automatic features have one level of expansion and no empty fold',()=>{
  const f=setup(),node=id=>f.document.getElementById(id),select=navButton(f.document.getElementById('navigation'),6);
  f.dispatch(select,'click');
@@ -510,7 +530,7 @@ test('ordinary settings never expose native numeric fallback or duplicate status
 test('participant filters share their master feature and never create a duplicate card',()=>{
  const core=setup().context.RA2ConsoleCore;
  const controls=[];
- for(const [master,key,policy,scope,title] of [[885,9507,895,9236,'自动躲弹'],[880,9508,9040,9230,'防空火控'],[705,0,9195,9200,'飞机分配攻击']]){
+ for(const [master,key,policy,scope,title] of [[885,9507,895,9236,'自动躲避空袭与碾压'],[880,9508,9040,9230,'防空火控'],[705,0,9195,9200,'飞机分配攻击']]){
   const row=(id,type,label,y,x,extra={})=>core.canonical({id:id+60000,nativeId:id,type,label,row:y,column:x,group:title,featureId:master,...extra});
   controls.push(row(master,'toggle',title,master,20,{groupHeader:true}));
   if(key)controls.push(row(key,'hotkey',title,master,345));

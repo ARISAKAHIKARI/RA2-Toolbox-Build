@@ -3297,7 +3297,7 @@ static void prepareConsoleSettingsModel(){
   if(id==423||id==449||id==453)SetPropW(c.hwnd,L"RA2.Console.ActionRole",reinterpret_cast<HANDLE>(1));
   else if(id==108||id==426||id==443||id==814||id==9185)SetPropW(c.hwnd,L"RA2.Console.ActionRole",reinterpret_cast<HANDLE>(2));
   if(id==9185||id==9176)SetPropW(c.hwnd,L"RA2.Console.Immediate",reinterpret_cast<HANDLE>(1));
-  if(foldButton||captionsOnly||id==905||id==989||id==990||id==991){SetPropW(c.hwnd,L"RA2.Console.Skip",reinterpret_cast<HANDLE>(1));ShowWindow(c.hwnd,SW_HIDE);}
+  if(foldButton||captionsOnly||id==431||id==905||id==989||id==990||id==991){SetPropW(c.hwnd,L"RA2.Console.Skip",reinterpret_cast<HANDLE>(1));ShowWindow(c.hwnd,SW_HIDE);}
  }
  layoutPanel();
 }

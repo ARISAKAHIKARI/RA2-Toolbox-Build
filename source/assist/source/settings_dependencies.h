@@ -62,7 +62,7 @@ inline const wchar_t* reason(Need need){
  case Need::PassengerBubbles:return L"需先开启载员气泡";
  case Need::Advanced:return L"需先开启高级移动攻击";
  case Need::C4:return L"需先开启步兵强制进入";
- case Need::Dodge:return L"需先开启自动躲弹";
+ case Need::Dodge:return L"需先开启自动躲避空袭与碾压";
  case Need::Construction:return L"需先开启生产预定";
  case Need::BuildAnywhere:return L"需先开启随处建造";
  case Need::EventPlacement:return L"需先开启建筑放置并选择原生事件模式";

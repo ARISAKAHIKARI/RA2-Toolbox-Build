@@ -40,7 +40,7 @@ inline constexpr Feature Features[]={
  {899,categories::Automatic,L"自动战斗与防空",L"磁电全局自动摔落",true,{899,9502}},
  {804,categories::Automatic,L"自动战斗与防空",L"防御建筑优先攻击渗透单位",true,{804,9506}},
  {880,categories::Automatic,L"自动战斗与防空",L"防空火控",true,{880,9508,9040,9041,9181,9509,881,9499}},
- {885,categories::Automatic,L"自动战斗与防空",L"自动躲弹",true,{885,9507,895}},
+ {885,categories::Automatic,L"自动战斗与防空",L"自动躲避空袭与碾压",true,{885,9507,895}},
  {9530,categories::Automatic,L"维修与自动救援",L"绑弹步兵自动上车",true,{9530,9535,9531,9532}},
  {9494,categories::Rules,L"单机速度与暂停",L"单机游戏速度",true,{9494,9495}},
  {9403,categories::Rules,L"单机速度与暂停",L"暂停与逐帧",true,{9403,9454,9455,9406}},
@@ -111,7 +111,7 @@ inline const TypeScope* typeScope(int index){
   {MissileDefense,L"防空火控",L"防空火控 · 防空单位",L"防空火控 · 防空单位类型 ID"},
   {MissileDefense,L"防空火控",L"防空火控 · 空中目标",L"防空火控 · 空中目标类型 ID"},
   {BurstRefresh,nullptr,nullptr,nullptr}, // Obsolete INI entry, no adjustable control.
-  {Dodge,L"自动躲弹",L"自动躲弹 · 躲避单位",L"自动躲弹 · 躲避单位类型 ID"},
+  {Dodge,L"自动躲避空袭与碾压",L"自动躲避空袭与碾压 · 躲避单位",L"自动躲避空袭与碾压 · 躲避单位类型 ID"},
   {MagnetronDrop,L"磁电自动摔落",L"磁电自动摔落 · 磁电",L"磁电自动摔落 · 磁电类型 ID"},
   {SpiderDefense,L"自动点杀蜘蛛",L"自动点杀蜘蛛 · 点杀单位",L"自动点杀蜘蛛 · 点杀单位类型 ID"},
  };

@@ -219,6 +219,14 @@
       if(!this.connected || !this.shell.config?.failed || !this.shell.config.canRetry || this.configRetryPending || this.seq>=Number.MAX_SAFE_INTEGER) return false;
       this.configRetryPending=++this.seq; this.emit({kind:'config-retry',seq:this.configRetryPending}); this.changed('config-retry'); return true;
     }
+    canReconnect() {
+      return !this.closed && this.shell.servicesReady===true && this.shell.modules.some(module => module.module===2 && module.ready);
+    }
+    reconnect() {
+      if (!this.canReconnect()) return false;
+      this.emit({kind:'reconnect'});
+      return true;
+    }
     enable(module, enabled) { if (!Number.isInteger(module) || module < 0 || module > 1 || typeof enabled !== 'boolean') return false; this.emit({ kind: 'module', module, enabled }); return true; }
   }
   const SPECIAL_KEYS = { Backspace: 8, Tab: 9, Enter: 13, Shift: 16, Control: 17, Alt: 18, Pause: 19, CapsLock: 20, Escape: 27, Space: 32, PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Insert: 45, Delete: 46, NumpadMultiply: 106, NumpadAdd: 107, NumpadSubtract: 109, NumpadDecimal: 110, NumpadDivide: 111, NumLock: 144, ScrollLock: 145, Semicolon: 186, Equal: 187, Comma: 188, Minus: 189, Period: 190, Slash: 191, Backquote: 192, BracketLeft: 219, Backslash: 220, BracketRight: 221, Quote: 222 };
@@ -481,7 +489,9 @@
     const target=targetFor(index);
     if(restored){store.current=target;schedule();}
     else store.navigate(target.module,target.category,index);
-    $('contentScroll').scrollTop=0;
+    const content=$('contentScroll');
+    content.scrollTop=0;
+    content.scrollLeft=0;
   }
   const navGroups={0:'显示',3:'对局工具',8:'高级'};
   // Product-first ordering without changing the backend module/category IDs.
@@ -501,6 +511,13 @@
   $('debugFilter').addEventListener('change',event=>{debugFilter=event.target.value;schedule();});
   $('moduleToggle').addEventListener('change', event => store.enable(targetFor(selectedCategory).module, event.target.checked));
   $('retrySave').addEventListener('click', () => store.retryConfig());
+  $('reconnect').addEventListener('click', event => {
+    if (event.detail>1) return;
+    store.reconnect();
+  });
+  $('reconnect').addEventListener('keydown', event => {
+    if (event.repeat && (event.key==='Enter' || event.key===' ')) event.preventDefault();
+  });
   function configurableFeatures() {
     if(selectedCategory===PRODUCTION_PAGE)return [];
     const features=[];
@@ -955,12 +972,12 @@
     return row;
   }
   function renderSettingsGroups(controls,query='') {
-    const groups=layoutGroups(controls,query,selectedCategory),count=[...groups.values()].reduce((sum,items)=>sum+items.length,0);
+    const groups=layoutGroups(controls,query,selectedCategory);
     const pageName=CATEGORIES[selectedCategory][0];
     if(!groups.has(pageName))updateNoteHelp($('pageTitleBar'),pageName,[]);
     for(const [name,group]of groupNodes)if(!groups.has(name)){observer?.unobserve(group.section);for(const feature of group.features.values()){releaseFeatureChunks(feature.paramsChunks);releaseFeatureChunks(feature.hotkeysChunks);}group.section.remove();groupNodes.delete(name);}
     let after=null;for(const [name,items]of groups){let group=groupNodes.get(name);if(!group){group=makeGroup(name);groupNodes.set(name,group);}group.controls=items;group.searching=Boolean(query.trim());placeAfter($('settings'),group.section,after);after=group.section;updateGroup(group);}
-    return count;
+    return groups.size>0;
   }
   function renderDebug(state) {
     // Diagnostics actions are ordinary adapter-issued controls. Keep them
@@ -986,7 +1003,7 @@
       placeAfter($('debugList'),row.element,after);after=row.element;
     }
     const blocked=all.filter(control=>debugStatus(control,state.receivedAt,now,current).state==='blocked').length,unknown=all.filter(control=>debugStatus(control,state.receivedAt,now,current).state==='unknown').length;
-    $('resultCount').textContent=`${controls.length} / ${all.length} 个入口 · ${blocked} 项受阻 · ${unknown} 项待观测`;
+    $('debugSummary').textContent=`${controls.length} / ${all.length} 个入口 · ${blocked} 项受阻 · ${unknown} 项待观测`;
     $('emptyState').hidden=controls.length>0;$('debugPanel').hidden=controls.length===0;$('foldAll').hidden=true;
   }
   function render() {
@@ -1017,6 +1034,8 @@
       $('moduleToggleLabel').textContent=moduleState.enabled?'模块已启用':'启用此模块';
     }
     const serviceReady=store.connected && store.shell.servicesReady && store.shell.modules.some(module=>module.ready); $('connectionDot').classList.toggle('ready',serviceReady && !store.closed); $('connectionText').textContent = store.closed ? '正在退出' : serviceReady ? '控制台就绪' : store.connected ? '模块初始化中' : '正在连接';
+    $('reconnect').disabled=!store.canReconnect();
+    $('debugSummary').hidden=!debugging||!state;
     const config = store.shell.config || {};
     $('retrySave').hidden=!config.failed; $('retrySave').disabled=!config.canRetry || Boolean(store.configRetryPending);
     $('retrySave').textContent=store.configRetryPending?'正在请求…':config.pending || config.busy?'保存中…':'重试保存';
@@ -1028,12 +1047,12 @@
     $('loadingState').hidden = Boolean(state); $('loadingText').textContent = !bridge ? '此页面需要由红警工具箱打开。' : '正在等待功能模块状态…';
     if(!config.failed) render.lastConfigError='';
     if (config.failed && config.error && config.error !== render.lastConfigError) { render.lastConfigError = config.error; notify(config.error); }
-    if (!state) { updateNoteHelp($('pageTitleBar'),category[0],[]); $('resultCount').textContent = debugging?'正在载入入口目录':'正在载入设置'; $('emptyState').hidden = true; $('foldAll').hidden = true; return; }
-    if(debugging)renderDebug(state);else {
-    const visibleControls=displayPageControls(state.controls,selectedCategory);
-    const count=renderSettingsGroups(visibleControls,search);
-    $('resultCount').textContent = search ? `找到 ${count} 项设置` : `${count} 项设置`; $('emptyState').hidden = count > 0;
-    updateFoldAction();
+    if (!state) { updateNoteHelp($('pageTitleBar'),category[0],[]); $('emptyState').hidden = true; $('foldAll').hidden = true; return; }
+    if(debugging)renderDebug(state);
+    else {
+      const visibleControls=displayPageControls(state.controls,selectedCategory);
+      $('emptyState').hidden=renderSettingsGroups(visibleControls,search);
+      updateFoldAction();
     }
     if (store.errors.size) { const latest = [...store.errors.values()].at(-1); if (latest !== render.lastError) { render.lastError = latest; notify(latest); } }
 

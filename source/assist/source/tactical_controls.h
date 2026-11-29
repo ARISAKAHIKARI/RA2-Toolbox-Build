@@ -163,9 +163,9 @@ extraControls[LoadRadius]=number(701,L"自动装车范围 / 格",extra.loadRadiu
 toggle(uilayout::BoardingPickup,L"车和步兵双向会合",extra.loadPickupSelected);next();
 toggle(uilayout::BoardingPickupVehiclesOnly,L"只框载具也接人",extra.loadPickupVehiclesOnly);next();
 automaticToggle(804,L"防御建筑优先攻击渗透单位",extra.antiTheft);next();
-automaticToggle(885,L"自动躲弹",extra.dodgeEnabled);next();
-label(L"躲弹方式",20,260);choices(combo(895),{L"顺向移动 2 格",L"原版散开（Scatter）"},extra.dodgeMode);next();
-note(L"对己方可移动地面单位预判敌机攻击与逼近碾压，选择附近落点进行短距离躲避。默认自动识别参与单位。",60);
+automaticToggle(885,L"自动躲避空袭与碾压",extra.dodgeEnabled);next();
+label(L"空袭躲避方式",20,260);choices(combo(895),{L"顺向移动 2 格",L"原版散开（Scatter）"},extra.dodgeMode);next();
+note(L"指挥己方可移动地面单位躲避空袭和近距离碾压。遇到碾压威胁时使用原版散开。默认自动识别参与单位。",60);
 toggle(880,L"防空火控",extra.missileDefense,20,245);key(9508,extra.automaticKeys[autofeatures::MissileDefense],280,205);button(9603,L"展开设置",500,125);next();
 item(L"STATIC",L"防空火控：关闭",20,605,9499,0,44);next(44);
 activeFoldGroup=9603;
