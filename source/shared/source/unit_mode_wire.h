@@ -1,0 +1,31 @@
+#pragma once
+#include <cstdint>
+namespace unitmodes {
+// Same bounded selection contract on both peers. The full membership is
+// checked, not a hash or the selected type/count alone.
+constexpr int SelectionCapacity=64;
+struct Identity {uint32_t pointer=0,id=0;};
+inline bool equal(Identity a,Identity b){return a.pointer==b.pointer&&a.id==b.id;}
+struct Cohort {
+ int32_t count=0;Identity members[SelectionCapacity]{};
+ bool add(Identity x){
+  if(count<0)return false;
+  if(!x.pointer||!x.id||count>=SelectionCapacity){count=-1;return false;}
+  for(int i=0;i<count;++i)if(members[i].id==x.id||members[i].pointer==x.pointer){count=-1;return false;}
+  members[count++]=x;return true;
+ }
+ bool same(const Cohort& other)const{
+  if(count<0||count>SelectionCapacity||count!=other.count)return false;
+  for(int i=0;i<count;++i){bool found=false;for(int j=0;j<count;++j)if(equal(members[i],other.members[j])){found=true;break;}if(!found)return false;}
+  return true;
+ }
+};
+enum Mode : int32_t { Hidden=-2,Mixed=-1,Normal=0,Infinite=1,Drop=2 };
+inline bool validMode(int mode){return mode>=Normal&&mode<=Drop;}
+inline int mergeMode(int current,int next,int count){return !count?next:current==next?current:Mixed;}
+struct PanelState {
+ uint32_t match=0,tick=0,receipt=0;
+ int32_t magnetCount=0,commonMagnet=Hidden;
+ Cohort selection{};
+};
+}

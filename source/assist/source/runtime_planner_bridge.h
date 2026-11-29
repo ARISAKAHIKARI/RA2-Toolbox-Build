@@ -21,8 +21,8 @@ static void runtimePlanningTick(uint32_t house,int frame,DWORD now){
  // Do not advance planner state or expire proposals while the strict
  // same-frame Runtime UID index is unavailable.
  if(indexedFrame!=frame||!commandRosterReady())return;
- uint32_t selected=compute::plannerFlags(sh->flags,sh->computeApplied,true);
- bool drop=sh->magnetronDrop&&compute::inside(sh->computeApplied,compute::MagnetronDrop);
+ uint32_t selected=compute::plannerFlags(modeFlags(),sh->computeApplied,true);
+ bool drop=modeDropDemand()&&compute::inside(sh->computeApplied,compute::MagnetronDrop);
  if(!selected&&!drop&&!runtimePlanner.hasJobs()){expireRuntimePlan();sh->runtimeTracking=0;return;}
  if(snap.chat)return;
  if(!freshness::valid(planningWorld.match,match,planningWorld.tick,planningWorld.frame,now,frame,freshness::Tactical)){
@@ -31,7 +31,7 @@ static void runtimePlanningTick(uint32_t house,int frame,DWORD now){
  const int veteran=int(sh->veteranPercent),elite=int(sh->elitePercent),timeout=int(sh->pathTimeout),
   scanHz=int(sh->advancedScanHz),priority=int(sh->advancedPriority),range=int(sh->advancedRangeCells);
  const uint32_t modes=compute::magnetronIntents(sh->computeApplied,true);
- const bool observeDrop=sh->magnetronDrop!=0;
+ const bool observeDrop=modeDropDemand();
  const bool newPublication=runtimePlanPublication!=planningWorldPublication;
  const bool calculate=newPublication||!runtimePlanner.alreadyProcessed(planningWorld,selected,veteran,elite,timeout,scanHz,priority,range,drop,modes,observeDrop);
  LARGE_INTEGER begin{};

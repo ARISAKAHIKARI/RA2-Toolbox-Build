@@ -56,11 +56,11 @@ class Panel {
  uint64_t signature_=0;DWORD lastGoodAt_=0;unitpanelcameo::Cache cameos_{};uint32_t cameoRevision_=0;
  bool folded_=false;
  int page_=0,focused_=-1,width_=390,height_=40;
- int magnetronMode_=-1;void(*magnetronChanged_)(int)=nullptr;
+ int magnetronMode_=unitmodes::Hidden;void(*magnetronChanged_)(int)=nullptr;
  int unitMode_=-1;void(*unitChanged_)(int)=nullptr;
  bool modeRoom_=false,modeReady_=false;
  bool showUnitModes()const{return modeRoom_&&unitChanged_&&panelmetrics::groundModes(model_);}
- bool showMagModes()const{return modeRoom_&&magnetronMode_>=0&&magnetronChanged_;}
+ bool showMagModes()const{return modeRoom_&&magnetronMode_>=unitmodes::Mixed&&magnetronChanged_;}
  int modeHeight()const{return panelmetrics::modeHeight(showUnitModes(),showMagModes());}
  static constexpr int Header=38,Footer=30;
  static std::wstring name(const std::array<uint16_t,40>&src){
@@ -343,7 +343,7 @@ public:
   const bool change=unitMode_!=mode||unitChanged_!=changed;unitMode_=mode;unitChanged_=changed;
   if(change)invalidate();
  }
- void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,-1,2);if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
+ void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,int(unitmodes::Hidden),int(unitmodes::Drop));if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
  template<class Read,class Resolve>void refreshCameos(
         const external::unitpanel::Model&model,Read read,Resolve resolve,
         um::AssetLoad files,uint32_t pid,uint32_t match,DWORD now){

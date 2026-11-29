@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include "../../shared/source/unit_mode_wire.h"
 // Host-only bounded projection of the already sampled local selection.
 // No engine address, live reader, command, or renderer dependency.
 namespace external { namespace unitpanel {
@@ -15,6 +16,7 @@ struct Unit {
 struct Model {
  uint32_t match=0;int frame=-1,selected=0,groupCount=0,passengerCount=0;
  bool groupsTruncated=false,passengersComplete=true;
+ unitmodes::Cohort selection{};
  int commonMode=-1,modeSamples=0; // -1 = mixed, unknown, or an unrelated native mission.
  void observeMission(int mission,int queued){
   const int m=queued>=0?queued:mission;

@@ -148,6 +148,7 @@ static uint32_t lastReceiptWrite=0,lastReceiptMatch=0;
 static Snapshot snap{},incoming{};static uint32_t ack,notice,oldMatch,snapshotSeq=~0u;static std::wstring root,statusText,toast;static DWORD toastUntil,lastFind,lastData,lastPulse;static bool toastActive=false;static int fps=visual::DefaultFPS,topMargin=20,repairMs=2000;static bool enabled=true,ready,techEnabled;static std::vector<int> techIndices;static std::wstring lastSearch;
 static bool infoAdaptive=false;
 static bool unitPanelEnabled=false; // independent, persisted, default-off visual option
+static uint32_t panelMagnetronReceipt=0,panelMagnetronMatch=0;
 static monitorrefresh::Tracker informationMonitor;
 static int informationFPS(){return infoAdaptive?informationMonitor.rate():std::clamp(fps,5,500);}
 static void publishSuiteDisplay();
@@ -1231,6 +1232,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
  }
  // A consumed request keeps its original world and catalogue identity.
  // readSnapshot/ensureBridge below may observe another match or mapping.
+ if(command==SetPanelMagnetron&&(!unitmodes::validMode(arg)||!requestToken||fromQueue||retries||!shared||!inputMatch||!commandFocus()||!commandFresh(inputAt)||incoming.chat||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack))return;
  const bool reservation=command==ProduceReserved||command==ProduceDeferred;
  const uint32_t intentPID=queuedIntent?queuedIntent->pid:inputPID;
  const uint32_t intentMatch=queuedIntent?queuedIntent->match:inputMatch;
@@ -1265,6 +1267,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
   else notify(L"等待期间对局或命令连接已改变，本次指令已取消。");
   return;
  }
+ if(command==SetPanelMagnetron&&(pid!=inputPID||!inputMatch||commandMatch()!=inputMatch||shared!=inputConnection||DWORD(now-inputAt)>150))return;
  if(command==AttackOwnGround&&(pid!=inputPID||!inputMatch||commandMatch()!=inputMatch||shared!=inputConnection||DWORD(now-inputAt)>150)){
   notify(L"攻击脚下未提交：输入已过期或对局已改变，请重新执行。");return;
  }
@@ -1284,6 +1287,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
  // Explicit gameplay commands are staged while the match is loading or bridge is busy.
  if(!connected||(!fromQueue&&userCommand(command)&&
                  (commandQueue.nextReadyIndex(now)>=0||commandQueue.has(command)))){
+  if(command==SetPanelMagnetron)return;
   if(command==AttackOwnGround){notify(L"攻击脚下未提交：连接正忙，请重新执行。");return;}
   if(command==DestructPlayer){notify(L"自毁请求未提交：游戏状态已改变，请重新选择所属方后点击。");return;}
   if(userCommand(command)&&queueCommand(command,arg,arg2,(reservation||queuedIntent)?intentMatch:commandMatch(),
@@ -2377,12 +2381,19 @@ static void paint(){
   const int screenX=origin.x+panelClip.x+2;
   const int screenBottom=origin.y+std::min(int(r.bottom)-2,panelClip.y+panelClip.h-2);
   const int available=std::max(0,panelClip.w-4);
-  // Only a homogeneous selection of Magnetrons exposes this global mode
-  // selector. Cache Type ID discovery outside the paint-time file resolver.
-  static uint32_t modePid=0,modeMatch=0,modeType=0;static bool modeKnown=false,isMagnetron=false;
-  const uint32_t selectedType=selectionModel.groupCount==1?selectionModel.groups[0].type:0;
-  if(modePid!=pid||modeMatch!=selectionModel.match||modeType!=selectedType){modePid=pid;modeMatch=selectionModel.match;modeType=selectedType;modeKnown=false;isMagnetron=false;}
-  if(!modeKnown&&selectedType>=0x10000){char id[5]{};if(externalReader.readLive(selectedType+0x24,id,sizeof id)){modeKnown=true;isMagnetron=std::memcmp(id,"TELE",5)==0;}}
+  // Match the full published Runtime selection with this visual selection.
+  // A delayed projection never authorizes a click on a different cohort.
+  unitmodes::PanelState panelState{};bool panelStateReady=false;
+  panelMagnetronReceipt=panelMagnetronMatch=0;
+  if(shared&&enabled&&commandFresh(GetTickCount())){
+   const long seq=shared->seq;MemoryBarrier();
+   if(!(seq&1)){
+    panelState=shared->unitPanelState;MemoryBarrier();
+    panelStateReady=seq==shared->seq&&panelState.match==commandMatch()&&panelState.receipt&&
+     DWORD(GetTickCount()-panelState.tick)<=300&&panelState.selection.same(selectionModel.selection);
+   }
+  }
+  if(panelStateReady){panelMagnetronReceipt=panelState.receipt;panelMagnetronMatch=panelState.match;}
   unitpanelhost::panel.unitMode(selectionModel.commonMode,[](int next){
    // Do not park a panel click while the command connection is busy.
    if(!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
@@ -2392,12 +2403,12 @@ static void paint(){
    else if(next==2)send(SetGuard,11); // Explicit AreaGuard variant of the existing selected-mode batch.
    else if(next==3)send(SetHarmless);
   });
-  const int mode=extra.magnetronDrop?2:extra.magnetronGlobal?1:0;
-  unitpanelhost::panel.magnetronMode(isMagnetron?mode:-1,[](int next){
-   if(!enabled||!foregroundGame()||snap.chat)return;
-   extra.magnetronGlobal=next==1;extra.magnetronDrop=next==2;
-   {ControlUpdate guard;SendDlgItemMessageW(ui,9042,BM_SETCHECK,extra.magnetronGlobal?BST_CHECKED:BST_UNCHECKED,0);SendDlgItemMessageW(ui,899,BM_SETCHECK,extra.magnetronDrop?BST_CHECKED:BST_UNCHECKED,0);}
-   changedSetting();syncAdditional();wakeGame();
+  const int mode=panelStateReady&&panelState.magnetCount?panelState.commonMagnet:unitmodes::Hidden;
+  unitpanelhost::panel.magnetronMode(mode,[](int next){
+   if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
+      shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
+      shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
+   send(SetPanelMagnetron,next,0,0,false,panelMagnetronReceipt);
   });
   unitpanelhost::panel.refreshCameos(selectionModel,
    [](uint32_t at,void*out,size_t n){return externalReader.readLive(at,out,n);},
@@ -2596,6 +2607,7 @@ static void result(){if(!shared)return;uint32_t a=shared->ack;if(a==ack)return;M
  else diag(L"ack command="+std::to_wstring(c)+L" result="+std::to_wstring(r)+L" count="+std::to_wstring(n)+L" ack="+std::to_wstring(a));
  if(r==CommandAwaitingSample){
   const DWORD now=GetTickCount();
+  if(c==SetPanelMagnetron){notify(L"磁电状态未修改：请重新选择并点击。");return;}
   if(c==OpenTech){lastTechSampleWait=now;return;}
   if(c==SelectType&&commandQueue.has(SelectType))return;
   if(sentAt&&inFlightIntent.command==c&&inFlightIntent.pid==pid&&inFlightIntent.match==commandMatch()&&
@@ -2609,6 +2621,9 @@ static void result(){if(!shared)return;uint32_t a=shared->ack;if(a==ack)return;M
   notify(L"当前样本不足，本次指令已取消。请重新执行。");return;
  }
  if(r==CommandSelectionChanged){notify(L"等待期间选区或单位命令已改变，请重新选择后执行。");return;}
+ if(c==SetPanelMagnetron){
+  notify(r>0&&n>0?L"已修改 "+std::to_wstring(n)+L" 个所选磁电单位的状态。":L"磁电状态未修改：选区、单位类型或连接状态已改变。");return;
+ }
  if(c==AttackOwnGround){
   std::wstring message=r==SelectionBatchStaged?L"攻击脚下批次已接收，将继续核对剩余单位。":r>0?(n?L"攻击脚下请求已入队："+std::to_wstring(n)+L" 个单位；开火仍遵循原生射程、冷却和弹药。":L"没有可下令的己方地面单位。"):
    L"攻击脚下未全部提交（已入队 "+std::to_wstring(n)+L" 个）："+(r==-41?L"所选单位仍处于 Sticky。":r==-40?L"当前会话不支持此指令。":r==-42?L"所选单位超过 8192 个。":L"指令过期、单位状态改变或事件提交失败，请重新执行。");
@@ -3145,7 +3160,7 @@ static void tick(){
  now=GetTickCount(); // ensureBridge may have created attachAt after tick entry.
  static samplingcadence::LocalRate simulationRate;
  if(shared){
-  shared->heartbeat=now;shared->foreground=foregroundGame();shared->flags=configured;shared->debugVisible=(debugPageActive?featurediag::ProbeBit:0u)|(diagEnabled?featurediag::LogBit:0u);syncAdditional();shared->scanMs=8;shared->repairMs=repairMs;
+  shared->heartbeat=now;shared->foreground=foregroundGame();shared->flags=configured;shared->unitPanelWanted=unitPanelEnabled?1u:0u;shared->debugVisible=(debugPageActive?featurediag::ProbeBit:0u)|(diagEnabled?featurediag::LogBit:0u);syncAdditional();shared->scanMs=8;shared->repairMs=repairMs;
   // Settings are published while the Runtime fence is still closed.
   MemoryBarrier();shared->readOnly=0;
   // The high marker announces this Host's handshake; low capability bits are

@@ -31,8 +31,15 @@ static NativeOrder nativeOrders[nativeorders::MaxOrders];static int nativeCount,
 struct GlobalMagnetronPause {uint32_t pointer,id;int frame;uint32_t victim;};
 static GlobalMagnetronPause globalMagnetronPauses[nativeorders::MaxOrders];static int globalMagnetronPauseCount=0,globalMagnetronPauseOverflow=-1;
 static ObjectIndex globalMagnetronPauseIndex;
+static int unitMagnetronMode(uint32_t p){
+ if(!unitModeOverrides.size())return unitmodes::Mixed;
+ return unitModeOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match);
+}
+static bool effectiveGlobalMagnetron(uint32_t p){return unitmodes::infiniteEnabled(unitMagnetronMode(p),sh->magnetronGlobal!=0);}
+static bool effectiveMagnetronDrop(uint32_t p){return unitmodes::dropEnabled(unitMagnetronMode(p),sh->magnetronDrop!=0);}
+static globalvehicle::Cursor panelMagnetronScan;
 static void pauseGlobalMagnetron(uint32_t p){
- if(!sh||!sh->magnetronGlobal||!rawMagnetron(p))return;
+ if(!sh||!effectiveGlobalMagnetron(p)||!rawMagnetron(p))return;
  int frame=get<int>(0xA8ED84);uint32_t id=get<uint32_t>(p+0x10),victim=get<uint32_t>(p+0x2AC);
  for(int i=0;i<globalMagnetronPauseCount;++i)if(globalMagnetronPauses[i].id==id){globalMagnetronPauses[i]={p,id,frame,victim};globalMagnetronPauseIndex.add(p,id,uint32_t(i+1));return;}
  if(globalMagnetronPauseCount<nativeorders::MaxOrders){globalMagnetronPauses[globalMagnetronPauseCount++]={p,id,frame,victim};globalMagnetronPauseIndex.add(p,id,uint32_t(globalMagnetronPauseCount));}
@@ -63,7 +70,7 @@ static RecentPassenger frozenUnloadPassengers[nativeorders::MaxPassengers];stati
 static DWORD lastUnloadHistoryTick=0; // wall-clock cadence independent of game FPS
 static ObjectIndex watchedPassengers;
 static void restoreNativeHooks();
-static void clearNativeOrders(bool retireHooks){queuedUnload.clear();globalMagnetronPauseCount=0;globalMagnetronPauseOverflow=-1;globalMagnetronPauseIndex.clear();nativeCount=nativeCursor=unloadCount=unloadCursor=recentPassengerCount=frozenUnloadCount=0;nativeFrame=-1;lastUnloadHistoryTick=0;advancedObjects.clear();snap.advancedUnits=snap.unloadPending=0;if(retireHooks)restoreNativeHooks();resetUnloadCalculation();}
+static void clearNativeOrders(bool retireHooks){unitModeOverrides.clear();panelMagnetronScan.reset();queuedUnload.clear();globalMagnetronPauseCount=0;globalMagnetronPauseOverflow=-1;globalMagnetronPauseIndex.clear();nativeCount=nativeCursor=unloadCount=unloadCursor=recentPassengerCount=frozenUnloadCount=0;nativeFrame=-1;lastUnloadHistoryTick=0;advancedObjects.clear();snap.advancedUnits=snap.unloadPending=0;if(retireHooks)restoreNativeHooks();resetUnloadCalculation();}
 static bool nativeMember(uint32_t p){return worldObjects.contains(p);}
 static bool nativeReady(){return simulationReady()&&sh->foreground&&!get<bool>(0xA8BC60+25);}
 
@@ -768,6 +775,15 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
  }
  if(!candidateOnly)publishUnloadCalculation();
 }
+static bool enrollGlobalMagnetron(uint32_t p,uint32_t house){
+ if(!p||!own(p,house)||!live(p)||!effectiveGlobalMagnetron(p)||!rawMagnetron(p)||stickyOwns(p)||formationOwns(get<uint32_t>(p+0x10))||globalMagnetronPauseIndex.contains(p)||orderIndex(p)>=0||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x5A4)||get<uint32_t>(p+0x2B4)||get<uint32_t>(p+0x2AC))return false;
+ const int m=get<int>(p+0xAC),q=get<int>(p+0xB4);if((m!=5&&m!=6&&m!=11&&m!=13)||(q!=-1&&q!=m))return false;
+ const int x=get<int>(p+0x9C)/256,y=get<int>(p+0xA0)/256;
+ const uint32_t id=get<uint32_t>(p+0x10);
+ if(x<=0||x>=512||y<=0||y>=512||!manualVersions.trackable(id)||nativeCount>=nativeorders::MaxOrders)return false;
+ auto&o=nativeOrders[nativeCount++];o={};o.p=p;o.id=id;o.token=manualVersions.get(id);o.mode=planner::MagnetronMove;o.cell=o.nearest=y*1000+x;o.gx=x*256+128;o.gy=y*256+128;o.global=true;o.progress.hold=true;
+ advancedObjects.add(p,o.id,uint32_t(nativeCount));return true;
+}
 static void nativeOrdersTick(uint32_t house,int frame){
  if(frame==nativeFrame){
   if(queuedUnload.count&&queuedUnload.frame!=frame){
@@ -781,17 +797,18 @@ static void nativeOrdersTick(uint32_t house,int frame){
  }
  nativeFrame=frame;
  pruneMagnetronPauses(frame); // drop is independently enabled, even without NativeOrders
- if(!(sh->flags&NativeOrders)&&!unloadCount&&!queuedUnload.count){if(nativeCount)advancedObjects.clear();nativeCount=0;snap.advancedUnits=snap.unloadPending=0;return;}
+ unitModeOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&worldByID(e.unit.id)==e.unit.pointer&&own(e.unit.pointer,house)&&live(e.unit.pointer);});
+ if(!(modeFlags()&NativeOrders)&&!unloadCount&&!queuedUnload.count){if(nativeCount)advancedObjects.clear();nativeCount=0;snap.advancedUnits=snap.unloadPending=0;return;}
  // Input interception is for advanced click / CS capture ONLY.  An input
  // hook error must not cancel an independently observed disembark/ejection:
  // those workers issue vanilla EventClass orders and need no code patch.
  // Interface readiness may recover next tick; retain explicit intents.
- for(int i=0;i<nativeCount;)if(!worldObjects.contains(nativeOrders[i].p)||get<uint32_t>(nativeOrders[i].p+0x10)!=nativeOrders[i].id||!(sh->flags&(nativeOrders[i].mode==planner::MagnetronMove?MagnetronInput:AdvancedInput))||!(nativeOrders[i].mode==planner::MagnetronMove?rawMagnetron(nativeOrders[i].p):featureObjectAllowed(featuretypes::AdvancedAttack,nativeOrders[i].p)))removeOrder(i);else ++i;
+ for(int i=0;i<nativeCount;)if(!worldObjects.contains(nativeOrders[i].p)||get<uint32_t>(nativeOrders[i].p+0x10)!=nativeOrders[i].id||!((nativeOrders[i].global?modeFlags():sh->flags)&(nativeOrders[i].mode==planner::MagnetronMove?MagnetronInput:AdvancedInput))||!(nativeOrders[i].mode==planner::MagnetronMove?rawMagnetron(nativeOrders[i].p):featureObjectAllowed(featuretypes::AdvancedAttack,nativeOrders[i].p)))removeOrder(i);else ++i;
  // Global mode enrolls only idle magnets; manual movement/attacks are not
  // converted into automation. Existing explicit enhanced-click tasks survive.
  // An enrolled Attack may set its own destination while approaching. Only the
  // manual-input token cancels it; destination alone is not a manual command.
- for(int i=0;i<nativeCount;)if(nativeOrders[i].global&&(!sh->magnetronGlobal||manualVersions.get(nativeOrders[i].id)!=nativeOrders[i].token))removeOrder(i);else ++i;
+ for(int i=0;i<nativeCount;)if(nativeOrders[i].global&&(!effectiveGlobalMagnetron(nativeOrders[i].p)||manualVersions.get(nativeOrders[i].id)!=nativeOrders[i].token))removeOrder(i);else ++i;
  advancedObjects.clear();for(int i=0;i<nativeCount;++i)advancedObjects.add(nativeOrders[i].p,nativeOrders[i].id,uint32_t(i+1));
  // Match the pending-input horizon. After it expires, normal mission, queued
  // mission, destination and target checks still protect an ongoing command.
@@ -804,14 +821,21 @@ static void nativeOrdersTick(uint32_t house,int frame){
   unsigned examined=0;
   for(;examined<candidateBudget&&nativeCount<nativeorders::MaxOrders;++examined){
    const int n=int(globalVehicleScan.index(total,examined));
-   uint32_t p=globalVehicleCandidateAt(n);if(!p||!own(p,house)||!rawMagnetron(p)||stickyOwns(p)||formationOwns(get<uint32_t>(p+0x10))||globalMagnetronPauseIndex.contains(p)||orderIndex(p)>=0||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x5A4)||get<uint32_t>(p+0x2B4)||get<uint32_t>(p+0x2AC))continue;
-   int m=get<int>(p+0xAC),q=get<int>(p+0xB4);if((m!=5&&m!=6&&m!=11&&m!=13)||(q!=-1&&q!=m))continue;
-   int x=get<int>(p+0x9C)/256,y=get<int>(p+0xA0)/256;if(x<=0||x>=512||y<=0||y>=512)continue;
-   auto&o=nativeOrders[nativeCount++];o={};o.p=p;o.id=get<uint32_t>(p+0x10);o.token=manualVersions.get(o.id);o.mode=planner::MagnetronMove;o.cell=o.nearest=y*1000+x;o.gx=x*256+128;o.gy=y*256+128;o.global=true;o.progress.hold=true;
-   advancedObjects.add(p,o.id,uint32_t(nativeCount));
+   enrollGlobalMagnetron(globalVehicleCandidateAt(n),house);
   }
   globalVehicleScan.advance(total,examined);
  }else if(!sh->magnetronGlobal)globalVehicleScan.reset();
+ // Explicit overrides do not demand a second world roster scan. Admit only
+ // their own dense directory, with the same bounded rotating cursor.
+ if(unitModeOverrides.hasInfinite()&&!snap.chat&&globalMagnetronPauseOverflow<0){
+  const unsigned total=unitModeOverrides.size(),budget=panelMagnetronScan.budget(total);
+  unsigned examined=0;
+  for(;examined<budget&&nativeCount<nativeorders::MaxOrders;++examined){
+   const auto&e=unitModeOverrides.at(panelMagnetronScan.index(total,examined));
+   if(e.mode==unitmodes::Infinite||e.mode==unitmodes::Drop)enrollGlobalMagnetron(e.unit.pointer,house);
+  }
+  panelMagnetronScan.advance(total,examined);
+ }else panelMagnetronScan.reset();
 #ifdef FEATURE_MEASURE
  int budget=recurringBudget(EventLane::Unload);FEATURE_MEASURE(UnloadAdmission,smartUnloadAdmissionTick(house,frame,budget));if(unloadCount||(sh->flags&EjectAssist))FEATURE_MEASURE(Unload,smartUnloadTick(house,frame,budget));
 #else

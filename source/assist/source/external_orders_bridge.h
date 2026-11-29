@@ -102,13 +102,13 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  // Keep immutable observation provenance only for the legacy graph lane.
  const auto collect=[&](const worldframe::Key&source,bool native)->bool{
  if(planningWorld.match==match&&source.frame<planningWorld.frame)return false;
- bool advanced=(sh->flags&(AdvancedInput|MagnetronInput))&&nativeCount>0;
+ bool advanced=(modeFlags()&(AdvancedInput|MagnetronInput))&&nativeCount>0;
  bool ore=((sh->flags|sh->plannerTracking|sh->runtimeTracking)&AutoOreReturn)!=0;
  bool minerDefense=sh->minerDefenseEnabled||minerDefensePending();
  const bool defenseRequested=(sh->flags&AntiTheft)!=0;
  const bool strictDefenseSource=!native&&allowNativeRead&&worldFrameReady&&!worldFrameBoundaryOnly&&
       worldFrame.sealed()&&worldFrame.key.match==match&&worldFrame.key.frame==frame;
- bool defense=false,drop=sh->magnetronDrop!=0;
+ bool defense=false,drop=modeDropDemand();
  worldframe::Key defenseSource{};long defenseRevision=-1;
  bool defenseProven=false;
  if(defenseRequested&&native&&allowNativeRead){
@@ -152,7 +152,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  static long configSeen=-1;bool configChanged=configSeen!=oreConfigRevision;if(configChanged){planningFrame=-1;configSeen=oreConfigRevision;}
  static long defenseConfigSeen=-1;if(minerDefense&&defenseConfigSeen!=featureConfigRevision){planningFrame=-1;defenseConfigSeen=featureConfigRevision;}
  if(!advanced&&!ore&&!minerDefense&&!defense&&!drop&&!sh->plannerTracking&&!sh->runtimeTracking&&!planningWorld.count&&!planningWorld.intentCount)return false;
- uint32_t mode=(advanced?(sh->flags&(AdvancedInput|MagnetronInput)):0)|(ore?AutoOreReturn:0)|(defense?AntiTheft:0)|(drop?1u<<31:0)|(minerDefense?1u<<29:0);
+ uint32_t mode=(advanced?(modeFlags()&(AdvancedInput|MagnetronInput)):0)|(ore?AutoOreReturn:0)|(defense?AntiTheft:0)|(drop?1u<<31:0)|(minerDefense?1u<<29:0);
  nativeEnrichment=allowNativeRead&&(drop||(advanced&&sh->nativeCombatQueries));
  if(planningFrame==source.frame&&planningSerial==inputSerial&&lastMode==mode&&lastNativeEnrichment==nativeEnrichment&&lastHostPublication==hostPublication)return false;
  // Validate a roster only when the collector will actually consume it.
@@ -239,7 +239,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   const auto* actor=nativeRosterBasic(directory,ordinal,BasicType);
   const uint32_t type=actor?actor->type:typeOf(p,k);if(!type)continue;
   bool tracked=advanced&&ownActor&&orderIndex(p)>=0;
-  bool dropSource=drop&&ownActor&&rawMagnetron(p,featuretypes::MagnetronDrop);
+  bool dropSource=drop&&ownActor&&effectiveMagnetronDrop(p)&&rawMagnetron(p,featuretypes::MagnetronDrop);
   bool harvester=ore&&ownActor&&k==2&&oreMiner(type);
   bool defenseMiner=minerDefense&&ownActor&&k==2&&minerDefenseMiner(type);
   bool spiderSource=minerDefense&&ownActor&&(minerDefenseType(type,k)||minerDefenseOwns(get<uint32_t>(p+0x10)));
@@ -368,10 +368,10 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(burstOwns(o.unit)||dodgeOwns(o.unit)||minerDefenseOwns(o.unit))return false;
  if(o.purpose==planner::OreHarvestOrder)return oreHarvestOrderValid(o,house);
  if(o.purpose==planner::MagnetronDropOrder)return o.mission==13&&!o.target&&!o.destination&&!o.destinationTag&&!o.pursuit&&o.refinery&&rawMagnetronDrop(unit,worldByID(o.refinery),house);
- int globalIndex=orderIndex(unit);if(globalIndex>=0&&nativeOrders[globalIndex].global&&(!sh->magnetronGlobal||(o.mission==2&&!o.pursuit)))return false;
+ int globalIndex=orderIndex(unit);if(globalIndex>=0&&nativeOrders[globalIndex].global&&(!effectiveGlobalMagnetron(unit)||(o.mission==2&&!o.pursuit)))return false;
  bool defense=o.purpose==planner::DefenseOrder,combat=o.purpose==1||o.purpose==3,mag=o.purpose==3;
  if(defense){if(!(sh->flags&AntiTheft)||!antiTheftBuilding(unit)||o.mission!=1||!o.target||o.destination||o.destinationTag||!antiTheftThreat(worldByID(o.target),house)||antiTheftCurrentTargetUsable(unit,house))return false;}
- if(combat){if(mag?!rawMagnetron(unit):!featureObjectAllowed(featuretypes::AdvancedAttack,unit))return false;int index=orderIndex(unit);if(!(sh->flags&(mag?MagnetronInput:AdvancedInput))||snap.nativeHookStatus!=1||index<0||nativeOrders[index].token!=o.token||nativeOrders[index].mode!=(mag?planner::MagnetronMove:planner::OrdinaryMove))return false;}
+ if(combat){if(mag?!rawMagnetron(unit):!featureObjectAllowed(featuretypes::AdvancedAttack,unit))return false;int index=orderIndex(unit);if(index<0||!((nativeOrders[index].global?modeFlags():sh->flags)&(mag?MagnetronInput:AdvancedInput))||snap.nativeHookStatus!=1||nativeOrders[index].token!=o.token||nativeOrders[index].mode!=(mag?planner::MagnetronMove:planner::OrdinaryMove))return false;}
  else if(o.purpose==0||o.purpose==2||o.purpose==planner::OreYield){
   if(manualVersions.orePaused(o.unit))return false;
   if(((o.purpose==0||o.purpose==planner::OreYield)&&!(sh->flags&AutoOreReturn))||(o.purpose==2&&o.mission!=7))return false;
