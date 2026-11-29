@@ -26,7 +26,9 @@ inline bool retryDue(uint32_t now,bool neverSent,uint32_t lastSentAt,uint32_t pr
 struct Infantry {uint32_t object=0,id=0;int x=0,y=0,slots=0;uint32_t type=0;int kind=1;uint32_t ticket=0,queuedAt=0;};
 struct Vehicle {uint32_t object=0,id=0;int x=0,y=0,capacity=0,used=0,reserved=0;double sizeLimit=128;int passengers=0;};
 // Small direct-mapped cache for static TypeClass fields in one pure
-// observation. Collision is a miss, not a false hit. Never store failed reads.
+// observation. Collision is a miss, not a false hit. Checked callers only
+// store successful reads; get() is for decoders whose enclosing observation
+// already rejects any failed field read before publishing the result.
 template<class T,unsigned N=128> class TypeValueCache {
  static_assert(N&&!(N&(N-1)),"power of two");
  struct Slot{uint32_t key=0;T value{};};
