@@ -4,7 +4,13 @@ static planner::Planner runtimePlanner;
 static std::vector<planner::Order> runtimePlanOrders;
 static uint32_t runtimePlanPublication=0;
 static void expireRuntimePlan(){
- for(const auto&order:runtimePlanOrders)runtimePlanner.expired(order);
+ for(const auto&order:runtimePlanOrders){
+#ifdef FEATURE_MEASURE
+  FEATURE_MEASURE(PlannerExpired,runtimePlanner.expired(order));
+#else
+  runtimePlanner.expired(order);
+#endif
+ }
  runtimePlanOrders.clear();
 }
 static void resetRuntimePlanner(){
@@ -33,9 +39,18 @@ static void runtimePlanningTick(uint32_t house,int frame,DWORD now){
   expireRuntimePlan();
   if(newPublication)runtimePlanner.invalidateInput();
   QueryPerformanceCounter(&begin);
+  #ifdef FEATURE_MEASURE
+  runtimePlanOrders=FEATURE_MEASURE(PlannerCalculate,runtimePlanner.step(planningWorld,selected,veteran,elite,timeout,scanHz,priority,range,drop,modes,observeDrop));
+#else
   runtimePlanOrders=runtimePlanner.step(planningWorld,selected,veteran,elite,timeout,scanHz,priority,range,drop,modes,observeDrop);
+#endif
   runtimePlanPublication=planningWorldPublication;
- }else if(runtimePlanOrders.empty()||!planningRoom(0)||!outgoingRoom())return;
+ }else{
+#ifdef FEATURE_MEASURE
+  FEATURE_MEASURE(PlannerReuse,true);
+#endif
+  if(runtimePlanOrders.empty()||!planningRoom(0)||!outgoingRoom())return;
+ }
 
  // Temporary budget/arbiter deferrals retain the original proposal and its
  // identity proof. Only pending orders are retried on the same publication.
@@ -43,14 +58,28 @@ static void runtimePlanningTick(uint32_t house,int frame,DWORD now){
  for(const auto&o:runtimePlanOrders){
   const int liveFrame=get<int>(0xA8ED84);
   if(!freshness::valid(planningWorld.match,match,planningWorld.tick,planningWorld.frame,sampleClock(sh),liveFrame,freshness::Tactical)){
-   runtimePlanner.expired(o);continue;
+   #ifdef FEATURE_MEASURE
+   FEATURE_MEASURE(PlannerExpired,runtimePlanner.expired(o));
+#else
+   runtimePlanner.expired(o);
+#endif
+   continue;
   }
   actorFrameArbiter.begin(match,liveFrame);
   if(!calculate&&!actorFrameArbiter.canIssue(o.unit,o.token)){runtimePlanOrders[pending++]=o;continue;}
+  #ifdef FEATURE_MEASURE
+  int result=FEATURE_MEASURE(PlannerAdmission,admitPlannerOrder(o,house,planningWorld.match,planningWorld.tick));
+#else
   int result=admitPlannerOrder(o,house,planningWorld.match,planningWorld.tick);
+#endif
   if(result>0)runtimePlanner.accepted(o,frame);
   else if(result<0)runtimePlanner.rejected(o,frame);
-  else runtimePlanOrders[pending++]=o;
+  else{
+#ifdef FEATURE_MEASURE
+   FEATURE_MEASURE(PlannerDeferred,true);
+#endif
+   runtimePlanOrders[pending++]=o;
+  }
  }
  runtimePlanOrders.resize(pending);
  sh->runtimeTracking=runtimePlanner.trackingFlags();
