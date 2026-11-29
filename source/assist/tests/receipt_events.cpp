@@ -25,4 +25,23 @@ int main(){
  auto observe=[](uint32_t){return MissionState{true,2,5,0};};
  assert(t.pollWithReceipts(12,309,105,observe,report)==1);
  assert(observedCount==1&&!t.pending());
+ // A one-ticket queue previously read the same live fields 32 times.
+ int reads=0;
+ auto unchanged=[&](uint32_t){++reads;return MissionState{true,5,5,0};};
+ t.record(12,103,0,2,309,106,{true,5,5,0});
+ assert(t.poll(12,310,107,unchanged)==0&&reads==1);
+ // Do not suppress a second callback: missing evidence must remain retryable.
+ reads=0;auto missing=[&](uint32_t){++reads;return MissionState{};};
+ assert(t.poll(12,310,107,missing)==0&&reads==1&&t.pending());
+ assert(t.poll(12,310,107,observe)==1&&!t.pending());
+ // Visit each original ticket at most once even if a wrap followed by
+ // swap-erase moves a previously visited row back into the scan.
+ t.clear();
+ for(uint32_t id=1;id<=4;++id)t.record(12,id,0,2,309,106,{true,5,5,0});
+ int visits[5]{};
+ auto mixed=[&](uint32_t id){++visits[id];return MissionState{true,id==1?2:5,5,0};};
+ t.head=2;assert(t.poll(12,310,107,mixed)==1&&t.count==3);
+ for(int i=1;i<=4;++i)assert(visits[i]==1);
+ // Epoch rollover and budgeted scans keep the same behavior.
+ t.pollEpoch=UINT32_MAX;reads=0;assert(t.poll(12,310,108,unchanged,1)==0&&reads==1);
 }
