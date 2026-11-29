@@ -55,7 +55,10 @@ static bool collectNative(){
   if(k==1){if(!read(p+0x38,&bomb,4))return false;if(bomb<0x10000)continue;}
   else {uint32_t type=0;int slots=0;
    if(!read(p+0x6C4,&type,4))return false;if(type<0x10000)continue;
-   if(!typeCapacities.lookup(type,slots)){if(!read(type+0x5E0,&slots,4))return false;typeCapacities.store(type,slots);}
+   if(!typeCapacities.lookup(type,slots)){
+    if(!nativeObservedTypeCapacity(type,slots)&&!read(type+0x5E0,&slots,4))return false;
+    typeCapacities.store(type,slots);
+   }
    if(slots<=0)continue;
   }
   int hp=0;uint8_t active=0,limbo=0,alive=0,disabled=0;uint32_t carrier=0;

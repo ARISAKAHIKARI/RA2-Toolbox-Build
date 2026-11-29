@@ -356,7 +356,10 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
  TypeValueCache<int> typeCapacities,passengerSizes;
  TypeValueCache<double> typeLimits;
- const auto capacityOf=[&](uint32_t type){return typeCapacities.get(type,[](uint32_t t){return get<int>(t+0x5E0);});};
+ const auto capacityOf=[&](uint32_t type){return typeCapacities.get(type,[](uint32_t t){
+  int capacity=0;if(nativeObservedTypeCapacity(t,capacity))return capacity;
+  return get<int>(t+0x5E0);
+ });};
  const auto sizeOf=[&](uint32_t type){return passengerSizes.get(type,[](uint32_t t){return slots(get<double>(t+0x380));});};
  const auto limitOf=[&](uint32_t type){return typeLimits.get(type,[](uint32_t t){return get<double>(t+0x388);});};
  // Both projections use the same native observation. submitLoading still

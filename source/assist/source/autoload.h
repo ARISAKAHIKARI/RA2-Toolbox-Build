@@ -42,6 +42,23 @@ public:
  void store(uint32_t type,const T&value){if(type)slots_[index(type)]={type,value};}
  template<class Read> T get(uint32_t type,Read read){T value{};if(!lookup(type,value)){value=read(type);store(type,value);}return value;}
 };
+// Checked TypeClass facts shared only inside a verified native observation.
+// Changing epoch drops the cache without touching every slot on ordinary
+// native boundaries. Clear on epoch rewind/wrap as well as explicit reset.
+template<class T,unsigned N=128> class ObservationTypeValues {
+ TypeValueCache<T,N> values_;
+ uint32_t epoch_=0;
+public:
+ template<class Read> bool read(uint32_t epoch,uint32_t type,T&out,Read reader){
+  if(!epoch||!type)return false;
+  if(epoch_!=epoch){values_={};epoch_=epoch;}
+  if(values_.lookup(type,out))return true;
+  T value{};
+  if(!reader(type,value))return false;
+  values_.store(type,value);out=value;return true;
+ }
+ void clear(){epoch_=0;values_={};}
+};
 // A per-pass lookup, never a cross-frame permission cache. Preserve the
 // first matching carrier index, including duplicate/zero keys, exactly as
 // the original linear scan. Only the caller's bounded vehicle array is read.

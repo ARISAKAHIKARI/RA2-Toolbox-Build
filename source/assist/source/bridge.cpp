@@ -176,6 +176,7 @@ static uint32_t typePointers[MaxTypes];
 static ManualVersions manualVersions;static ObjectIndexView worldObjects;static int indexedFrame=-1,indexedCount=-1;static uint32_t indexedItems;
 static NativeRosterDirectory nativeRosterDirectory;
 static NativePassengerDirectory nativePassengerDirectory;
+static loading::ObservationTypeValues<int> nativeBoardingCapacities;
 extern "C" void AssistInvalidateNativeRosterObservation(){nativeRosterDirectory.invalidateObservation();}
 // Reuse the mandatory world-index traversal for global magnetron discovery.
 // Input and planning still revalidate identities and native eligibility.
@@ -362,6 +363,13 @@ static NativePassengerView nativePassengerView(const Vec& infantry,bool checked=
    if(checked)return readLiveWorld(p+0x11C,&carrier,sizeof carrier);
    carrier=get<uint32_t>(p+0x11C);return true;
   });
+}
+// Shared checked static facts are discovery only; never substitute them
+// into post-clock order admission or a sealed world-frame read.
+static bool nativeObservedTypeCapacity(uint32_t type,int&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
+ return nativeBoardingCapacities.read(nativeRosterDirectory.observationEpoch(),type,out,
+  [](uint32_t t,int&value){return t>=0x10000&&readLiveWorld(t+0x5E0,&value,sizeof value);});
 }
 // tactical_frame_read.h supplies a no-directory fallback for standalone fixtures.
 #define ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE 1

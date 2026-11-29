@@ -182,6 +182,16 @@ int main(){
   test(nextPass.get(22,reader)==22&&reads==4,"new observation reads type again");
   test(!cache.lookup(0,value),"null type is never cached");
  }
+ {loading::ObservationTypeValues<int,2> shared;int reads=0,out=-1;bool ready=false;
+  auto reader=[&](uint32_t type,int&value){++reads;if(!ready)return false;value=int(type+reads);return true;};
+  test(!shared.read(1,22,out,reader)&&out==-1,"failed type observation is not published");
+  ready=true;test(shared.read(1,22,out,reader)&&out==24&&reads==2,"same epoch retries failed field");
+  test(shared.read(1,22,out,reader)&&out==24&&reads==2,"second consumer shares checked type fact");
+  test(shared.read(2,22,out,reader)&&out==25&&reads==3,"native boundary retires shared type facts");
+  test(shared.read(1,22,out,reader)&&out==26&&reads==4,"epoch rewind retires prior facts");
+  shared.clear();test(shared.read(1,22,out,reader)&&out==27&&reads==5,"explicit reset retires same-epoch facts");
+  test(!shared.read(0,22,out,reader)&&reads==5,"invalid observation does not read or cache");
+ }
  loading::RetryCompletion done;loading::Ledger<4> ledger;
  test(!done.matches(1,100,ledger.revision),"no result before computation");
  done.finish(1,100,ledger.revision,false);test(!done.matches(1,100,ledger.revision),"failed observation can retry in same frame");
