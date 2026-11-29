@@ -1,7 +1,7 @@
 from pathlib import Path
 import argparse,struct,json,hashlib
 import pefile
-from unicorn import Uc,UC_ARCH_X86,UC_MODE_32,UC_HOOK_MEM_WRITE
+from unicorn import Uc,UC_ARCH_X86,UC_MODE_32,UC_HOOK_MEM_WRITE,UC_HOOK_CODE
 from unicorn.x86_const import *
 parser=argparse.ArgumentParser(description='Replay original native projection routines on a synthetic map; never runs or writes the game.')
 parser.add_argument('game',type=Path);parser.add_argument('--output',required=True,type=Path);args=parser.parse_args()
@@ -13,19 +13,38 @@ u.reg_write(UC_X86_REG_CR4,0x600)
 def w(at,v):u.mem_write(at,struct.pack('<I',v&0xffffffff))
 # Trace actual guest writes, including nested native calls. A quiet trace is
 # evidence for this exact executable and these cases, not a mod/Hook whitelist.
-write_audit=[];writes=[]
+write_audit=[];writes=[];executed={};outside_code=set();changed_code=set()
+image_base=pe.OPTIONAL_HEADER.ImageBase
+def trace_code(uc,address,size,data):
+ if not (image_base<=address and address+size<=image_base+len(image)):
+  outside_code.add(address);return
+ if bytes(uc.mem_read(address,size))!=image[address-image_base:address-image_base+size]:
+  changed_code.add(address)
+ executed[address]=max(executed.get(address,0),size)
+def executed_spans():
+ spans=[]
+ for at,size in sorted(executed.items()):
+  end=at+size
+  if spans and at<=spans[-1][1]:spans[-1]=(spans[-1][0],max(spans[-1][1],end))
+  else:spans.append((at,end))
+ return [{'address':hex(a),'bytes':z-a,'sha256':hashlib.sha256(image[a-image_base:z-image_base]).hexdigest()} for a,z in spans]
+u.hook_add(UC_HOOK_CODE,trace_code)
 def memory_write(uc,access,address,size,value,data):
  if not (STACK<=address and address+size<=STACK+0x20000):
   writes.append((address,size,uc.reg_read(UC_X86_REG_EIP)))
 u.hook_add(UC_HOOK_MEM_WRITE,memory_write)
 def run(at,args,self):
  sp=STACK+0x10000;u.mem_write(sp,struct.pack('<'+'I'*(len(args)+1),STOP,*args));u.reg_write(UC_X86_REG_ESP,sp);u.reg_write(UC_X86_REG_ECX,self)
- writes.clear();u.emu_start(at,STOP,count=1000000)
+ writes.clear();executed.clear();outside_code.clear();changed_code.clear();u.emu_start(at,STOP,count=1000000)
  assert u.reg_read(UC_X86_REG_EIP)==STOP and u.reg_read(UC_X86_REG_ESP)==sp+4+len(args)*4
  output_size={0x6d2140:8,0x6d2280:12,0x6d6590:4}[at]
  output=args[1] if at==0x6d2140 else args[0]
  outside=[{'address':hex(a),'bytes':n,'instruction':hex(ip)} for a,n,ip in writes if not (output<=a and a+n<=output+output_size)]
- write_audit.append({'entry':hex(at),'output':hex(output),'output_bytes':output_size,'non_stack_write_count':len(writes),'outside_output':outside,'only_stack_and_output':not outside})
+ write_audit.append({'entry':hex(at),'output':hex(output),'output_bytes':output_size,'non_stack_write_count':len(writes),'outside_output':outside,'only_stack_and_output':not outside,
+  'executed_original_code':executed_spans(),'outside_image_code':[hex(x) for x in sorted(outside_code)],
+  'changed_code':[hex(x) for x in sorted(changed_code)],
+  'observed_local_only':not outside and not outside_code and not changed_code,
+  'coverage':'executed paths only; not proof of unexecuted branches or platform hooks'})
 tac=HEAP;point=HEAP+0x2000;out=HEAP+0x2100;world=HEAP+0x2200;cells=HEAP+0x10000;cell=HEAP+0x200000
 w(0x887324,tac);w(0x87f924,cells);w(0x87f928,512*512)
 u.mem_write(cells,struct.pack('<I',cell)*(512*512))
