@@ -55,6 +55,10 @@ static loading::ReservationView sample(const loading::Reservation&r,int frame=10
   [](uint32_t p){return present.count(p)!=0;},allowed);
 }
 int main(){
+ test(loading::enterDestination(7,-1,Other,Carrier,0)==Carrier,"active Enter ignores drained queued Move target");
+ test(loading::enterDestination(2,7,Carrier,Other,0)==Carrier,"queued Enter prefers queued carrier");
+ test(loading::enterDestination(7,-1,Other,0,Carrier)==Carrier,"active Enter can use live target");
+ test(loading::enterDestination(2,-1,Carrier,Carrier,0)==0,"Move alone cannot reserve an Enter seat");
  auto r=make();auto v=sample(r);
  test(v.state==loading::ReservationState::Active&&v.x==1234&&v.y==5678&&v.mission.mission==2,"complete source");
  test(v.incoming==0,"no invented Enter destination");

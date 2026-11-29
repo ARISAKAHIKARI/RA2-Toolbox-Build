@@ -213,7 +213,7 @@ static bool buildEntryPlanningIndex(NativeEntryPlanningIndex& index,uint32_t hou
   if(!enters(actor?actor->mission:missions[0])&&!enters(actor?actor->queued:missions[2]))continue;
   const uint32_t id=get<uint32_t>(p+0x10);
   if(!id)continue;
-  const uint32_t target=clickView.entryDestination(p);
+  const uint32_t target=clickView.entryDestinationForMissions(p,actor?actor->mission:missions[0],actor?actor->queued:missions[2]);
   if(target&&!index.add(target,p,id))return false;
  }
  index.seal();return true;
@@ -361,12 +361,17 @@ static bool candidateEntryCapacity(uint32_t target,uint32_t actor,uint32_t ignor
   if(!seats)return false;
   reserved+=seats;
  }
+ // Build a bounded target-specific membership list once instead of
+ // scanning every cooperative reservation for each AutoLoad reservation.
+ std::array<uint32_t,cooperative::MaxSources> sharedIDs{};size_t sharedCount=0;
  for(int i=0;i<entryReservationCount;++i){
   if((i&15)==0&&!withinBudget())return false;
   const auto&r=entryReservations[i];
-  if(r.target==targetID&&r.id!=ignore&&manualVersions.get(r.id)==r.token&&
-     !represented(roster.objects->byId(r.id)))reserved+=r.slots;
+  if(r.target!=targetID||r.id==ignore||manualVersions.get(r.id)!=r.token)continue;
+  sharedIDs[sharedCount++]=r.id;
+  if(!represented(roster.objects->byId(r.id)))reserved+=r.slots;
  }
+ std::sort(sharedIDs.begin(),sharedIDs.begin()+sharedCount);
  for(int i=0;i<loadLedger.count;++i){
   if((i&15)==0&&!withinBudget())return false;
   const auto&r=loadLedger.records[i];
@@ -374,12 +379,7 @@ static bool candidateEntryCapacity(uint32_t target,uint32_t actor,uint32_t ignor
      manualVersions.get(r.id)!=r.manualToken)continue;
   const uint32_t pointer=roster.objects->byId(r.id);
   if((pointer&&pointer!=r.object)||represented(pointer))continue;
-  bool shared=false;
-  for(int j=0;j<entryReservationCount;++j){
-   const auto&entry=entryReservations[j];
-   if(entry.id==r.id&&entry.target==targetID&&entry.token==r.manualToken){shared=true;break;}
-  }
-  if(!shared)reserved+=r.slots;
+  if(!std::binary_search(sharedIDs.begin(),sharedIDs.begin()+sharedCount,r.id))reserved+=r.slots;
  }
  return complete&&withinBudget()&&targetID&&current.get<int>(0xA8ED84,-1)==snap.frame;
 }

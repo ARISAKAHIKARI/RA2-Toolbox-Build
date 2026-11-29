@@ -63,6 +63,13 @@ inline void pendingSlotsBatch(const Vehicle*vehicles,int nv,const Entry*entries,
 }
 struct Observation {int mission=0,queued=-1;uint32_t target=0,destination=0;};
 inline bool moving(const Observation&state){return state.mission==2||state.queued==2;}
+// One destination policy for planning, reservation accounting and observation.
+// A drained queued mission cannot lend its stale Move target to active Enter.
+inline uint32_t enterDestination(int mission,int queued,uint32_t queuedTarget,uint32_t destination,uint32_t target){
+ if(mission!=7&&queued!=7)return 0;
+ if(queued==7&&queuedTarget>=0x10000)return queuedTarget;
+ return destination>=0x10000?destination:target>=0x10000?target:0;
+}
 inline bool idleForPickup(const Observation&state){
  return (state.mission==0||state.mission==5)&&state.queued<0&&!state.target&&!state.destination;
 }
@@ -143,8 +150,7 @@ ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,
  if(view.mission.mission==7||view.mission.queued==7){
   uint32_t queued=0;field(source,0x500,queued);
   // Only a queued Enter owns QueuedTarget. Executing Enter may follow Move.
-  view.incoming=view.mission.queued==7&&queued>=0x10000?queued:
-   view.mission.destination?view.mission.destination:view.mission.target;
+  view.incoming=enterDestination(view.mission.mission,view.mission.queued,queued,view.mission.destination,view.mission.target);
  }
  view.state=ReservationState::Active;
  return view;

@@ -35,15 +35,16 @@ static bool loadingPassengerMovable(uint32_t p,int k){return loadingPassengerMob
 static uint32_t incomingVehicle(uint32_t p,const NativeRosterView& view=NativeRosterView(),int ordinal=-1){
  if(const auto* actor=nativeRosterBasic(view,ordinal,BasicCarrier|BasicMissions)){
   if(actor->carrier||(actor->mission!=7&&actor->queued!=7))return 0;
-  actor=nativeRosterBasic(view,ordinal,BasicQueuedTarget);
-  if(actor->queuedTarget>=0x10000)return actor->queuedTarget;
+  if(actor->queued==7){actor=nativeRosterBasic(view,ordinal,BasicQueuedTarget);if(actor->queuedTarget>=0x10000)return actor->queuedTarget;}
   actor=nativeRosterBasic(view,ordinal,BasicDestination|BasicTarget);
-  return actor->destination?actor->destination:actor->target;
+  return loading::enterDestination(actor->mission,actor->queued,0,actor->destination,actor->target);
  }
  if(get<uint32_t>(p+0x11C))return 0;
- if(get<int>(p+0xAC)!=7&&get<int>(p+0xB4)!=7)return 0;
- uint32_t queued=get<uint32_t>(p+0x500);if(queued>=0x10000)return queued;
- uint32_t destination=get<uint32_t>(p+0x5A4);return destination?destination:get<uint32_t>(p+0x2B4);
+ const int mission=get<int>(p+0xAC),queued=get<int>(p+0xB4);
+ if(mission!=7&&queued!=7)return 0;
+ if(queued==7){const uint32_t target=get<uint32_t>(p+0x500);if(target>=0x10000)return target;}
+ const uint32_t destination=get<uint32_t>(p+0x5A4);
+ return loading::enterDestination(mission,queued,0,destination,destination>=0x10000?0:get<uint32_t>(p+0x2B4));
 }
 static bool enterEvent(uint32_t house,uint32_t infantry,uint32_t vehicle,
  const executionproof::Ticket&proof,uint32_t* receiptID=nullptr){
