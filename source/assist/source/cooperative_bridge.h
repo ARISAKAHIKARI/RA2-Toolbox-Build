@@ -300,7 +300,11 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
   reserved+=slots;if(reserved>=1024)return 1024;
  }
  const uint32_t targetID=get<uint32_t>(target+0x10);
- std::unordered_set<uint32_t> countedEntries;
+ const auto loadRows=loadLedger.targetRows(targetID);
+ // No heap allocation per capacity query. Only overlapping target cohorts
+ // need a membership set; other transports' tickets are irrelevant.
+ std::array<uint32_t,cooperative::MaxSources> countedEntries;
+ size_t countedCount=0;
  for(const auto&row:entryReservationIndex.range(entryReservations,entryReservationCount,targetID)){const auto&r=entryReservations[row.row];
   // Reservations for other facilities do not need a live UID lookup.
   if(r.target!=targetID||r.id==ignore||r.slots<=0||manualVersions.get(r.id)!=r.token)continue;
@@ -308,20 +312,23 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
   if(!p||get<uint32_t>(p+0x11C)==target||clickView.entryDestination(p)==target||
      (facility&&clickView.radioLinked(target,p)))continue;
   reserved+=r.slots;
-  if(loadLedger.count)countedEntries.insert(r.id);
+  if(loadRows.first!=loadRows.last)countedEntries[countedCount++]=r.id;
+  if(reserved>=1024)return 1024;
  }
  // AutoLoad's pending EventClass may not yet be represented by a native
  // destination. Avoid re-counting actors already in a cooperative reservation.
- for(const auto&row:loadLedger.targetRows(targetID)){const auto&r=loadLedger.records[row.row];
+ std::sort(countedEntries.begin(),countedEntries.begin()+countedCount);
+ for(const auto&row:loadRows){const auto&r=loadLedger.records[row.row];
   if(r.id==ignore||r.vehicleID!=targetID||r.vehicle!=target||r.slots<=0||
-     manualVersions.get(r.id)!=r.manualToken||countedEntries.count(r.id))continue;
+     manualVersions.get(r.id)!=r.manualToken||
+     std::binary_search(countedEntries.begin(),countedEntries.begin()+countedCount,r.id))continue;
   uint32_t p=worldByID(r.id);
   // A missing candidate index is UNKNOWN, not proof that the original
   // AutoLoad ticket vanished. Hold its seat until a valid identity returns.
   // A positively observed different pointer is a recycled UID and retires it.
   if(p&&p!=r.object)continue;
   if(p&&(get<uint32_t>(p+0x11C)==target||clickView.entryDestination(p)==target))continue;
-  reserved+=r.slots;
+  reserved+=r.slots;if(reserved>=1024)return 1024;
  }
  return std::min(reserved,1024);
 }

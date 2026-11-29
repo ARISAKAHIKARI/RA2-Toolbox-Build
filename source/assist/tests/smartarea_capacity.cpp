@@ -124,6 +124,16 @@ int main(){
  duplicate.manualToken=0;check(loadLedger.add(duplicate));
  entryReservations[entryReservationCount++]={50,900,typeOf(targetA,3),0,clockValue,1};
  allocate();check(moQueueCount==1&&count(targetA)==1);
+ // Only counted reservations for the requested target suppress an AutoLoad
+ // ticket. A stale token or another facility must not hide the seat.
+ start(2,4,4);actor(loadingActor,50,1,1);actors.push_back(loadingActor);
+ loading::Reservation distinct{loadingActor,50,targetA,900,1,snap.frame};
+ distinct.manualToken=0;check(loadLedger.add(distinct));
+ entryReservations[entryReservationCount++]={50,901,typeOf(targetB,3),0,clockValue,1};
+ check(entryReserved(targetA,0,lastHouse)==1&&entryReserved(targetB,0,lastHouse)==1);
+ entryReservationIndex.invalidate();
+ entryReservations[0]={50,900,typeOf(targetA,3),1,clockValue,1};
+ check(entryReserved(targetA,0,lastHouse)==1);
  // Reverse direction: a cooperative queued Enter consumes AutoLoad's
  // pending capacity until the engine's destination is visible.
  start(1,2,0);actor(loadingActor,50,1,1);actors.push_back(loadingActor);
