@@ -134,6 +134,10 @@ int main(){
  check(bombboard::collect()&&bombboard::armed.size()==1&&bombboard::vehicles.size()==1);
  failAt=p+0x38;check(!bombboard::collect()&&bombboard::armed.size()==1);
  failAt=0;put(p+0x38,0u);check(bombboard::collect()&&bombboard::armed.empty());
+ // A proven non-candidate does not require dynamic status reads; a
+ // candidate still needs all the original checked evidence.
+ failAt=p+0x6C;check(bombboard::collect()&&bombboard::armed.empty());
+ put(p+0x38,0x700000u);check(!bombboard::collect()&&bombboard::armed.empty());failAt=0;
  // Final queue guard rechecks a bomb removed across an external callback.
  bombBegin();p=unit(1,1,20,20);near=unit(2,2,21,20);put(p+0x38,0x700000u);beforeSubmit=[](){put(actors[0]+0x38,0u);beforeSubmit=nullptr;};bombStep();check(events.empty()&&!entryReservationCount);bombStep();check(bombboard::jobs.empty());
  bombBegin();p=unit(1,1,20,20);near=unit(2,2,21,20);put(p+0x38,0x700000u);queueRoom=0;bombStep();check(events.empty());queueRoom=256;bombStep();check(events.size()==1);sh->bombBoardEnabled=0;bombStep();check(bombboard::jobs.empty());

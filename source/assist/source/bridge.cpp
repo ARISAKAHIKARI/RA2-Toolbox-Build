@@ -499,8 +499,15 @@ static gateway::MissionState observeMissionReceipt(uint32_t id){
  if(indexedFrame!=snap.frame||!commandRosterReady())return {};
  const uint32_t p=worldObjects.byId(id);if(!p)return {};
  uint32_t currentID=0,carrier=0;int mission=-1,queued=-1;
- if(!read(p+0x10,&currentID,sizeof currentID)||!read(p+0xAC,&mission,sizeof mission)||
-    !read(p+0xB4,&queued,sizeof queued)||!read(p+0x11C,&carrier,sizeof carrier)||currentID!=id)return {};
+ if(!read(p+0x10,&currentID,sizeof currentID)||currentID!=id)return {};
+ // Native receipt polling can combine the adjacent mission fields. Sealed
+ // pages retain the exact original read set; narrow fallback also preserves
+ // partial-read handling on the live path.
+ int missions[3]{};
+ if(runtimeDirectActions&&!sampleReadDepth&&read(p+0xAC,missions,sizeof missions)){
+  mission=missions[0];queued=missions[2];
+ }else if(!read(p+0xAC,&mission,sizeof mission)||!read(p+0xB4,&queued,sizeof queued))return {};
+ if(!read(p+0x11C,&carrier,sizeof carrier))return {};
  return {true,mission,queued,carrier};
 }
 

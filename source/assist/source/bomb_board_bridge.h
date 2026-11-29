@@ -47,16 +47,19 @@ static bool collectNative(){
   uint32_t house=0;if(!read(p+0x21C,&house,4))return false;if(house!=lastHouse)continue;
   uint32_t vt=0;if(!read(p,&vt,4))return false;
   const int k=vt==0x7EB058?1:vt==0x7F5C70?2:-1;if(k<0)continue;
-  int hp=0;uint8_t active=0,limbo=0,alive=0,disabled=0;uint32_t carrier=0;
-  if(!read(p+0x6C,&hp,4)||!read(p+0x74,&active,1)||!read(p+0x81,&limbo,1)||
-     !read(p+0x90,&alive,1)||!read(p+0x1C8,&disabled,1)||!read(p+0x11C,&carrier,4))return false;
-  if(hp<=0||!active||limbo||!alive||disabled||carrier)continue;
+  // Establish feature eligibility before reading dynamic actor fields.
+  // Unarmed infantry and non-transport vehicles do not need six extra
+  // checked reads every logic frame. Candidate publication remains atomic.
   uint32_t bomb=0;
   if(k==1){if(!read(p+0x38,&bomb,4))return false;if(bomb<0x10000)continue;}
   else {uint32_t type=0;int slots=0;
    if(!read(p+0x6C4,&type,4))return false;if(type<0x10000)continue;
    if(!read(type+0x5E0,&slots,4))return false;if(slots<=0)continue;
   }
+  int hp=0;uint8_t active=0,limbo=0,alive=0,disabled=0;uint32_t carrier=0;
+  if(!read(p+0x6C,&hp,4)||!read(p+0x74,&active,1)||!read(p+0x81,&limbo,1)||
+     !read(p+0x90,&alive,1)||!read(p+0x1C8,&disabled,1)||!read(p+0x11C,&carrier,4))return false;
+  if(hp<=0||!active||limbo||!alive||disabled||carrier)continue;
   Fact f{p,0,bomb,0,0};
   if(!read(p+0x10,&f.id,4)||!read(p+0x9C,&f.x,4)||!read(p+0xA0,&f.y,4)||
      worldByID(f.id)!=p)return false;
