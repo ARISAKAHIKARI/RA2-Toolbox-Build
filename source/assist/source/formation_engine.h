@@ -22,7 +22,7 @@ public:
 
 
 struct Cached {typename Assets::ActorArt art;bool attempted=false,ready=false;uint32_t retry=0;uint64_t used=0,viewUsed[32]{};std::map<int,std::shared_ptr<const external::voxel::Image>> views;};
-struct Visual {int x,y;std::shared_ptr<const external::voxel::Image> image;external::lighting::State light;};
+struct Visual {int x,y;std::shared_ptr<const external::voxel::Image> image;external::lighting::State light;external::camera::Material material{};};
 using ModelKey=std::tuple<uint32_t,uint32_t,int>;
 std::map<ModelKey,Cached> models;
 formation::Preview preview;std::vector<Visual> visuals;
@@ -83,7 +83,7 @@ std::shared_ptr<const external::voxel::Image> compose(bool precision,unsigned sc
  opacity=std::min(opacity,255u);
  if(visuals.empty()){composed.reset();return {};}if(composed&&composedRevision==paintRevision&&compositePrecision==precision&&compositeScale==scale&&compositeOpacity==opacity)return composed;int left=INT32_MAX,top=INT32_MAX,right=INT32_MIN,bottom=INT32_MIN;for(const auto&v:visuals){int sample=std::max(1,v.image->rasterScale);left=std::min(left,v.x+v.image->x/sample-8);top=std::min(top,v.y+v.image->y/sample-8);right=std::max(right,v.x+(v.image->x+v.image->width)/sample+8);bottom=std::max(bottom,v.y+(v.image->y+v.image->height)/sample+8);}int w=right-left,h=bottom-top;if(w<1||h<1||w>8192||h>8192||uint64_t(w)*h>16*1024*1024)return {};
  if(blank.width()!=w||blank.height()!=h){if(!blank.reset(w,h))return {};transparent.assign(size_t(w)*h,0);compositor.reset();}auto mode=precision?external::colorprecision::Mode::SmoothRGB:external::colorprecision::Mode::NativeSteps;if(!compositor.prepare(blank,transparent,w,h,0,0,w,h,1,mode,scale))return {};
- for(const auto&v:visuals)compositor.blit(*v.image,float(v.x-left),float(v.y-top),1,1,float(v.y),v.light,1,0,v.image);auto image=std::make_shared<external::voxel::Image>();if(!compositor.finish(image->pixels,true))return {};image->width=w;image->height=h;image->x=left;image->y=top;image->intrinsicAlpha=true;if(opacity<255)for(auto&pixel:image->pixels){uint32_t next=0;for(int shift:{0,8,16,24})next|=((((pixel>>shift)&255)*opacity+127)/255)<<shift;pixel=next;}composed=image;composedRevision=paintRevision;compositePrecision=precision;compositeScale=scale;compositeOpacity=opacity;return image;
+ for(const auto&v:visuals)compositor.blit(*v.image,float(v.x-left),float(v.y-top),1,1,float(v.y),v.light,1,0,v.image,{},v.material);auto image=std::make_shared<external::voxel::Image>();if(!compositor.finish(image->pixels,true))return {};image->width=w;image->height=h;image->x=left;image->y=top;image->intrinsicAlpha=true;if(opacity<255)for(auto&pixel:image->pixels){uint32_t next=0;for(int shift:{0,8,16,24})next|=((((pixel>>shift)&255)*opacity+127)/255)<<shift;pixel=next;}composed=image;composedRevision=paintRevision;compositePrecision=precision;compositeScale=scale;compositeOpacity=opacity;return image;
 }
 
 };

@@ -27,7 +27,7 @@ struct Assets {
  bool captureActor(uint32_t,uint32_t t,uint32_t,ActorArt&a){++captures;a.type=t;capturedTypes.push_back(t);return true;}
  bool renderSharedActor(const ActorArt&a,const external::visual::Pose&p,std::shared_ptr<const external::voxel::Image>&out){
   ++renders;poses.push_back(p);auto key=std::make_tuple(a.type,p.body,p.frame);auto&image=images[key];
-  if(!image){auto next=std::make_shared<external::voxel::Image>();next->width=next->height=1;next->pixels={0xff804000u|p.body};image=next;}out=image;return true;
+  if(!image){auto next=std::make_shared<external::voxel::Image>();next->width=next->height=1;next->pixels={0xff804000u|uint32_t(p.body)|uint32_t(std::max(0,p.frame)&255)};image=next;}out=image;return true;
  }
 };
 int main(){
@@ -52,7 +52,7 @@ int main(){
  assert(assets.capturedTypes[0]==t&&assets.capturedTypes[1]==spy);assert(assets.poses[0].body==8&&assets.poses[1].body==16);
  auto image=render.compose(false,1);assert(image);bool opaque=false;for(auto p:image->pixels)opaque|=(p>>24)==255;assert(opaque);
  assert(render.compose(false,1)==image);auto ghost=render.paint.compose(false,1);unsigned alpha=0;for(auto p:ghost->pixels)alpha=std::max(alpha,p>>24);assert(alpha==124);assert(render.compose(false,1)!=ghost);
- std::puts("PASS true unit Type/owner, independent headings, opaque additive pixels, native formation opacity unchanged");
+ std::puts("PASS true unit Type/owner, independent headings, additive pixels, native formation opacity unchanged");
  render.paint.decodeBudgetMs=-1;seal();render.update(targets,projection,tick);assert(reader.complete&&render.identities.size()==2&&render.paint.missing==1);
  tick+=151;seal();render.update(targets,projection,tick);assert(render.identities.size()==1);
  render.paint.decodeBudgetMs=10000;seal();render.update(targets,projection,tick);assert(render.identities.size()==2);
@@ -71,6 +71,28 @@ int main(){
  assert(specialoverlay::stillPresent(render.identities,*current));++current->items[0].owner;assert(!specialoverlay::stillPresent(render.identities,*current));--current->items[0].owner;++current->items[0].type;assert(!specialoverlay::stillPresent(render.identities,*current));
  assert(specialoverlay::enabled(true,1)&&!specialoverlay::enabled(false,1)&&!specialoverlay::enabled(true,0));
  std::puts("PASS viewport culling, real missing-page rejection/recovery, removal/type/owner validation and independent special-toggle mode admission");
+ // A naval SHP with a stationary native counter must still animate at its
+ // configured IdleRate, advancing by simulation frames rather than wall time.
+ constexpr uint32_t ship=0x600000;
+ memory.put(a+0x674,ship);memory.put(ship,0x7F2D8Cu);memory.put(ship+8,a);
+ memory.put(a+0x6C0,-1);memory.put(a+0x220,2);memory.put(a+0x538,0);
+ memory.put(t+0xE3C,8);memory.put(t+0xE5C,int8_t(6));memory.put(t+0x298,8);
+ render.reset();std::vector<external::enemies::Marker>only{targets[0]};
+ seal();const int initial=tick;render.update(only,projection,initial);
+ assert(render.paint.visuals.size()==1);auto firstPose=assets.poses.back().frame;
+ auto firstImage=render.paint.visuals[0].image;assert((firstImage->pixels[0]>>24)==128);
+ assert((assets.images.at(std::make_tuple(t,int(assets.poses.back().body),firstPose))->pixels[0]>>24)==255);
+ auto firstComposite=render.compose(false,1);assert(firstComposite);
+ seal();render.update(only,projection,initial);assert(assets.poses.back().frame==firstPose&&render.paint.visuals[0].image==firstImage);
+ seal();render.update(only,projection,initial+8);assert(assets.poses.back().frame==firstPose+1&&render.paint.visuals[0].image!=firstImage);
+ memory.put(a+0x538,3);seal();render.update(only,projection,initial+9);assert(assets.poses.back().frame==firstPose+3);
+ memory.put(a+0x220,3);memory.put(a+0x224,0);seal();render.update(only,projection,initial+10);assert((render.paint.visuals[0].image->pixels[0]>>24)==255);
+ memory.put(a+0x3CA,int16_t(100));seal();auto revision=render.paint.paintRevision;render.update(only,projection,initial+10);
+ assert(render.paint.visuals[0].material.clipBottom==100-render.paint.visuals[0].y&&render.paint.paintRevision!=revision);
+ memory.put(ship+0x5F,uint8_t(1));memory.put(t+0xE1C,2);memory.put(t+0xE28,64);seal();render.update(only,projection,initial+11);assert(assets.poses.back().sequence==3&&assets.poses.back().frame==firstPose+3);
+ memory.put(ship+0x5F,uint8_t(0));seal();render.update(only,projection,initial+12);assert(assets.poses.back().sequence==2&&assets.poses.back().frame>=64);
+ assert(specialpose::opacity(0,0,16)==255&&specialpose::opacity(1,1,16)==191&&specialpose::opacity(2,16,16)==128&&specialpose::opacity(3,0,16)==255);
+ std::puts("PASS stationary naval SHP animation, simulation pause, native counter resync, moving/standing bank, cloak alpha and waterline invalidation");
  // Clearing does not mutate already published immutable image bytes.
  auto saved=render.compose(false,1);auto pixels=saved->pixels;render.reset();assert(render.paint.visuals.empty()&&saved->pixels==pixels);
 }
