@@ -2,7 +2,8 @@
 #include "reverse_dodge.h"
 #include "../../shared/source/debug_entry_checks.h"
 // Implemented by cooperative_bridge.h later in this translation unit.
-static int cooperativePendingSlots(uint32_t targetID,uint32_t targetPointer);
+static void cooperativePendingSlotsBatch(const loading::Vehicle*,int,int*);
+static void cooperativePendingActors(std::unordered_set<uint32_t>&);
 static bool cooperativePendingActor(uint32_t actorID);
 static bool candidateLoadAdmission(uint32_t actor,uint32_t carrier,uint32_t id,uint32_t house,int slots);
 static uint32_t readMapCell(int x,int y);
@@ -216,9 +217,9 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
  for(int n=0;n<loadLedger.count;++n){auto&r=loadLedger.records[n];if(!worldObjects.contains(r.object)||incomingVehicle(r.object))continue;const int j=byID.find(r.vehicleID);if(j>=0){room[j]-=r.slots;pickupBusy[j]=true;}}
  // Outstanding cooperative Enter packets reserve seats before native fields
  // reflect their destination. Do not let AutoLoad overbook the same carrier.
+ int pendingSeats[MaxVehicles]{};cooperativePendingSlotsBatch(vehicles,nv,pendingSeats);
  for(int j=0;j<nv;++j)if(room[j]>0){
-  const int pending=cooperativePendingSlots(vehicles[j].id,vehicles[j].object);
-  room[j]-=pending;pickupBusy[j]=pickupBusy[j]||pending>0;
+  const int pending=pendingSeats[j];room[j]-=pending;pickupBusy[j]=pickupBusy[j]||pending>0;
  }
  const int prior=loadLedger.count;
  for(int i=0;i<ns;++i){const auto&p=soldiers[i];int j=assignment[i];
@@ -372,12 +373,16 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
    else addCarrier(p,0);
   }
  }
+ // One read-only actor index for all selected and pickup candidates.
+ std::unordered_set<uint32_t> pendingActors;pendingActors.reserve(loadLedger.count);
+ for(int n=0;n<loadLedger.count;++n)pendingActors.insert(loadLedger.records[n].id);
+ cooperativePendingActors(pendingActors);
  const auto passengerFact=[&](uint32_t p,int k,uint32_t token,LoadSelectionFact&fact){
   fact={};uint32_t t=typeOf(p,k);if(!t||!featureTypeAllowed(featuretypes::LoadPassenger,t))return;
   fact.unit={p,get<uint32_t>(p+0x10),get<int>(p+0x9C),get<int>(p+0xA0),slots(get<double>(t+0x380)),t,k};fact.acceptable=fact.unit.slots>0;fact.token=token;
   if(get<bool>(p+0x134)||get<int>(p+0x94)==3||get<bool>(p+0x84)||get<bool>(p+0x8D))return;
   if(!loadingPassengerMovable(p,k))return;
-  fact.candidate=true;fact.waiting=incomingVehicle(p)||loadLedger.contains(fact.unit.id)||cooperativePendingActor(fact.unit.id);
+  fact.candidate=true;fact.waiting=incomingVehicle(p)||pendingActors.count(fact.unit.id);
  };
  for(int n=0;!loadVehicleOnly&&n<loadSelectionCount;++n){
   const uint32_t p=selected[n];const int k=p?kind(p):-1;
@@ -411,7 +416,8 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   if(incomingVehicle(r.object))continue;
   const int j=byID.find(r.vehicleID);if(j>=0){in.vehicles[j].reserved+=r.slots;++in.vehicles[j].passengers;in.composition.add(j,typeOf(r.object,r.kind));}
  }
- for(int j=0;j<in.nv;++j){int pending=cooperativePendingSlots(in.vehicles[j].id,in.vehicles[j].object);
+ int pendingSeats[MaxVehicles]{};cooperativePendingSlotsBatch(in.vehicles,in.nv,pendingSeats);
+ for(int j=0;j<in.nv;++j){int pending=pendingSeats[j];
   if(pending>0){in.vehicles[j].reserved+=pending;++in.vehicles[j].passengers;}
  }
  return true;

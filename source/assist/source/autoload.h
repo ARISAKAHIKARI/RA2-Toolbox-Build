@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_set>
 
 namespace assist { namespace loading {
 constexpr int MaxInfantry=1024, MaxVehicles=256, GraceFrames=90;
@@ -48,6 +49,18 @@ public:
   return -1;
  }
 };
+// One capacity batch for all carrier targets. The caller supplies the
+// current identity and destination observations; no result survives a native call.
+template<class Entry,class Identity,class Token,class Represented>
+inline void pendingSlotsBatch(const Vehicle*vehicles,int nv,const Entry*entries,int count,int*out,
+ Identity identity,Token token,Represented represented){
+ const VehicleLookup byID(vehicles,nv,true);
+ for(int j=0;j<nv;++j)out[j]=vehicles[j].id&&vehicles[j].object&&identity(vehicles[j].id)==vehicles[j].object?0:1024;
+ for(int i=0;i<count;++i){const auto&r=entries[i];const int j=byID.find(r.target);
+  if(j<0||out[j]>=1024||r.slots<=0||token(r.id)!=r.token)continue;
+  if(!represented(r.id,vehicles[j].object))out[j]=int(std::min<int64_t>(1024,int64_t(out[j])+r.slots));
+ }
+}
 struct Observation {int mission=0,queued=-1;uint32_t target=0,destination=0;};
 inline bool moving(const Observation&state){return state.mission==2||state.queued==2;}
 inline bool idleForPickup(const Observation&state){

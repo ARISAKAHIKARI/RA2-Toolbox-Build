@@ -177,16 +177,18 @@ static bool cooperativePendingActor(uint32_t id){
   if(entryReservations[i].id==id&&manualVersions.get(id)==entryReservations[i].token)return true;
  return false;
 }
-static int cooperativePendingSlots(uint32_t targetID,uint32_t targetPointer){
- if(!targetID||!targetPointer||worldByID(targetID)!=targetPointer)return 1024;
- int reserved=0;
+static void cooperativePendingActors(std::unordered_set<uint32_t>&out){
  for(int i=0;i<entryReservationCount;++i){const auto&r=entryReservations[i];
-  if(r.target!=targetID||r.slots<=0||manualVersions.get(r.id)!=r.token)continue;
-  uint32_t actor=worldByID(r.id);
-  if(actor&&(get<uint32_t>(actor+0x11C)==targetPointer||clickView.entryDestination(actor)==targetPointer))continue;
-  reserved+=r.slots;if(reserved>=1024)return 1024;
+  if(manualVersions.get(r.id)==r.token)out.insert(r.id);
  }
- return reserved;
+}
+static void cooperativePendingSlotsBatch(const loading::Vehicle*vehicles,int count,int*out){
+ loading::pendingSlotsBatch(vehicles,count,entryReservations,entryReservationCount,out,
+  [](uint32_t id){return worldByID(id);},
+  [](uint32_t id){return manualVersions.get(id);},
+  [](uint32_t id,uint32_t target){uint32_t actor=worldByID(id);
+   return actor&&(get<uint32_t>(actor+0x11C)==target||clickView.entryDestination(actor)==target);
+  });
 }
 // This directory is only consumed by the pure initial target-capacity loop
 // in moAssignments. Native admission and the post-clock gateway always run
