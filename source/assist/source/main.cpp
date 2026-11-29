@@ -1804,10 +1804,16 @@ static void sampleExternal(DWORD now){
 
  if(!externalReader.valid())return;
  const DWORD displayNow=sampleRenderClock(nullptr);
+ const bool displayActive=(enabled&&foregroundGame())||secondaryDisplayAvailable();
+ const DWORD period=displayActive?DWORD(1000/informationFPS()):250;
+ const bool captureDue=!externalAt||DWORD(displayNow-externalAt)>=period;
  // Do not let a pending world acquisition block ordinary camera motion.
  // This path is restricted to local display; hidden/enemy modes retain
  // their original acquisition and visibility checks.
- if(extra.ownMarkers&&!extra.enemyMarkers&&!extra.enemySpecialOnly&&
+ // The ordinary non-capture path already refreshes the camera. Only the
+ // acquisition path needs this independent preflight before it can return
+ // early with a pending/missing world observation.
+ if(captureDue&&extra.ownMarkers&&!extra.enemyMarkers&&!extra.enemySpecialOnly&&
     !statusOptions()&&!(flags()&(Iron|Frozen|Psychic))&&
     enabled&&foregroundGame()&&externalData&&externalWorldSource&&viewportKnown&&
     externalWorldSource->key.pid==externalReader.pid()&&
@@ -1820,8 +1826,7 @@ static void sampleExternal(DWORD now){
   externalPublished=externalSampler.state();externalPublished.sampledTick=externalWorldSource->key.tick;
   externalData=&externalPublished;mergeExternal();
  }
- const DWORD period=((enabled&&foregroundGame())||secondaryDisplayAvailable())?DWORD(1000/informationFPS()):250;
- if(!externalAt||DWORD(displayNow-externalAt)>=period){
+ if(captureDue){
   const DWORD gap=externalAt?DWORD(displayNow-externalAt):0;
   LARGE_INTEGER sampleStart{},sampleEnd{},sampleFrequency{};QueryPerformanceCounter(&sampleStart);
   externalAt=displayNow;externalReader.begin();externalSourceConfirmed=false;
@@ -1849,9 +1854,9 @@ static void sampleExternal(DWORD now){
   if(externalWorldSource&&(!externalWorldSource->key.sameWorld(source->key)||source->key.frame<externalWorldSource->key.frame))discardExternalWorld();
   // Selection is part of the immutable publication. A live fingerprint
   // cannot change an already bound sample or justify projecting it twice.
-  struct UIKey {uint32_t flags=0,status=0,viewport=0,specialMode=0;bool enemies=false,specialOnly=false,owned=false;};static UIKey previousUI;
-  UIKey ui{flags(),statusOptions(),viewportTransform.generation,uint32_t(extra.enemySpecialMode),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers};
-  const bool sameUI=ui.flags==previousUI.flags&&ui.status==previousUI.status&&ui.viewport==previousUI.viewport&&ui.enemies==previousUI.enemies&&ui.specialOnly==previousUI.specialOnly&&ui.specialMode==previousUI.specialMode&&ui.owned==previousUI.owned;
+  struct UIKey {uint32_t flags=0,status=0,viewport=0,specialMode=0;bool enemies=false,specialOnly=false,owned=false,panel=false,viewportKnown=false;};static UIKey previousUI;
+  UIKey ui{flags(),statusOptions(),viewportTransform.generation,uint32_t(extra.enemySpecialMode),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers,unitPanelEnabled,viewportKnown};
+  const bool sameUI=ui.flags==previousUI.flags&&ui.status==previousUI.status&&ui.viewport==previousUI.viewport&&ui.enemies==previousUI.enemies&&ui.specialOnly==previousUI.specialOnly&&ui.specialMode==previousUI.specialMode&&ui.owned==previousUI.owned&&ui.panel==previousUI.panel&&ui.viewportKnown==previousUI.viewportKnown;
   externalSampler.worldEpoch(source->key.match);
   if(worldframe::sameObservation(externalWorldSource,source)&&sameUI){
    // The 100ms aircraft scan can precede the publication where play paused.
@@ -1861,7 +1866,14 @@ static void sampleExternal(DWORD now){
     if(!externalSampler.refreshAircraft(source->key.tick,source->key.serial)||!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);return;}
     externalSampler.commitSample();
    }
-   externalSampler.refreshCamera(displayNow);externalPublished=externalSampler.state();externalPublished.sampledTick=source->key.tick;externalData=&externalPublished;externalSourceConfirmed=true;mergeExternal();return;
+   externalSampler.refreshCamera(displayNow);
+   const auto&camera=externalSampler.state();
+   // The same sealed observation and UI key cannot change snapshot payload
+   // except for the camera rebase. Aircraft completion is stored separately.
+   if(!externalData||camera.cameraX!=externalPublished.cameraX||camera.cameraY!=externalPublished.cameraY){
+    externalPublished=camera;externalPublished.sampledTick=source->key.tick;
+   }
+   externalData=&externalPublished;externalSourceConfirmed=true;mergeExternal();return;
   }
   externalSampler.stopped(plannerState.stopped);const auto&candidate=externalSampler.sample(source->key.tick,flags(),extra.enemyMarkers,statusOptions(),source->key.serial,false,extra.enemySpecialOnly,extra.ownMarkers);
   if(!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);return;}
@@ -1918,7 +1930,15 @@ static void sampleExternal(DWORD now){
    }
   }
  }
- else if((enabled&&foregroundGame())||secondaryDisplayAvailable()){externalReader.begin();externalSampler.refreshCamera(displayNow);if(externalData){externalPublished=externalSampler.state();externalData=&externalPublished;}}
+ else if(displayActive){
+  externalReader.begin();externalSampler.refreshCamera(displayNow);
+  const auto&camera=externalSampler.state();
+  // No new capture occurred. Do not copy MaxLabels/MaxTypes/etc. on a
+  // stationary camera merely because the compositor requested another paint.
+  if(externalData&&(camera.cameraX!=externalPublished.cameraX||camera.cameraY!=externalPublished.cameraY)){
+   externalPublished=camera;externalData=&externalPublished;
+  }
+ }
  mergeExternal();
 }
 static void schedulerDiagnostic(){
