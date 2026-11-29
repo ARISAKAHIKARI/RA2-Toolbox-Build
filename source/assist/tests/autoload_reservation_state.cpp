@@ -131,6 +131,21 @@ int main(){
  test(sample(r).incoming==Carrier,"executing Enter ignores stale queued movement destination");
  test(loading::retryInspectCount(1024,false)==64&&loading::retryInspectCount(1024,true)==4&&loading::retryInspectCount(3,false)==3,"bounded retry traversal");
  r=make();bad=Passenger+0x9C;v=sample(r);test(v.state==loading::ReservationState::Unknown&&!v.restricted,"missing bytes are not a confirmed restriction");
+ {loading::Ledger<5> indexed;
+  auto a=make(),b=make(),c=make();a.id=10;b.id=11;c.id=12;
+  a.vehicleID=c.vehicleID=22;b.vehicleID=33;
+  indexed.add(a);indexed.add(b);indexed.add(c);
+  auto rows=indexed.targetRows(22);
+  test(rows.last-rows.first==2&&rows.first[0].row==0&&rows.first[1].row==2,"target index preserves ledger order");
+  rows=indexed.targetRows(33);test(rows.last-rows.first==1&&rows.first->row==1,"different carrier has independent membership");
+  indexed.records[0].slots=7;
+  rows=indexed.targetRows(22);test(indexed.records[rows.first->row].slots==7,"target index never freezes capacity facts");
+  indexed.erase(0);
+  rows=indexed.targetRows(22);test(rows.last-rows.first==1&&rows.first->row==0&&indexed.records[0].id==12,"swap erase refreshes target index");
+  a.vehicleID=33;indexed.add(a);
+  rows=indexed.targetRows(33);test(rows.last-rows.first==2&&rows.first[0].row==1&&rows.first[1].row==2,"append refreshes target index");
+  indexed.clear();rows=indexed.targetRows(33);test(rows.first==rows.last,"clear retires target index");
+ }
  loading::RetryCompletion done;loading::Ledger<4> ledger;
  test(!done.matches(1,100,ledger.revision),"no result before computation");
  done.finish(1,100,ledger.revision,false);test(!done.matches(1,100,ledger.revision),"failed observation can retry in same frame");
