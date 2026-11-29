@@ -80,6 +80,9 @@ template<class Fn>static void withNativeQueueCallDepth(unsigned&depth,Fn&&work){
 }
 static volatile LONG schedulerBusy;
 static volatile LONG hostWorkPending; // one coalesced grant from the Runtime host-message ingress
+// Only the dispatcher owns this scoped physical-input admission demand.
+static bool inputEdgeWork=false;
+static bool gestureWantsColdAdmission(const MSG*);
 static volatile LONG messageGameThread; // Thread confirmed by WH_GETMESSAGE for this game window.
 
 static bool playableHouse(uint32_t);static bool enemyBuildingSellAllowed(uint32_t);static bool playerContextChanged;static void playerMaintenance();static void restorePlayerContext();static void publishPlayers();
@@ -2161,7 +2164,7 @@ static void tick(){
  // Updating the display consumes its frame wake. Continue polling for a
  // pending strict capture on the existing 4 ms Host pulse.
  const bool indexRetryDue=indexedWorkDeferred&&DWORD(now-last)>=4;
- if(worldChange==worldlife::Change::Same&&!cmd&&!resultsDue&&!soundPending&&!frameDue&&!refreshDue&&!fastDue&&!indexRetryDue&&DWORD(now-last)<period)return;last=now;fastSampleAt=preciseNow;
+ if(worldChange==worldlife::Change::Same&&!inputEdgeWork&&!cmd&&!resultsDue&&!soundPending&&!frameDue&&!refreshDue&&!fastDue&&!indexRetryDue&&DWORD(now-last)<period)return;last=now;fastSampleAt=preciseNow;
  indexedWorkDeferred=false;
  // Include admission and maintenance in game-thread timing.
  uint32_t house=0;const auto authority=worldlife::authority(read,house);const int frame=worldSample.frame,sessionMode=worldSample.session;
@@ -2258,9 +2261,9 @@ static void tick(){
  // Match start by itself is not a command or display graph consumer.
  // Native catalogue publication above is independent; if catalogue data
  // still needs a graph, TypeCatalogue in worldDemand excludes this lane.
- const bool noCommandWork=!cmd&&!resultsDue&&noGraphJobs&&
+ const bool noCommandWork=!inputEdgeWork&&!cmd&&!resultsDue&&noGraphJobs&&
    !loadCalculationPending&&!ownground::job.pending&&!moOrdersPending()&&!stickyCount&&!burstCount&&
-   !sh->bombBoardEnabled&&!sh->formationPolicy.enabled&&!formationJobCount&&!directAirPending()&&
+   !sh->bombBoardEnabled&&!formationView.active&&!formationButton&&!formationFollow.cell&&!formationFollow.down&&!formationJobCount&&!directAirPending()&&
    !sh->runtimeTracking&&!sh->minerDefenseEnabled&&!minerDefensePending()&&!oreHarvestNeedsWork()&&!manualVersions.pausedCount&&!sh->magnetronGlobal&&!sh->magnetronDrop&&!sh->dodgeEnabled&&!dodgeCount&&!nativeCount&&
    !sh->missileEnabled&&!missileHoldCount&&!missileSendCount&&!loadLedger.count&&
    !unloadCount&&!queuedUnload.count&&!entryReservationCount&&!cooperativeEffectCount&&
@@ -2308,7 +2311,7 @@ static void tick(){
   captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,true);
  else if(directRuntime&&!idleWithoutGraph)
   captureWorldFrame(readLiveWorld,worldSample,house,now,worldframe::Base|worldframe::HostDisplayOnly,true);
- else if(!idleWithoutGraph&&(sharedWorldWanted||frameDue||cmd||resultsDue||fastDue||newMatch||hostFrameCaptureWanted(now))){
+ else if(!idleWithoutGraph&&(sharedWorldWanted||frameDue||inputEdgeWork||cmd||resultsDue||fastDue||newMatch||hostFrameCaptureWanted(now))){
   // Reuse the ABI's existing reserved 32-bit word; never read it for control.
   sh->reservedAssist91Tail=directGraphBlockers;
   captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,false);
@@ -2340,7 +2343,7 @@ static void tick(){
  snap.chat=get<bool>(0xA8BC60+25);if(!sh->foreground||snap.chat)runtimeKeys.clear();inputLockTick();
  offlineToolPreview(house,frame,now);
  if(worldChange==worldlife::Change::Same&&lastHouse)oreHarvestObserve(lastHouse,frame,now);
- bool needsIndex=hookpolicy::needsWorldIndex(cmd,(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||(sh->moFeatures&7u)||moOrdersPending()||directAirPending()||sh->formationPolicy.enabled||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||sh->planRequest!=sh->planAck||sh->dodgeEnabled||dodgeCount||burstCount||sh->missileEnabled||missileHoldCount||missileSendCount||missionObserver.pending()||pendingRepairs.count||actorLeaseArbiter.count||loadLedger.count||loadCalculationPending||repairCalculationPending||manualVersions.pausedCount||oreHarvestNeedsWork()||runtimeCoopPending||sh->cooperativeFrameWanted||(cooperative::valid(sh->cooperativeRequest)&&sh->cooperativeRequest.serial!=runtimeCoopRequest.serial)||nativeCount||unloadCount||queuedUnload.count||repairAt<repairCount||manualRepairPending||ownground::job.pending||entryReservationCount||cooperativeEffectCount||sh->cooperativePlan!=sh->cooperativeAck,
+ bool needsIndex=hookpolicy::needsWorldIndex(cmd||inputEdgeWork,(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||moOrdersPending()||directAirPending()||formationView.active||formationButton||formationFollow.cell||formationFollow.down||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||sh->planRequest!=sh->planAck||sh->dodgeEnabled||dodgeCount||burstCount||sh->missileEnabled||missileHoldCount||missileSendCount||missionObserver.pending()||pendingRepairs.count||actorLeaseArbiter.count||loadLedger.count||loadCalculationPending||repairCalculationPending||manualVersions.pausedCount||oreHarvestNeedsWork()||runtimeCoopPending||sh->cooperativeFrameWanted||(cooperative::valid(sh->cooperativeRequest)&&sh->cooperativeRequest.serial!=runtimeCoopRequest.serial)||nativeCount||unloadCount||queuedUnload.count||repairAt<repairCount||manualRepairPending||ownground::job.pending||entryReservationCount||cooperativeEffectCount||sh->cooperativePlan!=sh->cooperativeAck,
   sh->flags|sh->plannerTracking|((sh->cooperativePlan!=sh->cooperativeAck)?AutoOreReturn:0),(sh->flags&AutoRepair)&&(!autoWas||DWORD(now-lastAuto)>=clampedRepairInterval(sh->repairMs)));
  const bool deferIndexedWork=needsIndex&&(!refreshWorldIndex(frame)||!commandRosterReady());
  indexedWorkDeferred=deferIndexedWork;
@@ -2470,6 +2473,7 @@ static void dispatchFromTrigger(dispatchrouter::Trigger trigger,DWORD now,const 
   if(trigger!=dispatchrouter::Trigger::Message)return;
   if(InterlockedCompareExchange(&schedulerBusy,1,0)!=0)return;
   const auto previousFaultContext=faultContext;
+  const bool previousInputEdgeWork=inputEdgeWork;
   // Only the successful CAS owns this release, including an SEH unwind.
   runtimeunwind::run([&]{
    // A frame callback is a safe execution point, not an independent producer.
@@ -2478,10 +2482,11 @@ static void dispatchFromTrigger(dispatchrouter::Trigger trigger,DWORD now,const 
    // Producers and event gateway do not know which provider woke this tick.
    // The shared request/ack serials and unit arbiter prevent redispatching an
    // already accepted user request when ownership changes between callbacks.
+   inputEdgeWork=gestureWantsColdAdmission(message);
    GuardedAssistTick(); // tick owns normal admission and cleanup-only faults
    // Install / remove experimental hooks only from the original message path.
    if(trigger==dispatchrouter::Trigger::Message)maintainScheduler();
-  },[&]{faultContext=previousFaultContext;InterlockedExchange(&schedulerBusy,0);});
+  },[&]{inputEdgeWork=previousInputEdgeWork;faultContext=previousFaultContext;InterlockedExchange(&schedulerBusy,0);});
  });
 }
 extern "C" unsigned BeginAssistCapture(){

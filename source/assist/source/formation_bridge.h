@@ -292,6 +292,9 @@ static bool formationMessage(MSG*msg){
 }
 static void formationTick(uint32_t house,int frame,DWORD now,bool indexedWorkReady=true){
  if(formationEpoch!=match){resetFormation();formationEpoch=match;}
+ // Preserve the remembered selection for the next physical click, but do not
+ // run expensive context/selection work when no gesture or order is pending.
+ if(!formationView.active&&!formationButton&&!formationFollow.down&&!formationFollow.cell&&!formationJobCount&&sh&&sh->formationKey==sh->formationKeyAck)return;
  if(!formationContext(formationView.active!=0)){if(formationView.active)formationCancel();formationFollow={};if(!sh->formationPolicy.enabled){formationJobCount=0;formationForget();}}
  // The native mouse-up can be lost when focus/capture changes. Do not
  // infer a click or commit the preview from polling; retire only its input lease.
