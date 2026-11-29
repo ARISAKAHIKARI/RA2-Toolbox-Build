@@ -354,6 +354,11 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  loadPickupCount=loadFactCount=0;loadVehicleOnly=false;
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
  const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
+ TypeValueCache<int> typeCapacities,passengerSizes;
+ TypeValueCache<double> typeLimits;
+ const auto capacityOf=[&](uint32_t type){return typeCapacities.get(type,[](uint32_t t){return get<int>(t+0x5E0);});};
+ const auto sizeOf=[&](uint32_t type){return passengerSizes.get(type,[](uint32_t t){return slots(get<double>(t+0x380));});};
+ const auto limitOf=[&](uint32_t type){return typeLimits.get(type,[](uint32_t t){return get<double>(t+0x388);});};
  // Both projections use the same native observation. submitLoading still
  // computes current capacity and validates the live actors before sending.
  const auto observedLoading=[&](const NativeRosterView&view,int n,uint32_t p,int expected)->bool{
@@ -369,18 +374,18 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  };
  bool selectedCarrier=false;
  for(int n=0;n<loadSelectionCount;++n){uint32_t p=selected[n];
-  if(p&&own(p,house)&&kind(p)==2&&featureObjectAllowed(featuretypes::LoadTransport,p)){uint32_t t=typeOf(p,2);if(t&&get<int>(t+0x5E0)>0){selectedCarrier=true;break;}}
+  if(p&&own(p,house)&&kind(p)==2&&featureObjectAllowed(featuretypes::LoadTransport,p)){uint32_t t=typeOf(p,2);if(t&&capacityOf(t)>0){selectedCarrier=true;break;}}
  }
  const auto addCarrier=[&](uint32_t p,uint32_t token,const NativeRosterView& view,int n){
   if(!p||in.nv>=MaxVehicles||!observedLoading(view,n,p,2)||incomingVehicle(p,view,n))return;
   const auto* actor=nativeRosterBasic(view,n,BasicType);
   const uint32_t t=actor?actor->type:typeOf(p,2);if(!t||!featureTypeAllowed(featuretypes::LoadTransport,t))return;
-  int capacity=get<int>(t+0x5E0),count=get<int>(p+0x114);double limit=get<double>(t+0x388);if(capacity<=0||capacity>1024||count<0||count>256||!(limit>0&&limit<=128))return;
+  int capacity=capacityOf(t),count=get<int>(p+0x114);double limit=limitOf(t);if(capacity<=0||capacity>1024||count<0||count>256||!(limit>0&&limit<=128))return;
   for(auto&number:in.composition.numbers[in.nv])number=0;
   int used=0;uint32_t q=get<uint32_t>(p+0x118),seen[256]{};int steps=0;
   while(q>=0x10000&&steps<256){bool cycle=false;for(int j=0;j<steps;++j)if(seen[j]==q)cycle=true;if(cycle){used=capacity;break;}seen[steps++]=q;
    const uint32_t passengerType=typeOf(q,kind(q));
-   const int size=passengerType?slots(get<double>(passengerType+0x380)):0;
+   const int size=passengerType?sizeOf(passengerType):0;
    if(!size){used=capacity;break;}
    used+=size;in.composition.add(in.nv,passengerType);q=get<uint32_t>(q+0x30);
   }
@@ -415,7 +420,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   fact={};const auto* actor=nativeRosterBasic(view,n,BasicType);
   const uint32_t t=actor?actor->type:typeOf(p,k);if(!t||!featureTypeAllowed(featuretypes::LoadPassenger,t))return;
   actor=nativeRosterBasic(view,n,BasicPosition);
-  fact.unit={p,get<uint32_t>(p+0x10),actor?actor->x:get<int>(p+0x9C),actor?actor->y:get<int>(p+0xA0),slots(get<double>(t+0x380)),t,k};
+  fact.unit={p,get<uint32_t>(p+0x10),actor?actor->x:get<int>(p+0x9C),actor?actor->y:get<int>(p+0xA0),sizeOf(t),t,k};
   fact.acceptable=fact.unit.slots>0;fact.token=token;
   if(get<bool>(p+0x134)||get<int>(p+0x94)==3||get<bool>(p+0x84)||get<bool>(p+0x8D))return;
   if(!loadingPassengerMovable(p,k))return;
@@ -450,7 +455,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   if(j>=0){
    const auto* actor=nativeRosterBasic(directory,n,BasicType);
    const uint32_t t=actor?actor->type:typeOf(p,k);
-   const int size=t?slots(get<double>(t+0x380)):0;
+   const int size=t?sizeOf(t):0;
    in.vehicles[j].reserved+=size?size:in.vehicles[j].capacity;++in.vehicles[j].passengers;in.composition.add(j,t);
   }
  }

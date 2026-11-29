@@ -42,6 +42,7 @@ static bool collectNative(){
  static uint32_t pointers[16384];
  if(!directory&&all.count&&!read(all.items,pointers,size_t(all.count)*sizeof(uint32_t)))return false;
  candidateArmed.clear();candidateVehicles.clear();
+ loading::TypeValueCache<int> typeCapacities;
  for(int i=0;i<all.count;++i){
   const uint32_t p=directory?directory.pointers[i]:pointers[i];if(!p)continue;
   uint32_t house=0;if(!read(p+0x21C,&house,4))return false;if(house!=lastHouse)continue;
@@ -54,7 +55,8 @@ static bool collectNative(){
   if(k==1){if(!read(p+0x38,&bomb,4))return false;if(bomb<0x10000)continue;}
   else {uint32_t type=0;int slots=0;
    if(!read(p+0x6C4,&type,4))return false;if(type<0x10000)continue;
-   if(!read(type+0x5E0,&slots,4))return false;if(slots<=0)continue;
+   if(!typeCapacities.lookup(type,slots)){if(!read(type+0x5E0,&slots,4))return false;typeCapacities.store(type,slots);}
+   if(slots<=0)continue;
   }
   int hp=0;uint8_t active=0,limbo=0,alive=0,disabled=0;uint32_t carrier=0;
   if(!read(p+0x6C,&hp,4)||!read(p+0x74,&active,1)||!read(p+0x81,&limbo,1)||

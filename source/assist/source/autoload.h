@@ -25,6 +25,21 @@ inline bool retryDue(uint32_t now,bool neverSent,uint32_t lastSentAt,uint32_t pr
 }
 struct Infantry {uint32_t object=0,id=0;int x=0,y=0,slots=0;uint32_t type=0;int kind=1;uint32_t ticket=0,queuedAt=0;};
 struct Vehicle {uint32_t object=0,id=0;int x=0,y=0,capacity=0,used=0,reserved=0;double sizeLimit=128;int passengers=0;};
+// Small direct-mapped cache for static TypeClass fields in one pure
+// observation. Collision is a miss, not a false hit. Never store failed reads.
+template<class T,unsigned N=128> class TypeValueCache {
+ static_assert(N&&!(N&(N-1)),"power of two");
+ struct Slot{uint32_t key=0;T value{};};
+ Slot slots_[N]{};
+ static unsigned index(uint32_t key){key^=key>>16;key*=0x7feb352du;key^=key>>15;return key&(N-1);}
+public:
+ bool lookup(uint32_t type,T&out)const{
+  if(!type)return false;const auto&s=slots_[index(type)];if(s.key!=type)return false;
+  out=s.value;return true;
+ }
+ void store(uint32_t type,const T&value){if(type)slots_[index(type)]={type,value};}
+ template<class Read> T get(uint32_t type,Read read){T value{};if(!lookup(type,value)){value=read(type);store(type,value);}return value;}
+};
 // A per-pass lookup, never a cross-frame permission cache. Preserve the
 // first matching carrier index, including duplicate/zero keys, exactly as
 // the original linear scan. Only the caller's bounded vehicle array is read.

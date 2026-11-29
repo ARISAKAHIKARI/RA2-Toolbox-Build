@@ -161,6 +161,15 @@ int main(){
   actorRows=index.actorRange(entries,3,1);test(actorRows.first==actorRows.last,"removed actor not retained");
   rows=index.range(entries,0,22);test(rows.first==rows.last,"empty entry table has no members");
  }
+ {loading::TypeValueCache<int,1> cache;int reads=0,value=0;
+  auto reader=[&](uint32_t type){++reads;return int(type);};
+  test(cache.get(22,reader)==22&&cache.get(22,reader)==22&&reads==1,"same static type read once per pass");
+  test(!cache.lookup(33,value),"colliding type never returns another type's facts");
+  test(cache.get(33,reader)==33&&cache.get(22,reader)==22&&reads==3,"collision only evicts cached value");
+  loading::TypeValueCache<int,1> nextPass;
+  test(nextPass.get(22,reader)==22&&reads==4,"new observation reads type again");
+  test(!cache.lookup(0,value),"null type is never cached");
+ }
  loading::RetryCompletion done;loading::Ledger<4> ledger;
  test(!done.matches(1,100,ledger.revision),"no result before computation");
  done.finish(1,100,ledger.revision,false);test(!done.matches(1,100,ledger.revision),"failed observation can retry in same frame");
