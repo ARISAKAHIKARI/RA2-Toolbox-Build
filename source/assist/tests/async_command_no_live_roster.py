@@ -71,7 +71,7 @@ assert "uint32_t(now-latest_->visualTick)<visualReuseWindow(latest_->pageCount()
 assert "pages<=256?10u:16u" in visual
 assert "uint32_t(now-attemptedAt_)<16" in visual
 assert "if(hostDisplayOnly)" in bridge
-assert "captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,true);" in bridge
+assert "captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,true)" in bridge
 assert "if(boundaryOnly){" in runtime
 assert "worldFrame.resetBoundary(key)" in runtime
 

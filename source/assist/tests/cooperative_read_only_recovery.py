@@ -11,7 +11,7 @@ import argparse, hashlib, json, re, subprocess
 
 FIXTURE = Path(__file__).resolve().parent / 'fixtures/read_only_pre_cooperative/read_only_lifecycle.h'
 FIXTURE_SHA = '8bb040dd7ee9081d1ed0b1fbc09bf36445a173a22e19dd45d9934cb228281d87'
-CHECK_COUNT = 23
+CHECK_COUNT = 25
 EXPECTED = [
  'FAIL completed old cooperative click must not be replayed after pause/resume',
  'FAIL unconsumed old cooperative click must be cancelled by pause',
