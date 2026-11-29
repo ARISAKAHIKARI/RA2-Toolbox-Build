@@ -149,8 +149,11 @@ static bool rawMagnetronDrop(uint32_t p,uint32_t q,uint32_t){nativeBoundary();re
 namespace gameentry {enum class Client{Assist};static bool active(Client){++leaseChecks;return leaseAllowed;}}
 static runtimefault::Context faultContext;
 struct FaultPhase {runtimefault::Context previous=faultContext;FaultPhase(unsigned phase,unsigned source=0,unsigned target=0){faultContext={phase,source,target};}~FaultPhase(){faultContext=previous;}};
+static uint32_t failedEnterActor=0;
 extern "C" int GuardedEnterAction(unsigned,unsigned p,unsigned target,unsigned*out){
- if(!leaseAllowed)std::abort();nativeBoundary();const uint64_t key=(uint64_t(get<uint32_t>(p+0x10))<<32)|get<uint32_t>(target+0x10);
+ if(!leaseAllowed)std::abort();nativeBoundary();
+ if(failedEnterActor&&get<uint32_t>(p+0x10)==failedEnterActor)return 0;
+ const uint64_t key=(uint64_t(get<uint32_t>(p+0x10))<<32)|get<uint32_t>(target+0x10);
  *out=live(p)&&live(target)&&!forbiddenEnter.count(key)?unsigned(enterResult):0;return 1;
 }
 extern "C" int GuardedObjectAir(unsigned p,int*out){nativeBoundary();auto found=airOverride.find(p);*out=found==airOverride.end()?(kind(p)==0||get<bool>(p+0x134)):found->second;return 1;}
@@ -271,7 +274,7 @@ static void reset(){
  worldFrameReady=false;worldFrameCaptureScratch.reset();nativeCalls=hostNotifies=submissions=liveReads=liveRosterReads=0;missingPage=missingLiveReads=0;denyLivePage=false;nativeMutation={};airOverride.clear();forbiddenEnter.clear();assignments.clear();enterResult=3;nativeCount=dodgeCount=missileHoldCount=0;oreConfig={};oreConfigRevision=0;fault=false;
  loadCalculationPending=loadCaptureWaiting=loadVehicleOnly=false;loadPickupOptions=0;candidateReadyForCooperative=false;
  loadSelectionCount=loadFactCount=loadPickupCount=0;loadFrames.clear();loadTaskSeen=0;
- usePickupSubmit=moveBlocked=false;pickupMoves.clear();boardingOrders.clear();
+ usePickupSubmit=moveBlocked=false;failedEnterActor=0;pickupMoves.clear();boardingOrders.clear();
  missileSendCount=missileManualCount=missileMotionCursor=missileSourceCursor=missileTargetCursor=missileManagedCursor=0;for(auto&m:missileMotion)m={};
  dodgeThreatCount=dodgeCursor=dodgeJobCursor=0;unloadSampleTargetFrame=-1;unloadSampleTargetCount=0;planningFrame=-1;planningWorld.count=planningWorld.intentCount=0;planningSerial=inputSerial=0;std::memset(weaponCache,0,sizeof weaponCache);oreHarvestReset();harvestEvents=0;
  repairFrames.clear();pendingRepairs.clear();repairCount=repairAt=repairCursor=0;repairTaskSeen=repairCalculationStarted=0;repairCalculationPending=false;
@@ -518,7 +521,10 @@ static void testPickup(){
        "moving selected transport should reserve a full group and leave overflow on legacy boarding");
  check(loadLedger.records[0].meeting&&loadLedger.records[0].meeting==loadLedger.records[1].meeting,
        "two passengers assigned to one selected transport need one shared meeting");
- set<int>(f.overflow+0xAC,7);set<uint32_t>(f.overflow+0x500,f.other);
+ // Executing Enter owns Destination, not the stale QueuedTarget. Keep a
+ // different stale queued target to exercise that distinction explicitly.
+ set<int>(f.overflow+0xAC,7);set<uint32_t>(f.overflow+0x500,f.carrier);
+ set<uint32_t>(f.overflow+0x5A4,f.other);
  moveBlocked=true;pickupTime();check(pickupMoves.empty()&&boardingOrders.size()==1,"queue refusal advanced a pickup");
  moveBlocked=false;pickupTime();pickupTime();
  check(pickupMoves.size()==3&&pickupMoves[0].first==10&&pickupMoves[1].first!=pickupMoves[2].first&&
@@ -534,7 +540,7 @@ static void testPickup(){
    std::fprintf(stderr," id=%u carrier=%u state=%d mission=%d queued=%d target=%x dest=%x approach=%x meeting=%u meetingAddress=%x transport=%d queued=%d incoming=%x last=%d due=%u takeover=%d nearby=%d rally=%d\n",r.id,r.vehicleID,int(v.state),v.mission.mission,v.mission.queued,v.mission.target,v.mission.destination,r.approachAddress,r.meeting,r.meetingAddress,v.transport.mission,v.transport.queued,v.incoming,r.lastSent,r.retryAfterAt,int(loading::takenOver(copy,v.mission,v.incoming)),int(loading::freeToBoardPickup(r,v)),int(pickupVehicleApproaching(r,v,clockNow)));
   }
  };
- dumpPickup("before arrival service");pickupTime();
+ pickupTime();
  if(boardingOrders.size()!=3||boardingOrders[1].second!=10||boardingOrders[2].second!=10||pickupMoves.size()!=3)dumpPickup("after arrival service");
  check(boardingOrders.size()==3&&boardingOrders[1].second==10&&boardingOrders[2].second==10&&pickupMoves.size()==3,
        "after verified arrival both reservations must enter instead of losing their own approach missions");
@@ -577,6 +583,16 @@ static void testBoardingLedgerUnknown(){
   check(loadLedger.count==1&&!loadingFinished&&!loadingResends&&loadLedger.records[0].progress==previousProgress,"missing live boarding field changed ledger");
   denyLivePage=false;missingPage=0;
  }
+ // A fault from an otherwise available native Action query is UNKNOWN
+ // for this passenger only. Its existing reservation remains retryable.
+ failedEnterActor=passengerID;loadLedger.records[0].lastSent=-1;
+ loadLedger.records[0].retryAfterAt=0;
+ advance();autoLoadTick(lastHouse,snap.frame);
+ check(loadLedger.count==1&&!loadingResends,"failed native Action discarded a live reservation");
+ failedEnterActor=0;clockNow+=loading::RetryBackoffMs;
+ advance();autoLoadTick(lastHouse,snap.frame);
+ check(loadLedger.count==1&&loadingResends==1,"native Action recovery did not resume original reservation");
+ loadingFinished=loadingBoarded=loadingResends=0;
  // A temporary query-interface outage does not discard accepted native tickets.
  advance();interfacesReady=false;autoLoadTick(lastHouse,snap.frame);
  check(loadLedger.count==1&&!loadingFinished&&!loadingResends,"interface outage erased pending boarding ticket");
