@@ -206,6 +206,9 @@ static external::TacticalSampler<external::SharedReadView> externalSampler(exter
 static DWORD externalAt,bridgeRetryAt;static int bridgeAttempts;static bool bridgeBlocked;
 static const Snapshot* externalData;
 static Snapshot externalPublished;static worldframe::Token externalWorldSource;static bool externalSourceConfirmed=false;
+// Local presentation generation; distinct even when a new UI setting
+// projects the same sealed source in the same game frame.
+static uint64_t externalProjectionRevision=0;
 static bool ensureBridge();static void mergeExternal();
 static bool updatingControls=false;
 struct ControlUpdate {bool previous=updatingControls;ControlUpdate(){updatingControls=true;}~ControlUpdate(){updatingControls=previous;}};
@@ -1736,10 +1739,12 @@ static uint32_t statusOptions(){return (extra.parasiteMarker?external::status::P
 static void updateStatusDisplay(const Snapshot&source){
  const auto&f=externalSampler.unitStatuses();
  if(!statusOptions()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSourceConfirmed,external::status::Maximum)){statusMotion.clear();return;}
+ const uint32_t variant=statusOptions();
+ if(statusMotion.reusePublished(externalProjectionRevision,variant,f.match,f.frame,f.tick,source.cameraX,source.cameraY,f.count))return;
  statusSample.labels=f.count;statusSample.match=f.match;statusSample.sampledTick=f.tick;statusSample.frame=f.frame;
  statusSample.cameraX=source.cameraX;statusSample.cameraY=source.cameraY;
  for(int i=0;i<f.count;++i){const auto&m=f.items[i];statusSample.label[i]={m.id,m.x,m.y};}
- statusMotion.update(statusSample,f.frame);
+ statusMotion.updatePublished(statusSample,f.frame,externalProjectionRevision,variant);
 }
 static bool enemyTextEnabled(){return extra.enemyMarkers||(extra.enemySpecialOnly&&extra.enemySpecialMode==0);}
 static const external::enemies::Frame&enemyTextFrame(){return extra.enemyMarkers?externalSampler.enemyMarkers():externalSampler.specialEnemyMarkers();}
@@ -1747,10 +1752,12 @@ static void updateEnemyDisplay(const Snapshot&source){
  const auto&f=enemyTextFrame();
  if(!enemyTextEnabled()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSourceConfirmed,external::enemies::Maximum)){clearEnemyDisplay();return;}
  if(enemyRasterMatch!=f.match){clearEnemyDisplay();enemyRasterMatch=f.match;}
+ const uint32_t variant=extra.enemyMarkers?1u:2u;
+ if(enemyMotion.reusePublished(externalProjectionRevision,variant,f.match,f.frame,f.tick,source.cameraX,source.cameraY,f.count))return;
  enemySample.labels=f.count;enemySample.match=f.match;enemySample.sampledTick=f.tick;enemySample.frame=f.frame;
  enemySample.cameraX=source.cameraX;enemySample.cameraY=source.cameraY;
  for(int i=0;i<f.count;++i){const auto&m=f.items[i];enemySample.label[i]={m.id,m.x,m.y,0,0,0,0,0,m.color,0};}
- enemyMotion.update(enemySample,f.frame);
+ enemyMotion.updatePublished(enemySample,f.frame,externalProjectionRevision,variant);
  // Count-specific text is shared across equal groups; bound historical counts.
  if(enemyRasters.size()>4096)enemyRasters.clear();
 }
@@ -1878,6 +1885,7 @@ static void sampleExternal(DWORD now){
   externalSampler.stopped(plannerState.stopped);const auto&candidate=externalSampler.sample(source->key.tick,flags(),extra.enemyMarkers,statusOptions(),source->key.serial,false,extra.enemySpecialOnly,extra.ownMarkers);
   if(!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);return;}
   externalSampler.commitSample();
+  if(++externalProjectionRevision==0)++externalProjectionRevision;
   externalPublished=candidate;externalData=&externalPublished;externalWorldSource=source;externalSourceConfirmed=true;previousUI=ui;
   if(externalData->status==1)attackRecorder.sample([](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);},
    [](const std::string&s){critical(std::wstring(s.begin(),s.end()));},now,externalReader.generation(),externalData->match,

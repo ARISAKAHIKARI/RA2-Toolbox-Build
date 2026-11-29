@@ -50,6 +50,20 @@ int main(){
  motion.render(100,out);assert(out[0].id==2&&out[1].id==1);
  s.cameraX=5;s.label[0].x-=5;s.label[1].x-=5;motion.update(s);
  motion.render(100,out);assert(out[0].x==35&&out[1].x==5);
+ // A successfully committed immutable marker payload can skip even the
+ // same-frame linear comparison. Changes in source, mode, camera, or
+ // projection must still pass through the ordinary update path.
+ motion.clear();s={};s.match=22;s.frame=10;s.sampledTick=200;s.labels=1;s.label[0]={7,20,30};
+ motion.updatePublished(s,10,1,1);
+ assert(motion.reusePublished(1,1,22,10,200,0,0,1));
+ assert(!motion.reusePublished(2,1,22,10,200,0,0,1));
+ assert(!motion.reusePublished(1,2,22,10,200,0,0,1));
+ assert(!motion.reusePublished(1,1,22,10,200,5,0,1));
+ assert(!motion.reusePublished(1,1,22,10,201,0,0,1));
+ s.label[0].x=40;motion.updatePublished(s,10,2,1);motion.render(200,out);assert(out[0].x==40);
+ s.cameraX=5;s.label[0].x=35;motion.updatePublished(s,10,2,1);motion.render(200,out);assert(out[0].x==35);
+ motion.update(s);assert(!motion.reusePublished(2,1,22,10,200,5,0,1));
+ motion.updatePublished(s,10,2,1);motion.projection(99);assert(!motion.reusePublished(2,1,22,10,200,5,0,1));
  s.labels=MaxLabels;s.match=4;s.sampledTick=100;for(int i=0;i<MaxLabels;++i)s.label[i]={uint32_t(i+1),i,0,0,0,30,0};motion.update(s);
  s.frame=3;s.sampledTick=150;for(int i=0;i<MaxLabels;++i)s.label[i]={uint32_t(MaxLabels-i),MaxLabels-i+20,0,0,0,29,0};motion.update(s);assert(motion.render(200,out)==MaxLabels&&out[0].id==MaxLabels);
 }
