@@ -1,7 +1,7 @@
 from pathlib import Path
 import argparse,struct,json,hashlib
 import pefile
-from unicorn import Uc,UC_ARCH_X86,UC_MODE_32
+from unicorn import Uc,UC_ARCH_X86,UC_MODE_32,UC_HOOK_MEM_WRITE
 from unicorn.x86_const import *
 parser=argparse.ArgumentParser(description='Replay original native projection routines on a synthetic map; never runs or writes the game.')
 parser.add_argument('game',type=Path);parser.add_argument('--output',required=True,type=Path);args=parser.parse_args()
@@ -11,10 +11,21 @@ STACK=0x30000000;HEAP=0x21000000;STOP=0x31000000
 for at,n in [(STACK,0x20000),(HEAP,0x300000),(STOP,0x1000)]:u.mem_map(at,n)
 u.reg_write(UC_X86_REG_CR4,0x600)
 def w(at,v):u.mem_write(at,struct.pack('<I',v&0xffffffff))
+# Trace actual guest writes, including nested native calls. A quiet trace is
+# evidence for this exact executable and these cases, not a mod/Hook whitelist.
+write_audit=[];writes=[]
+def memory_write(uc,access,address,size,value,data):
+ if not (STACK<=address and address+size<=STACK+0x20000):
+  writes.append((address,size,uc.reg_read(UC_X86_REG_EIP)))
+u.hook_add(UC_HOOK_MEM_WRITE,memory_write)
 def run(at,args,self):
  sp=STACK+0x10000;u.mem_write(sp,struct.pack('<'+'I'*(len(args)+1),STOP,*args));u.reg_write(UC_X86_REG_ESP,sp);u.reg_write(UC_X86_REG_ECX,self)
- u.emu_start(at,STOP,count=1000000)
+ writes.clear();u.emu_start(at,STOP,count=1000000)
  assert u.reg_read(UC_X86_REG_EIP)==STOP and u.reg_read(UC_X86_REG_ESP)==sp+4+len(args)*4
+ output_size={0x6d2140:8,0x6d2280:12,0x6d6590:4}[at]
+ output=args[1] if at==0x6d2140 else args[0]
+ outside=[{'address':hex(a),'bytes':n,'instruction':hex(ip)} for a,n,ip in writes if not (output<=a and a+n<=output+output_size)]
+ write_audit.append({'entry':hex(at),'output':hex(output),'output_bytes':output_size,'non_stack_write_count':len(writes),'outside_output':outside,'only_stack_and_output':not outside})
 tac=HEAP;point=HEAP+0x2000;out=HEAP+0x2100;world=HEAP+0x2200;cells=HEAP+0x10000;cell=HEAP+0x200000
 w(0x887324,tac);w(0x87f924,cells);w(0x87f928,512*512)
 u.mem_write(cells,struct.pack('<I',cell)*(512*512))
@@ -40,6 +51,6 @@ for scale in (.0866025403784,.15,.25):
   u.mem_write(world,struct.pack('<3i',50*256+128,60*256+128,z));run(0x6d2140,(world,out),tac);xy=struct.unpack('<2i',u.mem_read(out,8))
   expected=(100,200-int(z*scale+int(z>=728)+.5));assert xy==expected,(scale,z,xy,expected)
   height_rows.append(dict(scale=scale,z=z,native_client=xy,expected=expected))
-r={'scope':'Native CoordsToClient/ClientToCoords/CoordsToCell on a synthetic flat map and inverse matrix, without a DLL or game process','game_sha256':hashlib.sha256(raw).hexdigest(),'passed':True,'rows':rows,'height_rows':height_rows}
+r={'scope':'Native CoordsToClient/ClientToCoords/CoordsToCell on a synthetic flat map and inverse matrix, without a DLL or game process','game_sha256':hashlib.sha256(raw).hexdigest(),'passed':True,'rows':rows,'height_rows':height_rows,'native_write_audit':write_audit}
 assert hashlib.sha256(p.read_bytes()).hexdigest()==r['game_sha256']
 args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(r,indent=2)+'\n');print(json.dumps(r,indent=2))

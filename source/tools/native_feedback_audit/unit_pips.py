@@ -1,7 +1,7 @@
 from pathlib import Path
 import hashlib,json,struct
 import pefile
-from unicorn import Uc,UC_ARCH_X86,UC_MODE_32,UC_HOOK_CODE
+from unicorn import Uc,UC_ARCH_X86,UC_MODE_32,UC_HOOK_CODE,UC_HOOK_MEM_WRITE
 from unicorn.x86_const import *
 EXPECTED={3:'268a81b7422b3bb855e1b4a162aadba4d807f88fb9f70feb99118211d8fbb8d0',4:'c287d62a4d6a25b547e9339d071dd6e03adcf545699062e478aaeee38c60e89a'}
 DATA=0x2000000;STACK=0x2100000;STOP=0x2200000
@@ -21,8 +21,13 @@ def run(game):
  w(child,0x7EB058);w(child+0x6C0,childType);u.mem_write(childType+0x380,struct.pack('<d',1));w(childType+0xDFC,5)
  u.mem_write(point,struct.pack('<ii',90,210));u.mem_write(original,struct.pack('<ii',100,200));u.mem_write(clip,struct.pack('<4i',0,0,800,600))
  w(0xAC147C,DATA+0x7100);w(0xAC1480,DATA+0x7200);w(0x887314,DATA+0x7300);w(0x87F6C4,DATA+0x7400)
- draws=[];state={}
+ draws=[];state={};cargo_writes=[];cargo_boundaries=[];cargo_audit=[];cargo_active=False
+ def write_hook(uc,access,address,size,value,data):
+  if cargo_active and not (STACK<=address and address+size<=STACK+0x10000):
+   cargo_writes.append({'address':hex(address),'bytes':size,'instruction':hex(uc.reg_read(UC_X86_REG_EIP))})
+ u.hook_add(UC_HOOK_MEM_WRITE,write_hook)
  def hook(uc,at,size,_):
+  if cargo_active and at in (0x4AED70,0x50D9C0,0x50D9D0,0x7C8E17,0x7C8B3D):cargo_boundaries.append(hex(at))
   sp=u.reg_read(UC_X86_REG_ESP)
   if at==0x4AED70:
    draws.append({'shape':hex(r(sp+4)),'frame':r(sp+8),'point':list(struct.unpack('<ii',u.mem_read(r(sp+12),8))),'flags':hex(r(sp+20))});ret(1,56)
@@ -47,7 +52,16 @@ def run(game):
   actual=[(d['frame'],d['point']) for d in draws];assert actual==expected,(number,name,actual,expected)
   assert all(d['shape']==hex(DATA+0x7200) for d in draws)
   cases.append({'name':name,'status':'PASS','draws':draws.copy()})
- return {'sample':number,'sha256':digest,'entry':'0x709A90','abi':'thiscall ret12','cases':cases,'boundary_doubles':['final SHP draw 0x4AED70','self-heal predicates 0x50D9C0/0x50D9D0 false','allocation/free'],'ranges':{hex(a):{'end':hex(e),'sha256':hashlib.sha256(im[a-b:e-b]).hexdigest()} for a,e in [(0x709A90,0x70A98A),(0x716290,0x7162F0),(0x6F6A8E,0x6F6AB6),(0x5F65A0,0x5F65BF)]}}
+  # Probe CargoTotalSize directly, separate from the rendering routine. Do
+  # not infer a read-only guarantee when a native dependency was doubled.
+  cargo_writes.clear();cargo_boundaries.clear();u.mem_write(sp,struct.pack('<I',STOP));u.reg_write(UC_X86_REG_ESP,sp);u.reg_write(UC_X86_REG_ECX,source+0x114)
+  cargo_active=True
+  try:u.emu_start(0x473460,STOP,count=100000)
+  finally:cargo_active=False
+  assert u.reg_read(UC_X86_REG_EIP)==STOP and u.reg_read(UC_X86_REG_ESP)==sp+4,(number,name,'cargo ABI')
+  total=u.reg_read(UC_X86_REG_EAX);assert total==passengers,(number,name,'cargo total',total,passengers)
+  cargo_audit.append({'name':name,'entry':'0x473460','total':total,'outside_stack':cargo_writes.copy(),'boundary_doubles_used':cargo_boundaries.copy(),'only_stack':not cargo_writes and not cargo_boundaries})
+ return {'sample':number,'sha256':digest,'entry':'0x709A90','abi':'thiscall ret12','cases':cases,'cargo_write_audit':cargo_audit,'boundary_doubles':['final SHP draw 0x4AED70','self-heal predicates 0x50D9C0/0x50D9D0 false','allocation/free'],'ranges':{hex(a):{'end':hex(e),'sha256':hashlib.sha256(im[a-b:e-b]).hexdigest()} for a,e in [(0x709A90,0x70A98A),(0x716290,0x7162F0),(0x6F6A8E,0x6F6AB6),(0x5F65A0,0x5F65BF)]}}
 if __name__=='__main__':
  import argparse
  parser=argparse.ArgumentParser(description='Controlled actual native ammo/passenger pip draw scheduler; synthetic memory and final SHP/allocation/predicate boundaries, not game imagery.')
