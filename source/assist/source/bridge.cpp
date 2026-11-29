@@ -382,6 +382,19 @@ static bool nativeObservedPassengerLimit(uint32_t type,double&out){
  return nativePassengerLimits.read(nativeRosterDirectory.observationEpoch(),type,out,
   [](uint32_t t,double&value){return t>=0x10000&&readLiveWorld(t+0x388,&value,sizeof value);});
 }
+// Pure native collectors share successful roster headers within the same
+// observation. Do not cache malformed headers, and keep sealed sampling and
+// authoritative index/dispatch reads on their original read path.
+static bool nativeReadCollectorRoster(uint32_t address,Vec&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady()||
+    (address!=0xA8EC78&&address!=0xA83DE8))return read(address,&out,sizeof out);
+ static loading::ObservationTypeValues<Vec,8> headers;
+ return headers.read(nativeRosterDirectory.observationEpoch(),address,out,
+  [](uint32_t at,Vec&v){
+   return read(at,&v,sizeof v)&&v.count>=0&&v.count<=16384&&v.capacity>=v.count&&
+    (!v.count||(v.items>=0x10000&&uint64_t(v.items)+uint64_t(v.count)*4<0x80000000ull));
+  });
+}
 // tactical_frame_read.h supplies a no-directory fallback for standalone fixtures.
 #define ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE 1
 static void indexWorld(int frame){

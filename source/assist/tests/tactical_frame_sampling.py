@@ -112,7 +112,7 @@ def production():
     native_roster = "\n".join(function(source["bridge.cpp"], signature) for signature in
                               ("static NativeRosterView nativeRosterView(", "static const NativeRosterBasic* nativeRosterBasic(",
                                "static bool nativeObservedTypeCapacity(", "static bool nativeObservedPassengerSize(",
-                               "static bool nativeObservedPassengerLimit("))
+                               "static bool nativeObservedPassengerLimit(", "static bool nativeReadCollectorRoster("))
     return "\n\n".join(parts) + "\n", scope_text, native_roster, names
 
 

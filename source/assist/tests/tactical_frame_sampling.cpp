@@ -899,6 +899,10 @@ static void testNativeRosterObservation(){
  vectorAt(0xA8EC78,0x800000,{enemy,infantry,vehicle});
  check(refreshWorldIndex(snap.frame)&&liveTechnoItemReads==1,"native identity index did not batch the Techno entries");
  Vec all{};check(sampleRoster(0xA8EC78,all),"native roster header");
+ const auto headerReads=readRequests;
+ Vec sharedHeader{};check(sampleRoster(0xA8EC78,sharedHeader)&&sharedHeader.items==all.items&&sharedHeader.count==all.count&&readRequests==headerReads,
+       "same-observation collectors repeated the roster header");
+ check(!sampleRoster(0xA8EC78,sharedHeader,2)&&readRequests==headerReads,"shared header bypassed caller count limit");
  const auto ground=nativeRosterView(all,NativeRosterGroup::Ground);
  check(ground&&ground.count==3,"native ground projection rejected current membership");
  check(collectDodgeThreats()&&collectUnloadTargets(lastHouse,snap.frame)&&unloadSampleTargetCount==1,
@@ -916,6 +920,8 @@ static void testNativeRosterObservation(){
  set<int>(enemy+0x9C,1300);set<int>(enemy+0xAC,7);
  nativeBoundary();
  check(!nativeRosterBasic(ground,0,BasicPosition),"a native call left an old observation accessible");
+ const auto beforeHeaderRetry=readRequests;
+ check(sampleRoster(0xA8EC78,sharedHeader)&&readRequests==beforeHeaderRetry+1,"native boundary failed to retire collector header");
  const auto current=nativeRosterView(all,NativeRosterGroup::Ground);
  const auto* after=nativeRosterBasic(current,0,BasicPosition|BasicMissions);
  check(after&&after->x==1300&&after->mission==7&&liveTechnoItemReads==2,"post-call observation did not refresh precisely once");
@@ -926,8 +932,12 @@ static void testNativeRosterObservation(){
  const auto reads=liveTechnoItemReads;
  check(refreshWorldIndex(snap.frame)&&worldByID(23)==enemy&&!worldByID(24)&&liveTechnoItemReads==reads+1,
        "same-frame identity rebuild repeated the pointer array read after finding a replacement");
+ nativeBoundary();set<int>(0xA8EC78+16,-1);
+ check(!sampleRoster(0xA8EC78,sharedHeader),"malformed roster accepted");
+ set<int>(0xA8EC78+16,3);
+ check(sampleRoster(0xA8EC78,sharedHeader)&&sharedHeader.count==3,"failed same-observation roster did not retry");
  runtimeDirectActions=false;worldFrameCommandWorker.active=true;
- std::puts("PASS native roster array shared across collectors; engine boundary and same-count replacement refresh identities and mutable facts");
+ std::puts("PASS native roster array and headers shared across collectors; engine boundary and same-count replacement refresh identities and mutable facts");
 }
 static void testDirectMissileLoad(){
  reset();sh->computeApplied=compute::All;
