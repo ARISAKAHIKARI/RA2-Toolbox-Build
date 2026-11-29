@@ -472,7 +472,11 @@ static void runtimeCooperativeTick(uint32_t house,int frame,DWORD now){
  bool internal=compute::inside(sh->computeApplied,request.mode==cooperative::Enter?compute::Enter:compute::Aircraft);
  const bool newRequest=request.serial!=runtimeCoopRequest.serial;
  if(!internal||!cooperative::valid(request)||request.match!=match||request.pointerRequest!=sh->pointer.request||(newRequest&&!freshness::intentAlive(request.tick,now))||get<bool>(0xA8BC60+25)){
-  if(runtimeCoopPending)sh->runtimeCoopDone=runtimeCoopRequest.serial;resetRuntimeCooperative();return;
+  if(runtimeCoopPending)sh->runtimeCoopDone=runtimeCoopRequest.serial;
+  // A valid request always has a nonzero serial. Idle callbacks must not
+  // repeatedly clear its full MaxSources payload or retired vectors.
+  if(runtimeCoopPending||runtimeCoopRequest.serial)resetRuntimeCooperative();
+  return;
  }
  // The pointer mailbox adds selected identities across callbacks. Do not
  // freeze a partial cohort or mark it done before the original input seals.
@@ -538,9 +542,10 @@ static void captureCooperativeFrame(DWORD now,bool indexedWorkReady){
 static void serviceCooperativePlan(uint32_t house,int frame,DWORD now,bool candidateOnly,uint64_t preciseNow=0){
  // More than one small pass can run in a long simulation frame. Both the
  // shared event budget and native legality still use the actual game frame.
+ uint32_t plan=sh->cooperativePlan;if(plan==sh->cooperativeAck)return;
  if(candidateOnly&&((cooperativeCandidateAt&&preciseNow-cooperativeCandidateAt<CooperativeCandidateIntervalUs)||
                     sampleReadDepth||!candidateRosterReady()))return;
- uint32_t plan=sh->cooperativePlan;if(plan==sh->cooperativeAck)return;MemoryBarrier();
+ MemoryBarrier();
  if(candidateOnly){
   if(sh->cooperativeMode==cooperative::Enter&&!candidateEntryCohortReady())return;
   cooperativeCandidateAt=preciseNow;

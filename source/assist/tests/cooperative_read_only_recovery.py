@@ -109,6 +109,11 @@ def run(ROOT, OUT, old_header=None):
      observedNow=1100;observedFrame=101;
     }
     int main(){
+     init();auto idleFresh=sh->cooperativeRequest;sh->cooperativeRequest={};
+     for(int n=0;n<100;++n)runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     check(!submissions&&!collects&&!runtimeCoopPending&&!runtimeCoopRequest.serial,"idle cooperative callbacks do not allocate work");
+     sh->cooperativeRequest=idleFresh;runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     check(submissions==1&&sh->runtimeCoopDone==5,"first request after idle executes without an extra callback");
      init();runtimeCooperativeTick(0x10000,observedFrame,observedNow);
      check(submissions==1&&sh->runtimeCoopDone==5,"normal request accepted once");
      runtimeCooperativeTick(0x10000,observedFrame,observedNow);
