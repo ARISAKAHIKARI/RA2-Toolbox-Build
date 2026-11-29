@@ -344,9 +344,31 @@ struct RetryCompletion {
 };
 template<int N=MaxInfantry> struct Ledger {
  Reservation records[N]{};int count=0;uint32_t revision=0;
- void clear(){count=0;++revision;}
+ struct TargetRow {uint32_t target;int row;};
+ struct TargetRange {const TargetRow* first;const TargetRow* last;
+  const TargetRow* begin()const{return first;}
+  const TargetRow* end()const{return last;}
+ };
+ // Only row membership is cached; tokens, slots and native observations
+ // must still be checked by each consumer. Vehicle identity is fixed at add.
+ // A range is valid only until the next structural ledger mutation.
+ mutable TargetRow targetIndex[N]{};
+ mutable bool targetIndexReady=false;
+ TargetRange targetRows(uint32_t target)const{
+  if(!targetIndexReady){
+   for(int i=0;i<count;++i)targetIndex[i]={records[i].vehicleID,i};
+   std::sort(targetIndex,targetIndex+count,[](const TargetRow&a,const TargetRow&b){
+    return a.target<b.target||(a.target==b.target&&a.row<b.row);
+   });
+   targetIndexReady=true;
+  }
+  const auto first=std::lower_bound(targetIndex,targetIndex+count,target,[](const TargetRow&a,uint32_t t){return a.target<t;});
+  const auto last=std::upper_bound(first,targetIndex+count,target,[](uint32_t t,const TargetRow&a){return t<a.target;});
+  return {first,last};
+ }
+ void clear(){count=0;targetIndexReady=false;++revision;}
  bool contains(uint32_t id)const{for(int i=0;i<count;++i)if(records[i].id==id)return true;return false;}
- bool add(const Reservation&r){if(count>=N||contains(r.id))return false;records[count++]=r;++revision;return true;}
- void erase(int i){if(i>=0&&i<count){records[i]=records[--count];++revision;}}
+ bool add(const Reservation&r){if(count>=N||contains(r.id))return false;records[count++]=r;targetIndexReady=false;++revision;return true;}
+ void erase(int i){if(i>=0&&i<count){records[i]=records[--count];targetIndexReady=false;++revision;}}
 };
 } }
