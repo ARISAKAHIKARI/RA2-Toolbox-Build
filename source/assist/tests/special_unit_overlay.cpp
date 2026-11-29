@@ -39,6 +39,10 @@ int main(){
   memory.put(p+0x9C,1024);memory.put(p+0xA0,512);memory.put(p+0x388,uint16_t(angle));
  };
  setup(a,t,2,2,16384);setup(b,spy,1,0,32768);memory.put(spy+0xEBE,uint8_t(1));
+ // Give the two one-pixel actors distinct screen positions. At equal depth
+ // and identical coordinates the compositor correctly rejects the second
+ // pixel, so an opaque spy could be hidden by the concealed naval actor.
+ memory.put(b+0x9C,2048);
  memory.put(b+0x1D8,uint8_t(1));memory.put(b+0x518,t);memory.put(b+0x51C,0xDEADBEEFu);
  memory.put(spy+0xE3C,0x500000u);memory.put(0x500004,1);memory.put(0x500008,1);
  for(unsigned i=0;i<32;++i)memory.put(0x7EAEFC+i*4,int(i/4));
@@ -50,7 +54,8 @@ int main(){
  external::Projection projection{0,0,800,600};
  seal();render.update(targets,projection,tick);assert(reader.complete&&render.paint.visuals.size()==2&&render.identities.size()==2);
  assert(assets.capturedTypes[0]==t&&assets.capturedTypes[1]==spy);assert(assets.poses[0].body==8&&assets.poses[1].body==16);
- auto image=render.compose(false,1);assert(image);bool opaque=false;for(auto p:image->pixels)opaque|=(p>>24)==255;assert(opaque);
+ auto image=render.compose(false,1);assert(image);bool opaque=false,concealed=false;for(auto p:image->pixels){opaque|=(p>>24)==255;concealed|=(p>>24)==128;}assert(opaque&&concealed);
+ for(const auto&v:render.paint.visuals){const auto at=size_t(v.y-image->y)*image->width+size_t(v.x-image->x);assert(at<image->pixels.size());assert((image->pixels[at]>>24)==(v.x==60?128u:255u));}
  assert(render.compose(false,1)==image);auto ghost=render.paint.compose(false,1);unsigned alpha=0;for(auto p:ghost->pixels)alpha=std::max(alpha,p>>24);assert(alpha==124);assert(render.compose(false,1)!=ghost);
  std::puts("PASS true unit Type/owner, independent headings, additive pixels, native formation opacity unchanged");
  render.paint.decodeBudgetMs=-1;seal();render.update(targets,projection,tick);assert(reader.complete&&render.identities.size()==2&&render.paint.missing==1);
