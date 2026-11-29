@@ -75,6 +75,14 @@ static void graph(bool closed=false){uint32_t actor=actors[0],token=0x400000;put
 }
 static void submitRoute(){check(messageMo(WM_MBUTTONDOWN)&&moHolding);check(messageMo(WM_MBUTTONUP)&&moStage==1);for(int i=0;i<4;++i)step();check(moStage==2&&events.size()==4);}
 int main(){
+ {moorders::PairMissionCache cache(2,2);int queries=0;
+  auto query=[&]{return ++queries==1?-1:7;};
+  check(cache.resolve(0,0,query)==-1&&queries==1);
+  check(cache.resolve(0,0,query)==7&&queries==2);
+  check(cache.resolve(0,0,query)==7&&queries==2);
+  check(cache.resolve(1,0,query)==7&&queries==3);
+  moorders::PairMissionCache next(2,2);check(next.resolve(0,0,query)==7&&queries==4);
+ }
  begin();check(messageMo(WM_MBUTTONDOWN)&&moHolding&&!moOrdersNeedWorldSample());
  clockValue+=410;shared.heartbeat=clockValue;
  moOrdersTick(lastHouse,snap.frame,clockValue,false);

@@ -193,9 +193,9 @@ static int moPendingEntry(const MoActor&a,const MoTarget&t){
  for(int i=0;i<entryReservationCount;++i)if(entryReservations[i].id==a.id&&entryReservations[i].target==t.id)return entryReserved(t.pointer,a.id,lastHouse);
  return t.pending;
 }
-static bool moAssign(int actor,int target,bool commit,int*missionOut=nullptr){
+static bool moAssign(int actor,int target,bool commit,moorders::PairMissionCache&missions,int*missionOut=nullptr){
  auto&a=moActors[actor];auto&t=moTargets[target];if(!moActorValid(a)||worldByID(t.id)!=t.pointer||!live(t.pointer)||typeOf(t.pointer,kind(t.pointer))!=t.type)return false;
- int mission=moActionMission(a.pointer,t.pointer);if(moMode==int(moorders::Fuzzy)&&mission!=1)return false;if(mission<0)return false;
+ int mission=missions.resolve(actor,target,[&]{return moActionMission(a.pointer,t.pointer);});if(moMode==int(moorders::Fuzzy)&&mission!=1)return false;if(mission<0)return false;
  bool entry=mission==7||mission==8||mission==17;bool engineer=moEngineer(a.pointer);int tk=kind(t.pointer),slots=0;
  bool single=entry&&((engineer&&tk==3&&(get<uint32_t>(t.pointer+0x21C)==lastHouse||moNeutral(t.pointer)))||
                        (tk==2&&(mission==8||(mission==7&&get<uint32_t>(t.pointer+0x21C)!=lastHouse))));
@@ -213,23 +213,22 @@ static bool moAssignments(bool preview){
  // Share one incoming-actor scan across all facilities, but discard this
  // observation BEFORE moAssign/GuardedEnterAction or the gateway can run.
 #ifdef ASSIST_ENTRY_PLANNING_BATCH
- static NativeEntryPlanningIndex entryPlanning;
- const bool batch=moMode==int(moorders::Area)&&targets>1&&buildEntryPlanningIndex(entryPlanning,lastHouse);
- for(int j=0;j<targets;++j){auto&t=moTargets[j];t.pending=moMode==int(moorders::Area)&&clickView.capacity(t.pointer).maximum>0?
-  entryReserved(t.pointer,0,lastHouse,nullptr,batch?&entryPlanning:nullptr):0;}
- entryPlanning.begin(0);
+ const auto*entryPlanning=moMode==int(moorders::Area)&&targets>0?sharedEntryPlanning(lastHouse):nullptr;
+ for(int j=0;j<targets;++j){auto&t=moTargets[j];const auto capacity=clickView.capacity(t.pointer);
+  t.pending=moMode==int(moorders::Area)&&capacity.maximum>0?
+   entryReserved(t.pointer,0,lastHouse,nullptr,entryPlanning,&capacity):0;}
 #else
  for(int j=0;j<targets;++j){auto&t=moTargets[j];t.pending=moMode==int(moorders::Area)&&clickView.capacity(t.pointer).maximum>0?entryReserved(t.pointer,0,lastHouse):0;}
 #endif
- bool assigned[moorders::Actors]{};
+ bool assigned[moorders::Actors]{};moorders::PairMissionCache missions(count,targets);
  if(moMode==int(moorders::Fuzzy)){
   int groups=moorders::groups(count,targets,int(moCapturedOptions.squad));for(int i=0;i<count&&groups;++i){int first=moorders::groupTarget(i,count,groups);
-   for(int offset=0;offset<groups;++offset){int j=(first+offset)%groups;if(moAssign(i,j,true)){assigned[i]=true;break;}}
+   for(int offset=0;offset<groups;++offset){int j=(first+offset)%groups;if(moAssign(i,j,true,missions)){assigned[i]=true;break;}}
   }
  }else{
   // Civilian garrisons get a round-robin prepass before attack/capture squads.
   for(int pass=0;pass<count;++pass){bool progress=false;for(int j=0;j<targets;++j)if(moTargets[j].civilian)for(int i=0;i<count;++i){if(assigned[i]||moActors[i].engineer)continue;int mission=-1;
-    if(moAssign(i,j,false,&mission)&&(mission==8||mission==17)&&moAssign(i,j,true)){assigned[i]=true;progress=true;break;}}
+    if(moAssign(i,j,false,missions,&mission)&&(mission==8||mission==17)&&moAssign(i,j,true,missions)){assigned[i]=true;progress=true;break;}}
    if(!progress)break;
   }
   // Once civilian garrisons have taken their prepass, spread the remaining
@@ -238,16 +237,16 @@ static bool moAssignments(bool preview){
   for(int pass=0;pass<count;++pass){bool progress=false;
    for(int j=0;j<targets;++j)if(moTargets[j].absorber){
     for(int i=0;i<count;++i)if(!assigned[i]&&moActors[i].category==1&&!moActors[i].engineer){
-     int mission=-1;if(moAssign(i,j,false,&mission)&&mission==7&&moAssign(i,j,true)){assigned[i]=true;progress=true;break;}
+     int mission=-1;if(moAssign(i,j,false,missions,&mission)&&mission==7&&moAssign(i,j,true,missions)){assigned[i]=true;progress=true;break;}
     }
    }if(!progress)break;
   }
-  for(int j=0;j<targets;++j)for(int i=0;i<count&&moTargets[j].assigned<int(moCapturedOptions.squad);++i){if(!assigned[i]&&moAssign(i,j,true))assigned[i]=true;}
+  for(int j=0;j<targets;++j)for(int i=0;i<count&&moTargets[j].assigned<int(moCapturedOptions.squad);++i){if(!assigned[i]&&moAssign(i,j,true,missions))assigned[i]=true;}
   for(int i=0;i<count;++i)if(!assigned[i]){
    // Remaining units select the closest compatible target, preserving quotas.
    int best=-1;int64_t nearest=INT64_MAX;const auto a=moActors[i].position;
-   for(int j=0;j<targets;++j)if(moAssign(i,j,false)){const auto b=moTargets[j].position;int64_t dx=int64_t(a.x)-b.x,dy=int64_t(a.y)-b.y,d=dx*dx+dy*dy;if(d<nearest){nearest=d;best=j;}}
-   if(best>=0&&moAssign(i,best,true))assigned[i]=true;
+   for(int j=0;j<targets;++j)if(moAssign(i,j,false,missions)){const auto b=moTargets[j].position;int64_t dx=int64_t(a.x)-b.x,dy=int64_t(a.y)-b.y,d=dx*dx+dy*dy;if(d<nearest){nearest=d;best=j;}}
+   if(best>=0&&moAssign(i,best,true,missions))assigned[i]=true;
   }
  }
  if(!preview)for(int i=0;i<count;++i)if(!assigned[i])++sh->moOrderRejected;
