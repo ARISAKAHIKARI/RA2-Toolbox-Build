@@ -127,7 +127,7 @@ static bool featureTypeAllowed(featuretypes::Feature,uint32_t type){return type>
 static bool featureObjectAllowed(featuretypes::Feature f,uint32_t p){return p&&featureTypeAllowed(f,typeOf(p,kind(p)));}
 static bool stickyOwns(uint32_t){return false;}static bool formationOwns(uint32_t){return false;}static bool burstOwns(uint32_t){return false;}
 static bool minerDefensePending(){return false;}static bool minerDefenseMiner(uint32_t);static bool minerDefenseType(uint32_t,int){return false;}static bool minerDefenseOwns(uint32_t){return false;}static bool minerDefenseThreat(uint32_t,uint32_t,bool){return false;}
-static bool antiTheftBuilding(uint32_t){return false;}static bool antiTheftThreat(uint32_t,uint32_t){return false;}
+static bool antiTheftBuilding(uint32_t,bool=false){return false;}static bool antiTheftThreat(uint32_t,uint32_t){return false;}
 struct NativeOrder {uint32_t id=0,cell=0,token=0,mode=0;bool global=false;uint32_t pointer=0;};
 static NativeOrder nativeOrders[128];static int nativeCount=0;
 static int orderIndex(uint32_t p){for(int n=0;n<nativeCount;++n)if(nativeOrders[n].pointer==p)return n;return -1;}

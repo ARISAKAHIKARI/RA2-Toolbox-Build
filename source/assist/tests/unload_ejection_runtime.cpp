@@ -8,6 +8,7 @@
 #include "../source/unload_compute.h"
 #include "../source/native_orders.h"
 #include "../source/object_index.h"
+#include "../source/unload_policy.h"
 using namespace assist;
 constexpr uint32_t House=0x310000,Transport=0x440000,P1=0x550000,P2=0x560000,Type=0x770000;
 constexpr uint32_t EjectAssist=1;
@@ -22,6 +23,7 @@ static UnloadPassenger unloadPassengers[32];
 static int unloadCount=0;static uint32_t unloadJobSerial=0;
 static std::unordered_map<uint32_t,uint8_t> memory;
 static uint32_t bad=0;static int assertions=0;
+static bool failOnce=false;static unsigned carrierReads=0;
 static ObjectIndex worldObjects;
 struct Watched{
  std::unordered_map<uint32_t,uint32_t> values;
@@ -51,12 +53,14 @@ static uint32_t passengerRosterPointer(const assist::NativePassengerView&v,const
 static bool nativeMember(uint32_t p){return worldObjects.contains(p);}
 namespace featuretypes{enum Feature{EscapePassenger,EscapeTransport};}
 static bool featureObjectAllowed(featuretypes::Feature,uint32_t){return true;}
+static bool featureTypeAllowed(featuretypes::Feature,uint32_t){return true;}
 template<class T>static void put(uint32_t at,T value){
  const uint8_t*bytes=reinterpret_cast<const uint8_t*>(&value);
  for(size_t i=0;i<sizeof value;++i)memory[at+uint32_t(i)]=bytes[i];
 }
 static bool read(uint32_t at,void*out,size_t n){
- if(bad&&uint64_t(at)<=bad&&uint64_t(at)+n>bad){sampleComplete=false;std::memset(out,0xCC,n);return false;}
+ if(at>=Transport&&at<Transport+0x6C8)++carrierReads;
+ if(bad&&uint64_t(at)<=bad&&uint64_t(at)+n>bad){if(failOnce)bad=0;sampleComplete=false;std::memset(out,0xCC,n);return false;}
  auto*bytes=static_cast<uint8_t*>(out);
  for(size_t i=0;i<n;++i){const auto it=memory.find(at+uint32_t(i));if(it==memory.end())return false;bytes[i]=it->second;}
  return true;
@@ -67,7 +71,7 @@ static void check(bool value,const char*name){
 }
 static void setup(){
  memory.clear();worldObjects.clear();watchedPassengers.clear();infantry={P1,P2};
- unloadCount=0;unloadJobSerial=0;bad=0;shared={};snap={};
+ unloadCount=0;unloadJobSerial=0;bad=0;shared={};snap={};failOnce=false;carrierReads=0;
  for(uint32_t p:{P1,P2,Transport}){
   for(unsigned i=0;i<0x6C8;++i)memory[p+i]=0;
   put<uint32_t>(p+0x21C,House);
@@ -109,6 +113,13 @@ int main(){
 
  setup();runtimeDirectActions=true;watchEjections(House,10);
  check(unloadCount==2&&unloadPassengers[0].id==101&&unloadPassengers[1].id==102,"direct watcher lost passenger cohort");
+ check(carrierReads==9,"both passengers should share one checked carrier observation");
+ setup();put<uint8_t>(Transport+0x83,0);watchEjections(House,10);
+ check(unloadCount==0&&carrierReads==9,"both passengers should share one complete ineligible carrier observation");
+ put<uint8_t>(Transport+0x83,1);watchEjections(House,10);
+ check(unloadCount==2&&carrierReads==18,"next watcher must re-read changed carrier facts even in the same frame");
+ setup();bad=Transport+0x10;failOnce=true;watchEjections(House,10);
+ check(unloadCount==1&&unloadPassengers[0].id==102,"a failed carrier read must remain retryable for the next passenger");
  runtimeDirectActions=false;
  setup();sh->flags=0;watchEjections(House,10);
  check(unloadCount==0,"explicitly disabled EjectAssist must not enroll");

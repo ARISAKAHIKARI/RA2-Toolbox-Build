@@ -91,7 +91,7 @@ def production():
     add(missile[:missile.index("static void pruneMissileSends(")])
     add(function(missile, "static bool collectMissileInput("))
     add('#include "planner_world_copy.h"\n#include "anti_theft_sample_bridge.h"')
-    add("static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial;")
+    add("static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial,planningWorldPublication;")
     add(function(orders, "static bool publishPlanningWorld("))
     add(function(source["bridge.cpp"], "struct RepairCapture") + ";")
     add("static compute::FrameHistory<RepairCapture> repairFrames;")

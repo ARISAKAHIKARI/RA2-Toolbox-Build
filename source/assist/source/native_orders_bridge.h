@@ -552,6 +552,27 @@ static void watchEjections(uint32_t house,int frame){
  static UnloadPassenger pending[nativeorders::MaxPassengers];
  static ObjectIndex pendingIndex;
  pendingIndex.clear();int pendingCount=0,observed=0;
+ // Passengers in the same transport share one complete carrier observation
+ // during discovery. A failed read leaves the carrier eligible for retry.
+ struct CarrierFacts {uint32_t id,type;bool eligible;};
+ static CarrierFacts carriers[nativeorders::MaxPassengers];
+ static unloadpolicy::RosterLookup<nativeorders::MaxPassengers> carrierLookup;
+ carrierLookup.clear();
+ const auto observeCarrier=[&](uint32_t carrier,CarrierFacts&facts){
+  const int at=carrierLookup.find(carrier);
+  if(at>=0){facts=carriers[at];return true;}
+  uint32_t vt=0,owner=0;int hp=0;
+  uint8_t eject=0,onMap=0,alive=0,limbo=1;
+  if(!read(carrier,&vt,sizeof vt)||!read(carrier+0x10,&facts.id,sizeof facts.id)||
+     !read(carrier+0x21C,&owner,sizeof owner)||!read(carrier+0x6C,&hp,sizeof hp)||
+     !read(carrier+0x74,&onMap,sizeof onMap)||!read(carrier+0x90,&alive,sizeof alive)||
+     !read(carrier+0x81,&limbo,sizeof limbo)||!read(carrier+0x83,&eject,sizeof eject)||
+     !read(carrier+0x6C4,&facts.type,sizeof facts.type))return false;
+  facts.eligible=vt==0x7F5C70u&&facts.id&&owner==house&&hp>0&&onMap&&alive&&!limbo&&eject;
+  const unsigned slot=carrierLookup.count;
+  if(carrierLookup.add(carrier,int(slot)))carriers[slot]=facts;
+  return true;
+ };
  const auto collect=[&]()->bool{
  Vec inf{};if(!sampleRoster(0xA83DE8,inf))return false;
  const auto passengers=nativePassengerView(inf,true);
@@ -564,25 +585,16 @@ static void watchEjections(uint32_t house,int frame){
   else if(!read(p+0x11C,&carrier,sizeof carrier))continue;
   if(owner!=house||!carrier||!nativeMember(carrier)||
      !featureObjectAllowed(featuretypes::EscapePassenger,p))continue;
-  uint32_t transportVT=0,carrierID=0,carrierOwner=0,carrierType=0;int carrierHP=0;
-  uint8_t eject=0,onMap=0,alive=0,limbo=1;
-  if(!read(carrier,&transportVT,sizeof transportVT)||
-     !read(carrier+0x10,&carrierID,sizeof carrierID)||
-     !read(carrier+0x21C,&carrierOwner,sizeof carrierOwner)||
-     !read(carrier+0x6C,&carrierHP,sizeof carrierHP)||
-     !read(carrier+0x74,&onMap,sizeof onMap)||!read(carrier+0x90,&alive,sizeof alive)||
-     !read(carrier+0x81,&limbo,sizeof limbo)||!read(carrier+0x83,&eject,sizeof eject)||
-     !read(carrier+0x6C4,&carrierType,sizeof carrierType))continue;
-  if(transportVT!=0x7F5C70u||!carrierID||carrierOwner!=house||carrierHP<=0||
-     !onMap||!alive||limbo||!eject||
-     !featureObjectAllowed(featuretypes::EscapeTransport,carrier))continue;
+  CarrierFacts facts{};
+  if(!observeCarrier(carrier,facts)||!facts.eligible||
+     !featureTypeAllowed(featuretypes::EscapeTransport,facts.type))continue;
   ++observed;
   if(watchedPassengers.contains(p)||pendingIndex.contains(p)||
      pendingCount>=nativeorders::MaxPassengers)continue;
   uint32_t id=0,vt=0;
-  if(!read(p,&vt,sizeof vt)||!read(p+0x10,&id,sizeof id)||vt!=0x7EB058u||!id||carrierType<0x10000)continue;
+  if(!read(p,&vt,sizeof vt)||!read(p+0x10,&id,sizeof id)||vt!=0x7EB058u||!id||facts.type<0x10000)continue;
   auto&r=pending[pendingCount++];r={};r.p=p;r.id=id;r.carrier=carrier;
-  r.carrierID=carrierID;r.carrierType=carrierType;r.frame=frame;r.mode=1;
+  r.carrierID=facts.id;r.carrierType=facts.type;r.frame=frame;r.mode=1;
   r.manualToken=manualVersions.get(id);pendingIndex.add(p,id);
  }
  return true;

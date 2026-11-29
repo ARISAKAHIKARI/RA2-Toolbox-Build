@@ -136,11 +136,12 @@ public:
    if(order.mission==7){if(job.stage!=ore::Docking)job.progressFrame=frame;job.stage=ore::Docking;job.waitCell=0;++job.dockAttempts;++issued;}else job.stage=ore::Approaching;break;
   }
  }
+ void invalidateInput(){frame_=-1;}
  void expired(const Order&order){
   if(order.purpose==DefenseOrder)defenseSent_.erase(order.unit);
   if(order.purpose==1||order.purpose==3){auto it=advanced_.find(order.unit);if(it!=advanced_.end()&&it->second.token==order.token)it->second.urgent=true;}
   // Permit a fresh snapshot in the same simulation frame after a pause.
-  frame_=-1;
+  invalidateInput();
  }
  void rejected(const Order&order,int frame){
   if(order.purpose!=1&&order.purpose!=3)return;auto it=advanced_.find(order.unit);if(it==advanced_.end()||it->second.token!=order.token)return;auto&t=it->second;

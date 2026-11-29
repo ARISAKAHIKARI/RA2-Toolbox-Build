@@ -19,7 +19,7 @@ static bool oreMiner(uint32_t type){return type&&oreTypeAllowed(type,true)&&
 // Runtime samples raw fields and original read-only weapon/range decisions.
 // The same pure planner ranks those facts in the configured EXE or Runtime location.
 #include "combat_probe_bridge.h"
-static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial;
+static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial,planningWorldPublication;
 static int pausedOreFrame=-1;
 static void oreHarvestReset();
 static void clearOreOrders(){oreHarvestReset();oreConfigRevision=-1;oreConfig={};manualVersions.clear();planningFrame=pausedOreFrame=-1;inputSerial=planningSerial=0;snap.oreQueued=snap.oreDocking=snap.oreIssued=snap.oreManual=0;}
@@ -116,7 +116,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   struct Defender {uint32_t match=0,house=0,pointer=0,id=0;int frame=-1,slot=-1;long revision=-1;};
   static Defender previous;
   Defender next{match,house,0,0,frame,-1,defenseRevision};
-  const auto eligible=[&](uint32_t p){return p&&own(p,house)&&!get<bool>(p+0x81)&&antiTheftBuilding(p);};
+  const auto eligible=[&](uint32_t p){return p&&own(p,house)&&!get<bool>(p+0x81)&&antiTheftBuilding(p,true);};
   if(previous.match==match&&previous.house==house&&previous.frame==frame&&
      previous.revision==defenseRevision&&previous.id&&previous.slot>=0&&previous.slot<buildings.count&&
      item(buildings,previous.slot)==previous.pointer&&get<uint32_t>(previous.pointer+0x10)==previous.id&&
@@ -240,7 +240,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   bool spiderSource=minerDefense&&ownActor&&(minerDefenseType(type,k)||minerDefenseOwns(get<uint32_t>(p+0x10)));
   const bool oreDock=(ore||minerDefense)&&ownActor&&k==3&&
    std::binary_search(refineryTypes,refineryTypes+refineryTypesCount,type);
-  bool turret=defense&&ownActor&&antiTheftBuilding(p);
+  bool turret=defense&&ownActor&&antiTheftBuilding(p,native);
   bool threat=defense&&!ownActor&&antiTheftThreat(p,house);
   bool spider=minerDefense&&!ownActor&&minerDefenseThreat(p,house,true);
   bool enemy=!ownActor&&(advanced||threat||spider)&&nativeEnemy(p,house);
@@ -316,6 +316,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  // with live missions. A new input can share this frame with older raw bytes.
  for(int n=0;n<w.count;++n)if(oreParticipant[n]&&manualVersions.orePaused(w.actors[n].id))w.actors[n].flags|=planner::OrePaused;
  if(!planner::copyActiveWorld(planningWorld,w))return false;
+ if(!++planningWorldPublication)++planningWorldPublication;
  planningFrame=w.frame;planningSerial=w.inputSerial;lastMode=nextMode;lastNativeEnrichment=nativeEnrichment;lastHostPublication=hostPublication;
  // A successful local update still prevents the dispatcher display-throttle
  // early return. Avoid a second copy and shared seqlock write with no reader.

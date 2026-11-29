@@ -2,10 +2,79 @@
 #include "../source/cooperative_types.h"
 #include "../source/cooperative_plan.h"
 #include "../source/external_planner.h"
+#include "../source/compute_policy.h"
+#include "../source/unit_task_arbiter.h"
 #include <cassert>
 #include <memory>
 #include <iostream>
 using namespace assist;
+namespace runtime_fixture {
+using DWORD=uint32_t;
+static struct {
+ uint32_t flags=AntiTheft,computeApplied=compute::All;
+ uint32_t veteranPercent=200,elitePercent=300,pathTimeout=90,advancedScanHz=10,advancedPriority=0,advancedRangeCells=2;
+ uint32_t magnetronDrop=0,runtimeTracking=0,runtimePlannerMicros=0;
+} settings,*sh=&settings;
+static struct {bool chat=false;int oreQueued,oreDocking,oreIssued,oreYielded;uint32_t oreDelivered,oreUnverified,magnetShots,magnetUnverified;} snap{};
+static uint32_t match=2,planningWorldPublication=0;
+static int indexedFrame=10,slots=0,timingCalls=0;
+static planner::World planningWorld;
+static taskarbiter::FrameArbiter<16> actorFrameArbiter;
+static std::vector<planner::Order> attempts,accepted;
+struct LARGE_INTEGER {int64_t value;};
+static void QueryPerformanceCounter(LARGE_INTEGER* time){time->value=++timingCalls;}
+static void QueryPerformanceFrequency(LARGE_INTEGER* frequency){frequency->value=1;}
+static uint32_t micros(LARGE_INTEGER from,LARGE_INTEGER to,LARGE_INTEGER){return uint32_t(to.value-from.value);}
+static DWORD sampleClock(decltype(sh)){return planningWorld.tick;}
+template<class T>static T get(uint32_t){return T(indexedFrame);}
+static bool commandRosterReady(){return true;}
+static int planningRoom(int){return slots;}
+static int outgoingRoom(){return slots;}
+static int admitPlannerOrder(const planner::Order&order,uint32_t,uint32_t sourceMatch,uint32_t tick){
+ assert(sourceMatch==match&&tick==planningWorld.tick);
+ attempts.push_back(order);
+ if(!slots||!actorFrameArbiter.record(order.unit,order.token,taskarbiter::Owner::Combat))return 0;
+ --slots;accepted.push_back(order);return 1;
+}
+#include "../source/runtime_planner_bridge.h"
+
+static void setup(){
+ resetRuntimePlanner();actorFrameArbiter.clear();attempts.clear();accepted.clear();timingCalls=0;
+ auto&w=planningWorld;w.frame=indexedFrame;w.match=match;w.tick=1000;w.count=3;
+ for(int i=0;i<2;++i){auto&a=w.actors[i];a={};a.id=100+i;a.sourcePointer=0x20000+0x1000*i;
+  a.kind=3;a.flags=planner::Own|planner::PointDefense;a.x=a.y=50*256;a.range=10*256;
+  a.weapons[0].flags=planner::GroundWeapon;a.weapons[0].range=a.range;a.weapons[0].armorMask=1;}
+ auto&e=w.actors[2];e={};e.id=600;e.kind=1;e.flags=planner::Enemy|planner::Saboteur;e.x=51*256;e.y=50*256;
+ ++planningWorldPublication;
+}
+static void tick(){runtimePlanningTick(0x34000,indexedFrame,planningWorld.tick);}
+static void checkDelivery(){
+ setup();slots=1;tick();
+ assert(attempts.size()==2&&accepted.size()==1&&timingCalls==2);
+ const uint32_t pendingID=attempts.back().unit;
+ for(int i=0;i<20;++i)tick();
+ assert(attempts.size()==2&&timingCalls==2);
+ slots=1;tick();
+ assert(accepted.size()==2&&attempts.size()==3&&accepted.back().unit==pendingID&&timingCalls==2);
+ slots=1;tick();
+ assert(attempts.size()==3&&timingCalls==2);
+
+ setup();slots=0;tick();
+ assert(attempts.size()==2&&accepted.empty());
+ planningWorld.actors[0].id=200;planningWorld.actors[0].sourcePointer=0x42000;
+ planningWorld.actors[1].id=201;planningWorld.actors[1].sourcePointer=0x43000;
+ ++planningWorldPublication;slots=2;tick();
+ assert(attempts.size()==4&&accepted.size()==2&&timingCalls==4);
+ assert(accepted[0].unit>=200&&accepted[1].unit>=200);
+ assert(accepted[0].unitPointer>=0x42000&&accepted[1].unitPointer>=0x42000);
+
+ setup();slots=2;actorFrameArbiter.begin(match,indexedFrame);
+ assert(actorFrameArbiter.record(100,0,taskarbiter::Owner::Generic));
+ tick();assert(attempts.size()==2&&accepted.size()==1&&accepted[0].unit==101);
+ for(int i=0;i<20;++i)tick();
+ assert(attempts.size()==2&&accepted.size()==1&&timingCalls==2);
+}
+}
 int main(){
  using namespace freshness;
  // 800+ FPS must not turn a 15 ms old worker result into an invalid input.
@@ -42,5 +111,7 @@ int main(){
  air.units.push_back({{1,0},1,0,0,1});air.targets.push_back({99,10,0,0,0,0,{1,2,1},1});air.compatible={1};
  assert(cooperative::allocate(air).empty());air.targets[0].quota.maximum=2;
  assert(cooperative::allocate(air).size()==1);
+ runtime_fixture::checkDelivery();
  std::cout<<"PASS no source-age/frame deadlines; epoch/ordering/clock-wrap boundaries; 512-source retry excludes handled prefix; same-frame planner expiration\n";
+ std::cout<<"PASS Runtime replans only for new input and retries only deferred proposals\n";
 }

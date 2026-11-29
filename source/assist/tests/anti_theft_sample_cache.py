@@ -5,7 +5,7 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
-from tactical_frame_sampling import function
+from tactical_frame_sampling import function, production
 
 
 def sha(path):
@@ -21,18 +21,15 @@ def main():
     p.add_argument('--after-only',action='store_true')
     a=p.parse_args();here=Path(__file__).resolve().parent;src=here.parent/'source';root=here.parents[2];out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
     fixture=(here/'tactical_frame_sampling.cpp').read_text().split('#include "tactical_frame_production.h"')[0]
-    fixture=fixture.replace('#include "sample_scope_production.h"','static bool countWork=false;static uint64_t sampleReads=0,buildingChecks=0;\nstatic std::function<void(uint32_t,size_t)> readMutation;\n#include "sample_scope_production.h"')
+    fixture=fixture.replace('#include "sample_scope_production.h"','static bool countWork=false;static uint64_t sampleReads=0,buildingChecks=0,typeReads=0;\nstatic std::function<void(uint32_t,size_t)> readMutation;\n#include "sample_scope_production.h"')
+    fixture=fixture.replace(' ++liveReads;', ' ++liveReads;if(countWork&&(at&4095)==0x24&&n==23)++typeReads;', 1)
     features=(src/'feature_type_bridge.h').read_text().split('static bool featureTypeAllowed(')[0]
     fixture=fixture.replace('static featuretypes::Config featureConfig{};\nstatic bool refreshFeatureTypes(){return true;}static long featureConfigRevision=0;',
                             'static void MemoryBarrier();\n'+features)
-    fixture=fixture.replace('static bool antiTheftBuilding(uint32_t){return false;}static bool antiTheftThreat(uint32_t,uint32_t){return false;}',
-        '#define antiTheftBuilding actualAntiTheftBuilding\n#include "anti_theft_bridge.h"\n#undef antiTheftBuilding\nstatic bool antiTheftBuilding(uint32_t p){if(countWork)++buildingChecks;return actualAntiTheftBuilding(p);}')
-    scope=(src/'world_frame_runtime.h').read_text()
-    scope=('static worldframe::DemandLeases runtimeDemandLeases;\n'
-           'static bool worldFrameBoundaryOnly=false,runtimeDirectActions=false;\n'
-           'static void rememberMissingWorldSpan(uint32_t,size_t){}\n')+'\n'.join(
-        function(scope,s)+(';' if s.startswith('class ') else '')
-        for s in ('static void requestWorldRange(', 'static bool readWorldSample(', 'class SampleReadScope', 'class ObservationReadScope'))
+    fixture=fixture.replace('static bool antiTheftBuilding(uint32_t,bool=false){return false;}static bool antiTheftThreat(uint32_t,uint32_t){return false;}',
+        '#define antiTheftBuilding actualAntiTheftBuilding\n#include "anti_theft_bridge.h"\n#undef antiTheftBuilding\nstatic bool antiTheftBuilding(uint32_t p,bool reuseType=false){if(countWork)++buildingChecks;return actualAntiTheftBuilding(p,reuseType);}')
+    _,scope,roster,_=production()
+    (out/'native_roster_production.h').write_text(roster)
     scope=scope.replace('static bool readWorldSample(', 'static bool readWorldSampleRaw(')
     scope+='\nstatic bool readWorldSample(uint32_t at,void*out,size_t n){if(countWork)++sampleReads;const bool ok=readWorldSampleRaw(at,out,n);if(readMutation){auto mutation=readMutation;mutation(at,n);}return ok;}\n'
     (out/'sample_scope_production.h').write_text(scope)
@@ -54,7 +51,7 @@ def main():
         parts += [function(raw,s) for s in ('static bool minerDefenseMiner(', 'static bool minerDefenseDock(')]
         parts+=['static bool dodgeOwns(uint32_t){return false;}\n#include "combat_query_bridge.h"\n#include "combat_probe_bridge.h"\n#include "planner_world_copy.h"']
         if name=='current':parts+=['#include "anti_theft_sample_bridge.h"']
-        parts+=['static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial;',function(orders,'static bool publishPlanningWorld(')]
+        parts+=['static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial,planningWorldPublication;',function(orders,'static bool publishPlanningWorld(')]
         route='\n\n'.join(parts)+'\n';(directory/'production.h').write_text(route)
         cpp=directory/'fixture.cpp';cpp.write_text(fixture+'\n#include "production.h"\n#include "anti_theft_sample_cache.cpp"\n')
         exe=directory/'check'

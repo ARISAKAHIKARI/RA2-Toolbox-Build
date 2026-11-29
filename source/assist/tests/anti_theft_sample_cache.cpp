@@ -142,9 +142,25 @@ static void nativeWitness(){
  check(publishPlanningWorld(lastHouse,snap.frame,clockNow)&&planningWorld.count==1&&planningWorld.actors[0].id==100,"same-frame defender discovery after absence");
  runtimeDirectActions=false;
 }
+static void nativeTypeReuse(){
+ auto list=buildings(256);runtimeDirectActions=true;
+ countWork=true;typeReads=0;buildingChecks=0;
+ for(int n=0;n<20;++n)check(!publishPlanningWorld(lastHouse,snap.frame,clockNow),"ordinary buildings do not activate defense");
+ check(buildingChecks==5120&&typeReads==1,"negative discovery must reuse the completed type verdict across all visits");
+ countWork=false;
+ const uint32_t turret=type("NALASR");set<uint32_t>(list.back()+0x520,turret);
+ denyLivePage=true;missingPage=turret&~4095u;
+ check(!publishPlanningWorld(lastHouse,snap.frame,clockNow),"unread type cannot activate a defender");
+ missingPage=0;denyLivePage=false;
+ check(publishPlanningWorld(lastHouse,snap.frame,clockNow)&&planningWorld.count==1&&planningWorld.actors[0].id==355,
+       "failed type read must retry and a same-frame type change must be recognized");
+ filter("NACNST");
+ check(publishPlanningWorld(lastHouse,snap.frame,clockNow)&&planningWorld.count==255,"native type verdict must follow the current filter revision");
+ runtimeDirectActions=false;
+}
 #endif
 int main(){sh=new Shared{};benchmark(0,false);benchmark(256,false);benchmark(1024,false);benchmark(1024,true);
 #if !ANTI_THEFT_BASELINE
- identityCases();sourceFailures();positiveAndProjection();sameFrameChanges();configFailures();nativeWitness();
+ identityCases();sourceFailures();positiveAndProjection();sameFrameChanges();configFailures();nativeWitness();nativeTypeReuse();
 #endif
  std::printf("RESULT {\"checks\":%u,\"scenarios\":%u,\"failures\":0}\n",checks,scenarios);delete sh;}
