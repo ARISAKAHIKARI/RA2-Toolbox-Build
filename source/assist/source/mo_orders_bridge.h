@@ -192,6 +192,13 @@ static int moPendingEntry(const MoActor&a,const MoTarget&t,const external::Entry
  // needs the existing exact ignore-ID query.
  if(clickView.entryDestination(a.pointer)==t.pointer)return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
  for(const auto&row:entryReservationIndex.actorRange(entryReservations,entryReservationCount,a.id))if(entryReservations[row.row].id==a.id&&entryReservations[row.row].target==t.id)return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
+ // AutoLoad uses the same seats. Replacing this actor's own pending
+ // reservation must use the exact ignore-ID calculation as well.
+ for(const auto&row:loadLedger.actorRows(a.id)){
+  const auto&r=loadLedger.records[row.row];
+  if(r.id==a.id&&r.vehicleID==t.id&&r.vehicle==t.pointer)
+   return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
+ }
  return t.pending;
 }
 static bool moAssign(int actor,int target,bool commit,moorders::PairMissionCache&missions,int*missionOut=nullptr){

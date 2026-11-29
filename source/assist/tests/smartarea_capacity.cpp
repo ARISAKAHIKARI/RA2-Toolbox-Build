@@ -134,6 +134,17 @@ int main(){
  entryReservationIndex.invalidate();
  entryReservations[0]={50,900,typeOf(targetA,3),1,clockValue,1};
  check(entryReserved(targetA,0,lastHouse)==1);
+ // Replacing an actor's own AutoLoad reservation may use that seat;
+ // another actor's reservation must still consume it during planning.
+ start(2,1,0);
+ loading::Reservation ownPending{actorAt(0),100,targetA,900,1,snap.frame};
+ ownPending.manualToken=0;check(loadLedger.add(ownPending));
+ MoActor ownActor{};ownActor.id=100;ownActor.pointer=actorAt(0);
+ MoActor otherActor{};otherActor.id=101;otherActor.pointer=actorAt(1);
+ MoTarget ownTarget{};ownTarget.id=900;ownTarget.pointer=targetA;ownTarget.pending=1;
+ const auto ownCapacity=clickView.capacity(targetA);
+ check(moPendingEntry(ownActor,ownTarget,ownCapacity)==0);
+ check(moPendingEntry(otherActor,ownTarget,ownCapacity)==1);
  // Reverse direction: a cooperative queued Enter consumes AutoLoad's
  // pending capacity until the engine's destination is visible.
  start(1,2,0);actor(loadingActor,50,1,1);actors.push_back(loadingActor);

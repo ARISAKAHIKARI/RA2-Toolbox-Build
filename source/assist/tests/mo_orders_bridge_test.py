@@ -60,6 +60,7 @@ static struct EntryView{
 struct EnterReservation{uint32_t id,target,type,token;DWORD queuedAt;int slots;};
 static EnterReservation entryReservations[cooperative::MaxSources];static int entryReservationCount=0;
 static loading::EntryReservationRows<cooperative::MaxSources> entryReservationIndex;
+static loading::Ledger<> loadLedger;
 static int entryReserved(uint32_t,uint32_t,uint32_t,bool* =nullptr,const external::EntryCapacity* =nullptr){return 0;}
 static bool IsWindow(HWND h){return h==1;}static int posted=0;static bool PostMessageW(HWND,UINT,WPARAM,LPARAM){++posted;return true;}
 struct ObservationReadScope {
