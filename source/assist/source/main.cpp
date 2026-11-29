@@ -22,6 +22,8 @@
 #include <psapi.h>
 #include <algorithm>
 #include <atomic>
+#include <future>
+#include <chrono>
 #include <string>
 #include <vector>
 #include <memory>
@@ -1651,8 +1653,8 @@ static void logDiscovery(const external::discovery::Scan&scan,DWORD openError,DW
  critical(L"game-discovery attempt="+std::to_wstring(attachAttempts)+L" hostEnabled="+std::to_wstring(enabled)+
   L" scanMs="+std::to_wstring(elapsed)+L" "+summary);
 }
-static bool attach(){
- ++attachAttempts;const DWORD scanStarted=GetTickCount();const auto scan=external::discovery::scan();const DWORD scanMs=GetTickCount()-scanStarted;
+static bool attach(const external::discovery::Scan&scan,DWORD scanMs,uint64_t expectedCreation){
+ ++attachAttempts;
  if(!scan.best.pid){
   logDiscovery(scan,0,scanMs);
   if(scan.snapshotError)setStatus(L"进程快照失败，Win32="+std::to_wstring(scan.snapshotError));
@@ -1666,6 +1668,11 @@ static bool attach(){
   setStatus(L"找到游戏进程，但只读连接失败 (Win32="+std::to_wstring(code)+L")");
   diag(L"external OpenProcess failed pid="+std::to_wstring(c.pid)+L" error="+std::to_wstring(code));return false;
  }
+ // A result from the discovery worker is only a candidate, not a lease.
+ // Check birth identity again after opening, before accepting its PID.
+ {const auto opened=externalReader.connectionIdentity();FILETIME created{},exited{},kernel{},user{};
+  if(!expectedCreation||!opened||!externalReader.alive()||!GetProcessTimes(opened->handle,&created,&exited,&kernel,&user)||
+     ((uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime)!=expectedCreation){externalReader.close();logDiscovery(scan,ERROR_NOT_FOUND,scanMs);return false;}}
  if(scan.explicitSelection){
   const auto selected=external::targetselection::current();const auto opened=externalReader.connectionIdentity();
   FILETIME created{},exited{},kernel{},user{};
@@ -1688,6 +1695,32 @@ static bool attach(){
  if(!gameProcess)gameProcess=OpenProcess(SYNCHRONIZE,FALSE,pid); // Liveness still works when exit-code query access is denied.
  setStatus(L"已连接只读 PID "+std::to_wstring(pid)+
   (game?L"，正在校验内存布局…":L"，尚无可用窗口；控制功能保持关闭"));return true;
+}
+// Single-flight automatic process discovery. Never enumerate system processes
+// or read candidate EXEs in the UI/control tick when no game is connected.
+// Policy changes and explicit reconnects retire outstanding results. A worker
+// publishes only immutable discovery metadata; attachment remains UI-owned.
+struct AutoDiscoveryResult {external::discovery::Scan scan;DWORD elapsed=0,finished=0;uint64_t policy=0,generation=0,creation=0;};
+static std::future<AutoDiscoveryResult> automaticDiscovery;
+static uint64_t automaticDiscoveryGeneration=0;
+static void pollAutomaticDiscovery(DWORD now){
+ if(automaticDiscovery.valid()){
+  if(automaticDiscovery.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
+  try{auto result=automaticDiscovery.get();
+   if(!pid&&!game&&result.policy==external::targetselection::revision()&&result.generation==automaticDiscoveryGeneration&&DWORD(now-result.finished)<5000){
+    attach(result.scan,result.elapsed,result.creation);return;
+   }
+  }catch(...){diag(L"automatic discovery worker failed");}
+ }
+ if(DWORD(now-lastFind)<2000)return;
+ lastFind=now;const auto generation=automaticDiscoveryGeneration;const auto policy=external::targetselection::revision();
+ try{automaticDiscovery=std::async(std::launch::async,[generation,policy]{
+  AutoDiscoveryResult result;result.generation=generation;result.policy=policy;const DWORD started=GetTickCount();
+  result.scan=external::discovery::scan();
+  if(result.scan.best.pid){HANDLE p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,result.scan.best.pid);
+   if(p){FILETIME created{},exited{},kernel{},user{};if(GetProcessTimes(p,&created,&exited,&kernel,&user))result.creation=(uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime;CloseHandle(p);}}
+  result.finished=GetTickCount();result.elapsed=result.finished-started;return result;
+ });}catch(...){diag(L"automatic discovery worker could not start");}
 }
 static EnemyRasterKey enemyRasterKey(const external::enemies::Marker&m){return {m.type,m.owner,m.quantity};}
 static uint32_t statusOptions(){return (extra.parasiteMarker?external::status::Parasite:0)|(extra.crateBuffMarkers?external::status::CrateBuffs:0);}
@@ -2944,7 +2977,7 @@ static void requestGameReconnect(){
   commandQueue.clear();hotkeyPending.clear();pointerMatches.clear();sentAt=0;inFlightMatch=0;
   resetConstruction();resetAirPath();releaseBridge();
  }
- lastFind=now-2000;lastProcessCheck=now-250;
+ ++automaticDiscoveryGeneration;lastFind=now-2000;lastProcessCheck=now-250;
  if(!shared){bridgeBlocked=false;bridgeAttempts=0;bridgeRetryAt=0;bridgeFailure.clear();}
  registerKeys(); // Also re-arm the physical-key fallback on an existing connection.
  if(shared&&!commandFresh(now))gameinput::repair(hook);
@@ -3052,7 +3085,7 @@ static void tick(){
     return;
    }
   }
-  if(DWORD(now-lastFind)>=2000){lastFind=now;attach();}
+  pollAutomaticDiscovery(now);
   return;
  }
  if(diagEnabled)hostFeatureDiag.begin(GetTickCount(),snap.match,snap.frame);else hostFeatureDiag.stop();
