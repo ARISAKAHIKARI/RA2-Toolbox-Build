@@ -164,7 +164,7 @@ static bool startPickupRally(uint32_t house,loading::Reservation&r,const loading
  const bool sent=cell&&pickupMove(house,r.vehicleID,r.vehicle,r.vehicleManual,key);
  // The budget and start time apply to the carrier and its whole group,
  // including passengers visited in later frames or later in the ledger.
- for(int n=0;n<loadLedger.count;++n){auto&job=loadLedger.records[n];
+ for(const auto&row:loadLedger.targetRows(r.vehicleID)){auto&job=loadLedger.records[row.row];
   if(job.meeting!=key||job.vehicleID!=r.vehicleID)continue;
   if(sent){job.meetingAddress=cell;job.meetingAt=now;}
   else if(!cell)job.meeting=0;
@@ -576,12 +576,12 @@ static void cancelLoadingJobs(uint32_t p){
  }
 }
 static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
- FaultPhase phase(runtimefault::LoadRetry);loadQueryFailed=false;const DWORD now=sampleClock(sh);
  static loading::RetryCompletion processed[2];
  const int lane=candidateOnly?1:0;
  if(!loadLedger.count)return;
  if(processed[lane].matches(match,frame,loadLedger.revision)||
     (candidateOnly&&processed[0].matches(match,frame,loadLedger.revision)))return;
+ FaultPhase phase(runtimefault::LoadRetry);loadQueryFailed=false;const DWORD now=sampleClock(sh);
  bool complete=true;
  if(!loadInterfaces()){
   // Missing gateway evidence is UNKNOWN. Keep same selected UID/manual token.
