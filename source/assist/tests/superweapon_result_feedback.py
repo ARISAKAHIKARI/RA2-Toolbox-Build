@@ -123,7 +123,7 @@ static bool submitConstructed(const intent::Event&e){if(!queueOK)return false;++
 static void recordReceipt(const gateway::Receipt&){}
 static unsigned rejected=0;
 // Production snap.commandRejected is represented by a reference member below.
-struct FullSnapshot:Snapshot{unsigned&commandRejected=rejected;};
+struct FullSnapshot:Snapshot{unsigned&commandRejected=rejected;int unloadPending=0,unloadIssued=0;};
 #define snap fullSnapshot
 static FullSnapshot fullSnapshot;
 static void MemoryBarrier(){}static DWORD GetTickCount(){return 100;}

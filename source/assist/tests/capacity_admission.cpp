@@ -11,6 +11,7 @@
 #include "../source/unload_admission.h"
 #include "../source/variant_keys.h"
 #include "../source/type_hotkey.h"
+#include "../source/object_index.h"
 using namespace assist;using DWORD=uint32_t;
 constexpr uint32_t SmartUnloadOrders=1;
 struct Shared{uint32_t flags=SmartUnloadOrders;}shared,*sh=&shared;
@@ -23,7 +24,7 @@ static unloadadmission::Queue queuedUnload;
 struct RecentPassenger{uint32_t p,id,carrier,carrierID,carrierType,token,tick;int frame;};
 static RecentPassenger recentPassengers[nativeorders::MaxPassengers];static int recentPassengerCount;
 static RecentPassenger frozenUnloadPassengers[nativeorders::MaxPassengers];static int frozenUnloadCount;
-struct UnloadPassenger{uint32_t job,p,id,carrier,carrierID,carrierType;int frame;uint32_t manualToken;};
+struct UnloadPassenger{uint32_t job,p,id,carrier,carrierID,carrierType;int frame;uint32_t manualToken;int mode;};
 static UnloadPassenger unloadPassengers[nativeorders::MaxPassengers];static int unloadCount;static uint32_t unloadJobSerial;
 static void finishUnloadFollowup(const UnloadPassenger&,int){}
 static int indexedFrame=-1;
@@ -41,6 +42,9 @@ struct SampleReadScope {
 static bool sampleRoster(uint32_t address,Vec&out){out=vec(address);return out.count>=0;}
 
 template<class T>static T get(uint32_t p){return T(memory[p]);}
+#define ASSIST_FIXTURE_ROSTER_READER
+#include "../source/tactical_frame_read.h"
+#undef ASSIST_FIXTURE_ROSTER_READER
 static uint32_t unreadableField=0,invalidateOnUnselect=0;
 static bool read(uint32_t p,void*out,size_t size){
  if(unreadableField&&p==unreadableField)return false;

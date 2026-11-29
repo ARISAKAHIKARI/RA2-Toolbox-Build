@@ -55,7 +55,12 @@ idle=bridge.split("const bool idleWithoutGraph=",1)[1].split(";",1)[0]
 assert "nativeCatalogue" not in idle
 for condition in ("noCommandWork", "sh->externalDisplay", "!graphCatalogueDue", "worldDemand==uint32_t(worldframe::Base)", "!hostDemand", "runtimeWorldDemands.empty()", "!runtimeDemandOverflow"):
     assert condition in idle
-assert "else if(!idleWithoutGraph&&(sharedWorldWanted||frameDue||cmd||resultsDue||fastDue||newMatch||hostFrameCaptureWanted(now)))" in bridge
+# A physical gesture can admit sampling before the next scheduled pulse.
+capture_reasons=bridge.split("else if(!idleWithoutGraph&&(",1)[1].split(")){",1)[0].split("||")
+assert all(reason in capture_reasons for reason in (
+    "sharedWorldWanted", "frameDue", "inputEdgeWork", "cmd", "resultsDue",
+    "fastDue", "newMatch", "hostFrameCaptureWanted(now)",
+))
 assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);" in bridge
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 direct_admission=bridge.split("const uint32_t directGraphBlockers=",1)[1].split(";",1)[0]
@@ -76,7 +81,7 @@ assert "scrollRefreshHz" not in graph_jobs and "scrollRefreshActive" not in grap
 assert "moOrdersNeedWorldSample()" in graph_jobs
 assert "loadCalculationPending" not in graph_jobs and "ownground::job.pending" not in graph_jobs
 no_command_work=bridge.split("const bool noCommandWork=",1)[1].split(";",1)[0]
-assert all(job in no_command_work for job in ("!loadCalculationPending","!ownground::job.pending","!moOrdersPending()"))
+assert all(job in no_command_work for job in ("!inputEdgeWork","!loadCalculationPending","!ownground::job.pending","!moOrdersPending()"))
 assert "commandsampling::directInput(sh->command)" in bridge and "commandsampling::directInput(c)" in bridge
 assert "graphBlock(graphCatalogueDue,capturepolicy::DueCatalogue)" in direct_admission
 assert "hostDemand!=uint32_t(worldframe::Base|worldframe::HostDisplayOnly)" in direct_admission

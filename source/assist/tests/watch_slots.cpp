@@ -46,8 +46,8 @@ int main(int argc,char**argv){
   auto uncertain=captured;auto unavailable=[&](uint32_t p,void*out,size_t n){return p!=a.pointer+offset&&read(p,out,n);};
   follow(unavailable,uncertain);assert(uncertain.target==a&&uncertain.members==captured.members);
  }
- put(a.pointer+0x90,uint8_t(0));auto offMap=captured;follow(read,offMap);assert(offMap.target==a);
- put(a.pointer+0x74,uint8_t(0));follow(read,offMap);assert(offMap.target==b); // confirmed dead, even when also off-map
+ put(a.pointer+0x74,uint8_t(0));auto offMap=captured;follow(read,offMap);assert(offMap.target==a);
+ put(a.pointer+0x90,uint8_t(0));follow(read,offMap);assert(offMap.target==b); // confirmed dead, even when also off-map
  put(a.pointer+0x74,uint8_t(1));put(a.pointer+0x90,uint8_t(1));
  uint32_t keys[3]={87,86,87};Track slots[3];int slot=-1;
  assert(firstBinding(keys,0)&&firstBinding(keys,1)&&!firstBinding(keys,2));
