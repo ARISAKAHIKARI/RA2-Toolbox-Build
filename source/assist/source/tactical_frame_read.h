@@ -17,6 +17,8 @@ static NativeRosterView nativeRosterView(const Vec&,NativeRosterGroup=NativeRost
 static const NativeRosterBasic* nativeRosterBasic(const NativeRosterView&,int,uint32_t){return nullptr;}
 static NativePassengerView nativePassengerView(const Vec&,bool=false){return {};}
 static bool nativeObservedTypeCapacity(uint32_t,int&){return false;}
+static bool nativeObservedPassengerSize(uint32_t,double&){return false;}
+static bool nativeObservedPassengerLimit(uint32_t,double&){return false;}
 #endif
 static uint32_t rosterPointer(const NativeRosterView& view,const Vec& roster,int ordinal){
  return view?view.pointers[view.ordinal(ordinal)]:item(roster,ordinal);

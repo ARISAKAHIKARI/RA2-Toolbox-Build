@@ -177,6 +177,7 @@ static ManualVersions manualVersions;static ObjectIndexView worldObjects;static 
 static NativeRosterDirectory nativeRosterDirectory;
 static NativePassengerDirectory nativePassengerDirectory;
 static loading::ObservationTypeValues<int> nativeBoardingCapacities;
+static loading::ObservationTypeValues<double> nativePassengerSizes,nativePassengerLimits;
 extern "C" void AssistInvalidateNativeRosterObservation(){nativeRosterDirectory.invalidateObservation();}
 // Reuse the mandatory world-index traversal for global magnetron discovery.
 // Input and planning still revalidate identities and native eligibility.
@@ -370,6 +371,16 @@ static bool nativeObservedTypeCapacity(uint32_t type,int&out){
  if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
  return nativeBoardingCapacities.read(nativeRosterDirectory.observationEpoch(),type,out,
   [](uint32_t t,int&value){return t>=0x10000&&readLiveWorld(t+0x5E0,&value,sizeof value);});
+}
+static bool nativeObservedPassengerSize(uint32_t type,double&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
+ return nativePassengerSizes.read(nativeRosterDirectory.observationEpoch(),type,out,
+  [](uint32_t t,double&value){return t>=0x10000&&readLiveWorld(t+0x380,&value,sizeof value);});
+}
+static bool nativeObservedPassengerLimit(uint32_t type,double&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
+ return nativePassengerLimits.read(nativeRosterDirectory.observationEpoch(),type,out,
+  [](uint32_t t,double&value){return t>=0x10000&&readLiveWorld(t+0x388,&value,sizeof value);});
 }
 // tactical_frame_read.h supplies a no-directory fallback for standalone fixtures.
 #define ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE 1

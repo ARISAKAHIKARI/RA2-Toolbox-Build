@@ -354,14 +354,24 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  loadPickupCount=loadFactCount=0;loadVehicleOnly=false;
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
  const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
- TypeValueCache<int> typeCapacities,passengerSizes;
- TypeValueCache<double> typeLimits;
- const auto capacityOf=[&](uint32_t type){return typeCapacities.get(type,[](uint32_t t){
-  int capacity=0;if(nativeObservedTypeCapacity(t,capacity))return capacity;
-  return get<int>(t+0x5E0);
- });};
- const auto sizeOf=[&](uint32_t type){return passengerSizes.get(type,[](uint32_t t){return slots(get<double>(t+0x380));});};
- const auto limitOf=[&](uint32_t type){return typeLimits.get(type,[](uint32_t t){return get<double>(t+0x388);});};
+ TypeValueCache<int> typeCapacities;
+ TypeValueCache<double> passengerSizes,typeLimits;
+ bool typeFactsComplete=true;
+ const auto capacityOf=[&](uint32_t type){
+  int value=0;typeFactsComplete&=typeCapacities.checked(type,value,[](uint32_t t,int&v){
+   return nativeObservedTypeCapacity(t,v)||read(t+0x5E0,&v,sizeof v);
+  });return value;
+ };
+ const auto sizeOf=[&](uint32_t type){
+  double value=0;typeFactsComplete&=passengerSizes.checked(type,value,[](uint32_t t,double&v){
+   return nativeObservedPassengerSize(t,v)||read(t+0x380,&v,sizeof v);
+  });return slots(value);
+ };
+ const auto limitOf=[&](uint32_t type){
+  double value=0;typeFactsComplete&=typeLimits.checked(type,value,[](uint32_t t,double&v){
+   return nativeObservedPassengerLimit(t,v)||read(t+0x388,&v,sizeof v);
+  });return value;
+ };
  // Both projections use the same native observation. submitLoading still
  // computes current capacity and validates the live actors before sending.
  const auto observedLoading=[&](const NativeRosterView&view,int n,uint32_t p,int expected)->bool{
@@ -433,7 +443,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   const uint32_t p=selected[n];const int k=p?kind(p):-1;
   if((k==1||k==2)&&loadingObject(p,house,k))passengerFact(p,k,loadSelection[n].token,loadSelectionFacts[loadFactCount++],{},-1);
  }
- if(!in.nv)return true;
+ if(!in.nv)return typeFactsComplete;
  const VehicleLookup byPointer(in.vehicles,in.nv),byID(in.vehicles,in.nv,true);
  // The original incoming roster is shared with every other collector; this
  // capacity observation is independent of the later live submit revalidation.
@@ -472,7 +482,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  for(int j=0;j<in.nv;++j){int pending=pendingSeats[j];
   if(pending>0){in.vehicles[j].reserved+=pending;++in.vehicles[j].passengers;}
  }
- return true;
+ return typeFactsComplete;
  };
  if(runtimeDirectActions)return collect();
  ObservationReadScope frameRead;return frameRead&&collect()&&frameRead.complete();

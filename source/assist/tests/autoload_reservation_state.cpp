@@ -181,6 +181,11 @@ int main(){
   loading::TypeValueCache<int,1> nextPass;
   test(nextPass.get(22,reader)==22&&reads==4,"new observation reads type again");
   test(!cache.lookup(0,value),"null type is never cached");
+  loading::TypeValueCache<int,2> checked;bool readable=false;value=-1;
+  auto checkedReader=[&](uint32_t,int&v){++reads;v=0;return readable;};
+  test(!checked.checked(22,value,checkedReader)&&value==-1,"failed local type read leaves output unchanged");
+  readable=true;test(checked.checked(22,value,checkedReader)&&value==0&&reads==6,"failed read retries; valid zero cached");
+  test(checked.checked(22,value,checkedReader)&&reads==6,"valid zero is reused");
  }
  {loading::ObservationTypeValues<int,2> shared;int reads=0,out=-1;bool ready=false;
   auto reader=[&](uint32_t type,int&value){++reads;if(!ready)return false;value=int(type+reads);return true;};

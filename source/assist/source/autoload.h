@@ -40,6 +40,12 @@ public:
   out=s.value;return true;
  }
  void store(uint32_t type,const T&value){if(type)slots_[index(type)]={type,value};}
+ template<class Read> bool checked(uint32_t type,T&out,Read reader){
+  if(lookup(type,out))return true;
+  T value{};
+  if(!type||!reader(type,value))return false;
+  store(type,value);out=value;return true;
+ }
  template<class Read> T get(uint32_t type,Read read){T value{};if(!lookup(type,value)){value=read(type);store(type,value);}return value;}
 };
 // Checked TypeClass facts shared only inside a verified native observation.
