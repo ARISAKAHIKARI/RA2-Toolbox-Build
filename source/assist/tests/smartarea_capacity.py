@@ -88,7 +88,7 @@ static bool sampleRoster(uint32_t at,Vec&out){if(at!=0xA8EC78)return false;++ros
 #include "tactical_frame_read.h"
 #undef ASSIST_FIXTURE_ROSTER_READER
 '''
- text=text.replace(block(text,'static int entryReserved('),native_roster+'\n'+block(coop,'static bool cooperativePendingActor(')+'\n'+block(coop,'static int cooperativePendingSlots(')+'\n'+block(coop,'static bool buildEntryPlanningIndex(')+'\n'+block(coop,'static const NativeEntryPlanningIndex* sharedEntryPlanningIndex(')+'\n#define ASSIST_ENTRY_PLANNING_BATCH 1\n'+block(coop,'static int entryReserved('))
+ text=text.replace(block(text,'static int entryReserved('),native_roster+'\n'+block(coop,'static bool cooperativePendingActor(')+'\n'+block(coop,'static void cooperativePendingSlotsBatch(')+'\n'+block(coop,'static bool buildEntryPlanningIndex(')+'\n'+block(coop,'static const NativeEntryPlanningIndex* sharedEntryPlanningIndex(')+'\n'+block(coop,'static int entryReserved('))
  text=text.replace('#include "mo_orders_bridge.h"','#include '+json.dumps(str(orders)))
  text=text.replace('static int checks=0;static void check(bool b){++checks;assert(b);}', 'static int checks=0;static void checkAt(bool b,int line,const char*expression){++checks;if(!b){std::fprintf(stderr,"check %d line %d failed: %s\\n",checks,line,expression);std::abort();}}\n#define check(x) checkAt(bool(x),__LINE__,#x)')
  return text+'\n'+((HERE/'smartarea_capacity.cpp').read_text(encoding='utf-8-sig') if body is None else body)

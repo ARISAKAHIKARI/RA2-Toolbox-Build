@@ -20,9 +20,7 @@ static int targetSlots(const Job&j,uint32_t target,const int* expected=nullptr){
  const int slots=clickView.entrySlots(j.unit.p,capacity);
  if(slots<=0||(expected&&slots!=*expected)||capacity.used<0||int64_t(capacity.used)+slots>capacity.maximum||
     !clickView.entryCompatible(j.unit.p,target,lastHouse,&capacity))return 0;
- // Discovery can reuse the incoming list until the next engine call.
- const auto* planning=expected?nullptr:sharedEntryPlanningIndex(lastHouse);
- const int reserved=entryReserved(target,j.unit.id,lastHouse,nullptr,planning,&capacity);
+ const int reserved=entryReserved(target,j.unit.id,lastHouse,nullptr,&capacity);
  return int64_t(capacity.used)+reserved+slots<=capacity.maximum?slots:0;
 }
 static bool validate(const intent::EventOrder&o){

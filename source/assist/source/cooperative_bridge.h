@@ -16,18 +16,9 @@ static bool collectCooperativeInput(const cooperative::Request&r,const compute::
   char id[24]{};if(!read(type+0x24,id,23))return quotas.defaults;
   for(int i=0;i<quotas.count;++i)if(sameid(id,quotas.entries[i].id))return quotas.entries[i].quota;return quotas.defaults;
  },identities,roster);
- const bool entry=r.mode==cooperative::Enter;
- const auto feature=entry?featuretypes::EnterSource:featuretypes::Aircraft;
- const size_t targets=input.targets.size();
- bool anyAllowed=false;
- if(targets)for(size_t i=0;i<input.units.size();++i){
-  if(featureTypeAllowed(feature,input.units[i].type))anyAllowed=true;
-  else std::fill_n(input.compatible.begin()+i*targets,targets,0);
- }
- if(entry&&anyAllowed)for(size_t j=0;j<targets;++j){
-  if(featureTypeAllowed(featuretypes::EnterTarget,input.targets[j].type))continue;
-  for(size_t i=0;i<input.units.size();++i)input.compatible[i*targets+j]=0;
- }
+ const auto feature=r.mode==cooperative::Enter?featuretypes::EnterSource:featuretypes::Aircraft;
+ cooperative::filterTypes(input,[&](uint32_t type){return featureTypeAllowed(feature,type);},
+  [&](uint32_t type){return featureTypeAllowed(featuretypes::EnterTarget,type);});
  return input;
  };
  if(runtimeDirectActions&&compute::inside(sh->computeApplied,r.mode==cooperative::Enter?compute::Enter:compute::Aircraft)){
@@ -189,19 +180,21 @@ static bool cooperativePendingActor(uint32_t id){
   if(entryReservations[i].id==id&&manualVersions.get(id)==entryReservations[i].token)return true;
  return false;
 }
-static int cooperativePendingSlots(uint32_t targetID,uint32_t targetPointer){
- if(!targetID||!targetPointer||worldByID(targetID)!=targetPointer)return 1024;
- int reserved=0;
+static void cooperativePendingActors(std::unordered_set<uint32_t>&out){
  for(int i=0;i<entryReservationCount;++i){const auto&r=entryReservations[i];
-  if(r.target!=targetID||r.slots<=0||manualVersions.get(r.id)!=r.token)continue;
-  uint32_t actor=worldByID(r.id);
-  if(actor&&(get<uint32_t>(actor+0x11C)==targetPointer||clickView.entryDestination(actor)==targetPointer))continue;
-  reserved+=r.slots;if(reserved>=1024)return 1024;
+  if(manualVersions.get(r.id)==r.token)out.insert(r.id);
  }
- return reserved;
 }
-// A planning scan finds actors already approaching each destination.
-// Admission at the event gateway still uses the independent live path.
+static void cooperativePendingSlotsBatch(const loading::Vehicle*vehicles,int count,int*out){
+ loading::pendingSlotsBatch(vehicles,count,entryReservations,entryReservationCount,out,
+  [](uint32_t id){return worldByID(id);},
+  [](uint32_t id){return manualVersions.get(id);},
+  [](uint32_t id,uint32_t target){uint32_t actor=worldByID(id);
+   return actor&&(get<uint32_t>(actor+0x11C)==target||clickView.entryDestination(actor)==target);
+  });
+}
+// Index incoming candidates within the current native observation. Admission
+// still verifies each relevant actor and counts live seats after the clock.
 static bool buildEntryPlanningIndex(NativeEntryPlanningIndex& index,uint32_t house){
  index.begin(house);
  if(!runtimeDirectActions||!commandRosterReady())return false;
@@ -209,9 +202,15 @@ static bool buildEntryPlanningIndex(NativeEntryPlanningIndex& index,uint32_t hou
  const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
  for(int n=0;n<rosterCount(directory,all);++n){
   const uint32_t p=rosterPointer(directory,all,n);
+  if(!p)continue;
   const auto* actor=nativeRosterBasic(directory,n,BasicClass|BasicOwner);
-  const int k=actor?actor->kind:(p?kind(p):-1);
+  const int k=actor?actor->kind:kind(p);
   if((k!=1&&k!=2)||(actor?actor->owner:get<uint32_t>(p+0x21C))!=house)continue;
+  actor=nativeRosterBasic(directory,n,BasicMissions);
+  int missions[3]{};
+  if(!actor&&!read(p+0xAC,missions,sizeof missions))return false;
+  const auto enters=[](int m){return m==2||m==7||m==9;};
+  if(!enters(actor?actor->mission:missions[0])&&!enters(actor?actor->queued:missions[2]))continue;
   const uint32_t id=get<uint32_t>(p+0x10);
   if(!id)continue;
   const uint32_t target=clickView.entryDestination(p);
@@ -229,9 +228,8 @@ static const NativeEntryPlanningIndex* sharedEntryPlanningIndex(uint32_t house){
  }
  return &index;
 }
-#define ASSIST_ENTRY_PLANNING_BATCH 1
 static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* evidenceReady=nullptr,
- const NativeEntryPlanningIndex* planning=nullptr,const external::EntryCapacity* observed=nullptr){
+ const external::EntryCapacity* observed=nullptr){
  // An incomplete frame is UNKNOWN, not a permanent capacity denial.
  if(evidenceReady)*evidenceReady=false;
  struct Candidate {uint32_t pointer,id;};static Candidate candidates[16384];
@@ -258,10 +256,10 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
    if(runtimeDirectActions){
     if(!directory){const int k=kind(p);if(k!=1&&k!=2)continue;}
     if(get<uint32_t>(p+0x21C)!=house)continue;
-    int mission=0,queued=0;
-    if(read(p+0xAC,&mission,sizeof mission)&&read(p+0xB4,&queued,sizeof queued)){
+    int missions[3]{};
+    if(read(p+0xAC,missions,sizeof missions)){
      const auto entering=[](int m){return m==2||m==7||m==9;};
-     if(!entering(mission)&&!entering(queued))continue;
+     if(!entering(missions[0])&&!entering(missions[2]))continue;
     }
     // The final worldByID check still verifies the live UID.
     const uint32_t id=get<uint32_t>(p+0x10); // address reuse can preserve the roster pointer
@@ -272,7 +270,7 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
   }
   return true;
  };
- if(runtimeDirectActions&&planning&&planning->ready(house)){
+ if(const auto* planning=sharedEntryPlanningIndex(house)){
   const auto range=planning->range(target);
   for(auto member=range.first;member!=range.last;++member){
    if(member->id==ignore)continue;
@@ -411,7 +409,7 @@ static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t ho
     if(!proof||!candidateEntryCapacity(t,p,o.id,house,c,slots,reserved))return -2;
    }else{
     bool capacityEvidence=false;c=clickView.capacity(t);slots=clickView.entrySlots(p,c);
-    reserved=entryReserved(t,o.id,house,&capacityEvidence,nullptr,&c);
+    reserved=entryReserved(t,o.id,house,&capacityEvidence,&c);
     if(!capacityEvidence)return -2;
    }
    valid=featureObjectAllowed(featuretypes::EnterSource,p)&&featureObjectAllowed(featuretypes::EnterTarget,t)&&clickView.entryCompatible(p,t,house,&c);
@@ -464,9 +462,12 @@ static void runtimeCooperativeTick(uint32_t house,int frame,DWORD now){
  const auto&request=sh->cooperativeRequest;
  bool internal=compute::inside(sh->computeApplied,request.mode==cooperative::Enter?compute::Enter:compute::Aircraft);
  const bool newRequest=request.serial!=runtimeCoopRequest.serial;
- if(!internal||!cooperative::valid(request)||request.match!=match||(newRequest&&!freshness::intentAlive(request.tick,now))||get<bool>(0xA8BC60+25)){
+ if(!internal||!cooperative::valid(request)||request.match!=match||request.pointerRequest!=sh->pointer.request||(newRequest&&!freshness::intentAlive(request.tick,now))||get<bool>(0xA8BC60+25)){
   if(runtimeCoopPending)sh->runtimeCoopDone=runtimeCoopRequest.serial;resetRuntimeCooperative();return;
  }
+ // The pointer mailbox adds selected identities across callbacks. Do not
+ // freeze a partial cohort or mark it done before the original input seals.
+ if(sh->pointer.ack!=request.pointerRequest)return;
  if(newRequest){resetRuntimeCooperative();runtimeCoopRequest=request;sh->runtimeCoopAccepted=sh->runtimeCoopRejected=0;runtimeCoopPending=true;}
  if(!runtimeCoopPending)return;
  bool recalc=runtimeCoopOrders.empty()||(cooperative::damageMode(request.mode)&&frame!=runtimeCoopFrame)||!freshness::valid(runtimeCoopRequest.match,match,runtimeCoopTick,runtimeCoopFrame,now,frame,freshness::Cooperative);

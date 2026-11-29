@@ -11,6 +11,7 @@ import argparse, hashlib, json, re, subprocess
 
 FIXTURE = Path(__file__).resolve().parent / 'fixtures/read_only_pre_cooperative/read_only_lifecycle.h'
 FIXTURE_SHA = '8bb040dd7ee9081d1ed0b1fbc09bf36445a173a22e19dd45d9934cb228281d87'
+CHECK_COUNT = 23
 EXPECTED = [
  'FAIL completed old cooperative click must not be replayed after pause/resume',
  'FAIL unconsumed old cooperative click must be cancelled by pause',
@@ -121,6 +122,15 @@ def run(ROOT, OUT, old_header=None):
      sh->cooperativeRequest=freshRequest;sh->cooperativeRequest.serial=6;sh->cooperativeRequest.tick=observedNow;sh->cooperativeRequest.pointerRequest=2;sh->pointer.request=sh->pointer.ack=2;
      runtimeCooperativeTick(0x10000,observedFrame,observedNow);
      check(sh->runtimeCoopDone==6,"new explicit click after resume remains admissible");
+     init();sh->pointer.ack=0;
+     runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     check(!submissions&&!collects&&!sh->runtimeCoopDone,"unsealed pointer batch is not allocated or completed");
+     sh->pointer.ack=1;runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     check(submissions==1&&sh->runtimeCoopDone==5,"sealed batch is consumed exactly once");
+     init();admissionResult=-2;runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     sh->pointer.request=2;admissionResult=1;
+     runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     check(submissions==1&&sh->runtimeCoopDone==5,"superseded pointer batch cannot emit old orders");
      init();admissionResult=-2;runtimeCooperativeTick(0x10000,observedFrame,observedNow);
      check(submissions==1&&sh->runtimeCoopDone==0,"unknown destination capacity must not complete cooperative request");
      check(sh->runtimeCoopRejected==0&&sh->runtimeCoopAccepted==0,"missing page must not become a rejected unit");
@@ -175,7 +185,7 @@ def main():
     current=run(args.root.resolve(),args.out/'current')
     report={'schema':1,'suite':'cooperative_read_only_recovery','scope':current['scope'],
             'current':current,'sources':dict(current['sources'])}
-    report['passed']=current['compile_exit']==0 and current.get('run_exit')==0 and current.get('execution',{}).get('checks')==20 and current['execution']['failures']==0
+    report['passed']=current['compile_exit']==0 and current.get('run_exit')==0 and current.get('execution',{}).get('checks')==CHECK_COUNT and current['execution']['failures']==0
     if args.negative_control:
         data=FIXTURE.read_bytes()
         if hashlib.sha256(data).hexdigest()!=FIXTURE_SHA:
@@ -183,7 +193,7 @@ def main():
         negative=run(args.root.resolve(),args.out/'negative-control',data)
         log=(args.out/'negative-control/run.log').read_text() if negative['compile_exit']==0 else ''
         observed=[line for line in log.splitlines() if line.startswith('FAIL ')]
-        ok=negative['compile_exit']==0 and negative.get('run_exit')==1 and negative.get('execution',{}).get('checks')==20 and negative['execution']['failures']==2 and observed==EXPECTED
+        ok=negative['compile_exit']==0 and negative.get('run_exit')==1 and negative.get('execution',{}).get('checks')==CHECK_COUNT and negative['execution']['failures']==2 and observed==EXPECTED
         report['negative_control']={'passed':ok,'fixture_sha256':FIXTURE_SHA,'fixture_provenance':'Public read-only helper captured before cooperative request retirement was added, 2026-11-09; not a released pre.5 source.', 'expected_failures':EXPECTED,'observed_failures':observed,'result':negative}
         report['sources'][str(FIXTURE.relative_to(args.root.resolve()))]=FIXTURE_SHA
         report['passed']=report['passed'] and ok

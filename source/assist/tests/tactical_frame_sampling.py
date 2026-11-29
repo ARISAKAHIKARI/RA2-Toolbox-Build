@@ -64,7 +64,8 @@ def production():
     add(function(coop, "static void serviceCooperativePlan("))
     load = source["autoload_bridge.h"]
     add(load[load.index("static bool loadCalculationPending;"):load.index("static bool waitForMovingTransport(")])
-    for signature in ("static bool loadingObject(", "static uint32_t incomingVehicle(",
+    for signature in ("static bool loadingObject(", "static int loadingPassengerMobility(",
+                      "static bool loadingPassengerMovable(", "static uint32_t incomingVehicle(",
                       "static loading::Observation loadingObservation(", "static int loadingFilterStatus(",
                       "static loading::ReservationView loadingReservationView(", "static int passengerSlots(",
                       "static bool waitForMovingTransport("):

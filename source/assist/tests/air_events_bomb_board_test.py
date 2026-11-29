@@ -37,8 +37,7 @@ static struct EntryView{
     end=text.index('\n',start)
     text=text[:start]+r'''
 static int fixtureAutoPendingSeats(uint32_t,uint32_t);
-static const NativeEntryPlanningIndex* sharedEntryPlanningIndex(uint32_t){return nullptr;}
-static int entryReserved(uint32_t target,uint32_t ignore,uint32_t,bool* =nullptr,const NativeEntryPlanningIndex* =nullptr,const external::EntryCapacity* =nullptr){
+static int entryReserved(uint32_t target,uint32_t ignore,uint32_t,bool* =nullptr,const external::EntryCapacity* =nullptr){
  int n=0;
  for(int i=0;i<entryReservationCount;++i){auto&r=entryReservations[i];if(r.id!=ignore&&r.target==get<uint32_t>(target+0x10))n+=r.slots;}
  return n+fixtureAutoPendingSeats(target,ignore);
@@ -72,6 +71,16 @@ static uint32_t unit(unsigned id,int k,int x,int y){uint32_t p=0x10000+id*0x1000
 static void bombBegin(){begin();bombboard::reset();directair::reset();directair::planning={};beforeSubmit=nullptr;kinds.clear();actors.clear();selected.clear();events.clear();commands.clear();illegal.clear();entryReservationCount=loadLedger.count=0;queueRoom=256;SampleReadScope::available=true;runtimeDirectActions=false;sh->bombBoardEnabled=1;}
 static void bombStep(){++snap.frame;put(0xA8ED84,snap.frame);clockValue+=30;sh->heartbeat=clockValue;bombboard::tick(lastHouse,snap.frame);}
 int main(){
+ // An aircraft-only planning key works without vanilla PlanningMode. The
+ // explicit commit is held until the two append events materialize in the graph.
+ airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
+ check(airMessage(WM_KEYDOWN,'Z')&&directAirPending());
+ check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));
+ check(airMessage(WM_LBUTTONDOWN,0,160,100)&&airMessage(WM_LBUTTONUP,0,160,100));
+ airStep();check(events.empty());held['Z']=false;check(airMessage(WM_KEYUP,'Z'));
+ airStep();airStep();check(events.size()==2&&events[0].appendWaypoint&&events[1].appendWaypoint&&posted==0);
+ moRouteCount=2;for(int n=0;n<2;++n){moRoute[n].x=int(directair::cells[n]%1000);moRoute[n].y=int(directair::cells[n]/1000);}graph();
+ airStep();airStep();check(events.size()==3&&events.back().eventKind==vanilla::EventType::PlanCommit&&!directAirPending()&&posted==0);
  // Null, unmapped and freed selections must be rejected without raw pointer dereferences.
  airBegin();selected[0]=0;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
  airBegin();selected[0]=0xFFFFFFF0u;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());

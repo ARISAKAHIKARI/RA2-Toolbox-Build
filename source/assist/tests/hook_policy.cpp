@@ -49,4 +49,11 @@ int main(){
  assert(needsWorldIndex(false,false,AutoOreReturn,false));
  assert(needsWorldIndex(false,false,EjectAssist,false));
  assert(needsWorldIndex(false,false,0,true));
+ assert(!inputEdgeDemand(false,false,true,true,true,true));
+ assert(inputEdgeDemand(true,false,true,false,false,false));
+ assert(inputEdgeDemand(true,false,false,true,false,false));
+ assert(inputEdgeDemand(false,true,false,false,true,false));
+ assert(inputEdgeDemand(false,true,false,false,false,true));
+ assert(!inputEdgeDemand(true,false,false,false,false,true));
+ assert(needsWorldIndex(inputEdgeDemand(true,false,true,false,false,false),false,0,false));
 }

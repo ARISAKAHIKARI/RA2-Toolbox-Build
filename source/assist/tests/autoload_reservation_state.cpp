@@ -79,7 +79,7 @@ int main(){
  test(!loading::takenOver(r,{5,-1,0,0},0),"engine guard after blocked Enter remains retryable");
  test(loading::takenOver(r,{5,-1,Other,0},0),"different native target cancels retry");
  put<uint8_t>(Carrier+0x1C8,1);
- test(sample(r).state==loading::ReservationState::Unknown,"temporary unavailable carrier leaves its reservation intact");
+ v=sample(r);test(v.state==loading::ReservationState::Unknown&&v.restricted,"temporary unavailable carrier is a known restriction");
  put<uint8_t>(Carrier+0x1C8,0);
  bad=0;put<uint32_t>(Passenger+0x11C,Carrier);present.erase(Passenger);
  v=sample(r);test(v.state==loading::ReservationState::Boarded,"boarded passenger may leave live roster");
@@ -101,5 +101,20 @@ int main(){
  r=make(2);
  test(sample(r).state==loading::ReservationState::Active,"vehicle passenger uses passenger filter, not carrier filter");
  r=make();test(sample(r,99).state==loading::ReservationState::Unknown,"older frame cannot retire newer task");
+ for(int sequence=26;sequence<=31;++sequence)test(loading::deployedInfantry(sequence)==(sequence>=27&&sequence<=30),"infantry deployment sequence");
+ r=make();r.progressAt=1000;r.lastSent=100;test(!loading::boardingStalled(r,12999)&&loading::boardingStalled(r,13000),"retry timestamps do not extend real progress timeout");
+ r.pickup=true;r.lastSent=-1;test(!loading::boardingStalled(r,13000),"pickup has independent travel deadline");
+ r.meeting=30030;r.meetingAddress=Other;v={};v.x=25*256;v.y=30*256;v.vehicleX=30*256+128;v.vehicleY=30*256+128;
+ test(loading::freeToBoardPickup(r,v),"arrived carrier allows passenger to walk remaining distance");
+ v.vehicleX=20*256;test(!loading::freeToBoardPickup(r,v),"distant carrier still approaching");
+ v.vehicleX=26*256;test(loading::freeToBoardPickup(r,v),"actual nearby carrier does not wait for exact rally");
+ test(loading::retryInspectCount(1024,false)==64&&loading::retryInspectCount(1024,true)==4&&loading::retryInspectCount(3,false)==3,"bounded retry traversal");
+ r=make();bad=Passenger+0x9C;v=sample(r);test(v.state==loading::ReservationState::Unknown&&!v.restricted,"missing bytes are not a confirmed restriction");
+ loading::RetryCompletion done;loading::Ledger<4> ledger;
+ test(!done.matches(1,100,ledger.revision),"no result before computation");
+ done.finish(1,100,ledger.revision,false);test(!done.matches(1,100,ledger.revision),"failed observation can retry in same frame");
+ done.finish(1,100,ledger.revision,true);test(done.matches(1,100,ledger.revision),"completed observation is reusable");
+ ledger.add(r);test(!done.matches(1,100,ledger.revision),"new reservation in same frame wakes service");
+ test(!done.matches(1,101,0),"new frame is independent");
  std::printf("PASS %d production boarding state-machine assertions (no live game)\n",checks);
 }

@@ -3,11 +3,17 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_set>
 
 namespace assist { namespace loading {
 constexpr int MaxInfantry=1024, MaxVehicles=256, GraceFrames=90;
 constexpr uint32_t FirstRetryMs=133,RetryIntervalMs=500,NoProgressMs=2000,RetryBackoffMs=100;
 constexpr uint32_t PickupWindowMs=12000,StationaryPickupWindowMs=30000,PickupStartMs=750;
+constexpr uint32_t BoardingStallMs=12000;
+constexpr int RetryInspectBudget=64,CandidateInspectBudget=4;
+inline int retryInspectCount(int count,bool candidateOnly){return std::min(count,candidateOnly?CandidateInspectBudget:RetryInspectBudget);}
+// Infantry sequence 27 is Deploy; 28..30 are its deployed states.
+inline bool deployedInfantry(int sequence){return sequence>=27&&sequence<=30;}
 constexpr int PickupTravelCells=12;
 inline bool elapsed(uint32_t now,uint32_t since,uint32_t duration){return uint32_t(now-since)>=duration;}
 inline bool deadlineReached(uint32_t now,uint32_t deadline){return int32_t(now-deadline)>=0;}
@@ -43,6 +49,18 @@ public:
   return -1;
  }
 };
+// One capacity batch for all carrier targets. The caller supplies the
+// current identity and destination observations; no result survives a native call.
+template<class Entry,class Identity,class Token,class Represented>
+inline void pendingSlotsBatch(const Vehicle*vehicles,int nv,const Entry*entries,int count,int*out,
+ Identity identity,Token token,Represented represented){
+ const VehicleLookup byID(vehicles,nv,true);
+ for(int j=0;j<nv;++j)out[j]=vehicles[j].id&&vehicles[j].object&&identity(vehicles[j].id)==vehicles[j].object?0:1024;
+ for(int i=0;i<count;++i){const auto&r=entries[i];const int j=byID.find(r.target);
+  if(j<0||out[j]>=1024||r.slots<=0||token(r.id)!=r.token)continue;
+  if(!represented(r.id,vehicles[j].object))out[j]=int(std::min<int64_t>(1024,int64_t(out[j])+r.slots));
+ }
+}
 struct Observation {int mission=0,queued=-1;uint32_t target=0,destination=0;};
 inline bool moving(const Observation&state){return state.mission==2||state.queued==2;}
 inline bool idleForPickup(const Observation&state){
@@ -52,6 +70,10 @@ struct Reservation {uint32_t object,id,vehicle,vehicleID;int slots,frame;int las
  bool pickup=false,stationaryPickup=false,approachAttempted=false;
  uint32_t pickupAt=0,vehicleManual=0,meeting=0,meetingAddress=0,meetingAt=0,approachAddress=0;
 };
+inline bool boardingStalled(const Reservation&r,uint32_t now){
+ // Pickup has its own arrival window until the first Enter is issued.
+ return (r.lastSent>=0||!r.pickup)&&elapsed(now,r.progressAt,BoardingStallMs);
+}
 inline bool pickupCancelled(const Reservation&r,uint32_t vehicleManual,uint32_t now){
  const uint32_t limit=r.stationaryPickup?StationaryPickupWindowMs:PickupWindowMs;
  return r.pickup&&(vehicleManual!=r.vehicleManual||(r.lastSent<0&&elapsed(now,r.pickupAt,limit)));
@@ -65,7 +87,7 @@ enum class ReservationState : uint8_t { Unknown, Active, Boarded, Invalid };
 struct ReservationView {
  ReservationState state=ReservationState::Unknown;
  Observation mission{};uint32_t incoming=0;int x=0,y=0;
- Observation transport{};int vehicleX=0,vehicleY=0;
+ Observation transport{};int vehicleX=0,vehicleY=0;bool restricted=false;
 };
 template<class Reader,class Present,class Allowed>
 ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,Reader read,Present present,Allowed allowed){
@@ -107,7 +129,7 @@ ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,
  if(sourceVT!=expectedSource||vehicleVT!=0x7F5C70u||sourceHouse!=house||vehicleHouse!=house||
     sourceHP<=0||vehicleHP<=0||!sourceAlive||!vehicleAlive||!sourceMap||!vehicleMap||
     sourceLimbo||vehicleLimbo){view.state=ReservationState::Invalid;return view;}
- if(sourceDisabled||vehicleDisabled)return view; // Recheck temporary native restrictions.
+ if(sourceDisabled||vehicleDisabled){view.restricted=true;return view;} // Proven temporary native restriction, not missing data.
  const int passengerAllowed=allowed(r.object,r.kind,false),transportAllowed=allowed(r.vehicle,2,true);
  if(passengerAllowed<0||transportAllowed<0)return view;
  if(!passengerAllowed||!transportAllowed){view.state=ReservationState::Invalid;return view;}
@@ -150,6 +172,14 @@ inline bool coordinate(int n){return n>=-1048576&&n<=1048576;}
 inline bool pickupNearby(int x,int y,int vx,int vy){
  return coordinate(x)&&coordinate(y)&&coordinate(vx)&&coordinate(vy)&&
   std::max(std::abs(x/256-vx/256),std::abs(y/256-vy/256))<=2;
+}
+inline bool pickupArrived(uint32_t meeting,int vx,int vy){
+ if(!meeting||!coordinate(vx)||!coordinate(vy))return false;
+ const int x=int(meeting%1000)*256+128,y=int(meeting/1000)*256+128;
+ return std::max(std::abs(int64_t(vx)-x),std::abs(int64_t(vy)-y))<=256;
+}
+inline bool freeToBoardPickup(const Reservation&r,const ReservationView&v){
+ return pickupNearby(v.x,v.y,v.vehicleX,v.vehicleY)||(r.meetingAddress&&pickupArrived(r.meeting,v.vehicleX,v.vehicleY));
 }
 inline int freeSlots(const Vehicle&v){
  if(v.capacity<1||v.capacity>1024||v.used<0||v.reserved<0)return 0;
@@ -265,11 +295,17 @@ template<class Compatible> int nearest(const Infantry&p,const Vehicle*v,int n,Co
   if((d<distance||(d==distance&&(best<0||v[i].id<v[best].id)))&&compatible(p,v[i])){best=i;distance=d;}
  }return best;
 }
+// Completion, not entry into a function, permits suppressing duplicate work.
+struct RetryCompletion {
+ uint32_t match=0,revision=0;int frame=-1;bool valid=false;
+ bool matches(uint32_t m,int f,uint32_t r)const{return valid&&match==m&&frame==f&&revision==r;}
+ void finish(uint32_t m,int f,uint32_t r,bool complete){if(complete){match=m;frame=f;revision=r;valid=true;}}
+};
 template<int N=MaxInfantry> struct Ledger {
- Reservation records[N]{};int count=0;
- void clear(){count=0;}
+ Reservation records[N]{};int count=0;uint32_t revision=0;
+ void clear(){count=0;++revision;}
  bool contains(uint32_t id)const{for(int i=0;i<count;++i)if(records[i].id==id)return true;return false;}
- bool add(const Reservation&r){if(count>=N||contains(r.id))return false;records[count++]=r;return true;}
- void erase(int i){if(i>=0&&i<count)records[i]=records[--count];}
+ bool add(const Reservation&r){if(count>=N||contains(r.id))return false;records[count++]=r;++revision;return true;}
+ void erase(int i){if(i>=0&&i<count){records[i]=records[--count];++revision;}}
 };
 } }

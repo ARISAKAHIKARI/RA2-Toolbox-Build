@@ -116,11 +116,24 @@ extern "C" int AssistFilterMessage(void* raw){
  msg->message=WM_NULL;msg->wParam=msg->lParam=0;return 1;
 }
 extern "C" int GuardedAssistFilter(void*);
+static bool gestureWantsColdAdmission(const MSG*msg){
+ if(!msg||!sh||!sh->foreground||!readonly::commands(sh)||readOnlyState.active||fault||sh->stop)return false;
+ const auto edge=moorders::gestureMouseEdge(msg->message,uintptr_t(msg->wParam));
+ const bool key=msg->message==WM_KEYDOWN||msg->message==WM_KEYUP||msg->message==WM_SYSKEYDOWN||msg->message==WM_SYSKEYUP;
+ if(!key&&!edge.down&&!edge.up)return false;
+ const bool formation=sh->formationPolicy.enabled||formationView.active||formationButton||formationFollow.down;
+ const bool air=directair::enabled()||directAirPending();
+ const bool pointer=(sh->flags&(AdvancedInput|MagnetronInput|CustomCS|AdvancedEnter|AircraftSpread))!=0;
+ return hookpolicy::inputEdgeDemand(key,edge.down||edge.up,formation,air,(sh->moFeatures&7u)||moOrdersPending(),pointer);
+}
 static bool gestureWantsInputSample(const MSG*msg){
  if(!msg||!sh||!sh->foreground)return false;
  const auto edge=moorders::gestureMouseEdge(msg->message,uintptr_t(msg->wParam));
  if(sh->keepInputUnlocked&&(msg->message==WM_MOUSEMOVE||edge.down||edge.up||msg->message==WM_KEYDOWN||msg->message==WM_KEYUP||msg->message==WM_SYSKEYDOWN||msg->message==WM_SYSKEYUP))return true;
- return (edge.down||edge.up)&&((sh->moFeatures&7u)||sh->formationPolicy.enabled||directair::enabled()||moOrdersPending()||directAirPending());
+ // The ordinary message ingress may already have run the dispatcher for
+ // this edge. Avoid a second full tick if that exact frame is admitted.
+ return gestureWantsColdAdmission(msg)&&
+  (snap.frame!=get<int>(0xA8ED84)||snap.commandStatus!=1||!commandRosterReady());
 }
 extern "C" void AssistRuntimeFilter(void* message){
  // Input can arrive in a new simulation frame without a Host-ready bit.

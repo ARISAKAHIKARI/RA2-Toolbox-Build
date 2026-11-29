@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 #include "../../shared/source/key_gesture.h"
 // Behaviour reference: MagicShiba/MO_ExperienceEnhancements, commit
 // 33ed558bd38f36b5012eddcc9c0fb109cc68e38a. Independent implementation;
@@ -78,6 +79,20 @@ template<class Keys>inline uint32_t claimsMiddle(uint32_t features,const Keys&ke
 // the full 256-point captured stroke and resample its whole loop to that
 // bound before submitting any nodes; a larger route cannot later connect.
 constexpr int Actors=1024,Targets=1024,Nodes=256,Waypoints=16,Lines=1024;
+// A successful native capability result belongs to one allocation pass.
+// Never persist across input changes or real event submission. Negative
+// results can also indicate a failed guarded query, so leave those retryable.
+class PairMissionCache {
+ int actors_=0,targets_=0;std::vector<int8_t> values_;
+public:
+ PairMissionCache(int actors,int targets):actors_(actors),targets_(targets),
+  values_(size_t(actors)*size_t(targets),int8_t(-1)){}
+ template<class Query>int resolve(int actor,int target,Query query){
+  if(actor<0||target<0||actor>=actors_||target>=targets_)return query();
+  auto&v=values_[size_t(actor)*targets_+target];
+  if(v>=0)return v;int result=query();if(result>=0&&result<=127)v=int8_t(result);return result;
+ }
+};
 struct Point {int x=0,y=0,z=0;}; // World leptons in previews, map cells in geometry.
 struct Line {Point from,to;};
 struct Preview {

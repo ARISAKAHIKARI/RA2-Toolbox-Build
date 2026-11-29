@@ -142,6 +142,12 @@ int main(){
  // A transient null entry in the selected vector must be rejected before
  // the bridge reads an object's vtable or identity.
  setup();activate();selected[0]=0;assert(!formationSelectionMatchesPreview());++cases;
+ // Repeated mouse messages mapping to the same cell keep the frozen cohort
+ // and the previous layout rather than issuing height/cell queries again.
+ setup();activate();{const auto before=sh->formationPreview;const int cells=cellQueries,heights=heightQueries;
+ clockValue+=20;dispatch(WM_MOUSEMOVE,0,false,100,100);
+ assert(sameSlots(before,sh->formationPreview)&&cellQueries==cells&&heightQueries==heights&&sh->formationPreview.revision==before.revision);}
+ ++cases;
  // No WM_MOUSEMOVE or clock advancement occurs between distinct shape keys.
  setup();activate();std::set<Geometry> shapes;
  for(int shape=0;shape<6;++shape){auto before=sh->formationPreview;int samples=selections;message(WM_SYSKEYDOWN,shapeKeys[shape]);auto p=sh->formationPreview;
@@ -221,11 +227,11 @@ int main(){
  message(WM_RBUTTONUP,0,false,185,145);
  assert(!sh->formationPreview.active);checkJobs(highFpsPreview);++cases;
  // Brief Host sampling stalls must not consume an already captured drag,
- // but a genuinely dead Host still retires it within a bounded 600 ms.
+ // but a genuinely dead Host still retires it at the preview's 1000 ms limit.
  setup();activate();message(WM_RBUTTONDOWN);held[VK_RBUTTON]=true;
  clockValue+=400;put(0xA8ED84,250);formationTick(lastHouse,250,clockValue,false);
  assert(sh->formationPreview.active&&formationButton);
- clockValue+=220;put(0xA8ED84,350);formationTick(lastHouse,350,clockValue,false);
+ clockValue+=620;put(0xA8ED84,350);formationTick(lastHouse,350,clockValue,false);
  assert(!sh->formationPreview.active);held[VK_RBUTTON]=false;++cases;
  // A real live house switch still cancels the gesture immediately.
  setup();activate();message(WM_RBUTTONDOWN);

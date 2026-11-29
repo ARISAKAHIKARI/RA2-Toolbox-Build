@@ -28,6 +28,8 @@ static EnterReservation entryReservations[128];static int entryReservationCount=
 struct Member{uint32_t pointer,id;};
 struct {std::vector<Member>members;} worldFrameCommandRoster;
 static bool runtimeDirectActions=false;
+static unsigned sampleReadDepth=0;
+static NativeRosterDirectory nativeRosterDirectory;
 static struct {bool enabled()const{return true;}}worldFrameCommandWorker;
 struct Vec{int count=0;};
 static bool sampleRoster(uint32_t,Vec&v){v.count=int(worldFrameCommandRoster.members.size());return true;}
@@ -93,6 +95,10 @@ template<class Read>struct GameView {
 };
 }
 /* INSERT_EXTRACTED */
+static int pendingSlots(uint32_t id,uint32_t pointer){
+ loading::Vehicle carrier{};carrier.id=id;carrier.object=pointer;
+ int slots=0;cooperativePendingSlotsBatch(&carrier,1,&slots);return slots;
+}
 static int checks=0;
 static void verify(bool good,const char*what){++checks;if(!good){std::fprintf(stderr,"FAILED %d: %s\n",checks,what);std::abort();}}
 static void reset(){
@@ -132,10 +138,10 @@ int main(){
  verify(observedSlots()==1,"native destination and AutoLoad ledger count once");
  reset();actor(actorA,101);actor(actorB,102);loadingSeat(actorA,101);cooperativeSeat(102);
  verify(cooperativePendingActor(102),"cooperative ticket owns actor before native event");
- verify(cooperativePendingSlots(900,target)==1,"cooperative ticket reserves a slot");
+ verify(pendingSlots(900,target)==1,"cooperative ticket reserves a slot");
  verify(observedSlots()==2,"both producers occupy one physical seat each");
  cells[actorB+0x500]=target;
- verify(cooperativePendingSlots(900,target)==0,"visible native destination replaces cooperative pending");
+ verify(pendingSlots(900,target)==0,"visible native destination replaces cooperative pending");
  verify(observedSlots()==2,"visible native destination stays counted exactly once");
  reset();actor(actorA,101);loadingSeat(actorA,101);cooperativeSeat(101);
  verify(observedSlots()==1,"same actor in two ledgers may consume only one slot");
@@ -143,7 +149,7 @@ int main(){
  verify(observedSlots()==1,"same actor in both ledgers with native destination counts once");
  reset();actor(actorA,101);loadingSeat(actorA,101);cooperativeSeat(101);
  cells[actorA+0x11C]=target;
- verify(cooperativePendingSlots(900,target)==0,"boarded cooperative actor releases pending seat");
+ verify(pendingSlots(900,target)==0,"boarded cooperative actor releases pending seat");
  verify(observedSlots()==0,"boarded actor counted by native cargo instead of pending");
  reset();actor(actorA,101);loadingSeat(actorA,101);
  identities[101]=actorB;
@@ -156,7 +162,7 @@ int main(){
  verify(observedSlots()==0,"manual override releases old AutoLoad seat");
  reset();actor(actorA,101);cooperativeSeat(101);
  manualVersions.versions[101]=1;
- verify(!cooperativePendingActor(101)&&cooperativePendingSlots(900,target)==0,
+ verify(!cooperativePendingActor(101)&&pendingSlots(900,target)==0,
         "manual override revokes cooperative permission");
  reset();actor(actorA,101);loadingSeat(actorA,101);pageComplete=false;
  bool ready=true;verify(entryReserved(target,0,house,&ready)==1024&&!ready,

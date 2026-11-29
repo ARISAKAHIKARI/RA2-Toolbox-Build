@@ -108,5 +108,13 @@ int main(){auto w=make(7,3);auto a=allocate(w);auto n=counts(a);assert(a.size()=
  assert((resolveMouse(keys,2,buttons,independent,SellDrainedInput|SellVehicleInput).bindings&(SellDrainedInput|SellVehicleInput))==SellVehicleInput);
  keys['H']=0;
  }
+ {
+  assist::cooperative::Input w;w.mode=assist::cooperative::Enter;
+  w.units={{{1,0},10,0,0,1},{{2,0},10,0,0,1},{{3,0},20,0,0,1}};
+  w.targets={{1,30,0,0,4,0,{}},{2,40,0,0,4,0,{}},{3,30,0,0,4,0,{}}};
+  w.compatible.assign(9,1);int sourceCalls=0,targetCalls=0;
+  assist::cooperative::filterTypes(w,[&](uint32_t t){++sourceCalls;return t==10;},[&](uint32_t t){++targetCalls;return t==30;});
+  assert(sourceCalls==2&&targetCalls==2&&(w.compatible==std::vector<uint8_t>{1,0,1,1,0,1,0,0,0}));
+ }
  std::cout<<"PASS: both aircraft priorities, per-target caps/unlimited, AA/AG scarcity, garrison size best-fit, malformed request/viewport guards and defaults\n";
 }

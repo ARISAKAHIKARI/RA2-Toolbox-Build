@@ -119,7 +119,7 @@ static bool dispatch(UINT message,uint32_t key=0,bool repeat=false,int x=100,int
  assert((sh->formationSeq&1)==0);return consumed;
 }
 static void message(UINT m,uint32_t key=0,bool repeat=false,int x=100,int y=100){assert(dispatch(m,key,repeat,x,y));}
-static void activate(){held[VK_MENU]=true;message(WM_SYSKEYDOWN,VK_MENU);assert(sh->formationPreview.active&&sh->formationPreview.count==25&&rosterChecks==1);}
+static void activate(){held[VK_MENU]=true;message(WM_SYSKEYDOWN,VK_MENU);assert(sh->formationPreview.active&&sh->formationPreview.count==25&&rosterChecks==0);}
 using Geometry=std::set<std::pair<int,int>>;
 static Geometry geometry(const formation::Preview&p){Geometry out;for(int n=0;n<p.count;++n){assert(p.slots[n].valid);out.insert({p.slots[n].x,p.slots[n].y});}assert(int(out.size())==p.count);return out;}
 static bool sameSlots(const formation::Preview&a,const formation::Preview&b){return a.count==b.count&&std::memcmp(a.slots,b.slots,sizeof a.slots)==0;}
@@ -159,6 +159,10 @@ int main(){
  formationTick(lastHouse,snap.frame,clockValue);assert(commands.size()==25);
  std::map<uint32_t,int> actual;for(auto command:commands)++actual[command.cell];
  assert(actual.size()==9);for(auto cell:actual)assert(cell.second<=3);
+ // Eligibility of an individual captured actor may change while the selection
+ // is unchanged. The preview survives, and commit excludes that actor.
+ setup();message(WM_MBUTTONDOWN);const auto blocked=formationView.units[0].pointer;put<uint8_t>(blocked+0x1C8,1);
+ assert(formationSelectionMatchesPreview(false));message(WM_MBUTTONUP);assert(formationJobCount==24&&sh->formationRejected==1);
  // Adding a chord cancels the quick capture and its release cannot commit.
  setup();message(WM_MBUTTONDOWN);assert(formationQuick);held[VK_CONTROL]=true;
  assert(!dispatch(WM_KEYDOWN,VK_CONTROL));assert(!formationQuick&&!sh->formationPreview.active);

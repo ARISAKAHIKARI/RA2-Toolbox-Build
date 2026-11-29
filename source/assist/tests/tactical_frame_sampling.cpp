@@ -196,7 +196,8 @@ static loading::Ledger<> loadLedger;
 // This fixture intentionally isolates AutoLoad sampling; cooperative pending
 // capacity is exercised separately against source-extracted production code.
 static bool cooperativePendingActor(uint32_t){return false;}
-static int cooperativePendingSlots(uint32_t,uint32_t){return 0;}
+static void cooperativePendingSlotsBatch(const loading::Vehicle*,int count,int*out){std::fill_n(out,count,0);}
+static void cooperativePendingActors(std::unordered_set<uint32_t>&){}
 static repairdelivery::Pending<> pendingRepairs;
 static repairdelivery::Source repairOrders[8192];static uint32_t repairTaskSeen;static int repairCount,repairAt,repairCursor;
 static bool repairCalculationPending;static DWORD repairCalculationStarted;

@@ -33,7 +33,6 @@ inline constexpr Feature Features[]={
  {9400,categories::Tactical,L"队形、巡逻与飞机路径",L"模糊下令",true,{9400,9440,9441,9480,9481}},
  {9401,categories::Tactical,L"队形、巡逻与飞机路径",L"区域目标分配",true,{9401,9442,9443}},
  {9402,categories::Tactical,L"队形、巡逻与飞机路径",L"自定义巡逻圈",true,{9402,9444,9445,9482,9483,9484,9485,9486}},
- {803,categories::Tactical,L"队形、巡逻与飞机路径",L"飞机路径点",true,{803,894,866}},
  {111,categories::Entry,L"进驻、装卸与超武目标选择",L"自动装车",true,
   {111,211,700,701,assist::uilayout::BoardingPickup,assist::uilayout::BoardingPickupVehiclesOnly}},
  {100,categories::Automatic,L"维修与自动救援",L"自动维修",true,{100,200,312,780}},
@@ -54,6 +53,7 @@ inline constexpr Feature Features[]={
  {860,categories::Rules,L"操控与变卖",L"跨玩家操控",true,{860,9250,9193,865,9194}},
  {9545,categories::Rules,L"维修与变卖",L"扩展扳手维修",true,{9545}},
  {9546,categories::Rules,L"维修与变卖",L"扩展变卖战车",true,{9546}},
+ {803,categories::Rules,L"单位操作规则",L"允许飞机使用路径点",true,{803,866}},
  {9189,categories::Rules,L"操控与变卖",L"原生变卖光标",true,{9189,9190}},
  {9473,categories::Rules,L"运行状态",L"硬件断点预算",false,{9473}},
 

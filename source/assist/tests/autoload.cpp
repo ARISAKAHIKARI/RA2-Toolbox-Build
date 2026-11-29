@@ -51,7 +51,18 @@ static void vehicleLookupEquivalence(){
   for(uint32_t key:{0u,1u,0xFFFFFFFFu,0xFFFFFFFCu,0x10000u})check(key);
  }
 }
+static void testSharedPendingSeats(){
+ using namespace assist::loading;
+ Vehicle vehicles[3]{};vehicles[0].id=1;vehicles[0].object=101;vehicles[1].id=2;vehicles[1].object=102;vehicles[2].id=3;vehicles[2].object=103;
+ struct Entry{uint32_t id,target,token;int slots;};
+ Entry entries[]={{10,1,7,2},{11,1,7,1},{12,2,6,3},{13,2,7,4},{14,3,7,5}};
+ int out[3]{},queries=0;
+ pendingSlotsBatch(vehicles,3,entries,5,out,[](uint32_t id){return id==3?999u:id+100;},[](uint32_t){return 7u;},
+  [&](uint32_t id,uint32_t){++queries;return id==11;});
+ assert(out[0]==2&&out[1]==4&&out[2]==1024&&queries==3);
+}
 int main(){
+ testSharedPendingSeats();
  vehicleLookupEquivalence();
  pickupAssignment();rendezvous();
  assert(!retryDue(1132,true,0,1000,1133,false));

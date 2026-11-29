@@ -14,4 +14,8 @@ int main(){
  assert(suite::consolelayout::feature(assist::uilayout::BoardingPickupVehiclesOnly)==boarding);
  assert(row(1,combat,1)==Control);
  assert(row(4,tech,1)==Rules); // keep native technology eligibility in rules
+ const int aircraft[]={803},airStatus[]={866};
+ assert(row(4,aircraft,1)==Rules&&row(4,airStatus,1)==Rules);
+ const auto* air=suite::consolelayout::feature(803);
+ assert(air&&air->page==Rules&&air->primary&&suite::consolelayout::feature(866)==air);
 }

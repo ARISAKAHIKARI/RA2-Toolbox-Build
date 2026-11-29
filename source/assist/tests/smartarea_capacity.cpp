@@ -26,7 +26,11 @@ static void start(int n=10,int a=10,int b=10,int au=0,int bu=0){
 }
 static void allocate(){moAssignments(false);}
 static int count(uint32_t target){int n=0;for(int i=0;i<moQueueCount;++i)if(moQueue[i].targetPointer==target)++n;return n;}
-static void tick(){++snap.frame;put(0xA8ED84,snap.frame);clockValue+=30;sh->heartbeat=clockValue;moOrdersTick(lastHouse,snap.frame,clockValue);}
+static void tick(){nativeRosterDirectory.invalidateObservation();++snap.frame;put(0xA8ED84,snap.frame);clockValue+=30;sh->heartbeat=clockValue;moOrdersTick(lastHouse,snap.frame,clockValue);}
+static int pendingSlots(uint32_t id,uint32_t pointer){
+ loading::Vehicle carrier{};carrier.id=id;carrier.object=pointer;
+ int slots=0;cooperativePendingSlotsBatch(&carrier,1,&slots);return slots;
+}
 int main(){
 #ifdef EXPECT_BASELINE
  start(1);actionValue=1;check(moActionMission(actorAt(0),targetA)==-1);
@@ -64,8 +68,11 @@ int main(){
  start(2,4,0);uint32_t queuedActor=actorAt(1);
  put(queuedActor+0xAC,5);put(queuedActor+0xB4,7);put(queuedActor+0x500,targetA);
  bool evidence=false;check(entryReserved(targetA,100,lastHouse,&evidence)==1&&evidence);
+ nativeRosterDirectory.invalidateObservation();
  put(queuedActor+0xB4,5);check(entryReserved(targetA,100,lastHouse,&evidence)==0&&evidence);
+ nativeRosterDirectory.invalidateObservation();
  put(queuedActor+0xAC,7);check(entryReserved(targetA,100,lastHouse,&evidence)==1&&evidence);
+ nativeRosterDirectory.invalidateObservation();
  put(queuedActor+0x500,targetB);check(entryReserved(targetA,100,lastHouse,&evidence)==0&&evidence);
  // The shared observation agrees with specific live target queries and
  // rebuilds after a native boundary even when the logic frame is unchanged.
@@ -75,15 +82,18 @@ int main(){
  const auto* planning=sharedEntryPlanningIndex(lastHouse);
  check(planning&&planning==sharedEntryPlanningIndex(lastHouse)&&rosterReads==readsBefore+1);
  for(uint32_t target:{targetA,targetB})for(uint32_t ignore:{0u,100u,101u}){
-  bool liveEvidence=false,batchEvidence=false;
-  const int liveCount=entryReserved(target,ignore,lastHouse,&liveEvidence);
-  check(entryReserved(target,ignore,lastHouse,&batchEvidence,planning)==liveCount&&liveEvidence&&batchEvidence);
+  const uint32_t incoming=target==targetA?100u:101u;
+  bool verified=false;
+  check(entryReserved(target,ignore,lastHouse,&verified)==int(ignore!=incoming)&&verified);
  }
+ check(rosterReads==readsBefore+1);
  nativeRosterDirectory.invalidateObservation();put(actorAt(1)+0x500,targetA);
  const int readsAfter=rosterReads;
  planning=sharedEntryPlanningIndex(lastHouse);
- check(planning&&rosterReads==readsAfter+1&&entryReserved(targetA,0,lastHouse,nullptr,planning)==2&&entryReserved(targetB,0,lastHouse,nullptr,planning)==0);
- check(entryReserved(targetA,0,lastHouse)==2&&entryReserved(targetB,0,lastHouse)==0);
+ check(planning&&rosterReads==readsAfter+1&&entryReserved(targetA,0,lastHouse)==2&&entryReserved(targetB,0,lastHouse)==0);
+ nativeRosterDirectory.invalidateObservation();failAt=actorAt(0)+0xAC;
+ check(!sharedEntryPlanningIndex(lastHouse));
+ failAt=0;check(entryReserved(targetA,0,lastHouse)==2);
  // A native reservation and its pending record refer to one actor, not two.
  start(4,4,0);uint32_t prior=0x70000;actor(prior,50,1,2);actors.push_back(prior);put(prior+0xAC,7);put(prior+0x500,targetA);entryReservations[entryReservationCount++]={50,900,typeOf(targetA,3),0,100,2};allocate();check(moQueueCount==2&&count(targetA)==2);
  tick();check(events.size()==2&&entryReservationCount==3);
@@ -118,9 +128,9 @@ int main(){
  // pending capacity until the engine's destination is visible.
  start(1,2,0);actor(loadingActor,50,1,1);actors.push_back(loadingActor);
  entryReservations[entryReservationCount++]={50,900,typeOf(targetA,3),0,clockValue,1};
- check(cooperativePendingActor(50)&&cooperativePendingSlots(900,targetA)==1);
+ check(cooperativePendingActor(50)&&pendingSlots(900,targetA)==1);
  put(loadingActor+0xAC,7);put(loadingActor+0x500,targetA);
- check(cooperativePendingSlots(900,targetA)==0);
+ check(pendingSlots(900,targetA)==0);
  // Capacity changed before dispatch: discard the stale tail, never overbook.
  start(2,2,0);allocate();used(targetA,2);tick();check(events.empty()&&entryReservationCount==0&&sh->moOrderRejected==2);
  // Post-clock changes are rechecked by the real router's forced constructed

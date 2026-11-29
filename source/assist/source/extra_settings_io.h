@@ -135,7 +135,9 @@ static void loadAdditionalSettings(){
  extra.experimentalReveal=shroudpolicy::revealEnabled(extra.manualReveal,extra.mapStrategy);
  extra.nativeAirWaypoints=value(L"Experimental",L"NativeAirWaypoints",0)!=0;
  extra.airWaypoints=value(L"Aircraft",L"ZWaypoints",0)!=0;
- int pathMode=std::clamp(value(L"Aircraft",L"WaypointMode",extra.nativeAirWaypoints?2:extra.airWaypoints?1:0),0,4);extra.airWaypoints=pathMode==1;extra.nativeAirWaypoints=pathMode>=2;extra.nativeAirNetwork=pathMode>=3?uint32_t(pathMode-2):0;extra.airPathKey=uint32_t(value(L"Aircraft",L"WaypointHoldKey",0));
+ int pathMode=std::clamp(value(L"Aircraft",L"WaypointMode",extra.nativeAirWaypoints?2:extra.airWaypoints?1:0),0,4);
+ // Migrate all enabled legacy modes to the no-patch native planning event rule.
+ extra.nativeAirWaypoints=value(L"Rules",L"AircraftWaypoints",pathMode!=0)!=0;extra.airWaypoints=false;extra.nativeAirNetwork=0;extra.airPathKey=0;
  extra.productionReminderMask=uint32_t(value(L"Production",L"ReminderLines",0))&63;
  extra.constructionQueue=value(L"Production",L"ReserveNext",0)!=0;
  extra.constructionShowNativeUnits=value(L"Production",L"ReserveShowAvailableUnits",0)!=0;
@@ -266,7 +268,7 @@ static bool saveAdditionalSettings(){
  write(L"Experimental",L"ScrollRefreshHz",extra.scrollRefreshHz);
 #endif
  write(L"Experimental",L"InfantryC4",extra.c4Test);write(L"Experimental",L"C4HoldKey",extra.c4Key);write(L"Experimental",L"C4Mouse",extra.c4Mouse);write(L"Experimental",L"InfantryEntryMode",extra.c4Mode);
- write(L"Experimental",L"RenderReveal",extra.renderReveal);write(L"Experimental",L"NativeAirWaypoints",extra.nativeAirWaypoints);write(L"Aircraft",L"ZWaypoints",extra.airWaypoints);write(L"Aircraft",L"WaypointMode",airpathpolicy::mode(extra.airWaypoints,extra.nativeAirWaypoints,extra.nativeAirNetwork));write(L"Aircraft",L"WaypointHoldKey",extra.airPathKey);write(L"Production",L"ReserveNext",extra.constructionQueue);write(L"Production",L"ReserveShowAvailableUnits",extra.constructionShowNativeUnits);write(L"Production",L"ReminderLines",extra.productionReminderMask);write(L"Display",L"EnemyMarkers",extra.enemyMarkers);write(L"Display",L"OwnMarkers",extra.ownMarkers);write(L"Display",L"EnemySpecialEnabled",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialOnly",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialMode",extra.enemySpecialMode);write(L"Display",L"IdleAircraftIndicator",extra.idleAircraft);
+ write(L"Experimental",L"RenderReveal",extra.renderReveal);write(L"Rules",L"AircraftWaypoints",extra.nativeAirWaypoints);write(L"Experimental",L"NativeAirWaypoints",extra.nativeAirWaypoints);write(L"Aircraft",L"ZWaypoints",0);write(L"Aircraft",L"WaypointMode",extra.nativeAirWaypoints?2:0);write(L"Aircraft",L"WaypointHoldKey",0);write(L"Production",L"ReserveNext",extra.constructionQueue);write(L"Production",L"ReserveShowAvailableUnits",extra.constructionShowNativeUnits);write(L"Production",L"ReminderLines",extra.productionReminderMask);write(L"Display",L"EnemyMarkers",extra.enemyMarkers);write(L"Display",L"OwnMarkers",extra.ownMarkers);write(L"Display",L"EnemySpecialEnabled",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialOnly",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialMode",extra.enemySpecialMode);write(L"Display",L"IdleAircraftIndicator",extra.idleAircraft);
  write(L"Display",L"ParasiteMarker",extra.parasiteMarker);write(L"Display",L"CrateBuffMarkers",extra.crateBuffMarkers);
  write(L"Hotkeys",L"ExecuteAllMatches",extra.allHotkeys);write(L"Mouse",L"OverrideNative",extra.overrideNative);
  for(int i=0;i<pointerinput::MouseCount;++i)write(L"Mouse",pointerinput::mouseSetting(i),extra.mouseButtons[i]);
@@ -309,7 +311,7 @@ static void fillExtraTypes(bool force=false){
  for(const auto&t:savedTypes.types){std::string id=t.id;if(!typecatalog::validId(id))continue;std::wstring label=(const wchar_t*)t.name;label+=L" ["+wide(id.c_str())+L"]";int row=int(SendMessageW(extraControls[QuotaType],CB_ADDSTRING,0,(LPARAM)label.c_str()));if(row<0)continue;quotaTypeIDs.push_back(id);if(id==keep)restore=row;}
  if(restore>=0)SendMessageW(extraControls[QuotaType],CB_SETCURSEL,restore,0);
 }
-static uint32_t additionalFlags(){uint32_t f=extra.frozen?Frozen:0;if(techMode)f|=UnsafeTech;if(extra.antiTheft)f|=AntiTheft;if(extra.constructionQueue)f|=ReserveConstruction;if(extra.nativeAirWaypoints&&!extra.airPathKey)f|=NativeAirWaypoints;else if(extra.airWaypoints||extra.nativeAirWaypoints)f|=AirWaypoints;if(extra.experimentalReveal)f|=ExperimentalReveal;if(extra.enter)f|=AdvancedEnter;if(extra.air)f|=AircraftSpread;if(extra.disk)f|=DiskPrimary;if(extra.sellDrained)f|=SellDrained;if(extra.sellVehicles)f|=SellVehicles;if(playertest::SellAvailable&&extra.sellEnemy)f|=SellEnemy;return f;}
+static uint32_t additionalFlags(){uint32_t f=extra.frozen?Frozen:0;if(techMode)f|=UnsafeTech;if(extra.antiTheft)f|=AntiTheft;if(extra.constructionQueue)f|=ReserveConstruction;if(extra.nativeAirWaypoints)f|=NativeAirWaypoints;if(extra.experimentalReveal)f|=ExperimentalReveal;if(extra.enter)f|=AdvancedEnter;if(extra.air)f|=AircraftSpread;if(extra.disk)f|=DiskPrimary;if(extra.sellDrained)f|=SellDrained;if(extra.sellVehicles)f|=SellVehicles;if(playertest::SellAvailable&&extra.sellEnemy)f|=SellEnemy;return f;}
 static void syncRefreshRate(){extra.scrollRefreshMode=0;if(!shared)return;
  shared->scrollRefreshHz=0;shared->scrollRefreshMode=0;
 }
@@ -333,7 +335,7 @@ static void syncAdditional(){
  shared->superweaponGrant=extra.superweaponGrant;
  shared->techProductionCompatibility=extra.techProductionCompatibility;
  shared->buildTimeTooltip=buildTimeTooltipEnabled;shared->placementImplementation=extra.placementImplementation;shared->techEnhance=extra.techEnhance;shared->techEnhanceImplementation=uint32_t(extra.techEnhanceImplementation);shared->techEnhanceCompareLevel=extra.techEnhanceCompareLevel;
- shared->nativeAirNetwork=extra.nativeAirNetwork;
+ shared->nativeAirNetwork=0; // Rule submits planning events; never requests aircraft patches.
  shared->crcMapShadow=extra.crcMapShadow;
  shared->networkHousePreserve=extra.networkHouseRequested();shared->nativeSellCursor=extra.nativeSellCursor;
  // Do not publish a command-interception request, even from stale UI settings.
