@@ -39,7 +39,7 @@ struct Effects {uint32_t sent=0,queued=0,rejected=0,observed=0;};
 struct Row {
  uint32_t calls=0,sameFrameCalls=0,totalUs=0,maxUs=0,liveReads=0,sampleReads=0,
   readFailures=0,readBytes=0,trueResults=0,falseResults=0,sent=0,queued=0,
-  rejected=0,observed=0;
+  rejected=0,observed=0,positiveResults=0,zeroResults=0,negativeResults=0;
  int32_t firstFrame=-1,lastFrame=-1;
 };
 struct Report {
@@ -47,7 +47,7 @@ struct Report {
  Row rows[Count]{};
 };
 struct Wire {volatile LONG seq=0;Report report{};};
-static_assert(sizeof(Row)==64 && sizeof(Report)==24+Count*64 && sizeof(Wire)==4+sizeof(Report),"cross-bit diagnostic layout");
+static_assert(sizeof(Row)==76 && sizeof(Report)==24+Count*76 && sizeof(Wire)==4+sizeof(Report),"cross-bit diagnostic layout");
 inline void mapName(wchar_t* out,uint32_t pid,uint32_t owner){
  const wchar_t prefix[]=L"Local\\RA2AssistFeatureDiag1_";unsigned n=0;
  for(;prefix[n];++n)out[n]=prefix[n];
@@ -101,6 +101,8 @@ struct Tracker {
    auto result=fn();
    if constexpr(std::is_same_v<decltype(result),bool>){
     if(result)++scope.r.trueResults;else ++scope.r.falseResults;
+   }else if constexpr(std::is_integral_v<decltype(result)> && std::is_signed_v<decltype(result)>){
+    if(result>0)++scope.r.positiveResults;else if(result<0)++scope.r.negativeResults;else ++scope.r.zeroResults;
    }
    scope.finish(effects());return result;
   }
