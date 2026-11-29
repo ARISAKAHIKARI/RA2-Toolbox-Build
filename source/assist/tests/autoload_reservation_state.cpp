@@ -108,6 +108,15 @@ int main(){
  test(loading::freeToBoardPickup(r,v),"arrived carrier allows passenger to walk remaining distance");
  v.vehicleX=20*256;test(!loading::freeToBoardPickup(r,v),"distant carrier still approaching");
  v.vehicleX=26*256;test(loading::freeToBoardPickup(r,v),"actual nearby carrier does not wait for exact rally");
+ r.pickup=true;r.stationaryPickup=false;r.approachAddress=Other;r.enterObserved=true;
+ test(!loading::takenOver(r,{2,-1,0,Other},0),"own approach remains owned after an Enter handoff");
+ test(!loading::takenOver(r,{5,-1,0,Other},0),"stale own approach destination after guard remains retryable");
+ test(loading::takenOver(r,{5,-1,Carrier+4,Other},0),"different combat target still cancels");
+ v.transport={2,-1,0,0};v.vehicleX=26*256;
+ test(loading::pickupRallyPending(r,v,2000,Other),"nearby moving rally carrier must finish before Enter");
+ v.transport={5,-1,0,0};test(!loading::pickupRallyPending(r,v,2000,0),"stopped nearby carrier may board");
+ r=make();put<int>(Passenger+0xAC,7);put<int>(Passenger+0xB4,-1);put<uint32_t>(Passenger+0x500,Other);put<uint32_t>(Passenger+0x5A4,Carrier);
+ test(sample(r).incoming==Carrier,"executing Enter ignores stale queued movement destination");
  test(loading::retryInspectCount(1024,false)==64&&loading::retryInspectCount(1024,true)==4&&loading::retryInspectCount(3,false)==3,"bounded retry traversal");
  r=make();bad=Passenger+0x9C;v=sample(r);test(v.state==loading::ReservationState::Unknown&&!v.restricted,"missing bytes are not a confirmed restriction");
  loading::RetryCompletion done;loading::Ledger<4> ledger;

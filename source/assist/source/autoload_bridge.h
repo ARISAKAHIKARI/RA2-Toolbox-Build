@@ -198,9 +198,8 @@ static bool pickupApproach(uint32_t house,loading::Reservation&r,DWORD now){
  r.approachAttempted=true;return false;
 }
 static bool pickupVehicleApproaching(const loading::Reservation&r,const loading::ReservationView&view,DWORD now){
- if(loading::freeToBoardPickup(r,view))return false;
- if(!loading::elapsed(now,r.meetingAt,loading::PickupStartMs)||view.transport.queued==2)return true;
- return view.transport.mission==2&&get<uint32_t>(r.vehicle+0x5A4)==r.meetingAddress;
+ const uint32_t destination=view.transport.mission==2?get<uint32_t>(r.vehicle+0x5A4):0;
+ return loading::pickupRallyPending(r,view,now,destination);
 }
 static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,const loading::Vehicle*vehicles,int nv,const int*assignment,const uint32_t*tokens,bool candidateOnly=false){
  using namespace loading;int frame=get<int>(0xA8ED84);loadQueryFailed=false;
@@ -612,13 +611,13 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
     }
     complete=false;++i;continue;
    }
-   if(r.meeting&&r.lastSent<0&&!incoming&&!loading::freeToBoardPickup(r,view)){
-    if(candidateOnly){++i;continue;}
-    if(!r.meetingAddress){
+   if(r.meeting&&r.lastSent<0&&!incoming){
+    if(candidateOnly){complete=false;++i;continue;}
+    if(!r.meetingAddress&&!loading::freeToBoardPickup(r,view)){
      if(startPickupRally(house,r,view,now)){--budget;++i;continue;}
      if(r.meeting){++i;continue;}
     }
-    if(r.meeting&&pickupVehicleApproaching(r,view,now)){
+    if(r.meetingAddress&&pickupVehicleApproaching(r,view,now)){
      if(!r.stationaryPickup&&!r.approachAttempted&&pickupApproach(house,r,now)){--budget;r.retryAfterAt=now+loading::FirstRetryMs;}
      ++i;continue;
     }

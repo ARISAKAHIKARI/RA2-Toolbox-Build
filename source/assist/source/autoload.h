@@ -142,7 +142,9 @@ ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,
  }
  if(view.mission.mission==7||view.mission.queued==7){
   uint32_t queued=0;field(source,0x500,queued);
-  view.incoming=queued>=0x10000?queued:view.mission.destination?view.mission.destination:view.mission.target;
+  // Only a queued Enter owns QueuedTarget. Executing Enter may follow Move.
+  view.incoming=view.mission.queued==7&&queued>=0x10000?queued:
+   view.mission.destination?view.mission.destination:view.mission.target;
  }
  view.state=ReservationState::Active;
  return view;
@@ -151,8 +153,9 @@ inline bool takenOver(Reservation&r,const Observation&now,uint32_t incoming){
  if(incoming&&incoming!=r.vehicle)return true;
  // The one-shot approach Move still belongs to this reservation. A player
  // move changes the manual revision before this check is reached.
- if(!incoming&&!r.enterObserved&&r.approachAddress&&moving(now)&&
-    (now.destination==r.approachAddress||now.queued==2))return false;
+ if(!incoming&&r.pickup&&!r.stationaryPickup&&r.approachAddress&&
+    (now.destination==r.approachAddress||(!r.enterObserved&&now.queued==2))&&
+    !now.target&&(moving(now)||now.mission==0||now.mission==5))return false;
  if(now.queued>=0&&now.queued!=7&&now.queued!=r.initial.queued)return true;
  if(incoming==r.vehicle&&(now.mission==7||now.queued==7)){r.enterObserved=true;return false;}
  // The engine may abandon a blocked Enter and fall back to idle. The frozen
@@ -180,6 +183,13 @@ inline bool pickupArrived(uint32_t meeting,int vx,int vy){
 }
 inline bool freeToBoardPickup(const Reservation&r,const ReservationView&v){
  return pickupNearby(v.x,v.y,v.vehicleX,v.vehicleY)||(r.meetingAddress&&pickupArrived(r.meeting,v.vehicleX,v.vehicleY));
+}
+// Do not replace the approach with Enter while the owned rally is moving.
+inline bool pickupRallyPending(const Reservation&r,const ReservationView&v,uint32_t now,uint32_t destination){
+ if(!r.meetingAddress)return false;
+ if(v.transport.queued==2)return true;
+ if(v.transport.mission==2&&destination==r.meetingAddress)return true;
+ return !freeToBoardPickup(r,v)&&!elapsed(now,r.meetingAt,PickupStartMs);
 }
 inline int freeSlots(const Vehicle&v){
  if(v.capacity<1||v.capacity>1024||v.used<0||v.reserved<0)return 0;
