@@ -49,14 +49,16 @@ static void observeCooperativeEffects(uint32_t house,int frame,DWORD now){
  for(int i=0;i<cooperativeEffectCount;){const auto e=cooperativeEffects[i];
   uint32_t actor=worldByID(e.actor),target=worldByID(e.target);
   bool identity=e.match==match&&frame>=e.frame&&actor&&actor==e.actorPointer&&get<uint32_t>(actor+0x21C)==house;
-  bool active=identity&&live(actor); // aircraft can temporarily leave the map
   bool targetSame=target&&target==e.targetPointer; // no target-ID reuse false positive
   bool boarded=identity&&(e.mission==7||e.mission==2)&&targetSame&&clickView.entered(actor,target);
-  bool targeting=active&&e.mission==1&&frame>e.frame&&targetSame&&get<uint32_t>(actor+0x2B4)==target;
+  // Only aircraft Attack effects consume alive/target/rearm evidence.
+  // Boarding uses its original identity and entered predicates instead.
+  bool active=identity&&e.mission==1&&frame>e.frame&&targetSame&&live(actor);
+  bool targeting=active&&get<uint32_t>(actor+0x2B4)==target;
   // An already-selected target is not fresh acquisition, but a NEW rearm can
   // still demonstrate that the repeated Attack caused another firing cycle.
   if(targeting&&e.beforeTarget!=target)cooperativeEffects[i].acquired=true;
-  int rearm=active?get<int>(actor+0x2EC):-1; // verified raw combat field, read-only
+  int rearm=targeting?get<int>(actor+0x2EC):-1; // needed only for a current acquired target
   auto air=effects::aircraft(active,targeting,e.rearmStart,rearm,e.frame,frame);
   bool shot=e.mission==1&&air==effects::Aircraft::ShotObserved;
   // Temporarily absent aircraft are not immediate failure. A reused pointer is.
@@ -583,7 +585,7 @@ static void cooperativeTick(uint32_t house,int frame,DWORD now){
  runtimeCooperativeTick(house,frame,now);
  for(int i=0;i<entryReservationCount;){auto&r=entryReservations[i];uint32_t p=worldByID(r.id),t=worldByID(r.target);
   if(!p||!t||!own(p,house)||manualVersions.get(r.id)!=r.token||
-     get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x2E4)||!live(p)){
+     get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x2E4)){ // own() already checks live()
    entryReservationIndex.erase(entryReservations,entryReservationCount,i);continue;
   }
   // A reservation remains in flight while native Enter/Radio is observable.
@@ -591,8 +593,14 @@ static void cooperativeTick(uint32_t house,int frame,DWORD now){
   // discarding it; do not rely solely on wall time or game-frame age.
   uint32_t uid=0,targetUID=0,destination=0,incoming=0;int mission=0,queued=0;
   bool observed=read(p+0x10,&uid,4)&&read(t+0x10,&targetUID,4)&&
-   read(p+0x5A4,&destination,4)&&read(p+0x500,&incoming,4)&&
-   read(p+0xAC,&mission,4)&&read(p+0xB4,&queued,4);
+   read(p+0x5A4,&destination,4)&&read(p+0x500,&incoming,4);
+  if(observed){
+   // Preserve the sealed field set; the wider live read is optional.
+   int missions[3]{};
+   if(runtimeDirectActions&&!sampleReadDepth&&read(p+0xAC,missions,sizeof missions)){
+    mission=missions[0];queued=missions[2];
+   }else observed=read(p+0xAC,&mission,4)&&read(p+0xB4,&queued,4);
+  }
   if(!observed){++i;continue;}
   bool stillEntering=destination==t||incoming==t||mission==7||queued==7||mission==9||queued==9;
   if(uid!=r.id||targetUID!=r.target||(DWORD(now-r.queuedAt)>3000&&!stillEntering)){
