@@ -403,9 +403,10 @@ static void indexWorld(int frame){
   uint32_t id=0;
   if(native)id=get<uint32_t>(p+0x10);
   else if(!read(p+0x10,&id,4)){complete=false;continue;}
-  if(native)nativeRosterDirectory.identity(i,id);
+  const int classified=id&&indexedGlobalVehicles?kind(p):-1;
+  if(native)nativeRosterDirectory.identity(i,id,classified);
   if(id)worldObjects.add(p,id);
-  if(id&&indexedGlobalVehicles&&kind(p)==2){
+  if(classified==2){
    uint32_t owner=0;
    if(native)owner=get<uint32_t>(p+0x21C);
    else if(!read(p+0x21C,&owner,4)){complete=false;continue;}
@@ -981,7 +982,7 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
  const gateway::Context ctx{match,submittedAt,sh&&((!sh->stop&&readonly::commands(sh)&&!readOnlyState.active)||missileCleanup)&&!fault&&snap.status==1,
                             get<bool>(0xA8BC60+25)};
  const gateway::Intent intent{match,submittedAt,id,target,manualVersions.get(id)};
- if(gateway::validate(ctx,intent,3500)!=gateway::Failure::None){++snap.commandRejected;return false;}
+ if(const auto failure=gateway::validate(ctx,intent,3500);failure!=gateway::Failure::None){snap.lastSubmitError=100+int(failure);++snap.commandRejected;return false;}
  // The command gateway, not just the planner, owns the final game-thread
  // actor/ownership preflight. Never serialize a vanished/foreign actor ID.
  uint32_t object=worldByID(id);
@@ -992,7 +993,7 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
  uint32_t destObject=(destTag==0x34&&dest)?worldByID(dest):0;
  auto reject=orderpolicy::missionWithTargetTag(object!=0,object&&own(object,house),object&&live(object),
   mission,resolvedTargetTag,target,targetObject!=0,targetCellValid,destTag==0x34,destObject!=0);
- if(reject!=orderpolicy::Reject::None){++snap.commandRejected;return false;}
+ if(reject!=orderpolicy::Reject::None){snap.lastSubmitError=200+int(reject);++snap.commandRejected;return false;}
  // The original planner's proof is optional on legacy/manual callers, but
  // mandatory for migrated delayed planners. A candidate never grants authority.
  // Verify UID->current pointer, original manual token, House, object-bound
@@ -1005,7 +1006,7 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
       [](uint32_t uid){return manualVersions.get(uid);},
       [](uint32_t p,uint32_t h){return own(p,h);}):orderFailure;
   if(liveFailure!=executionproof::Failure::None){
-   snap.lastSubmitError=7;++snap.commandRejected;return false;
+   snap.lastSubmitError=300+int(liveFailure);++snap.commandRejected;return false;
   }
  }
  const int frame=get<int>(0xA8ED84);
@@ -1014,9 +1015,9 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
  // actors alone. Replace old autonomous ownership only AFTER the new event
  // physically queues; early cancelNative would change every candidate.
  const bool takeover=cooperativeTakeover&&owner==taskarbiter::Owner::Cooperative&&authority==OrderAuthority::Local&&house==lastHouse&&mission==1&&!appendWaypoint;
- if(!actorFrameArbiter.canIssue(id,manualVersions.get(id))||
-    (!actorLeaseArbiter.canIssue(match,frame,id,object,manualVersions.get(id),owner)&&!(takeover&&actorLeaseArbiter.find(id)>=0))){
-  ++snap.commandRejected;return false;
+ if(!actorFrameArbiter.canIssue(id,manualVersions.get(id))){snap.lastSubmitError=401;++snap.commandRejected;return false;}
+ if(!actorLeaseArbiter.canIssue(match,frame,id,object,manualVersions.get(id),owner)&&!(takeover&&actorLeaseArbiter.find(id)>=0)){
+  snap.lastSubmitError=402;++snap.commandRejected;return false;
  }
  gateway::MissionState before{};
  before.valid=true;before.mission=get<int>(object+0xAC);

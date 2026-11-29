@@ -58,7 +58,7 @@ public:
   if(count){std::memcpy(pointers_,pointers,size_t(count)*sizeof(uint32_t));std::memset(ids_,0,size_t(count)*sizeof(uint32_t));}
   return true;
  }
- void identity(int ordinal,uint32_t id){if(ordinal>=0&&ordinal<count_)ids_[ordinal]=id;}
+ void identity(int ordinal,uint32_t id,int kind=-1){if(ordinal>=0&&ordinal<count_){ids_[ordinal]=id;if(kind>=0&&kind<=3){auto&slot=basics_[ordinal];slot.epoch=observationEpoch_;slot.mask=BasicClass;slot.value.kind=kind;}}}
  void publish(){published_=verified_=true;}
  // Verify the full sequence once after a native boundary. All projections
  // and pure collectors of the same observation then borrow that sequence.

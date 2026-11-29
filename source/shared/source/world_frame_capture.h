@@ -110,10 +110,14 @@ template<class Read>class CaptureGraph {
   // Coalesce cold pages before the original exact-range acquisition. Failed
   // speculative runs retain the existing individual/partial-page fallback.
   // Limit this to small records; large map arrays retain their existing path.
-  if(!frame_.controlSource&&n>=2*PageSize&&n<=16*PageSize){
+  // Host visual graphs own their missing-page acquisition. Batch large
+  // contiguous map-pointer inventories in bounded spans; do not increase
+  // the native callback's original small-record limit.
+  const bool hostVisual=bool(frame_.controlSource);
+  if(n>=2*PageSize&&n<=(hostVisual?256u:16u)*PageSize){
    auto&pages=scratch_->blockPages;pages.clear();
    for(uint32_t page=p&~uint32_t(PageSize-1);uint64_t(page)<uint64_t(p)+n;page+=PageSize)pages.push_back(page);
-   frame_.prefetchPages(live_,pages,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false,16);
+   frame_.prefetchPages(live_,pages,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false,hostVisual?32:16);
   }
   frame_.prefetch(live_,p,n);
  }

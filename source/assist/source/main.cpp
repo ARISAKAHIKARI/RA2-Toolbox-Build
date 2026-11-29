@@ -550,6 +550,7 @@ static void logSamplingHealth(DWORD now){
   L" scanPeakUs="+std::to_wstring(summary.scanPeakUs)+
   L" worldPeakUs="+std::to_wstring(summary.worldPeakUs)+
   L" controlOver16667Us="+std::to_wstring(summary.controlOver16msSamples)+
+  L" scanOver16667Us="+std::to_wstring(summary.scanOver16msSamples)+
   L" hostReaderRPMCalls="+std::to_wstring(hostRPMCalls)+
   L" hostReaderRPMRequestedBytes="+std::to_wstring(hostRPMBytes)+
   L" hostReaderRPMFailures="+std::to_wstring(hostRPMFailures)+
