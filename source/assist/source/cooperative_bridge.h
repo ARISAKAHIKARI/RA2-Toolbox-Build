@@ -381,7 +381,7 @@ static bool candidateEntryCapacity(uint32_t target,uint32_t actor,uint32_t ignor
  for(const auto&row:entryRows){
   if((entryInspected++&15)==0&&!withinBudget())return false;
   const auto&r=entryReservations[row.row];
-  if(r.target!=targetID||r.id==ignore||manualVersions.get(r.id)!=r.token)continue;
+  if(r.target!=targetID||r.id==ignore||r.slots<=0||manualVersions.get(r.id)!=r.token)continue;
   sharedIDs[sharedCount++]=r.id;
   if(!represented(roster.objects->byId(r.id)))reserved+=r.slots;
  }

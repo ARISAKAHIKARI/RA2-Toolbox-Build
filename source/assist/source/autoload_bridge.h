@@ -681,10 +681,11 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
    }else r.retryAfterAt=now+loading::RetryBackoffMs;
   }
   if(loadQueryFailed){
-   // No retry loop on a throwing predicate. Retire the affected reservation;
-   // any previously accepted original event remains owned by the game.
-   finishLoadingReservation(r,match,frame,false);loadLedger.erase(i);loadQueryFailed=false;
-   if(candidateProbed)break;
+   // A failed native predicate is not a negative legality result. Preserve
+   // the reservation and its accepted receipt, back off this actor only,
+   // and allow a later valid observation to resolve it. Do not spin here.
+   complete=false;r.retryAfterAt=now+loading::RetryBackoffMs;loadQueryFailed=false;
+   ++i;if(candidateProbed)break;
    continue;
   }
   ++i;

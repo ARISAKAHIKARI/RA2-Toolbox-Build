@@ -525,7 +525,17 @@ static void testPickup(){
        pickupMoves[1].second!=pickupMoves[2].second&&boardingOrders.size()==1,
        "mixed selection requires one carrier movement and two distinct infantry approaches");
  for(int n=0;n<2;++n){const auto&job=loadLedger.records[n];set<int>(job.object+0xAC,2);set<uint32_t>(job.object+0x5A4,job.approachAddress);}
- arrived(loadLedger.records[0]);forbiddenEnter.clear();pickupTime();
+ arrived(loadLedger.records[0]);forbiddenEnter.clear();
+ // Preserve the behavioral assertion; report the exact ledger and native
+ // evidence if the rendezvous handoff is denied.
+ auto dumpPickup=[&](const char*stage){
+  std::fprintf(stderr,"pickup %s: clock=%u frame=%d moves=%zu boards=%zu ledger=%d\n",stage,clockNow,snap.frame,pickupMoves.size(),boardingOrders.size(),loadLedger.count);
+  for(int j=0;j<loadLedger.count;++j){auto&r=loadLedger.records[j];auto v=loadingReservationView(r,lastHouse,snap.frame);auto copy=r;
+   std::fprintf(stderr," id=%u carrier=%u state=%d mission=%d queued=%d target=%x dest=%x approach=%x meeting=%u meetingAddress=%x transport=%d queued=%d incoming=%x last=%d due=%u takeover=%d nearby=%d rally=%d\n",r.id,r.vehicleID,int(v.state),v.mission.mission,v.mission.queued,v.mission.target,v.mission.destination,r.approachAddress,r.meeting,r.meetingAddress,v.transport.mission,v.transport.queued,v.incoming,r.lastSent,r.retryAfterAt,int(loading::takenOver(copy,v.mission,v.incoming)),int(loading::freeToBoardPickup(r,v)),int(pickupVehicleApproaching(r,v,clockNow)));
+  }
+ };
+ dumpPickup("before arrival service");pickupTime();
+ if(boardingOrders.size()!=3||boardingOrders[1].second!=10||boardingOrders[2].second!=10||pickupMoves.size()!=3)dumpPickup("after arrival service");
  check(boardingOrders.size()==3&&boardingOrders[1].second==10&&boardingOrders[2].second==10&&pickupMoves.size()==3,
        "after verified arrival both reservations must enter instead of losing their own approach missions");
 

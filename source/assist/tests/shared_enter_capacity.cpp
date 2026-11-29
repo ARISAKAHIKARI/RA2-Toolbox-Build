@@ -4,6 +4,8 @@
 #include "autoload.h"
 #include "entry_cohort.h"
 #include "object_index.h"
+#include "cooperative_types.h"
+#include <array>
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
@@ -24,7 +26,8 @@ struct Versions {std::map<uint32_t,uint32_t> versions;uint32_t get(uint32_t id)c
 }};static Versions manualVersions;
 static loading::Ledger<> loadLedger;
 struct EnterReservation{uint32_t id,target,type,token;DWORD queuedAt;int slots;};
-static EnterReservation entryReservations[128];static int entryReservationCount=0;
+static EnterReservation entryReservations[cooperative::MaxSources];static int entryReservationCount=0;
+static loading::EntryReservationRows<cooperative::MaxSources> entryReservationIndex;
 struct Member{uint32_t pointer,id;};
 struct {std::vector<Member>members;} worldFrameCommandRoster;
 static bool runtimeDirectActions=false;
@@ -50,6 +53,7 @@ struct EntryCapacity{int maximum=0,used=0;bool singleVehicle=false,occupants=fal
 struct EntryView{
  external::EntryCapacity capacity(uint32_t)const{return {8};}
  uint32_t entryDestination(uint32_t p)const{return get<uint32_t>(p+0x500);}
+ uint32_t entryDestinationForMissions(uint32_t p,int,int)const{return entryDestination(p);}
  bool radioLinked(uint32_t,uint32_t)const{return false;}
  int entrySlots(uint32_t,const external::EntryCapacity&)const{return 1;}
 };static EntryView clickView;
@@ -103,7 +107,7 @@ static int checks=0;
 static void verify(bool good,const char*what){++checks;if(!good){std::fprintf(stderr,"FAILED %d: %s\n",checks,what);std::abort();}}
 static void reset(){
  cells.clear();identities.clear();manualVersions.versions.clear();loadLedger.clear();
- entryReservationCount=0;worldFrameCommandRoster.members.clear();pageComplete=true;
+ entryReservationIndex.invalidate();entryReservationCount=0;worldFrameCommandRoster.members.clear();pageComplete=true;
  liveMembers={};frozenMembers={};liveVector.count=worldFrameCandidateRoster.count=0;
  unreadable=0;headerReads=0;changedHeader=false;localSession=candidateReady=true;
  preciseclock::time=preciseclock::step=0;
@@ -119,7 +123,7 @@ static void loadingSeat(uint32_t p,uint32_t id,int size=1){
  verify(loadLedger.add(job),"source ticket entered AutoLoad ledger");
 }
 static void cooperativeSeat(uint32_t id,int size=1){
- entryReservations[entryReservationCount++]={id,900,0,manualVersions.get(id),100,size};
+ verify(entryReservationIndex.append(entryReservations,entryReservationCount,EnterReservation{id,900,0,manualVersions.get(id),100,size}),"cooperative ticket entered shared ledger");
 }
 static int observedSlots(){
  bool ready=false;int n=entryReserved(target,0,house,&ready);
@@ -148,7 +152,7 @@ int main(){
  cells[actorA+0x500]=target;
  verify(observedSlots()==1,"same actor in both ledgers with native destination counts once");
  reset();actor(actorA,101);loadingSeat(actorA,101);cooperativeSeat(101);
- entryReservations[0].target=901;
+ entryReservations[0].target=901;entryReservationIndex.invalidate();
  verify(observedSlots()==1,"a reservation at another carrier must not hide a matching AutoLoad seat");
  reset();actor(actorA,101);cooperativeSeat(101);manualVersions.versions[101]=1;
  verify(observedSlots()==0,"a cooperative reservation with a stale manual token does not hold room");
