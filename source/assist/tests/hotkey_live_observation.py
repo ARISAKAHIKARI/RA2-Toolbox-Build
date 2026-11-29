@@ -104,6 +104,25 @@ int main(){try{
  check(hotkeyInputMonitor.configuredPresses==1&&commands.empty(),"middle ownership observation does not authorize");
  check(logged(L"gate=middle-owned")&&logged(L"middleActive=1"),"middle state recorded");pass("middle ownership");
 
+ setup();middleOwns=true;advance();serviceHotkeyBatch();const auto ownedTick=now;
+ middleOwns=false;advance();messageAt=ownedTick;
+ handleHotkey(1011,LPARAM(('F'<<16)|MOD_CONTROL));
+ check(commands.empty(),"a queued message from the owned input window remains blocked");
+ // End another ownership period with the chord up. Deliver a genuine
+ // WM_HOTKEY before the first normal periodic key sample.
+ middleOwns=true;advance();serviceHotkeyBatch();middleOwns=false;
+ advance();rawKeys[17]=rawKeys['F']=1;
+ handleHotkey(1011,LPARAM(('F'<<16)|MOD_CONTROL));
+ check(commands.size()==1&&commands[0]==AutoBoard,"first registered press after ownership works before the next poll");
+ advance();serviceHotkeyBatch();check(commands.size()==1,"held key does not replay the registered press");
+ release();pass("first registered press after an owned gesture");
+
+ setup();shared->formationPreview.active=1;press();
+ shared->formationPreview.active=0;advance();serviceHotkeyBatch();
+ check(commands.empty(),"a key held through formation ownership is still suppressed");
+ release();press();check(commands.size()==1,"first fresh physical press works after release");
+ pass("held key and first polled press after formation");
+
  setup();rawKeys['Z']=1;advance();serviceHotkeyBatch();
  check(hotkeyInputMonitor.configuredPresses==0&&hotkeyInputMonitor.heldOnSync==0,"unconfigured key not recorded");
  check(commands.empty()&&!logged(L"hotkey-physical"),"unconfigured input leaves no event log");

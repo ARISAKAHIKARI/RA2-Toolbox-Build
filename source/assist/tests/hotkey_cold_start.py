@@ -87,7 +87,7 @@ def run(root: Path, out: Path) -> dict:
     if digest(root / BASELINE) != BASELINE_SHA:
         raise RuntimeError('Frozen pre.4 demand statements changed')
     main_path = 'source/assist/source/main.cpp'
-    main = (root / main_path).read_text()
+    main = (root / main_path).read_text().replace('HOST_FEATURE_MEASURE(HostSample,sampleExternal(now))', 'sampleExternal(now)')
     found = re.search(r'sampleExternal\(now\);uint32_t configured=flags\(\);\n bool needsBridge=[^\n]+\n if\(needsBridge&&!shared\)ensureBridge\(\);', main)
     if not found:
         raise RuntimeError('Complete production demand call site not found')
@@ -105,7 +105,41 @@ def run(root: Path, out: Path) -> dict:
     preamble = preamble.replace('++bridgeAttempts;shared=storage.get();', '++bridgeAttempts;if(failedConnections){--failedConnections;return false;}shared=storage.get();')
     preamble = preamble.replace('bool valid()const{return true;}', 'bool valid()const{return readerValid;}bool canRead()const{return readerValid&&readerReadable;}')
     preamble = preamble.replace('bound(shared!=nullptr)', 'bound(shared!=nullptr&&readerReadable&&worldAvailable)')
-    preamble += '\nstatic void logHotkeyBindings(){}\n'
+    # Keep the historical negative-control bytes frozen. Adapt only the
+    # Win32, display and observation seams to today's Host functions.
+    seams = {
+        'fallbacks=0,lastError=0;};': 'fallbacks=0,lastError=0;std::vector<WORD> occupied;};',
+        'struct Transform{uint32_t generation=1;};': 'struct Transform{uint32_t generation=1;bool operator==(const Transform&other)const{return generation==other.generation;}};',
+        'static void clearEnemyDisplay(){}': 'static void clearEnemyDisplay(){}static void clearOwnedDisplay(){}',
+        'DWORD since=0,maxGap=0;}displayCounters;': (
+            'DWORD since=0,maxGap=0;uint64_t worldFrames=0,worldJobAgeMs=0,worldSourceAgeMs=0,'
+            'maxWorldJobAgeMs=0,maxWorldSourceAgeMs=0;}displayCounters;'
+        ),
+        'enum{Base=1,Combat=2,Passengers=4};': (
+            'enum{Base=1,Combat=2,Passengers=4,HostVisualBase=8,HostVisualCombat=16,HostVisualPassengers=32};'
+        ),
+        'using Token=std::shared_ptr<const Frame>;': (
+            'using Token=std::shared_ptr<const Frame>;'
+            'inline bool sameObservation(const Token&a,const Token&b){return a&&b&&a->key.sameFrame(b->key)&&a->key.serial==b->key.serial;}'
+        ),
+        'const Snapshot&state()const{return value;}void refreshCamera(DWORD){}': (
+            'const Snapshot&state()const{return value;}void refreshCamera(DWORD){}'
+            'nativeviewhost::Transform sampledViewport()const{return {};}bool refreshCameraPosition(){return false;}'
+        ),
+        'const Snapshot&sample(DWORD tick,uint32_t,bool,uint32_t,uint32_t=0){': (
+            'const Snapshot&sample(DWORD tick,uint32_t,bool,uint32_t,uint32_t=0,bool=false,bool=false,bool=false){'
+        ),
+    }
+    for old, new in seams.items():
+        assert preamble.count(old) == 1, old
+        preamble = preamble.replace(old, new)
+    preamble += r'''
+static void logHotkeyBindings(){}
+static bool unitPanelEnabled=false;
+static struct{uint32_t localRefresh;} cameraDiagnostics;
+static constexpr DWORD ERROR_HOTKEY_ALREADY_REGISTERED=1409;
+static std::wstring keyText(WORD){return L"Key";}
+'''
     paths = [main_path, BASELINE, BOUNDARY, 'source/assist/tests/hotkey_cold_start.py']
     paths += [f'source/assist/source/{name}' for name in ('runtime_feature_demand.h', 'control_link.h',
         'hotkey_routes.h', 'type_hotkey.h', 'hook_policy.h', 'destruct_owner_input.h',

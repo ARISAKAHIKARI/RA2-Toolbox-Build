@@ -2,10 +2,13 @@
 actually called by production Runtime; without wiring, its unit test passes
 while every passive Host overlay still triggers the full game-thread graph.
 """
+import re
 from pathlib import Path
 
 root=Path(__file__).resolve().parents[1]/"source"
 bridge=(root/"bridge.cpp").read_text(encoding="utf-8")
+bridge=bridge.replace("FEATURE_MEASURE(Catalogue, scanTypes())", "scanTypes()")
+bridge=re.sub(r"FEATURE_MEASURE\(WorldCapture, (captureWorldFrame\([^\n]*\))\)", r"\1", bridge)
 runtime=(root/"world_frame_runtime.h").read_text(encoding="utf-8")
 shared=root.parent.parent/"shared"/"source"
 external=root.parent.parent/"external_reader"/"source"

@@ -1,5 +1,6 @@
 #include "../source/world_capture_admission.h"
 #include "../source/world_capture_requests.h"
+#include "../source/command_sampling.h"
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +15,11 @@ struct Leases{
 };
 int main(){
  using namespace assist;
+ // Reproduce a logged mixed preference mask. The permission bit must not
+ // request a graph by itself, while explicit commands retain graph admission.
+ constexpr uint32_t activePreferences=0x55FDEC77u;
+ assert((activePreferences&~capturepolicy::NativeDirectFlags)==0);
+ assert(commandsampling::directInput(RevealMap)==commandsampling::DirectInput::Graph);
  // These UI overlay switches are passive when the separate
  // Host visual sampler owns drawing; disabling that backend stays conservative.
  constexpr uint32_t visuals[]={Capacity,Iron,Production,AllTransports,Psychic,Crates,TextPanel,Frozen};

@@ -74,12 +74,15 @@ static void serviceHotkeyBatch(){
  if(formationOwned||middleOwned||!context){
   // Observe configured chords while a game gesture owns input, without
   // admitting them to the command Registry. Never read chat/background text.
-  if(context&&connected){uint8_t keys[256]{};for(unsigned i=0;i<256;++i)keys[i]=(GetAsyncKeyState(i)&0x8000)!=0;traceHotkeyKeys(keys);}
-  typeTap.clear();variantTap.clear();hotkeyPending.clear();hotkeyRegistry.cancel(GetTickCount(),context&&connected);return;
+  if(context&&connected){
+   uint8_t keys[256]{};hotkeyRegistry.readKeys(keys,[](unsigned key){return (GetAsyncKeyState(int(key))&0x8000)!=0;});traceHotkeyKeys(keys);
+   hotkeyRegistry.synchronizeWhileOwned(keys,commandMatch(),GetTickCount());
+  }else hotkeyRegistry.cancel(GetTickCount());
+  typeTap.clear();variantTap.clear();hotkeyPending.clear();return;
  }
  hotkeyPending.expire(GetTickCount(),commandMatch());
  if(!connected){formationTap.clear();typeTap.clear();variantTap.clear();hotkeyPending.clear();hotkeyRegistry.cancel(GetTickCount());return;}
- uint8_t keys[256]{};for(unsigned i=0;i<256;++i)keys[i]=(GetAsyncKeyState(i)&0x8000)!=0;
+ uint8_t keys[256]{};hotkeyRegistry.readKeys(keys,[](unsigned key){return (GetAsyncKeyState(int(key))&0x8000)!=0;});
  traceHotkeyKeys(keys);
  const DWORD sampledAt=GetTickCount();const bool freshSample=hotkeyRegistry.sampleFresh(sampledAt);
  hotkeyRegistry.sample(keys,sampledAt,commandMatch(),[freshSample](hotkeyroute::Group out){++hotkeyDiagnostics.sampled;if(!extra.allHotkeys)hotkeyroute::firstPerGesture(out);dispatchHotkeyGroup(std::move(out),freshSample);});
@@ -115,7 +118,12 @@ static void handleHotkey(WPARAM id,LPARAM event){
     hotkeyRegistry.contextMessageFresh(DWORD(GetMessageTime()),GetTickCount(),commandMatch(),150)&&formationHotkey(key)){
   logHotkeyInput(L"formation-handled",int(id),key);hotkeyPending.clear();return;
  }
- if(formationInputOwns()||runtimeMiddleOwnsNow()){++hotkeyDiagnostics.blocked;logHotkeyInput(L"input-owner-blocked",int(id));typeTap.clear();variantTap.clear();hotkeyPending.clear();hotkeyRegistry.cancel(GetTickCount(),true);return;}
+ if(formationInputOwns()||runtimeMiddleOwnsNow()){
+  ++hotkeyDiagnostics.blocked;logHotkeyInput(L"input-owner-blocked",int(id));
+  typeTap.clear();variantTap.clear();hotkeyPending.clear();
+  uint8_t keys[256]{};hotkeyRegistry.readKeys(keys,[](unsigned key){return (GetAsyncKeyState(int(key))&0x8000)!=0;});
+  hotkeyRegistry.synchronizeWhileOwned(keys,commandMatch(),GetTickCount());return;
+ }
  hotkeyroute::Group selected;if(!hotkeyRegistry.message(int(id),DWORD(GetMessageTime()),GetTickCount(),commandMatch(),selected)){logHotkeyInput(L"registry-no-action",int(id),key,DWORD(GetMessageTime()));return;}
  if(!extra.allHotkeys)hotkeyroute::firstPerGesture(selected);
  // WM_HOTKEY can itself wait in the Windows queue. An old place edge must

@@ -225,15 +225,20 @@ static loading::Ledger<> loadLedger;
 static int sceneFrame=-2147483647,sceneWidth,sceneHeight;static uint32_t sceneFlags,sceneTactical;
 static DWORD sceneTick;static int cameraX,cameraY;static double sceneZoom;static uint32_t sceneResultSerial;
 #include "world_frame_runtime.h"
-template<class T> static T get(uint32_t p){if(sampleReadDepth){T v{};readWorldSample(p,&v,sizeof v);return v;}return *(T*)(uintptr_t)p;}
-template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist)){nativeRosterDirectory.invalidateObservation();*(T*)(uintptr_t)p=v;}}
-static bool readLiveWorld(uint32_t p,void*out,size_t n){SIZE_T got=0;return p>=0x10000&&uint64_t(p)+n<0x80000000ull&&ReadProcessMemory(GetCurrentProcess(),(void*)(uintptr_t)p,out,n,&got)&&got==n;}
-static bool read(uint32_t p,void*out,size_t n){
- const bool sampled=sampleReadDepth!=0;
- const bool ok=sampled?readWorldSample(p,out,n):readLiveWorld(p,out,n);
- if(runtimeDiag.enabled)runtimeDiag.read(sampled,ok,n);
+static bool readSealed(uint32_t p,void*out,size_t n){
+ const bool ok=readWorldSample(p,out,n);
+ if(runtimeDiag.enabled)runtimeDiag.read(true,ok,n);
  return ok;
 }
+template<class T> static T get(uint32_t p){if(sampleReadDepth){T v{};readSealed(p,&v,sizeof v);return v;}return *(T*)(uintptr_t)p;}
+template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist)){nativeRosterDirectory.invalidateObservation();*(T*)(uintptr_t)p=v;}}
+static bool readLiveWorld(uint32_t p,void*out,size_t n){
+ SIZE_T got=0;
+ const bool ok=p>=0x10000&&uint64_t(p)+n<0x80000000ull&&ReadProcessMemory(GetCurrentProcess(),(void*)(uintptr_t)p,out,n,&got)&&got==n;
+ if(runtimeDiag.enabled)runtimeDiag.read(false,ok,n);
+ return ok;
+}
+static bool read(uint32_t p,void*out,size_t n){return sampleReadDepth?readSealed(p,out,n):readLiveWorld(p,out,n);}
 template<class R,class...Args> static R call(uint32_t address,uint32_t self,Args...args){if(sampleReadDepth){sampleReadComplete=false;return R();}if(!gameentry::active(gameentry::Client::Assist))return R();nativeRosterDirectory.invalidateObservation();return ((R(__thiscall*)(void*,Args...))(uintptr_t)address)((void*)(uintptr_t)self,args...);}
 template<class R,class...Args> static R callFast(uint32_t address,Args...args){
  if(sampleReadDepth){sampleReadComplete=false;return R();}
@@ -2250,7 +2255,7 @@ static void tick(){
  applyCommandComputeEpoch();
  // Local playable state above is sufficient; do not wait for remote FrameInfo.
  snap.frame=frame;snap.match=match;snap.session=sessionMode;snap.status=1;snap.bridgeStatus=1;
- runtimeDiag.context(GetTickCount(),match,frame);
+ if(runtimeDiag.enabled)runtimeDiag.context(GetTickCount(),match,frame);
  // Function entries are checked by their actual consumers. This startup
  // boundary only retains fail-closed handling for unclassified future probes;
  // world, protocol, authority and owned-hook cleanup gates remain independent.
@@ -2431,7 +2436,7 @@ static void tick(){
   // Release stale leases before any feature sends a new game order.
   sweepActiveLeases(frame);
  }
- if(!deferIndexedWork){FEATURE_MEASURE(Sticky, stickyTick(false));FEATURE_MEASURE(OreObservation, observePausedOre(house,frame));FEATURE_MEASURE(EjectObservation, observeUnloadRoster(house,frame,now));}
+ if(!deferIndexedWork){FEATURE_MEASURE(Sticky, stickyTick(false));FEATURE_MEASURE(OrePauseObservation, observePausedOre(house,frame));FEATURE_MEASURE(UnloadRoster, observeUnloadRoster(house,frame,now));}
  FEATURE_MEASURE(ViewZoom, viewZoomTick());FEATURE_MEASURE(SidebarView, sidebarViewTick());FEATURE_MEASURE(SmallMap, smallMapCameraTick());FEATURE_MEASURE(Radar, radarNavigationTick(now));if(nativePipJumpPending&&nativePipDemand())GuardedNativePipAction(4,0);FEATURE_MEASURE(Scroll, highScrollTick(preciseNow));
  // Only tick consumes feature requests; neither Hook callback can bypass
  // the shared game-thread intent/validation/event pipeline.

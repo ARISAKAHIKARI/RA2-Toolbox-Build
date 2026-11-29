@@ -9,7 +9,9 @@ constexpr uint32_t PassiveVisualFlags=
 // These preferences use the native placement/sidebar paths or Host input.
 // A pending command still goes through the dispatcher admission checks.
 constexpr uint32_t LocalDispatchFlags=BuildAnywhere|ReserveConstruction|DiskPrimary|SellDrained|SellVehicles;
-constexpr uint32_t NativeDirectFlags=PassiveVisualFlags|LocalDispatchFlags|AutoRepair|RepairUnrepairable|AdvancedInput|MagnetronInput|NativeOrders|CustomCS|SmartUnloadOrders|EjectAssist|AdvancedEnter|AircraftSpread|AutoOreReturn|AntiTheft|AirWaypoints|NativeAirWaypoints;
+// The permission bit has no graph reader. An actual RevealMap request
+// still goes through DirectInput::Graph and all existing command checks.
+constexpr uint32_t NativeDirectFlags=PassiveVisualFlags|LocalDispatchFlags|ExperimentalReveal|AutoRepair|RepairUnrepairable|AdvancedInput|MagnetronInput|NativeOrders|CustomCS|SmartUnloadOrders|EjectAssist|AdvancedEnter|AircraftSpread|AutoOreReturn|AntiTheft|AirWaypoints|NativeAirWaypoints;
 // Diagnostics only: which requirements excluded the zero-page native lane.
 // The mask describes the last graph request, not proof a new graph was built.
 enum GraphBlocker : uint32_t {

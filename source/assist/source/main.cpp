@@ -311,21 +311,31 @@ static bool activeToast(DWORD now){if(toastActive&&int32_t(now-toastUntil)>=0)to
 static void notify(const std::wstring&s){toast=s;toastUntil=GetTickCount()+DWORD(toastMs);toastActive=true;setStatus(s);}
 static void diag(const std::wstring &s){
  if(!diagEnabled||root.empty())return;
- HANDLE f=CreateFileW(path(L"Assist-debug.log").c_str(),FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
- if(f==INVALID_HANDLE_VALUE)return;
+ autolog::ErrorGuard error;
  std::wstring line=L"["+std::to_wstring(GetTickCount())+L"] "+s+L"\r\n";
  int size=WideCharToMultiByte(CP_UTF8,0,line.c_str(),int(line.size()),nullptr,0,nullptr,nullptr);
- if(size>0){std::string data(size,'\0');WideCharToMultiByte(CP_UTF8,0,line.c_str(),int(line.size()),&data[0],size,nullptr,nullptr);DWORD written;WriteFile(f,data.data(),DWORD(data.size()),&written,nullptr);}
- CloseHandle(f);
+ if(size<=0)return;
+ std::string data(size,'\0');
+ if(!WideCharToMultiByte(CP_UTF8,0,line.c_str(),int(line.size()),data.data(),size,nullptr,nullptr))return;
+ std::lock_guard<std::mutex> lock(autolog::state().mutex);
+ autolog::append(path(L"Assist-debug.log"),data,8*1024*1024);
 }
 static void critical(const std::wstring& s){autolog::write(s);diag(s);}
+static std::wstring hex32(DWORD value);
 static featurediag::Tracker hostFeatureDiag;
-static featurediag::Effects noFeatureEffects(){return {};}
-#define HOST_FEATURE_MEASURE(stage, expression) hostFeatureDiag.run(featurediag::stage,[&](){return (expression);},noFeatureEffects)
+static featurediag::Effects hostFeatureEffects(){
+ featurediag::Effects effects;
+ effects.liveReads=externalReader.totalRemoteCalls;effects.sampleReads=externalReader.totalSealedHits;
+ effects.readFailures=externalReader.totalRemoteFailures;effects.readBytes=externalReader.totalRemoteRequestedBytes;
+ return effects;
+}
+#define HOST_FEATURE_MEASURE(stage, expression) hostFeatureDiag.run(featurediag::stage,[&](){return (expression);},hostFeatureEffects)
 static void logFeatureReport(const wchar_t* domain,const featurediag::Report& report){
+ const bool host=wcscmp(domain,L"host")==0;
  std::wstring lines=std::wstring(L"feature-window domain=")+domain+L" match="+std::to_wstring(report.match)+
   L" serial="+std::to_wstring(report.serial)+L" intervalMs="+std::to_wstring(report.intervalMs)+
-  L" sourceTick="+std::to_wstring(report.tick)+L" interrupted="+std::to_wstring(report.interrupted);
+  L" sourceTick="+std::to_wstring(report.tick)+L" interrupted="+std::to_wstring(report.interrupted)+
+  (host?L" readScope=host-externalReader bytes=remote-requested":L" readScope=runtime-checked bytes=successful");
  for(unsigned i=0;i<featurediag::Count;++i){
   const auto&r=report.rows[i];if(!r.calls)continue;
   lines+=std::wstring(L"\r\nfeature domain=")+domain+L" name="+featurediag::Names[i]+
@@ -360,6 +370,7 @@ static void featureDiagnostic(DWORD now){
   L" graphSerial="+std::to_wstring(shared->worldSampleSerial)+L" graphFrame="+std::to_wstring(shared->worldSampleFrame)+
   L" graphReuseHits="+std::to_wstring(shared->sampling.reuseHits)+L" indexUnavailable="+std::to_wstring(shared->sampling.indexUnavailable)+
   L" graphAttempts="+std::to_wstring(shared->sampling.syncGraphAttempts)+L" graphCompleted="+std::to_wstring(shared->sampling.syncGraphCompleted)+
+  L" graphBlockers="+hex32(shared->reservedAssist91Tail)+
   L" loadMode="+std::to_wstring(shared->loadMode)+L" dodgeEnabled="+std::to_wstring(shared->dodgeEnabled)+
   L" missileEnabled="+std::to_wstring(shared->missileEnabled)+L" minerDefenseEnabled="+std::to_wstring(shared->minerDefenseEnabled)+
   L" bombBoardEnabled="+std::to_wstring(shared->bombBoardEnabled));
@@ -904,7 +915,7 @@ static int desiredHotkeyMode(){
 }
 static uint32_t commandMatch();static uint32_t displayMatch();
 static bool destructOwnerKeyConflict(WORD key);
-static void synchronizeHotkeyKeys(){uint8_t down[256]{};for(unsigned key=0;key<256;++key)down[key]=(GetAsyncKeyState(int(key))&0x8000)!=0;hotkeyRegistry.synchronize(down,registeredHotkeyMode==1?displayMatch():commandMatch(),GetTickCount());}
+static void synchronizeHotkeyKeys(){uint8_t down[256]{};hotkeyRegistry.readKeys(down,[](unsigned key){return (GetAsyncKeyState(int(key))&0x8000)!=0;});hotkeyRegistry.synchronize(down,registeredHotkeyMode==1?displayMatch():commandMatch(),GetTickCount());}
 static bool registerKey(int id,WORD key){return hotkeyRegistry.add(id,key,extra.allHotkeys,[](int slot,WORD chord){
  if(keygesture::sampledOnly(chord))return true;
  auto& occupied=hotkeyDiagnostics.occupied;
@@ -1583,6 +1594,7 @@ static bool ensureBridge(){
  shared=(Shared*)MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(Shared));if(!shared){DWORD error=GetLastError();releaseBridge();return bridgeConnectFailed(L"映射命令共享内存失败",error);}
  uint32_t hostWindow=gameinput::windowToken(ui);if(!hostWindow){releaseBridge();return bridgeConnectFailed(L"工具箱窗口句柄无法与 32 位运行组件互通",ERROR_INVALID_WINDOW_HANDLE);}
  memset(shared,0,sizeof *shared);shared->viewportHostCapabilities=nativeviewportprojection::HostHandshake;
+ shared->debugVisible=(debugPageActive?featurediag::ProbeBit:0u)|(diagEnabled?featurediag::LogBit:0u);
  shared->magic=Magic;shared->version=Version;shared->pid=pid;shared->owner=GetCurrentProcessId();shared->hostWindow=hostWindow;shared->heartbeat=now;shared->readOnly=enabled?0u:1u;shared->readOnlyRequest=enabled?0u:1u;shared->flags=enabled?flags():0u;shared->scanMs=8;shared->repairMs=repairMs;shared->externalDisplay=1;shared->driverMode=schedulerMode;shared->driverTarget=schedulerTarget;
  shared->megaQueueMode=megaQueueMode;shared->objectQueueMode=objectQueueMode;shared->driverStatus=0;if(enabled){syncAdditional();syncTypeConfig();}
  shared->clockTick=now;shared->clockStart=0;shared->clockFrequency=0;
@@ -2897,7 +2909,7 @@ static bool readOnlyWatchHotkey(WPARAM id,LPARAM event){
 static void serviceReadOnlyWatchKeys(){
  bool active=desiredHotkeyMode()==1;uint32_t match=displayMatch();
  if(!active){hotkeyRegistry.cancel(GetTickCount());return;}
- uint8_t down[256]{};for(unsigned key=0;key<256;++key)down[key]=(GetAsyncKeyState(int(key))&0x8000)!=0;
+ uint8_t down[256]{};hotkeyRegistry.readKeys(down,[](unsigned key){return (GetAsyncKeyState(int(key))&0x8000)!=0;});
  // Registration synchronizes held keys. The registry also synchronizes its
  // first sample/epoch change without erasing a valid WM_HOTKEY already seen.
  hotkeyRegistry.sample(down,GetTickCount(),match,[](const hotkeyroute::Group& group){dispatchReadOnlyWatchKeys(group);});
