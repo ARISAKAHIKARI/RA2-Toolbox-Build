@@ -101,6 +101,8 @@ static Vec vec(uint32_t at,int limit=16384){Vec v{};if(!read(at,&v,sizeof v)||v.
 static uint32_t item(Vec v,int n){return n>=0&&n<v.count?get<uint32_t>(v.items+uint32_t(n)*4):0;}
 static ObjectIndexView worldObjects;static ManualVersions manualVersions;
 static NativeRosterDirectory nativeRosterDirectory;
+static loading::ObservationTypeValues<int> nativeBoardingCapacities;
+static loading::ObservationTypeValues<double> nativePassengerSizes,nativePassengerLimits;
 static int kind(uint32_t p){const uint32_t vt=get<uint32_t>(p);return vt==0x7F5C70?2:vt==0x7EB058?1:vt==0x7E3EBC?3:vt==0x7E22A4?0:-1;}
 static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4)):0;}
 // Techno views use the real Runtime adapter. Passenger-only tests use their

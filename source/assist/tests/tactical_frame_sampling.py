@@ -110,7 +110,9 @@ def production():
         for signature in ("static void requestWorldRange(", "static bool readWorldSample(",
                           "class SampleReadScope", "class ObservationReadScope")) + "\n"
     native_roster = "\n".join(function(source["bridge.cpp"], signature) for signature in
-                              ("static NativeRosterView nativeRosterView(", "static const NativeRosterBasic* nativeRosterBasic("))
+                              ("static NativeRosterView nativeRosterView(", "static const NativeRosterBasic* nativeRosterBasic(",
+                               "static bool nativeObservedTypeCapacity(", "static bool nativeObservedPassengerSize(",
+                               "static bool nativeObservedPassengerLimit("))
     return "\n\n".join(parts) + "\n", scope_text, native_roster, names
 
 
