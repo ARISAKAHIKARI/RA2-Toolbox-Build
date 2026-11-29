@@ -297,26 +297,28 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
   reserved+=slots;if(reserved>=1024)return 1024;
  }
  const uint32_t targetID=get<uint32_t>(target+0x10);
+ std::unordered_set<uint32_t> countedEntries;
  for(int i=0;i<entryReservationCount;++i){const auto&r=entryReservations[i];
   // Reservations for other facilities do not need a live UID lookup.
-  if(r.target!=targetID||r.id==ignore)continue;
+  if(r.target!=targetID||r.id==ignore||r.slots<=0||manualVersions.get(r.id)!=r.token)continue;
   uint32_t p=worldByID(r.id);
-  if(p&&get<uint32_t>(p+0x11C)!=target&&clickView.entryDestination(p)!=target&&!(facility&&clickView.radioLinked(target,p)))reserved+=r.slots;
+  if(!p||get<uint32_t>(p+0x11C)==target||clickView.entryDestination(p)==target||
+     (facility&&clickView.radioLinked(target,p)))continue;
+  reserved+=r.slots;
+  if(loadLedger.count)countedEntries.insert(r.id);
  }
  // AutoLoad's pending EventClass may not yet be represented by a native
  // destination. Avoid re-counting actors already in a cooperative reservation.
  for(int i=0;i<loadLedger.count;++i){const auto&r=loadLedger.records[i];
   if(r.id==ignore||r.vehicleID!=targetID||r.vehicle!=target||r.slots<=0||
-     manualVersions.get(r.id)!=r.manualToken)continue;
+     manualVersions.get(r.id)!=r.manualToken||countedEntries.count(r.id))continue;
   uint32_t p=worldByID(r.id);
   // A missing candidate index is UNKNOWN, not proof that the original
   // AutoLoad ticket vanished. Hold its seat until a valid identity returns.
   // A positively observed different pointer is a recycled UID and retires it.
   if(p&&p!=r.object)continue;
   if(p&&(get<uint32_t>(p+0x11C)==target||clickView.entryDestination(p)==target))continue;
-  bool counted=false;
-  for(int k=0;k<entryReservationCount;++k)if(entryReservations[k].id==r.id){counted=true;break;}
-  if(!counted)reserved+=r.slots;
+  reserved+=r.slots;
  }
  return std::min(reserved,1024);
 }

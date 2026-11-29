@@ -32,7 +32,14 @@ static int loadingPassengerMobility(uint32_t p,int k){
  return loading::deployedInfantry(sequence)?0:1;
 }
 static bool loadingPassengerMovable(uint32_t p,int k){return loadingPassengerMobility(p,k)==1;}
-static uint32_t incomingVehicle(uint32_t p){
+static uint32_t incomingVehicle(uint32_t p,const NativeRosterView& view=NativeRosterView(),int ordinal=-1){
+ if(const auto* actor=nativeRosterBasic(view,ordinal,BasicCarrier|BasicMissions)){
+  if(actor->carrier||(actor->mission!=7&&actor->queued!=7))return 0;
+  actor=nativeRosterBasic(view,ordinal,BasicQueuedTarget);
+  if(actor->queuedTarget>=0x10000)return actor->queuedTarget;
+  actor=nativeRosterBasic(view,ordinal,BasicDestination|BasicTarget);
+  return actor->destination?actor->destination:actor->target;
+ }
  if(get<uint32_t>(p+0x11C))return 0;
  if(get<int>(p+0xAC)!=7&&get<int>(p+0xB4)!=7)return 0;
  uint32_t queued=get<uint32_t>(p+0x500);if(queued>=0x10000)return queued;
@@ -198,28 +205,48 @@ static bool pickupVehicleApproaching(const loading::Reservation&r,const loading:
 static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,const loading::Vehicle*vehicles,int nv,const int*assignment,const uint32_t*tokens,bool candidateOnly=false){
  using namespace loading;int frame=get<int>(0xA8ED84);loadQueryFailed=false;
  faultContext.phase=runtimefault::LoadSubmit;
+ bool assigned[MaxVehicles]{};
+ for(int i=0;i<ns;++i)if(assignment[i]>=0&&assignment[i]<nv)assigned[assignment[i]]=true;
  int room[MaxVehicles]{};bool pickupBusy[MaxVehicles]{};
- for(int j=0;j<nv;++j){const auto&v=vehicles[j];if(worldByID(v.id)!=v.object||!loadingObject(v.object,house,2))continue;
+ bool anyRoom=false;
+ for(int j=0;j<nv;++j){
+  if(!assigned[j])continue;
+  const auto&v=vehicles[j];if(worldByID(v.id)!=v.object||!loadingObject(v.object,house,2))continue;
   uint32_t type=typeOf(v.object,2),q=get<uint32_t>(v.object+0x118);room[j]=type?get<int>(type+0x5E0):0;int steps=0;
   while(q>=0x10000&&steps++<256){int size=passengerSlots(q);if(!size){room[j]=0;break;}room[j]-=size;uint32_t next=get<uint32_t>(q+0x30);if(next==q){room[j]=0;break;}q=next;}if(q>=0x10000)room[j]=0;
+  anyRoom|=room[j]>0;
  }
- const VehicleLookup byPointer(vehicles,nv),byID(vehicles,nv,true);
- const auto reserveIncoming=[&]()->bool{
-  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
-  const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
-  for(int n=0;n<rosterCount(directory,all);++n){uint32_t other=rosterPointer(directory,all,n);int k=other?kind(other):-1;if((k!=1&&k!=2)||!own(other,house))continue;uint32_t target=incomingVehicle(other);if(!target)continue;
-   const int j=byPointer.find(target);if(j>=0){int size=passengerSlots(other);room[j]-=size?size:1024;pickupBusy[j]=true;}
+ if(anyRoom){
+  const VehicleLookup byPointer(vehicles,nv),byID(vehicles,nv,true);
+  const auto reserveIncoming=[&]()->bool{
+   Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
+   const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
+   for(int n=0;n<rosterCount(directory,all);++n){
+    const uint32_t other=rosterPointer(directory,all,n);
+    const int k=rosterKind(directory,n,other);
+    if(k!=1&&k!=2)continue;
+    const auto* actor=nativeRosterBasic(directory,n,BasicOwner);
+    if(actor?actor->owner!=house:!own(other,house))continue;
+    const uint32_t target=incomingVehicle(other,directory,n);if(!target)continue;
+    const int j=byPointer.find(target);if(j<0||room[j]<=0)continue;
+    if(actor&&!nativeRosterBasic(directory,n,BasicHealth|BasicMap|BasicLife)->live())continue;
+    const int size=passengerSlots(other);
+    room[j]-=size?size:1024;pickupBusy[j]=true;
+   }
+   return true;
+  };
+  if(runtimeDirectActions&&!candidateOnly){if(!reserveIncoming())return -30;}
+  else {SampleReadScope frameRead(candidateOnly);if(!frameRead||!reserveIncoming()||!frameRead.complete())return -30;}
+  for(int n=0;n<loadLedger.count;++n){
+   const auto& r=loadLedger.records[n];const int j=byID.find(r.vehicleID);
+   if(j<0||room[j]<=0||!worldObjects.contains(r.object)||incomingVehicle(r.object))continue;
+   room[j]-=r.slots;pickupBusy[j]=true;
   }
-  return true;
- };
- if(runtimeDirectActions&&!candidateOnly){if(!reserveIncoming())return -30;}
- else {SampleReadScope frameRead(candidateOnly);if(!frameRead||!reserveIncoming()||!frameRead.complete())return -30;}
- for(int n=0;n<loadLedger.count;++n){auto&r=loadLedger.records[n];if(!worldObjects.contains(r.object)||incomingVehicle(r.object))continue;const int j=byID.find(r.vehicleID);if(j>=0){room[j]-=r.slots;pickupBusy[j]=true;}}
- // Outstanding cooperative Enter packets reserve seats before native fields
- // reflect their destination. Do not let AutoLoad overbook the same carrier.
- int pendingSeats[MaxVehicles]{};cooperativePendingSlotsBatch(vehicles,nv,pendingSeats);
- for(int j=0;j<nv;++j)if(room[j]>0){
-  const int pending=pendingSeats[j];room[j]-=pending;pickupBusy[j]=pickupBusy[j]||pending>0;
+  // Cooperative Enter still owns seats before the destination appears.
+  int pendingSeats[MaxVehicles]{};cooperativePendingSlotsBatch(vehicles,nv,pendingSeats);
+  for(int j=0;j<nv;++j)if(room[j]>0){
+   const int pending=pendingSeats[j];room[j]-=pending;pickupBusy[j]=pickupBusy[j]||pending>0;
+  }
  }
  const int prior=loadLedger.count;
  for(int i=0;i<ns;++i){const auto&p=soldiers[i];int j=assignment[i];
@@ -336,15 +363,6 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   actor=nativeRosterBasic(view,n,BasicHealth|BasicMap|BasicLife|BasicCarrier|BasicDisabled);
   return actor&&actor->live()&&!actor->disabled&&!actor->carrier;
  };
- const auto incoming=[&](const NativeRosterView&view,int n,uint32_t p)->uint32_t{
-  const auto* actor=nativeRosterBasic(view,n,BasicCarrier|BasicMissions);
-  if(!actor)return incomingVehicle(p);
-  if(actor->carrier||(actor->mission!=7&&actor->queued!=7))return 0;
-  actor=nativeRosterBasic(view,n,BasicQueuedTarget);
-  if(actor->queuedTarget>=0x10000)return actor->queuedTarget;
-  actor=nativeRosterBasic(view,n,BasicDestination|BasicTarget);
-  return actor->destination?actor->destination:actor->target;
- };
  const auto idle=[&](const NativeRosterView&view,int n,uint32_t p){
   const auto* actor=nativeRosterBasic(view,n,BasicMissions|BasicTarget|BasicDestination);
   return idleForPickup(actor?Observation{actor->mission,actor->queued,actor->target,actor->destination}:loadingObservation(p));
@@ -354,14 +372,17 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   if(p&&own(p,house)&&kind(p)==2&&featureObjectAllowed(featuretypes::LoadTransport,p)){uint32_t t=typeOf(p,2);if(t&&get<int>(t+0x5E0)>0){selectedCarrier=true;break;}}
  }
  const auto addCarrier=[&](uint32_t p,uint32_t token,const NativeRosterView& view,int n){
-  if(!p||in.nv>=MaxVehicles||!observedLoading(view,n,p,2)||incoming(view,n,p))return;
+  if(!p||in.nv>=MaxVehicles||!observedLoading(view,n,p,2)||incomingVehicle(p,view,n))return;
   const auto* actor=nativeRosterBasic(view,n,BasicType);
   const uint32_t t=actor?actor->type:typeOf(p,2);if(!t||!featureTypeAllowed(featuretypes::LoadTransport,t))return;
   int capacity=get<int>(t+0x5E0),count=get<int>(p+0x114);double limit=get<double>(t+0x388);if(capacity<=0||capacity>1024||count<0||count>256||!(limit>0&&limit<=128))return;
   for(auto&number:in.composition.numbers[in.nv])number=0;
   int used=0;uint32_t q=get<uint32_t>(p+0x118),seen[256]{};int steps=0;
   while(q>=0x10000&&steps<256){bool cycle=false;for(int j=0;j<steps;++j)if(seen[j]==q)cycle=true;if(cycle){used=capacity;break;}seen[steps++]=q;
-   int size=passengerSlots(q);if(!size){used=capacity;break;}used+=size;in.composition.add(in.nv,typeOf(q,kind(q)));q=get<uint32_t>(q+0x30);
+   const uint32_t passengerType=typeOf(q,kind(q));
+   const int size=passengerType?slots(get<double>(passengerType+0x380)):0;
+   if(!size){used=capacity;break;}
+   used+=size;in.composition.add(in.nv,passengerType);q=get<uint32_t>(q+0x30);
   }
   if(used>capacity||steps!=count)return;
   uint32_t id=get<uint32_t>(p+0x10);if(!id)return;
@@ -398,12 +419,13 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   fact.acceptable=fact.unit.slots>0;fact.token=token;
   if(get<bool>(p+0x134)||get<int>(p+0x94)==3||get<bool>(p+0x84)||get<bool>(p+0x8D))return;
   if(!loadingPassengerMovable(p,k))return;
-  fact.candidate=true;fact.waiting=incoming(view,n,p)||pendingActors.count(fact.unit.id);
+  fact.candidate=true;fact.waiting=incomingVehicle(p,view,n)||pendingActors.count(fact.unit.id);
  };
  for(int n=0;!loadVehicleOnly&&n<loadSelectionCount;++n){
   const uint32_t p=selected[n];const int k=p?kind(p):-1;
   if((k==1||k==2)&&loadingObject(p,house,k))passengerFact(p,k,loadSelection[n].token,loadSelectionFacts[loadFactCount++],{},-1);
  }
+ if(!in.nv)return true;
  const VehicleLookup byPointer(in.vehicles,in.nv),byID(in.vehicles,in.nv,true);
  // The original incoming roster is shared with every other collector; this
  // capacity observation is independent of the later live submit revalidation.
@@ -411,7 +433,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   const uint32_t p=rosterPointer(directory,all,n);
   const int k=rosterKind(directory,n,p);
   if((k!=1&&k!=2)||!observedLoading(directory,n,p,k))continue;
-  const uint32_t target=incoming(directory,n,p);
+  const uint32_t target=incomingVehicle(p,directory,n);
   if(loadVehicleOnly&&k==1&&!target&&loadFactCount<MaxInfantry&&idle(directory,n,p)){
    LoadSelectionFact fact{};const uint32_t uid=get<uint32_t>(p+0x10);
    passengerFact(p,1,manualVersions.get(uid),fact,directory,n);
@@ -483,10 +505,14 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
  // GuardedEnterAction call, assignment, reservation, or outgoing event.
  if(!gameentry::active(gameentry::Client::Assist))return -12;
  bool accepts[MaxVehicles]{};
+ // Keep the successful carrier-detection probe for this allocation pass.
+ // submitLoading checks the selected pair with the engine again.
+ uint32_t knownCompatibleActor[MaxVehicles]{};
  for(int j=0;!loadPickupCount&&j<in.nv;++j)if(loadAcceptRoom[j]>0&&worldByID(in.vehicles[j].id)==in.vehicles[j].object)
   for(int n=0;n<loadFactCount;++n){const auto&fact=loadSelectionFacts[n];const auto&p=fact.unit;
-   if(fact.acceptable&&p.object!=in.vehicles[j].object&&p.slots<=loadAcceptRoom[j]&&worldByID(p.id)==p.object&&
-      (queryEnterAction(p.object,in.vehicles[j].object)||waitForMovingTransport(p,in.vehicles[j]))){accepts[j]=true;break;}
+   if(!fact.acceptable||p.object==in.vehicles[j].object||p.slots>loadAcceptRoom[j]||worldByID(p.id)!=p.object)continue;
+   if(queryEnterAction(p.object,in.vehicles[j].object))knownCompatibleActor[j]=p.object;
+   if(knownCompatibleActor[j]||waitForMovingTransport(p,in.vehicles[j])){accepts[j]=true;break;}
   }
  if(loadQueryFailed)return -15;
  for(int n=0;n<loadFactCount;++n){const auto&fact=loadSelectionFacts[n];const auto&p=fact.unit;if(!fact.candidate)continue;
@@ -502,7 +528,7 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
   int64_t dx=int64_t(p.x)-v.x,dy=int64_t(p.y)-v.y,limit=int64_t(in.radius)*256;
   const bool withinRange=coordinate(p.x)&&coordinate(p.y)&&coordinate(v.x)&&coordinate(v.y)&&dx*dx+dy*dy<=limit*limit;
   return p.slots<=freeSlots(v)&&p.slots<=v.sizeLimit&&withinRange&&worldByID(p.id)==p.object&&worldByID(v.id)==v.object&&
-   (queryEnterAction(p.object,v.object)||waitForMovingTransport(p,v));
+   (knownCompatibleActor[&v-in.vehicles]==p.object||queryEnterAction(p.object,v.object)||waitForMovingTransport(p,v));
  };
  static int assignment[MaxInfantry];static Workspace workspace;
  if(loadPickupCount){

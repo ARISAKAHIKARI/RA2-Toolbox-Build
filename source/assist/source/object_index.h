@@ -62,11 +62,18 @@ public:
  void publish(){published_=verified_=true;}
  // Verify the full sequence once after a native boundary. All projections
  // and pure collectors of the same observation then borrow that sequence.
- template<class Read>NativeRosterView observe(uint32_t match,uint32_t house,int frame,uint32_t items,int count,Read read){
+ // A successful read of a changed sequence can feed an immediate rebuild.
+ template<class Read>NativeRosterView observe(uint32_t match,uint32_t house,int frame,uint32_t items,int count,Read read,
+                                              const uint32_t** changed=nullptr){
+  if(changed)*changed=nullptr;
   if(!matches(match,house,frame,items,count))return {};
   if(!verified_){
    const size_t bytes=size_t(count)*sizeof(uint32_t);
-   if(bytes&&(!read(items,verify_,bytes)||std::memcmp(pointers_,verify_,bytes))){invalidate();return {};}
+   if(bytes&&!read(items,verify_,bytes)){invalidate();return {};}
+   if(bytes&&std::memcmp(pointers_,verify_,bytes)){
+    if(changed)*changed=verify_;
+    invalidate();return {};
+   }
    verified_=true;
   }
   return {pointers_,ids_,count_,nullptr,observationEpoch_};

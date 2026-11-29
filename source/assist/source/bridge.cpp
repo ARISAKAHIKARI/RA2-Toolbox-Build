@@ -104,10 +104,10 @@ static void restoreFrameDriver();
 static void resetDirectSell();static bool directSellPending();
 static bool privateOutActive();static bool privateOutPending();static int privateOutRoom();
 static bool privateOutQueue(const vanilla::Packet&,bool);static void privateOutTick();static void servicePrivateOut();static void restorePrivateOut();static bool privateOutRetired();
-static void resetBombBoard();static bool validateBombBoardSubmission(const intent::EventOrder&);
+static void resetBombBoard();static bool validateBombBoardSubmission(const intent::EventOrder&,bool checkCapacity=true);
 static bool validateDirectAirSubmission(const intent::EventOrder&);
 static void resetDirectAir();static bool directAirPending();
-static void resetMoOrders();static bool moOrdersPending();static bool validateMoSubmission(const intent::EventOrder&);
+static void resetMoOrders();static bool moOrdersPending();static bool validateMoSubmission(const intent::EventOrder&,bool checkCapacity=true);
 static void restoreBuildTimeTooltip();
 static void restoreViewZoom();static void restorePauseView();static void pauseViewTick();
 static bool restoreSidebarView();static bool sidebarViewRendering();static void sidebarViewTick();
@@ -326,17 +326,18 @@ static void indexWorld(int frame){
     all.capacity<all.count||all.capacity>262144||(all.count&&all.items<0x10000)){
   unknown();return;
  }
+ const uint32_t* roster=nullptr;
  if(indexedFrame==frame&&indexedCount==all.count&&indexedItems==all.items&&
     indexedGlobalVehicles==bool(sh&&sh->magnetronGlobal)&&indexedVehicleHouse==lastHouse&&
-    (!native||nativeRosterDirectory.observe(match,lastHouse,frame,all.items,all.count,readLiveWorld)))return;
+    (!native||nativeRosterDirectory.observe(match,lastHouse,frame,all.items,all.count,readLiveWorld,&roster)))return;
  // One bounded roster read. A failed header, item span or UID read is UNKNOWN,
  // never an empty world and never permission to use a partial index.
  static uint32_t pointers[16384];
  // CaptureGraph already decoded this exact pointer vector. Borrow it only
  // inside its original sealed read scope; never substitute it for live
  // native membership or for a different observation candidate.
- const uint32_t* roster=sampleReadDepth&&sampleWorldSource==&worldFrame?
-  worldFrameCaptureScratch.capturedTechnoRoster(worldFrame.key,all.items,all.count):nullptr;
+ if(!roster&&sampleReadDepth&&sampleWorldSource==&worldFrame)
+  roster=worldFrameCaptureScratch.capturedTechnoRoster(worldFrame.key,all.items,all.count);
  if(!roster){
   if(all.count&&!read(all.items,pointers,size_t(all.count)*4)){unknown();return;}
   roster=pointers;
@@ -668,7 +669,7 @@ static bool simulationReady(bool allowNewerFrame=false,bool allowDisplayHidden=f
 #include "sell_single_bridge.h"
 static bool enqueue(Event&e,const intent::EventOrder& order,OrderAuthority authority,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr){
  if(!simulationReady()||get<bool>(0xA8BC60+25)){++snap.commandRejected;return false;}
- if(!validateMoSubmission(order)||!validateBombBoardSubmission(order)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
+ if(!validateMoSubmission(order,false)||!validateBombBoardSubmission(order,false)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
  if(!validateNativePlacement(order,placement)||!nativePlacementPacket(e,order)){
   snap.lastSubmitError=43;++snap.commandRejected;return false;
  }
@@ -768,7 +769,10 @@ static entrygate::Snapshot currentEntryBoundary(){
 // Caller / planner supplies a semantic intent, never a raw address or packet.
 // This does not replace the two separately verified high-level append backends.
 static bool submitConstructed(const intent::EventOrder& order,OrderAuthority authority=OrderAuthority::Local,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr){
- if(!validateMoSubmission(order)||!validateBombBoardSubmission(order)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
+ // Check the order and live identities before the constructor. Capacity
+ // has already been checked by the dispatcher and must be proved again
+ // only at the final queue write after the native timing callback.
+ if(!validateMoSubmission(order,false)||!validateBombBoardSubmission(order,false)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
  if(!authorizePlayerOrder(order,authority)){++snap.commandRejected;return false;}
  if(!validateNativePlacement(order,placement)){snap.lastSubmitError=43;++snap.commandRejected;return false;}
  const entrygate::Snapshot boundary=currentEntryBoundary();

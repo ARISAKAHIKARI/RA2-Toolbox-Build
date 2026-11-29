@@ -11,8 +11,12 @@ static void reset(){jobs.clear();armed.clear();vehicles.clear();epoch=owner=0;sa
  if(sh)sh->bombBoardActive=sh->bombBoardWaiting=0;}
 static bool sourceValid(const Job&j){return sh&&sh->bombBoardEnabled&&worldByID(j.unit.id)==j.unit.p&&own(j.unit.p,lastHouse)&&kind(j.unit.p)==1&&live(j.unit.p)&&
  get<uint32_t>(j.unit.p+0x38)==j.unit.bomb&&j.unit.bomb>=0x10000&&!get<uint32_t>(j.unit.p+0x11C)&&!get<bool>(j.unit.p+0x1C8)&&manualVersions.get(j.unit.id)==j.token&&!j.cancelled;}
+static bool targetCurrent(const Job&j,uint32_t target){
+ return sourceValid(j)&&target&&worldObjects.contains(target)&&own(target,lastHouse)&&kind(target)==2&&
+  !get<bool>(target+0x1C8)&&!get<uint32_t>(target+0x11C);
+}
 static int targetSlots(const Job&j,uint32_t target,const int* expected=nullptr){
- if(!sourceValid(j)||!target||!worldObjects.contains(target)||!own(target,lastHouse)||kind(target)!=2||!live(target)||get<bool>(target+0x1C8)||get<uint32_t>(target+0x11C))return 0;
+ if(!targetCurrent(j,target))return 0;
  const int radius=std::clamp(int(sh->bombBoardRangeCells),1,64);
  int64_t dx=int64_t(get<int>(j.unit.p+0x9C))-get<int>(target+0x9C),dy=int64_t(get<int>(j.unit.p+0xA0))-get<int>(target+0xA0),limit=int64_t(radius)*256;
  if(dx*dx+dy*dy>limit*limit)return 0;
@@ -23,10 +27,11 @@ static int targetSlots(const Job&j,uint32_t target,const int* expected=nullptr){
  const int reserved=entryReserved(target,j.unit.id,lastHouse,nullptr,&capacity);
  return int64_t(capacity.used)+reserved+slots<=capacity.maximum?slots:0;
 }
-static bool validate(const intent::EventOrder&o){
+static bool validate(const intent::EventOrder&o,bool checkCapacity){
  if(!submitting)return true;const auto&j=*submitting;
  return sh&&sh->bombBoardEnabled&&o.domain==vanilla::Domain::MegaMission&&!o.appendWaypoint&&o.player==get<int>(lastHouse+0x30)&&
- uint32_t(o.a)==j.unit.id&&o.mission==7&&!o.b&&o.tagC==0x34&&worldByID(uint32_t(o.c))==destination&&targetSlots(j,destination,&destinationSlots)>0;
+ uint32_t(o.a)==j.unit.id&&o.mission==7&&!o.b&&o.tagC==0x34&&worldByID(uint32_t(o.c))==destination&&
+ (checkCapacity?targetSlots(j,destination,&destinationSlots)>0:targetCurrent(j,destination));
 }
 static bool collectNative(){
  // Reuse the current pointer sequence. The checked object reads below
@@ -119,5 +124,5 @@ static void tick(uint32_t house,int frame){
  }
 }
 }
-static bool validateBombBoardSubmission(const intent::EventOrder&o){return bombboard::validate(o);}
+static bool validateBombBoardSubmission(const intent::EventOrder&o,bool checkCapacity){return bombboard::validate(o,checkCapacity);}
 static void resetBombBoard(){bombboard::reset();}

@@ -375,9 +375,19 @@ static void setupLoad(int variant){
  vectorAt(0xA8EC78,0x800000,all);vectorAt(0xA8ECB8,0x820000,selected);seal();
 }
 static void testLoad(){
+ unsigned avoidedQueries=0;
  for(int variant=0;variant<32;++variant){setupLoad(variant);int old=legacyAutoLoad(lastHouse,nullptr);auto expected=assignments;int oldUnits=snap.loadUnits,oldWaiting=snap.loadWaiting,oldUnassigned=snap.loadUnassigned;check(old==1,"legacy load fixture rejected");
   setupLoad(variant);check(pre1513AutoLoad(lastHouse,nullptr)==old&&assignments==expected,"pre.3 assignment reference changed");
-  const auto oldLeases=leaseChecks,oldQueries=nativeCalls;assignments.clear();submissions=0;liveRosterReads=0;loadCalculationPending=false;leaseChecks=nativeCalls=0;int next=autoLoad(lastHouse);check(nativeCalls==oldQueries,"load changed native legality queries");check(leaseChecks==1&&oldLeases>1,"load batch repeated manager validation");check(next==old&&assignments==expected,"load assignment changed");check(snap.loadUnits==oldUnits&&snap.loadWaiting==oldWaiting&&snap.loadUnassigned==oldUnassigned,"load cohort counters changed");check(liveRosterReads==0,"load collector reacquired Techno roster");}
+  const auto oldLeases=leaseChecks,oldQueries=nativeCalls;assignments.clear();submissions=0;liveRosterReads=0;loadCalculationPending=false;leaseChecks=nativeCalls=0;
+  const int next=autoLoad(lastHouse);
+  check(nativeCalls<=oldQueries,"load repeated more native legality queries than the baseline");
+  avoidedQueries+=oldQueries-nativeCalls;
+  check(leaseChecks==1&&oldLeases>1,"load batch repeated manager validation");check(next==old&&assignments==expected,"load assignment changed");
+  check(snap.loadUnits==oldUnits&&snap.loadWaiting==oldWaiting&&snap.loadUnassigned==oldUnassigned,"load cohort counters changed");
+  check(liveRosterReads==0,"load collector reacquired Techno roster");
+ }
+ check(avoidedQueries>0,"same-pass boarding probes were not reused");
+ std::printf("AutoBoard: avoided %u native legality queries across 32 equivalent allocations\n",avoidedQueries);
  setupLoad(0);uint32_t passenger=get<uint32_t>(0x820000),carrier=get<uint32_t>(0x800000);seal(carrier);const uint32_t task=sh->loadTask;
  check(autoLoad(lastHouse)==-30&&loadCaptureWaiting&&sh->loadTask==task&&!submissions,"load missing page published or executed");check(!missingLiveReads,"load missing raw page fell back live");
  vectorAt(0xA8ECB8,0x820000,{});advance();check(autoLoad(lastHouse,true)==1&&submissions==1&&!assignments.empty()&&assignments[0].first==get<uint32_t>(passenger+0x10),"load retry lost original click cohort");
@@ -466,6 +476,16 @@ static void arrived(const loading::Reservation&job){
  set<int>(job.vehicle+0xAC,5);
 }
 static void testPickup(){
+ auto ready=setupPickup(true);
+ vectorAt(0xA8ECB8,0x820000,{ready.carrier,ready.first});seal();
+ const auto queries=nativeCalls;
+ check(autoLoad(lastHouse)==1&&boardingOrders==decltype(boardingOrders){{20,10}}&&nativeCalls==queries+2,
+       "AutoBoard should reuse the planning probe but check legality again at submission");
+ ready=setupPickup(true);
+ vectorAt(0xA8ECB8,0x820000,{ready.carrier,ready.first});seal();
+ nativeMutation=[=](){set<bool>(ready.carrier+0x1C8,true);};
+ check(autoLoad(lastHouse)==1&&boardingOrders.empty()&&!loadLedger.count,
+       "a planning probe permitted boarding a newly disabled carrier");
  auto moving=setupPickup(true);
  vectorAt(0xA8ECB8,0x820000,{moving.carrier,moving.first});
  set<int>(moving.carrier+0xAC,2);forbiddenEnter.insert((uint64_t(20)<<32)|10);seal();
@@ -899,6 +919,10 @@ static void testNativeRosterObservation(){
  nativeBoundary();vectorAt(0xA8EC78,0x800000,{replacement,infantry,vehicle});
  check(!nativeRosterView(all),"same-count pointer replacement kept the old roster live");
  check(refreshWorldIndex(snap.frame)&&worldByID(24)==replacement&&!worldByID(23),"native identity index did not rebuild after replacement");
+ nativeBoundary();vectorAt(0xA8EC78,0x800000,{enemy,infantry,vehicle});
+ const auto reads=liveTechnoItemReads;
+ check(refreshWorldIndex(snap.frame)&&worldByID(23)==enemy&&!worldByID(24)&&liveTechnoItemReads==reads+1,
+       "same-frame identity rebuild repeated the pointer array read after finding a replacement");
  runtimeDirectActions=false;worldFrameCommandWorker.active=true;
  std::puts("PASS native roster array shared across collectors; engine boundary and same-count replacement refresh identities and mutable facts");
 }

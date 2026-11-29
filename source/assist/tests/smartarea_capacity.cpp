@@ -133,6 +133,15 @@ int main(){
  check(pendingSlots(900,targetA)==0);
  // Capacity changed before dispatch: discard the stale tail, never overbook.
  start(2,2,0);allocate();used(targetA,2);tick();check(events.empty()&&entryReservationCount==0&&sh->moOrderRejected==2);
+ // Constructed orders only scan for incoming entries at dispatch and after
+ // the clock. The constructor/pre-clock checks use the same cheap intent.
+ start(1,1,0);allocate();const int dispatchReads=rosterReads;tick();
+ check(events.size()==1&&rosterReads==dispatchReads+2);
+ // An actor starting to enter during the clock did not appear in the first
+ // observation. The fresh after-clock scan must block the queued command.
+ start(1,1,0);actor(0x70000,50);actors.push_back(0x70000);allocate();
+ beforeQueue=[](){put(0x70000+0xAC,7);put(0x70000+0x500,targetA);};
+ tick();check(events.empty()&&constructCalls==1&&entryReservationCount==0);
  // Post-clock changes are rechecked by the real router's forced constructed
  // transport even when the user selected the optional high-level MP backend.
  for(int change=0;change<6;++change){

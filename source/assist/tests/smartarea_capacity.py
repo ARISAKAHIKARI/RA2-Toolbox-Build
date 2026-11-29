@@ -41,8 +41,16 @@ def source(bridge,orders,body=None):
  text=text[:start]+r'''
 static std::function<void()> beforeQueue;static int highLevelCalls=0,constructCalls=0;static bool highBackend=false;
 static bool stickyOwns(uint32_t);
+static void nativeBoundary();
 static bool submitConstructed(const intent::EventOrder&o,OrderAuthority=OrderAuthority::Local){
- ++constructCalls;if(beforeQueue){auto run=std::move(beforeQueue);beforeQueue={};run();}
+ ++constructCalls;
+#ifndef EXPECT_BASELINE
+ if(!validateMoSubmission(o,false))return false;
+ nativeBoundary(); // event constructor
+ if(!validateMoSubmission(o,false))return false;
+#endif
+ nativeBoundary(); // native timing callback
+ if(beforeQueue){auto run=std::move(beforeQueue);beforeQueue={};run();}
  if(!validateMoSubmission(o)||constructors::admit(o)!=constructors::Verdict::Ready)return false;events.push_back(o);commands.push_back({uint32_t(o.a),uint32_t(o.c)});return true;
 }
 static bool submitMegaMission(uint32_t house,uint32_t id,int mission,uint32_t target,uint8_t targetTag,uint32_t dest,uint8_t destTag,uint32_t nearest,uint8_t nearestTag){
@@ -59,10 +67,11 @@ static gateway::MissionObserver<> missionObserver;static void showOrderLines(uin
  text=text.replace('static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){*out=5;return true;}',r'''
 #include "object_index.h"
 static NativeRosterDirectory nativeRosterDirectory;
+static void nativeBoundary(){nativeRosterDirectory.invalidateObservation();}
 static unsigned actionValue=3;
 static bool actionOK=true;
 static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){
- nativeRosterDirectory.invalidateObservation();
+ nativeBoundary();
  *out=actionValue;return actionOK;
 }
 ''')
@@ -90,6 +99,8 @@ static bool sampleRoster(uint32_t at,Vec&out){if(at!=0xA8EC78)return false;++ros
 '''
  text=text.replace(block(text,'static int entryReserved('),native_roster+'\n'+block(coop,'static bool cooperativePendingActor(')+'\n'+block(coop,'static void cooperativePendingSlotsBatch(')+'\n'+block(coop,'static bool buildEntryPlanningIndex(')+'\n'+block(coop,'static const NativeEntryPlanningIndex* sharedEntryPlanningIndex(')+'\n'+block(coop,'static int entryReserved('))
  text=text.replace('#include "mo_orders_bridge.h"','#include '+json.dumps(str(orders)))
+ if orders.name == 'mo_orders_bridge.h' and orders.parent != SOURCE:
+  text=text.replace('validateMoSubmission(const intent::EventOrder&,bool=true)', 'validateMoSubmission(const intent::EventOrder&)')
  text=text.replace('static int checks=0;static void check(bool b){++checks;assert(b);}', 'static int checks=0;static void checkAt(bool b,int line,const char*expression){++checks;if(!b){std::fprintf(stderr,"check %d line %d failed: %s\\n",checks,line,expression);std::abort();}}\n#define check(x) checkAt(bool(x),__LINE__,#x)')
  return text+'\n'+((HERE/'smartarea_capacity.cpp').read_text(encoding='utf-8-sig') if body is None else body)
 

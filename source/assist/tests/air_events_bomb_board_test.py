@@ -8,7 +8,7 @@ from mo_orders_bridge_test import source as mo_source
 def source():
     text=mo_source().split('int main(){',1)[0]
     text=text.replace('#include "constructor_adapter.h"', '#include "constructor_adapter.h"\n#include "air_path_policy.h"\n#include "air_path_events.h"')
-    text=text.replace('static bool validateMoSubmission(const intent::EventOrder&);','static bool validateMoSubmission(const intent::EventOrder&);\nstatic bool validateDirectAirSubmission(const intent::EventOrder&);\nstatic bool validateBombBoardSubmission(const intent::EventOrder&);\nstatic void(*beforeSubmit)()=nullptr;')
+    text=text.replace('static bool validateMoSubmission(const intent::EventOrder&,bool=true);','static bool validateMoSubmission(const intent::EventOrder&,bool=true);\nstatic bool validateDirectAirSubmission(const intent::EventOrder&);\nstatic bool validateBombBoardSubmission(const intent::EventOrder&,bool=true);\nstatic void(*beforeSubmit)()=nullptr;')
     text=text.replace('static int kind(uint32_t p){return worldObjects.contains(p)?1:0;}', 'static std::map<uint32_t,int> kinds;static int kind(uint32_t p){return kinds.count(p)?kinds[p]:1;}')
     # mo_source already exposes a richer Vec with native roster coordinates.
     # Preserve its layout while adding the "all actors" view for bomb scanning.

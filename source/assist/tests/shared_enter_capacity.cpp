@@ -148,6 +148,13 @@ int main(){
  cells[actorA+0x500]=target;
  verify(observedSlots()==1,"same actor in both ledgers with native destination counts once");
  reset();actor(actorA,101);loadingSeat(actorA,101);cooperativeSeat(101);
+ entryReservations[0].target=901;
+ verify(observedSlots()==1,"a reservation at another carrier must not hide a matching AutoLoad seat");
+ reset();actor(actorA,101);cooperativeSeat(101);manualVersions.versions[101]=1;
+ verify(observedSlots()==0,"a cooperative reservation with a stale manual token does not hold room");
+ loadingSeat(actorA,101);
+ verify(observedSlots()==1,"a stale cooperative reservation does not hide a current AutoLoad seat");
+ reset();actor(actorA,101);loadingSeat(actorA,101);cooperativeSeat(101);
  cells[actorA+0x11C]=target;
  verify(pendingSlots(900,target)==0,"boarded cooperative actor releases pending seat");
  verify(observedSlots()==0,"boarded actor counted by native cargo instead of pending");

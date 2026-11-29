@@ -275,9 +275,15 @@ static bool moEntryReservationRoom(uint32_t actor){
  if(entryReservationCount<cooperative::MaxSources)return true;
  for(int i=0;i<entryReservationCount;++i)if(entryReservations[i].id==actor)return true;return false;
 }
+static bool moQueuedCurrent(const MoQueued&q){
+ return moActorValid(q.actor)&&worldByID(q.target)==q.targetPointer&&
+  live(q.targetPointer)&&typeOf(q.targetPointer,kind(q.targetPointer))==q.targetType;
+}
+static bool moEntryIntentCurrent(const MoQueued&q){
+ return q.entrySlots>0&&q.mission==7&&moQueuedCurrent(q)&&moEntryReservationRoom(q.actor.id);
+}
 static bool moEntryDispatchable(const MoQueued&q){
- if(q.entrySlots<=0||q.mission!=7||!moActorValid(q.actor)||!moEntryReservationRoom(q.actor.id)||
-    worldByID(q.target)!=q.targetPointer||!live(q.targetPointer)||typeOf(q.targetPointer,kind(q.targetPointer))!=q.targetType||
+ if(!moEntryIntentCurrent(q)||
     moActionMission(q.actor.pointer,q.targetPointer)!=q.mission)return false;
  const auto c=clickView.capacity(q.targetPointer);const int slots=clickView.entrySlots(q.actor.pointer,c);
  return c.maximum>0&&c.used>=0&&slots==q.entrySlots&&
@@ -290,14 +296,15 @@ static void moRememberEntry(const MoQueued&q,DWORD queuedAt){
  for(int i=0;i<entryReservationCount;)if(entryReservations[i].id==q.actor.id)entryReservations[i]=entryReservations[--entryReservationCount];else ++i;
  if(entryReservationCount<cooperative::MaxSources)entryReservations[entryReservationCount++]={q.actor.id,q.target,q.targetType,q.actor.token,queuedAt,q.entrySlots};
 }
-static bool validateMoSubmission(const intent::EventOrder&order){
+static bool validateMoSubmission(const intent::EventOrder&order,bool checkCapacity){
  const bool connect=order.domain==vanilla::Domain::Waypoints;
  if(!moSubmitting)return !connect;
  if(!moOrdersContext()||moEpoch!=match||moHouse!=lastHouse||!moCapturedPolicy())return false;
  if(moSubmitting==4){
   if(moSubmittingActor<0||moSubmittingActor>=moQueueCount)return false;const auto&q=moQueue[moSubmittingActor];
   return order.domain==vanilla::Domain::MegaMission&&!order.appendWaypoint&&order.player==get<int>(lastHouse+0x30)&&
-   uint32_t(order.a)==q.actor.id&&order.mission==7&&!order.b&&uint32_t(order.c)==q.target&&order.tagC==0x34&&moEntryDispatchable(q);
+   uint32_t(order.a)==q.actor.id&&order.mission==7&&!order.b&&uint32_t(order.c)==q.target&&order.tagC==0x34&&
+   (checkCapacity?moEntryDispatchable(q):moEntryIntentCurrent(q));
  }
  if(moSubmitting==3)return order.domain==vanilla::Domain::NoOptions&&order.eventKind==vanilla::EventType::PlanCommit&&moGraphCommitReady();
  if(moSubmittingActor<0||moSubmittingActor>=moActorCount)return false;const auto&a=moActors[moSubmittingActor];
@@ -479,9 +486,10 @@ static void moOrdersTick(uint32_t house,int frame,DWORD now,bool indexedWorkRead
  // check immediately before submission. Accepted commands are never retried.
  int visited=0;
  while(moQueueAt<moQueueCount&&outgoingRoom()>0&&visited++<64){auto&q=moQueue[moQueueAt];
-  if(!moActorValid(q.actor)||worldByID(q.target)!=q.targetPointer||!live(q.targetPointer)||typeOf(q.targetPointer,kind(q.targetPointer))!=q.targetType||moActionMission(q.actor.pointer,q.targetPointer)!=q.mission){++sh->moOrderRejected;++moQueueAt;continue;}
   const bool guardedEntry=q.entrySlots>0&&q.mission==7;
-  if(guardedEntry&&!moEntryDispatchable(q)){++sh->moOrderRejected;++moQueueAt;continue;}
+  const bool dispatchable=guardedEntry?moEntryDispatchable(q):
+   moQueuedCurrent(q)&&moActionMission(q.actor.pointer,q.targetPointer)==q.mission;
+  if(!dispatchable){++sh->moOrderRejected;++moQueueAt;continue;}
   bool attack=q.mission==1,queued=false;
   moSubmission(guardedEntry?4:0,moQueueAt,[&]{
    // The optional native high-level MP backend bypasses our post-clock guard.

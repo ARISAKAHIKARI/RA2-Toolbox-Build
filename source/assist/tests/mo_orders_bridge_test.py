@@ -8,7 +8,7 @@ def source():
     tree=ast.parse((HERE/'formation_quick_bridge_test.py').read_text(encoding='utf-8'))
     text=next(ast.literal_eval(n.value) for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='fixture' for t in n.targets))
     text=text[:text.index('int main(){')]
-    text=text.replace('using namespace assist;', '#include "constructor_adapter.h"\nusing namespace assist;\nstatic bool validateMoSubmission(const intent::EventOrder&);')
+    text=text.replace('using namespace assist;', '#include "constructor_adapter.h"\nusing namespace assist;\nstatic bool validateMoSubmission(const intent::EventOrder&,bool=true);')
     text=text.replace('static bool read(uint32_t p,void*out,size_t n){if(size_t(p)+n>memory.size())return false;',r'''
 static uint32_t failAt=0,sampleMissing=0,sampleAddress=0,sampleValue=0;
 static bool sampleAvailable=true,sampleActive=false,sampleComplete=true;

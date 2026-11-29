@@ -375,10 +375,17 @@ int main(){
  fields[9096]=1;autoSettingChanged(9096,CBN_SELCHANGE);fields[9097]=1;autoSettingChanged(9097,BN_CLICKED);saveFeatureTypes();saveMouse();extra.placementImplementation=0;extra.techEnhance=false;loadFeatureTypes();loadMouse();assert(extra.placementImplementation==1&&extra.techEnhance);
  fields[808]=0;autoSettingChanged(808,CBN_SELCHANGE);assert(!extra.renderReveal);saveFeatureTypes();saveMouse();loadMouse();assert(!extra.renderReveal);
  const auto routeResets=airway::resets,routeGestureResets=pointerMatches.clears;
- fields[803]=2;autoSettingChanged(803,CBN_SELCHANGE);assert(extra.nativeAirWaypoints&&airway::resets==routeResets+1&&pointerMatches.clears==routeGestureResets+1);
- fields[803]=0;autoSettingChanged(803,CBN_SELCHANGE);assert(!extra.nativeAirWaypoints&&airway::resets==routeResets+2&&pointerMatches.clears==routeGestureResets+2);
- for(int mode:{0,1,2,3,4}){fields[803]=mode;autoSettingChanged(803,CBN_SELCHANGE);assert(extra.airWaypoints==(mode==1)&&extra.nativeAirWaypoints==(mode>=2)&&extra.nativeAirNetwork==unsigned(mode>=3?mode-2:0));saveMouse();extra.airWaypoints=extra.nativeAirWaypoints=false;extra.nativeAirNetwork=0;loadMouse();assert(extra.airWaypoints==(mode==1)&&extra.nativeAirWaypoints==(mode>=2)&&extra.nativeAirNetwork==unsigned(mode>=3?mode-2:0));}
- for(unsigned key:{0u,unsigned(MAKEWORD('W',2)),0u}){fields[894]=key;autoSettingChanged(894,EN_CHANGE);assert(extra.airPathKey==key);saveMouse();extra.airPathKey=123;loadMouse();assert(extra.airPathKey==key);}
+ fields[803]=BST_CHECKED;assert(autoSettingChanged(803,BN_CLICKED));
+ assert(extra.nativeAirWaypoints&&airway::resets==routeResets+1&&pointerMatches.clears==routeGestureResets+1);
+ fields[803]=0;assert(autoSettingChanged(803,BN_CLICKED));
+ assert(!extra.nativeAirWaypoints&&airway::resets==routeResets+2&&pointerMatches.clears==routeGestureResets+2);
+ for(int mode:{0,1,2,3,4}){
+  profile.erase(L"AircraftWaypoints");profile[L"WaypointMode"]=mode;profile[L"WaypointHoldKey"]=MAKEWORD('W',2);
+  loadMouse();assert(extra.nativeAirWaypoints==(mode!=0)&&!extra.airWaypoints&&!extra.nativeAirNetwork&&!extra.airPathKey);
+  saveMouse();loadMouse();assert(profile[L"AircraftWaypoints"]==(mode!=0)&&extra.nativeAirWaypoints==(mode!=0));
+ }
+ profile[L"AircraftWaypoints"]=0;profile[L"WaypointMode"]=4;
+ loadMouse();assert(!extra.nativeAirWaypoints&&!extra.airWaypoints&&!extra.nativeAirNetwork&&!extra.airPathKey);
  fields[787]=60;autoSettingChanged(787,EN_CHANGE);assert(advancedScanHz==60);fields[787]=61;autoSettingChanged(787,EN_CHANGE);assert(advancedScanHz==60);
  assert(!extra.experimentalReveal);profile[L"RevealMap"]=1;loadMouse();assert(!extra.experimentalReveal);
  extra.experimentalReveal=false;saveMouse();extra.experimentalReveal=true;loadMouse();assert(!extra.experimentalReveal);
