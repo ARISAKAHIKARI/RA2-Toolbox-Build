@@ -48,7 +48,8 @@ struct Ticket {uint32_t id=0,pointer=0,tick=0;int frame=-1;bool repairing=false;
 struct Tickets {
  uint32_t match=0;Ticket slots[32]{};
  void clear(){match=0;for(auto&s:slots)s={};}
- Ticket* admit(uint32_t epoch,uint32_t id,uint32_t pointer,Mode mode,bool repairing,int frame,uint32_t now){
+ Ticket* admit(uint32_t epoch,uint32_t id,uint32_t pointer,Mode /*mode*/,bool repairing,int frame,uint32_t now){
+  // The reservation deliberately deduplicates the same object across tool modes.
   if(match!=epoch){clear();match=epoch;}Ticket*free=nullptr;
   for(auto&s:slots){
    if(s.id==id&&s.pointer==pointer){
