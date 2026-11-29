@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <cstdint>
 #include "protocol.h"
+#include "feature_diagnostics.h"
 #include "private_outlist.h"
 #include "../../shared/source/debug_entry_policy.h"
 #include "../../shared/source/native_sell_policy.h"
@@ -318,6 +319,50 @@ static void diag(const std::wstring &s){
  CloseHandle(f);
 }
 static void critical(const std::wstring& s){autolog::write(s);diag(s);}
+static featurediag::Tracker hostFeatureDiag;
+static featurediag::Effects noFeatureEffects(){return {};}
+#define HOST_FEATURE_MEASURE(stage, expression) hostFeatureDiag.run(featurediag::stage,[&](){return (expression);},noFeatureEffects)
+static void logFeatureReport(const wchar_t* domain,const featurediag::Report& report){
+ std::wstring lines=std::wstring(L"feature-window domain=")+domain+L" match="+std::to_wstring(report.match)+
+  L" serial="+std::to_wstring(report.serial)+L" intervalMs="+std::to_wstring(report.intervalMs)+
+  L" sourceTick="+std::to_wstring(report.tick)+L" interrupted="+std::to_wstring(report.interrupted);
+ for(unsigned i=0;i<featurediag::Count;++i){
+  const auto&r=report.rows[i];if(!r.calls)continue;
+  lines+=std::wstring(L"\r\nfeature domain=")+domain+L" name="+featurediag::Names[i]+
+   L" match="+std::to_wstring(report.match)+L" firstFrame="+std::to_wstring(r.firstFrame)+L" lastFrame="+std::to_wstring(r.lastFrame)+
+   L" calls="+std::to_wstring(r.calls)+L" sameFrameCalls="+std::to_wstring(r.sameFrameCalls)+
+   L" totalUs="+std::to_wstring(r.totalUs)+L" avgUs="+std::to_wstring(r.totalUs/r.calls)+L" maxUs="+std::to_wstring(r.maxUs)+
+   L" liveReads="+std::to_wstring(r.liveReads)+L" sampleReads="+std::to_wstring(r.sampleReads)+L" readFailures="+std::to_wstring(r.readFailures)+
+   L" readBytes="+std::to_wstring(r.readBytes)+L" trueResults="+std::to_wstring(r.trueResults)+L" falseResults="+std::to_wstring(r.falseResults)+
+   L" submitted="+std::to_wstring(r.sent)+L" queued="+std::to_wstring(r.queued)+L" rejected="+std::to_wstring(r.rejected)+L" observed="+std::to_wstring(r.observed);
+ }
+ diag(lines);
+}
+static void featureDiagnostic(DWORD now){
+ if(!diagEnabled){hostFeatureDiag.stop();return;}
+ if(hostFeatureDiag.due(now)){featurediag::Report report;hostFeatureDiag.take(now,report);logFeatureReport(L"host",report);}
+ if(!shared)return;
+ static DWORD lastAt=0;static uint32_t lastOwner=0,lastPid=0,lastMatch=0,lastSerial=0;
+ if(DWORD(now-lastAt)<500)return;lastAt=now;
+ if(lastOwner!=shared->owner||lastPid!=shared->pid){lastOwner=shared->owner;lastPid=shared->pid;lastMatch=lastSerial=0;}
+ wchar_t name[64];featurediag::mapName(name,shared->pid,shared->owner);
+ HANDLE mapping=OpenFileMappingW(FILE_MAP_READ,FALSE,name);if(!mapping)return;
+ const auto* wire=static_cast<const featurediag::Wire*>(MapViewOfFile(mapping,FILE_MAP_READ,0,0,sizeof(featurediag::Wire)));
+ featurediag::Report report;const bool valid=wire&&featurediag::readReport(wire,report);
+ if(wire)UnmapViewOfFile(wire);CloseHandle(mapping);
+ if(!valid||DWORD(now-report.tick)>5000||(lastMatch==report.match&&lastSerial==report.serial))return;
+ if(lastMatch==report.match&&lastSerial&&report.serial>lastSerial+1)
+  diag(L"feature-window-gap domain=runtime lost="+std::to_wstring(report.serial-lastSerial-1));
+ lastMatch=report.match;lastSerial=report.serial;logFeatureReport(L"runtime",report);
+ diag(L"feature-state flags="+std::to_wstring(shared->flags)+L" computeApplied="+std::to_wstring(shared->computeApplied)+
+  L" runtimeTracking="+std::to_wstring(shared->runtimeTracking)+L" plannerTracking="+std::to_wstring(shared->plannerTracking)+
+  L" graphSerial="+std::to_wstring(shared->worldSampleSerial)+L" graphFrame="+std::to_wstring(shared->worldSampleFrame)+
+  L" graphReuseHits="+std::to_wstring(shared->sampling.reuseHits)+L" indexUnavailable="+std::to_wstring(shared->sampling.indexUnavailable)+
+  L" graphAttempts="+std::to_wstring(shared->sampling.syncGraphAttempts)+L" graphCompleted="+std::to_wstring(shared->sampling.syncGraphCompleted)+
+  L" loadMode="+std::to_wstring(shared->loadMode)+L" dodgeEnabled="+std::to_wstring(shared->dodgeEnabled)+
+  L" missileEnabled="+std::to_wstring(shared->missileEnabled)+L" minerDefenseEnabled="+std::to_wstring(shared->minerDefenseEnabled)+
+  L" bombBoardEnabled="+std::to_wstring(shared->bombBoardEnabled));
+}
 static const wchar_t* runtimeStage(LONG stage){
  switch(stage){
  case runtime::CallbackSeen:return L"callback-seen";case runtime::Connected:return L"connected";
@@ -2980,13 +3025,14 @@ static void tick(){
  // The shared-world consumer needs Runtime to publish its first frame.
  // A readable enabled session is demand by itself; waiting for externalData
  // here creates a cold-start cycle hidden by old enabled-hook settings.
- sampleExternal(now);uint32_t configured=flags();
+ if(diagEnabled)hostFeatureDiag.begin(GetTickCount(),snap.match,snap.frame);else hostFeatureDiag.stop();
+ HOST_FEATURE_MEASURE(HostSample,sampleExternal(now));uint32_t configured=flags();
  bool needsBridge=(enabled&&externalReader.canRead())||debugPageActive||runtimeFeatureDemand(configured,extra,techMode,buildTimeTooltipEnabled)||(shared&&shared->minerDefenseActive)||(externalData&&externalData->status==1)||commandQueue.size||hasSelection||externalSampler.flashCount;
  if(needsBridge&&!shared)ensureBridge();
  now=GetTickCount(); // ensureBridge may have created attachAt after tick entry.
  static samplingcadence::LocalRate simulationRate;
  if(shared){
-  shared->heartbeat=now;shared->foreground=foregroundGame();shared->flags=configured;syncAdditional();shared->scanMs=8;shared->repairMs=repairMs;
+  shared->heartbeat=now;shared->foreground=foregroundGame();shared->flags=configured;shared->debugVisible=(debugPageActive?featurediag::ProbeBit:0u)|(diagEnabled?featurediag::LogBit:0u);syncAdditional();shared->scanMs=8;shared->repairMs=repairMs;
   // Settings are published while the Runtime fence is still closed.
   MemoryBarrier();shared->readOnly=0;
   // The high marker announces this Host's handshake; low capability bits are
@@ -2995,7 +3041,11 @@ static void tick(){
   gameinput::setFastTactical(hook,shared->dodgeEnabled||shared->dodgeActive||shared->scrollRefreshHz);
   DWORD wakePeriod=shared->foreground?16:(shared->bombBoardEnabled||shared->minerDefenseEnabled||shared->minerDefenseActive||shared->dodgeEnabled||shared->dodgeActive||shared->missileEnabled||shared->missileHeld||((configured|shared->plannerTracking)&(AdvancedInput|MagnetronInput|AutoOreReturn|AirWaypoints|AntiTheft))?64:500);
   if(DWORD(now-lastPulse)>=wakePeriod)wakeGame();
-  readSnapshot();schedulerDiagnostic();performanceDiagnostic();serviceSelection();result();serviceCommandQueue(GetTickCount());serviceCalculationTasks();servicePlanner();serviceCooperative();servicePointer();serviceCommandCursorHint();serviceHotkeyBatch();serviceConstruction();serviceAirPath();
+  readSnapshot();schedulerDiagnostic();performanceDiagnostic();
+  HOST_FEATURE_MEASURE(HostSelection,serviceSelection());HOST_FEATURE_MEASURE(HostCommand,result());HOST_FEATURE_MEASURE(HostCommand,serviceCommandQueue(GetTickCount()));
+  HOST_FEATURE_MEASURE(HostCalculation,serviceCalculationTasks());HOST_FEATURE_MEASURE(HostPlanner,servicePlanner());
+  HOST_FEATURE_MEASURE(HostCooperative,serviceCooperative());HOST_FEATURE_MEASURE(HostPointer,servicePointer());HOST_FEATURE_MEASURE(HostPointer,serviceCommandCursorHint());
+  HOST_FEATURE_MEASURE(HostHotkey,serviceHotkeyBatch());HOST_FEATURE_MEASURE(HostConstruction,serviceConstruction());HOST_FEATURE_MEASURE(HostAirPath,serviceAirPath());
   now=GetTickCount(); // snapshot/queue services may have advanced lastData/sentAt.
   const uint32_t runtimeActionFlags=AutoRepair|EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AirWaypoints|AntiTheft;
   const bool runtimeActionSampling=(shared->flags&runtimeActionFlags)||shared->magnetronGlobal||shared->magnetronDrop||
@@ -3016,6 +3066,7 @@ static void tick(){
    wakeGame();
   }
  }else simulationRate={};
+ featureDiagnostic(GetTickCount());
  updateModeStatus(now);
  // A responsive overlay is not proof that a command was consumed.
  // Re-wake the game queue and log the stall; never re-submit an unacknowledged order.
@@ -3311,7 +3362,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
 #endif
 #ifdef RA2_UNIFIED
  if(suite::layoutMessage(w,msg,lp))return 0;
- if(msg==suite::SelectCategory){int page=std::clamp(int(wp),0,int(suite::categories::Count)-1);if(activePage!=page)scrollY=scrollX=0;activePage=page;debugPageActive=page==suite::categories::Debug;if(shared)shared->debugVisible=debugPageActive?1u:0u;updateDebugEntries(true);SetWindowTextW(GetDlgItem(w,989),suite::categories::name(page));layoutPanel();return 0;}
+ if(msg==suite::SelectCategory){int page=std::clamp(int(wp),0,int(suite::categories::Count)-1);if(activePage!=page)scrollY=scrollX=0;activePage=page;debugPageActive=page==suite::categories::Debug;if(shared)shared->debugVisible=(debugPageActive?featurediag::ProbeBit:0u)|(diagEnabled?featurediag::LogBit:0u);updateDebugEntries(true);SetWindowTextW(GetDlgItem(w,989),suite::categories::name(page));layoutPanel();return 0;}
  if(msg==suite::RefreshRateChanged){syncRefreshRate();return 0;}
  if(msg==suite::ApplyDisplaySetting){
   if(!ready||!suite::validDisplayEdit(int(wp),int(lp)))return 0;
