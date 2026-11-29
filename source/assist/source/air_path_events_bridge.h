@@ -144,11 +144,11 @@ static void tick(uint32_t currentHouse,int frame,DWORD now){
  }
  if(!moOrdersContext())return;
  if(localKey){
-  // Record the complete open route first. No native events are queued while
-  // the user is still choosing nodes, so Esc before key-up is side-effect free.
-  if(!localReleased||down)return;
-  if(!pointCount){reset();return;}
-  if(DWORD(now-(localReady?lastProgress:releasedAt))>3000){reset(airevents::Partial);return;}
+  // Each completed click can append its node on the next admitted tick.
+  // The key release closes the route, not the append queue. Waiting between
+  // clicks is not a stalled delivery, and a late release gets its own grace.
+  if(!pointCount){if(localReleased&&!down)reset();return;}
+  if(localReleased&&DWORD(now-releasedAt)>3000&&DWORD(now-lastProgress)>3000){reset(airevents::Partial);return;}
   if(!localReady){
    if(!sameSelection()){reset();return;}
    if(!localGraph(true))return;
