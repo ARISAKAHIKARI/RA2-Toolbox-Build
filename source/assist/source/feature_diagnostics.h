@@ -16,6 +16,8 @@ enum Stage : unsigned {
  Radar, Scroll, Summary, DisplayScan, TechMaintenance, InputLock,
  HostSample, HostSelection, HostCommand, HostCalculation, HostPlanner,
  HostCooperative, HostPointer, HostHotkey, HostConstruction, HostAirPath,
+ PlannerCalculate, PlannerAdmission, PlannerReuse, PlannerDeferred, PlannerExpired,
+ UnloadCalculation, PrivateDelivery, OrePauseObservation, SidebarProjection, HostResult,
  Count
 };
 inline constexpr const wchar_t* Names[Count]={
@@ -29,7 +31,9 @@ inline constexpr const wchar_t* Names[Count]={
  L"scroll",L"summary",L"display-scan",L"tech-maintenance",L"input-lock",
  L"host-sample",L"host-selection",L"host-command",L"host-calculation",
  L"host-planner",L"host-cooperative",L"host-pointer",L"host-hotkey",
- L"host-construction",L"host-air-path"
+ L"host-construction",L"host-air-path",L"planner-calculate",L"planner-admission",
+ L"planner-reuse",L"planner-deferred",L"planner-expired",L"unload-calculation",
+ L"private-delivery",L"ore-pause-observation",L"sidebar-projection",L"host-result"
 };
 struct Effects {uint32_t sent=0,queued=0,rejected=0,observed=0;};
 struct Row {
