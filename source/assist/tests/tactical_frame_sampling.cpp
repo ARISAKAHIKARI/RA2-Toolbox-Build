@@ -378,6 +378,17 @@ static void setupLoad(int variant){
  vectorAt(0xA8EC78,0x800000,all);vectorAt(0xA8ECB8,0x820000,selected);seal();
 }
 static void testLoad(){
+ // The physical press is a transaction: one header, one pointer span, and
+ // each UID. A later missing UID must not publish the earlier prefix.
+ setupLoad(0);
+ const auto beforeSelection=readRequests;
+ check(captureLoadSelection()&&loadSelectionCount==6&&readRequests==beforeSelection+8,
+       "physical selection repeated pointer reads");
+ const uint32_t second=get<uint32_t>(0x820004);
+ missingPage=(second+0x10)&~4095u;denyLivePage=true;
+ check(!captureLoadSelection()&&loadSelectionCount==0,"partial selection escaped a failed UID read");
+ denyLivePage=false;missingPage=0;
+ check(captureLoadSelection()&&loadSelectionCount==6,"physical selection did not recover");
  unsigned avoidedQueries=0;
  for(int variant=0;variant<32;++variant){setupLoad(variant);int old=legacyAutoLoad(lastHouse,nullptr);auto expected=assignments;int oldUnits=snap.loadUnits,oldWaiting=snap.loadWaiting,oldUnassigned=snap.loadUnassigned;check(old==1,"legacy load fixture rejected");
   setupLoad(variant);check(pre1513AutoLoad(lastHouse,nullptr)==old&&assignments==expected,"pre.3 assignment reference changed");

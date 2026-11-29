@@ -2,6 +2,7 @@
 // weapon selectors, ownership, rules and missions are never patched.
 #include "../../external_reader/source/game_view.h"
 #include "business_effects.h"
+#include <array>
 #include "../../external_reader/source/cooperative_reader.h"
 #include "aircraft_selection_bridge.h"
 #include "entry_cohort.h"
