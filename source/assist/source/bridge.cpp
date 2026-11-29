@@ -2500,7 +2500,7 @@ static void tick(){
     int budget=recurringBudget(EventLane::Unload);
     FEATURE_MEASURE(UnloadAdmission, smartUnloadAdmissionTick(house,frame,budget,true));FEATURE_MEASURE(Unload, smartUnloadTick(house,frame,budget,true));
    }
-   if(candidateInputFrame&&loadLedger.count)FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,true));
+   if(candidateInputFrame&&loadLedger.count)FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,true,inputSerial,uint32_t(sh->featureConfigSeq)));
    if(sh->planRequest!=sh->planAck){
     if(snap.nativeHookStatus!=1)nativeHooksTick(sh->flags);
     FEATURE_MEASURE(NativeOrders, externalOrdersTick(house,frame,now,true));
@@ -2519,7 +2519,7 @@ static void tick(){
  if(!deferIndexedWork){FEATURE_MEASURE(Aircraft, directair::tick(house,frame,now));FEATURE_MEASURE(BombBoard, bombboard::tick(house,frame));}
  if(!deferIndexedWork||candidateInputFrame)FEATURE_MEASURE(LoadCalculation, loadingCalculationTick(house,now,deferIndexedWork));
  FEATURE_MEASURE(Repair, repairTick(house,now,candidateInputFrame));
- if(!deferIndexedWork){FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame));FEATURE_MEASURE(NativeOrders, nativeOrdersTick(house,frame));}
+ if(!deferIndexedWork){FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,false,inputSerial,uint32_t(sh->featureConfigSeq)));FEATURE_MEASURE(NativeOrders, nativeOrdersTick(house,frame));}
  // Terminal receipts also release ownership. Observe only with a strict roster.
  if(!deferIndexedWork&&missionObserver.pending()){
   gateway::MissionPollSamples<> samples;

@@ -203,5 +203,11 @@ int main(){
  done.finish(1,100,ledger.revision,true);test(done.matches(1,100,ledger.revision),"completed observation is reusable");
  ledger.add(r);test(!done.matches(1,100,ledger.revision),"new reservation in same frame wakes service");
  test(!done.matches(1,101,0),"new frame is independent");
+ done.finish(1,100,ledger.revision,true,7,10);
+ test(done.matches(1,100,ledger.revision,7,10),"same input and filter publication can reuse");
+ test(!done.matches(1,100,ledger.revision,8,10),"same-frame manual input wakes retry");
+ test(!done.matches(1,100,ledger.revision,7,12),"same-frame filter publication wakes retry");
+ done.finish(1,100,ledger.revision,false,7,10);
+ test(!done.matches(1,100,ledger.revision,7,10),"incomplete replacement cannot retain success");
  std::printf("PASS %d production boarding state-machine assertions (no live game)\n",checks);
 }

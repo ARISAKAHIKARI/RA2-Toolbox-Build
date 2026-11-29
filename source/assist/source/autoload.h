@@ -383,9 +383,14 @@ template<class Compatible> int nearest(const Infantry&p,const Vehicle*v,int n,Co
 }
 // Completion, not entry into a function, permits suppressing duplicate work.
 struct RetryCompletion {
- uint32_t match=0,revision=0;int frame=-1;bool valid=false;
- bool matches(uint32_t m,int f,uint32_t r)const{return valid&&match==m&&frame==f&&revision==r;}
- void finish(uint32_t m,int f,uint32_t r,bool complete){if(complete){match=m;frame=f;revision=r;valid=true;}}
+ uint32_t match=0,revision=0,input=0,config=0;int frame=-1;bool valid=false;
+ bool matches(uint32_t m,int f,uint32_t r,uint32_t i=0,uint32_t c=0)const{
+  return valid&&match==m&&frame==f&&revision==r&&input==i&&config==c;
+ }
+ void finish(uint32_t m,int f,uint32_t r,bool complete,uint32_t i=0,uint32_t c=0){
+  if(complete){match=m;frame=f;revision=r;input=i;config=c;valid=true;}
+  else if(matches(m,f,r,i,c))valid=false;
+ }
 };
 // Shared Enter ledger index: row identities only, never live admission facts.
 // Maintain warm indexes after structural edits, including swap-erase followed by append.

@@ -575,12 +575,14 @@ static void cancelLoadingJobs(uint32_t p){
   else ++i;
  }
 }
-static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
+static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint32_t inputRevision=0,uint32_t configRevision=0){
  static loading::RetryCompletion processed[2];
  const int lane=candidateOnly?1:0;
  if(!loadLedger.count)return;
- if(processed[lane].matches(match,frame,loadLedger.revision)||
-    (candidateOnly&&processed[0].matches(match,frame,loadLedger.revision)))return;
+ // Manual input and filter publication can change within one logic frame.
+ // Neither may be hidden by an earlier successful reservation service.
+ if(processed[lane].matches(match,frame,loadLedger.revision,inputRevision,configRevision)||
+    (candidateOnly&&processed[0].matches(match,frame,loadLedger.revision,inputRevision,configRevision)))return;
  FaultPhase phase(runtimefault::LoadRetry);loadQueryFailed=false;const DWORD now=sampleClock(sh);
  bool complete=true;
  if(!loadInterfaces()){
@@ -679,7 +681,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false){
   if(candidateProbed)break;
  }
  cursor[lane]=loadLedger.count?i%loadLedger.count:0;
- processed[lane].finish(match,frame,loadLedger.revision,complete);
+ processed[lane].finish(match,frame,loadLedger.revision,complete,inputRevision,configRevision);
  snap.loadWaiting=loadLedger.count;
 }
 
