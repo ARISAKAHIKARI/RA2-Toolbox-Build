@@ -19,7 +19,24 @@ static void directoryTests(){
  auto vehicles=d->select(view,assist::NativeRosterGroup::Vehicle,kind);
  assert(vehicles&&vehicles.count==1&&vehicles.ordinal(0)==0&&probes==2);
  auto air=d->select(view,assist::NativeRosterGroup::Aircraft,kind);assert(air&&air.count==0&&probes==2);
- d->invalidateObservation();
+ // Presentation-only scalar writes keep the same complete world facts.
+ const auto epoch=d->observationEpoch();const int verifiedReads=reads;
+ for(int n=0;n<1000;++n){d->invalidateWrite(0x886F90,4);d->invalidateWrite(0x884B8E,1);}
+ assert(d->observationEpoch()==epoch&&d->select(view,assist::NativeRosterGroup::Vehicle,kind)&&reads==verifiedReads&&probes==2);
+ // A proven mutable-only change retires old views but preserves verified
+ // membership and class buckets. Unknown writes still take the full path.
+ d->invalidateMutableFacts();
+ assert(!d->select(view,assist::NativeRosterGroup::Vehicle,kind));
+ auto facts=d->observe(1,2,3,0x90000,3,read);
+ assert(facts&&facts.epoch!=epoch&&reads==verifiedReads&&d->select(facts,assist::NativeRosterGroup::Vehicle,kind)&&probes==2);
+ d->invalidateWrite(0x886F90,8);
+ assert(!d->select(facts,assist::NativeRosterGroup::Vehicle,kind));
+ // A burst of opaque native calls without cache acquisition retires only
+ // once. A new epoch-keyed cache acquisition re-arms retirement.
+ const uint32_t retired=facts.epoch+1;
+ for(int n=0;n<1000;++n)d->invalidateObservation();
+ assert(d->observationEpoch()==retired);
+ d->invalidateObservation();assert(d->observationEpoch()==retired+1);
  assert(!d->select(view,assist::NativeRosterGroup::Vehicle,kind));
  const auto next=d->observe(1,2,3,0x90000,3,read);
  auto changed=d->select(next,assist::NativeRosterGroup::Vehicle,[&](uint32_t p){++probes;return p==0x30000?2:1;});

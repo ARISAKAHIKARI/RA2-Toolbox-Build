@@ -233,7 +233,7 @@ static bool readSealed(uint32_t p,void*out,size_t n){
  return ok;
 }
 template<class T> static T get(uint32_t p){if(sampleReadDepth){T v{};readSealed(p,&v,sizeof v);return v;}return *(T*)(uintptr_t)p;}
-template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist)){nativeRosterDirectory.invalidateObservation();*(T*)(uintptr_t)p=v;}}
+template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist)){nativeRosterDirectory.invalidateWrite(p,sizeof(T));*(T*)(uintptr_t)p=v;}}
 static bool readLiveWorld(uint32_t p,void*out,size_t n){
  SIZE_T got=0;
  const bool ok=p>=0x10000&&uint64_t(p)+n<0x80000000ull&&ReadProcessMemory(GetCurrentProcess(),(void*)(uintptr_t)p,out,n,&got)&&got==n;
