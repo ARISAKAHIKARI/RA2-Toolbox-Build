@@ -399,26 +399,63 @@ template<int N=MaxInfantry> struct Ledger {
   const TargetRow* begin()const{return first;}
   const TargetRow* end()const{return last;}
  };
- // Only row membership is cached; tokens, slots and native observations
- // must still be checked by each consumer. Vehicle identity is fixed at add.
- // A range is valid only until the next structural ledger mutation.
- mutable TargetRow targetIndex[N]{};
- mutable bool targetIndexReady=false;
+ // Only row membership is cached. Preserve row order on swap erase.
+ // Maintain a warm index incrementally; a cold index is built on demand.
+ mutable TargetRow targetIndex[N]{},actorIndex[N]{};
+ mutable bool targetIndexReady=false,actorIndexReady=false;
+ static bool before(const TargetRow&a,const TargetRow&b){
+  return a.target<b.target||(a.target==b.target&&a.row<b.row);
+ }
+ static TargetRange range(const TargetRow* index,int n,uint32_t key){
+  const auto first=std::lower_bound(index,index+n,key,[](const TargetRow&a,uint32_t t){return a.target<t;});
+  const auto last=std::upper_bound(first,index+n,key,[](uint32_t t,const TargetRow&a){return t<a.target;});
+  return {first,last};
+ }
+ static void insertRow(TargetRow* index,int n,TargetRow row){
+  auto at=std::lower_bound(index,index+n,row,before);
+  std::move_backward(at,index+n,index+n+1);*at=row;
+ }
+ static bool removeRow(TargetRow* index,int n,TargetRow row){
+  auto at=std::lower_bound(index,index+n,row,before);
+  if(at==index+n||at->target!=row.target||at->row!=row.row)return false;
+  std::move(at+1,index+n,at);return true;
+ }
+ static void eraseRow(TargetRow* index,bool& ready,int n,int row,uint32_t key,uint32_t lastKey){
+  if(!ready)return;
+  if(!removeRow(index,n,{key,row})){ready=false;return;}
+  if(row!=n-1){
+   if(!removeRow(index,n-1,{lastKey,n-1})){ready=false;return;}
+   insertRow(index,n-2,{lastKey,row});
+  }
+ }
  TargetRange targetRows(uint32_t target)const{
   if(!targetIndexReady){
    for(int i=0;i<count;++i)targetIndex[i]={records[i].vehicleID,i};
-   std::sort(targetIndex,targetIndex+count,[](const TargetRow&a,const TargetRow&b){
-    return a.target<b.target||(a.target==b.target&&a.row<b.row);
-   });
-   targetIndexReady=true;
+   std::sort(targetIndex,targetIndex+count,before);targetIndexReady=true;
   }
-  const auto first=std::lower_bound(targetIndex,targetIndex+count,target,[](const TargetRow&a,uint32_t t){return a.target<t;});
-  const auto last=std::upper_bound(first,targetIndex+count,target,[](uint32_t t,const TargetRow&a){return t<a.target;});
-  return {first,last};
+  return range(targetIndex,count,target);
  }
- void clear(){count=0;targetIndexReady=false;++revision;}
- bool contains(uint32_t id)const{for(int i=0;i<count;++i)if(records[i].id==id)return true;return false;}
- bool add(const Reservation&r){if(count>=N||contains(r.id))return false;records[count++]=r;targetIndexReady=false;++revision;return true;}
- void erase(int i){if(i>=0&&i<count){records[i]=records[--count];targetIndexReady=false;++revision;}}
+ TargetRange actorRows(uint32_t id)const{
+  if(!actorIndexReady){
+   for(int i=0;i<count;++i)actorIndex[i]={records[i].id,i};
+   std::sort(actorIndex,actorIndex+count,before);actorIndexReady=true;
+  }
+  return range(actorIndex,count,id);
+ }
+ void clear(){count=0;targetIndexReady=actorIndexReady=false;++revision;}
+ bool contains(uint32_t id)const{const auto rows=actorRows(id);return rows.first!=rows.last;}
+ bool add(const Reservation&r){
+  if(count>=N||contains(r.id))return false;
+  records[count]=r;
+  if(targetIndexReady)insertRow(targetIndex,count,{r.vehicleID,count});
+  if(actorIndexReady)insertRow(actorIndex,count,{r.id,count});
+  ++count;++revision;return true;
+ }
+ void erase(int i){
+  if(i<0||i>=count)return;
+  eraseRow(targetIndex,targetIndexReady,count,i,records[i].vehicleID,records[count-1].vehicleID);
+  eraseRow(actorIndex,actorIndexReady,count,i,records[i].id,records[count-1].id);
+  records[i]=records[--count];++revision;
+ }
 };
 } }

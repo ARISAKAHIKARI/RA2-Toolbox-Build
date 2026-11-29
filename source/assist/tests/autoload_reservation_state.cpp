@@ -144,7 +144,12 @@ int main(){
   rows=indexed.targetRows(22);test(rows.last-rows.first==1&&rows.first->row==0&&indexed.records[0].id==12,"swap erase refreshes target index");
   a.vehicleID=33;indexed.add(a);
   rows=indexed.targetRows(33);test(rows.last-rows.first==2&&rows.first[0].row==1&&rows.first[1].row==2,"append refreshes target index");
+  test(indexed.targetIndexReady&&indexed.actorIndexReady,"warm indexes survive append and swap erase");
+  test(!indexed.contains(99)&&indexed.contains(10)&&indexed.contains(12),"actor index agrees after compaction");
+  indexed.erase(1);test(!indexed.contains(11)&&indexed.contains(10),"actor index retires removed row");
+  test(!indexed.add(a),"duplicate actor rejected after compaction");
   indexed.clear();rows=indexed.targetRows(33);test(rows.first==rows.last,"clear retires target index");
+  test(!indexed.contains(10),"actor index cleared with ledger");
  }
  {struct Entry{uint32_t target,id;int slots;};Entry entries[4]={{22,1,1},{33,2,1},{22,3,2}};
   loading::EntryReservationRows<4> index;
