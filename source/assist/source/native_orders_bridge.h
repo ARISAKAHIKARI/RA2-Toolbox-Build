@@ -620,9 +620,17 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
   if(observedMatch==match&&observedFrame==frame)return;
   observedMatch=match;observedFrame=frame;
  }else{
+#ifdef FEATURE_MEASURE
+  FEATURE_MEASURE(UnloadCalculation,serviceUnloadCalculation(house,frame,budget));
+#else
   serviceUnloadCalculation(house,frame,budget);
+#endif
   if(externalInputFrame){unloadExternalInput.count=0;unloadExternalInput.targetCount=0;unloadExternalInput.match=match;unloadExternalInput.tick=sampleClock(sh);unloadExternalInput.frame=frame;}
+#ifdef FEATURE_MEASURE
+  FEATURE_MEASURE(EjectObservation,watchEjections(house,frame));
+#else
   watchEjections(house,frame);
+#endif
  }
  int todo=std::min(unloadCount,candidateOnly?4:nativeorders::WorkPerFrame);
  while(todo--&&unloadCount){if(unloadCursor>=unloadCount)unloadCursor=0;int i=unloadCursor++;auto&r=unloadPassengers[i];uint32_t p=r.p;
@@ -763,7 +771,11 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
 static void nativeOrdersTick(uint32_t house,int frame){
  if(frame==nativeFrame){
   if(queuedUnload.count&&queuedUnload.frame!=frame){
+#ifdef FEATURE_MEASURE
+   int budget=recurringBudget(EventLane::Unload);FEATURE_MEASURE(UnloadAdmission,smartUnloadAdmissionTick(house,frame,budget));
+#else
    int budget=recurringBudget(EventLane::Unload);smartUnloadAdmissionTick(house,frame,budget);
+#endif
   }
   return;
  }
@@ -800,7 +812,11 @@ static void nativeOrdersTick(uint32_t house,int frame){
   }
   globalVehicleScan.advance(total,examined);
  }else if(!sh->magnetronGlobal)globalVehicleScan.reset();
+#ifdef FEATURE_MEASURE
+ int budget=recurringBudget(EventLane::Unload);FEATURE_MEASURE(UnloadAdmission,smartUnloadAdmissionTick(house,frame,budget));if(unloadCount||(sh->flags&EjectAssist))FEATURE_MEASURE(Unload,smartUnloadTick(house,frame,budget));
+#else
  int budget=recurringBudget(EventLane::Unload);smartUnloadAdmissionTick(house,frame,budget);if(unloadCount||(sh->flags&EjectAssist))smartUnloadTick(house,frame,budget);
+#endif
  // Advanced decisions use the selected shared Planner backend.
  // This state stores click intents and validates actor identities in either mode.
  for(int i=0;i<nativeCount;){auto&o=nativeOrders[i];if(!worldObjects.contains(o.p)||!own(o.p,house)||get<uint32_t>(o.p+0x10)!=o.id)removeOrder(i);else ++i;}
