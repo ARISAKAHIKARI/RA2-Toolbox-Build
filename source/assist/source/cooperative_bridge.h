@@ -42,6 +42,7 @@ static constexpr uint64_t CooperativeCandidateIntervalUs=4000;
 static uint32_t singleDamageSerial=0,singleDamageMatch=0;static double singleDamageCommitted=0;
 struct EnterReservation {uint32_t id,target,type,token;DWORD queuedAt;int slots;};
 static EnterReservation entryReservations[cooperative::MaxSources];static int entryReservationCount;
+static loading::EntryReservationRows<cooperative::MaxSources> entryReservationIndex;
 struct CooperativeEffect {uint32_t actor=0,target=0,ticket=0,match=0,actorPointer=0,targetPointer=0,beforeTarget=0,queuedAt=0;int frame=0,mission=0,rearmStart=-1;bool acquired=false;};
 static CooperativeEffect cooperativeEffects[cooperative::MaxSources];static int cooperativeEffectCount;
 static void observeCooperativeEffects(uint32_t house,int frame,DWORD now){
@@ -170,7 +171,7 @@ static void cancelCooperativePlan(int result){
  sh->cooperativeResult=result;MemoryBarrier();sh->cooperativeAck=sh->cooperativePlan;
 }
 static void resetRuntimeCooperative();
-static void resetCooperativeState(){resetRuntimeCooperative();cooperativeCaptures={};cooperativeCandidateAt=0;singleDamageSerial=singleDamageMatch=0;singleDamageCommitted=0;entryReservationCount=cooperativeEffectCount=0;cooperativeAt=0;cooperativePlanSeen=0;}
+static void resetCooperativeState(){resetRuntimeCooperative();cooperativeCaptures={};cooperativeCandidateAt=0;singleDamageSerial=singleDamageMatch=0;singleDamageCommitted=0;entryReservationIndex.invalidate();entryReservationCount=cooperativeEffectCount=0;cooperativeAt=0;cooperativePlanSeen=0;}
 static void restoreClickHooks(){}
 static void clickHooksTick(uint32_t flags){sh->clickHookStatus=(flags&SpecialClickFlags)?1:0;}
 // Cross-feature seat reservations are read-only and never grant permission
@@ -298,7 +299,7 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
  }
  const uint32_t targetID=get<uint32_t>(target+0x10);
  std::unordered_set<uint32_t> countedEntries;
- for(int i=0;i<entryReservationCount;++i){const auto&r=entryReservations[i];
+ for(const auto&row:entryReservationIndex.range(entryReservations,entryReservationCount,targetID)){const auto&r=entryReservations[row.row];
   // Reservations for other facilities do not need a live UID lookup.
   if(r.target!=targetID||r.id==ignore||r.slots<=0||manualVersions.get(r.id)!=r.token)continue;
   uint32_t p=worldByID(r.id);
@@ -364,9 +365,12 @@ static bool candidateEntryCapacity(uint32_t target,uint32_t actor,uint32_t ignor
  // Build a bounded target-specific membership list once instead of
  // scanning every cooperative reservation for each AutoLoad reservation.
  std::array<uint32_t,cooperative::MaxSources> sharedIDs{};size_t sharedCount=0;
- for(int i=0;i<entryReservationCount;++i){
-  if((i&15)==0&&!withinBudget())return false;
-  const auto&r=entryReservations[i];
+ const auto entryRows=entryReservationIndex.range(entryReservations,entryReservationCount,targetID);
+ if(!withinBudget())return false;
+ int entryInspected=0;
+ for(const auto&row:entryRows){
+  if((entryInspected++&15)==0&&!withinBudget())return false;
+  const auto&r=entryReservations[row.row];
   if(r.target!=targetID||r.id==ignore||manualVersions.get(r.id)!=r.token)continue;
   sharedIDs[sharedCount++]=r.id;
   if(!represented(roster.objects->byId(r.id)))reserved+=r.slots;
@@ -457,7 +461,7 @@ static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t ho
    missionObserver.dismissTicket(match,ticket);
    cooperativeEffects[cooperativeEffectCount++]={o.id,o.target,ticket,match,p,t,beforeTarget,now,frame,mission,beforeRearm,false};
   }
-  if(enter)entryReservations[entryReservationCount++]={o.id,o.target,o.type,o.token,now,slots};
+  if(enter){entryReservationIndex.invalidate();entryReservations[entryReservationCount++]={o.id,o.target,o.type,o.token,now,slots};}
  consumePlanning(1);return 1;
 }
 static std::vector<cooperative::Assignment> runtimeCoopOrders,runtimeCoopAccepted,runtimeCoopProcessed;
@@ -575,7 +579,7 @@ static void cooperativeTick(uint32_t house,int frame,DWORD now){
  for(int i=0;i<entryReservationCount;){auto&r=entryReservations[i];uint32_t p=worldByID(r.id),t=worldByID(r.target);
   if(!p||!t||!own(p,house)||manualVersions.get(r.id)!=r.token||
      get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x2E4)||!live(p)){
-   entryReservations[i]=entryReservations[--entryReservationCount];continue;
+   entryReservationIndex.invalidate();entryReservations[i]=entryReservations[--entryReservationCount];continue;
   }
   // A reservation remains in flight while native Enter/Radio is observable.
   // Missing evidence is not a cancellation. Revalidate both UIDs before
@@ -586,8 +590,8 @@ static void cooperativeTick(uint32_t house,int frame,DWORD now){
    read(p+0xAC,&mission,4)&&read(p+0xB4,&queued,4);
   if(!observed){++i;continue;}
   bool stillEntering=destination==t||incoming==t||mission==7||queued==7||mission==9||queued==9;
-  if(uid!=r.id||targetUID!=r.target||(DWORD(now-r.queuedAt)>3000&&!stillEntering))
-   entryReservations[i]=entryReservations[--entryReservationCount];
+  if(uid!=r.id||targetUID!=r.target||(DWORD(now-r.queuedAt)>3000&&!stillEntering)){
+   entryReservationIndex.invalidate();entryReservations[i]=entryReservations[--entryReservationCount];}
   else ++i;
  }
  serviceCooperativePlan(house,frame,now,false);

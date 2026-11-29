@@ -191,7 +191,7 @@ static int moPendingEntry(const MoActor&a,const MoTarget&t,const external::Entry
  // not once per candidate pair; only an actor replacing its own reservation
  // needs the existing exact ignore-ID query.
  if(clickView.entryDestination(a.pointer)==t.pointer)return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
- for(int i=0;i<entryReservationCount;++i)if(entryReservations[i].id==a.id&&entryReservations[i].target==t.id)return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
+ for(const auto&row:entryReservationIndex.range(entryReservations,entryReservationCount,t.id))if(entryReservations[row.row].id==a.id&&entryReservations[row.row].target==t.id)return entryReserved(t.pointer,a.id,lastHouse,nullptr,&capacity);
  return t.pending;
 }
 static bool moAssign(int actor,int target,bool commit,moorders::PairMissionCache&missions,int*missionOut=nullptr){
@@ -293,6 +293,7 @@ static void moRememberEntry(const MoQueued&q,DWORD queuedAt){
  // Share pending reservations with the existing boarding path: orders already
  // in OutList are not yet reflected in Passengers. Replace this actor's prior
  // reservation only AFTER the replacement event actually queued.
+ entryReservationIndex.invalidate();
  for(int i=0;i<entryReservationCount;)if(entryReservations[i].id==q.actor.id)entryReservations[i]=entryReservations[--entryReservationCount];else ++i;
  if(entryReservationCount<cooperative::MaxSources)entryReservations[entryReservationCount++]={q.actor.id,q.target,q.targetType,q.actor.token,queuedAt,q.entrySlots};
 }

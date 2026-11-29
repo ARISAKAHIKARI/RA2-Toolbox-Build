@@ -146,6 +146,16 @@ int main(){
   rows=indexed.targetRows(33);test(rows.last-rows.first==2&&rows.first[0].row==1&&rows.first[1].row==2,"append refreshes target index");
   indexed.clear();rows=indexed.targetRows(33);test(rows.first==rows.last,"clear retires target index");
  }
+ {struct Entry{uint32_t target,id;int slots;};Entry entries[4]={{22,1,1},{33,2,1},{22,3,2}};
+  loading::EntryReservationRows<4> index;
+  auto rows=index.range(entries,3,22);
+  test(rows.last-rows.first==2&&rows.first[0].row==0&&rows.first[1].row==2,"shared entry index preserves order");
+  entries[0].slots=8;rows=index.range(entries,3,22);
+  test(entries[rows.first->row].slots==8,"shared entry facts remain live");
+  entries[0]=entries[2];entries[2]={33,4,1};index.invalidate();
+  rows=index.range(entries,3,22);test(rows.last-rows.first==1&&entries[rows.first->row].id==3,"same-count replacement invalidates entry index");
+  rows=index.range(entries,0,22);test(rows.first==rows.last,"empty entry table has no members");
+ }
  loading::RetryCompletion done;loading::Ledger<4> ledger;
  test(!done.matches(1,100,ledger.revision),"no result before computation");
  done.finish(1,100,ledger.revision,false);test(!done.matches(1,100,ledger.revision),"failed observation can retry in same frame");

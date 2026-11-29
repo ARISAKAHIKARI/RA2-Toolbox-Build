@@ -15,7 +15,7 @@ static void building(uint32_t p,uint32_t id,int cap,int present=0,int flag=0x16A
 }
 static void start(int n=10,int a=10,int b=10,int au=0,int bu=0){
  nativeRosterDirectory.invalidateObservation();
- moPlanningUI={};setup();resetMoOrders();posted=0;actors.clear();selected.clear();entryReservationCount=0;loadLedger.clear();actorLeaseArbiter.clear();actorFrameArbiter.frame=-1;missionObserver.clear();events.clear();commands.clear();beforeQueue={};highLevelCalls=constructCalls=0;highBackend=false;actionValue=3;actionOK=true;failAt=0;
+ moPlanningUI={};setup();resetMoOrders();posted=0;actors.clear();selected.clear();entryReservationIndex.invalidate();entryReservationCount=0;loadLedger.clear();actorLeaseArbiter.clear();actorFrameArbiter.frame=-1;missionObserver.clear();events.clear();commands.clear();beforeQueue={};highLevelCalls=constructCalls=0;highBackend=false;actionValue=3;actionOK=true;failAt=0;
  for(int i=0;i<n;++i){uint32_t p=actorAt(i);actor(p,100+i);actors.push_back(p);selected.push_back(p);}
  building(targetA,900,a,au);building(targetB,901,b,bu);actors.push_back(targetA);actors.push_back(targetB);put(targetA+0x30,targetB);put(readMapCell(30,30)+0xE4,targetA);
  sh->moFeatures=moorders::Area;moEpoch=match;moHouse=lastHouse;moMode=moorders::Area;moHover=targetA;moCurrent={30,30};moStrokeCount=0;moHolding=false;moCapturedGestures=sh->moGestures;moStarted=clockValue;moStartFrame=snap.frame;moStage=0;

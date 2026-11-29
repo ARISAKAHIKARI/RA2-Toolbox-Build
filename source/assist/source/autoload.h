@@ -342,6 +342,31 @@ struct RetryCompletion {
  bool matches(uint32_t m,int f,uint32_t r)const{return valid&&match==m&&frame==f&&revision==r;}
  void finish(uint32_t m,int f,uint32_t r,bool complete){if(complete){match=m;frame=f;revision=r;valid=true;}}
 };
+// Shared Enter ledger index: row identities only, never live admission facts.
+// Rebuild after a structural edit, including swap-erase followed by append.
+template<int N> class EntryReservationRows {
+public:
+ struct Row{uint32_t target;int row;};
+ struct Range{const Row* first;const Row* last;
+  const Row* begin()const{return first;}const Row* end()const{return last;}
+ };
+private:
+ Row rows_[N]{};
+ int indexedCount_=-1;
+public:
+ void invalidate(){indexedCount_=-1;}
+ template<class Entry> Range range(const Entry* entries,int count,uint32_t target){
+  if(count<0||count>N)return {rows_,rows_};
+  if(indexedCount_!=count){
+   for(int i=0;i<count;++i)rows_[i]={entries[i].target,i};
+   std::sort(rows_,rows_+count,[](const Row&a,const Row&b){return a.target<b.target||(a.target==b.target&&a.row<b.row);});
+   indexedCount_=count;
+  }
+  const auto first=std::lower_bound(rows_,rows_+count,target,[](const Row&a,uint32_t t){return a.target<t;});
+  const auto last=std::upper_bound(first,rows_+count,target,[](uint32_t t,const Row&a){return t<a.target;});
+  return {first,last};
+ }
+};
 template<int N=MaxInfantry> struct Ledger {
  Reservation records[N]{};int count=0;uint32_t revision=0;
  struct TargetRow {uint32_t target;int row;};
