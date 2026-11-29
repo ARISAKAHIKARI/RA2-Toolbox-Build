@@ -316,11 +316,16 @@ static void loadingCalculationTick(uint32_t house,DWORD now,bool candidateOnly=f
 // captures keep this exact cohort and its manual tokens even if selection moves.
 static bool captureLoadSelection(){
  loadSelectionCount=0;
-  Vec selected{};if(!read(0xA8ECB8,&selected,sizeof selected)||selected.count<0||selected.count>4096||selected.capacity<selected.count||(selected.count&&selected.items<0x10000))return false;
-  for(int n=0;n<selected.count;++n){uint32_t p=0,id=0;if(!read(selected.items+uint32_t(n)*4,&p,sizeof p))return false;if(!p)continue;
-   if(!read(p+0x10,&id,sizeof id))return false;if(id)loadSelection[loadSelectionCount++]={p,id,manualVersions.get(id)};
-  }
- return true;
+ Vec selected{};if(!read(0xA8ECB8,&selected,sizeof selected)||selected.count<0||selected.count>4096||selected.capacity<selected.count||(selected.count&&selected.items<0x10000))return false;
+ // Read the selection vector once. Publish only after all UID reads
+ // succeed, so a partial physical-key capture cannot be resumed later.
+ static uint32_t pointers[4096];
+ if(selected.count&&!read(selected.items,pointers,size_t(selected.count)*sizeof(uint32_t)))return false;
+ int count=0;
+ for(int n=0;n<selected.count;++n){const uint32_t p=pointers[n];uint32_t id=0;if(!p)continue;
+  if(!read(p+0x10,&id,sizeof id))return false;if(id)loadSelection[count++]={p,id,manualVersions.get(id)};
+ }
+ loadSelectionCount=count;return true;
 }
 static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  using namespace loading;

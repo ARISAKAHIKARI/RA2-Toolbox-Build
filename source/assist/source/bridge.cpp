@@ -1972,7 +1972,7 @@ static void scan(uint32_t house,int frame,DWORD now){
  }
  for(int i=0;i<selectedCount;++i){
   const uint32_t p=selectedPointers[i];uint32_t liveID=0;
-  if(!readLiveWorld(p+0x10,&liveID,sizeof liveID)||liveID!=selectedIDs[i]||!own(p,house)||!live(p))continue;
+  if(!readLiveWorld(p+0x10,&liveID,sizeof liveID)||liveID!=selectedIDs[i]||!own(p,house))continue;
   const int k=kind(p);if(k<0)continue;
   const bool selected=get<bool>(p+0x83);if(selected)++snap.selected;
   const int iron=(flags&Iron)?remaining(get<int>(p+0x18C),get<int>(p+0x194),frame):0;
