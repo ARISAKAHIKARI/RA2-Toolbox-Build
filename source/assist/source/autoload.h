@@ -360,7 +360,7 @@ struct RetryCompletion {
  void finish(uint32_t m,int f,uint32_t r,bool complete){if(complete){match=m;frame=f;revision=r;valid=true;}}
 };
 // Shared Enter ledger index: row identities only, never live admission facts.
-// Rebuild after a structural edit, including swap-erase followed by append.
+// Maintain warm indexes after structural edits, including swap-erase followed by append.
 template<int N> class EntryReservationRows {
 public:
  struct Row{uint32_t target;int row;};
@@ -370,11 +370,32 @@ public:
 private:
  Row rows_[N]{},actors_[N]{};
  int indexedCount_=-1,actorCount_=-1;
+ static bool before(const Row&a,const Row&b){return a.target<b.target||(a.target==b.target&&a.row<b.row);}
+ static void insertRow(Row* rows,int n,Row row){
+  auto at=std::lower_bound(rows,rows+n,row,before);std::move_backward(at,rows+n,rows+n+1);*at=row;
+ }
+ static bool removeRow(Row* rows,int n,Row row){
+  auto at=std::lower_bound(rows,rows+n,row,before);
+  if(at==rows+n||at->target!=row.target||at->row!=row.row)return false;
+  std::move(at+1,rows+n,at);return true;
+ }
+ static void appendIndex(Row* rows,int& indexed,int n,uint32_t key){
+  if(indexed!=n){indexed=-1;return;}
+  insertRow(rows,n,{key,n});++indexed;
+ }
+ static void eraseIndex(Row* rows,int& indexed,int n,int row,uint32_t key,uint32_t lastKey){
+  if(indexed!=n||!removeRow(rows,n,{key,row})){indexed=-1;return;}
+  if(row!=n-1){
+   if(!removeRow(rows,n-1,{lastKey,n-1})){indexed=-1;return;}
+   insertRow(rows,n-2,{lastKey,row});
+  }
+  --indexed;
+ }
  template<class Entry,class Key> static Range find(Row* rows,int& indexed,const Entry* entries,int count,uint32_t key,Key entryKey){
   if(count<0||count>N)return {rows,rows};
   if(indexed!=count){
    for(int i=0;i<count;++i)rows[i]={entryKey(entries[i]),i};
-   std::sort(rows,rows+count,[](const Row&a,const Row&b){return a.target<b.target||(a.target==b.target&&a.row<b.row);});
+   std::sort(rows,rows+count,before);
    indexed=count;
   }
   const auto first=std::lower_bound(rows,rows+count,key,[](const Row&a,uint32_t t){return a.target<t;});
@@ -383,6 +404,28 @@ private:
  }
 public:
  void invalidate(){indexedCount_=actorCount_=-1;}
+ // All structural production writes go through these adapters. Cold
+ // indexes stay cold; warm indexes are updated without a full sort.
+ template<class Entry> bool append(Entry* entries,int& count,const Entry& value){
+  if(count<0||count>=N)return false;
+  entries[count]=value;
+  appendIndex(rows_,indexedCount_,count,value.target);
+  appendIndex(actors_,actorCount_,count,value.id);
+  ++count;return true;
+ }
+ template<class Entry> bool erase(Entry* entries,int& count,int row){
+  if(count<0||count>N||row<0||row>=count)return false;
+  eraseIndex(rows_,indexedCount_,count,row,entries[row].target,entries[count-1].target);
+  eraseIndex(actors_,actorCount_,count,row,entries[row].id,entries[count-1].id);
+  entries[row]=entries[--count];return true;
+ }
+ template<class Entry> void eraseActor(Entry* entries,int& count,uint32_t id){
+  while(count>0){
+   const auto found=actorRange(entries,count,id);
+   if(found.first==found.last)return;
+   if(!erase(entries,count,found.first->row))return;
+  }
+ }
  template<class Entry> Range range(const Entry* entries,int count,uint32_t target){
   return find(rows_,indexedCount_,entries,count,target,[](const Entry&e){return e.target;});
  }

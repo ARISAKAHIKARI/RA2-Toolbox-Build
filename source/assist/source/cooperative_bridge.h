@@ -461,7 +461,7 @@ static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t ho
    missionObserver.dismissTicket(match,ticket);
    cooperativeEffects[cooperativeEffectCount++]={o.id,o.target,ticket,match,p,t,beforeTarget,now,frame,mission,beforeRearm,false};
   }
-  if(enter){entryReservationIndex.invalidate();entryReservations[entryReservationCount++]={o.id,o.target,o.type,o.token,now,slots};}
+  if(enter)entryReservationIndex.append(entryReservations,entryReservationCount,EnterReservation{o.id,o.target,o.type,o.token,now,slots});
  consumePlanning(1);return 1;
 }
 static std::vector<cooperative::Assignment> runtimeCoopOrders,runtimeCoopAccepted,runtimeCoopProcessed;
@@ -579,7 +579,7 @@ static void cooperativeTick(uint32_t house,int frame,DWORD now){
  for(int i=0;i<entryReservationCount;){auto&r=entryReservations[i];uint32_t p=worldByID(r.id),t=worldByID(r.target);
   if(!p||!t||!own(p,house)||manualVersions.get(r.id)!=r.token||
      get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x2E4)||!live(p)){
-   entryReservationIndex.invalidate();entryReservations[i]=entryReservations[--entryReservationCount];continue;
+   entryReservationIndex.erase(entryReservations,entryReservationCount,i);continue;
   }
   // A reservation remains in flight while native Enter/Radio is observable.
   // Missing evidence is not a cancellation. Revalidate both UIDs before
@@ -591,7 +591,7 @@ static void cooperativeTick(uint32_t house,int frame,DWORD now){
   if(!observed){++i;continue;}
   bool stillEntering=destination==t||incoming==t||mission==7||queued==7||mission==9||queued==9;
   if(uid!=r.id||targetUID!=r.target||(DWORD(now-r.queuedAt)>3000&&!stillEntering)){
-   entryReservationIndex.invalidate();entryReservations[i]=entryReservations[--entryReservationCount];}
+   entryReservationIndex.erase(entryReservations,entryReservationCount,i);}
   else ++i;
  }
  serviceCooperativePlan(house,frame,now,false);

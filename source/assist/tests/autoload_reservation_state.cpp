@@ -164,6 +164,13 @@ int main(){
   actorRows=index.actorRange(entries,3,3);
   test(actorRows.last-actorRows.first==1&&actorRows.first->row==0,"same-count replacement updates actor row");
   actorRows=index.actorRange(entries,3,1);test(actorRows.first==actorRows.last,"removed actor not retained");
+  int count=3;
+  test(index.append(entries,count,Entry{22,3,9})&&count==4,"warm entry append accepts duplicate actor");
+  rows=index.range(entries,count,22);test(rows.last-rows.first==2,"warm target append preserves both rows");
+  actorRows=index.actorRange(entries,count,3);test(actorRows.last-actorRows.first==2,"warm actor append preserves duplicates");
+  index.eraseActor(entries,count,3);test(count==2&&entries[0].target==33,"eraseActor removes all matching rows with swap compaction");
+  rows=index.range(entries,count,22);test(rows.first==rows.last,"warm target erase retires both rows");
+  actorRows=index.actorRange(entries,count,3);test(actorRows.first==actorRows.last,"warm actor erase retires both rows");
   rows=index.range(entries,0,22);test(rows.first==rows.last,"empty entry table has no members");
  }
  {loading::TypeValueCache<int,1> cache;int reads=0,value=0;

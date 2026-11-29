@@ -294,9 +294,8 @@ static void moRememberEntry(const MoQueued&q,DWORD queuedAt){
  // Share pending reservations with the existing boarding path: orders already
  // in OutList are not yet reflected in Passengers. Replace this actor's prior
  // reservation only AFTER the replacement event actually queued.
- entryReservationIndex.invalidate();
- for(int i=0;i<entryReservationCount;)if(entryReservations[i].id==q.actor.id)entryReservations[i]=entryReservations[--entryReservationCount];else ++i;
- if(entryReservationCount<cooperative::MaxSources)entryReservations[entryReservationCount++]={q.actor.id,q.target,q.targetType,q.actor.token,queuedAt,q.entrySlots};
+ entryReservationIndex.eraseActor(entryReservations,entryReservationCount,q.actor.id);
+ entryReservationIndex.append(entryReservations,entryReservationCount,EnterReservation{q.actor.id,q.target,q.targetType,q.actor.token,queuedAt,q.entrySlots});
 }
 static bool validateMoSubmission(const intent::EventOrder&order,bool checkCapacity){
  const bool connect=order.domain==vanilla::Domain::Waypoints;
