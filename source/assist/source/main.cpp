@@ -334,26 +334,27 @@ static void logFeatureReport(const wchar_t* domain,const featurediag::Report& re
    L" totalUs="+std::to_wstring(r.totalUs)+L" avgUs="+std::to_wstring(r.totalUs/r.calls)+L" maxUs="+std::to_wstring(r.maxUs)+
    L" liveReads="+std::to_wstring(r.liveReads)+L" sampleReads="+std::to_wstring(r.sampleReads)+L" readFailures="+std::to_wstring(r.readFailures)+
    L" readBytes="+std::to_wstring(r.readBytes)+L" trueResults="+std::to_wstring(r.trueResults)+L" falseResults="+std::to_wstring(r.falseResults)+
+   L" positiveResults="+std::to_wstring(r.positiveResults)+L" zeroResults="+std::to_wstring(r.zeroResults)+L" negativeResults="+std::to_wstring(r.negativeResults)+
    L" submitted="+std::to_wstring(r.sent)+L" queued="+std::to_wstring(r.queued)+L" rejected="+std::to_wstring(r.rejected)+L" observed="+std::to_wstring(r.observed);
  }
  diag(lines);
 }
 static void featureDiagnostic(DWORD now){
- if(!diagEnabled){hostFeatureDiag.stop();return;}
+ static DWORD lastAt=0,lastSourceTick=0;static uint32_t lastOwner=0,lastPid=0,lastMatch=0,lastSerial=0;
+ if(!diagEnabled){hostFeatureDiag.stop();lastOwner=lastPid=lastMatch=lastSerial=lastSourceTick=0;return;}
  if(hostFeatureDiag.due(now)){featurediag::Report report;hostFeatureDiag.take(now,report);logFeatureReport(L"host",report);}
  if(!shared)return;
- static DWORD lastAt=0;static uint32_t lastOwner=0,lastPid=0,lastMatch=0,lastSerial=0;
  if(DWORD(now-lastAt)<500)return;lastAt=now;
- if(lastOwner!=shared->owner||lastPid!=shared->pid){lastOwner=shared->owner;lastPid=shared->pid;lastMatch=lastSerial=0;}
+ if(lastOwner!=shared->owner||lastPid!=shared->pid){lastOwner=shared->owner;lastPid=shared->pid;lastMatch=lastSerial=lastSourceTick=0;}
  wchar_t name[64];featurediag::mapName(name,shared->pid,shared->owner);
  HANDLE mapping=OpenFileMappingW(FILE_MAP_READ,FALSE,name);if(!mapping)return;
  const auto* wire=static_cast<const featurediag::Wire*>(MapViewOfFile(mapping,FILE_MAP_READ,0,0,sizeof(featurediag::Wire)));
  featurediag::Report report;const bool valid=wire&&featurediag::readReport(wire,report);
  if(wire)UnmapViewOfFile(wire);CloseHandle(mapping);
- if(!valid||DWORD(now-report.tick)>5000||(lastMatch==report.match&&lastSerial==report.serial))return;
+ if(!valid||DWORD(now-report.tick)>5000||(lastMatch==report.match&&lastSerial==report.serial&&lastSourceTick==report.tick))return;
  if(lastMatch==report.match&&lastSerial&&report.serial>lastSerial+1)
   diag(L"feature-window-gap domain=runtime lost="+std::to_wstring(report.serial-lastSerial-1));
- lastMatch=report.match;lastSerial=report.serial;logFeatureReport(L"runtime",report);
+ lastMatch=report.match;lastSerial=report.serial;lastSourceTick=report.tick;logFeatureReport(L"runtime",report);
  diag(L"feature-state flags="+std::to_wstring(shared->flags)+L" computeApplied="+std::to_wstring(shared->computeApplied)+
   L" runtimeTracking="+std::to_wstring(shared->runtimeTracking)+L" plannerTracking="+std::to_wstring(shared->plannerTracking)+
   L" graphSerial="+std::to_wstring(shared->worldSampleSerial)+L" graphFrame="+std::to_wstring(shared->worldSampleFrame)+
@@ -3021,11 +3022,11 @@ static void tick(){
   if(DWORD(now-lastFind)>=2000){lastFind=now;attach();}
   return;
  }
- if(serviceReadOnlyDisplays(now))return;
+ if(diagEnabled)hostFeatureDiag.begin(GetTickCount(),snap.match,snap.frame);else hostFeatureDiag.stop();
+ if(serviceReadOnlyDisplays(now)){featureDiagnostic(GetTickCount());return;}
  // The shared-world consumer needs Runtime to publish its first frame.
  // A readable enabled session is demand by itself; waiting for externalData
  // here creates a cold-start cycle hidden by old enabled-hook settings.
- if(diagEnabled)hostFeatureDiag.begin(GetTickCount(),snap.match,snap.frame);else hostFeatureDiag.stop();
  HOST_FEATURE_MEASURE(HostSample,sampleExternal(now));uint32_t configured=flags();
  bool needsBridge=(enabled&&externalReader.canRead())||debugPageActive||runtimeFeatureDemand(configured,extra,techMode,buildTimeTooltipEnabled)||(shared&&shared->minerDefenseActive)||(externalData&&externalData->status==1)||commandQueue.size||hasSelection||externalSampler.flashCount;
  if(needsBridge&&!shared)ensureBridge();
@@ -3042,7 +3043,7 @@ static void tick(){
   DWORD wakePeriod=shared->foreground?16:(shared->bombBoardEnabled||shared->minerDefenseEnabled||shared->minerDefenseActive||shared->dodgeEnabled||shared->dodgeActive||shared->missileEnabled||shared->missileHeld||((configured|shared->plannerTracking)&(AdvancedInput|MagnetronInput|AutoOreReturn|AirWaypoints|AntiTheft))?64:500);
   if(DWORD(now-lastPulse)>=wakePeriod)wakeGame();
   readSnapshot();schedulerDiagnostic();performanceDiagnostic();
-  HOST_FEATURE_MEASURE(HostSelection,serviceSelection());HOST_FEATURE_MEASURE(HostCommand,result());HOST_FEATURE_MEASURE(HostCommand,serviceCommandQueue(GetTickCount()));
+  HOST_FEATURE_MEASURE(HostSelection,serviceSelection());HOST_FEATURE_MEASURE(HostResult,result());HOST_FEATURE_MEASURE(HostCommand,serviceCommandQueue(GetTickCount()));
   HOST_FEATURE_MEASURE(HostCalculation,serviceCalculationTasks());HOST_FEATURE_MEASURE(HostPlanner,servicePlanner());
   HOST_FEATURE_MEASURE(HostCooperative,serviceCooperative());HOST_FEATURE_MEASURE(HostPointer,servicePointer());HOST_FEATURE_MEASURE(HostPointer,serviceCommandCursorHint());
   HOST_FEATURE_MEASURE(HostHotkey,serviceHotkeyBatch());HOST_FEATURE_MEASURE(HostConstruction,serviceConstruction());HOST_FEATURE_MEASURE(HostAirPath,serviceAirPath());
