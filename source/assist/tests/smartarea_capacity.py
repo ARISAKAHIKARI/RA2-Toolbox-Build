@@ -79,8 +79,8 @@ static bool GuardedEnterAction(uint32_t,uint32_t,uint32_t,unsigned*out){
  game=(ROOT/'external_reader/source/game_view.h').read_text(encoding='utf-8-sig')
  entry=game[game.index('struct EntryCapacity'):game.index('template<class Read>')]
  generated='#include "autoload.h"\nstruct FixtureRead{bool operator()(uint32_t at,void*out,size_t n)const{return read(at,out,n);}};\nnamespace external {\n'+entry+'\nclass EntryView{FixtureRead read_;public:\n'
- for needle in ['template<class T>T get(','bool bytes(','int kind(','uint32_t type(','bool live(','bool neutral(','bool allied(','int radioContacts(','bool radioLinked(','EntryCapacity capacity(','int entrySlots(uint32_t source,const EntryCapacity&','int entrySlots(uint32_t source,uint32_t target','uint32_t entryDestination(','bool entered(','bool entryCompatible(']:generated+=block(game,needle)+'\n'
- generated+='};}\nstatic external::EntryView clickView;\nstatic loading::Ledger<> loadLedger;\n'
+ for needle in ['template<class T>T get(','bool bytes(','int kind(','uint32_t type(','bool live(','bool neutral(','bool allied(','int radioContacts(','bool radioLinked(','EntryCapacity capacity(','int entrySlots(uint32_t source,const EntryCapacity&','int entrySlots(uint32_t source,uint32_t target','uint32_t entryDestination(','uint32_t entryDestinationForMissions(','uint32_t entryDestinationUnchecked(','bool entered(','bool entryCompatible(']:generated+=block(game,needle)+'\n'
+ generated+='};}\nstatic external::EntryView clickView;\n'
  text=text[:start]+generated+text[end:]
  coop=(SOURCE/'cooperative_bridge.h').read_text(encoding='utf-8-sig')
  native_roster=r'''
