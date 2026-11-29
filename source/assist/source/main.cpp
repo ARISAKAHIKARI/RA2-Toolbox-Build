@@ -1864,7 +1864,7 @@ static void sampleExternal(DWORD now){
    // its source tick stays unchanged and never renews command freshness.
    if(!externalSampler.idleAircraftDisplay().current(source->key.match,externalSampler.state().frame,source->key.serial,GetTickCount(),true)){
     if(!externalSampler.refreshAircraft(source->key.tick,source->key.serial)||!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);return;}
-    externalSampler.commitSample();
+    externalSampler.commitAircraftSample();
    }
    externalSampler.refreshCamera(displayNow);
    const auto&camera=externalSampler.state();
