@@ -59,9 +59,13 @@ public:
    }
    if(same)return;
   }
+  const int n=std::clamp(s.labels,0,MaxLabels);
+  // An empty complete publication retires old labels without touching the
+  // identity table. The next nonempty update rebuilds it from count==0.
+  if(!n){count=0;match=s.match;frame=displayFrame;if(newFrame)tick=now;initialized=true;return;}
   for(int&i:hash)i=-1;
   if(!reset)for(int i=0;i<count;++i){unsigned h=slot(banks[bank][i].to.id);while(hash[h]!=-1)h=(h+1)&(MaxLabels*2-1);hash[h]=i;}
-  int next=1-bank,n=std::clamp(s.labels,0,MaxLabels);
+  int next=1-bank;
   for(int i=0;i<n;++i){const Label&label=s.label[i];State state{};state.to=label;
    float x=float(label.x)+s.cameraX,y=float(label.y)+s.cameraY;
    state.to.x=int(x);state.to.y=int(y);state.x=x;state.y=y;state.iron=float(label.ironFrames);state.tick=now;

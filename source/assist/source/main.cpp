@@ -1752,14 +1752,14 @@ static void updateEnemyDisplay(const Snapshot&source){
  const auto&f=enemyTextFrame();
  if(!enemyTextEnabled()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSourceConfirmed,external::enemies::Maximum)){clearEnemyDisplay();return;}
  if(enemyRasterMatch!=f.match){clearEnemyDisplay();enemyRasterMatch=f.match;}
+ // Keep the historical raster bound even on a reused marker publication.
+ if(enemyRasters.size()>4096)enemyRasters.clear();
  const uint32_t variant=extra.enemyMarkers?1u:2u;
  if(enemyMotion.reusePublished(externalProjectionRevision,variant,f.match,f.frame,f.tick,source.cameraX,source.cameraY,f.count))return;
  enemySample.labels=f.count;enemySample.match=f.match;enemySample.sampledTick=f.tick;enemySample.frame=f.frame;
  enemySample.cameraX=source.cameraX;enemySample.cameraY=source.cameraY;
  for(int i=0;i<f.count;++i){const auto&m=f.items[i];enemySample.label[i]={m.id,m.x,m.y,0,0,0,0,0,m.color,0};}
  enemyMotion.updatePublished(enemySample,f.frame,externalProjectionRevision,variant);
- // Count-specific text is shared across equal groups; bound historical counts.
- if(enemyRasters.size()>4096)enemyRasters.clear();
 }
 static void discardExternalWorld(){
  externalData=nullptr;externalPublished={};externalWorldSource.reset();externalSourceConfirmed=false;externalSampler.reset();
