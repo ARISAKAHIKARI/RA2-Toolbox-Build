@@ -83,7 +83,7 @@ int main(){
  airStep();check(events.size()==2&&events[1].appendWaypoint&&events[1].c==30032&&held['Z']);
  held['Z']=false;check(airMessage(WM_KEYUP,'Z'));
  airStep();airStep();check(events.size()==2&&posted==0);
- moRouteCount=2;for(int n=0;n<2;++n){moRoute[n].x=int(directair::cells[n]%1000);moRoute[n].y=int(directair::cells[n]/1000);}graph();
+ moRouteCount=2;for(int n=0;n<2;++n){moRoute[n].x=int(directair::orders[n].destination%1000);moRoute[n].y=int(directair::orders[n].destination/1000);}graph();
  airStep();airStep();check(events.size()==3&&events.back().eventKind==vanilla::EventType::PlanCommit&&!directAirPending()&&posted==0);
  // Null, unmapped and freed selections must be rejected without raw pointer dereferences.
  airBegin();selected[0]=0;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());

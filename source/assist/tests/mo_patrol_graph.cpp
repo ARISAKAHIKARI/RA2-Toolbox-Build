@@ -33,6 +33,21 @@ int main(){mopatrol::Path path,after;
  setup();failAt=0x160000+24;check(!mopatrol::route(read,House,actor,cells,4,after,false));
  setup();put(Unit+0x21C,House+0x1000u);check(!mopatrol::route(read,House,actor,cells,4,after,false));
  setup();put(Token,Other);check(!mopatrol::route(read,House,actor,cells,4,after,false));
+ // This is a structural mixed-payload fixture, NOT an assertion about
+ // AircraftClass's real action-to-event mapping.
+ setup();mopatrol::NodeOrder typed[4];for(int i=0;i<4;++i)typed[i]=mopatrol::NodeOrder::move(cells[i]);
+ typed[1]={99,0,0,1,0x34,0,0};const uint32_t attack=0x160100;
+ put<uint8_t>(attack+12,1);put(attack+14,99u);put<uint8_t>(attack+18,0x34);
+ put(attack+19,0u);put<uint8_t>(attack+23,0);put(attack+24,0u);put<uint8_t>(attack+28,0);
+ check(mopatrol::routeOrders(read,House,actor,typed,4,path));
+ check(!mopatrol::route(read,House,actor,cells,4,after,false));
+ put(attack+14,98u);check(!mopatrol::routeOrders(read,House,actor,typed,4,after));put(attack+14,99u);
+ put<uint8_t>(attack+28,11);check(!mopatrol::routeOrders(read,House,actor,typed,4,after));put<uint8_t>(attack+28,0);
+ // Explicit suffix loop expectations are checked without assuming that a
+ // mixed route is converted to the same missions as a Move-only patrol.
+ put(Token+0x90,2);put(Token+0x94,2);for(int i=2;i<4;++i){typed[i]=mopatrol::NodeOrder::move(cells[i],true);put<uint8_t>(0x160000+i*0x100+12,29);}
+ check(mopatrol::routeOrders(read,House,actor,typed,4,after,2,&path));
+ check(!mopatrol::routeOrders(read,House,actor,typed,4,after,0,&path));
  setup();vector(0xAC4C78,Items,2);put(Items+4,Foreign);put(Foreign,Other);put(Other+0x514,Foreign);put(Other+0x21C,House);put(Foreign+0x8C,0);check(!mopatrol::exclusive(read,House,&actor,1));put(Foreign+0x8C,-1);check(mopatrol::exclusive(read,House,&actor,1));failAt=Foreign+0x8C;check(!mopatrol::exclusive(read,House,&actor,1));failAt=0;put(Other+0x21C,House+0x1000u);check(mopatrol::exclusive(read,House,&actor,1));
  // A mutation between the first capture and validation pass must be rejected.
  setup();int calls=0;auto changing=[&](uint32_t at,void*out,size_t n){if(at==Token+0x8C&&++calls==2)put(Token+0x8C,-1);return read(at,out,n);};check(!mopatrol::route(changing,House,actor,cells,4,after,false));

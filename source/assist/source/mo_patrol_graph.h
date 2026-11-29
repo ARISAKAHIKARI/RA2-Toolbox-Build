@@ -9,6 +9,18 @@ namespace assist { namespace mopatrol {
 // empty graph. All consumed bytes are re-read before a decision is returned.
 struct Actor {uint32_t pointer=0,id=0;};
 struct Path {uint32_t token=0;std::vector<uint32_t> nodes;int pending=-1,length=-1,start=-1;};
+// Exact expected MegaMission fields, not a mouse-action classifier. This
+// allows a native action decoder to preserve all three distinct references.
+struct NodeOrder {
+ uint32_t target=0,destination=0,nearest=0;
+ uint8_t mission=0,targetTag=0,destinationTag=0,nearestTag=0;
+ static NodeOrder move(uint32_t cell,bool closed=false){
+  return {0,cell,cell,uint8_t(closed?29:2),0,11,11};
+ }
+ bool matches(uint32_t m,uint32_t t,uint32_t tt,uint32_t d,uint32_t dt,uint32_t n,uint32_t nt)const{
+  return m==mission&&t==target&&tt==targetTag&&d==destination&&dt==destinationTag&&n==nearest&&nt==nearestTag;
+ }
+};
 template<class Read>class Capture {
  Read read_;struct Block {uint32_t at;std::vector<uint8_t> bytes;};std::vector<Block> blocks_;size_t bytes_=0;
 public:
@@ -49,22 +61,33 @@ template<class Read>bool empty(Read read,uint32_t house,const Actor*actors,int c
  for(int i=0;i<count;++i){Path p;if(!c.path(actors[i],house,p)||!p.nodes.empty()||p.pending!=-1||p.length!=-1||p.start!=-1)return false;}
  return noOtherPending(c,house,actors,count)&&c.stable();
 }
-template<class Read>bool route(Read read,uint32_t house,Actor actor,const uint32_t*cells,int count,Path&out,bool closed,const Path*bound=nullptr,bool aircraftOpen=false){
- if(!cells||(aircraftOpen?(closed||count<1||count>64):(count<4||count>16)))return false;Capture<Read> c(read);Path next;
+template<class Read,class Expected>bool routeExpected(Read read,uint32_t house,Actor actor,int count,Path&out,int loopStart,const Path*bound,Expected expected){
+ if(count<1||count>64||loopStart < -1||loopStart>=count)return false;
+ Capture<Read> c(read);Path next;
  if(!c.path(actor,house,next)||!next.token||int(next.nodes.size())!=count||next.pending!=0)return false;
  if(bound&&(next.token!=bound->token||next.nodes!=bound->nodes))return false;
- if(closed){if(next.start!=0||next.length!=count)return false;}
+ if(loopStart>=0){if(next.start!=loopStart||next.length!=count-loopStart)return false;}
  else if(next.start!=-1||next.length!=-1)return false;
  for(int i=0;i<count;++i){std::vector<uint32_t>members;if(!c.vector(next.nodes[i],members,8192))return false;bool found=false;
   for(auto member:members){uint32_t pair[2]{};if(!c.read(member,pair,sizeof pair))return false;if(pair[0]!=actor.pointer)continue;if(found)return false;found=true;
    std::array<uint8_t,30>event{};if(!c.read(pair[1],event.data(),event.size()))return false;uint32_t id=0,destination=0,nearest=0,target=0;
    std::memcpy(&id,event.data()+7,4);std::memcpy(&target,event.data()+14,4);std::memcpy(&destination,event.data()+19,4);std::memcpy(&nearest,event.data()+24,4);
-   // PlanConnect converts the connected suffix to mission 29. A fresh loop
-   // beginning at index zero therefore converts every retained Move node.
-   if(event[0]!=4||id!=actor.id||event[11]!=0x34||event[12]!=(closed?29:2)||target||event[18]||destination!=cells[i]||event[23]!=11||nearest!=cells[i]||event[28]!=11)return false;
+   if(event[0]!=4||id!=actor.id||event[11]!=0x34||
+      !expected(i).matches(event[12],target,event[18],destination,event[23],nearest,event[28]))return false;
   }if(!found)return false;
  }
  if(!c.stable())return false;out=std::move(next);return true;
+}
+// Typed routes require an explicit expected payload for every node (including
+// any post-Connect conversion). This does not authorize a new event type.
+template<class Read>bool routeOrders(Read read,uint32_t house,Actor actor,const NodeOrder*orders,int count,Path&out,int loopStart=-1,const Path*bound=nullptr){
+ if(!orders)return false;
+ return routeExpected(read,house,actor,count,out,loopStart,bound,[&](int i){return orders[i];});
+}
+template<class Read>bool route(Read read,uint32_t house,Actor actor,const uint32_t*cells,int count,Path&out,bool closed,const Path*bound=nullptr,bool aircraftOpen=false){
+ if(!cells||(aircraftOpen?(closed||count<1||count>64):(count<4||count>16)))return false;
+ // Existing ground-patrol policy: PlanConnect converts the full Move suffix.
+ return routeExpected(read,house,actor,count,out,closed?0:-1,bound,[&](int i){return NodeOrder::move(cells[i],closed);});
 }
 template<class Read>bool exclusive(Read read,uint32_t house,const Actor*actors,int count){Capture<Read> c(read);return noOtherPending(c,house,actors,count)&&c.stable();}
 }} // assist::mopatrol
