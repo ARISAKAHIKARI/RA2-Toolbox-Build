@@ -160,7 +160,7 @@ static void syncDebugBreakpointPolicy(){
 }
 static bool debugExactUnreachable=false;
 static void inspectDebugBreakpointSignatures(){
- if(!sh||!sh->debugVisible||sh->stop||fault)return;
+ if(!sh||!(sh->debugVisible&1u)||sh->stop||fault)return;
  static DWORD at=0;static uint32_t revision=0;const DWORD now=GetTickCount();
  if(revision==debugentries::policyRevision&&at&&DWORD(now-at)<500)return;
  at=now;revision=debugentries::policyRevision;
@@ -185,7 +185,7 @@ static void publishDebugBreakpointStates(){
   else if((requested[i]||(retained&group))&&service.state==techbp::Foreign){hook=Hook::Conflict;reason=Reason::Foreign;error=int(service.lastError);}
   else if((active&group)&&healthy()){hook=Hook::Installed;reason=requested[i]?Reason::None:Reason::OwnerPending;}
   else if((retained&group)||(!requested[i]&&!off(group))){hook=Hook::Pending;reason=Reason::OwnerPending;error=int(service.lastError);}
-  else if((i==2||i==3)&&(enhancementFailure==techenhanceparams::NativeBodyBypassed||(sh->debugVisible&&debugExactUnreachable))){hook=requested[i]?Hook::Unavailable:Hook::Inactive;reason=Reason::PathUnreachable;}
+  else if((i==2||i==3)&&(enhancementFailure==techenhanceparams::NativeBodyBypassed||((sh->debugVisible&1u)&&debugExactUnreachable))){hook=requested[i]?Hook::Unavailable:Hook::Inactive;reason=Reason::PathUnreachable;}
   else if(requested[i]){
    hook=Hook::Pending;reason=Reason::AwaitRuntime;
    if(failures[i]==techbp::Signature){hook=Hook::Unavailable;const auto*o=debugentries::observation(Kind::Breakpoint,sites[i]);reason=o&&o->signature==debugentries::Signature::Unreadable?Reason::Unreadable:i==0&&nativeStructureRejected?Reason::Structural:Reason::Signature;}
@@ -404,7 +404,7 @@ static void maintainTechParameters(){
  // admission and active audits still inspect the real registers themselves.
  // Stop/fault and pending restoration never start another idle inspection.
  static DWORD inspected=0;const DWORD now=GetTickCount();
- if(sh&&sh->debugVisible&&!sh->stop&&!fault&&readonly::commands(sh)&&!readOnlyState.active&&lastHouse&&get<bool>(0xA8E9A0)&&!desired&&!enhancementDesired&&!controlDesired&&!mapDesired&&!singlefps::desired&&!triggerDesired&&!service.pending()&&(!inspected||DWORD(now-inspected)>=500)){inspected=now;service.inspect();publish();}
+ if(sh&&(sh->debugVisible&1u)&&!sh->stop&&!fault&&readonly::commands(sh)&&!readOnlyState.active&&lastHouse&&get<bool>(0xA8E9A0)&&!desired&&!enhancementDesired&&!controlDesired&&!mapDesired&&!singlefps::desired&&!triggerDesired&&!service.pending()&&(!inspected||DWORD(now-inspected)>=500)){inspected=now;service.inspect();publish();}
 }
 static bool requestTechParameters(uint32_t house){
  using namespace techparameters;maintainTechParameters();
