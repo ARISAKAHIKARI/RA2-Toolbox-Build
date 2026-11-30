@@ -135,6 +135,22 @@ int main(){
  CHECK(!dispatcher.sample(1,context,0xC0,false,true,true,251));CHECK(dispatcher.sample(1,context,0xC0,true,true,true,252));
  context.window++;CHECK(!dispatcher.sample(1,context,0xC0,true,true,true,253));
  CHECK(!dispatcher.sample(1,context,0xC0,false,true,true,254));CHECK(dispatcher.sample(1,context,0xC0,true,true,true,255));
+ // Eligibility checks must perform zero game reads on idle polling or
+ // repeat, and an unsuccessful live edge must not toggle on a later poll.
+ overlayvisibility::Dispatcher deferred;unsigned probes=0;bool allowed=false;
+ auto probe=[&]{++probes;return allowed;};
+ CHECK(!deferred.sampleChecked(1,context,0xC0,false,true,true,300,probe));
+ CHECK(!deferred.sampleChecked(1,context,0xC0,false,true,true,301,probe)&&probes==0);
+ CHECK(!deferred.sampleChecked(1,context,0xC0,true,true,true,302,probe)&&probes==1);
+ allowed=true;CHECK(!deferred.sampleChecked(1,context,0xC0,true,true,true,303,probe)&&probes==1);
+ CHECK(!deferred.sampleChecked(1,context,0xC0,false,true,true,304,probe));
+ CHECK(deferred.sampleChecked(1,context,0xC0,true,true,true,305,probe)&&probes==2);
+ CHECK(!deferred.sampleChecked(2,context,0xC0,true,true,true,306,probe)&&probes==2);
+ CHECK(worldpresentation::mapOnlyScroll(true,true,false,false));
+ CHECK(!worldpresentation::mapOnlyScroll(false,true,false,false));
+ CHECK(worldpresentation::mapOnlyScroll(false,true,true,false));
+ CHECK(!worldpresentation::mapOnlyScroll(true,true,true,true));
+ CHECK(!worldpresentation::mapOnlyScroll(true,false,false,false));
  CHECK(suite::displaySpecs[suite::OverlayToggleKey].id==9420&&suite::displaySpecs[suite::OverlayToggleKey].control==suite::DisplayControl::Hotkey);
  CHECK(suite::validDisplayEdit(suite::OverlayToggleKey,0xC0)&&suite::validDisplayEdit(suite::OverlayToggleKey,0)&&!suite::validDisplayEdit(suite::OverlayToggleKey,65536));
  auto revision=overlayvisibility::revision.load();bool shown=overlayvisibility::visible();overlayvisibility::toggle();

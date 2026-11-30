@@ -44,7 +44,11 @@ public:
 inline std::mutex keyMutex;
 inline Dispatcher keyDispatcher;
 template<class Check> inline bool sampleKeyChecked(unsigned source,const Context&context,uint32_t binding,bool down,bool eligible,bool modifiers,uint32_t now,Check check){
- std::lock_guard<std::mutex> lock(keyMutex);return keyDispatcher.sampleChecked(source,context,binding,down,eligible,modifiers,now,check);
+ bool edge=false;
+ {std::lock_guard<std::mutex> lock(keyMutex);edge=keyDispatcher.sample(source,context,binding,down,eligible,modifiers,now);}
+ // Reserve the physical edge under the lock, then release it before live
+ // game reads. A denied edge remains consumed, not deferred to key repeat.
+ return edge&&check();
 }
 inline bool sampleKey(unsigned source,const Context&context,uint32_t binding,bool down,bool eligible,bool modifiers,uint32_t now){
  return sampleKeyChecked(source,context,binding,down,eligible,modifiers,now,[]{return true;});

@@ -11,6 +11,11 @@ inline float rasterOrigin(int logical,float scale){return float(std::floor(float
 inline bool cameraFrameCurrent(uint32_t now,uint32_t tick,int x,int y,int wantedX,int wantedY){
  return (x==wantedX&&y==wantedY)||uint32_t(now-tick)<120;
 }
+// Native viewport clips every map primitive to the same logical battlefield.
+// Legacy projection retains its original, narrower enemy-marker allowance.
+inline bool mapOnlyScroll(bool nativeViewport,bool hasMapContent,bool legacyEligible,bool fixedContent){
+ return !fixedContent&&hasMapContent&&(nativeViewport||legacyEligible);
+}
 struct ScrollGeometry {
  overlaycomposition::Rect clip{};
  double scaleX=0,scaleY=0;

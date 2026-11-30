@@ -2431,8 +2431,13 @@ static void paint(){
  if(sidebaroverlay::update(origin,r,nativeBadges,buildreserve::nativeBadgeTab(),idleTabs,tabPhase,opaquePanels)){nativeBadges.clear();idleTabs=0;}
  bool panel=SendMessageW(check[6],BM_GETCHECK,0,0)==BST_CHECKED;
  bool hasToast=panel&&activeToast(now);bool summary=panel&&snap.transports;
- const bool movable=enemyCount>0&&!extra.enemySpecialOnly&&!specialDrawing.frame&&!placementDrawing.active&&!moDrawing.active&&
-  !formationhost::visible()&&!hasToast&&!summary&&!idleTabs&&nativeBadges.empty()&&airLines.empty()&&opaquePanels.empty();
+ // A clipped native viewport may rebase any purely world-anchored HUD,
+ // not just enemy labels. Fixed screen UI, screen occlusion masks and
+ // special image/gesture layers must still wait for the correct camera.
+ const bool hasMapContent=enemyCount||labelCount||statusCount||snap.threatCount||snap.crateCount||!passengerBubbles.empty()||!airLines.empty();
+ const bool fixedContent=specialDrawing.frame||placementDrawing.active||moDrawing.active||formationhost::visible()||
+  hasToast||summary||idleTabs||!nativeBadges.empty()||!opaquePanels.empty()||extra.enemySpecialOnly;
+ const bool movable=worldpresentation::mapOnlyScroll(viewportTransform.active,hasMapContent,enemyCount>0&&airLines.empty(),fixedContent);
  worldrender::present(movable);
  if(!specialDrawing.frame&&!placementDrawing.active&&!moDrawing.active&&!formationhost::visible()&&!labelCount&&!hasToast&&!summary&&!snap.threatCount&&!snap.crateCount&&!enemyCount&&!statusCount&&!idleTabs&&passengerBubbles.empty()&&airLines.empty()&&nativeBadges.empty()){worldrender::invalidate();overlayRecovery.suspend();hideWorldOverlay();return;}
  viewport::Scale view;if(!view.set(snap.width,snap.height,r.right,r.bottom)){hideWorldOverlay();return;}
