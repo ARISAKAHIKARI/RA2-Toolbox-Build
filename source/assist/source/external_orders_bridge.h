@@ -432,11 +432,8 @@ static int admitPlannerOrder(const planner::Order&o,uint32_t house,uint32_t sour
  // until the original movement deadline expires.
  if(o.purpose==planner::CombatOrder&&o.mission==2&&advancedTargetInRange(o.unit,house))return -1;
  if(!externalOrderValid(o,house))return -1;
- // Explicit and global magnets may use different calculation locations.
- // Reserve queued magnetic targets at their common admission boundary too.
- if(o.purpose==planner::MagnetronOrder&&o.mission==1){int frame=get<int>(0xA8ED84);
-  for(int n=0;n<nativeCount;++n){const auto&r=nativeOrders[n];if(r.id!=o.unit&&r.mode==planner::MagnetronMove&&r.attacking&&r.target==o.target&&frame>=r.sentFrame&&frame-r.sentFrame<12&&manualVersions.get(r.id)==r.token)return -1;}
- }
+ // No cross-magnet reservation: live magneticAcquisition above decides
+ // eligibility. A queued Attack is not a locomotor attachment.
  actorFrameArbiter.begin(match,get<int>(0xA8ED84));
  if(!actorFrameArbiter.canIssue(o.unit,o.token)){++snap.planDeferred;return 0;}
  if(!planningRoom(0)||!outgoingRoom()){++snap.planDeferred;return 0;}

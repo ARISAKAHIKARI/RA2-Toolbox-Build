@@ -38,7 +38,7 @@ class Planner {
  std::unordered_map<uint32_t,uint32_t> defenseSent_;int defenseCursor_=0;
  ActorLookup actors_;EnemyGrid enemies_;std::vector<const Actor*> refineries_,trucks_;
  std::unordered_map<uint32_t,const Refinery*> areas_;
- std::unordered_set<uint32_t> oreIDs_,waitingCells_,magneticReservations_;
+ std::unordered_set<uint32_t> oreIDs_,waitingCells_;
  std::vector<OreJob> ore_;
  const Actor* actor(uint32_t id)const{return actors_.find(id);}
  static bool positionValid(const Actor& a){return a.x>=-1048576&&a.x<=1048576&&a.y>=-1048576&&a.y<=1048576;}
@@ -117,7 +117,7 @@ public:
  bool hasJobs()const{return !ore_.empty()||!advanced_.empty();}
  std::vector<uint32_t> stoppedUnits()const{std::vector<uint32_t> ids;for(const auto&entry:advanced_)if(entry.second.stopped)ids.push_back(entry.first);return ids;}
  uint32_t trackingFlags()const{uint32_t f=ore_.empty()?0:AutoOreReturn;for(const auto&i:advanced_)f|=i.second.mode==MagnetronMove?MagnetronInput:AdvancedInput;return f;}
- void reset(){drops_.clear();dropEnabled_=dropObserved_=false;magnetronModes_=3;defenseSent_.clear();defenseCursor_=0;advanced_.clear();actors_.clear();enemies_.clear();refineries_.clear();trucks_.clear();areas_.clear();ore_.clear();oreTurns_.clear();oreIDs_.clear();waitingCells_.clear();magneticReservations_.clear();match_=inputSerial_=0;frame_=-1;cursor_=0;queued=docking=issued=yielded=0;oreDelivered=oreUnverified=magnetShots=magnetUnverified=0;oreBypasses=oreYieldAttempts=oreTurnTimeouts=0;}
+ void reset(){drops_.clear();dropEnabled_=dropObserved_=false;magnetronModes_=3;defenseSent_.clear();defenseCursor_=0;advanced_.clear();actors_.clear();enemies_.clear();refineries_.clear();trucks_.clear();areas_.clear();ore_.clear();oreTurns_.clear();oreIDs_.clear();waitingCells_.clear();match_=inputSerial_=0;frame_=-1;cursor_=0;queued=docking=issued=yielded=0;oreDelivered=oreUnverified=magnetShots=magnetUnverified=0;oreBypasses=oreYieldAttempts=oreTurnTimeouts=0;}
  void accepted(const Order& order,int frame){
   if(order.purpose==MagnetronDropOrder){drops_[order.unit]={order.refinery,order.token,frame};auto it=advanced_.find(order.unit);if(it!=advanced_.end()){auto&t=it->second;t.pendingShot=t.attacking=false;t.target=0;t.sent=frame;}return;}
   if(order.purpose==1||order.purpose==3){auto it=advanced_.find(order.unit);if(it==advanced_.end()||it->second.token!=order.token)return;auto&task=it->second;
@@ -151,7 +151,7 @@ public:
   // Re-evaluate next world without blacklisting an in-range enemy or counting
   // the superseded Move as a path failure. Progress still bounds real stalls.
   if(order.purpose==CombatOrder){t.pendingShot=false;return;}
-  if(order.mission==1){t.skipTarget=order.target;t.skipUntil=frame+30;if(t.target==order.target)t.pendingShot=false;}
+  if(order.mission==1){if(t.target==order.target)t.pendingShot=false;}
   else if(order.mission==2&&++t.moveFailures>=2){t.progress.hold=true;t.stopped=false;}
  }
  // Callers with an already validated immutable world can avoid the entire
@@ -223,7 +223,6 @@ public:
   }else defenseSent_.clear();
 
   std::unordered_set<uint32_t> active;
-  magneticReservations_.clear();
   if(useCombat){
    for(int i=0;i<world.intentCount;++i){const auto&intent=world.intents[i];const Actor* a=actor(intent.id);if(!intent.id||intent.mode>MagnetronMove||intent.cell%1000<=0||intent.cell%1000>=512||intent.cell/1000<=0||intent.cell/1000>=512)continue;bool mag=intent.mode==MagnetronMove;
     if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(intent.global?2u:1u)))||!a||!positionValid(*a)||!(a->flags&Own)||a->manualVersion!=intent.token||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a)))continue;
@@ -232,26 +231,21 @@ public:
     if(intent.global&&mag)task.progress.hold=true;
     task.observedStart=a->rearmStart;task.observedX=a->x;task.observedY=a->y;
     if(mag&&task.pendingShot){const Actor* t=actor(task.target);
-     const bool hit=t&&((t->flags&Manipulated)||a->liftTarget==task.target);
-     if(magnetcycle::shotObserved(world.frame,task.sent,cooldown(*a,world.frame),a->rearmStart,task.shotStart,hit)){
-      // Critical to rapid magnetic juggling: as soon as the previous shot is
-      // visible, reserve its target against another shot from the SAME unit.
-      // The next event is allowed on the FIRST ready frame, not a fixed delay.
-      ++magnetShots;task.pendingShot=false;task.skipTarget=task.target;
-      task.skipUntil=magnetcycle::avoidUntil(world.frame,a->rearmDuration);
-      if(task.target)magneticReservations_.insert(task.target);
-     }else {
+     const auto attachment=magnetcycle::attachment(task.target,a->liftTarget,t&&(t->flags&Manipulated));
+     if(attachment==magnetcycle::Attachment::Own){
+      ++magnetShots;task.pendingShot=false;task.urgent=true;
+     }else if(attachment==magnetcycle::Attachment::Unavailable){
+      // Another controller is not our shot. Rotate before altitude changes.
+      task.pendingShot=false;task.urgent=true;
+     }else{
       attackMadeProgress(*a,task,world.frame);
       int64_t tx=t?int64_t(a->x)-t->x:0,ty=t?int64_t(a->y)-t->y:0;
       bool reachable=t&&(t->flags&Enemy)&&magneticAcquisition(*a,*t,tx*tx+ty*ty,rangePadding);
       const bool stalledRange=reachable&&!canTarget(*a,*t,tx*tx+ty*ty,true)&&world.frame-task.attackProgress>=24;
       if(stalledRange){task.pendingShot=false;}
-      else if(reachable&&!magnetcycle::shotStalled(world.frame,task.attackProgress,std::clamp(pathTimeout,45,900))&&
-         (a->target==task.target||world.frame-task.sent<12))magneticReservations_.insert(task.target);
-      else {
-      // An unobserved shot may mean the event was dropped or the unit acquired
-      // another target.  Retry elsewhere, but do not pretend the shot fired.
-      ++magnetUnverified;task.skipTarget=task.target;task.skipUntil=world.frame+30;task.pendingShot=false;
+      else if(!reachable||magnetcycle::shotStalled(world.frame,task.attackProgress,std::clamp(pathTimeout,45,900))||
+         (a->target!=task.target&&world.frame-task.sent>=12)){
+       ++magnetUnverified;task.pendingShot=false;task.urgent=true;
       }
      }
     }
@@ -268,7 +262,7 @@ public:
     task.urgent=false;task.scanned=true;task.scannedAt=world.tick;
     const Actor* current=task.attacking?actor(task.target):nullptr;if(current&&!positionValid(*current))current=nullptr;
     int64_t currentDistance=0;if(current){int64_t dx=int64_t(a->x)-current->x,dy=int64_t(a->y)-current->y;currentDistance=dx*dx+dy*dy;}
-    bool currentValid=current&&(current->flags&Enemy)&&magneticAcquisition(*a,*current,currentDistance,rangePadding)&&!(current->id==task.skipTarget&&world.frame<task.skipUntil);
+    bool currentValid=current&&(current->flags&Enemy)&&magneticAcquisition(*a,*current,currentDistance,rangePadding);
     // Don't continuously reset a shot waiting for its native event/animation.
     // A reload timer is ammo replenishment, not the weapon's rearm timer.
     // Once a shot/lift is observed, the next native Attack must be allowed to
@@ -276,21 +270,19 @@ public:
     // Native execution still owns ROF; this never edits a weapon or timer.
     if(task.pendingShot){task.progress.combat(a->x,a->y,world.frame);continue;}
     if(!enemiesBuilt){for(int j=0;j<world.count;++j){const auto&e=world.actors[j];if(positionValid(e)&&(e.flags&Enemy)&&!(e.flags&(Cloaked|Transported|Limbo|OffMap|Protected)))enemies_.add(j,e);}enemiesBuilt=true;}
-    const Actor* best=nullptr;double score=-1,bestValue=-1;int64_t nearestDistance=INT64_MAX;bool bestSkipped=true,rangeTarget=false,bestInRange=false;
+    const Actor* best=nullptr;double score=-1,bestValue=-1;int64_t nearestDistance=INT64_MAX;bool rangeTarget=false,bestInRange=false;
     enemies_.nearby(a->x,a->y,a->range+rangePadding,[&](int j){const auto&enemy=world.actors[j];++targetChecks;
      int64_t dx=int64_t(a->x)-enemy.x,dy=int64_t(a->y)-enemy.y,distance=dx*dx+dy*dy;
      if(!magneticAcquisition(*a,enemy,distance,rangePadding))return;
      const bool inRange=canTarget(*a,enemy,distance,true);
-     rangeTarget=true;if(enemy.id==a->liftTarget||magneticReservations_.count(enemy.id))return;
-     const bool skipped=enemy.id==task.skipTarget&&world.frame<task.skipUntil;
-     if(skipped)return; // Never select the just-lifted/temporarily reserved victim as fallback.
+     rangeTarget=true;if(enemy.id==a->liftTarget)return; // Real attachment only, never another queued Attack.
      double value=nativeorders::value(enemy.cost,enemy.veterancy,veteran,elite);
      double rank=!mag&&targetPriority==1?double(a->weapons[weaponIndex(*a,enemy)].effectiveness[enemy.armor]):value;
      bool keep=currentValid&&enemy.id==task.target,kept=currentValid&&best&&best->id==task.target;
      const bool closer=distance<nearestDistance||(distance==nearestDistance&&(!best||enemy.id<best->id));
      const bool tie=(keep&&!kept)||(keep==kept&&closer);
      const bool higher=rank>score||(rank==score&&(value>bestValue||(value==bestValue&&tie)));
-     if(!best||(!bestInRange&&inRange)||(bestInRange==inRange&&((bestSkipped&&!skipped)||(bestSkipped==skipped&&higher)))){bestInRange=inRange;best=&enemy;bestSkipped=skipped;score=rank;bestValue=value;nearestDistance=distance;}
+     if(!best||(!bestInRange&&inRange)||(bestInRange==inRange&&higher)){bestInRange=inRange;best=&enemy;score=rank;bestValue=value;nearestDistance=distance;}
     });
     if(best){task.progress.combat(a->x,a->y,world.frame);
      // Let normal Attack pursue first; a turret target is not movement.
@@ -306,16 +298,14 @@ public:
       continue;
      }
      bool attack=!task.attacking||task.target!=best->id||((a->target!=best->id||a->mission!=1)&&world.frame-task.sent>=12);
-     if(sent<MaxOrders&&world.frame>task.sent&&attack&&add(combat,{a->id,task.token,best->id,0,1,0,purpose})){++sent;if(mag)magneticReservations_.insert(best->id);}
+     if(sent<MaxOrders&&world.frame>task.sent&&attack&&add(combat,{a->id,task.token,best->id,0,1,0,purpose}))++sent;
      continue;
     }
-    // A pending shot by another magnet is temporary contention, not proof
-    // that combat ended. Keep scanning instead of resuming the old move.
-    // Held rotation with no eligible replacement must release the current
-    // beam once, even if all nearby candidates are reserved or cooling down.
-    // A held idle magnet with no active native attack emits nothing.
-    if(task.progress.hold){
-     const bool activeBeam=a->liftTarget||a->target||a->mission==1;
+    // Release a real attachment even during an explicit route. A stationary
+    // rotation keeps scanning until an eligible target is available.
+    // Attack mission alone is not proof of a live beam.
+    if(task.progress.hold||a->liftTarget){
+     const bool activeBeam=a->liftTarget||a->target;
      if(task.attacking||(activeBeam&&world.frame-task.sent>=12)){
       if(sent<MaxOrders&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
      }else if(!activeBeam)task.stopped=true;

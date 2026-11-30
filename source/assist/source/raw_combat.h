@@ -51,7 +51,10 @@ static void rawCombatInfo(uint32_t p,uint32_t type,int k,planner::Actor& a,bool 
  if(get<bool>(type+0xD97))a.flags|=planner::Organic;
  if(remaining(get<int>(p+0x18C),get<int>(p+0x194),get<int>(0xA8ED84))||get<bool>(type+0x233)||!get<bool>(type+0x231))a.flags|=planner::Protected;
  if(weapons){
-  a.rearmStart=get<int>(p+0x2EC);a.rearmDuration=get<int>(p+0x2F4);a.liftTarget=rawObjectID(get<uint32_t>(p+0x2AC));
+  a.rearmStart=get<int>(p+0x2EC);a.rearmDuration=get<int>(p+0x2F4);
+  // Same reciprocal locomotor relationship as nativeMagnetronRotation.
+  const uint32_t victim=get<uint32_t>(p+0x2AC);
+  a.liftTarget=victim&&worldObjects.contains(victim)&&kind(victim)==2&&get<uint32_t>(victim+0x2B0)==p?rawObjectID(victim):0;
   int slots[2],count=rawWeaponSlots(p,type,slots);if(count==1)a.flags|=planner::FixedWeapon;else if(get<bool>(type+0xCD5))a.flags|=planner::StagedWeapon;
   a.airRangeBonus=get<int>(type+0x68C);if(a.airRangeBonus< -32768||a.airRangeBonus>32768)a.airRangeBonus=0;
   if(get<int>(type+0x684)>=0&&get<int>(p+0x2FC)<=0)a.flags|=planner::OutOfAmmo;

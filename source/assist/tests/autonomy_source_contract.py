@@ -11,8 +11,12 @@ assert 'maintainScheduler()' in bridge
 assert 'if(trigger!=dispatchrouter::Trigger::Message)return;' in bridge
 assert 'get<int>(0xA8ED84)!=lastFrame' in bridge
 assert 'sh->plannerTracking&&(sh->flags&(AdvancedInput|MagnetronInput|AutoOreReturn))' in bridge
-assert 'magnetcycle::shotObserved' in planner
-assert 'task.skipTarget=task.target;' in planner
+assert 'magnetcycle::attachment(task.target,a->liftTarget' in planner
+assert 'magneticReservations_' not in planner
+assert 'magnetcycle::avoidUntil' not in planner
+admission=(p/'external_orders_bridge.h').read_text(encoding='utf-8')
+assert 'r.id!=o.unit&&r.mode==planner::MagnetronMove&&r.attacking&&r.target==o.target' not in admission
+assert 'magneticAcquisition(source,victim' in admission
 assert 'eventdelivery::isSingleplayer(get<int>(0xA8B238))' in bridge and 'eventdelivery::mayQueue(get<int>(0xA8B238))' in bridge
 assert '0x8B4204u+unsigned(next)*sizeof(Event)' in bridge
 assert '0xA70204u+unsigned(next)*4u' in bridge

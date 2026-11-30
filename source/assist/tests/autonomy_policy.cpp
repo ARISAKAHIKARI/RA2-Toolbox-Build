@@ -4,6 +4,13 @@
 #include <iostream>
 using namespace assist;
 int main(){
+ using Attachment=magnetcycle::Attachment;
+ assert(magnetcycle::attachment(42,0,false)==Attachment::Free);
+ assert(magnetcycle::attachment(42,42,true)==Attachment::Own);
+ assert(magnetcycle::attachment(42,42,false)==Attachment::Own); // before altitude/flags change
+ assert(magnetcycle::attachment(42,0,true)==Attachment::Unavailable);
+ assert(magnetcycle::attachment(42,99,true)==Attachment::Unavailable);
+ assert(magnetcycle::attachment(42,0,false)==Attachment::Free); // immediate reacquisition
  assert(!magnetcycle::shotObserved(3,2,0,100,100,false));
  assert(!magnetcycle::shotObserved(3,2,9,100,100,false)); // old cooldown is not a new shot
  assert(magnetcycle::shotObserved(3,2,0,3,-1,false));
