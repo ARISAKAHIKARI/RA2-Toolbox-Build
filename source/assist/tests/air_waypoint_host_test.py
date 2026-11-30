@@ -46,10 +46,9 @@ struct Reader:fixtureframe::SealedHostReader<Reader>{
   assert(next->seal());available=std::move(next);
  }
 }externalReader;
-namespace nativekeys{constexpr int Planning=0;}
+#include "native_hotkeys.h"
 namespace nativekeyhost{
-struct Binding{bool held(int,const uint8_t*keys)const{return keys['Z']!=0;}};
-static Binding current(){return {};}
+static nativekeys::Bindings current(){nativekeys::Bindings bindings{};bindings.keys[nativekeys::Planning][0]='Z';return bindings;}
 static void down(uint8_t*keys){for(int i=0;i<256;++i)keys[i]=::held[i];}
 }
 namespace gameinput{struct PointerPress{int operation=0;uint8_t keys[256]{};};}
@@ -107,6 +106,14 @@ int main(){for(int mode:{3,4}){
  for(int n=0;n<40&&!airway::jobs.empty();++n){airway::service();if(commandQueue.size){commandQueue.discard(0);airway::result(1,1,40,13);}clockNow+=1000;}
  assert(airway::jobs.empty());
 }
+ // Production migrated native event mode never falls back to the Host route.
+ for(int mode:{0,3,4,5}){
+  initialize(mode);extra.nativeAirWaypoints=true;extra.nativeAirNetwork=0;
+  uint8_t keys[256]{};keys['Z']=keys[17]=keys[16]=1;
+  assert(airway::held(keys)&&!airway::active());
+  capture(30020,1);assert(airway::jobs.empty()&&commandQueue.size==0);
+  keys['Z']=0;assert(!airway::held(keys));
+ }
  initialize(5);assert(!airway::native()&&airway::active());capture(30020,1);assert(airway::jobs.size()==1); // explicit compatibility mode in SP too
  initialize(5);extra.nativeAirWaypoints=true;extra.nativeAirNetwork=1;assert(airway::native()&&!airway::active());capture(30020,1);assert(airway::jobs.empty());
  for(int mode:{3,4})for(unsigned experiment:{1u,2u}){
