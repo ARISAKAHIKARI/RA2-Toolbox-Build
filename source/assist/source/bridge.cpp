@@ -1714,7 +1714,7 @@ static int readSelectionReceipt(commandsampling::SelectionMember* selected){
  if(v.count&&!read(v.items,pointers,size_t(v.count)*sizeof(uint32_t)))return -1;
  for(int i=0;i<v.count;++i){
   const uint32_t pointer=pointers[i];uint32_t id=0;
-  if(pointer<0x10000||!readNativeFields(pointer+0x10,&id,4)||!id||!manualVersions.trackable(id))return -1;
+  if(pointer<0x10000||pointer>0x7fffffebu||!readNativeFields(pointer+0x10,&id,4)||!id||!manualVersions.trackable(id))return -1;
   selected[i]={pointer,id,manualVersions.get(id)};
  }
  return v.count;

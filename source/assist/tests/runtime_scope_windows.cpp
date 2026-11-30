@@ -150,7 +150,7 @@ int main(){
  unsigned char result[64]{};SetLastError(0x6432);
  assert(GuardedReadNativeFields(unsigned(uintptr_t(fields)),result,64)&&GetLastError()==0x6432);
  for(unsigned i=0;i<64;++i)assert(result[i]==i+1);
- DWORD protection=0;assert(VirtualProtect(fields+4096,4096,PAGE_NOACCESS,&protection));
+ DWORD protection=0;assert(VirtualProtect(fields+4096,4096,PAGE_NOACCESS,&protection));SetLastError(0x6432);
  assert(!GuardedReadNativeFields(unsigned(uintptr_t(fields+4088)),result,16)&&GetLastError()==0x6432);
  for(unsigned i=0;i<64;++i)assert(result[i]==i+1);
  assert(!GuardedReadNativeFields(0,result,4)&&!GuardedReadNativeFields(unsigned(uintptr_t(fields)),result,65));
