@@ -1,4 +1,5 @@
 #include "../source/unit_mode_policy.h"
+#include "../source/native_magnetron_policy.h"
 #include <cassert>
 #include <iostream>
 int main(){
@@ -30,6 +31,17 @@ int main(){
  assert(stanceMission(AttackStance)==5&&stanceMission(AreaGuardStance)==11&&stanceMission(HarmlessStance)==23);
  assert(stanceIdle(5,-1,false,false)&&!stanceIdle(2,-1,false,true)&&!stanceIdle(5,29,false,false)&&!stanceIdle(25,-1,false,false));
  assert(!stanceIdle(1,-1,true,false)&&nativeStance(5,11)==AreaGuardStance);
+ assert(!nativeAutomaticSource(2,-1,29,false,false)&&!nativeAutomaticSource(1,-1,29,false,false));
+ assert(nativeAutomaticSource(1,-1,29,true,false)&&nativeAutomaticSource(25,-1,-1,false,false)&&nativeAutomaticSource(1,-1,-1,false,true));
+ assert(!nativeAutomaticSource(1,-1,-1,false,false));
+ using R=ResumeAction;
+ assert(decideNativeResume(false,true,false,false,false,false,true,false)==R::Wait);
+ assert(decideNativeResume(true,true,true,false,false,false,true,false)==R::Wait);
+ assert(decideNativeResume(true,true,true,false,true,false,false,false)==R::Finish);
+ assert(decideNativeResume(true,true,false,false,false,false,true,false)==R::Restore);
+ assert(decideNativeResume(true,true,false,false,false,true,true,false)==R::Finish);
+ assert(decideNativeResume(true,true,false,true,false,false,true,false)==R::Finish);
+ assert(decideNativeResume(true,true,false,false,false,false,true,true)==R::Finish);
  Cohort c,d;assert(c.add(a)&&c.add(b)&&d.add(b)&&d.add(a)&&c.same(d));
  Cohort e;assert(e.add(a)&&e.add({0x30000,103})&&!c.same(e)); // same count, different members
  assert(!d.add(a)&&!d.same(c));

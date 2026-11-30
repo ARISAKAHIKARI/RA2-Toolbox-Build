@@ -454,7 +454,7 @@ static int admitPlannerOrder(const planner::Order&o,uint32_t house,uint32_t sour
       [](uint32_t uid){return worldByID(uid);},
       [](uint32_t uid){return manualVersions.get(uid);},
       [](uint32_t p,uint32_t h){return own(p,h);})!=executionproof::Failure::None)return -1;
-  if(!nativeObjectEvent(get<int>(house+0x30),vanilla::EventType::Idle,o.unit))return 0;
+  if(!submitMagnetronIdle(house,o.unit,false))return 0;
   const int index=orderIndex(worldByID(o.unit));
   if(index>=0){auto&r=nativeOrders[index];r.stopped=true;r.attacking=false;r.target=0;r.sentFrame=get<int>(0xA8ED84);}
   consumePlanning(0);return 1;
@@ -466,8 +466,7 @@ static int admitPlannerOrder(const planner::Order&o,uint32_t house,uint32_t sour
       [](uint32_t uid){return worldByID(uid);},
       [](uint32_t uid){return manualVersions.get(uid);},
       [](uint32_t p,uint32_t h){return own(p,h);})!=executionproof::Failure::None)return -1;
-  if(!nativeObjectEvent(get<int>(house+0x30),vanilla::EventType::Idle,o.unit,
-                        OrderAuthority::Local,nullptr,true))return 0;
+  if(!submitMagnetronIdle(house,o.unit,true))return 0;
   int index=orderIndex(worldByID(o.unit));
   if(index>=0)nativeOrders[index].attacking=false;
   consumePlanning(0);return 1;
