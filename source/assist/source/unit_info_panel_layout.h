@@ -8,7 +8,7 @@ namespace unitpanelhost::panelmetrics {
 inline constexpr int CellW=60,CellH=48,PassengerCameoW=44,PassengerCameoH=36;
 inline constexpr int CargoPerPage=7,GroupPerPage=9;
 // Compact equal-width buttons. The same rectangles are used by painting and
-// hit-testing. Never stretch the three-button row to fill the four-button row.
+// hit-testing. Keep both independent rows compact and left aligned.
 inline constexpr int ModeW=52,ModeH=22,ModeGap=2,ModePitch=ModeH+ModeGap;
 inline constexpr int ModeWidth=4*ModeW+3*ModeGap;
 inline constexpr int ModeRowsWidth=30+ModeWidth+2;
@@ -18,7 +18,7 @@ inline ModeButton modeHit(int x,int y,int left,int top,bool unit,bool magnetron)
  const int row=dy/ModePitch,index=dx/(ModeW+ModeGap);
  if(dx%(ModeW+ModeGap)>=ModeW||dy%ModePitch>=ModeH)return {};
  if(unit&&row==0&&index<4)return {0,index};
- if(magnetron&&row==int(unit)&&index<3)return {1,index};
+ if(magnetron&&row==int(unit)&&index<4)return {1,index};
  return {};
 }
 inline int modeHeight(bool unit,bool magnetron){return ModePitch*(int(unit)+int(magnetron));}

@@ -12,7 +12,7 @@ class Overrides {
  std::vector<Entry> entries_;
  std::unordered_map<uint32_t,unsigned> indices_;
  unsigned infinite_=0,drop_=0;
- void adjust(int mode,int delta){if(mode==Infinite||mode==Drop)infinite_=unsigned(int(infinite_)+delta);if(mode==Drop)drop_=unsigned(int(drop_)+delta);}
+ void adjust(int mode,int delta){if(mode==Infinite||mode==Drop||mode==Combined)infinite_=unsigned(int(infinite_)+delta);if(mode==Drop||mode==Combined)drop_=unsigned(int(drop_)+delta);}
  void eraseAt(unsigned i){
   adjust(entries_[i].mode,-1);indices_.erase(entries_[i].unit.id);
   if(i+1!=entries_.size()){entries_[i]=entries_.back();indices_[entries_[i].unit.id]=i;}
@@ -39,7 +39,9 @@ public:
  template<class Valid>void prune(Valid valid){for(unsigned i=0;i<size();)if(!valid(entries_[i]))eraseAt(i);else ++i;}
  void clear(){entries_.clear();indices_.clear();infinite_=drop_=0;}
 };
-inline bool infiniteEnabled(int mode,bool global){return mode==Mixed?global:mode==Infinite||mode==Drop;}
-inline bool dropEnabled(int mode,bool global){return mode==Mixed?global:mode==Drop;}
+inline bool infiniteEnabled(int mode,bool global){return mode==Mixed?global:mode==Infinite||mode==Drop||mode==Combined;}
+// Combined uses automatic rotation for tracked toolbox attacks and patrol;
+// native one-shot attacks retain hazard-drop behaviour.
+inline bool dropEnabled(int mode,bool global,bool automatic=false){return mode==Mixed?global:mode==Drop||(mode==Combined&&!automatic);}
 inline int displayMode(int mode,bool infinite,bool drop){return mode==Mixed?(drop?Drop:infinite?Infinite:Normal):mode;}
 }

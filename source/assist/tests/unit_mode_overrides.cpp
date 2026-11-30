@@ -17,6 +17,10 @@ int main(){
  modes.prune([&](const Entry&e){return e.unit.id==b.id;});
  assert(modes.size()==1&&modes.hasDrop()&&modes.at(0).unit.id==b.id);
  assert(modes.set(b,1,1,Normal)&&!modes.hasInfinite()&&!modes.hasDrop());
+ assert(modes.set(b,1,1,Combined)&&modes.hasInfinite()&&modes.hasDrop());
+ assert(infiniteEnabled(Combined,false)&&dropEnabled(Combined,false,false)&&!dropEnabled(Combined,true,true));
+ assert(dropEnabled(Drop,false,true)&&!dropEnabled(Infinite,true,false));
+ assert(modes.set(b,1,1,Normal)&&!modes.hasInfinite()&&!modes.hasDrop());
  assert(displayMode(Mixed,true,false)==Infinite&&displayMode(Normal,true,true)==Normal);
  assert(mergeMode(Infinite,Drop,1)==Mixed&&mergeMode(Mixed,Drop,2)==Mixed);
  Cohort c,d;assert(c.add(a)&&c.add(b)&&d.add(b)&&d.add(a)&&c.same(d));

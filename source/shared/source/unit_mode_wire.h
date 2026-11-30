@@ -20,8 +20,8 @@ struct Cohort {
   return true;
  }
 };
-enum Mode : int32_t { Hidden=-2,Mixed=-1,Normal=0,Infinite=1,Drop=2 };
-inline bool validMode(int mode){return mode>=Normal&&mode<=Drop;}
+enum Mode : int32_t { Hidden=-2,Mixed=-1,Normal=0,Infinite=1,Drop=2,Combined=3 };
+inline bool validMode(int mode){return mode>=Normal&&mode<=Combined;}
 inline int mergeMode(int current,int next,int count){return !count?next:current==next?current:Mixed;}
 struct PanelState {
  uint32_t match=0,tick=0,receipt=0;

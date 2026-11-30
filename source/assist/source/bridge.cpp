@@ -1729,7 +1729,7 @@ static int setPanelMagnetron(uint32_t house,int mode){
  for(int i=0;i<count;++i){const auto&m=members[i];const uint32_t p=m.pointer;
   if(!worldObjects.contains(p)||worldByID(m.id)!=p||!own(p,house)||!live(p))return CommandSelectionChanged;
   if(!rawMagnetron(p)&&!rawMagnetron(p,featuretypes::MagnetronDrop))continue;
-  if((mode==unitmodes::Infinite&&!rawMagnetron(p))||(mode==unitmodes::Drop&&(!rawMagnetron(p)||!rawMagnetron(p,featuretypes::MagnetronDrop))))return -4;
+  if((mode==unitmodes::Infinite&&!rawMagnetron(p))||((mode==unitmodes::Drop||mode==unitmodes::Combined)&&(!rawMagnetron(p)||!rawMagnetron(p,featuretypes::MagnetronDrop))))return -4;
   if(!unitModeOverrides.find({p,m.id},house,match))++missing;
   eligible[used++]=p;
  }

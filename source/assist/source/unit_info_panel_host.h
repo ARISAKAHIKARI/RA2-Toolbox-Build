@@ -231,8 +231,8 @@ class Panel {
    my+=panelmetrics::ModePitch;
   }
   if(showMagModes()){
-   const wchar_t*labels[]={L"正常",L"无限吸",L"自动砸"};
-   for(int i=0;i<3;++i)modeButton(i,labels[i],magnetronMode_==i,true,modeReady_);
+   const wchar_t*labels[]={L"正常",L"无限吸",L"自动砸",L"组合"};
+   for(int i=0;i<4;++i)modeButton(i,labels[i],magnetronMode_==i,true,modeReady_);
   }
  }
  void invalidate(){
@@ -343,7 +343,7 @@ public:
   const bool change=unitMode_!=mode||unitChanged_!=changed;unitMode_=mode;unitChanged_=changed;
   if(change)invalidate();
  }
- void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,int(unitmodes::Hidden),int(unitmodes::Drop));if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
+ void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,int(unitmodes::Hidden),int(unitmodes::Combined));if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
  template<class Read,class Resolve>void refreshCameos(
         const external::unitpanel::Model&model,Read read,Resolve resolve,
         um::AssetLoad files,uint32_t pid,uint32_t match,DWORD now){

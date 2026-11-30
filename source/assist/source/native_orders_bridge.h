@@ -36,7 +36,17 @@ static int unitMagnetronMode(uint32_t p){
  return unitModeOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match);
 }
 static bool effectiveGlobalMagnetron(uint32_t p){return unitmodes::infiniteEnabled(unitMagnetronMode(p),sh->magnetronGlobal!=0);}
-static bool effectiveMagnetronDrop(uint32_t p){return unitmodes::dropEnabled(unitMagnetronMode(p),sh->magnetronDrop!=0);}
+static int orderIndex(uint32_t p);
+static bool effectiveMagnetronDrop(uint32_t p){
+ const int mode=unitMagnetronMode(p);
+ if(mode!=unitmodes::Combined)return unitmodes::dropEnabled(mode,sh->magnetronDrop!=0);
+ // YRpp Mission::Patrol=25, AttackMove=29. A tracked toolbox task or
+ // observed patrol uses rotation; native AttackMove is not a patrol.
+ const int index=orderIndex(p);
+ const bool automatic=(index>=0&&nativeOrders[index].token==manualVersions.get(nativeOrders[index].id))||
+  get<int>(p+0xAC)==25||get<int>(p+0xB4)==25;
+ return unitmodes::dropEnabled(mode,sh->magnetronDrop!=0,automatic);
+}
 static globalvehicle::Cursor panelMagnetronScan;
 static void pauseGlobalMagnetron(uint32_t p){
  if(!sh||!effectiveGlobalMagnetron(p)||!rawMagnetron(p))return;
@@ -832,7 +842,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
   unsigned examined=0;
   for(;examined<budget&&nativeCount<nativeorders::MaxOrders;++examined){
    const auto&e=unitModeOverrides.at(panelMagnetronScan.index(total,examined));
-   if(e.mode==unitmodes::Infinite||e.mode==unitmodes::Drop)enrollGlobalMagnetron(e.unit.pointer,house);
+   if(unitmodes::infiniteEnabled(e.mode,false))enrollGlobalMagnetron(e.unit.pointer,house);
   }
   panelMagnetronScan.advance(total,examined);
  }else panelMagnetronScan.reset();
