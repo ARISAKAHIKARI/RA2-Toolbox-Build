@@ -447,6 +447,18 @@ static int admitPlannerOrder(const planner::Order&o,uint32_t house,uint32_t sour
    {o.unit,o.unitPointer,o.token},
    {o.target,o.targetPointer},
    {destinationID,o.destinationPointer}};
+ if(o.purpose==planner::MagnetronOrder&&o.mission==5){
+  // The planner's stop receipt remains mission=5 for its existing state
+  // machine, but a magnetron release is retail S / IDLE6, not MegaMission Guard.
+  if(executionproof::verify(proof,{match,house,sampleClock(sh)},
+      [](uint32_t uid){return worldByID(uid);},
+      [](uint32_t uid){return manualVersions.get(uid);},
+      [](uint32_t p,uint32_t h){return own(p,h);})!=executionproof::Failure::None)return -1;
+  if(!nativeObjectEvent(get<int>(house+0x30),vanilla::EventType::Idle,o.unit))return 0;
+  const int index=orderIndex(worldByID(o.unit));
+  if(index>=0){auto&r=nativeOrders[index];r.stopped=true;r.attacking=false;r.target=0;r.sentFrame=get<int>(0xA8ED84);}
+  consumePlanning(0);return 1;
+ }
  if(o.purpose==planner::MagnetronDropOrder){
   // Drop uses an Object Event rather than a MegaMission, so apply the same
   // original-identity guard explicitly before its native enqueue path.

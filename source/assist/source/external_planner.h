@@ -281,8 +281,9 @@ public:
      int64_t dx=int64_t(a->x)-enemy.x,dy=int64_t(a->y)-enemy.y,distance=dx*dx+dy*dy;
      if(!magneticAcquisition(*a,enemy,distance,rangePadding))return;
      const bool inRange=canTarget(*a,enemy,distance,true);
-     rangeTarget=true;if(magneticReservations_.count(enemy.id))return;
+     rangeTarget=true;if(enemy.id==a->liftTarget||magneticReservations_.count(enemy.id))return;
      const bool skipped=enemy.id==task.skipTarget&&world.frame<task.skipUntil;
+     if(skipped)return; // Never select the just-lifted/temporarily reserved victim as fallback.
      double value=nativeorders::value(enemy.cost,enemy.veterancy,veteran,elite);
      double rank=!mag&&targetPriority==1?double(a->weapons[weaponIndex(*a,enemy)].effectiveness[enemy.armor]):value;
      bool keep=currentValid&&enemy.id==task.target,kept=currentValid&&best&&best->id==task.target;
@@ -310,6 +311,16 @@ public:
     }
     // A pending shot by another magnet is temporary contention, not proof
     // that combat ended. Keep scanning instead of resuming the old move.
+    // Held rotation with no eligible replacement must release the current
+    // beam once, even if all nearby candidates are reserved or cooling down.
+    // A held idle magnet with no active native attack emits nothing.
+    if(task.progress.hold){
+     const bool activeBeam=a->liftTarget||a->target||a->mission==1;
+     if(task.attacking||(activeBeam&&world.frame-task.sent>=12)){
+      if(sent<MaxOrders&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
+     }else if(!activeBeam)task.stopped=true;
+     continue;
+    }
     if(rangeTarget){task.progress.combat(a->x,a->y,world.frame);continue;}
     // Sticky (6) permanently blocks Unit::ReadyToNextMission. Ordinary
     // Guard stays interruptible by both native clicks and future automation.
