@@ -899,11 +899,14 @@ static void pollOverlayVisibility(){
  const unsigned modifiers=((GetAsyncKeyState(VK_SHIFT)&0x8000)?HOTKEYF_SHIFT:0)|
   ((GetAsyncKeyState(VK_CONTROL)&0x8000)?HOTKEYF_CONTROL:0)|((GetAsyncKeyState(VK_MENU)&0x8000)?HOTKEYF_ALT:0);
  uint8_t chat=1;
- const bool allowed=foregroundGame()&&externalReader.valid()&&
-  externalReader.readFresh(0xA8BC60+25,&chat,1)&&!chat&&
-  external::display::inspect([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);}).visible()&&
+ const bool eligible=foregroundGame()&&externalReader.valid()&&
   !(GetAsyncKeyState(VK_LWIN)&0x8000)&&!(GetAsyncKeyState(VK_RWIN)&0x8000);
- if(overlayvisibility::sampleKey(1,{uintptr_t(game),pid},binding,down,allowed,modifiers==((binding>>8)&7),GetTickCount())){
+ // Only a physical press can toggle presentation. Check live dialog/chat at
+ // that edge, not hundreds of times a second while the key is untouched.
+ if(overlayvisibility::sampleKeyChecked(1,{uintptr_t(game),pid},binding,down,eligible,modifiers==((binding>>8)&7),GetTickCount(),[&]{
+  return externalReader.readFresh(0xA8BC60+25,&chat,1)&&!chat&&
+   external::display::inspect([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);}).visible();
+ })){
   overlayvisibility::toggle();
  }
  static uint32_t observedRevision=0;const auto next=overlayvisibility::revision.load();
@@ -1806,6 +1809,15 @@ static void mergeExternal(){
 #include "../../shared/source/pipeline_timing.h"
 static external::attacktrace::Recorder attackRecorder;
 static void sampleExternal(DWORD now){
+ // No visual world refresh for an authenticated, minimized command session
+ // with no secondary display consumer. Keep the Runtime heartbeat, command
+ // receipts and automatic features on their existing independent path.
+ // Unauthenticated/cold-start and read-only discovery still sample normally.
+ const bool displayActive=(enabled&&foregroundGame())||secondaryDisplayAvailable();
+ if(!displayActive&&game&&IsIconic(game)&&shared&&commandMatch()&&commandFresh(now)){
+  externalAt=0;externalSourceConfirmed=false;
+  return;
+ }
  probeNativeViewportMapping();
  nativeviewhost::Transform viewportTransform;const bool viewportKnown=nativeviewhost::sampleTransform(shared,viewportTransform);
  externalSampler.viewport(viewportTransform,viewportKnown);
@@ -1815,7 +1827,6 @@ static void sampleExternal(DWORD now){
 
  if(!externalReader.valid())return;
  const DWORD displayNow=sampleRenderClock(nullptr);
- const bool displayActive=(enabled&&foregroundGame())||secondaryDisplayAvailable();
  const DWORD period=displayActive?DWORD(1000/informationFPS()):250;
  const bool captureDue=!externalAt||DWORD(displayNow-externalAt)>=period;
  // Do not let a pending world acquisition block ordinary camera motion.
@@ -2153,6 +2164,7 @@ static overlaydisplay::State passiveDisplayState(const external::display::State&
 static overlaydisplay::State passiveDisplayState(){
  RECT client{};if(!game||!GetClientRect(game,&client)){passiveProbeReady=false;informationDisplayLease.reset();return overlaydisplay::State::Hidden;}
  const bool eligible=(enabled&&foregroundGame()&&!snap.chat)||secondaryDisplayAvailable();
+ if(!eligible){passiveProbeReady=false;informationDisplayLease.reset();return overlaydisplay::State::Hidden;}
  // Reservation hotkeys, queue lanes and hover/input checks share one good
  // display observation. Cache neither failed reads nor a HOLD deadline.
  if(passiveProbeReady&&snap.renderStatus==1&&passiveProbeEligible==eligible&&passiveProbeContext==passiveDisplayContext(client)&&uint32_t(GetTickCount()-passiveProbeTick)<8)return overlaydisplay::State::Ready;

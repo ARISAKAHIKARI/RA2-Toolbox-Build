@@ -30,16 +30,23 @@ struct Context {
 class Dispatcher {
  Key key_;Context context_{};unsigned owner_=0;uint32_t tick_=0;
 public:
- bool sample(unsigned source,const Context&context,uint32_t binding,bool down,bool eligible,bool modifiers,uint32_t now){
+ template<class Check> bool sampleChecked(unsigned source,const Context&context,uint32_t binding,bool down,bool eligible,bool modifiers,uint32_t now,Check check){
   eligible=eligible&&source&&context.window&&context.pid;
   if(!eligible){if(owner_==source){key_.sample(binding,down,false,modifiers);owner_=0;}return false;}
   if(owner_&&owner_!=source&&uint32_t(now-tick_)<100)return false;
   if(owner_!=source||!(context==context_)){key_.sample(binding,down,false,modifiers);owner_=source;context_=context;}
-  tick_=now;return key_.sample(binding,down,true,modifiers);
+  tick_=now;return key_.sample(binding,down,true,modifiers)&&check();
+ }
+ bool sample(unsigned source,const Context&context,uint32_t binding,bool down,bool eligible,bool modifiers,uint32_t now){
+  return sampleChecked(source,context,binding,down,eligible,modifiers,now,[]{return true;});
  }
 };
+inline std::mutex keyMutex;
+inline Dispatcher keyDispatcher;
+template<class Check> inline bool sampleKeyChecked(unsigned source,const Context&context,uint32_t binding,bool down,bool eligible,bool modifiers,uint32_t now,Check check){
+ std::lock_guard<std::mutex> lock(keyMutex);return keyDispatcher.sampleChecked(source,context,binding,down,eligible,modifiers,now,check);
+}
 inline bool sampleKey(unsigned source,const Context&context,uint32_t binding,bool down,bool eligible,bool modifiers,uint32_t now){
- static std::mutex mutex;static Dispatcher dispatcher;
- std::lock_guard<std::mutex> lock(mutex);return dispatcher.sample(source,context,binding,down,eligible,modifiers,now);
+ return sampleKeyChecked(source,context,binding,down,eligible,modifiers,now,[]{return true;});
 }
 }
