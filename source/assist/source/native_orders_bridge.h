@@ -40,7 +40,7 @@ static int unitStanceMode(uint32_t p){
  return unitStanceOverrides.size()?unitStanceOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match):unitmodes::Mixed;
 }
 static bool effectiveGlobalMagnetron(uint32_t p){return unitStanceMode(p)!=unitmodes::HarmlessStance&&unitmodes::infiniteEnabled(unitMagnetronMode(p),sh->magnetronGlobal!=0);}
-static bool effectiveGlobalOrder(const NativeOrder&o){return o.mode==planner::MagnetronMove?effectiveGlobalMagnetron(o.p):
+static bool effectiveGlobalOrder(const NativeOrder&o){if(unitMagnetronMode(o.p)==unitmodes::Combined&&globalMagnetronPauseIndex.contains(o.p))return false;return o.mode==planner::MagnetronMove?effectiveGlobalMagnetron(o.p):
  unitStanceMode(o.p)==unitmodes::AttackStance&&!(rawMagnetron(o.p)&&effectiveGlobalMagnetron(o.p));}
 static int orderIndex(uint32_t p);
 // Read-only retail Foot fields: YRpp FootClass.h and Vera20k
@@ -49,10 +49,19 @@ static int orderIndex(uint32_t p);
 static bool nativeRetainedAttackMove(uint32_t p){int mission=-1;return read(p+0x5C4,&mission,4)&&mission==29;}
 static bool nativePlannedPath(uint32_t p){uint32_t token=0;return read(p+0x514,&token,4)&&token>=0x10000;}
 static bool automaticMagnetronSource(uint32_t p){
- const int index=orderIndex(p);const bool tracked=index>=0&&nativeOrders[index].token==manualVersions.get(nativeOrders[index].id);
+ const int index=orderIndex(p);
+ const bool manual=globalMagnetronPauseIndex.contains(p)||globalMagnetronPauseOverflow>=0;
+ const bool tracked=index>=0&&nativeOrders[index].token==manualVersions.get(nativeOrders[index].id)&&(!manual||!nativeOrders[index].global);
+ if(tracked)return true;
+ if(manual)return false;
  int mission=-1,queued=-1,retained=-1;uint32_t plan=0;
- if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4)||!read(p+0x5C4,&retained,4)||!read(p+0x514,&plan,4))return tracked;
- return unitmodes::nativeAutomaticSource(mission,queued,retained,plan>=0x10000,tracked);
+ if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4)||!read(p+0x5C4,&retained,4)||!read(p+0x514,&plan,4))return false;
+ bool activeLoop=false;
+ if(plan>=0x10000&&(mission==1||mission==2||mission==29)){
+  uint32_t owner=0;int nodes=0,states[3]{};
+  activeLoop=read(plan,&owner,4)&&owner==p&&read(plan+0x14,&nodes,4)&&read(plan+0x8C,states,sizeof states)&&unitmodes::committedPatrol(nodes,states[0],states[1],states[2]);
+ }
+ return unitmodes::nativeAutomaticSource(mission,queued,retained,activeLoop,false);
 }
 static bool effectiveMagnetronDrop(uint32_t p){
  const int mode=unitMagnetronMode(p);
@@ -70,9 +79,16 @@ static void pauseGlobalMagnetron(uint32_t p){
 static void pruneMagnetronPauses(int frame){
  globalMagnetronPauseIndex.clear();
  for(int i=0;i<globalMagnetronPauseCount;){const auto&p=globalMagnetronPauses[i];
-  const bool expired=frame<p.frame||frame-p.frame>=90;
+  bool expired=frame<p.frame||frame-p.frame>=90;
   uint32_t uid=0;
   const bool known=worldObjects.contains(p.pointer)&&read(p.pointer+0x10,&uid,sizeof uid);
+  if(expired&&frame>=p.frame&&known&&uid==p.id&&unitMagnetronMode(p.pointer)==unitmodes::Combined){
+   int mission=-1,queued=-1,retained=-1;uint32_t victim=0,target=0;
+   // Do not turn a long manual attack into infinite rotation merely because
+   // the original input grace period elapsed. Unknown observations retain it.
+   if(!read(p.pointer+0xAC,&mission,4)||!read(p.pointer+0xB4,&queued,4)||!read(p.pointer+0x5C4,&retained,4)||!read(p.pointer+0x2AC,&victim,4)||!read(p.pointer+0x2B4,&target,4))expired=false;
+   else expired=!unitmodes::combinedManualStillActive(mission,queued,retained,victim!=0,target!=0);
+  }
   if(expired||!worldObjects.contains(p.pointer)||(known&&uid!=p.id))
    globalMagnetronPauses[i]=globalMagnetronPauses[--globalMagnetronPauseCount];
   else {globalMagnetronPauseIndex.add(p.pointer,p.id,uint32_t(i+1));++i;}

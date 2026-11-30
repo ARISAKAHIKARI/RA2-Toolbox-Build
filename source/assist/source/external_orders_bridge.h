@@ -372,7 +372,7 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(get<int>(unit+0x6C)<=0||!get<bool>(unit+0x74)||get<bool>(unit+0x81)||!get<bool>(unit+0x90)||get<bool>(unit+0x1C8)||get<uint32_t>(unit+0x11C))return false;
  if(burstOwns(o.unit)||dodgeOwns(o.unit)||minerDefenseOwns(o.unit))return false;
  if(o.purpose==planner::OreHarvestOrder)return oreHarvestOrderValid(o,house);
- if(o.purpose==planner::MagnetronDropOrder)return o.mission==13&&!o.target&&!o.destination&&!o.destinationTag&&!o.pursuit&&o.refinery&&rawMagnetronDrop(unit,worldByID(o.refinery),house);
+ if(o.purpose==planner::MagnetronDropOrder)return effectiveMagnetronDrop(unit)&&o.mission==13&&!o.target&&!o.destination&&!o.destinationTag&&!o.pursuit&&o.refinery&&rawMagnetronDrop(unit,worldByID(o.refinery),house);
  int globalIndex=orderIndex(unit);if(globalIndex>=0&&nativeOrders[globalIndex].global&&(!effectiveGlobalOrder(nativeOrders[globalIndex])||(o.mission==2&&!o.pursuit)))return false;
  bool defense=o.purpose==planner::DefenseOrder,combat=o.purpose==1||o.purpose==3,mag=o.purpose==3;
  // Recheck every replacement Attack/Move/Idle, not just the explicit release.

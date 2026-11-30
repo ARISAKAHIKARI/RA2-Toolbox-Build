@@ -34,6 +34,23 @@ int main(){
  assert(!nativeAutomaticSource(2,-1,29,false,false)&&!nativeAutomaticSource(1,-1,29,false,false));
  assert(nativeAutomaticSource(1,-1,29,true,false)&&nativeAutomaticSource(25,-1,-1,false,false)&&nativeAutomaticSource(1,-1,-1,false,true));
  assert(!nativeAutomaticSource(1,-1,-1,false,false));
+ // Combo manual ownership takes precedence over an old committed loop,
+ // Guard transition, and a queued Attack/AttackMove.
+ assert(!nativeAutomaticSource(1,-1,29,true,false,true));
+ assert(!nativeAutomaticSource(5,-1,-1,false,false,true));
+ assert(!nativeAutomaticSource(11,1,-1,false,false));
+ assert(!nativeAutomaticSource(25,29,29,true,false));
+ assert(!nativeAutomaticSource(2,-1,29,false,false));
+ assert(nativeAutomaticSource(1,-1,29,true,false));
+ assert(nativeAutomaticSource(1,-1,29,false,true,true));
+ assert(committedPatrol(4,-1,3,1));
+ assert(!committedPatrol(0,-1,0,-1)&&!committedPatrol(4,0,4,0)&&!committedPatrol(4,-1,2,0));
+ assert(combinedManualStillActive(1,-1,-1,false,true));
+ assert(combinedManualStillActive(5,-1,-1,true,false));
+ assert(combinedManualStillActive(2,-1,29,false,false));
+ assert(!combinedManualStillActive(5,-1,-1,false,false));
+ assert(dropEnabled(Combined,false,nativeAutomaticSource(1,-1,29,true,false,true)));
+ assert(!dropEnabled(Combined,false,nativeAutomaticSource(1,-1,29,true,false,false)));
  using R=ResumeAction;
  assert(decideNativeResume(false,true,false,false,false,false,true,false)==R::Wait);
  assert(decideNativeResume(true,true,true,false,false,false,true,false)==R::Wait);

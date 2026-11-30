@@ -94,6 +94,7 @@ static NativeOrder nativeOrders[1];static int nativeCount=0;
 // for an unrelated unit. The existing real ore admission remains unchanged.
 static bool effectiveGlobalOrder(const NativeOrder&){assert(false);return false;}
 static bool rawMagnetronMayRelease(uint32_t){assert(false);return false;}
+static bool effectiveMagnetronDrop(uint32_t){assert(false);return false;}
 static bool submitMagnetronIdle(uint32_t,uint32_t,bool){assert(false);return false;}
 static uint32_t modeFlags(){return sh->flags;}
 static bool planningRoom(int){return queueOkay;}static bool outgoingRoom(){return queueOkay;}static void consumePlanning(int){}
