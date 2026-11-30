@@ -3,6 +3,7 @@
 #include "../../external_reader/source/scene_lighting.h"
 #include "../../external_reader/source/camera_raster.h"
 #include "../../external_reader/source/viewport_canvas.h"
+#include "../../external_reader/source/native_image_bank.h"
 #include <chrono>
 #include <map>
 #include <tuple>
@@ -35,8 +36,9 @@ uint32_t word(uint32_t p){uint32_t v=0;read(p,&v,4);return v;}
 void reset(){models.clear();visuals.clear();warmKinds.clear();preview={};missing=0;decodeCursor=0;blank={};compositor.reset();transparent.clear();composed.reset();++revision;}
 bool needed(const ModelKey&key){return std::find(wanted.begin(),wanted.end(),key)!=wanted.end();}
 bool evictModel(){auto oldest=models.end();for(auto it=models.begin();it!=models.end();++it)if(!needed(it->first)&&(oldest==models.end()||it->second.used<oldest->second.used))oldest=it;if(oldest==models.end())return false;models.erase(oldest);++revision;return true;}
-size_t pixelCount(){size_t n=0;for(const auto&e:models){for(const auto&v:e.second.views)n+=external::camera::pixels(*v.second);}return n;}
-bool roomForImage(size_t pixels){while(pixelCount()+pixels>4*1024*1024){Cached*owner=nullptr;int angle=-1;uint64_t oldest=UINT64_MAX;for(auto&e:models)for(const auto&v:e.second.views)if(!(needed(e.first)&&v.first==wantedFacing)&&e.second.viewUsed[v.first]<oldest){owner=&e.second;angle=v.first;oldest=owner->viewUsed[angle];}if(owner){owner->views.erase(angle);++revision;}else if(!evictModel())return false;}return true;}
+size_t imageBytes(){size_t n=0;for(const auto&e:models)for(const auto&v:e.second.views)n+=external::nativeimages::bytes(*v.second);return n;}
+bool roomForImage(size_t cost){const size_t budget=external::nativeimages::formationBudget();if(cost>budget)return false;
+ while(imageBytes()>budget-cost){Cached*owner=nullptr;int angle=-1;uint64_t oldest=UINT64_MAX;for(auto&e:models)for(const auto&v:e.second.views)if(!(needed(e.first)&&v.first==wantedFacing)&&e.second.viewUsed[v.first]<oldest){owner=&e.second;angle=v.first;oldest=owner->viewUsed[angle];}if(owner){owner->views.erase(angle);++revision;}else if(!evictModel())return false;}return true;}
 ModelKey modelKey(const formation::Unit&u){external::GameView game(read);int variant=-1;
  if(int(word(u.type+0x808))>0&&!uint8_t(word(u.type+0xCD5))){int n=int(word(u.pointer+0x124));if(n>=0&&n<18)variant=n;}
  return {u.type,word(u.pointer+0x21C),variant};
@@ -53,8 +55,12 @@ void update(const formation::Preview&next,const external::Projection&projection)
  // Input may stand still indefinitely; validity is anchored by the live shared
  // context, not a timer that would make stationary previews disappear.
  visuals.clear();missing=0;wanted.clear();warmKinds.clear();preview=next;
- int facing=int(std::lround(next.facing*32/(2*formation::Pi)))&31;wantedFacing=facing;int work=0;auto started=std::chrono::steady_clock::now();auto room=[&]{return work==0||(work<512&&std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count()<decodeBudgetMs);};for(auto&entry:models){bool changed=false;if(!refresh(assets,entry.second.art,changed,0)){entry.second.ready=false;entry.second.attempted=false;entry.second.views.clear();}else if(changed){entry.second.views.clear();++revision;}}
- for(int n=0;n<next.count;++n)if(next.slots[n].valid){int x,y;if(external::project(projection,next.slots[n].x,next.slots[n].y,next.slots[n].z,x,y))wanted.push_back(modelKey(next.units[n]));}
+ int facing=int(std::lround(next.facing*32/(2*formation::Pi)))&31;wantedFacing=facing;int work=0;auto started=std::chrono::steady_clock::now();auto room=[&]{return work==0||(work<512&&std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count()<decodeBudgetMs);};
+ for(int n=0;n<next.count;++n)if(next.slots[n].valid){int x,y;if(external::project(projection,next.slots[n].x,next.slots[n].y,next.slots[n].z,x,y)){auto key=modelKey(next.units[n]);if(!needed(key))wanted.push_back(key);}}
+ // Inactive model entries retain their immutable poses. Only visible
+ // models need live palette validation, once per update.
+ for(auto&entry:models)if(needed(entry.first)&&entry.second.ready){bool changed=false;if(!refresh(assets,entry.second.art,changed,0)){entry.second.ready=false;entry.second.attempted=false;entry.second.views.clear();}else if(changed){entry.second.views.clear();++revision;}}
+ roomForImage(0);
   const size_t start=next.count?decodeCursor%next.count:0;
   external::lighting::ObjectLightContext objectLights;
  for(int scanned=0;scanned<next.count;++scanned){int n=int((start+scanned)%next.count);const auto&u=next.units[n];const auto&s=next.slots[n];if(!s.valid)continue;int x,y;if(!external::project(projection,s.x,s.y,s.z,x,y))continue;
@@ -71,7 +77,10 @@ void update(const formation::Preview&next,const external::Projection&projection)
    // Both SHP and VXL keep rendered headings; changing the drag direction
    // never reopens archives or redecodes the source model.
    // Keep up to all 32 headings; the shared pixel budget owns eviction.
-   if(!roomForImage(external::camera::pixels(*rendered))){++missing;continue;}it=c.views.emplace(facing,std::move(rendered)).first;++revision;
+   if(!roomForImage(external::nativeimages::bytes(*rendered))){
+    // An oversized active pose remains drawable without a retained local entry.
+    visuals.push_back({x,y,rendered,external::lighting::object(read,u.type,std::get<1>(key),u.kind,s.x,s.y,s.z,sceneLight,&objectLights),{},n});continue;
+   }it=c.views.emplace(facing,std::move(rendered)).first;++revision;
   }
   auto image=it->second;c.viewUsed[facing]=++useSerial;
    visuals.push_back({x,y,image,external::lighting::object(read,u.type,std::get<1>(key),u.kind,s.x,s.y,s.z,sceneLight,&objectLights),{},n});
@@ -82,7 +91,7 @@ void update(const formation::Preview&next,const external::Projection&projection)
 // Prewarm nearby missing headings incrementally, only after the current
 // visible formation is ready. Never turn this into an unbounded 32-way job.
 void warmHeadings(unsigned limit=2){
- if(missing||!preview.count)return;
+ if(missing||!preview.count||external::nativeimages::pressureActive.load(std::memory_order_relaxed))return;
  const auto start=std::chrono::steady_clock::now();unsigned done=0;
  for(int distance=1;distance<=16&&done<limit;++distance)for(int sign:{1,-1}){
   const int facing=(wantedFacing+32+sign*distance)&31;
@@ -93,12 +102,12 @@ void warmHeadings(unsigned limit=2){
    pose.body=pose.turret=uint8_t(external::visual::previewBody(facing));pose.frame=external::visual::previewFrame(game,std::get<0>(entry.first),entry.second,facing);
    // Speculative headings may fill free capacity, but may not evict
    // useful cached headings and then regenerate them on the next pass.
-   constexpr size_t budget=4*1024*1024;
-   if(pixelCount()>=budget)return;
+   const size_t budget=external::nativeimages::formationBudget(),used=imageBytes();
+   if(used>=budget)return;
    auto current=c.views.find(wantedFacing);
-   if(current!=c.views.end()&&external::camera::pixels(*current->second)>budget-pixelCount())continue;
+   if(current!=c.views.end()&&external::nativeimages::bytes(*current->second)>budget-used)continue;
    std::shared_ptr<const external::voxel::Image>image;++done;
-   if(shared(assets,c.art,pose,image,0)&&image&&external::camera::pixels(*image)<=budget-pixelCount()){
+   if(shared(assets,c.art,pose,image,0)&&image&&external::nativeimages::bytes(*image)<=budget-used){
     c.views.emplace(facing,std::move(image));c.viewUsed[facing]=++useSerial;
    }
   }

@@ -70,6 +70,7 @@
 #include "value_task.h"
 #include "../../suite/source/settings_categories.h"
 #include "../../external_reader/source/render_profile.h"
+#include "../../external_reader/source/native_image_bank.h"
 #include "clock_ms.h"
 #include "label_motion.h"
 #include "display_sample_lease.h"
@@ -695,6 +696,13 @@ static void logSamplingHealth(DWORD now){
   const bool hostOK=memoryInfo&&memoryInfo(GetCurrentProcess(),reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&host),sizeof(host));
   PERFORMANCE_INFORMATION system{};system.cb=sizeof(system);
   const bool systemOK=performanceInfo&&performanceInfo(&system,sizeof(system));
+  const uint64_t commitFree=systemOK&&system.CommitLimit>system.CommitTotal?uint64_t(system.CommitLimit-system.CommitTotal)*system.PageSize:0;
+  auto&pressure=external::nativeimages::pressureActive;
+  const bool stressed=external::rendermemory::imagePressure(pressure.load(std::memory_order_relaxed),memoryOK,mem.ullAvailPhys,systemOK,commitFree);
+  pressure.store(stressed,std::memory_order_relaxed);
+  auto&imageBank=external::nativeimages::bank();
+  const size_t imageTrimmed=imageBank.setBudget(stressed?external::rendermemory::PressuredImages:external::rendermemory::SharedImages);
+  const auto imageStats=imageBank.stats();
   DWORD handles=0;const bool handlesOK=GetProcessHandleCount(GetCurrentProcess(),&handles)!=FALSE;
   const auto mb=[](uint64_t bytes){return std::to_wstring(bytes/(1024*1024));};
   autolog::write(std::wstring(L"resource-pressure stage=")+stage+L" pid="+std::to_wstring(pid)+
@@ -708,7 +716,11 @@ static void logSamplingHealth(DWORD now){
    L" handleCountValid="+std::to_wstring(handlesOK)+L" handles="+std::to_wstring(handles)+
    L" gdi="+std::to_wstring(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS))+
    L" user="+std::to_wstring(GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS))+
-   L" readPageMiB="+mb(uint64_t(external::readpages::sharedBudget().used())*external::readpages::PageBytes));
+   L" readPageMiB="+mb(uint64_t(external::readpages::sharedBudget().used())*external::readpages::PageBytes)+
+   L" imagePressure="+std::to_wstring(stressed)+L" imageBankMiB="+mb(imageStats.resident)+
+   L" imageBankLimitMiB="+mb(imageBank.limit())+L" imageTrimmedMiB="+mb(imageTrimmed)+
+   L" imageBankEntries="+std::to_wstring(imageStats.entries)+L" imageBankHits="+std::to_wstring(imageStats.hits)+
+   L" imageBankMisses="+std::to_wstring(imageStats.misses));
  }
 static void logBridgeHealth(bool force=false){
  // Independent five-second interval, even when bridge-health logs more often
