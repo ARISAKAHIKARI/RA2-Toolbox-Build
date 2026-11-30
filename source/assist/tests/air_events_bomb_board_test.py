@@ -19,7 +19,7 @@ def source():
     old_item='static uint32_t item(Vec,int n){return selected.at(n);}'
     assert old_item in text
     text=text.replace(old_item,'static uint32_t item(Vec v,int n){return v.all?actors.at(n):selected.at(n);}')
-    text=text.replace('volatile long moOrdersPreviewSeq=0;', 'volatile long airEventSeq=0;airevents::Report airEventReport;uint32_t flags=0,nativeAirNetwork=0,bombBoardEnabled=0,bombBoardRangeCells=8,bombBoardActive=0,bombBoardIssued=0,bombBoardWaiting=0;volatile long moOrdersPreviewSeq=0;')
+    text=text.replace('volatile long moOrdersPreviewSeq=0;', 'volatile long airEventSeq=0;airevents::Report airEventReport;volatile long airPreviewSeq=0;airevents::Preview airPreview;uint32_t flags=0,nativeAirNetwork=0,bombBoardEnabled=0,bombBoardRangeCells=8,bombBoardActive=0,bombBoardIssued=0,bombBoardWaiting=0;volatile long moOrdersPreviewSeq=0;')
     text=text.replace('Formation,Generic}', 'Formation,Generic,BombBoard}')
     text=text.replace('if(!validateMoSubmission(o)||constructors::admit(o)', 'if(beforeSubmit)beforeSubmit();if(!validateDirectAirSubmission(o)||!validateBombBoardSubmission(o)||!validateMoSubmission(o)||constructors::admit(o)')
     text=text.replace('static int outgoingRoom(){return 256-int(commands.size());}', 'static int queueRoom=256;static int outgoingRoom(){return queueRoom-int(commands.size());}')
@@ -79,16 +79,16 @@ int main(){
  airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
  check(airMessage(WM_KEYDOWN,'Z')&&directAirPending());
  check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));
- airStep();check(events.size()==1&&events[0].appendWaypoint&&events[0].c==30030&&held['Z']);
+ airStep();check(events.size()==1&&events[0].appendWaypoint&&events[0].c==30030&&held['Z']);check(sh->airPreview.active&&sh->airPreview.count==1&&sh->airPreview.points[0].x==30*256+128);
  // No extra node or commit while Z stays down, even during a pause.
  for(int n=0;n<110;++n)airStep();
  check(events.size()==1&&directAirPending());
  check(airMessage(WM_LBUTTONDOWN,0,160,100)&&airMessage(WM_LBUTTONUP,0,160,100));
  airStep();check(events.size()==2&&events[1].appendWaypoint&&events[1].c==30032&&held['Z']);
  held['Z']=false;check(airMessage(WM_KEYUP,'Z'));
- airStep();airStep();check(events.size()==2&&posted==0);
+ airStep();airStep();check(events.size()==2&&posted==0&&sh->airPreview.active&&sh->airEventReport.status==airevents::WaitingGraph);
  moRouteCount=2;for(int n=0;n<2;++n){moRoute[n].x=int(directair::orders[n].destination%1000);moRoute[n].y=int(directair::orders[n].destination/1000);}graph();
- airStep();airStep();check(events.size()==3&&events.back().eventKind==vanilla::EventType::PlanCommit&&!directAirPending()&&posted==0);
+ airStep();airStep();check(events.size()==3&&events.back().eventKind==vanilla::EventType::PlanCommit&&!directAirPending()&&posted==0&&!sh->airPreview.active);
  // A modifier pressed after Z does not leak the click to the original UI.
  airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
  check(airMessage(WM_KEYDOWN,'Z'));held[17]=true;
