@@ -17,6 +17,9 @@ struct NodeOrder {
  static NodeOrder move(uint32_t cell,bool closed=false){
   return {0,cell,cell,uint8_t(closed?29:2),0,11,11};
  }
+ static NodeOrder attack(uint32_t target,bool object){
+  return {target,0,0,1,uint8_t(object?0x34:11),0,0};
+ }
  bool matches(uint32_t m,uint32_t t,uint32_t tt,uint32_t d,uint32_t dt,uint32_t n,uint32_t nt)const{
   return m==mission&&t==target&&tt==targetTag&&d==destination&&dt==destinationTag&&n==nearest&&nt==nearestTag;
  }

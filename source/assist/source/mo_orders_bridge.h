@@ -310,9 +310,11 @@ static void moRememberEntry(const MoQueued&q,DWORD queuedAt){
  entryReservationIndex.eraseActor(entryReservations,entryReservationCount,q.actor.id);
  entryReservationIndex.append(entryReservations,entryReservationCount,EnterReservation{q.actor.id,q.target,q.targetType,q.actor.token,queuedAt,q.entrySlots});
 }
+// Scoped by directair only during its independently validated PlanConnect.
+static bool moAirConnect=false;
 static bool validateMoSubmission(const intent::EventOrder&order,bool checkCapacity){
  const bool connect=order.domain==vanilla::Domain::Waypoints;
- if(!moSubmitting)return !connect;
+ if(!moSubmitting)return !connect||(moAirConnect&&order.eventKind==vanilla::EventType::PlanConnect);
  if(!moOrdersContext()||moEpoch!=match||moHouse!=lastHouse||!moCapturedPolicy())return false;
  if(moSubmitting==4){
   if(moSubmittingActor<0||moSubmittingActor>=moQueueCount)return false;const auto&q=moQueue[moSubmittingActor];

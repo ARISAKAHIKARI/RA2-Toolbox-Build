@@ -1,11 +1,14 @@
 #pragma once
 #include "native_planning_input_bridge.h"
 // Native waypoint input without CanUseWaypoint/arrival patches. Capture only
-// an aircraft-only selection; leave mixed groups and object clicks native.
+// an aircraft-only selection; leave mixed groups native. Typed clicks use the native action query.
 namespace directair {
 struct Actor {uint32_t pointer=0,id=0,token=0;};
 static Actor actors[airevents::MaxActors];static unsigned count=0,pointCount=0,nodeAt=0,actorAt=0;
 static mopatrol::NodeOrder orders[airevents::MaxPoints];
+static uint32_t targetPointers[airevents::MaxPoints]{};
+static int loopStart=-1;static unsigned connectAt=0;static bool connecting=false;
+extern "C" int GuardedWaypointAction(unsigned,unsigned,unsigned,int,int,unsigned*);
 static uint32_t epoch=0,house=0,started=0,button=0,accepted=0;
 static uint32_t lastProgress=0,releasedAt=0;
 static bool down=false,submitting=false,committing=false;static NativePlanningInput planning;
@@ -20,7 +23,7 @@ static void report(int status,unsigned rejected=0){
 }
 static void reset(int status=airevents::Cancelled){
  if(count||down)report(accepted?airevents::Partial:status);
- down=submitting=false;count=pointCount=nodeAt=actorAt=button=accepted=0;lastProgress=releasedAt=graphProbeAt=0;localKey=0;localReleased=localReady=committing=false;planning.reset();
+ down=submitting=false;count=pointCount=nodeAt=actorAt=button=accepted=0;lastProgress=releasedAt=graphProbeAt=0;localKey=0;localReleased=localReady=committing=false;loopStart=-1;connectAt=0;connecting=false;planning.reset();
 }
 // The selection is a current game-thread input fact. Its world-index page
 // can lag the input frame; never dereference a captured pointer until a guarded
@@ -37,21 +40,65 @@ static bool aircraftState(uint32_t p,uint32_t&id){
 static bool valid(const Actor&a){
  uint32_t id=0;return aircraftState(a.pointer,id)&&id==a.id&&manualVersions.get(id)==a.token;
 }
+static bool targetCurrent(unsigned index){
+ const auto&o=orders[index];
+ if(o.targetTag!=0x34)return true;
+ uint32_t p=targetPointers[index],id=0;
+ return p&&worldObjects.contains(p)&&readLiveWorld(p+0x10,&id,4)&&id==o.target&&live(p)&&worldByID(id)==p;
+}
+// Native MouseOverObject / MouseOverCell choose Attack, Move or refusal.
+// Only encode known MegaMission actions; never reinterpret a rejected attack
+// as a move. All aircraft must agree on this shared node payload.
+static bool typedClick(uint32_t cell,uint32_t hover,mopatrol::NodeOrder&out){
+ uint32_t target=0;
+ if(hover&&(!worldObjects.contains(hover)||!readLiveWorld(hover+0x10,&target,4)||!target||!live(hover)))return false;
+ bool force=(GetKeyState(17)&0x8000)!=0;
+ // Preserve the established ordinary terrain-click path.
+ if(!hover&&!force){out=mopatrol::NodeOrder::move(cell);return true;}
+ for(unsigned i=0;i<count;++i){
+  const auto&a=actors[i];uint32_t table=0,method=0;unsigned action=0;
+  if(!valid(a)||!readLiveWorld(a.pointer,&table,4)||table!=0x7E22A4||
+     !readLiveWorld(table+(hover?0x74:0x70),&method,4)||method<0x10000||
+     !GuardedWaypointAction(method,a.pointer,hover,int(cell%1000),int(cell/1000),&action))return false;
+  // YRpp Action::Attack=5. The real virtual call owns legality and modifiers.
+  if(action!=5)return false;
+ }
+ out=mopatrol::NodeOrder::attack(hover?target:cell,hover!=0);return true;
+}
+static bool graphRoute(unsigned i,bool closed){
+ const auto&a=actors[i];mopatrol::Path found;
+ auto reader=[](uint32_t at,void*out,size_t n){return read(at,out,n);};
+ const int start=closed?loopStart:-1;
+ if(mopatrol::routeOrders(reader,house,{a.pointer,a.id},orders,int(pointCount),found,start))return true;
+ if(!closed)return false;
+ // Native PlanConnect may promote the Move suffix to AttackMove; it must
+ // preserve every other payload. Vera20k planning_promote_patrol (639CB0).
+ mopatrol::NodeOrder promoted[airevents::MaxPoints];std::copy_n(orders,pointCount,promoted);
+ for(unsigned n=unsigned(loopStart);n<pointCount;++n)if(promoted[n].mission==2)promoted[n].mission=29;
+ return mopatrol::routeOrders(reader,house,{a.pointer,a.id},promoted,int(pointCount),found,start);
+}
 static bool localGraph(bool initial){
- uint8_t editor=0;if(!read(0x87F7E8+0x11B3,&editor,1)||editor||!count)return false;
+ uint8_t editor=0;if(!read(0x87F7E8+0x11B3,&editor,1)||editor!=(localKey?0:1)||!count)return false;
  mopatrol::Actor cohort[airevents::MaxActors];
  auto reader=[](uint32_t at,void*out,size_t n){return read(at,out,n);};
  for(unsigned i=0;i<count;++i){const auto&a=actors[i];if(!valid(a))return false;cohort[i]={a.pointer,a.id};}
  if(initial)return mopatrol::empty(reader,house,cohort,int(count));
  if(!pointCount||nodeAt!=pointCount)return false;
- for(unsigned i=0;i<count;++i){mopatrol::Path found;if(!mopatrol::routeOrders(reader,house,cohort[i],orders,int(pointCount),found))return false;}
+ for(unsigned i=0;i<count;++i)if(!graphRoute(i,loopStart>=0&&connectAt==count))return false;
  return mopatrol::exclusive(reader,house,cohort,int(count));
 }
 static bool validate(const intent::EventOrder&o){
+ if(connecting){
+  if(!enabled()||epoch!=match||house!=lastHouse||!moOrdersContext()||loopStart<0||connectAt>=count||nodeAt!=pointCount)return false;
+  const auto&a=actors[connectAt];
+  return valid(a)&&graphRoute(connectAt,false)&&o.domain==vanilla::Domain::Waypoints&&
+   o.eventKind==vanilla::EventType::PlanConnect&&o.player==get<int>(house+0x30)&&uint32_t(o.a)==a.id&&
+   o.tagA==0x34&&uint32_t(o.b)==orders[loopStart].destination&&o.tagB==11;
+ }
  if(committing)return enabled()&&epoch==match&&house==lastHouse&&moOrdersContext()&&localKey&&localReleased&&
   o.domain==vanilla::Domain::NoOptions&&o.eventKind==vanilla::EventType::PlanCommit&&o.player==get<int>(house+0x30)&&localGraph(false);
  if(!submitting)return true;
- return enabled()&&epoch==match&&house==lastHouse&&moOrdersContext()&&actorAt<count&&nodeAt<pointCount&&valid(actors[actorAt])&&
+ return enabled()&&epoch==match&&house==lastHouse&&moOrdersContext()&&actorAt<count&&nodeAt<pointCount&&valid(actors[actorAt])&&targetCurrent(nodeAt)&&
   o.domain==vanilla::Domain::MegaMission&&o.appendWaypoint&&o.player==get<int>(lastHouse+0x30)&&uint32_t(o.a)==actors[actorAt].id&&
   o.tagA==0x34&&orders[nodeAt].matches(o.mission,uint32_t(o.b),o.tagB,uint32_t(o.c),o.tagC,uint32_t(o.d),o.nearestTag);
 }
@@ -113,17 +160,32 @@ static bool message(MSG*msg){
  if(pending()&&(!enabled()||!moOrdersContext(true)||epoch!=match||house!=lastHouse)){reset();return false;}
  if(down&&edge.up&&edge.button==button){
   down=false;int x=0,y=0,px=0,py=0;uint32_t hover=0;
-  if(!moOrdersContext()||!sameSelection()||!formationPoint(msg,x,y,px,py,nullptr,&hover)||hover){reset(airevents::Invalid);return swallow();}
+  if(!moOrdersContext()||!sameSelection()){reset(airevents::Invalid);return swallow();}
+  if(!formationPoint(msg,x,y,px,py,nullptr,&hover)){report(airevents::Invalid,count);return swallow();}
   const uint32_t cell=uint32_t(y/256*1000+x/256);
-  if(pointCount&&orders[pointCount-1].matches(2,0,0,cell,11,cell,11)){report(airevents::Recorded);return swallow();}
-  if(pointCount>=airevents::MaxPoints){report(airevents::Full,count);return swallow();}
-  // Keep the currently verified ground-click behavior. The native action
-  // classifier is a separate admission step; do not guess attacks/connections.
-  orders[pointCount++]=mopatrol::NodeOrder::move(cell);started=sampleClock(sh);report(airevents::Recorded);return swallow();
+  if(loopStart>=0){report(airevents::Recorded);return swallow();}
+  // Closing a captured ground Move node takes precedence over another Move.
+  // A force-attack click remains an attack, not a duplicate or loop.
+  if(!hover&&!(GetKeyState(17)&0x8000)){
+   for(unsigned n=0;n+1<pointCount;++n)if(orders[n].matches(2,0,0,cell,11,cell,11)){
+    loopStart=int(n);started=sampleClock(sh);report(airevents::Recorded);return swallow();
+   }
+  }
+  mopatrol::NodeOrder order;
+  if(!typedClick(cell,hover,order)){report(airevents::Invalid,count);return swallow();}
+  if(pointCount&&orders[pointCount-1].matches(order.mission,order.target,order.targetTag,order.destination,order.destinationTag,order.nearest,order.nearestTag)){report(airevents::Recorded);return swallow();}
+  // Retail 638CE0: a ground Attack is continual and may not have a successor.
+  if(pointCount&&orders[pointCount-1].mission==1&&orders[pointCount-1].targetTag==11){report(airevents::Invalid,count);return swallow();}
+  if(pointCount>=16){report(airevents::Full,count);return swallow();}
+  targetPointers[pointCount]=hover;orders[pointCount++]=order;started=sampleClock(sh);report(airevents::Recorded);return swallow();
  }
- if(!edge.down||(edge.button!=4&&edge.button!=6)||!enabled()||!moOrdersContext()||localReleased||!held())return false;
+ // Once the actual planning key is owned, Ctrl/Shift changes must not
+ // disqualify the key chord or leak its paired click to vanilla.
+ const bool editing=count?(localKey?!localReleased:planning.physicalHeld()):held();
+ if(!edge.down||(edge.button!=4&&edge.button!=6)||!enabled()||!moOrdersContext()||localReleased||!editing)return false;
  if(moOrdersPending()||formationView.active)return false;
- int x=0,y=0,px=0,py=0;uint32_t hover=0;if(!formationPoint(msg,x,y,px,py,nullptr,&hover)||hover){if(count)reset();return false;}
+ int x=0,y=0,px=0,py=0;uint32_t hover=0;
+ if(!count&&!formationPoint(msg,x,y,px,py,nullptr,&hover))return false;
  // Unlike the patrol gesture, this used to leak the click to vanilla UI
  // whenever the world index missed the exact input frame. Capture the
  // physical selection now; defer indexed command admission until Runtime tick.
@@ -165,11 +227,24 @@ static void tick(uint32_t currentHouse,int frame,DWORD now){
  // selection size; key-up and final commit still validate the whole cohort.
  while(nodeAt<pointCount&&outgoingRoom()>0){
   auto&a=actors[actorAt];const auto&order=orders[nodeAt];
+  if(!targetCurrent(nodeAt)){reset(airevents::Invalid);return;}
   bool sent=false;runtimeunwind::run([&]{submitting=true;sent=nativeMission(currentHouse,a.id,order.mission,order.target,order.destination,order.destinationTag,order.nearest,order.nearestTag,taskarbiter::Owner::Generic,nullptr,order.targetTag,OrderAuthority::Local,true);},[&]{submitting=false;});
   if(!sent){if(!valid(a)){reset();return;}break;}
   lastProgress=now;++accepted;if(!actorAt)inputFeedback(a.pointer,0,false); // once per clicked node, never on arrival
   if(++actorAt==count){actorAt=0;++nodeAt;}report(airevents::Sending);
  }
+ if(loopStart>=0&&nodeAt==pointCount&&connectAt<count){
+  if(!outgoingRoom()||!localGraph(false))return;
+  const auto&a=actors[connectAt];
+  actorFrameArbiter.begin(match,frame);
+  if(!actorFrameArbiter.canIssue(a.id,a.token)||!actorLeaseArbiter.canIssue(match,frame,a.id,a.pointer,a.token,taskarbiter::Owner::Generic))return;
+  intent::EventOrder connect{};connect.domain=vanilla::Domain::Waypoints;connect.player=get<int>(house+0x30);
+  connect.eventKind=vanilla::EventType::PlanConnect;connect.a=a.id;connect.tagA=0x34;connect.b=orders[loopStart].destination;connect.tagB=11;
+  bool sent=false;runtimeunwind::run([&]{connecting=moAirConnect=true;sent=submitConstructed(connect);},[&]{connecting=moAirConnect=false;});
+  if(sent){actorFrameArbiter.record(a.id,a.token,taskarbiter::Owner::Generic);++connectAt;++accepted;lastProgress=now;report(airevents::Sending);}
+  return;
+ }
+ if(loopStart>=0&&(!localGraph(false)||connectAt!=count))return;
  if(localKey&&localReleased&&!down&&nodeAt==pointCount){
   // Like native ground patrol, verify that every appended event actually
   // materialized. House-wide Commit is never sent for a rejected/foreign graph.
@@ -185,7 +260,7 @@ static void tick(uint32_t currentHouse,int frame,DWORD now){
   // Nodes are already in the normal ordered SP/MP transport. The unchanged
   // real key-up now lets native UI enqueue its one House-wide PlanCommit.
   if(!planning.finish(currentHouse))return;
-  report(airevents::Committed);count=pointCount=nodeAt=actorAt=button=accepted=0;lastProgress=releasedAt=0;
+  report(airevents::Committed);count=pointCount=nodeAt=actorAt=button=accepted=0;lastProgress=releasedAt=0;loopStart=-1;connectAt=0;
  }
 }
 }

@@ -40,6 +40,18 @@ extern "C" int GuardedEnterAction(unsigned address,unsigned source,unsigned targ
  __try {*action=((unsigned(__thiscall*)(void*,void*,bool))address)((void*)source,(void*)target,true);return 1;}
  __except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
 }
+// ObjectClass virtual MouseOverCell (+70) / MouseOverObject (+74).
+// Unlike the entry query, keep native force-attack / force-move modifiers.
+extern "C" int GuardedWaypointAction(unsigned address,unsigned source,unsigned target,int x,int y,unsigned* action){
+ AssistInvalidateNativeRosterObservation();
+ struct Cell {short x,y;} cell{short(x),short(y)};
+ __try {
+  if(target)*action=((unsigned(__thiscall*)(void*,void*,bool))address)((void*)source,(void*)target,false);
+  else *action=((unsigned(__thiscall*)(void*,const Cell*,bool,bool))address)((void*)source,&cell,false,false);
+  return 1;
+ }
+ __except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
+}
 // YRpp virtual SelectWeapon (+2E4), GetWeapon (+3F8), IsCloseEnough (+3A8).
 // Explicit experimental compatibility path. Platform/MOD virtual-method side
 // effects are not verified; default callers use the raw query wrapper instead.
