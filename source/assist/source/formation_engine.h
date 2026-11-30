@@ -91,8 +91,16 @@ void warmHeadings(unsigned limit=2){
    auto it=models.find(entry.first);if(it==models.end()||!it->second.ready||it->second.views.count(facing))continue;
    auto&c=it->second;external::GameView game(read);external::visual::Pose pose;
    pose.body=pose.turret=uint8_t(external::visual::previewBody(facing));pose.frame=external::visual::previewFrame(game,std::get<0>(entry.first),entry.second,facing);
+   // Speculative headings may fill free capacity, but may not evict
+   // useful cached headings and then regenerate them on the next pass.
+   constexpr size_t budget=4*1024*1024;
+   if(pixelCount()>=budget)return;
+   auto current=c.views.find(wantedFacing);
+   if(current!=c.views.end()&&external::camera::pixels(*current->second)>budget-pixelCount())continue;
    std::shared_ptr<const external::voxel::Image>image;++done;
-   if(shared(assets,c.art,pose,image,0)&&roomForImage(external::camera::pixels(*image))){c.views.emplace(facing,std::move(image));c.viewUsed[facing]=++useSerial;}
+   if(shared(assets,c.art,pose,image,0)&&image&&external::camera::pixels(*image)<=budget-pixelCount()){
+    c.views.emplace(facing,std::move(image));c.viewUsed[facing]=++useSerial;
+   }
   }
  }
 }

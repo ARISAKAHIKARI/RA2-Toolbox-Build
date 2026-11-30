@@ -23,6 +23,9 @@ static asyncwork::Latest<Request,Frame> worker([](const Request&r)->std::shared_
  if(!reader.worldFrameComplete()||!current())return {};return out;
 });
 static std::shared_ptr<const Frame> frame;
+// Keep only one prior visual result for a subsequent gesture. The current
+// slot geometry and full actor identity are still required when drawing.
+static std::shared_ptr<const Frame> warmFrame;
 static std::shared_ptr<const formation::Preview> geometry;
 static uint32_t geometryPid=0,lastRequestAt=0,lastRequestRevision=0;
 static long geometrySeq=0;
@@ -31,7 +34,8 @@ static nativeviewhost::Transform lastRequestTransform;
 static bool visible(){return shared&&extra.formationEnabled&&!snap.chat&&
  (shared->formationPreview.active||(geometry&&geometryPid==pid&&geometry->match==commandMatch()&&(shared->formationSeq&1)));}
 static void clearPreview(){
- if(frame||geometry){frame.reset();geometry.reset();++paintRevision;worker.invalidate();}
+ if(frame||geometry){if(frame&&frame->pid==pid&&frame->match==commandMatch())warmFrame=frame;frame.reset();geometry.reset();++paintRevision;worker.invalidate();}
+ if(warmFrame&&(warmFrame->pid!=pid||warmFrame->match!=commandMatch()||DWORD(GetTickCount()-warmFrame->tick)>15000))warmFrame.reset();
  geometryPid=lastRequestAt=lastRequestRevision=0;geometrySeq=0;geometryMapping=nullptr;
 }
 static void update(){
@@ -54,6 +58,8 @@ static void update(){
  if(!geometry||geometryPid!=pid||geometry->match!=commandMatch()){clearPreview();return;}
  nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform))return;
  auto selection=external::presentation::settings().get();
+ if(!frame&&warmFrame&&warmFrame->pid==pid&&warmFrame->match==commandMatch()&&
+    warmFrame->transform==transform&&warmFrame->selection.revision==selection.revision){frame=warmFrame;++paintRevision;}
  if(frame&&(frame->pid!=pid||frame->match!=commandMatch()||frame->transform!=transform||frame->selection.revision!=selection.revision)){frame.reset();++paintRevision;}
  auto next=worker.get();
  if(next&&next->pid==pid&&next->match==commandMatch()&&next->transform==transform&&next->selection.revision==selection.revision&&next!=frame){frame=std::move(next);++paintRevision;}
@@ -114,7 +120,7 @@ static void draw(Graphics&g,const Drawing&d){
  std::wstring text=L"队形 · "+std::wstring(quick?L"快速占位":names[std::clamp(d.geometry->shape,0,formation::Shapes-1)])+(quick?L" · "+d.quickHint+L" 点按聚集 / 拖线排位 · Esc 取消":d.mouse==1?L" · 左拖排列 / 左击提交预览 · Esc 取消":L" · 右拖排列 / 右击提交预览 · Esc 取消");
  drawText(g,text,18,44,12,Color(230,220,244,255));
 }
-static void shutdown(){worker.shutdown();}
+static void shutdown(){worker.shutdown();frame.reset();warmFrame.reset();geometry.reset();}
 }
 static bool formationHotkey(WORD key){
  static uint32_t revision=0;if(revision!=settingsRevision){formationTap.clear();revision=settingsRevision;}

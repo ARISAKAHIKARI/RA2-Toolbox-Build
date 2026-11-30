@@ -80,7 +80,7 @@ static bool formationSelectionMatchesPreview(bool requireRoster=false){
 static void formationSelect(){
  // Input edge only needs the game's selected vector, not a full-world index
  // sealed in precisely this fast-running frame. Each actor is checked live.
- formationView.count=0;Vec selected=vec(0xA8ECB8);
+ formationView.count=0;std::fill_n(formationView.slots,formation::Maximum,formation::Slot{});Vec selected=vec(0xA8ECB8);
  for(int n=0;n<selected.count&&formationView.count<formation::Maximum;++n){uint32_t p=item(selected,n);if(!formationActor(p,formationQuick,false))continue;
   auto&u=formationView.units[formationView.count++];u={};u.pointer=p;u.id=get<uint32_t>(p+0x10);u.type=typeOf(p,kind(p));u.token=manualVersions.get(u.id);u.x=get<int>(p+0x9C);u.y=get<int>(p+0xA0);u.z=get<int>(p+0xA4);u.kind=kind(p);
  }
@@ -228,7 +228,12 @@ static bool formationMessage(MSG*msg){
  // Release commits the last published layout, never an unseen extra solve.
  if(gestureMouse.up&&gestureMouse.button==formationQuickMouse&&formationQuickCaptured&&!formationQuick){formationQuickCaptured=false;formationQuickMouse=0;return swallow();}
  if(msg->message==formationButtonUp&&formationButton&&(!formationQuick||(gestureMouse.up&&gestureMouse.button==formationQuickMouse))){bool authorized=!formationQuick||formationQuickAuthorized();formationButton=false;formationQuickCaptured=false;formationQuickMouse=0;if(authorized&&formationContext()&&formationView.active&&formationSelectionMatchesPreview()){int x,y,px,py;if(formationPoint(msg,x,y,px,py)){if(formationQuick){if(formationView.dragging)formationQuickPath.push(x/256,y/256,true);formationQuickLayout(x,y,px,py);}formationCommit();}else formationCancel();}else formationCancel();return swallow();}
- if(!formationContext(formationView.active!=0)){if(formationView.active)formationCancel();formationFollow={};if(sh&&!sh->formationPolicy.enabled)formationForget();return false;}
+ // Ignore unrelated mouse moves and key-up traffic while idle; do not
+ // poll game dialog/selection state on every high-rate input message.
+ if(!formationView.active&&!formationButton&&!down&&!gestureMouse.down&&
+    msg->message!=WM_LBUTTONDOWN&&msg->message!=WM_LBUTTONUP&&
+    !(msg->message==WM_MOUSEMOVE&&formationFollow.down))return false;
+ if(!formationContext(formationView.active!=0||down||gestureMouse.down)){if(formationView.active)formationCancel();formationFollow={};if(sh&&!sh->formationPolicy.enabled)formationForget();return false;}
  formationRefreshHold();
  // All four gestures resolve through the same configured policy. The
  // captured button and keyboard hold remain authoritative until release.
