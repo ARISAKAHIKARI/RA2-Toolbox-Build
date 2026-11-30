@@ -40,7 +40,7 @@ static std::vector<intent::EventOrder> events;
 static bool submitConstructed(const intent::EventOrder&o){if(!validateMoSubmission(o)||constructors::admit(o)!=constructors::Verdict::Ready)return false;events.push_back(o);return true;}
 static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target,uint32_t cell,int targetKind,int extra1=0,int extra2=0,taskarbiter::Owner owner=taskarbiter::Owner::Generic,void*receipt=nullptr,int tag=-1,OrderAuthority=OrderAuthority::Local,bool append=false,bool cooperativeTakeover=false,bool forceConstructed=false){
  actorFrameArbiter.begin(match,snap.frame);if(!actorFrameArbiter.canIssue(id,manualVersions.get(id)))return false;
- auto order=intent::mega(get<int>(house+0x30),id,mission,target,target?0x34:0,cell,uint8_t(targetKind),extra1,uint8_t(extra2));order.appendWaypoint=append;
+ auto order=intent::mega(get<int>(house+0x30),id,mission,target,tag>=0?uint8_t(tag):uint8_t(target?0x34:0),cell,uint8_t(targetKind),extra1,uint8_t(extra2));order.appendWaypoint=append;
  if(!submitConstructed(order))return false;actorFrameArbiter.record(id,manualVersions.get(id),owner);commands.push_back({id,cell});return true;
 }
 ''' +text[end:]

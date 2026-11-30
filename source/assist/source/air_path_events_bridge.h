@@ -65,12 +65,12 @@ static bool typedClick(uint32_t cell,uint32_t hover,mopatrol::NodeOrder&out){
  }
  out=mopatrol::NodeOrder::attack(hover?target:cell,hover!=0);return true;
 }
-static bool graphRoute(unsigned i,bool closed){
+static bool graphRoute(unsigned i,bool closed,bool allowPromoted=false){
  const auto&a=actors[i];mopatrol::Path found;
  auto reader=[](uint32_t at,void*out,size_t n){return read(at,out,n);};
  const int start=closed?loopStart:-1;
  if(mopatrol::routeOrders(reader,house,{a.pointer,a.id},orders,int(pointCount),found,start))return true;
- if(!closed)return false;
+ if(!closed&&!allowPromoted)return false;
  // Native PlanConnect may promote the Move suffix to AttackMove; it must
  // preserve every other payload. Vera20k planning_promote_patrol (639CB0).
  mopatrol::NodeOrder promoted[airevents::MaxPoints];std::copy_n(orders,pointCount,promoted);
@@ -84,14 +84,14 @@ static bool localGraph(bool initial){
  for(unsigned i=0;i<count;++i){const auto&a=actors[i];if(!valid(a))return false;cohort[i]={a.pointer,a.id};}
  if(initial)return mopatrol::empty(reader,house,cohort,int(count));
  if(!pointCount||nodeAt!=pointCount)return false;
- for(unsigned i=0;i<count;++i)if(!graphRoute(i,loopStart>=0&&connectAt==count))return false;
+ for(unsigned i=0;i<count;++i)if(!graphRoute(i,loopStart>=0&&i<connectAt,loopStart>=0&&connectAt>0))return false;
  return mopatrol::exclusive(reader,house,cohort,int(count));
 }
 static bool validate(const intent::EventOrder&o){
  if(connecting){
   if(!enabled()||epoch!=match||house!=lastHouse||!moOrdersContext()||loopStart<0||connectAt>=count||nodeAt!=pointCount)return false;
   const auto&a=actors[connectAt];
-  return valid(a)&&graphRoute(connectAt,false)&&o.domain==vanilla::Domain::Waypoints&&
+  return valid(a)&&graphRoute(connectAt,false,connectAt>0)&&o.domain==vanilla::Domain::Waypoints&&
    o.eventKind==vanilla::EventType::PlanConnect&&o.player==get<int>(house+0x30)&&uint32_t(o.a)==a.id&&
    o.tagA==0x34&&uint32_t(o.b)==orders[loopStart].destination&&o.tagB==11;
  }
@@ -111,13 +111,14 @@ static bool sameSelection(){
 static bool held(){
  uint8_t keys[256]{};for(unsigned k=0;k<256;++k)keys[k]=(GetKeyState(int(k))&0x8000)!=0;
  auto bindings=nativekeys::load([](uint32_t at,void*out,size_t n){return read(at,out,n);});
- return bindings.held(nativekeys::Planning,keys);
+ return bindings.heldWithExtraModifiers(nativekeys::Planning,keys);
 }
 static unsigned planningPrimary(unsigned pressed=0){
  uint8_t keys[256]{};for(unsigned k=0;k<256;++k)keys[k]=(GetKeyState(int(k))&0x8000)!=0;
  if(pressed&&pressed<256)keys[pressed]=1;
  auto bindings=nativekeys::load([](uint32_t at,void*out,size_t n){return read(at,out,n);});
- for(auto binding:bindings.keys[nativekeys::Planning])if(binding&&(!pressed||(binding&255)==pressed)&&planning.nativeHeld(keys,binding))return binding&255;
+ for(auto binding:bindings.keys[nativekeys::Planning])if(binding&&(!pressed||(binding&255)==pressed)&&
+  (pressed?planning.nativeHeld(keys,binding):nativekeys::Bindings::matchesWithExtraModifiers(binding,keys)))return binding&255;
  return 0;
 }
 static bool capture(MSG*msg,unsigned independentKey=0){
@@ -127,7 +128,7 @@ static bool capture(MSG*msg,unsigned independentKey=0){
   if(!aircraftState(p,id)||!manualVersions.trackable(id))return false;
   ids[i]=id;
  }
- uint8_t editor=0;if(!read(0x87F7E8+0x11B3,&editor,1)||editor!=(independentKey?0:1)||!planning.capture(msg))return false;
+ uint8_t editor=0;if(!read(0x87F7E8+0x11B3,&editor,1)||editor!=(independentKey?0:1)||!planning.capture(msg,true))return false;
  if(!independentKey&&!planning.native){planning.reset();return false;}
  if(independentKey)planning.native=false; // no vanilla editor release to replay
  localKey=independentKey;localReleased=localReady=false;graphProbeAt=0;
@@ -150,7 +151,7 @@ static bool message(MSG*msg){
  }
  // Own only the actual game planning key for an aircraft-only selection, before
  // vanilla can reject its editor. Existing native editors remain untouched.
- if(!pending()&&keyDown&&!(msg->lParam&(1u<<30))&&enabled()&&moOrdersContext()&&!moOrdersPending()&&!formationView.active){
+ if(!pending()&&keyDown&&!(msg->lParam&(1u<<30))&&enabled()&&moOrdersContext(true)&&!moOrdersPending()&&!formationView.active){
   uint8_t editor=0;if(read(0x87F7E8+0x11B3,&editor,1)&&!editor){
    const unsigned key=planningPrimary(vk);if(key&&capture(msg,key))return swallow();
   }
@@ -160,7 +161,8 @@ static bool message(MSG*msg){
  if(pending()&&(!enabled()||!moOrdersContext(true)||epoch!=match||house!=lastHouse)){reset();return false;}
  if(down&&edge.up&&edge.button==button){
   down=false;int x=0,y=0,px=0,py=0;uint32_t hover=0;
-  if(!moOrdersContext()||!sameSelection()){reset(airevents::Invalid);return swallow();}
+  if(!sameSelection()){reset(airevents::Invalid);return swallow();}
+  if(!moOrdersContext(true)){report(airevents::Invalid,count);return swallow();}
   if(!formationPoint(msg,x,y,px,py,nullptr,&hover)){report(airevents::Invalid,count);return swallow();}
   const uint32_t cell=uint32_t(y/256*1000+x/256);
   if(loopStart>=0){report(airevents::Recorded);return swallow();}
@@ -182,15 +184,19 @@ static bool message(MSG*msg){
  // Once the actual planning key is owned, Ctrl/Shift changes must not
  // disqualify the key chord or leak its paired click to vanilla.
  const bool editing=count?(localKey?!localReleased:planning.physicalHeld()):held();
- if(!edge.down||(edge.button!=4&&edge.button!=6)||!enabled()||!moOrdersContext()||localReleased||!editing)return false;
- if(moOrdersPending()||formationView.active)return false;
+ if(!edge.down||(edge.button!=4&&edge.button!=6)||!enabled()||localReleased||!editing)return false;
+ if(!moOrdersContext(true)||moOrdersPending()||formationView.active){
+  // An already-owned gesture must not leak into vanilla on a busy frame.
+  if(count){report(airevents::Invalid,count);return swallow();}
+  return false;
+ }
  int x=0,y=0,px=0,py=0;uint32_t hover=0;
  if(!count&&!formationPoint(msg,x,y,px,py,nullptr,&hover))return false;
  // Unlike the patrol gesture, this used to leak the click to vanilla UI
  // whenever the world index missed the exact input frame. Capture the
  // physical selection now; defer indexed command admission until Runtime tick.
  uint8_t editor=0;if(!read(0x87F7E8+0x11B3,&editor,1)||editor>1)return false;
- if(count?!sameSelection():!capture(msg,editor?0:planningPrimary())){report(airevents::Invalid);return false;}
+ if(count?!sameSelection():!capture(msg,editor?0:planningPrimary())){report(airevents::Invalid);return count?swallow():false;}
  down=true;button=edge.button;return swallow();
 }
 static void tick(uint32_t currentHouse,int frame,DWORD now){
@@ -234,7 +240,8 @@ static void tick(uint32_t currentHouse,int frame,DWORD now){
   if(++actorAt==count){actorAt=0;++nodeAt;}report(airevents::Sending);
  }
  if(loopStart>=0&&nodeAt==pointCount&&connectAt<count){
-  if(!outgoingRoom()||!localGraph(false))return;
+  if(!outgoingRoom()||(graphProbeAt&&DWORD(now-graphProbeAt)<50))return;
+  graphProbeAt=now;if(!localGraph(false))return;
   const auto&a=actors[connectAt];
   actorFrameArbiter.begin(match,frame);
   if(!actorFrameArbiter.canIssue(a.id,a.token)||!actorLeaseArbiter.canIssue(match,frame,a.id,a.pointer,a.token,taskarbiter::Owner::Generic))return;
@@ -244,7 +251,11 @@ static void tick(uint32_t currentHouse,int frame,DWORD now){
   if(sent){actorFrameArbiter.record(a.id,a.token,taskarbiter::Owner::Generic);++connectAt;++accepted;lastProgress=now;report(airevents::Sending);}
   return;
  }
- if(loopStart>=0&&(!localGraph(false)||connectAt!=count))return;
+ if(loopStart>=0){
+  if(connectAt!=count)return;
+  if(localKey?!localReleased:planning.physicalHeld())return;
+  if(!localGraph(false))return;
+ }
  if(localKey&&localReleased&&!down&&nodeAt==pointCount){
   // Like native ground patrol, verify that every appended event actually
   // materialized. House-wide Commit is never sent for a rejected/foreign graph.

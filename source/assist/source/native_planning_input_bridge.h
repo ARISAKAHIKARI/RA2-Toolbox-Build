@@ -22,9 +22,9 @@ bool nativeHeld(const uint8_t*keys,uint16_t binding){
  return vk>=8&&keys[vk]&&(vk==16||bool(keys[16])==bool(mods&1))&&
   (vk==17||bool(keys[17])==bool(mods&2))&&(vk==18||bool(keys[18])==bool(mods&4));
 }
-bool watch(const uint8_t*keys){
+bool watch(const uint8_t*keys,bool extraModifiers=false){
  bool found=false;
- for(auto binding:(*this).bindings.keys[nativekeys::Planning])if(nativeHeld(keys,binding)){
+ for(auto binding:(*this).bindings.keys[nativekeys::Planning])if(extraModifiers?nativekeys::Bindings::matchesWithExtraModifiers(binding,keys):nativeHeld(keys,binding)){
   found=true;(*this).watched[binding&255]=(*this).primary[binding&255]=true;
   for(unsigned n=0;n<3;++n)if(binding&(1u<<(8+n)))(*this).watched[16+n]=true;
  }
@@ -56,12 +56,12 @@ void reset(){
  if(!physicalHeld())replay();
  if((*this).posted==(*this).count)(*this)=NativePlanningInput{};
 }
-bool capture(MSG*msg){
+bool capture(MSG*msg,bool extraModifiers=false){
  reset();if((*this).active||!msg||!msg->hwnd||!IsWindow(msg->hwnd))return false;
  NativePlanningInput state{};state.window=msg->hwnd;state.epoch=match;state.house=lastHouse;state.active=true;
  state.bindings=nativekeys::load([](uint32_t at,void*out,size_t n){return read(at,out,n);});(*this)=state;
  if(!sameContext()){(*this)=NativePlanningInput{};return false;}
- uint8_t keys[256]{};sampleKeys(keys);const bool held=watch(keys);
+ uint8_t keys[256]{};sampleKeys(keys);const bool held=watch(keys,extraModifiers);
  // A native editor with an unknown/released binding cannot be coordinated by
  // guessing a letter. A custom-only patrol does not depend on any native key.
  uint8_t editor=0;if(!read(0x87F7E8+0x11B3,&editor,1)||editor>1||(editor&&!held)){(*this)=NativePlanningInput{};return false;}

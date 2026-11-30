@@ -43,6 +43,8 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t,bool* =nullptr
  return n+fixtureAutoPendingSeats(target,ignore);
 }
 ''' + text[end:]
+    text=text.replace('static bool pointerLocation(const pointerinput::Intent&p){', 'static uint32_t fixtureAirHover=0;static bool pointerLocation(const pointerinput::Intent&p){')
+    text=text.replace('pointerTarget=pointerTargetID=0;pointerGroundZ=0;return true;', 'pointerTarget=fixtureAirHover;pointerTargetID=fixtureAirHover?get<uint32_t>(fixtureAirHover+0x10):0;pointerGroundZ=0;return true;')
     text+=r'''
 static bool readLiveWorld(uint32_t p,void*out,size_t n){return read(p,out,n);}
 constexpr uint32_t NativeAirWaypoints=0x80000000u;
@@ -66,7 +68,7 @@ static void keyTable(){
  put(0x87F680,0x200000u);put(0x87F684,1u);put(0x87F688,1u);put(0x200000,uint32_t('Z'));put(0x200004,0x210000u);put(0x210000,0x220000u);put(0x220004,0x600000u);
  const uint8_t getName[]={0xB8,0,0,0x90,0,0xC3};std::memcpy(memory.data()+0x600000,getName,6);std::memcpy(memory.data()+0x900000,"PlanningMode",13);
 }
-static void airBegin(){begin();directair::reset();directair::planning={};beforeSubmit=nullptr;events.clear();posted=0;queueRoom=256;sh->moFeatures=0;sh->flags=NativeAirWaypoints;kinds.clear();kinds[actors[0]]=0;put<uint32_t>(actors[0],0x7E22A4);put<uint8_t>(actors[0]+0x74,1);put<uint8_t>(actors[0]+0x90,1);held['Z']=true;keyTable();put(0x7E22A4+0x70,0x600000u);put(0x7E22A4+0x74,0x600000u);fixtureWaypointAction=5;put(0x87F7E8+0x11B3,true);}
+static void airBegin(){begin();directair::reset();directair::planning={};beforeSubmit=nullptr;events.clear();posted=0;queueRoom=256;sh->moFeatures=0;sh->flags=NativeAirWaypoints;kinds.clear();kinds[actors[0]]=0;put<uint32_t>(actors[0],0x7E22A4);put<uint8_t>(actors[0]+0x74,1);put<uint8_t>(actors[0]+0x90,1);held['Z']=true;keyTable();put(0x7E22A4+0x70,0x600000u);put(0x7E22A4+0x74,0x600000u);fixtureWaypointAction=5;fixtureAirHover=0;put(0x87F7E8+0x11B3,true);}
 static void airStep(){++snap.frame;put(0xA8ED84,snap.frame);clockValue+=30;sh->heartbeat=clockValue;directair::tick(lastHouse,snap.frame,clockValue);}
 static uint32_t unit(unsigned id,int k,int x,int y){uint32_t p=0x10000+id*0x1000,t=0x500000+id*0x2000;actors.push_back(p);kinds[p]=k;put(p+0x10,id);put(p+0x21C,lastHouse);put(p+0x6C,100);put(p+0x6C4,t);put(p+0x9C,x*256);put(p+0xA0,y*256);if(k==2)put(t+0x5E0,1);return p;}
 static void bombBegin(){begin();bombboard::reset();directair::reset();directair::planning={};beforeSubmit=nullptr;kinds.clear();actors.clear();selected.clear();events.clear();commands.clear();illegal.clear();entryReservationIndex.invalidate();entryReservationCount=0;loadLedger.clear();queueRoom=256;SampleReadScope::available=true;runtimeDirectActions=false;sh->bombBoardEnabled=1;}
@@ -94,6 +96,28 @@ int main(){
  check(events.size()==1&&events[0].appendWaypoint&&events[0].mission==1&&events[0].b==30030&&events[0].tagB==11&&!events[0].c);
  // A ground-attack tail cannot accept a later Move. Refusal keeps the route.
  held[17]=false;check(airMessage(WM_LBUTTONDOWN,0,160,100)&&airMessage(WM_LBUTTONUP,0,160,100));check(directair::pointCount==1&&directAirPending());
+ // First Z on a newer frame and with a brief Host pause still owns input.
+ // Submission waits for strict readiness without reinterpreting the click.
+ airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
+ sh->heartbeat=clockValue-250;put(0xA8ED84,snap.frame+1);
+ check(airMessage(WM_KEYDOWN,'Z')&&directAirPending());
+ check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));check(directair::pointCount==1&&events.empty());
+ directair::tick(lastHouse,snap.frame,clockValue);check(events.empty()&&directAirPending());
+ airStep();check(events.size()==1&&events[0].mission==2);
+ // Object attack retains its own target tag; a refused action preserves route.
+ airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
+ check(airMessage(WM_KEYDOWN,'Z'));uint32_t victim=unit(901,2,30,30);fixtureAirHover=victim;
+ check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));airStep();
+ check(events.size()==1&&events[0].mission==1&&events[0].b==901&&events[0].tagB==0x34&&!events[0].c);
+ fixtureWaypointAction=7;check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));check(directair::pointCount==1&&directAirPending());
+ // Closing an existing path is a PlanConnect, never a third Move.
+ airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
+ check(airMessage(WM_KEYDOWN,'Z'));check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));airStep();
+ check(airMessage(WM_LBUTTONDOWN,0,160,100)&&airMessage(WM_LBUTTONUP,0,160,100));airStep();
+ check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));check(directair::pointCount==2&&directair::loopStart==0);
+ moRouteCount=2;for(int n=0;n<2;++n){moRoute[n].x=int(directair::orders[n].destination%1000);moRoute[n].y=int(directair::orders[n].destination/1000);}graph();
+ airStep();airStep();check(events.size()==3&&events.back().eventKind==vanilla::EventType::PlanConnect);
+ held['Z']=false;check(airMessage(WM_KEYUP,'Z'));graph(true);airStep();airStep();check(events.size()==4&&events.back().eventKind==vanilla::EventType::PlanCommit&&!directAirPending());
  // Null, unmapped and freed selections must be rejected without raw pointer dereferences.
  airBegin();selected[0]=0;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
  airBegin();selected[0]=0xFFFFFFF0u;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
