@@ -233,7 +233,7 @@ public:
     if(mag&&task.pendingShot){const Actor* t=actor(task.target);
      const auto attachment=magnetcycle::attachment(task.target,a->liftTarget,t&&(t->flags&Manipulated));
      if(attachment==magnetcycle::Attachment::Own){
-      ++magnetShots;task.pendingShot=false;task.urgent=true;
+      if(magnetcycle::mayRotate(a->liftTarget,a->liftHeight)){++magnetShots;task.pendingShot=false;task.urgent=true;}
      }else if(attachment==magnetcycle::Attachment::Unavailable){
       // Another controller is not our shot. Rotate before altitude changes.
       task.pendingShot=false;task.urgent=true;
@@ -268,7 +268,7 @@ public:
     // Once a shot/lift is observed, the next native Attack must be allowed to
     // release the beam even while its rearm timer is running or suspended.
     // Native execution still owns ROF; this never edits a weapon or timer.
-    if(task.pendingShot){task.progress.combat(a->x,a->y,world.frame);continue;}
+    if(!magnetcycle::mayRotate(a->liftTarget,a->liftHeight)||task.pendingShot){task.progress.combat(a->x,a->y,world.frame);continue;}
     if(!enemiesBuilt){for(int j=0;j<world.count;++j){const auto&e=world.actors[j];if(positionValid(e)&&(e.flags&Enemy)&&!(e.flags&(Cloaked|Transported|Limbo|OffMap|Protected)))enemies_.add(j,e);}enemiesBuilt=true;}
     const Actor* best=nullptr;double score=-1,bestValue=-1;int64_t nearestDistance=INT64_MAX;bool rangeTarget=false,bestInRange=false;
     enemies_.nearby(a->x,a->y,a->range+rangePadding,[&](int j){const auto&enemy=world.actors[j];++targetChecks;

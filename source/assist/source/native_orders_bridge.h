@@ -143,7 +143,7 @@ static bool nativeMagnetronPendingFor(uint32_t p){return nativebeam::find(get<ui
 static bool submitMagnetronIdle(uint32_t house,uint32_t id,bool hazard){
  const uint32_t p=worldByID(id);if(!p||!own(p,house)||!live(p))return false;
  const uint32_t victim=get<uint32_t>(p+0x2AC),stamp=get<uint32_t>(p+0x2EC);
- if(nativebeam::find(id,p))return false;
+ if(nativebeam::find(id,p)||!rawMagnetronMayRelease(p))return false;
  const auto goal=nativebeam::retainedGoal(p);
  const bool planned=nativePlannedPath(p);
  const bool remember=victim||goal.id;
@@ -205,6 +205,8 @@ static void nativeMagnetronRotation(uint32_t p,uint32_t house){
  if(!rotate||!outgoingRoom())return;
  const uint32_t victim=get<uint32_t>(p+0x2AC),id=get<uint32_t>(p+0x10);
  if(!victim||!worldObjects.contains(victim)||kind(victim)!=2||!live(victim)||get<uint32_t>(victim+0x2B0)!=p||nativebeam::find(id,p))return;
+ // Own attachment is not proof of physical lift. Wait until GetHeight > 0.
+ if(rawMagnetronLiftHeight(p,victim)<=0)return;
  // A native source already chose its own target. Rotate by IDLE6 rather than
  // injecting an Attack MegaMission that would erase retained AttackMove.
  submitMagnetronIdle(house,id,true);

@@ -31,7 +31,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=119; // Append offline tool input and preview mailboxes; both components must match
+constexpr uint32_t Magic=0x41533130, Version=120; // Publish verified magnetron victim height; both components must match
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {

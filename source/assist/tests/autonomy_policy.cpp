@@ -5,6 +5,10 @@
 using namespace assist;
 int main(){
  using Attachment=magnetcycle::Attachment;
+ assert(magnetcycle::mayRotate(0,0));
+ assert(!magnetcycle::mayRotate(42,0));
+ assert(!magnetcycle::mayRotate(42,-1));
+ assert(magnetcycle::mayRotate(42,1));
  assert(magnetcycle::attachment(42,0,false)==Attachment::Free);
  assert(magnetcycle::attachment(42,42,true)==Attachment::Own);
  assert(magnetcycle::attachment(42,42,false)==Attachment::Own); // before altitude/flags change

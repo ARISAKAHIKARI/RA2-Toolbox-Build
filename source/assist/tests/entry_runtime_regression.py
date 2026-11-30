@@ -28,7 +28,7 @@ class CrateResult(C.Structure):
 class Weapon(C.Structure):
     _fields_=[('range',C.c_int32),('minimum',C.c_int32),('flags',C.c_uint32),('armorMask',C.c_uint32),('selectMask',C.c_uint32),('slot',C.c_int32),('effectiveness',C.c_float*11)]
 class Actor(C.Structure):
-    _fields_=[(x,C.c_uint32) for x in 'id type flags manualVersion target destination destinationCell'.split()]+[(x,C.c_int32) for x in 'kind x y z mission queued cost storageLimit range'.split()]+[('veterancy',C.c_float),('storage',C.c_float*4),('dockTypes',C.c_uint32*8),('radioIDs',C.c_uint32*4)]+[(x,C.c_int32) for x in 'armor rearmStart rearmDuration airRangeBonus'.split()]+[('liftTarget',C.c_uint32),('weapons',Weapon*2),('combatFirst',C.c_int32),('combatCount',C.c_int32)]
+    _fields_=[(x,C.c_uint32) for x in 'id type flags manualVersion target destination destinationCell'.split()]+[(x,C.c_int32) for x in 'kind x y z mission queued cost storageLimit range'.split()]+[('veterancy',C.c_float),('storage',C.c_float*4),('dockTypes',C.c_uint32*8),('radioIDs',C.c_uint32*4)]+[(x,C.c_int32) for x in 'armor rearmStart rearmDuration airRangeBonus'.split()]+[('liftTarget',C.c_uint32),('weapons',Weapon*2),('combatFirst',C.c_int32),('combatCount',C.c_int32),('sourcePointer',C.c_uint32),('liftHeight',C.c_int32)]
 class Intent(C.Structure):
     _fields_=[(x,C.c_uint32) for x in 'id cell token mode global'.split()]
 class WaitingCell(C.Structure):

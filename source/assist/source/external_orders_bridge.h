@@ -88,7 +88,7 @@ static void observeNativeOreIntent(uint32_t p,uint32_t target,uint32_t cell,uint
 static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNativeRead=true){
  auto&w=planningCapture;
  struct DropCandidate {uint32_t pointer,victim;int actor;};
- static DropCandidate dropCandidates[planner::MaxActors];int dropCount=0;
+ static DropCandidate dropCandidates[planner::MaxActors],liftCandidates[planner::MaxActors];int dropCount=0,liftCount=0;
  bool queryCombat=false;static bool oreParticipant[planner::MaxActors];
  uint32_t nextMode=0;
  static uint32_t lastMode;static bool lastNativeEnrichment=false,lastHostPublication=true;
@@ -153,7 +153,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  static long defenseConfigSeen=-1;if(minerDefense&&defenseConfigSeen!=featureConfigRevision){planningFrame=-1;defenseConfigSeen=featureConfigRevision;}
  if(!advanced&&!ore&&!minerDefense&&!defense&&!drop&&!sh->plannerTracking&&!sh->runtimeTracking&&!planningWorld.count&&!planningWorld.intentCount)return false;
  uint32_t mode=(advanced?(modeFlags()&(AdvancedInput|MagnetronInput)):0)|(ore?AutoOreReturn:0)|(defense?AntiTheft:0)|(drop?1u<<31:0)|(minerDefense?1u<<29:0);
- nativeEnrichment=allowNativeRead&&(drop||(advanced&&sh->nativeCombatQueries));
+ nativeEnrichment=allowNativeRead&&(drop||advanced);
  if(planningFrame==source.frame&&planningSerial==inputSerial&&lastMode==mode&&lastNativeEnrichment==nativeEnrichment&&lastHostPublication==hostPublication)return false;
  // Validate a roster only when the collector will actually consume it.
  // A native drain/empty publication carries residual intents and clears old
@@ -271,6 +271,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   if(advanced||defense||dropSource||spider||spiderSource)rawCombatInfo(p,type,k,a,tracked||turret||dropSource||spiderSource,true);
   // Native height/cliff/air queries run after the pure conversion scope.
   if(dropSource&&allowNativeRead)dropCandidates[dropCount++]={p,get<uint32_t>(p+0x2AC),w.count-1};
+  if(a.liftTarget&&allowNativeRead)liftCandidates[liftCount++]={p,get<uint32_t>(p+0x2AC),w.count-1};
   if(harvester){a.flags|=planner::Harvester;a.storageLimit=get<int>(type+0x800);read(p+0x33C,a.storage,sizeof a.storage);
    // Defense publishes native docks outside the ore whitelist for recovery.
    // Keep automatic-unload compatibility restricted to its own filter.
@@ -312,6 +313,10 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   if(!collect(source,true))return false;
  }else{
   ObservationReadScope frameRead;if(!frameRead||!collect(sampleWorldSource->key,false)||!frameRead.complete())return false;
+ }
+ for(int n=0;n<liftCount;++n){const auto&candidate=liftCandidates[n];auto&a=w.actors[candidate.actor];
+  if(worldByID(a.id)==candidate.pointer&&rawObjectID(candidate.victim)==a.liftTarget)
+   a.liftHeight=rawMagnetronLiftHeight(candidate.pointer,candidate.victim);
  }
  for(int n=0;n<dropCount;++n){const auto&candidate=dropCandidates[n];auto&a=w.actors[candidate.actor];
   if(worldByID(a.id)==candidate.pointer&&rawMagnetronDrop(candidate.pointer,candidate.victim,house))a.flags|=planner::DropHazard;
@@ -370,6 +375,8 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(o.purpose==planner::MagnetronDropOrder)return o.mission==13&&!o.target&&!o.destination&&!o.destinationTag&&!o.pursuit&&o.refinery&&rawMagnetronDrop(unit,worldByID(o.refinery),house);
  int globalIndex=orderIndex(unit);if(globalIndex>=0&&nativeOrders[globalIndex].global&&(!effectiveGlobalOrder(nativeOrders[globalIndex])||(o.mission==2&&!o.pursuit)))return false;
  bool defense=o.purpose==planner::DefenseOrder,combat=o.purpose==1||o.purpose==3,mag=o.purpose==3;
+ // Recheck every replacement Attack/Move/Idle, not just the explicit release.
+ if(mag&&!rawMagnetronMayRelease(unit))return false;
  if(defense){if(!(sh->flags&AntiTheft)||!antiTheftBuilding(unit)||o.mission!=1||!o.target||o.destination||o.destinationTag||!antiTheftThreat(worldByID(o.target),house)||antiTheftCurrentTargetUsable(unit,house))return false;}
  if(combat){if(mag?!rawMagnetron(unit):!featureObjectAllowed(featuretypes::AdvancedAttack,unit))return false;int index=orderIndex(unit);if(index<0||!((nativeOrders[index].global?modeFlags():sh->flags)&(mag?MagnetronInput:AdvancedInput))||snap.nativeHookStatus!=1||nativeOrders[index].token!=o.token||nativeOrders[index].mode!=(mag?planner::MagnetronMove:planner::OrdinaryMove))return false;}
  else if(o.purpose==0||o.purpose==2||o.purpose==planner::OreYield){

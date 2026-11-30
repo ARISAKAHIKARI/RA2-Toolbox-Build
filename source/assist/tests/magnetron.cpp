@@ -15,24 +15,33 @@ int main(){
  // A current attack has not necessarily lifted anything. Don't change/reset it
  // while its native shot is pending, even if a more valuable unit appears.
  a.target=21;w.actors[2].armor=0;++w.frame;assert(p.step(w,MagnetronInput,200,300,90).empty());
- // A confirmed lift can rotate even while native rearm runs or is paused.
- a.rearmStart=w.frame;a.rearmDuration=10;w.actors[1].flags|=Manipulated;
- ++w.frame;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].target==22);
- a.rearmStart=-1;w.frame=100;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].target==22);
- a.rearmStart=3;w.frame=101;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].target==22);p.accepted(orders[0],w.frame);
- // Two magnets reserve distinct not-yet-lifted victims within a submitted batch.
- p.reset();w.frame=200;w.intentCount=2;w.count=9;w.actors[1].flags=Enemy;
- auto&second=w.actors[8];second=a;second.id=11;second.target=0;w.intents[1]={11,31031,0,MagnetronMove};
- orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==2&&orders[0].target!=orders[1].target);
- for(auto&o:orders)p.accepted(o,w.frame);
+ // Ownership blocks other magnets immediately, but this one must wait
+ // for a strictly positive height relative to ground/deck.
+ a.rearmStart=w.frame;a.rearmDuration=10;a.liftTarget=21;
+ w.actors[1].flags|=Manipulated;
  ++w.frame;assert(p.step(w,MagnetronInput,200,300,90).empty());
- // An actual lift finishes a pending shot even when a very short ROF was missed.
- w.actors[1].flags|=Manipulated;w.actors[2].flags|=Manipulated;w.frame=203;
- orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==2&&orders[0].mission==2&&orders[1].mission==2);
+ a.liftHeight=1;++w.frame;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].target==22);
+ p.accepted(orders[0],w.frame);
+ // Two magnets may attack the same ground target, no reservation.
+ p.reset();w.frame=200;w.intentCount=2;w.count=9;w.actors[1].flags=Enemy;
+ a.target=0;a.liftTarget=0;a.liftHeight=0;w.actors[2].flags=Protected;
+ auto&second=w.actors[8];second=a;second.id=11;w.intents[1]={11,31031,0,MagnetronMove,1};w.intents[0].global=1;
+ orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==2&&orders[0].target==21&&orders[1].target==21);
  for(auto&o:orders)p.accepted(o,w.frame);
- w.frame=205;w.actors[1].flags=Enemy;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].target==21);
+ a.target=second.target=21;
+ ++w.frame;assert(p.step(w,MagnetronInput,200,300,90).empty());
+ // First magnet attaches at ground level. Only the second rotates.
+ a.liftTarget=21;w.actors[1].flags|=Manipulated;w.actors[2].flags=Enemy;
+ ++w.frame;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].unit==11&&orders[0].target==22);p.accepted(orders[0],w.frame);
+ // Physical lift permits the owner to rotate even while rearm is running.
+ a.liftHeight=1;++w.frame;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].unit==10&&orders[0].target==22);p.accepted(orders[0],w.frame);
+ // Both magnets have the same right to the next free target.
+ a.liftTarget=0;a.liftHeight=0;a.target=second.target=22;second.liftTarget=22;second.liftHeight=1;
+ w.actors[1].flags=Enemy;w.actors[2].flags=Enemy|Manipulated;
+ ++w.frame;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==2&&orders[0].target==21&&orders[1].target==21);
  a.manualVersion=1;++w.frame;p.step(w,MagnetronInput,200,300,90);assert(p.hasJobs());
  w.intentCount=0;++w.frame;assert(p.step(w,MagnetronInput,200,300,90).empty()&&!p.hasJobs());
+ a.liftTarget=0;a.liftHeight=0;w.intents[0].global=0;
  // Native Attack is allowed beyond firing range and inside minimum range.
  for(int offset:{128,2304}){
   p.reset();w.frame=300;w.count=2;w.intentCount=1;a.manualVersion=0;a.target=0;a.mission=5;a.x=a.y=5000;a.rearmStart=-1;a.rearmDuration=0;
@@ -62,5 +71,5 @@ int main(){
  assert(canTarget(src,t,512*512,false));assert(!canTarget(src,t,128*128,false));
  t.flags=Airborne;assert(!canTarget(src,t,512*512,false));src.weapons[1]={1024,0,AirWeapon,1u<<3};assert(canTarget(src,t,512*512,false));
  t.armor=4;assert(!canTarget(src,t,512*512,false));t.armor=11;assert(!canTarget(src,t,512*512,false));
- std::cout<<"PASS: independent magnetron intents, actual cooldown and lift, pending-shot preservation, ground/organic/armor filtering, distinct victims, movement resume, manual cancellation and basic weapon compatibility\n";
+ std::cout<<"PASS: independent magnetron intents, actual cooldown and lift, pending-shot preservation, ground/organic/armor filtering, independent acquisition, physical lift, movement resume, manual cancellation and basic weapon compatibility\n";
 }
