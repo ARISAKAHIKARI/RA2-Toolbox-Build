@@ -633,7 +633,7 @@ if (!failed && process.argv.includes('--browser')) {
     assert.equal(await line.locator('.setting-row').count(),3);
     assert.equal(await line.locator('#control-0-703').count(),0,'no redundant preset editor');
     const compoundHotkey=line.locator('.setting-row[data-type="hotkey"]');
-    const options=compoundHotkey.getByLabel('快捷键选项 · 高级进驻',{exact:true});
+    const options=compoundHotkey.getByLabel(/^高级进驻 · .+ · 编辑快捷键$/);
     const compactKey=compoundHotkey.locator('.hotkey-capture');
     const mouse=line.locator('#control-0-740');
     assert.equal(await line.locator('.setting-label').filter({hasText:/^高级进驻$/}).count(),1);
@@ -805,7 +805,7 @@ if (!failed && process.argv.includes('--browser')) {
       zoom(9450,{type:'hotkey',label:'缩小视野快捷键',selected:0x12bd,options:['press','release','keyboardOnly']})
     ]));
     await page.getByRole('button',{name:'展开 视角缩放 的设置',exact:true}).click();
-    const zoomMenu=page.getByLabel('快捷键选项 · 缩小视野快捷键',{exact:true});
+    const zoomMenu=page.getByLabel(/^缩小视野快捷键 · .+ · 编辑快捷键$/);
     const zoomCard=page.locator('.feature-card').filter({hasText:'视角缩放'});
     const trigger=zoomCard.getByLabel('触发方式',{exact:true});
     assert.equal(await trigger.isVisible(),false,'shortcut options start outside the visible row');

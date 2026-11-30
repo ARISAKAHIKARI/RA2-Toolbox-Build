@@ -15,7 +15,10 @@ inline bool parse(const std::wstring&text,char (&out)[Limit][24],int&count){
  char parsed[Limit][24]{};int n=0;std::string id;
  auto add=[&](){if(id.empty())return true;for(int i=0;i<n;++i)if(equal(parsed[i],id.c_str())){id.clear();return true;}if(n==Limit)return false;memcpy(parsed[n++],id.c_str(),id.size()+1);id.clear();return true;};
  for(wchar_t c:text){if(c==L','||c==L';'||c==L' '||c==L'\t'||c==L'\n'||c==L'\r'||c==L'，'||c==L'；'){if(!add())return false;continue;}
-  if(!((c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||(c>=L'0'&&c<=L'9')||c==L'_'||c==L'-')||id.size()==23)return false;id+=upper(char(c));}
- if(!add())return false;memcpy(out,parsed,sizeof parsed);count=n;return true;
+  if(!((c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||(c>=L'0'&&c<=L'9')||c==L'_'||c==L'-')||id.size()==23)return false;
+  id+=upper(char(c));
+ }
+ if(!add())return false;
+ memcpy(out,parsed,sizeof parsed);count=n;return true;
 }
 }}

@@ -77,7 +77,7 @@ static HWND GetDlgItem(HWND,int){return nullptr;}
 static void updatePlacementEventUI(){}static void logBridgeHealth(bool){}
 static void setConsoleFeedback(HWND,const std::wstring&){}static void setConsoleRuntimeError(HWND,bool){}
 static std::wstring submitDiagnostic(){return L"fixture";}
-namespace assist {namespace eventdelivery {static bool isMultiplayer(int){return false;}}}
+// Use the production eventdelivery policy now included through protocol.h.
 static void logCommandWait(){}static void diag(const std::wstring&){}static void critical(const std::wstring&){}static void notify(const std::wstring&){}
 static std::wstring commandWaitReason(){return L"fixture";}
 static void logCommandReceipts(const Snapshot&){}static void resetStartupProbeDiagnostics(){}static void logStartupProbeDifferences(bool){}static void logFeatureActivation(DWORD){}

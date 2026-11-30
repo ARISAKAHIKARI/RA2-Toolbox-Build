@@ -18,5 +18,8 @@ inline bool valid(const Config&c){for(const auto&f:c.filters){if(f.custom>1||f.c
  for(int i=0;i<f.count;++i){if(!f.ids[i][0]||!memchr(f.ids[i],0,24))return false;
   for(int j=0;f.ids[i][j];++j){char x=oreconfig::upper(f.ids[i][j]);if(!((x>='A'&&x<='Z')||(x>='0'&&x<='9')||x=='_'||x=='-'))return false;}}}return true;}
 inline bool allowed(const Config&c,int feature,const char*id){if(feature<0||feature>=Count)return false;const auto&f=c.filters[feature];if(!f.custom)return true;
- if(!id||f.count<0||f.count>oreconfig::Limit)return false;for(int i=0;i<f.count;++i)if(oreconfig::equal(f.ids[i],id))return true;return false;}
+ if(!id||f.count<0||f.count>oreconfig::Limit)return false;
+ for(int i=0;i<f.count;++i)if(oreconfig::equal(f.ids[i],id))return true;
+ return false;
+}
 }}
