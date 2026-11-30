@@ -353,7 +353,8 @@ public:
  void miss(){if(modeReady_){modeReady_=false;invalidate();}if(lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
  void destroy(){if(window_){DestroyWindow(window_);window_=nullptr;}paintBuffer_.reset();cameos_.clear();model_={};signature_=0;}
  void update(const external::unitpanel::Model&model,int x,int bottom,int availableWidth){
-  if(model.selected<=0||model.groupCount<=0||availableWidth<150){miss();return;}
+  if(model.selected==0){hide();return;} // confirmed empty, not a transient read miss
+  if(model.selected<0||model.groupCount<=0||availableWidth<150){miss();return;}
   if(!ensure())return;
   lastGoodAt_=GetTickCount();
   const bool room=availableWidth>=panelmetrics::ModeRowsWidth;

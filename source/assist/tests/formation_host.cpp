@@ -51,6 +51,11 @@ int main(){
  auto partial=engine.compose(false,1);assert(partial);unsigned maximum=0;for(auto pixel:partial->pixels){maximum=std::max(maximum,pixel>>24);assert((pixel>>16&255)<=(pixel>>24)&&(pixel>>8&255)<=(pixel>>24)&&(pixel&255)<=(pixel>>24));}assert(maximum==62);
  // A quiet round may decode more than four unique models/headings.
  engine.reset();engine.decodeBudgetMs=10000;v.count=12;for(int n=0;n<v.count;++n){uint32_t object=0x40000+n*0x1000;v.units[n]={100,object,uint32_t(0x80000+n*0x1000)};v.slots[n]={256+n*32,256,0,1};memory[object+0x10]=100;memory[object+0x21C]=2;}step();assert(engine.visuals.size()==12&&engine.missing==0&&engine.models.size()==12);
+ // Prewarm all headings incrementally, preserving the current image.
+ engine.reset();v.count=1;v.facing=0;step();
+ for(int i=0;i<40;++i)engine.warmHeadings(2);
+ assert(engine.models.begin()->second.views.size()==32);
+ assert(engine.visuals[0].unitIndex==0);
  // A published frame owns its images even after the renderer drops every cache.
  engine.reset();assert(engine.models.empty()&&published->pixels[0]==0xff804008);
  std::cout<<"PASS shared preview material calls and compositor, warm composite reuse, intrinsic alpha/premultiplication, twelve new models in one round, cached headings, image ownership and live destination/bridge lighting\n";

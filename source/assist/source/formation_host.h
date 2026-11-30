@@ -19,7 +19,8 @@ static asyncwork::Latest<Request,Frame> worker([](const Request&r)->std::shared_
  auto current=[&]{uint32_t house=0,scenario=0;int frame=-1;return source&&reader.readLive(0xA83D4C,&house,4)&&house==source->key.house&&reader.readLive(0xA8B230,&scenario,4)&&scenario==source->key.scenario&&reader.readLive(0xA8ED84,&frame,4)&&frame>=source->key.frame&&(frame==source->key.frame||uint32_t(GetTickCount()-source->key.tick)<=150);};
  if(!current())return {};auto projection=r.projection;projection.zScale=external::projectionZScale(external::SharedReadView{&reader});
  static external::presentation::Profile applied;static bool have=false;if(!have||applied!=r.selection.profile){engine.reset();applied=r.selection.profile;have=true;}external::xbrzadapter::gpuPresentation(r.selection.profile.gpu);external::presentation::apply(r.selection.profile,assets,projection.width,projection.height,projection.width,projection.height);assets.beginPresentation();
- engine.update(r.preview,projection);auto out=std::make_shared<Frame>();out->pid=r.pid;out->match=r.match;out->sourceFrame=source;out->tick=r.tick;out->projection=projection;out->preview=r.preview;out->visuals=engine.visuals;out->missing=engine.missing;out->selection=r.selection;out->transform=r.transform;out->composite=engine.compose(r.selection.profile.precision!=0,unsigned(r.selection.profile.scale));if(!reader.worldFrameComplete()||!current())return {};return out;
+ engine.update(r.preview,projection);auto out=std::make_shared<Frame>();out->pid=r.pid;out->match=r.match;out->sourceFrame=source;out->tick=r.tick;out->projection=projection;out->preview=r.preview;out->visuals=engine.visuals;out->missing=engine.missing;out->selection=r.selection;out->transform=r.transform;out->composite=engine.compose(r.selection.profile.precision!=0,unsigned(r.selection.profile.scale));if(!r.preview.dragging)engine.warmHeadings();
+ if(!reader.worldFrameComplete()||!current())return {};return out;
 });
 static std::shared_ptr<const Frame> frame;
 static std::shared_ptr<const formation::Preview> geometry;
@@ -55,7 +56,7 @@ static void update(){
  auto selection=external::presentation::settings().get();
  if(frame&&(frame->pid!=pid||frame->match!=commandMatch()||frame->transform!=transform||frame->selection.revision!=selection.revision)){frame.reset();++paintRevision;}
  auto next=worker.get();
- if(next&&next->pid==pid&&next->match==commandMatch()&&next->transform==transform&&next->selection.revision==selection.revision&&next->preview.revision==geometry->revision&&next!=frame){frame=std::move(next);++paintRevision;}
+ if(next&&next->pid==pid&&next->match==commandMatch()&&next->transform==transform&&next->selection.revision==selection.revision&&next!=frame){frame=std::move(next);++paintRevision;}
  // Keep matching successful images for the lifetime of the gesture. For a
  // newer geometry revision never show old positions; draw the current slots.
  const DWORD now=GetTickCount();
@@ -67,14 +68,40 @@ static void update(){
 struct Drawing {std::shared_ptr<const Frame> frame;std::shared_ptr<const formation::Preview> geometry;bool active=false;int mouse=0,cameraX=0,cameraY=0,width=0,height=0;std::wstring quickHint;nativeviewhost::Transform transform;};
 static Drawing drawing(){
  nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform)||!visible()||!geometry||geometryPid!=pid||geometry->match!=commandMatch())return {};
- return {frame&&frame->transform==transform&&frame->preview.revision==geometry->revision?frame:nullptr,geometry,true,int(extra.formationMouse),snap.cameraX,snap.cameraY,transform.active?transform.logical.w:snap.width,transform.active?transform.logical.h:snap.height,runtimeGestureDescription(moorders::QuickFormation),transform};
+ return {frame&&frame->transform==transform?frame:nullptr,geometry,true,int(extra.formationMouse),snap.cameraX,snap.cameraY,transform.active?transform.logical.w:snap.width,transform.active?transform.logical.h:snap.height,runtimeGestureDescription(moorders::QuickFormation),transform};
 }
 static void draw(Graphics&g,const Drawing&d){
  if(!d.active||!d.geometry)return;
- if(d.frame&&d.frame->composite)previewoverlay::draw(g,*d.frame->composite,d.frame->projection,d.transform,d.cameraX,d.cameraY);
+ const bool exact=d.frame&&d.frame->preview.revision==d.geometry->revision;
+ if(exact&&d.frame->composite)previewoverlay::draw(g,*d.frame->composite,d.frame->projection,d.transform,d.cameraX,d.cameraY);
+ // The asynchronous asset frame may lag a fast drag. Reuse only the same
+ // actor's immutable sprite, never its previous screen position. This runs
+ // on the existing raster worker, not on the game or UI thread.
+ if(!exact&&d.frame){
+  std::unordered_map<uint32_t,const Engine::Visual*> cached;
+  for(const auto&v:d.frame->visuals)if(v.unitIndex>=0&&v.unitIndex<d.frame->preview.count)
+   cached.emplace(d.frame->preview.units[v.unitIndex].id,&v);
+  external::Projection projection{d.cameraX,d.cameraY,d.width,d.height};projection.zScale=d.frame->projection.zScale;
+  for(int n=0;n<d.geometry->count;++n){
+   const auto&u=d.geometry->units[n];const auto&s=d.geometry->slots[n];auto found=cached.find(u.id);
+   if(!s.valid||found==cached.end())continue;const auto&v=*found->second;
+   const auto&prior=d.frame->preview.units[v.unitIndex];if(prior.pointer!=u.pointer||prior.type!=u.type)continue;
+   int x=0,y=0;if(!external::project(projection,s.x,s.y,s.z,x,y))continue;
+   external::voxel::Image image;const int scale=std::max(1,v.image->rasterScale);
+   image.width=v.image->width;image.height=v.image->height;image.x=x*scale+v.image->x;image.y=y*scale+v.image->y;
+   external::camera::previewPixels(*v.image,v.light,Engine::PreviewOpacity,image.pixels);
+   // Image pixels are at native raster scale, anchors are logical pixels.
+   float l=float(x)+float(v.image->x)/scale,t=float(y)+float(v.image->y)/scale;
+   float right=l+float(image.width)/scale,bottom=t+float(image.height)/scale;
+   if(!nativeviewhost::localPoint(d.transform,l,t)||!nativeviewhost::localPoint(d.transform,right,bottom))continue;
+   Bitmap bitmap(image.width,image.height,image.width*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(image.pixels.data()));
+   auto saved=g.Save();if(d.transform.active){const auto area=d.transform.physical;g.SetClip(RectF(float(area.x),float(area.y),float(area.w),float(area.h)),CombineModeIntersect);}
+   g.DrawImage(&bitmap,RectF(l,t,right-l,bottom-t),0.f,0.f,float(image.width),float(image.height),UnitPixel,nullptr);g.Restore(saved);
+  }
+ }
  // Model loading is optional. A current formation remains visible using its
  // own slots even if every resource frame failed or the render is behind.
- if(!d.frame||!d.frame->composite||d.frame->missing){
+ if(!exact||!d.frame->composite||d.frame->missing){
   external::Projection p{d.cameraX,d.cameraY,d.width,d.height};if(d.frame)p.zScale=d.frame->projection.zScale;
   Pen edge(Color(200,165,225,255),1.5f);auto saved=g.Save();
   if(d.transform.active){const auto area=d.transform.physical;g.SetClip(RectF(float(area.x),float(area.y),float(area.w),float(area.h)),CombineModeIntersect);}

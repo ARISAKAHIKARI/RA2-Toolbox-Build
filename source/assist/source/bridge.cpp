@@ -1712,7 +1712,9 @@ static unitmodes::PanelState captureUnitPanelState(DWORD now){
  unitmodes::PanelState state{};
  if(!sh||!sh->unitPanelWanted||!simulationReady()||snap.chat)return state;
  commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
- const int count=readSelectionReceipt(members);if(count<=0)return state;
+ const int count=readSelectionReceipt(members);if(count<0)return state;
+ // A proven empty selection is an observation, not a missing receipt.
+ if(!count){state.match=match;state.tick=now;return state;}
  for(int i=0;i<count;++i){
   const auto&m=members[i];const uint32_t p=m.pointer;
   if(!own(p,lastHouse)||!live(p)||!state.selection.add({p,m.id}))return {};

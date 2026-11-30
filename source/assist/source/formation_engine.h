@@ -22,17 +22,17 @@ public:
 
 
 struct Cached {typename Assets::ActorArt art;bool attempted=false,ready=false;uint32_t retry=0;uint64_t used=0,viewUsed[32]{};std::map<int,std::shared_ptr<const external::voxel::Image>> views;};
-struct Visual {int x,y;std::shared_ptr<const external::voxel::Image> image;external::lighting::State light;external::camera::Material material{};};
+struct Visual {int x,y;std::shared_ptr<const external::voxel::Image> image;external::lighting::State light;external::camera::Material material{};int unitIndex=-1;};
 using ModelKey=std::tuple<uint32_t,uint32_t,int>;
 std::map<ModelKey,Cached> models;
 formation::Preview preview;std::vector<Visual> visuals;
-std::vector<ModelKey> wanted;uint64_t useSerial=0;int wantedFacing=0;
+std::vector<ModelKey> wanted;std::map<ModelKey,int> warmKinds;uint64_t useSerial=0;int wantedFacing=0;
 uint32_t epoch=0,process=0,revision=0,sampledAt=0;uint64_t visualSignature=0;int missing=0;
 external::lighting::State sceneLight;
 uint64_t assetRevision=0;
 static constexpr unsigned PreviewOpacity=124;
 uint32_t word(uint32_t p){uint32_t v=0;read(p,&v,4);return v;}
-void reset(){models.clear();visuals.clear();preview={};missing=0;decodeCursor=0;blank={};compositor.reset();transparent.clear();composed.reset();++revision;}
+void reset(){models.clear();visuals.clear();warmKinds.clear();preview={};missing=0;decodeCursor=0;blank={};compositor.reset();transparent.clear();composed.reset();++revision;}
 bool needed(const ModelKey&key){return std::find(wanted.begin(),wanted.end(),key)!=wanted.end();}
 bool evictModel(){auto oldest=models.end();for(auto it=models.begin();it!=models.end();++it)if(!needed(it->first)&&(oldest==models.end()||it->second.used<oldest->second.used))oldest=it;if(oldest==models.end())return false;models.erase(oldest);++revision;return true;}
 size_t pixelCount(){size_t n=0;for(const auto&e:models){for(const auto&v:e.second.views)n+=external::camera::pixels(*v.second);}return n;}
@@ -52,7 +52,7 @@ void update(const formation::Preview&next,const external::Projection&projection)
  auto light=external::lighting::sample(read);if(light!=sceneLight){sceneLight=light;++revision;}
  // Input may stand still indefinitely; validity is anchored by the live shared
  // context, not a timer that would make stationary previews disappear.
- visuals.clear();missing=0;wanted.clear();preview=next;
+ visuals.clear();missing=0;wanted.clear();warmKinds.clear();preview=next;
  int facing=int(std::lround(next.facing*32/(2*formation::Pi)))&31;wantedFacing=facing;int work=0;auto started=std::chrono::steady_clock::now();auto room=[&]{return work==0||(work<512&&std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count()<decodeBudgetMs);};for(auto&entry:models){bool changed=false;if(!refresh(assets,entry.second.art,changed,0)){entry.second.ready=false;entry.second.attempted=false;entry.second.views.clear();}else if(changed){entry.second.views.clear();++revision;}}
  for(int n=0;n<next.count;++n)if(next.slots[n].valid){int x,y;if(external::project(projection,next.slots[n].x,next.slots[n].y,next.slots[n].z,x,y))wanted.push_back(modelKey(next.units[n]));}
   const size_t start=next.count?decodeCursor%next.count:0;
@@ -61,7 +61,7 @@ void update(const formation::Preview&next,const external::Projection&projection)
   if(word(u.pointer+0x10)!=u.id)continue;auto key=modelKey(u);
   // Ownership can change between the wanted scan and this fresh read.
   // Protect this cache entry too before any eviction can invalidate c.
-  if(!needed(key))wanted.push_back(key);
+  if(!needed(key))wanted.push_back(key);warmKinds.emplace(key,u.kind);
   auto found=models.find(key);if(found==models.end()){if(models.size()>=formation::Maximum&&!evictModel()){++missing;continue;}found=models.emplace(key,Cached{}).first;}auto&c=found->second;c.used=++useSerial;
   if(!c.ready&&room()&&(!c.attempted||int32_t(GetTickCount()-c.retry)>=0)){++work;decodeCursor=size_t(n)+1;if(!capture(u,c))c.art={};++revision;}
   if(!c.ready){++missing;continue;}
@@ -70,14 +70,31 @@ void update(const formation::Preview&next,const external::Projection&projection)
    if(!shared(assets,c.art,pose,rendered,0)){++missing;continue;}
    // Both SHP and VXL keep rendered headings; changing the drag direction
    // never reopens archives or redecodes the source model.
-   if(c.views.size()>=8){auto old=c.views.begin();for(auto v=c.views.begin();v!=c.views.end();++v)if(c.viewUsed[v->first]<c.viewUsed[old->first])old=v;c.views.erase(old);++revision;}
+   // Keep up to all 32 headings; the shared pixel budget owns eviction.
    if(!roomForImage(external::camera::pixels(*rendered))){++missing;continue;}it=c.views.emplace(facing,std::move(rendered)).first;++revision;
   }
   auto image=it->second;c.viewUsed[facing]=++useSerial;
-   visuals.push_back({x,y,image,external::lighting::object(read,u.type,std::get<1>(key),u.kind,s.x,s.y,s.z,sceneLight,&objectLights)});
+   visuals.push_back({x,y,image,external::lighting::object(read,u.type,std::get<1>(key),u.kind,s.x,s.y,s.z,sceneLight,&objectLights),{},n});
  }
  std::sort(visuals.begin(),visuals.end(),[](const Visual&a,const Visual&b){if(a.y!=b.y)return a.y<b.y;if(a.x!=b.x)return a.x<b.x;return std::less<const external::voxel::Image*>{}(a.image.get(),b.image.get());});
  uint64_t hash=(uint64_t(revision)<<32)^uint64_t(facing+1)*1099511628211ull^uint64_t(next.shape+1)*16777619ull^missing;for(const auto&v:visuals){hash=(hash^uint32_t(v.x))*1099511628211ull;hash=(hash^uint32_t(v.y))*1099511628211ull;hash=(hash^uintptr_t(v.image.get()))*1099511628211ull;hash=(hash^uint32_t(v.light.intensity))*1099511628211ull;for(int c:v.light.tint)hash=(hash^uint32_t(c))*1099511628211ull;}if(hash!=visualSignature){visualSignature=hash;++paintRevision;}
+}
+// Prewarm nearby missing headings incrementally, only after the current
+// visible formation is ready. Never turn this into an unbounded 32-way job.
+void warmHeadings(unsigned limit=2){
+ if(missing||!preview.count)return;
+ const auto start=std::chrono::steady_clock::now();unsigned done=0;
+ for(int distance=1;distance<=16&&done<limit;++distance)for(int sign:{1,-1}){
+  const int facing=(wantedFacing+32+sign*distance)&31;
+  for(const auto&entry:warmKinds){
+   if(done>=limit||(done&&std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()>=2.))return;
+   auto it=models.find(entry.first);if(it==models.end()||!it->second.ready||it->second.views.count(facing))continue;
+   auto&c=it->second;external::GameView game(read);external::visual::Pose pose;
+   pose.body=pose.turret=uint8_t(external::visual::previewBody(facing));pose.frame=external::visual::previewFrame(game,std::get<0>(entry.first),entry.second,facing);
+   std::shared_ptr<const external::voxel::Image>image;++done;
+   if(shared(assets,c.art,pose,image,0)&&roomForImage(external::camera::pixels(*image))){c.views.emplace(facing,std::move(image));c.viewUsed[facing]=++useSerial;}
+  }
+ }
 }
 std::shared_ptr<const external::voxel::Image> compose(bool precision,unsigned scale,unsigned opacity=PreviewOpacity){
  opacity=std::min(opacity,255u);

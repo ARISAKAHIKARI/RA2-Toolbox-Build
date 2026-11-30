@@ -1827,7 +1827,9 @@ static void sampleExternal(DWORD now){
 
  if(!externalReader.valid())return;
  const DWORD displayNow=sampleRenderClock(nullptr);
- const DWORD period=displayActive?DWORD(1000/informationFPS()):250;
+ // Full graph refresh is independent of the monitor/paint clock.
+ // Camera and interpolation still update at the presentation cadence.
+ const DWORD period=displayActive?DWORD(std::max(16,1000/informationFPS())):250;
  const bool captureDue=!externalAt||DWORD(displayNow-externalAt)>=period;
  // Do not let a pending world acquisition block ordinary camera motion.
  // This path is restricted to local display; hidden/enemy modes retain
@@ -2379,7 +2381,15 @@ static void paint(){
  // click-owning HWND. The background overlay stays click-through and never
  // decodes a second selection/cargo list on its render thread.
  const auto&selectionModel=externalSampler.selectionPanel();
- if(unitPanelEnabled&&externalData&&externalSourceConfirmed&&selectionModel.match==externalData->match&&
+ bool confirmedEmpty=false;
+ if(shared&&enabled&&commandFresh(GetTickCount())){
+  const long seq=shared->seq;
+  if(!(seq&1)){MemoryBarrier();const auto state=shared->unitPanelState;MemoryBarrier();
+   confirmedEmpty=seq==shared->seq&&state.match==commandMatch()&&state.tick&&
+    DWORD(GetTickCount()-state.tick)<=300&&state.selection.count==0;}
+ }
+ if(confirmedEmpty){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();}
+ else if(unitPanelEnabled&&externalData&&externalSourceConfirmed&&selectionModel.match==externalData->match&&
     selectionModel.frame==externalData->frame&&snap.width>0&&snap.height>0&&
     mapClip.w>0&&mapClip.h>0){
   // Anchor to the native tactical area, not the full client rectangle:
