@@ -205,8 +205,7 @@ static void nativeMagnetronRotation(uint32_t p,uint32_t house){
  if(!rotate||!outgoingRoom())return;
  const uint32_t victim=get<uint32_t>(p+0x2AC),id=get<uint32_t>(p+0x10);
  if(!victim||!worldObjects.contains(victim)||kind(victim)!=2||!live(victim)||get<uint32_t>(victim+0x2B0)!=p||nativebeam::find(id,p))return;
- // Own attachment is not proof of physical lift. Wait until GetHeight > 0.
- if(rawMagnetronLiftHeight(p,victim)<=0)return;
+ // submitMagnetronIdle rechecks positive relative height at admission.
  // A native source already chose its own target. Rotate by IDLE6 rather than
  // injecting an Attack MegaMission that would erase retained AttackMove.
  submitMagnetronIdle(house,id,true);

@@ -9,10 +9,12 @@ static bool rawObjectAirborne(uint32_t p,int k){return k==0||get<bool>(p+0x134)|
 static int rawMagnetronLiftHeight(uint32_t source,uint32_t victim){
  if(!source||!victim||sampleReadDepth||!worldObjects.contains(victim)||kind(victim)!=2||!live(victim)||
     get<uint32_t>(source+0x2AC)!=victim||get<uint32_t>(victim+0x2B0)!=source||!nativeDependencyReady(0x578080))return 0;
- struct {int x,y,z;} position{get<int>(victim+0x9C),get<int>(victim+0xA0),get<int>(victim+0xA4)};
- if(!readMapCell(position.x/256,position.y/256))return 0;
+ struct {int x,y,z;} position{};uint8_t onBridge=0;
+ // Missing coordinates or bridge state are unknown, not ground/air evidence.
+ if(!read(victim+0x9C,&position,sizeof position)||!read(victim+0x8C,&onBridge,1)||
+    !readMapCell(position.x/256,position.y/256))return 0;
  const int floor=call<int>(0x578080,0x87F7E8,&position);
- return position.z-floor-(get<bool>(victim+0x8C)?416:0);
+ return position.z-floor-(onBridge?416:0);
 }
 static bool rawMagnetronMayRelease(uint32_t source){
  const uint32_t victim=get<uint32_t>(source+0x2AC);

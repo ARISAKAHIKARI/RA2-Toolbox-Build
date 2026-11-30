@@ -66,6 +66,34 @@ int main(){
   for(int n=0;n<12;++n){++w.frame;assert(p.step(w,MagnetronInput,200,300,90).empty());}
   e.x=a.x+1024;++w.frame;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].mission==1&&orders[0].target==e.id);
  }
+ // Single-target infinite rotation: no fixed avoidance after landing.
+ // Exercise both explicit and global intent paths for three complete cycles.
+ for(unsigned global:{0u,1u}){
+  auto cycleData=std::make_unique<World>();auto&cw=*cycleData;Planner cycle;
+  cw.match=1;cw.frame=1;cw.count=2;cw.intentCount=1;
+  auto&m=cw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=5;m.rearmStart=-1;
+  m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
+  cw.intents[0]={10,30030,0,MagnetronMove,global};
+  auto&v=cw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
+  auto next=[&](){return cycle.step(cw,MagnetronInput,200,300,90);};
+  for(int repeat=0;repeat<3;++repeat){
+   auto result=next();assert(result.size()==1&&result[0].mission==1&&result[0].target==v.id);
+   cycle.accepted(result[0],cw.frame);m.target=v.id;m.mission=1;
+   m.liftTarget=v.id;m.liftHeight=0;v.flags=Enemy|Manipulated;
+   ++cw.frame;assert(next().empty());
+   ++cw.frame;assert(next().empty()); // actual attachment still on the ground
+   m.liftHeight=1;++cw.frame;result=next();
+   assert(result.size()==1&&result[0].mission==5&&!result[0].target);
+   cycle.accepted(result[0],cw.frame);
+   ++cw.frame;assert(next().empty()); // queued Idle is not another shot
+   m.liftTarget=0;m.liftHeight=0;m.target=0;m.mission=5;
+   v.flags=Enemy|Airborne|Manipulated;++cw.frame;assert(next().empty());
+   v.flags=Enemy|Airborne;++cw.frame;assert(next().empty());
+   v.flags=Enemy|Manipulated;++cw.frame;assert(next().empty());
+   v.flags=Enemy;++cw.frame; // first eligible observation, not 30-120 frames later
+  }
+  assert(cycle.magnetShots==3);
+ }
  // Basic armor / AA / AG / minimum range checks use the selected elite profile.
  Actor src{},t{};src.weapons[0]={2048,256,GroundWeapon,1u<<3};t.armor=3;t.kind=2;
  assert(canTarget(src,t,512*512,false));assert(!canTarget(src,t,128*128,false));

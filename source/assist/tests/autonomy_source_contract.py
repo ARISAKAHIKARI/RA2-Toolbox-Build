@@ -17,6 +17,12 @@ assert 'magnetcycle::avoidUntil' not in planner
 admission=(p/'external_orders_bridge.h').read_text(encoding='utf-8')
 assert 'r.id!=o.unit&&r.mode==planner::MagnetronMove&&r.attacking&&r.target==o.target' not in admission
 assert 'magneticAcquisition(source,victim' in admission
+assert 'if(mag&&!rawMagnetronMayRelease(unit))return false;' in admission
+assert 'magnetcycle::mayRotate(a->liftTarget,a->liftHeight)' in planner
+raw=(p/'raw_combat.h').read_text(encoding='utf-8')
+assert 'rawMagnetronLiftHeight(source,victim)>0' in raw
+assert 'position.z-floor-(onBridge?416:0)' in raw
+assert '!read(victim+0x9C,&position,sizeof position)' in raw
 assert 'eventdelivery::isSingleplayer(get<int>(0xA8B238))' in bridge and 'eventdelivery::mayQueue(get<int>(0xA8B238))' in bridge
 assert '0x8B4204u+unsigned(next)*sizeof(Event)' in bridge
 assert '0xA70204u+unsigned(next)*4u' in bridge
