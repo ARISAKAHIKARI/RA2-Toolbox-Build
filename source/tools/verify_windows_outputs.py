@@ -39,12 +39,12 @@ SYSTEM = {'kernel32.dll', 'user32.dll', 'gdi32.dll', 'winmm.dll', 'gdiplus.dll',
           'msvcrt.dll', 'ucrtbase.dll', 'ntdll.dll', 'version.dll', 'ws2_32.dll',
           'shlwapi.dll', 'oleaut32.dll', 'imm32.dll'}
 NEURAL_SYSTEM = SYSTEM | {'d3d12.dll', 'dxgi.dll', 'wintrust.dll', 'crypt32.dll'}
-ASSIST_PROTOCOL = 117
+ASSIST_PROTOCOL = 120
 # Actor.sourcePointer adds 16384*4 bytes to World; 32 order proofs add
 # 32*(3*4) bytes. Aircraft per-click settings add 8 bytes to Request,
 # 8 more to its embedded FrameInput request, and 8 to Shared settings.
 # Both Host and Game Runtime must agree on the same ABI.
-ASSIST_SHARED_BYTES = 23228928  # v117: 116-byte offline toolbar channel, rounded to 8-byte alignment
+ASSIST_SHARED_BYTES = 23295008  # v120: v117 + 544 aligned panel bytes + 16384*4 victim-height bytes
 ASSIST_MAPPING = f'Local\\RA2Assist_v{ASSIST_PROTOCOL}_'
 ENTRY_PROTOCOL = 3
 ENTRY_REQUEST_BYTES = 108
@@ -254,7 +254,7 @@ def verify(root, host_arch='x86', neural_helper=False, webview2=False):
             b = bridge.at_rva(bridge.exports()['AssistProtocolInfo'], 8)
             protocol, shared_bytes = struct.unpack('<II', a)
             if a != b or protocol != ASSIST_PROTOCOL or shared_bytes != ASSIST_SHARED_BYTES:
-                raise ValueError('host/bridge protocol or Shared structure size mismatch')
+                raise ValueError(f'host/bridge protocol or Shared structure size mismatch: Host={struct.unpack("<II", a)}, Runtime={struct.unpack("<II", b)}, expected={(ASSIST_PROTOCOL, ASSIST_SHARED_BYTES)}')
             marker = (ASSIST_MAPPING + '\0').encode('utf-16le')
             if 'AssistHostMappingPrefix' not in host.exports() or host.at_rva(host.exports()['AssistHostMappingPrefix'],len(marker)) != marker:
                 raise ValueError('host mapping namespace mismatch')
