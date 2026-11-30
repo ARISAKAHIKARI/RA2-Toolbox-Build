@@ -20,7 +20,7 @@ class Planner {
  struct Advanced {
   uint32_t token=0,cell=0,target=0,mode=0,skipTarget=0;int sent=-100000,shotStart=-1,observedStart=-1,skipUntil=0,observedX=0,observedY=0,attackProgress=0,progressX=0,progressY=0,lastFireStamp=-1,moveFailures=0;
   uint32_t scannedAt=0,pursuit=0,moveCell=0;bool scanned=false;
-  bool attacking=false,stopped=false,pendingShot=false,urgent=true;nativeorders::Progress progress;
+  bool attacking=false,stopped=false,pendingShot=false,urgent=true,global=false;nativeorders::Progress progress;
  };
  struct OreJob {
   uint32_t id,refinery,token,waitCell=0;int stage=ore::Waiting,sent=-100000,x=0,y=0,progressFrame=0,repaths=0,dockAttempts=0;
@@ -228,8 +228,8 @@ public:
    for(int i=0;i<world.intentCount;++i){const auto&intent=world.intents[i];const Actor* a=actor(intent.id);if(!intent.id||intent.mode>MagnetronMove||intent.cell%1000<=0||intent.cell%1000>=512||intent.cell/1000<=0||intent.cell/1000>=512)continue;bool mag=intent.mode==MagnetronMove;
     if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(intent.global?2u:1u)))||!a||!positionValid(*a)||!(a->flags&Own)||a->manualVersion!=intent.token||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a)))continue;
     active.insert(intent.id);auto&task=advanced_[intent.id];
-    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.progress.begin(a->x,a->y,world.frame);}
-    if(intent.global)task.progress.hold=true;
+    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=bool(intent.global)){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=intent.global!=0;task.progress.begin(a->x,a->y,world.frame);}
+    if(intent.global&&mag)task.progress.hold=true;
     task.observedStart=a->rearmStart;task.observedX=a->x;task.observedY=a->y;
     if(mag&&task.pendingShot){const Actor* t=actor(task.target);
      const bool hit=t&&((t->flags&Manipulated)||a->liftTarget==task.target);

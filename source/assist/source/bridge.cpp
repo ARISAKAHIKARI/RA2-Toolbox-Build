@@ -1451,7 +1451,7 @@ static bool featureRestorationComplete(){
 // Reserve a share for other active task families, then let a lone family use
 // the remaining capacity. All sends still obey the shared 64-event frame cap.
 static int recurringBudget(EventLane lane){
- bool external=sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||(sh->moFeatures&7u)||moOrdersPending()||directAirPending()||sh->formationPolicy.enabled||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||unitModeOverrides.size()||sh->dodgeEnabled||dodgeCount||burstCount||sh->missileEnabled||missileHoldCount||nativeCount||runtimeCoopPending||sh->plannerTracking||sh->runtimeTracking||sh->planRequest!=sh->planAck||sh->cooperativePlan!=sh->cooperativeAck;
+ bool external=sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||(sh->moFeatures&7u)||moOrdersPending()||directAirPending()||sh->formationPolicy.enabled||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size())||sh->dodgeEnabled||dodgeCount||burstCount||sh->missileEnabled||missileHoldCount||nativeCount||runtimeCoopPending||sh->plannerTracking||sh->runtimeTracking||sh->planRequest!=sh->planAck||sh->cooperativePlan!=sh->cooperativeAck;
  bool repairs=repairAt<repairCount,loading=loadLedger.count!=0,unloading=unloadCount!=0||queuedUnload.count!=0;
  if(lane==EventLane::Planning)return repairs||(sh->flags&AutoRepair)||loading||unloading?32:64;
  if(external)return 16;
@@ -1714,11 +1714,16 @@ static unitmodes::PanelState captureUnitPanelState(DWORD now){
  for(int i=0;i<count;++i){
   const auto&m=members[i];const uint32_t p=m.pointer;
   if(!own(p,lastHouse)||!live(p)||!state.selection.add({p,m.id}))return {};
+  if(kind(p)==1||kind(p)==2){
+   const int saved=unitStanceOverrides.mode({p,m.id},lastHouse,match);
+   const int stance=unitmodes::validStance(saved)?saved:unitmodes::nativeStance(get<int>(p+0xAC),get<int>(p+0xB4));
+   state.commonStance=unitmodes::mergeMode(state.commonStance,stance,state.stanceCount++);
+  }
   if(!rawMagnetron(p)&&!rawMagnetron(p,featuretypes::MagnetronDrop))continue;
   const int mode=unitmodes::displayMode(unitModeOverrides.mode({p,m.id},lastHouse,match),sh->magnetronGlobal!=0,sh->magnetronDrop!=0);
   state.commonMagnet=unitmodes::mergeMode(state.commonMagnet,mode,state.magnetCount++);
  }
- if(!state.magnetCount)return state;
+ if(!state.magnetCount&&!state.stanceCount)return state;
  state.match=match;state.tick=now;state.receipt=selectionReceipt.capture(members,count);return state;
 }
 static int setPanelMagnetron(uint32_t house,int mode){
@@ -1739,6 +1744,30 @@ static int setPanelMagnetron(uint32_t house,int mode){
   if(!unitModeOverrides.set({p,id},house,match,mode))return -42;
   const int index=orderIndex(p);
   if(index>=0&&nativeOrders[index].global)removeOrder(index);
+ }
+ ++inputSerial;planningFrame=-1;
+ return int(used);
+}
+static int setPanelStance(uint32_t house,int stance){
+ if(!unitmodes::validStance(stance)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
+ if(!eventdelivery::mayQueue(get<int>(0xA8B238)))return -40;
+ commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
+ const int count=readSelectionReceipt(members);if(count<=0||!selectionReceipt.matches(members,count))return CommandSelectionChanged;
+ unsigned eligible[commandsampling::SelectionReceipt::Capacity]{},used=0,missing=0;
+ for(int i=0;i<count;++i){const auto&m=members[i];const uint32_t p=m.pointer;
+  if(!worldObjects.contains(p)||worldByID(m.id)!=p||!own(p,house)||!live(p))return CommandSelectionChanged;
+  if(!ownGroundEligible(p,house)||stickyOwns(p)||get<int>(p+0xAC)==6||get<int>(p+0xB4)==6)continue;
+  if(stance==unitmodes::AttackStance&&(!rawArmed(p)||(!featureObjectAllowed(featuretypes::AdvancedAttack,p)&&!rawMagnetron(p))))continue;
+  if(!unitStanceOverrides.find({p,m.id},house,match))++missing;
+  eligible[used++]=unsigned(i);
+ }
+ if(missing>unitStanceOverrides.remaining())return -42;
+ for(unsigned i=0;i<used;++i){const auto&m=members[eligible[i]];
+  cancelNative(m.pointer,false);
+  const unitmodes::Identity id{m.pointer,m.id};
+  if(!unitStanceOverrides.set(id,house,match,stance))return -42;
+  auto*e=unitStanceOverrides.findMutable(id,house,match);
+  e->manual=manualVersions.get(m.id);e->force=true;
  }
  ++inputSerial;planningFrame=-1;
  return int(used);
@@ -1772,7 +1801,7 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
  const bool candidateOnly=sample!=commandsampling::Sample::Exact;
  int result=1,n=0;
  if(sh->requestMatch!=match||DWORD(now-sh->requestTick)>3500){result=-7;}
- else if((c==AttackOwnGround||c==SetPanelMagnetron)&&DWORD(now-sh->requestTick)>150){result=-7;}
+ else if((c==AttackOwnGround||c==SetPanelMagnetron||c==SetPanelStance)&&DWORD(now-sh->requestTick)>150){result=-7;}
  else if((enhancementChangedCatalogue||sh->requestTypeHash)&&typeIndexedCommand(c,arg)&&sh->requestTypeHash!=typeListHash(snap.types,snap.typeCount)){result=-7;}
  else if(get<bool>(0xA8BC60+25)){result=-8;}
  else if(commandsampling::selectionBound(c)&&sh->requestToken&&!selectionReceiptMatches(sh->requestToken)){
@@ -1793,6 +1822,7 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
   else n=sent;
  }
  else if(c==SetPanelMagnetron){n=setPanelMagnetron(house,arg);if(n<0){result=n;n=0;}}
+ else if(c==SetPanelStance){n=setPanelStance(house,arg);if(n<0){result=n;n=0;}}
  else if(c==StickyGuard){n=stickyCommand(house);if(n<0){result=n;n=0;}}
  else if(c==AttackOwnGround||selectedmode::index(c)>=0){
   if(ownground::job.pending)result=-6;
@@ -2289,13 +2319,13 @@ static void tick(){
  if(worldCleanupPending){reset();worldCleanupPending=!featureRestorationComplete();if(worldCleanupPending){snap.commandStatus=activation::CleanupPending;publishSnapshot(now);return;}}
  if(worldChange==worldlife::Change::Unknown){retireWorldFrame();snap.status=hookWorld.bound?1:0;snap.bridgeStatus=1;suspendedSnapshot(now,false,activation::WorldUnknown);return;}
  const uint32_t runtimeActionFlags=AutoRepair|EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AirWaypoints|AntiTheft;
- const bool runtimeActionDemand=(sh->flags&runtimeActionFlags)||sh->magnetronGlobal||sh->magnetronDrop||unitModeOverrides.size()||
+ const bool runtimeActionDemand=(sh->flags&runtimeActionFlags)||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size())||
   sh->missileEnabled||sh->dodgeEnabled||
   sh->minerDefenseEnabled||sh->bombBoardEnabled||sh->loadMode||sh->cooperativeFrameWanted||
   sh->formationPolicy.enabled||sh->moFeatures||sh->runtimeTracking||sh->plannerTracking||
   sh->privateOutMode||sh->keepInputUnlocked||sh->blockTriggerCamera;
  const uint32_t runtimeFrameFlags=EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AntiTheft;
- const bool runtimeFrameDemand=(sh->flags&runtimeFrameFlags)||sh->magnetronGlobal||sh->magnetronDrop||unitModeOverrides.size()||
+ const bool runtimeFrameDemand=(sh->flags&runtimeFrameFlags)||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size())||
   sh->missileEnabled||sh->dodgeEnabled||
   sh->minerDefenseEnabled||sh->bombBoardEnabled||sh->loadMode||sh->cooperativeFrameWanted||
   sh->formationPolicy.enabled||sh->moFeatures||sh->runtimeTracking||sh->plannerTracking;
@@ -2306,7 +2336,7 @@ static void tick(){
  bool selectionPending=sh->selectRequest!=sh->selectAck;bool planPending=sh->planRequest!=sh->planAck;bool cooperativePending=sh->cooperativePlan!=sh->cooperativeAck;bool cmd=sh->request!=sh->ack||selectionPending||planPending||cooperativePending||sh->pointer.request!=sh->pointer.ack;// A message wake observes the current simulation frame; pending work bypasses
  // display cadence. This is not a frame hook and does not advance the game.
  bool frameDue=worldSample.frame!=lastFrame&&
-   (sharedWorldWanted||(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->keepInputUnlocked||sh->blockTriggerCamera||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||sh->superweaponGrant||sh->placementPreview.active||nativePlacementCompletionPending()||snap.techOpen||techPending||techDataPending()||hostFrameCaptureWanted(now)||(sh->moFeatures&7u)||moOrdersPending()||directAirPending()||sh->formationPolicy.enabled||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||unitModeOverrides.size()||sh->dodgeEnabled||dodgeCount||burstCount||sh->missileEnabled||missileHoldCount||nativeCount||unloadCount||queuedUnload.count||sh->runtimeTracking||runtimeCoopPending||loadCalculationPending||repairCalculationPending||loadLedger.count||repairAt<repairCount||manualRepairPending||pendingRepairs.count||entryReservationCount||cooperativeEffectCount||missionObserver.pending()||actorLeaseArbiter.count||ownground::job.pending||(sh->flags&(EjectAssist|AntiTheft))||oreHarvestNeedsWork()||
+   (sharedWorldWanted||(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->keepInputUnlocked||sh->blockTriggerCamera||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||sh->superweaponGrant||sh->placementPreview.active||nativePlacementCompletionPending()||snap.techOpen||techPending||techDataPending()||hostFrameCaptureWanted(now)||(sh->moFeatures&7u)||moOrdersPending()||directAirPending()||sh->formationPolicy.enabled||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size())||sh->dodgeEnabled||dodgeCount||burstCount||sh->missileEnabled||missileHoldCount||nativeCount||unloadCount||queuedUnload.count||sh->runtimeTracking||runtimeCoopPending||loadCalculationPending||repairCalculationPending||loadLedger.count||repairAt<repairCount||manualRepairPending||pendingRepairs.count||entryReservationCount||cooperativeEffectCount||missionObserver.pending()||actorLeaseArbiter.count||ownground::job.pending||(sh->flags&(EjectAssist|AntiTheft))||oreHarvestNeedsWork()||
     runtimeFrameDemand||sh->planRequest!=sh->planAck||sh->cooperativePlan!=sh->cooperativeAck);
  // The native dodge/missile consumers only read Host results in outside
  // placement. Old serials must not keep the dispatcher or full graph hot.
@@ -2392,7 +2422,7 @@ static void tick(){
  const uint32_t hostDemand=sharedWorldWanted?worldFrameServer.demandMask():0u;
  worldDemand|=hostDemand;
  if(sh->dodgeEnabled||dodgeCount)worldDemand|=worldframe::Bullets|worldframe::Combat;
- if(sh->missileEnabled||missileHoldCount||sh->minerDefenseEnabled||minerDefensePending()||sh->magnetronGlobal||sh->magnetronDrop||unitModeOverrides.size()||(sh->flags&(AdvancedInput|MagnetronInput|AircraftSpread|AdvancedEnter|AntiTheft))||nativeCount||runtimeCoopPending||unloadCount||queuedUnload.count)worldDemand|=worldframe::Combat;
+ if(sh->missileEnabled||missileHoldCount||sh->minerDefenseEnabled||minerDefensePending()||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size())||(sh->flags&(AdvancedInput|MagnetronInput|AircraftSpread|AdvancedEnter|AntiTheft))||nativeCount||runtimeCoopPending||unloadCount||queuedUnload.count)worldDemand|=worldframe::Combat;
  if(capturepolicy::passengerGraphNeeded(sh->flags,sh->externalDisplay!=0)||sh->bombBoardEnabled||loadLedger.count||loadCalculationPending||unloadCount||queuedUnload.count||cooperativeEffectCount)worldDemand|=worldframe::Passengers;
  if((sh->flags&AutoOreReturn)||oreHarvestNeedsWork()||sh->minerDefenseEnabled||minerDefensePending())worldDemand|=worldframe::Ore;
  // The full display graph belongs to the separate Host VisualCache. The
@@ -2426,7 +2456,7 @@ static void tick(){
  const bool noCommandWork=!inputEdgeWork&&!cmd&&!resultsDue&&noGraphJobs&&
    !loadCalculationPending&&!ownground::job.pending&&!moOrdersPending()&&!stickyCount&&!burstCount&&
    !sh->bombBoardEnabled&&!formationView.active&&!formationButton&&!formationFollow.cell&&!formationFollow.down&&!formationJobCount&&!directAirPending()&&
-   !sh->runtimeTracking&&!sh->minerDefenseEnabled&&!minerDefensePending()&&!oreHarvestNeedsWork()&&!manualVersions.pausedCount&&!sh->magnetronGlobal&&!sh->magnetronDrop&&!unitModeOverrides.size()&&!sh->dodgeEnabled&&!dodgeCount&&!nativeCount&&
+   !sh->runtimeTracking&&!sh->minerDefenseEnabled&&!minerDefensePending()&&!oreHarvestNeedsWork()&&!manualVersions.pausedCount&&!sh->magnetronGlobal&&!sh->magnetronDrop&&!(unitModeOverrides.size()||unitStanceOverrides.size())&&!sh->dodgeEnabled&&!dodgeCount&&!nativeCount&&
    !sh->missileEnabled&&!missileHoldCount&&!missileSendCount&&!loadLedger.count&&
    !unloadCount&&!queuedUnload.count&&!entryReservationCount&&!cooperativeEffectCount&&
    !runtimeCoopPending&&!sh->cooperativeFrameWanted&&
@@ -2505,7 +2535,7 @@ static void tick(){
  snap.chat=get<bool>(0xA8BC60+25);if(!sh->foreground||snap.chat)runtimeKeys.clear();FEATURE_MEASURE(InputLock, inputLockTick());
  offlineToolPreview(house,frame,now);
  if(worldChange==worldlife::Change::Same&&lastHouse)FEATURE_MEASURE(OreObservation, oreHarvestObserve(lastHouse,frame,now));
- const bool needsIndex=hookpolicy::needsWorldIndex(cmd||inputEdgeWork,(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||moOrdersPending()||directAirPending()||formationView.active||formationButton||formationFollow.cell||formationFollow.down||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||unitModeOverrides.size()||sh->planRequest!=sh->planAck||dodgeIndexNeeded(house,frame,now)||burstCount||sh->missileEnabled||missileHoldCount||missileSendCount||missionObserver.pending()||pendingRepairs.count||actorLeaseArbiter.count||loadLedger.count||loadCalculationPending||repairCalculationPending||manualVersions.pausedCount||oreHarvestNeedsWork()||runtimeCoopPending||sh->cooperativeFrameWanted||(cooperative::valid(sh->cooperativeRequest)&&sh->cooperativeRequest.serial!=runtimeCoopRequest.serial)||nativeCount||unloadCount||queuedUnload.count||repairAt<repairCount||manualRepairPending||ownground::job.pending||entryReservationCount||cooperativeEffectCount||sh->cooperativePlan!=sh->cooperativeAck,
+ const bool needsIndex=hookpolicy::needsWorldIndex(cmd||inputEdgeWork,(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||moOrdersPending()||directAirPending()||formationView.active||formationButton||formationFollow.cell||formationFollow.down||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size())||sh->planRequest!=sh->planAck||dodgeIndexNeeded(house,frame,now)||burstCount||sh->missileEnabled||missileHoldCount||missileSendCount||missionObserver.pending()||pendingRepairs.count||actorLeaseArbiter.count||loadLedger.count||loadCalculationPending||repairCalculationPending||manualVersions.pausedCount||oreHarvestNeedsWork()||runtimeCoopPending||sh->cooperativeFrameWanted||(cooperative::valid(sh->cooperativeRequest)&&sh->cooperativeRequest.serial!=runtimeCoopRequest.serial)||nativeCount||unloadCount||queuedUnload.count||repairAt<repairCount||manualRepairPending||ownground::job.pending||entryReservationCount||cooperativeEffectCount||sh->cooperativePlan!=sh->cooperativeAck,
   sh->flags|sh->plannerTracking|((sh->cooperativePlan!=sh->cooperativeAck)?AutoOreReturn:0),(sh->flags&AutoRepair)&&(!autoWas||DWORD(now-lastAuto)>=clampedRepairInterval(sh->repairMs)));
  const bool deferIndexedWork=needsIndex&&(!FEATURE_MEASURE(UnitIndex, refreshWorldIndex(frame))||!commandRosterReady());
  indexedWorkDeferred=deferIndexedWork;

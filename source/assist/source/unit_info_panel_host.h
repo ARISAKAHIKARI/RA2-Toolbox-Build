@@ -225,9 +225,7 @@ class Panel {
   };
   if(showUnitModes()){
    const wchar_t*labels[]={L"攻击",L"警戒",L"区域警戒",L"无害"};
-   // Advanced stationary attack has no independent selection command yet.
-   // Display the intended slot but do not silently substitute normal Attack.
-   for(int i=0;i<4;++i)modeButton(i,labels[i],unitMode_==i,false,modeReady_&&i!=0);
+   for(int i=0;i<4;++i)modeButton(i,labels[i],unitMode_==i,false,modeReady_);
    my+=panelmetrics::ModePitch;
   }
   if(showMagModes()){
@@ -257,7 +255,7 @@ class Panel {
   if(modeHeight()&&y>=modeTop){
    const auto hit=panelmetrics::modeHit(x,y,bx,modeTop,showUnitModes(),showMagModes());
    if(!right&&modeReady_){
-    if(hit.row==0&&hit.index>0&&unitChanged_)unitChanged_(hit.index);
+    if(hit.row==0&&hit.index>=0&&unitChanged_)unitChanged_(hit.index);
     else if(hit.row==1&&hit.index>=0&&magnetronChanged_)magnetronChanged_(hit.index);
    }
    return; // Gaps/disabled buttons never leak into pagination or grid.

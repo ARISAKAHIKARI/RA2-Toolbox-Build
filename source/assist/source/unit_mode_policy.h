@@ -6,13 +6,18 @@ namespace unitmodes {
 // Runtime-only, never written into a game object or the global preferences.
 // Dense iteration is limited to units with an explicit override; UID lookup
 // stays constant-time. A reused pointer or a changed House/epoch cannot inherit.
-struct Entry {Identity unit{};uint32_t house=0,match=0;int mode=Normal;};
+struct Entry {
+ Identity unit{};uint32_t house=0,match=0;int mode=Normal;
+ // Used only by the separate stance directory; magnetic preferences never
+ // borrow its delivery/temporary-manual-command state.
+ uint32_t manual=0,manualAt=0,queuedAt=0;bool force=false,manualWait=false,waiting=false;
+};
 class Overrides {
  static constexpr unsigned Capacity=8192;
  std::vector<Entry> entries_;
  std::unordered_map<uint32_t,unsigned> indices_;
- unsigned infinite_=0,drop_=0;
- void adjust(int mode,int delta){if(mode==Infinite||mode==Drop||mode==Combined)infinite_=unsigned(int(infinite_)+delta);if(mode==Drop||mode==Combined)drop_=unsigned(int(drop_)+delta);}
+ unsigned counts_[4]{};
+ void adjust(int mode,int delta){counts_[mode]=unsigned(int(counts_[mode])+delta);}
  void eraseAt(unsigned i){
   adjust(entries_[i].mode,-1);indices_.erase(entries_[i].unit.id);
   if(i+1!=entries_.size()){entries_[i]=entries_.back();indices_[entries_[i].unit.id]=i;}
@@ -21,13 +26,16 @@ class Overrides {
 public:
  unsigned size()const{return unsigned(entries_.size());}
  unsigned remaining()const{return Capacity-size();}
- bool hasInfinite()const{return infinite_!=0;}
- bool hasDrop()const{return drop_!=0;}
+ bool hasMode(int mode)const{return validMode(mode)&&counts_[mode]!=0;}
+ bool hasInfinite()const{return hasMode(Infinite)||hasMode(Drop)||hasMode(Combined);}
+ bool hasDrop()const{return hasMode(Drop)||hasMode(Combined);}
+ Entry& at(unsigned i){return entries_[i];}
  const Entry& at(unsigned i)const{return entries_[i];}
  const Entry* find(Identity unit,uint32_t house,uint32_t match)const{
   auto i=indices_.find(unit.id);if(i==indices_.end())return nullptr;
   const auto&e=entries_[i->second];return equal(e.unit,unit)&&e.house==house&&e.match==match?&e:nullptr;
  }
+ Entry* findMutable(Identity unit,uint32_t house,uint32_t match){return const_cast<Entry*>(static_cast<const Overrides&>(*this).find(unit,house,match));}
  int mode(Identity unit,uint32_t house,uint32_t match)const{const auto*e=find(unit,house,match);return e?e->mode:Mixed;}
  bool set(Identity unit,uint32_t house,uint32_t match,int mode){
   if(!unit.id||!unit.pointer||!house||!match||!validMode(mode))return false;
@@ -37,8 +45,12 @@ public:
   indices_[unit.id]=size();entries_.push_back({unit,house,match,mode});adjust(mode,1);return true;
  }
  template<class Valid>void prune(Valid valid){for(unsigned i=0;i<size();)if(!valid(entries_[i]))eraseAt(i);else ++i;}
- void clear(){entries_.clear();indices_.clear();infinite_=drop_=0;}
+ void clear(){entries_.clear();indices_.clear();for(auto&count:counts_)count=0;}
 };
+inline bool stanceIdle(int mission,int queued,bool target,bool destination){
+ return !target&&!destination&&(queued==-1||queued==mission)&&
+  (mission==0||mission==5||mission==11||mission==13||mission==23);
+}
 inline bool infiniteEnabled(int mode,bool global){return mode==Mixed?global:mode==Infinite||mode==Drop||mode==Combined;}
 // Combined uses automatic rotation for tracked toolbox attacks and patrol;
 // native one-shot attacks retain hazard-drop behaviour.

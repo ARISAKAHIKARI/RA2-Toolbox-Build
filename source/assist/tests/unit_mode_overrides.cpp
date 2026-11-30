@@ -23,6 +23,13 @@ int main(){
  assert(modes.set(b,1,1,Normal)&&!modes.hasInfinite()&&!modes.hasDrop());
  assert(displayMode(Mixed,true,false)==Infinite&&displayMode(Normal,true,true)==Normal);
  assert(mergeMode(Infinite,Drop,1)==Mixed&&mergeMode(Mixed,Drop,2)==Mixed);
+ Overrides stances;assert(stances.set(a,1,1,AttackStance)&&stances.set(b,1,1,HarmlessStance));
+ assert(stances.hasMode(AttackStance)&&stances.mode(b,1,1)==HarmlessStance&&modes.mode(b,1,1)==Normal);
+ auto*state=stances.findMutable(a,1,1);assert(state);state->manual=77;state->manualWait=true;
+ assert(stances.mode(a,1,1)==AttackStance&&stances.find(a,1,1)->manual==77);
+ assert(stanceMission(AttackStance)==5&&stanceMission(AreaGuardStance)==11&&stanceMission(HarmlessStance)==23);
+ assert(stanceIdle(5,-1,false,false)&&!stanceIdle(2,-1,false,true)&&!stanceIdle(5,29,false,false)&&!stanceIdle(25,-1,false,false));
+ assert(!stanceIdle(1,-1,true,false)&&nativeStance(5,11)==AreaGuardStance);
  Cohort c,d;assert(c.add(a)&&c.add(b)&&d.add(b)&&d.add(a)&&c.same(d));
  Cohort e;assert(e.add(a)&&e.add({0x30000,103})&&!c.same(e)); // same count, different members
  assert(!d.add(a)&&!d.same(c));

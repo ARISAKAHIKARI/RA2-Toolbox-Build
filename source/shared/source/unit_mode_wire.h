@@ -22,10 +22,14 @@ struct Cohort {
 };
 enum Mode : int32_t { Hidden=-2,Mixed=-1,Normal=0,Infinite=1,Drop=2,Combined=3 };
 inline bool validMode(int mode){return mode>=Normal&&mode<=Combined;}
+enum Stance : int32_t { AttackStance=0,GuardStance=1,AreaGuardStance=2,HarmlessStance=3 };
+inline bool validStance(int stance){return stance>=AttackStance&&stance<=HarmlessStance;}
+inline int stanceMission(int stance){return stance==AreaGuardStance?11:stance==HarmlessStance?23:5;}
+inline int nativeStance(int mission,int queued){const int m=queued>=0?queued:mission;return m==5?GuardStance:m==11?AreaGuardStance:m==23?HarmlessStance:Mixed;}
 inline int mergeMode(int current,int next,int count){return !count?next:current==next?current:Mixed;}
 struct PanelState {
  uint32_t match=0,tick=0,receipt=0;
- int32_t magnetCount=0,commonMagnet=Hidden;
+ int32_t magnetCount=0,commonMagnet=Hidden,stanceCount=0,commonStance=Mixed;
  Cohort selection{};
 };
 }

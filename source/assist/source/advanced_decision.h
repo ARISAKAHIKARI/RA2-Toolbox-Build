@@ -25,6 +25,14 @@
    if(!task.urgent&&task.scanned&&scanHz>0&&uint32_t(w.tick-task.scannedAt)<uint32_t(1000/std::clamp(scanHz,1,60))){task.progress.combat(a.x,a.y,w.frame);return;}
   }
   task.urgent=false;task.scanned=true;task.scannedAt=w.tick;
+  if(task.global&&!best){
+   // Independent Attack stance has no movement anchor. It waits for the
+   // next target rather than returning to a cell from an older manual order.
+   if(task.pendingShot&&w.frame-task.sent<12)return;
+   if(task.attacking||task.pursuit||(!task.stopped&&(a.target||moving)))add(out,{a.id,task.token,0,0,5,0,CombatOrder});
+   else task.stopped=true;
+   return;
+  }
   if(bestReposition&&task.attacking&&task.target==best->id)attackMadeProgress(a,task,w.frame);
   bool minimumStalled=bestReposition&&task.attacking&&task.target==best->id&&w.frame-task.attackProgress>=24;
   bool minimumMove=bestReposition&&!task.attacking&&task.pursuit==best->id;
