@@ -248,6 +248,16 @@ static bool readLiveWorld(uint32_t p,void*out,size_t n){
  return ok;
 }
 static bool read(uint32_t p,void*out,size_t n){return sampleReadDepth?readSealed(p,out,n):readLiveWorld(p,out,n);}
+extern "C" int GuardedReadNativeFields(unsigned,void*,unsigned);
+// Small fields of current native objects, on the admitted game thread.
+// No world graph, no self-RPM, and no promotion of an observation to authority.
+static bool readNativeFields(uint32_t p,void*out,size_t n){
+ if(sampleReadDepth)return readSealed(p,out,n);
+ if(!runtimeDirectActions||!gameentry::active(gameentry::Client::Assist)||n>64)return readLiveWorld(p,out,n);
+ const bool ok=GuardedReadNativeFields(p,out,unsigned(n))!=0;
+ if(runtimeDiag.enabled)runtimeDiag.read(false,ok,n);
+ return ok;
+}
 template<class R,class...Args> static R call(uint32_t address,uint32_t self,Args...args){if(sampleReadDepth){sampleReadComplete=false;return R();}if(!gameentry::active(gameentry::Client::Assist))return R();nativeRosterDirectory.invalidateObservation();return ((R(__thiscall*)(void*,Args...))(uintptr_t)address)((void*)(uintptr_t)self,args...);}
 template<class R,class...Args> static R callFast(uint32_t address,Args...args){
  if(sampleReadDepth){sampleReadComplete=false;return R();}
@@ -368,7 +378,7 @@ static NativePassengerView nativePassengerView(const Vec& infantry,bool checked=
  return nativePassengerDirectory.observe(nativeRosterDirectory.observationEpoch(),
   infantry.items,infantry.count,checked,readLiveWorld,
   [=](uint32_t p,uint32_t&carrier){
-   if(checked)return readLiveWorld(p+0x11C,&carrier,sizeof carrier);
+   if(checked)return readNativeFields(p+0x11C,&carrier,sizeof carrier);
    carrier=get<uint32_t>(p+0x11C);return true;
   });
 }
@@ -377,17 +387,17 @@ static NativePassengerView nativePassengerView(const Vec& infantry,bool checked=
 static bool nativeObservedTypeCapacity(uint32_t type,int&out){
  if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
  return nativeBoardingCapacities.read(nativeRosterDirectory.observationEpoch(),type,out,
-  [](uint32_t t,int&value){return t>=0x10000&&readLiveWorld(t+0x5E0,&value,sizeof value);});
+  [](uint32_t t,int&value){return t>=0x10000&&readNativeFields(t+0x5E0,&value,sizeof value);});
 }
 static bool nativeObservedPassengerSize(uint32_t type,double&out){
  if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
  return nativePassengerSizes.read(nativeRosterDirectory.observationEpoch(),type,out,
-  [](uint32_t t,double&value){return t>=0x10000&&readLiveWorld(t+0x380,&value,sizeof value);});
+  [](uint32_t t,double&value){return t>=0x10000&&readNativeFields(t+0x380,&value,sizeof value);});
 }
 static bool nativeObservedPassengerLimit(uint32_t type,double&out){
  if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
  return nativePassengerLimits.read(nativeRosterDirectory.observationEpoch(),type,out,
-  [](uint32_t t,double&value){return t>=0x10000&&readLiveWorld(t+0x388,&value,sizeof value);});
+  [](uint32_t t,double&value){return t>=0x10000&&readNativeFields(t+0x388,&value,sizeof value);});
 }
 // Pure native collectors share successful roster headers within the same
 // observation. Do not cache malformed headers, and keep sealed sampling and
@@ -538,15 +548,15 @@ static gateway::MissionState observeMissionReceipt(uint32_t id){
  if(indexedFrame!=snap.frame||!commandRosterReady())return {};
  const uint32_t p=worldObjects.byId(id);if(!p)return {};
  uint32_t currentID=0,carrier=0;int mission=-1,queued=-1;
- if(!read(p+0x10,&currentID,sizeof currentID)||currentID!=id)return {};
+ if(!readNativeFields(p+0x10,&currentID,sizeof currentID)||currentID!=id)return {};
  // Native receipt polling can combine the adjacent mission fields. Sealed
  // pages retain the exact original read set; narrow fallback also preserves
  // partial-read handling on the live path.
  int missions[3]{};
- if(runtimeDirectActions&&!sampleReadDepth&&read(p+0xAC,missions,sizeof missions)){
+ if(runtimeDirectActions&&!sampleReadDepth&&readNativeFields(p+0xAC,missions,sizeof missions)){
   mission=missions[0];queued=missions[2];
- }else if(!read(p+0xAC,&mission,sizeof mission)||!read(p+0xB4,&queued,sizeof queued))return {};
- if(!read(p+0x11C,&carrier,sizeof carrier))return {};
+ }else if(!readNativeFields(p+0xAC,&mission,sizeof mission)||!readNativeFields(p+0xB4,&queued,sizeof queued))return {};
+ if(!readNativeFields(p+0x11C,&carrier,sizeof carrier))return {};
  return {true,mission,queued,carrier};
 }
 
@@ -1700,10 +1710,11 @@ static int readSelectionReceipt(commandsampling::SelectionMember* selected){
  Vec v{};
  if(!read(0xA8ECB8,&v,sizeof v)||v.count<0||v.count>commandsampling::SelectionReceipt::Capacity||
     v.count>v.capacity||(v.count&&v.items<0x10000))return -1;
+ uint32_t pointers[commandsampling::SelectionReceipt::Capacity];
+ if(v.count&&!read(v.items,pointers,size_t(v.count)*sizeof(uint32_t)))return -1;
  for(int i=0;i<v.count;++i){
-  uint32_t pointer=0,id=0;
-  if(!read(v.items+uint32_t(i)*4,&pointer,4)||!pointer||
-     !read(pointer+0x10,&id,4)||!id||!manualVersions.trackable(id))return -1;
+  const uint32_t pointer=pointers[i];uint32_t id=0;
+  if(pointer<0x10000||!readNativeFields(pointer+0x10,&id,4)||!id||!manualVersions.trackable(id))return -1;
   selected[i]={pointer,id,manualVersions.get(id)};
  }
  return v.count;

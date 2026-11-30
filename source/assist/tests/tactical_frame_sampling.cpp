@@ -93,6 +93,7 @@ static bool liveRead(uint32_t at,void*out,size_t n){
  std::memcpy(out,memory.data()+at,n);return true;
 }
 static bool readLiveWorld(uint32_t at,void*out,size_t n){return liveRead(at,out,n);}
+static bool readNativeFields(uint32_t at,void*out,size_t n){return read(at,out,n);}
 static bool read(uint32_t at,void*out,size_t n){++readRequests;return sampleReadDepth?readWorldSample(at,out,n):liveRead(at,out,n);}
 template<class T>static T get(uint32_t at){T value{};read(at,&value,sizeof value);return value;}
 template<class T>static void set(uint32_t at,T value){assert(uint64_t(at)+sizeof value<=memory.size());std::memcpy(memory.data()+at,&value,sizeof value);}

@@ -31,6 +31,7 @@ extern "C" int AssistControlWorldEligible(){++routeCalls[6];fault();return 1;}
 // None is invoked by these routing tests; there is no engine/game fixture.
 extern "C" void AssistInvalidateNativeRosterObservation(){assert(false);}
 extern "C" unsigned AssistReadObjectIdentity(unsigned){assert(false);return 0;}
+extern "C" void AssistCopyNativeFields(unsigned,void*,unsigned){assert(false);}
 extern "C" int AssistNativePipAction(unsigned,unsigned){assert(false);return 0;}
 extern "C" int AssistNativePipRestore(){assert(false);return 0;}
 extern "C" void AssistNativePipFailed(){assert(false);}

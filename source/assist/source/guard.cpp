@@ -32,6 +32,19 @@ extern "C" int GuardedReadObjectIdentity(unsigned object,unsigned* id){
   __except(assistguard::noReportAccess(_exception_info())){result=0;}}
  __finally {SetLastError(saved);}return result;
 }
+// A bounded, checked local field read. Do not expose partially copied fields
+// to a caller on source failure; leave native exception policy unchanged.
+extern "C" void AssistCopyNativeFields(unsigned,void*,unsigned);
+extern "C" int GuardedReadNativeFields(unsigned address,void*out,unsigned bytes){
+ if(!out||!bytes||bytes>64||address<0x10000u||address>=0x80000000u-bytes)return 0;
+ const unsigned long saved=GetLastError();int result=0;unsigned char scratch[64];
+ __try {__try {
+  AssistCopyNativeFields(address,scratch,bytes);
+  for(unsigned i=0;i<bytes;++i)static_cast<unsigned char*>(out)[i]=scratch[i];
+  result=1;
+ }__except(assistguard::noReportAccess(_exception_info())){result=0;}}
+ __finally {SetLastError(saved);}return result;
+}
 // A failed native legality query rejects this batch before submission. SEH
 // bounds faults, not side effects of platform/MOD overrides. UI marks this risk.
 extern "C" void AssistInvalidateNativeRosterObservation();
