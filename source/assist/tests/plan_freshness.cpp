@@ -36,6 +36,9 @@ static int admitPlannerOrder(const planner::Order&order,uint32_t,uint32_t source
  if(!slots||!actorFrameArbiter.record(order.unit,order.token,taskarbiter::Owner::Combat))return 0;
  --slots;accepted.push_back(order);return 1;
 }
+// No per-unit overrides in this freshness-only fixture.
+static uint32_t modeFlags(){return sh->flags;}
+static bool modeDropDemand(){return sh->magnetronDrop!=0;}
 #include "../source/runtime_planner_bridge.h"
 
 static void setup(){

@@ -10,6 +10,7 @@
 #include "../source/native_orders.h"
 #include "../source/unload_policy.h"
 #include "../source/unload_admission.h"
+#include "../source/unit_mode_policy.h"
 using namespace assist;
 using DWORD=uint32_t;
 struct Object {uint32_t id=0,owner=1,carrier=0,type=42;int k=1,hp=100,passengers=0,mission=5,queued=-1;bool active=true,limbo=false,onMap=true,allowed=true,deployed=false;uint32_t next=0,head=0;};
@@ -72,6 +73,10 @@ namespace taskarbiter {enum class Owner {Unload};}
 static bool nativeMission(uint32_t,uint32_t,int mission,int,int,int,int,int,taskarbiter::Owner){if(mission!=16)throw std::runtime_error("unexpected mission");++deployments;return true;}
 static void finishUnloadFollowup(const UnloadPassenger&,int){}
 #ifdef USE_PRODUCTION_CARRIER_AND_COMMAND
+// The unload-only fixture starts with no magnetic release episodes or
+// stance overrides. The actual cancellation body still runs unchanged.
+namespace nativebeam {static void forget(uint32_t,uint32_t){}}
+static unitmodes::Overrides unitStanceOverrides;
 static void releaseSticky(uint32_t){}
 static void pauseGlobalMagnetron(uint32_t){}
 static void cancelBurst(uint32_t){}

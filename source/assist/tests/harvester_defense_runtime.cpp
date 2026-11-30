@@ -109,6 +109,10 @@ static void releaseAutoOwner(uint32_t id){++releases;actorLeaseArbiter.manual(id
 extern "C" int GuardedReadObjectIdentity(unsigned p,unsigned*id){assert(!sampleReadDepth);return read(p+0x10,id,4);}
 // Complete helper functions extracted verbatim by the runner, not recoded.
 #include "miner_runtime_extract.h"
+// This fixture exercises the actual spider-defense reader, never a
+// magnetic native height call. Fail loudly if that unrelated boundary runs.
+static bool nativeDependencyReady(uint32_t){assert(false);return false;}
+template<class R,class... Args>static R call(uint32_t,uint32_t,Args...){assert(false);return R{};}
 #include "../source/raw_combat.h"
 #include "../source/harvester_defense_raw.h"
 // Native EventClass delivery is a boundary, not simulated game execution. A

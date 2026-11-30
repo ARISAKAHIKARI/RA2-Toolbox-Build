@@ -90,6 +90,12 @@ static bool advancedTargetInRange(uint32_t,uint32_t){assert(false);return false;
 static int orderIndex(uint32_t){return -1;}
 struct NativeOrder {bool global=false,attacking=false,stopped=false;uint32_t token=0,mode=0,id=0,target=0;int sentFrame=-1;};
 static NativeOrder nativeOrders[1];static int nativeCount=0;
+// Ore-only fixture: never silently accept a magnetic order or mode query
+// for an unrelated unit. The existing real ore admission remains unchanged.
+static bool effectiveGlobalOrder(const NativeOrder&){assert(false);return false;}
+static bool rawMagnetronMayRelease(uint32_t){assert(false);return false;}
+static bool submitMagnetronIdle(uint32_t,uint32_t,bool){assert(false);return false;}
+static uint32_t modeFlags(){return sh->flags;}
 static bool planningRoom(int){return queueOkay;}static bool outgoingRoom(){return queueOkay;}static void consumePlanning(int){}
 enum class OrderAuthority {Local};
 static bool nativeObjectEvent(int,int,uint32_t,OrderAuthority,void*,bool){assert(false);return false;}

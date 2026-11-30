@@ -145,6 +145,12 @@ static void notifyHost(){assert(!sampleReadDepth);++hostNotifies;}
 static void nativeBoundary(){assert(!sampleReadDepth);nativeRosterDirectory.invalidateObservation();++nativeCalls;if(nativeMutation){auto mutation=std::move(nativeMutation);nativeMutation={};mutation();}}
 template<class R,class...Args>static R call(uint32_t address,uint32_t,Args...){nativeBoundary();return R(address!=PickupWalkMethod);}
 static bool nativeExecutableRange(uint32_t address,unsigned){return address==PickupWalkMethod||address==0x578460||address==0x5F5F00;}
+// This fixture has no per-unit mode overrides. Preserve its global settings
+// and the real production collector, including the native-call boundary.
+static uint32_t modeFlags(){return sh->flags;}
+static bool modeDropDemand(){return sh->magnetronDrop!=0;}
+static bool effectiveMagnetronDrop(uint32_t){return modeDropDemand();}
+static bool nativeDependencyReady(uint32_t address){assert(!sampleReadDepth);return address==0x578080;}
 static bool rawMagnetronDrop(uint32_t p,uint32_t q,uint32_t){nativeBoundary();return p&&q;}
 namespace gameentry {enum class Client{Assist};static bool active(Client){++leaseChecks;return leaseAllowed;}}
 static runtimefault::Context faultContext;
