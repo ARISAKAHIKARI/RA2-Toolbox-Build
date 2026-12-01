@@ -24,6 +24,9 @@
    if(a.flags&(BurstFiring|SustainedFire)){task.progress.combat(a.x,a.y,w.frame);return;}
    if(!task.urgent&&task.scanned&&scanHz>0&&uint32_t(w.tick-task.scannedAt)<uint32_t(1000/std::clamp(scanHz,1,60))){task.progress.combat(a.x,a.y,w.frame);return;}
   }
+  // Hold a valid in-range launcher target while native dispatch is active.
+  // Manual commands still cancel the task through the existing revision.
+  if(task.global&&spawnLauncher(a)&&currentReady&&a.target==task.target&&a.mission==1&&!moving){task.progress.combat(a.x,a.y,w.frame);return;}
   task.urgent=false;task.scanned=true;task.scannedAt=w.tick;
   if(task.global&&!best){
    // Independent Attack stance has no movement anchor. It waits for the

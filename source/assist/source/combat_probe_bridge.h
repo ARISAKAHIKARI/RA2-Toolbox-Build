@@ -34,16 +34,20 @@ static int sampledCombatWeaponQuery(CombatProbeBatch&batch,int targetIndex,uint3
 static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false){
  planner::CombatProbe result{};result.target=get<uint32_t>(q+0x10);
  uint32_t weapon=0;int slot=0,close=0,airborne=0;
+ const bool spawnStance=planner::spawnLauncher(actor)&&unitStanceMode(p)==unitmodes::AttackStance;
+ // Native selector owns naval targeting (including DEST primary/secondary).
+ // Never substitute the approximate raw selector for a launcher's stance.
+ if(spawnStance&&(rawOnly||!runtimeDirectActions||sampleReadDepth))return result;
  int status;
- if(batch&&targetIndex>=0&&(rawOnly||!(sh&&sh->nativeCombatQueries)))status=sampledCombatWeaponQuery(*batch,targetIndex,p,q,&weapon,&slot,&close,&airborne);
- else {if(batch)batch->invalidate();status=combatWeaponQuery(p,q,&weapon,&slot,&close,&airborne);}
+ if(!spawnStance&&batch&&targetIndex>=0&&(rawOnly||!(sh&&sh->nativeCombatQueries)))status=sampledCombatWeaponQuery(*batch,targetIndex,p,q,&weapon,&slot,&close,&airborne);
+ else {if(batch)batch->invalidate();status=combatWeaponQuery(p,q,&weapon,&slot,&close,&airborne,spawnStance);}
  if(status<0){result.flags=4;return result;}if(!status)return result;
  planner::Actor source=actor,target=victim;
  source.flags|=planner::FixedWeapon;source.weapons[0]=rawWeaponInfo(weapon,true);
  if(airborne)target.flags|=planner::Airborne;else target.flags&=~planner::Airborne;
  if(!planner::compatibleTarget(source,target,false))return result;
  result.slot=slot;result.effectiveness=source.weapons[0].effectiveness[target.armor];
- if(close){result.flags=planner::InWeaponRange|planner::InAcquisitionRange;return result;}
+ if(close||(spawnStance&&planner::unlimitedSpawnRange(source.weapons[0]))){result.flags=planner::InWeaponRange|planner::InAcquisitionRange;return result;}
  int64_t dx=int64_t(get<int>(p+0x9C))-get<int>(q+0x9C),dy=int64_t(get<int>(p+0xA0))-get<int>(q+0xA0);
  if(dx>=-1048576&&dx<=1048576&&dy>=-1048576&&dy<=1048576){
   const auto&weapon=source.weapons[0];int64_t dz=(source.flags&planner::Airborne)?0:int64_t(source.z)-target.z;
@@ -76,6 +80,7 @@ static void collectCombatProbes(planner::World&w,bool rawOnly=false){
   if(!(a.flags&planner::Own)||a.flags&(planner::Disabled|planner::Transported|planner::Limbo|planner::OffMap|planner::Manipulated))continue;
   uint32_t p=worldByID(a.id);int order=p?orderIndex(p):-1;
   if(order<0||nativeOrders[order].mode!=planner::OrdinaryMove||burstOwns(a.id)||dodgeOwns(a.id))continue;
+  if(rawOnly&&planner::spawnLauncher(a)&&unitStanceMode(p)==unitmodes::AttackStance)continue;
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount+enemies>planner::MaxCombatProbes)break;
   ++sources;const int first=w.combatCount;bool faulted=false;
   for(int at=0;at<enemies;++at){const int n=enemyIndices[at];const auto&t=w.actors[n];++queries;uint32_t q=worldByID(t.id);if(!q)continue;

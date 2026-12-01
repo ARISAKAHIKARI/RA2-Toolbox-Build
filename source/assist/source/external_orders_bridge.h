@@ -297,7 +297,10 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   }
  }
  for(int i=0;i<nativeCount&&w.intentCount<planner::MaxIntents;++i){const auto&o=nativeOrders[i];w.intents[w.intentCount++]={o.id,o.cell,o.token,o.mode,uint32_t(o.global)};}
+ // Launcher stance requires the original weapon selector even when the
+ // general experimental query option is off. Defer the pass beyond capture.
  queryCombat=allowNativeRead&&advanced&&sh->nativeCombatQueries;
+ if(allowNativeRead&&advanced&&!queryCombat)for(int n=0;n<w.count;++n){const auto&a=w.actors[n];if((a.flags&planner::Own)&&planner::spawnLauncher(a)&&unitStanceMode(a.sourcePointer)==unitmodes::AttackStance){queryCombat=true;break;}}
  if(advanced&&!queryCombat)collectCombatProbes(w,true);
  if((!native&&!sampleReadComplete)||(defenseProven&&(native?sh->featureConfigSeq!=defenseRevision:!antiTheftSourceCurrent(defenseSource,defenseRevision)))){
   // An incomplete observation must neither replace a valid input nor poison

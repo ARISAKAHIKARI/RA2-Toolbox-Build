@@ -35,7 +35,9 @@ static int rawWeaponSlots(uint32_t p,uint32_t type,int(&slots)[2]){
 static planner::Weapon rawWeaponFresh(uint32_t weapon){
  planner::Weapon info{};if(weapon<0x10000||get<bool>(weapon+0x136))return info;
  info.range=get<int>(weapon+0xB4);info.minimum=get<int>(weapon+0xB8);
- if(info.range<=0||info.range>=65536||info.minimum<0||info.minimum>info.range)return {};
+ // Retail WeaponTypeClass::Spawner is five bytes before NeverUse.
+ if(get<bool>(weapon+0x131))info.flags|=planner::SpawnerWeapon;
+ if(!planner::validWeaponRange(info))return {};
  uint32_t projectile=get<uint32_t>(weapon+0xA0),warhead=get<uint32_t>(weapon+0xAC);if(projectile<0x10000||warhead<0x10000)return {};
  if(get<bool>(projectile+0x2A4))info.flags|=planner::AirWeapon;if(get<bool>(projectile+0x2A5))info.flags|=planner::GroundWeapon;
  if(get<int>(weapon+0xA4)<0)info.flags|=planner::HealingWeapon;
