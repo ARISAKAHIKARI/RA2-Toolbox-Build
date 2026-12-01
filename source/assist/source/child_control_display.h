@@ -43,13 +43,16 @@ static void order(const pointerinput::Mailbox&b,int frame){
 }
 static bool read(uint32_t at,void*out,size_t bytes){return nf::range(at,bytes)&&externalReader.readFresh(at,out,bytes);}
 struct Assets {
- uint32_t process=0,epoch=0;bool ready=false;
+ uint32_t process=0,epoch=0;bool ready=false;DWORD attemptedAt=0;bool attempted=false;
  external::voxel::Image backgrounds[2],fills[3];
  Raster bars[2][3][18];
  void clear(){*this={};}
  bool prepare(uint32_t p,uint32_t m){
   if(process!=p||epoch!=m){clear();process=p;epoch=m;}
   if(ready)return true;
+  const DWORD now=GetTickCount();
+  if(attempted&&DWORD(now-attemptedAt)<250)return false;
+  attempted=true;attemptedAt=now;
   uint32_t border=0,pips=0,convert=0,table=0,bpp=0;int shades=0;
   std::array<int,6> fmt{};
   if(!read(0xAC1478,&border,4)||!read(0xAC147C,&pips,4)||!read(0x87F6C4,&convert,4)||
@@ -134,7 +137,7 @@ static Drawing drawing(const nativeviewhost::Transform&transform){
  }
  if(selected.empty())return out;
  sample(GetTickCount());
- if(!art.prepare(pid,epoch))return out;
+ const bool barsReady=art.prepare(pid,epoch);
  auto rect=transform.active?transform.physical:nativeviewportprojection::Rect{nativeRect[0],nativeRect[1],nativeRect[2],nativeRect[3]};
  if(!nativeviewportprojection::valid(rect))return out;
  out.clip={rect.x,rect.y,rect.w,rect.h};
@@ -151,11 +154,13 @@ static Drawing drawing(const nativeviewhost::Transform&transform){
   int x=0,y=0;if(!external::project(projection,a.x,a.y,a.z,x,y))continue;
   const double ratio=double(a.hp)/a.strength;const int max=a.kind==1?8:17;
   const int filled=std::clamp(int(std::min(1.,ratio)*max),1,max),color=ratio<=red?2:ratio<=yellow?1:0;
+  if(barsReady){
   const auto&r=art.bar(a.kind==1,color,filled);
   if(r.pixels){
    const int l=rect.x+int(std::floor((x+r.x)*sx)),t=rect.y+int(std::floor((y+a.delta+r.y)*sy));
    const int rr=rect.x+int(std::ceil((x+r.x+r.w)*sx)),bb=rect.y+int(std::ceil((y+a.delta+r.y+r.h)*sy));
    if(nf::intersect({l,t,rr-l,bb-t},{rect.x,rect.y,rect.w,rect.h}).valid())out.bars.push_back({l,t,rr-l,bb-t,r.w,r.h,r.pixels});
+  }
   }
   if(endpoint&&std::find(ordered.begin(),ordered.end(),a.ref.id)!=ordered.end()){
    double x0=x*sx,y0=y*sy,x1=tx*sx,y1=ty*sy;
