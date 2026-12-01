@@ -49,11 +49,14 @@ class DisplayWorker {
     idleAt=now;waitMs=25;
     if(!capture)capture=std::make_unique<DisplayCapture>();
     writer.readDisplayRequests(boundary,requests);
+    writer.announceDisplayCapture(boundary,profile);
     const auto*frame=capture->capture(boundary,profile,requests,readLocal,[]{return GetTickCount();},current);
-    if(frame&&current()&&writer.observes(frame->key)&&
-       uint32_t(GetTickCount()-frame->key.tick)<=150)
-     writer.publish(*frame,[&]{return current()&&writer.observes(frame->key)&&writer.displayDemandMask();});
-    if(!frame)waitMs=50; // bounded backoff on incomplete or expensive worlds
+    const bool published=frame&&current()&&writer.observes(frame->key)&&
+       uint32_t(GetTickCount()-frame->key.tick)<=150&&
+       writer.publish(*frame,[&]{return current()&&writer.observes(frame->key)&&writer.displayDemandMask();});
+    // On failure release Host immediately; on success the bounded lease
+    // bridges the race between Host acquisition and the slot publication.
+    if(!published){writer.clearDisplayCapture();waitMs=50;}
    }
    writer.disconnect();
   }
