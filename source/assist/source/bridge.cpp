@@ -64,7 +64,7 @@ extern "C" __declspec(dllexport) const uint32_t AssistProtocolInfo[2]={Version,s
 extern "C" __declspec(dllexport) const MappingPrefixValue AssistMappingPrefix{};
 static Shared*sh;static HANDLE mapping;static bool checked,good,fault;static DWORD last,slow;static uint32_t lastHouse,match,pendingAck;static int lastFrame;
 static sessionepoch::Tracker sessionTracker;static Snapshot snap;
-static unitmodes::Overrides unitModeOverrides,unitStanceOverrides,unitASWOverrides;
+static unitmodes::Overrides unitModeOverrides,unitStanceOverrides,unitASWOverrides,unitDolphinOverrides;
 static bool nativeMagnetronPending();
 static bool enabledPanelMagnetron(){return (sh->magnetronGlobal&&unitModeOverrides.hasMode(unitmodes::Infinite))||(sh->magnetronDrop&&unitModeOverrides.hasMode(unitmodes::Drop))||(sh->magnetronGlobal&&sh->magnetronDrop&&unitModeOverrides.hasMode(unitmodes::Combined));}
 static uint32_t modeFlags(){return sh->flags|(enabledPanelMagnetron()?uint32_t(MagnetronInput|NativeOrders):0u)|
@@ -1719,6 +1719,12 @@ static int readSelectionReceipt(commandsampling::SelectionMember* selected){
  }
  return v.count;
 }
+static bool rawDolphinUnit(uint32_t p){
+ if(kind(p)!=2)return false;const auto type=typeOf(p,2);char id[24]{};
+ if(!type||!read(type+0x24,id,23)||strcmp(id,"DLPH"))return false;
+ const auto weapon=rawWeapon(type,get<float>(p+0x150),0);uint8_t sonic=0;
+ return weapon>=0x10000&&read(weapon+0x130,&sonic,1)&&sonic!=0;
+}
 static unitmodes::PanelState captureUnitPanelState(DWORD now){
  unitmodes::PanelState state{};
  if(!sh||!sh->unitPanelWanted||!simulationReady()||snap.chat)return state;
@@ -1734,12 +1740,13 @@ static unitmodes::PanelState captureUnitPanelState(DWORD now){
    const int stance=unitmodes::stanceAllowed(saved,(sh->flags&AdvancedInput)!=0)?saved:unitmodes::nativeStance(get<int>(p+0xAC),get<int>(p+0xB4));
    state.commonStance=unitmodes::mergeMode(state.commonStance,stance,state.stanceCount++);
   }
+  if(rawDolphinUnit(p)){const int saved=unitDolphinOverrides.mode({p,m.id},lastHouse,match);state.commonDolphin=unitmodes::mergeMode(state.commonDolphin,unitmodes::gatedSpecial(saved,featureavailability::DolphinPierce&&sh->dolphinPierce),state.dolphinCount++);}
   if(rawASWUnit(p)){const int saved=unitASWOverrides.mode({p,m.id},lastHouse,match);state.commonASW=unitmodes::mergeMode(state.commonASW,unitmodes::gatedSpecial(saved,sh->longRangeASW!=0,true),state.aswCount++);}
   if(!rawMagnetron(p)&&!rawMagnetron(p,featuretypes::MagnetronDrop))continue;
   const int mode=unitmodes::displayMode(unitmodes::gatedMagnetron(unitModeOverrides.mode({p,m.id},lastHouse,match),sh->magnetronGlobal!=0,sh->magnetronDrop!=0),sh->magnetronGlobal!=0,sh->magnetronDrop!=0);
   state.commonMagnet=unitmodes::mergeMode(state.commonMagnet,mode,state.magnetCount++);
  }
- if(!state.magnetCount&&!state.stanceCount&&!state.aswCount)return state;
+ if(!state.magnetCount&&!state.stanceCount&&!state.aswCount&&!state.dolphinCount)return state;
  state.match=match;state.tick=now;state.receipt=selectionReceipt.capture(members,count);return state;
 }
 static int setPanelMagnetron(uint32_t house,int mode){
@@ -1764,20 +1771,23 @@ static int setPanelMagnetron(uint32_t house,int mode){
  ++inputSerial;planningFrame=-1;
  return int(used);
 }
-static int setPanelASW(uint32_t house,int mode){
- if(!unitmodes::specialAllowed(mode,sh->longRangeASW!=0)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
+static int setPanelASW(uint32_t house,int mode,bool dolphin=false){
+ auto&overrides=dolphin?unitDolphinOverrides:unitASWOverrides;
+ const bool enabled=dolphin?(featureavailability::DolphinPierce&&sh->dolphinPierce):sh->longRangeASW!=0;
+ if(!unitmodes::specialAllowed(mode,enabled)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
  commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
  const int count=readSelectionReceipt(members);if(count<=0||!selectionReceipt.matches(members,count))return CommandSelectionChanged;
  unsigned eligible[commandsampling::SelectionReceipt::Capacity]{},used=0,missing=0;
  for(int i=0;i<count;++i){const auto&m=members[i];const auto p=m.pointer;
   if(!worldObjects.contains(p)||worldByID(m.id)!=p||!own(p,house)||!live(p))return CommandSelectionChanged;
-  if(!rawASWUnit(p))continue;
-  if(!unitASWOverrides.find({p,m.id},house,match))++missing;eligible[used++]=unsigned(i);
+  if(dolphin?!rawDolphinUnit(p):!rawASWUnit(p))continue;
+  if(!overrides.find({p,m.id},house,match))++missing;eligible[used++]=unsigned(i);
  }
- if(missing>unitASWOverrides.remaining())return -42;
+ if(missing>overrides.remaining())return -42;
  for(unsigned i=0;i<used;++i){const auto&m=members[eligible[i]];
-  if(!unitASWOverrides.set({m.pointer,m.id},house,match,mode))return -42;
-  const int index=orderIndex(m.pointer);if(index>=0&&nativeOrders[index].global)removeOrder(index);
+  if(!overrides.set({m.pointer,m.id},house,match,mode))return -42;
+  // Sonic policy changes must not cancel the selected attack/patrol task.
+  if(!dolphin){const int index=orderIndex(m.pointer);if(index>=0&&nativeOrders[index].global)removeOrder(index);}
  }
  ++inputSerial;planningFrame=-1;return int(used);
 }
@@ -1834,7 +1844,7 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
  const bool candidateOnly=sample!=commandsampling::Sample::Exact;
  int result=1,n=0;
  if(sh->requestMatch!=match||DWORD(now-sh->requestTick)>3500){result=-7;}
- else if((c==AttackOwnGround||c==SetPanelMagnetron||c==SetPanelStance||c==SetPanelASW)&&DWORD(now-sh->requestTick)>150){result=-7;}
+ else if((c==AttackOwnGround||c==SetPanelMagnetron||c==SetPanelStance||c==SetPanelASW||c==SetPanelDolphin)&&DWORD(now-sh->requestTick)>150){result=-7;}
  else if((enhancementChangedCatalogue||sh->requestTypeHash)&&typeIndexedCommand(c,arg)&&sh->requestTypeHash!=typeListHash(snap.types,snap.typeCount)){result=-7;}
  else if(get<bool>(0xA8BC60+25)){result=-8;}
  else if(commandsampling::selectionBound(c)&&sh->requestToken&&!selectionReceiptMatches(sh->requestToken)){
@@ -1856,7 +1866,7 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
  }
  else if(c==SetPanelMagnetron){n=setPanelMagnetron(house,arg);if(n<0){result=n;n=0;}}
  else if(c==SetPanelStance){n=setPanelStance(house,arg);if(n<0){result=n;n=0;}}
- else if(c==SetPanelASW){n=setPanelASW(house,arg);if(n<0){result=n;n=0;}}
+ else if(c==SetPanelASW||c==SetPanelDolphin){n=setPanelASW(house,arg,c==SetPanelDolphin);if(n<0){result=n;n=0;}}
  else if(c==StickyGuard){n=stickyCommand(house);if(n<0){result=n;n=0;}}
  else if(c==AttackOwnGround||selectedmode::index(c)>=0){
   if(ownground::job.pending)result=-6;

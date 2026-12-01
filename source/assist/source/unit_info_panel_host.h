@@ -58,14 +58,16 @@ class Panel {
  int page_=0,focused_=-1,width_=390,height_=40;
  int magnetronMode_=unitmodes::Hidden;void(*magnetronChanged_)(int)=nullptr;
  int aswMode_=unitmodes::Hidden;void(*aswChanged_)(int)=nullptr;
+ int dolphinMode_=unitmodes::Hidden;void(*dolphinChanged_)(int)=nullptr;
  int unitMode_=-1;void(*unitChanged_)(int)=nullptr;
  bool modeRoom_=false,modeReady_=false;
- bool attackEnabled_=false,infiniteEnabled_=false,dropEnabled_=false,aswEnabled_=false;
- bool buttonAllowed(int row,int mode)const{return row==0?unitmodes::stanceAllowed(mode,attackEnabled_):row==1?unitmodes::magnetronAllowed(mode,infiniteEnabled_,dropEnabled_):row==2?unitmodes::specialAllowed(mode,aswEnabled_):false;}
+ bool attackEnabled_=false,infiniteEnabled_=false,dropEnabled_=false,aswEnabled_=false,dolphinEnabled_=false;
+ bool buttonAllowed(int row,int mode)const{return row==0?unitmodes::stanceAllowed(mode,attackEnabled_):row==1?unitmodes::magnetronAllowed(mode,infiniteEnabled_,dropEnabled_):row==2?unitmodes::specialAllowed(mode,aswEnabled_):row==3?unitmodes::specialAllowed(mode,dolphinEnabled_):false;}
  bool showUnitModes()const{return modeRoom_&&unitChanged_&&panelmetrics::groundModes(model_);}
  bool showMagModes()const{return modeRoom_&&magnetronMode_>=unitmodes::Mixed&&magnetronChanged_;}
  bool showASWModes()const{return modeRoom_&&aswMode_>=unitmodes::Mixed&&aswChanged_;}
- int modeHeight()const{return panelmetrics::modeHeight(showUnitModes(),showMagModes(),showASWModes());}
+ bool showDolphinModes()const{return modeRoom_&&dolphinMode_>=unitmodes::Mixed&&dolphinChanged_;}
+ int modeHeight()const{return panelmetrics::modeHeight(showUnitModes(),showMagModes(),showASWModes(),showDolphinModes());}
  static constexpr int Header=38,Footer=30;
  static std::wstring name(const std::array<uint16_t,40>&src){
   std::wstring value;for(uint16_t c:src){if(!c)break;if(c>=32)value.push_back(wchar_t(c));}
@@ -237,7 +239,8 @@ class Panel {
    for(int i=0;i<4;++i)modeButton(i,labels[i],magnetronMode_==i&&buttonAllowed(1,i),true,modeReady_&&buttonAllowed(1,i));
    my+=panelmetrics::ModePitch;
   }
-  if(showASWModes()){const wchar_t*labels[]={L"正常",L"远距反潜"};for(int i=0;i<2;++i)modeButton(i,labels[i],aswMode_==i&&buttonAllowed(2,i),true,modeReady_&&buttonAllowed(2,i));}
+  if(showASWModes()){const wchar_t*labels[]={L"正常",L"远距反潜"};for(int i=0;i<2;++i)modeButton(i,labels[i],aswMode_==i&&buttonAllowed(2,i),true,modeReady_&&buttonAllowed(2,i));my+=panelmetrics::ModePitch;}
+  if(showDolphinModes()){const wchar_t*labels[]={L"正常",L"自动穿刺"};for(int i=0;i<2;++i)modeButton(i,labels[i],dolphinMode_==i&&buttonAllowed(3,i),true,modeReady_&&buttonAllowed(3,i));}
  }
  void invalidate(){
   paintBuffer_.valid=false;
@@ -259,11 +262,12 @@ class Panel {
   int footer=by+gh+2;
   const int modeTop=footer+(pages()>1?22:0);
   if(modeHeight()&&y>=modeTop){
-   const auto hit=panelmetrics::modeHit(x,y,bx,modeTop,showUnitModes(),showMagModes(),showASWModes());
+   const auto hit=panelmetrics::modeHit(x,y,bx,modeTop,showUnitModes(),showMagModes(),showASWModes(),showDolphinModes());
    if(!right&&modeReady_&&buttonAllowed(hit.row,hit.index)){
     if(hit.row==0&&hit.index>=0&&unitChanged_)unitChanged_(hit.index);
     else if(hit.row==1&&hit.index>=0&&magnetronChanged_)magnetronChanged_(hit.index);
     else if(hit.row==2&&hit.index>=0&&aswChanged_)aswChanged_(hit.index);
+    else if(hit.row==3&&hit.index>=0&&dolphinChanged_)dolphinChanged_(hit.index);
    }
    return; // Gaps/disabled buttons never leak into pagination or grid.
   }
@@ -344,11 +348,12 @@ class Panel {
   return true;
  }
 public:
- void modePermissions(bool attack,bool infinite,bool drop,bool asw){if(attackEnabled_!=attack||infiniteEnabled_!=infinite||dropEnabled_!=drop||aswEnabled_!=asw){attackEnabled_=attack;infiniteEnabled_=infinite;dropEnabled_=drop;aswEnabled_=asw;invalidate();}}
+ void modePermissions(bool attack,bool infinite,bool drop,bool asw,bool dolphin=false){if(attackEnabled_!=attack||infiniteEnabled_!=infinite||dropEnabled_!=drop||aswEnabled_!=asw||dolphinEnabled_!=dolphin){attackEnabled_=attack;infiniteEnabled_=infinite;dropEnabled_=drop;aswEnabled_=asw;dolphinEnabled_=dolphin;invalidate();}}
  void unitMode(int mode,void(*changed)(int)){
   const bool change=unitMode_!=mode||unitChanged_!=changed;unitMode_=mode;unitChanged_=changed;
   if(change)invalidate();
  }
+ void dolphinMode(int mode,void(*changed)(int)){const bool dirty=mode!=dolphinMode_||changed!=dolphinChanged_;dolphinMode_=mode;dolphinChanged_=changed;if(dirty)invalidate();}
  void aswMode(int mode,void(*changed)(int)){const bool dirty=mode!=aswMode_||changed!=aswChanged_;aswMode_=mode;aswChanged_=changed;if(dirty)invalidate();}
  void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,int(unitmodes::Hidden),int(unitmodes::Combined));if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
  template<class Read,class Resolve>void refreshCameos(

@@ -346,7 +346,7 @@ static void syncAdditional(){
  shared->networkHousePreserve=extra.networkHouseRequested();shared->nativeSellCursor=extra.nativeSellCursor;
  // Do not publish a command-interception request, even from stale UI settings.
  shared->nativeMegaGateway=0;shared->privateOutMode=0;
- shared->longRangeASW=extra.longRangeASW;
+ shared->longRangeASW=extra.longRangeASW;shared->dolphinPierce=extra.dolphinPierce;
  shared->nativeCombatQueries=extra.nativeCombatQueries;
  shared->controlCommandOwner=extra.commandOwnerRequested();
  InterlockedIncrement(&shared->formationPolicySeq);shared->formationPolicy.enabled=extra.formationEnabled;shared->formationPolicy.hold=extra.formationHold;shared->formationPolicy.mouse=extra.formationMouse;memcpy(shared->formationPolicy.keys,extra.formationKeys,sizeof extra.formationKeys);MemoryBarrier();InterlockedIncrement(&shared->formationPolicySeq);

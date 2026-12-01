@@ -38,5 +38,6 @@ struct PanelState {
  int32_t magnetCount=0,commonMagnet=Hidden,stanceCount=0,commonStance=Mixed;
  Cohort selection{};
  int32_t aswCount=0,commonASW=Hidden;
+ int32_t dolphinCount=0,commonDolphin=Hidden;
 };
 }

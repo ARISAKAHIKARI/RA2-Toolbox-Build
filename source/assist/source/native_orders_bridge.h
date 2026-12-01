@@ -227,7 +227,7 @@ static void nativeMagnetronRotation(uint32_t p,uint32_t house){
  // injecting an Attack MegaMission that would erase retained AttackMove.
  submitMagnetronIdle(house,id,true);
 }
-static void clearNativeOrders(bool retireHooks){nativebeam::clear();unitModeOverrides.clear();unitStanceOverrides.clear();unitASWOverrides.clear();panelMagnetronScan.reset();panelStanceScan.reset();queuedUnload.clear();globalMagnetronPauseCount=0;globalMagnetronPauseOverflow=-1;globalMagnetronPauseIndex.clear();nativeCount=nativeCursor=unloadCount=unloadCursor=recentPassengerCount=frozenUnloadCount=0;nativeFrame=-1;lastUnloadHistoryTick=0;advancedObjects.clear();snap.advancedUnits=snap.unloadPending=0;if(retireHooks)restoreNativeHooks();resetUnloadCalculation();}
+static void clearNativeOrders(bool retireHooks){nativebeam::clear();unitModeOverrides.clear();unitStanceOverrides.clear();unitASWOverrides.clear();unitDolphinOverrides.clear();panelMagnetronScan.reset();panelStanceScan.reset();queuedUnload.clear();globalMagnetronPauseCount=0;globalMagnetronPauseOverflow=-1;globalMagnetronPauseIndex.clear();nativeCount=nativeCursor=unloadCount=unloadCursor=recentPassengerCount=frozenUnloadCount=0;nativeFrame=-1;lastUnloadHistoryTick=0;advancedObjects.clear();snap.advancedUnits=snap.unloadPending=0;if(retireHooks)restoreNativeHooks();resetUnloadCalculation();}
 static bool nativeMember(uint32_t p){return worldObjects.contains(p);}
 static bool nativeReady(){return simulationReady()&&sh->foreground&&!get<bool>(0xA8BC60+25);}
 
@@ -1012,6 +1012,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
  pruneMagnetronPauses(frame); // drop is independently enabled, even without NativeOrders
  unitModeOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&worldByID(e.unit.id)==e.unit.pointer&&own(e.unit.pointer,house)&&live(e.unit.pointer);});
  unitASWOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&worldByID(e.unit.id)==e.unit.pointer&&own(e.unit.pointer,house)&&live(e.unit.pointer);});
+ unitDolphinOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&worldByID(e.unit.id)==e.unit.pointer&&own(e.unit.pointer,house)&&live(e.unit.pointer);});
  // Explicit directories are small in normal play; prune stance identities on
  // a wall-time cadence rather than repeating the entire list at high FPS.
  static DWORD lastStancePrune=0;const DWORD stanceNow=sampleClock(sh);

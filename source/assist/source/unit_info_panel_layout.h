@@ -13,16 +13,17 @@ inline constexpr int ModeW=52,ModeH=22,ModeGap=2,ModePitch=ModeH+ModeGap;
 inline constexpr int ModeWidth=4*ModeW+3*ModeGap;
 inline constexpr int ModeRowsWidth=30+ModeWidth+2;
 struct ModeButton {int row=-1,index=-1;};
-inline ModeButton modeHit(int x,int y,int left,int top,bool unit,bool magnetron,bool asw=false){
+inline ModeButton modeHit(int x,int y,int left,int top,bool unit,bool magnetron,bool asw=false,bool dolphin=false){
  const int dx=x-left,dy=y-top;if(dx<0||dy<0)return {};
  const int row=dy/ModePitch,index=dx/(ModeW+ModeGap);
  if(dx%(ModeW+ModeGap)>=ModeW||dy%ModePitch>=ModeH)return {};
  if(unit&&row==0&&index<4)return {0,index};
  if(magnetron&&row==int(unit)&&index<4)return {1,index};
  if(asw&&row==int(unit)+int(magnetron)&&index<2)return {2,index};
+ if(dolphin&&row==int(unit)+int(magnetron)+int(asw)&&index<2)return {3,index};
  return {};
 }
-inline int modeHeight(bool unit,bool magnetron,bool asw=false){return ModePitch*(int(unit)+int(magnetron)+int(asw));}
+inline int modeHeight(bool unit,bool magnetron,bool asw=false,bool dolphin=false){return ModePitch*(int(unit)+int(magnetron)+int(asw)+int(dolphin));}
 inline bool groundModes(const external::unitpanel::Model&m){
  if(!m.selected||!m.groupCount||m.groupsTruncated)return false;
  for(int i=0;i<m.groupCount;++i)if(m.groups[i].kind!=1&&m.groups[i].kind!=2)return false;
