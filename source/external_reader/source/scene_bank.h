@@ -6,7 +6,8 @@ namespace external { namespace radar {
 // a serial counter. DisplayCapture may also restart its counter after idle.
 struct SceneObservationOrder {
  uint32_t serial=0,tick=0;uint64_t visual=0;bool display=false;
- explicit SceneObservationOrder(const worldframe::Token&token={}){
+ SceneObservationOrder()=default;
+ explicit SceneObservationOrder(const worldframe::Token&token){
   if(token){serial=token->key.serial;tick=token->visualTick?token->visualTick:token->key.tick;
    visual=token->visualSerial;display=worldframe::displayGraphSource(token->key);}
  }
