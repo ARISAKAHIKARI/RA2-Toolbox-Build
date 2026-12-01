@@ -16,10 +16,10 @@ class ReadLease {
 public:
  static constexpr uint32_t Grace=120;
  void reset(){valid_=false;}
- State inspect(const Context&context,bool eligible,bool displayReadable,bool battlefieldVisible,bool frameReady,uint32_t now){
+ State inspect(const Context&context,bool eligible,bool displayReadable,bool battlefieldVisible,bool frameReady,uint32_t now,uint32_t grace=Grace){
   if(!eligible||!context.valid()||(displayReadable&&!battlefieldVisible)){reset();return State::Hidden;}
   if(displayReadable&&battlefieldVisible&&frameReady){context_=context;tick_=now;valid_=true;return State::Ready;}
-  if(valid_&&context_==context&&uint32_t(now-tick_)<Grace)return State::Hold;
+  if(valid_&&context_==context&&uint32_t(now-tick_)<grace)return State::Hold;
   reset();return State::Hidden;
  }
 };

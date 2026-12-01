@@ -977,8 +977,11 @@ static void panelStanceTick(uint32_t house,int frame){
    const auto&o=nativeOrders[existing];
    if(!o.global||o.attacking||!idle||e.mode==unitmodes::AttackStance)continue;
   }
-  if(!e.force&&(!idle||nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)))continue;
-  if(mission!=desired||!idle){
+  // A stationary original auto-attack is not a new player command. Keep
+  // the explicit Attack stance eligible for enrollment after its Guard handoff.
+  const bool stationaryAttack=e.mode==unitmodes::AttackStance&&mission==1&&(queued==-1||queued==1)&&!get<uint32_t>(p+0x5A4)&&!e.force;
+  if(!e.force&&((!idle&&!stationaryAttack)||nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)))continue;
+  if(!stationaryAttack&&(mission!=desired||!idle)){
    if(submitted>=8||!outgoingRoom())continue;
    if(nativeMission(house,id,desired,0,0,0,0,0,taskarbiter::Owner::Generic)){
     ++submitted;e.force=false;e.waiting=true;e.queuedAt=now;

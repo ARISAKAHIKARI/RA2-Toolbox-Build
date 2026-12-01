@@ -2,7 +2,7 @@
 #include "native_viewport_host.h"
 namespace airway {
 struct Point {uint32_t cell=0;int z=0;};
-struct Job {uint32_t id=0,pointer=0,token=0,match=0;std::deque<Point> points;int stage=0,attempts=0,x=0,y=0,z=0,previousX=0,previousY=0;bool selected=false,observedMove=false,previousValid=false;DWORD sent=0,progress=0,firstIssued=0;int64_t nearest=INT64_MAX;};
+struct Job {uint32_t id=0,pointer=0,token=0,match=0;std::deque<Point> points;int stage=0,attempts=0,x=0,y=0,z=0,previousX=0,previousY=0;bool selected=false,observedMove=false,previousValid=false,positionKnown=false;DWORD sent=0,progress=0,firstIssued=0;int64_t nearest=INT64_MAX;};
 struct Line {int x,y,tx,ty;int kind=0;};
 static std::vector<Job> jobs;static size_t cursor=0;static bool ended=false;static DWORD sampled=0;
 static bool native(){return airpathpolicy::native(snap.session,extra.nativeAirWaypoints&&!extra.airPathKey,extra.nativeAirNetwork);}
@@ -102,7 +102,7 @@ static void service(){
   // command identity checks below deliberately remain current live reads.
   bool selected=false;const auto state=currentAircraft(j,&selected);if(state==AircraftState::Unknown)continue;
   if(state==AircraftState::Retired){uint32_t id=j.id;cancel(id);continue;}
-  j.x=sample.x;j.y=sample.y;j.z=sample.z;j.selected=selected;
+  j.x=sample.x;j.y=sample.y;j.z=sample.z;j.selected=selected;j.positionKnown=true;
   int mission=sample.mission;
   // Native automatic acquisition/return-to-base is not a player's cancel.
   // Explicit right-click/attack/stop is handled by manual() and token checks.
@@ -134,8 +134,9 @@ static void service(){
  }
 }
 static std::vector<Line> lines(){std::vector<Line> out;if(!active())return out;nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform))return out;external::Projection projection{snap.cameraX,snap.cameraY,transform.active?transform.logical.w:snap.width,transform.active?transform.logical.h:snap.height};
- for(const auto&j:jobs){if(!j.selected||j.match!=commandMatch())continue;int x=0,y=0;external::project(projection,j.x,j.y,j.z,x,y);
-  for(auto point:j.points){int tx=0,ty=0;external::project(projection,int(point.cell%1000)*256+128,int(point.cell/1000)*256+128,point.z,tx,ty);int a=x,b=y,c=tx,d=ty;if(nativeviewhost::localPoint(transform,a,b)&&nativeviewhost::localPoint(transform,c,d))out.push_back({a,b,c,d});x=tx;y=ty;if(out.size()>=256)return out;}
+ projection.zScale=external::projectionZScale([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});
+ for(const auto&j:jobs){if(!j.positionKnown||!j.selected||j.match!=commandMatch())continue;int x=0,y=0;external::project(projection,j.x,j.y,j.z,x,y);
+  for(auto point:j.points){int tx=0,ty=0;external::project(projection,int(point.cell%1000)*256+128,int(point.cell/1000)*256+128,std::max(j.z,point.z),tx,ty);int a=x,b=y,c=tx,d=ty;if(nativeviewhost::localPoint(transform,a,b)&&nativeviewhost::localPoint(transform,c,d))out.push_back({a,b,c,d});x=tx;y=ty;if(out.size()>=256)return out;}
  }return out;}
 }
 

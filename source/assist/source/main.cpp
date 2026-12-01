@@ -2200,7 +2200,7 @@ static overlaydisplay::Context passiveDisplayContext(const RECT&client){
 static overlaydisplay::State passiveDisplayState(const external::display::State&state,const RECT&client){
  const bool eligible=(enabled&&foregroundGame()&&!snap.chat)||secondaryDisplayAvailable();
  passiveProbeContext=passiveDisplayContext(client);passiveProbeTick=GetTickCount();passiveProbeEligible=eligible;
- const auto result=informationDisplayLease.inspect(passiveProbeContext,eligible,state.readable,state.visible(),snap.renderStatus==1&&!externalProjectionHeld,passiveProbeTick);
+ const auto result=informationDisplayLease.inspect(passiveProbeContext,eligible,state.readable,state.visible(),snap.renderStatus==1&&!externalProjectionHeld,passiveProbeTick,externalProjectionHeld?500u:overlaydisplay::ReadLease::Grace);
  passiveProbeReady=result==overlaydisplay::State::Ready;return result;
 }
 static overlaydisplay::State passiveDisplayState(){
@@ -2481,22 +2481,28 @@ static void paint(){
      DWORD(GetTickCount()-panelState.tick)<=300&&panelState.selection.same(selectionModel.selection);
    }
   }
-  if(panelStateReady){panelMagnetronReceipt=panelState.receipt;panelMagnetronMatch=panelState.match;}
+  // Visual cache never authorizes a click. Only a new same-cohort receipt
+  // updates the displayed override; a missed receipt cannot revert it to Guard.
+  static unitmodes::PanelState lastPanelVisual{};static uint32_t lastPanelPid=0;
+  if(lastPanelPid!=pid||lastPanelVisual.match!=selectionModel.match||!lastPanelVisual.selection.same(selectionModel.selection)){lastPanelVisual={};lastPanelPid=pid;}
+  if(panelStateReady){panelMagnetronReceipt=panelState.receipt;panelMagnetronMatch=panelState.match;lastPanelVisual=panelState;}
+  const bool panelVisualReady=lastPanelVisual.match==selectionModel.match&&lastPanelVisual.receipt&&lastPanelVisual.selection.same(selectionModel.selection);
+  if(!panelStateReady&&panelVisualReady)panelState=lastPanelVisual;
   unitpanelhost::panel.modePermissions(hookAdvanced,extra.magnetronGlobal,extra.magnetronDrop,extra.longRangeASW);
-  unitpanelhost::panel.unitMode(panelStateReady&&panelState.stanceCount==selectionModel.selected?panelState.commonStance:selectionModel.commonMode,[](int next){
+  unitpanelhost::panel.unitMode(panelVisualReady&&panelState.stanceCount==selectionModel.selected?panelState.commonStance:selectionModel.commonMode,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
       shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
       shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
    if(unitmodes::stanceAllowed(next,hookAdvanced))send(SetPanelStance,next,0,0,false,panelMagnetronReceipt);
   });
-  const int mode=panelStateReady&&panelState.magnetCount?panelState.commonMagnet:unitmodes::Hidden;
+  const int mode=panelVisualReady&&panelState.magnetCount?panelState.commonMagnet:unitmodes::Hidden;
   unitpanelhost::panel.magnetronMode(mode,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
       shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
       shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
    if(unitmodes::magnetronAllowed(next,extra.magnetronGlobal,extra.magnetronDrop))send(SetPanelMagnetron,next,0,0,false,panelMagnetronReceipt);
   });
-  unitpanelhost::panel.aswMode(panelStateReady&&panelState.aswCount?panelState.commonASW:unitmodes::Hidden,[](int next){
+  unitpanelhost::panel.aswMode(panelVisualReady&&panelState.aswCount?panelState.commonASW:unitmodes::Hidden,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
    if(unitmodes::specialAllowed(next,extra.longRangeASW))send(SetPanelASW,next,0,0,false,panelMagnetronReceipt);
   });

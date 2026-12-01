@@ -18,7 +18,7 @@
   if(task.pendingShot&&a.target==task.target&&a.mission==1&&(!moving||currentReposition))task.pendingShot=false;
   // Observe an in-flight Attack before issuing a duplicate. An in-range enemy
   // still suppresses all Move proposals while that event crosses the network.
-  if(task.pendingShot&&(bestReady||bestReposition)&&best->id==task.target&&w.frame-task.sent<12){task.progress.combat(a.x,a.y,w.frame);return;}
+  if(task.pendingShot&&best&&(bestReady||bestReposition)&&best->id==task.target&&w.frame-task.sent<12){task.progress.combat(a.x,a.y,w.frame);return;}
   if(currentReady&&a.target==task.target&&!moving){
    if(a.rearmDuration>0&&a.rearmStart!=task.lastFireStamp){task.attackProgress=w.frame;task.lastFireStamp=a.rearmStart;}
    if(a.flags&(BurstFiring|SustainedFire)){task.progress.combat(a.x,a.y,w.frame);return;}

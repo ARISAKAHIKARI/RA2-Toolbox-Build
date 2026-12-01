@@ -229,15 +229,15 @@ class Panel {
   };
   if(showUnitModes()){
    const wchar_t*labels[]={L"攻击",L"警戒",L"区域警戒",L"无害"};
-   for(int i=0;i<4;++i)modeButton(i,labels[i],unitMode_==i&&buttonAllowed(0,i),false,modeReady_&&buttonAllowed(0,i));
+   for(int i=0;i<4;++i)modeButton(i,labels[i],unitMode_==i&&buttonAllowed(0,i),false,buttonAllowed(0,i));
    my+=panelmetrics::ModePitch;
   }
   if(showMagModes()){
    const wchar_t*labels[]={L"正常",L"无限吸",L"自动砸",L"组合"};
-   for(int i=0;i<4;++i)modeButton(i,labels[i],magnetronMode_==i&&buttonAllowed(1,i),true,modeReady_&&buttonAllowed(1,i));
+   for(int i=0;i<4;++i)modeButton(i,labels[i],magnetronMode_==i&&buttonAllowed(1,i),true,buttonAllowed(1,i));
    my+=panelmetrics::ModePitch;
   }
-  if(showASWModes()){const wchar_t*labels[]={L"正常",L"远距反潜"};for(int i=0;i<2;++i)modeButton(i,labels[i],aswMode_==i&&buttonAllowed(2,i),true,modeReady_&&buttonAllowed(2,i));}
+  if(showASWModes()){const wchar_t*labels[]={L"正常",L"远距反潜"};for(int i=0;i<2;++i)modeButton(i,labels[i],aswMode_==i&&buttonAllowed(2,i),true,buttonAllowed(2,i));}
  }
  void invalidate(){
   paintBuffer_.valid=false;
@@ -359,7 +359,9 @@ public:
   if(cameos_.revision()!=before)invalidate();
  }
  void hide(){lastGoodAt_=0;modeReady_=false;if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
- void miss(){if(modeReady_){modeReady_=false;invalidate();}if(lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
+ // A missing command receipt is not a changed visible stance. Retain the
+ // selected colours; callbacks remain disabled until fresh authorization.
+ void miss(){modeReady_=false;if(lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
  void destroy(){if(window_){DestroyWindow(window_);window_=nullptr;}paintBuffer_.reset();cameos_.clear();model_={};signature_=0;}
  void update(const external::unitpanel::Model&model,int x,int bottom,int availableWidth){
   if(model.selected==0){hide();return;} // confirmed empty, not a transient read miss
@@ -367,7 +369,7 @@ public:
   if(!ensure())return;
   lastGoodAt_=GetTickCount();
   const bool room=availableWidth>=panelmetrics::ModeRowsWidth;
-  if(!modeReady_||room!=modeRoom_){modeReady_=true;modeRoom_=room;invalidate();}
+  modeReady_=true;if(room!=modeRoom_){modeRoom_=room;invalidate();}
   const uint64_t key=model.visualSignature();
   const bool differentUnit=model_.match!=model.match||model_.selected!=model.selected||
     (model.selected==1&&model_.single.id!=model.single.id);
