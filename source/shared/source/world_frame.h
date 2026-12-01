@@ -137,6 +137,9 @@ class DemandLeases {
  std::array<Entry,MaxPages> entries_{};
  std::array<uint16_t,IndexSize> index_{};
  uint32_t count_=0,checkedAt_=0,checkAfter_=0;
+ // Adjacent field reads usually renew the same 4 KiB page at the same
+ // scope tick. Cache only successful renewals, never an admission failure.
+ uint32_t lastRetainedPage_=0,lastRetainedTick_=0;
 #ifdef WORLD_FRAME_LEASE_DIAGNOSTICS
  uint64_t pruneVisits_=0; // Instrument only the regression fixture, never production.
 #endif
@@ -148,7 +151,7 @@ class DemandLeases {
 #endif
   for(uint32_t i=0;i<count_;++i){const auto entry=entries_[i];const uint32_t age=uint32_t(now-entry.tick);
    if(age<=Lifetime){entries_[kept++]=entry;next=std::min(next,Lifetime+1-age);}}
-  if(kept!=count_){count_=kept;index_.fill(0);
+  if(kept!=count_){count_=kept;lastRetainedPage_=0;index_.fill(0);
    for(uint32_t i=0;i<count_;++i){uint32_t slot=bucket(entries_[i].page);while(index_[slot])slot=(slot+1)&(IndexSize-1);index_[slot]=uint16_t(i+1);}}
   checkedAt_=now;checkAfter_=next;
  }
@@ -157,13 +160,14 @@ public:
 #ifdef WORLD_FRAME_LEASE_DIAGNOSTICS
  uint64_t pruneVisits()const{return pruneVisits_;}
 #endif
- void clear(){count_=0;index_.fill(0);checkAfter_=0;}
+ void clear(){count_=0;index_.fill(0);checkAfter_=0;lastRetainedPage_=0;}
  size_t size()const{return count_;}
  enum class RetainResult:uint8_t { Invalid,Existing,Added,Full };
  RetainResult retainStatus(uint32_t page,uint32_t now){
+  if(page&&page==lastRetainedPage_&&now==lastRetainedTick_)return RetainResult::Existing;
   if((page&(PageSize-1))||!range(page,PageSize))return RetainResult::Invalid;
   uint32_t slot=bucket(page);
-  while(index_[slot]){auto&entry=entries_[index_[slot]-1];if(entry.page==page){entry.tick=now;return RetainResult::Existing;}slot=(slot+1)&(IndexSize-1);}
+  while(index_[slot]){auto&entry=entries_[index_[slot]-1];if(entry.page==page){entry.tick=now;lastRetainedPage_=page;lastRetainedTick_=now;return RetainResult::Existing;}slot=(slot+1)&(IndexSize-1);}
   if(count_==MaxPages){
    // The earliest existing lease cannot have expired yet. Do not scan all
    // 16K entries simply because an unknown page appeared at capacity.
@@ -173,6 +177,7 @@ public:
   }
   const bool wasEmpty=count_==0;
   entries_[count_]={page,now};index_[slot]=uint16_t(++count_);
+  lastRetainedPage_=page;lastRetainedTick_=now;
   if(wasEmpty){checkedAt_=now;checkAfter_=Lifetime+1;}
   return RetainResult::Added;
  }
