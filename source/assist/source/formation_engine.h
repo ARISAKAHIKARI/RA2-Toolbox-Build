@@ -35,6 +35,14 @@ static constexpr unsigned PreviewOpacity=124;
 uint32_t word(uint32_t p){uint32_t v=0;read(p,&v,4);return v;}
 void reset(){models.clear();visuals.clear();warmKinds.clear();preview={};missing=0;decodeCursor=0;blank={};compositor.reset();transparent.clear();composed.reset();++revision;}
 bool needed(const ModelKey&key){return std::find(wanted.begin(),wanted.end(),key)!=wanted.end();}
+ // Missing sealed-resource pages are a transient observation failure, not
+ // evidence that the model asset is absent. Keep successful models and
+ // headings, but permit the failed wanted models on the next publication.
+ void retryIncompleteModels(){
+  for(auto&entry:models)if(!entry.second.ready&&entry.second.attempted&&needed(entry.first)){
+   entry.second.attempted=false;entry.second.retry=0;
+  }
+ }
 bool evictModel(){auto oldest=models.end();for(auto it=models.begin();it!=models.end();++it)if(!needed(it->first)&&(oldest==models.end()||it->second.used<oldest->second.used))oldest=it;if(oldest==models.end())return false;models.erase(oldest);++revision;return true;}
 size_t imageBytes(){size_t n=0;for(const auto&e:models)for(const auto&v:e.second.views)n+=external::nativeimages::bytes(*v.second);return n;}
 bool roomForImage(size_t cost){const size_t budget=external::nativeimages::formationBudget();if(cost>budget)return false;
