@@ -139,6 +139,14 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
  const uint32_t hit=ordinary&&click?pointerTarget:0;
  Selection next;int best=INT32_MAX;
  // Native Techno roster is scanned once per explicit box release, not per frame.
+ if(ordinary&&click&&hit){
+  // ProcessClickCoords already identified an object. Respect that exact hit,
+  // rather than scanning every child and guessing from overlapping anchors.
+  if(own(hit,lastHouse)&&live(hit)){
+   auto a=childControlIdentity(lastHouse,get<uint32_t>(hit+0x10));
+   if(a.valid()&&a.pointer==hit)next.add(a);
+  }
+ }else{
  const auto all=vec(0xA8EC78);
  for(int n=0;n<all.count;++n){
   const uint32_t p=item(all,n);
@@ -153,6 +161,7 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
    int distance=dx*dx+dy*dy;if(distance>=best)continue;
    best=distance;next.clear();next.add(a);
   }else if(x>=l&&x<=r&&y>=t&&y<=b)next.add(a);
+ }
  }
  if(!nativeViewTransformUnchanged(view)||get<uint32_t>(0x887324)!=tactical||
     i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4))return -4;
