@@ -2326,12 +2326,29 @@ static bool unitPanelConfirmedEmpty(){
 static void hideEmptyUnitPanel(){
  if(unitPanelConfirmedEmpty()){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();}
 }
+// Display-only confirmation is independent of viewport and command
+// readiness. Never infer empty selection from a failed/retained sample.
+static bool unitPanelDisplayConfirmedEmpty(DWORD now){
+ if(!unitPanelEnabled||!externalSourceConfirmed||!externalData||!externalWorldSource||
+    externalData->status!=1||externalData->renderStatus!=1||
+    externalWorldSource->key.pid!=pid||
+    externalWorldSource->key.match!=externalData->match||
+    (commandMatch()&&commandMatch()!=externalData->match)||
+    DWORD(now-(externalWorldSource->visualTick?externalWorldSource->visualTick:externalWorldSource->key.tick))>150)return false;
+ const auto&model=externalSampler.selectionPanel();
+ return model.match==externalData->match&&model.frame==externalData->frame&&
+        model.selected==0&&externalData->selected==0;
+}
 static void paint(){
  static pipelineperf::Window timings(L"host-paint",{L"total",L"information",L"world-handoff",L"panels",L"hud"});pipelineperf::Scope total(timings,0,critical);
  ++displayCounters.paints;
  hideEmptyUnitPanel(); // also during an information HOLD or missing viewport
  if(!overlayvisibility::visible()){unitpanelhost::panel.hide();renderupgrade::stop();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchhost::suspend();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
  {pipelineperf::Scope sample(timings,1);if(enabled||secondaryDisplayRequested())sampleExternal(GetTickCount());} // Display cadence is independent of command servicing.
+ // Hide a freshly confirmed empty selection before any viewport/HOLD gate.
+ if(unitPanelDisplayConfirmedEmpty(GetTickCount())){
+  panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();
+ }
  {auto&d=cameraDiagnostics;if(snap.renderStatus==1){if(d.valid&&d.previousPid==pid&&d.previousMatch==snap.match&&(d.x!=snap.cameraX||d.y!=snap.cameraY))++d.observed;d.x=snap.cameraX;d.y=snap.cameraY;d.previousPid=pid;d.previousMatch=snap.match;d.valid=true;}else d.valid=false;logCameraDiagnostics(GetTickCount());}
  const auto displayState=external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});
  RECT r{};GetClientRect(game,&r);POINT origin{};ClientToScreen(game,&origin);
@@ -2355,6 +2372,9 @@ static void paint(){
   // HOLD is allowed only while the retained bitmap still matches the
   // known camera. A changed camera must not keep the old world pixels.
   worldrender::hold();
+  // Missing information cannot renew the panel's own visibility lease.
+  // Disable stale controls immediately; hide only after the existing grace.
+  panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.miss();
   overlaycompositor::host().touch(sidebaroverlay::Layer,uintptr_t(game),pid);return;
  }
  const bool battlefield=displayState.visible();
@@ -2409,7 +2429,7 @@ static void paint(){
  // click-owning HWND. The background overlay stays click-through and never
  // decodes a second selection/cargo list on its render thread.
  const auto&selectionModel=externalSampler.selectionPanel();
- if(unitPanelConfirmedEmpty()){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();}
+ if(unitPanelConfirmedEmpty()||unitPanelDisplayConfirmedEmpty(GetTickCount())){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();}
  else if(unitPanelEnabled&&externalData&&externalSourceConfirmed&&selectionModel.match==externalData->match&&
     selectionModel.frame==externalData->frame&&snap.width>0&&snap.height>0&&
     mapClip.w>0&&mapClip.h>0){
