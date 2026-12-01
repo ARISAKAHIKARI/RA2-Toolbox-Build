@@ -32,7 +32,7 @@ struct Health {
 };
 inline bool heldBinding(uint32_t binding);
 struct PointerPress {DWORD tick=0,serial=0;uint32_t match=0,viewportGeneration=0;int operation=0;POINT point{};int width=0,height=0;uint8_t keys[256]{};};
-struct PointerQueue {PointerPress items[128]{};unsigned head=0,count=0;DWORD dropped=0,cancelSerial=0;bool enabled=false,focused=false,rightArmed=false,leftArmed=false,rightDragged=false,childBoxArmed=false;POINT rightOrigin{};uint32_t match=0,viewportGeneration=0;DWORD contextAt=0;uint32_t down=0;uint8_t rightKeys[256]{},leftKeys[256]{},childBoxKeys[256]{};};
+struct PointerQueue {PointerPress items[128]{};unsigned head=0,count=0;DWORD dropped=0,cancelSerial=0;bool enabled=false,focused=false,rightArmed=false,leftArmed=false,rightDragged=false,childBoxArmed=false,childBoxEnabled=false;POINT rightOrigin{};uint32_t match=0,viewportGeneration=0;DWORD contextAt=0;uint32_t down=0;uint8_t rightKeys[256]{},leftKeys[256]{},childBoxKeys[256]{};};
 struct Target {inputtransport::Recovery recovery;bool repairTransport=false;keygesture::Tracker keys;PointerQueue pointer{};Health lastDiagnostic{};DWORD pid=0,thread=0;HWND window=nullptr;HHOOK message=nullptr,post=nullptr;HANDLE mapping=nullptr,process=nullptr;runtime::Control*control=nullptr;uint64_t cursorAt=0,tacticalAt=0;DWORD lastPost=0,lastPostError=0;bool fastTactical=false,frameSampling=false,diagnosticFrame=false,fastLocalSampling=false;std::shared_ptr<framesignal::Client> frameSignal;
 #ifdef _WIN64
  uint32_t brokerToken=0,brokerGeneration=0;DWORD brokerRetry=0;uint64_t brokerIntent=0;bool brokerPending=false;
@@ -167,11 +167,11 @@ inline void reapTargets(){
 }
 // Capture identity belongs to the producer, never to the dequeueing feature.
 inline void disarmPointer(PointerQueue&q){q.focused=false;q.rightArmed=false;q.leftArmed=false;q.childBoxArmed=false;q.count=q.head=0;++q.cancelSerial;}
-inline void setPointerContext(Subscription id,uint32_t match,bool enabled,uint32_t viewportGeneration=0){
+inline void setPointerContext(Subscription id,uint32_t match,bool enabled,uint32_t viewportGeneration=0,bool childBoxEnabled=false){
  auto&h=host();std::lock_guard<std::recursive_mutex>lock(h.mutex);
  for(auto&l:h.leases)if(id&&l.id==id&&l.client==gameentry::Client::Assist){auto&q=h.targets[l.target].pointer;
-  enabled=enabled&&match!=0;if(q.match!=match||q.enabled!=enabled||q.viewportGeneration!=viewportGeneration)disarmPointer(q);
-  q.match=match;q.enabled=enabled;q.viewportGeneration=viewportGeneration;q.contextAt=GetTickCount();return;
+  enabled=enabled&&match!=0;if(q.match!=match||q.enabled!=enabled||q.viewportGeneration!=viewportGeneration||q.childBoxEnabled!=childBoxEnabled)disarmPointer(q);
+  q.match=match;q.enabled=enabled;q.viewportGeneration=viewportGeneration;q.childBoxEnabled=childBoxEnabled;q.contextAt=GetTickCount();return;
  }
 }
 // Polling belongs to the EXE manager. No low-level mouse/keyboard hooks and no
@@ -210,7 +210,7 @@ inline void pollPointer(Target&t,DWORD now){
  if(pressed&8){q.rightArmed=located;q.rightDragged=false;q.rightOrigin=hit;++q.cancelSerial;for(unsigned i=0;i<256;++i)q.rightKeys[i]=physical[i];}
  const bool childBoxRelease=(released&2)&&q.childBoxArmed;
  if(released&2)q.childBoxArmed=false;
- if(pressed&2){q.childBoxArmed=physical[VK_CONTROL]&&physical[VK_MENU]&&physical[VK_SHIFT];if(q.childBoxArmed)memcpy(q.childBoxKeys,physical,256);}
+ if(pressed&2){q.childBoxArmed=q.childBoxEnabled&&physical[VK_CONTROL]&&physical[VK_MENU]&&physical[VK_SHIFT];if(q.childBoxArmed)memcpy(q.childBoxKeys,physical,256);}
  int operation=(pressed&112u)?5:childBoxRelease?8:left?6:(pressed&128)?7:follow?4:(pressed&1)?1:(pressed&2)?2:(pressed&4)?3:0;
  if(!operation)return;if(operation!=4&&operation!=6&&operation!=8&&!(pressed&8))++q.cancelSerial;
  PointerPress e{};e.tick=now;e.serial=q.cancelSerial;e.match=q.match;e.viewportGeneration=q.viewportGeneration;e.operation=operation;RECT rect{};

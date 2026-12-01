@@ -44,7 +44,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
  }
  if(!childTasks.count)return;
  if(!ready||!commandRosterReady()||!simulationReady())return;
- childTasks.service([&](int index,Lease& lease){
+ childTasks.service(frame,[&](int index,Lease& lease){
   Observation o{};o.sessionAllowed=true;o.network=eventdelivery::isMultiplayer(snap.session);o.available=true;
   o.identity=childControlIdentity(house,lease.actor.id);o.eligible=o.identity.valid();
   uint32_t target=0;
@@ -73,7 +73,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
       attack?lease.target:0,attack?0:lease.target,attack?0:11,0,0,
       taskarbiter::Owner::Generic,nullptr,-1,OrderAuthority::Local,false,false,true)){
    lease.submitted(frame);
-   if(childVoicePending){childVoicePending=false;inputFeedback(lease.actor.pointer,target,false);}
+   if(childVoicePending&&lease.sends==1){for(int n=0;n<childSelection.count;++n)if(childSelection.items[n].id==lease.actor.id){childVoicePending=false;inputFeedback(lease.actor.pointer,target,false);break;}}
   }
   return true;
  });
@@ -137,9 +137,12 @@ static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now)
  for(int n=0;n<childSelection.count;++n){
   const auto a=childControlIdentity(lastHouse,childSelection.items[n].id);
   if(!a.valid()||!a.same(childSelection.items[n]))continue;
-  if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame))++accepted;
+  if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame))sh->pointer.sourceTokens[2+accepted++]=a.id;
  }
  if(!accepted)return -4;
+ sh->pointer.resolvedCell=attack?0:pointerCell;sh->pointer.resolvedTarget=attack?pointerTargetID:0;
+ sh->pointer.sourceTokens[0]=attack?pointerTarget:readMapCell(int(pointerCell%1000),int(pointerCell/1000));
+ sh->pointer.sourceTokens[1]=attack?pointerTargetID:0;
  childVoicePending=true;
  // The ordinary tick services the group once, after mailbox acknowledgement.
  return accepted;

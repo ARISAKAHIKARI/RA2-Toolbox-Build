@@ -14,10 +14,10 @@ static void servicePointer(){
  // already excludes pointer input. Keep every actual input's live checks.
  const bool inputReady=viewportStable&&!formationInputOwns()&&!runtimeMiddleOwnsNow()&&
   external::display::inspectLive([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);}).visible();
- gameinput::setPointerContext(hook,commandMatch(),inputReady,viewport.generation);
+ gameinput::setPointerContext(hook,commandMatch(),inputReady,viewport.generation,extra.childControlExperiment);
  if(pointerMatches.active()&&(!inputReady||!extra.allHotkeys||pointerMatches.revision!=settingsRevision||
     pointerMatches.capture.match!=commandMatch()||pointerMatches.capture.inputSerial!=gameinput::pointerCancelSerial(hook)))pointerMatches.clear();
- if(!inputReady||!extra.childControlExperiment){childBoxArmed=false;}
+ if(!inputReady||!extra.childControlExperiment){childBoxArmed=false;childdisplay::clear();}
  if(!inputReady)leftCaptured=false;
  if(!shared){keyOnly.ready=false;return;}
  uint32_t allowed=0;const auto featureFlags=flags();
@@ -53,8 +53,8 @@ static void servicePointer(){
    notify(L"步兵强制进入建筑："+infantryEntryResult);
   }
   if(box.intent.operation==pointerinput::AirWaypoint)airway::capture(box.intent,box);
-  if(box.intent.operation==pointerinput::ChildPick||box.intent.operation==pointerinput::ChildBox){notify(box.result>0?L"已选中 "+std::to_wstring(box.accepted)+L" 个子单位。":L"子单位选区未更新。");}
-  if(box.intent.operation==pointerinput::ChildOrder){notify(box.result>0?L"已登记 "+std::to_wstring(box.accepted)+L" 个子单位的任务，等待原生事件执行。":L"子单位命令未登记，请重新指定对象。");}
+  if(box.intent.operation==pointerinput::ChildPick||box.intent.operation==pointerinput::ChildBox){if(box.result>0&&box.intent.match==commandMatch())childdisplay::capture(box);notify(box.result>0?L"已选中 "+std::to_wstring(box.accepted)+L" 个子单位。":L"子单位选区未更新。");}
+  if(box.intent.operation==pointerinput::ChildOrder){if(box.result>0&&box.intent.match==commandMatch())childdisplay::order(box,incoming.frame);notify(box.result>0?L"已登记 "+std::to_wstring(box.accepted)+L" 个子单位的任务，等待原生事件执行。":L"子单位命令未登记，请重新指定对象。");}
   if(pointerMatches.active()){
    pointerMatches.accepted+=std::max(0,box.accepted);pointerMatches.rejected+=std::max(0,box.rejected);
    if(box.result==-7){pointerMatches.clear();notify(L"匹配组合已失效，未提交的操作已取消。");}
@@ -141,10 +141,10 @@ static void servicePointer(){
  if(!read(0xA8ED84,&frameAfter,4)||frameAfter<in.frame||
     !read(0xA83D4C,&houseAfter,4)||houseAfter!=in.house||
     !read(tactical+0xB0,&cameraX,4)||!read(tactical+0xB4,&cameraY,4)||cameraX!=in.cameraX||cameraY!=in.cameraY||DWORD(GetTickCount()-in.tick)>150)return;
- if(childGesture&&e.operation==2){childBoxStart=in;childBoxArmed=true;pointerCaptureGeneration=e.viewportGeneration;return;}
+ if(childGesture&&e.operation==2){childBoxStart=in;childBoxArmed=true;pointerCaptureGeneration=e.viewportGeneration;childdisplay::beginDrag(in,e.viewportGeneration);return;}
  if(childGesture&&e.operation==8){
   const bool valid=childBoxArmed&&childBoxStart.match==in.match&&childBoxStart.house==in.house&&childBoxStart.inputSerial==in.inputSerial&&pointerCaptureGeneration==e.viewportGeneration&&childBoxStart.width==in.width&&childBoxStart.height==in.height&&childBoxStart.cameraX==in.cameraX&&childBoxStart.cameraY==in.cameraY;
-  childBoxArmed=false;if(!valid)return;
+  childBoxArmed=false;childdisplay::endDrag();if(!valid)return;
   in.sources[0]={uint32_t(childBoxStart.x),uint32_t(childBoxStart.y)};
  }
  if(e.operation==7&&in.operation==pointerinput::PlayerSelect)return;

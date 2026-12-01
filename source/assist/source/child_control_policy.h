@@ -61,8 +61,8 @@ struct Selection {
  }
 };
 struct Tasks {
- Lease slots[Capacity]{};int count=0,cursor=0;
- void clear(){for(auto&l:slots)l.clear();count=cursor=0;}
+ Lease slots[Capacity]{};int count=0,cursor=0,attemptFrame=-1,attempts=0;
+ void clear(){if(count)for(auto&l:slots)l.clear();count=cursor=attempts=0;attemptFrame=-1;}
  bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame){
   int free=-1;
   for(int n=0;n<Capacity;++n){
@@ -75,8 +75,8 @@ struct Tasks {
  void release(int n){if(slots[n].active()){slots[n].clear();--count;}}
  // Round robin over fixed slots, at most one visit per actor per pass.
  // Only actual submit attempts consume the feature budget.
- template<class Visit>void service(Visit visit){
-  int attempts=0;
+ template<class Visit>void service(int frame,Visit visit){
+  if(attemptFrame!=frame){attemptFrame=frame;attempts=0;}
   for(int n=0;n<Capacity&&count&&attempts<FrameAttempts;++n){
    const int i=cursor;cursor=(cursor+1)%Capacity;
    if(slots[i].active()&&visit(i,slots[i]))++attempts;
