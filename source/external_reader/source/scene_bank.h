@@ -2,6 +2,25 @@
 #include "radar_map.h"
 #include <mutex>
 namespace external { namespace radar {
+// Independent Runtime display and Host/command publications do not share
+// a serial counter. DisplayCapture may also restart its counter after idle.
+struct SceneObservationOrder {
+ uint32_t serial=0,tick=0;uint64_t visual=0;bool display=false;
+ explicit SceneObservationOrder(const worldframe::Token&token={}){
+  if(token){serial=token->key.serial;tick=token->visualTick?token->visualTick:token->key.tick;
+   visual=token->visualSerial;display=worldframe::displayGraphSource(token->key);}
+ }
+ bool olderThan(const SceneObservationOrder&other)const{
+  if(display||other.display){
+   const int32_t elapsed=int32_t(tick-other.tick);
+   if(elapsed)return elapsed<0;
+   if(display!=other.display)return !display; // prefer independent source on a tie
+  }
+  return int32_t(serial-other.serial)<0||
+   (serial==other.serial&&visual&&other.visual&&visual<other.visual);
+ }
+ bool sameDomain(const SceneObservationOrder&other)const{return display==other.display;}
+};
 // One full-map immutable source bank, not a scaled minimap screenshot.
 class SceneBank {
  std::mutex mutex_;uint32_t pid_=0,match_=0;bool world_=false;
@@ -15,8 +34,7 @@ public:
   std::lock_guard<std::mutex>lock(mutex_);
   if(frame_&&pid_==pid&&match_==match){
    if(frame->sourceFrame&&frame_->sourceFrame&&frame->sourceFrame->key.sameWorld(frame_->sourceFrame->key)&&
-      (int32_t(frame->sourceFrame->key.serial-frame_->sourceFrame->key.serial)<0||
-       (frame->sourceFrame->key.serial==frame_->sourceFrame->key.serial&&frame->sourceFrame->visualSerial&&frame_->sourceFrame->visualSerial&&frame->sourceFrame->visualSerial<frame_->sourceFrame->visualSerial)))return;
+      SceneObservationOrder(frame->sourceFrame).olderThan(SceneObservationOrder(frame_->sourceFrame)))return;
    // Independent view workers finish at different times. Completion order
    // cannot turn an earlier observation into the latest world source. Use
    // the shared monotonic sample clock, with wrap-safe tick fallback for
