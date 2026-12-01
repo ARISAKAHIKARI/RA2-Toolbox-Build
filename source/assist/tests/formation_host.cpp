@@ -25,11 +25,11 @@ static struct {bool readFresh(uint32_t p,void*out,size_t n){if(ownershipRace&&p=
 namespace gameassets {static uint64_t revision(){return 1;}static int captures=0,renders=0;struct ActorArt {external::voxel::Model model;bool voxel=false;};static void update(){}static bool captureActor(uint32_t,uint32_t,uint32_t id,ActorArt&){if(id!=100)return false;++captures;return true;}static bool renderActor(const ActorArt&,const external::visual::Pose&pose,external::voxel::Image&image){++renders;image.width=image.height=1;image.pixels={uint32_t(0xff804000|pose.body)};return true;}}
 #include "../source/formation_engine.h"
 struct Backend {
- int sharedRenders=0;bool failCapture=false;
+ int sharedRenders=0;bool failCapture=false,incompletePose=false;
  using ActorArt=gameassets::ActorArt;void identity(uint32_t,uint32_t){}uint64_t revision(){return 1;}
  bool captureActor(uint32_t p,uint32_t t,uint32_t id,ActorArt&a){return !failCapture&&gameassets::captureActor(p,t,id,a);}
  bool renderActor(const ActorArt&a,const external::visual::Pose&p,external::voxel::Image&i){return gameassets::renderActor(a,p,i);}
- bool renderSharedActor(const ActorArt&a,const external::visual::Pose&p,std::shared_ptr<const external::voxel::Image>&out){++sharedRenders;external::voxel::Image image;if(!renderActor(a,p,image))return false;out=std::make_shared<const external::voxel::Image>(std::move(image));return true;}
+ bool renderSharedActor(const ActorArt&a,const external::visual::Pose&p,std::shared_ptr<const external::voxel::Image>&out){++sharedRenders;external::voxel::Image image;if(!renderActor(a,p,image))return false;image.incomplete=incompletePose;out=std::make_shared<const external::voxel::Image>(std::move(image));return true;}
 } backend;
 int main(){
  formationengine::Renderer<decltype(externalReader),Backend> engine(externalReader,backend);engine.process=7;engine.epoch=1;
@@ -55,6 +55,11 @@ int main(){
  engine.reset();v.count=1;v.facing=0;step();
  for(int i=0;i<40;++i)engine.warmHeadings(2);
  assert(engine.models.begin()->second.views.size()==32);
+ assert(engine.imageBytes()<=external::nativeimages::formationBudget());
+ const auto fullyWarmBytes=engine.imageBytes();
+ const auto fullyWarmRenders=backend.sharedRenders;
+ engine.warmHeadings(32);
+ assert(engine.imageBytes()==fullyWarmBytes&&backend.sharedRenders==fullyWarmRenders);
  assert(engine.visuals[0].unitIndex==0);
  // A transient incomplete resource observation must not impose the normal
  // two-second negative-cache delay on the next complete observation.
@@ -65,6 +70,17 @@ int main(){
  assert(engine.visuals.size()==1&&engine.missing==0);
  auto recovered=engine.visuals.front().image;engine.retryIncompleteModels();step();
  assert(engine.visuals.front().image==recovered);
+ // An incomplete native image must never enter the heading cache.
+ engine.reset();backend.incompletePose=true;step();
+ assert(engine.visuals.empty()&&engine.missing==1&&engine.imageBytes()==0);
+ backend.incompletePose=false;step();
+ assert(engine.visuals.size()==1&&engine.missing==0);
+ auto completePose=engine.visuals.front().image;
+ backend.incompletePose=true;engine.warmHeadings(2);
+ assert(engine.models.begin()->second.views.size()==1);
+ backend.incompletePose=false;engine.warmHeadings(2);
+ assert(engine.models.begin()->second.views.size()==3);
+ assert(engine.models.begin()->second.views.at(0)==completePose);
  // A published frame owns its images even after the renderer drops every cache.
  engine.reset();assert(engine.models.empty()&&published->pixels[0]==0xff804008);
  std::cout<<"PASS shared preview material calls and compositor, warm composite reuse, intrinsic alpha/premultiplication, twelve new models in one round, cached headings, image ownership and live destination/bridge lighting\n";
