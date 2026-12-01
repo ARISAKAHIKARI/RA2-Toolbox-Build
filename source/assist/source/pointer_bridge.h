@@ -76,6 +76,7 @@ static bool pointerLocation(const pointerinput::Intent&i,bool* missingCandidate=
  if(object){if(requireRoster)resolvedID=get<uint32_t>(object+0x10);else if(!readLiveWorld(object+0x10,&resolvedID,4)||!resolvedID)return false;}
  pointerGroundZ=coord.z;pointerCell=uint32_t(cell.y*1000+cell.x);pointerTarget=object;pointerTargetID=resolvedID;return true;
 }
+#include "child_control_bridge.h"
 static bool pointerEntryOrder(uint32_t p,int mission,uint32_t cell,bool planning){
  if(!featureavailability::InfantryForcedEntry)return false;
  // Explicit user experiment: serialize a cell-destination order without normal
@@ -110,6 +111,10 @@ static void pointerTick(bool candidateEntry=false){
  if(!nativeviewportprojection::sample(sh,viewport)||viewport.generation!=sh->pointerViewportGeneration){pointerFinish(-7);return;}
  const auto&i=b.intent;DWORD now=sampleClock(sh);int frame=get<int>(0xA8ED84);
  const bool local=eventdelivery::isSingleplayer(snap.session);
+ if(childControlPointerOperation(i.operation)){
+  b.accepted=b.rejected=0;b.resolvedTarget=0;pointerFeedback=0;pointerBatchValid=false;
+  const int result=childControlPointer(i,frame,now);b.accepted=result>0?1:0;pointerFinish(result);return;
+ }
  if(i.operation==pointerinput::OfflineRepair||i.operation==pointerinput::OfflineSell){
   b.accepted=b.rejected=0;pointerFeedback=0;
   // Let the original click complete a simulation turn before a supplemental event.

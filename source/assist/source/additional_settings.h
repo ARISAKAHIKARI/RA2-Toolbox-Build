@@ -42,6 +42,7 @@ struct AdditionalSettings {
 #ifndef RA2_UNIFIED
  int scrollRefreshHz=120; // standalone assist only
 #endif
+ bool childControlExperiment=false; // Explicit side-button experiment, disabled by default.
  bool c4Test=false;uint32_t c4Key='C'|(4<<8),c4Mouse=1,c4Mode=0;
  uint32_t renderReveal=0;int mapStrategy=0;bool manualReveal=false,experimentalReveal=false,antiTheft=false,nativeAirWaypoints=false;
  int enemySpecialMode=0; // 0=markers, 1=opaque additive units; only when special-only is enabled.
