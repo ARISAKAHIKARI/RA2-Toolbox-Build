@@ -5,7 +5,7 @@
 // procedural_drawing_oracle/unit_health.meta.json (6F64A0).
 namespace childdisplay {
 namespace nf=external::nativefeedback;
-struct Ref {uint32_t id=0,pointer=0;};
+struct Ref {uint32_t id=0,pointer=0;DWORD failedAt=0;bool failed=false;};
 struct Actor {Ref ref;int x=0,y=0,z=0,hp=0,strength=0,delta=0,kind=0;DWORD observedAt=0;};
 struct Raster {int x=0,y=0,w=0,h=0;std::shared_ptr<const std::vector<uint32_t>> pixels;};
 struct Bar {int x=0,y=0,w=0,h=0,sourceW=0,sourceH=0;std::shared_ptr<const std::vector<uint32_t>> pixels;
@@ -90,7 +90,7 @@ static double yellow=.5,red=.25,zscale=external::Projection{}.zScale;
 static int nativeRect[4]{};
 // Keep only a short-lived visual observation on a failed read; a successfully
 // read dead/reused object is removed immediately. No retained data is used by Runtime.
-static constexpr DWORD DisplayGraceMs=100;
+static constexpr DWORD DisplayGraceMs=100, UnreadableRefExpiryMs=1000;
 static void sample(DWORD now){
  const DWORD interval=selected.size()<=16?16:33;
  if(sampledAt&&DWORD(now-sampledAt)<interval)return;
@@ -112,10 +112,15 @@ static void sample(DWORD now){
  };
  size_t retained=0;
  for(size_t n=0;n<selected.size();++n){
-  const Ref ref=selected[n];
+  Ref ref=selected[n];
   // One bounded contiguous selected-object observation, no roster scan.
   std::array<uint8_t,0x6C8> raw{};
-  if(!read(ref.pointer,raw.data(),raw.size())){selected[retained++]=ref;keep(ref);continue;}
+  if(!read(ref.pointer,raw.data(),raw.size())){
+   if(!ref.failed){ref.failed=true;ref.failedAt=now;}
+   if(DWORD(now-ref.failedAt)<UnreadableRefExpiryMs){selected[retained++]=ref;keep(ref);}
+   continue;
+  }
+  ref.failed=false;ref.failedAt=0;
   auto word=[&](size_t n){uint32_t v=0;memcpy(&v,raw.data()+n,4);return v;};
   const uint32_t vt=word(0),id=word(0x10),owner=word(0x21C);
   const int kind=vt==0x7E22A4?0:vt==0x7EB058?1:-1;
