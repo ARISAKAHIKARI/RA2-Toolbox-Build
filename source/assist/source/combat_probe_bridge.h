@@ -31,10 +31,29 @@ static int sampledCombatWeaponQuery(CombatProbeBatch&batch,int targetIndex,uint3
  const auto ptr=rawWeapon(type,get<float>(p+0x150),choice.slot);if(ptr<0x10000)return 0;
  *weapon=ptr;*selected=choice.slot;*close=choice.close;*airborne=(target.flags&planner::Airborne)!=0;return 1;
 }
+// Retail sensor oracle: Cell::SensorCountForHouse (4870D0) reads signed
+// WORD counters at Cell+7C, 24 houses. Only the actual local House is used.
+// VERA20k procedural_drawing_oracle/shroud.md and techno_ai_cloak.rs.
+static bool detectedNavalTarget(uint32_t q,uint32_t house){
+ if(!sh||!sh->longRangeASW||sampleReadDepth||!runtimeDirectActions||house!=get<uint32_t>(0xA83D4C)||kind(q)!=2||!live(q)||!get<int>(q+0x220))return false;
+ const uint32_t type=typeOf(q,2);if(!type||!get<bool>(type+0xCCE))return false;
+ const int idx=get<int>(house+0x30);if(idx<0||idx>=24)return false;
+ const int x=get<int>(q+0x9C)/256,y=get<int>(q+0xA0)/256;if(x<=0||y<=0||x>=512||y>=512)return false;
+ const uint32_t cell=readMapCell(x,y);int16_t count=0;
+ return cell&&readLiveWorld(cell+0x7C+2*idx,&count,sizeof count)&&count>0;
+}
+static bool explicitASWSource(uint32_t p,const planner::Actor&a){
+ if(!sh||!sh->longRangeASW||!planner::spawnLauncher(a)||kind(p)!=2||unitStanceMode(p)!=unitmodes::AttackStance)return false;
+ const uint32_t t=typeOf(p,2);char id[24]{};
+ return t&&readLiveWorld(t+0x24,id,23)&&!strcmp(id,"DEST");
+}
 static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false){
  planner::CombatProbe result{};result.target=get<uint32_t>(q+0x10);
  uint32_t weapon=0;int slot=0,close=0,airborne=0;
  const bool spawnStance=planner::spawnLauncher(actor)&&unitStanceMode(p)==unitmodes::AttackStance;
+ const bool cloaked=(victim.flags&planner::Cloaked)||get<int>(q+0x220)!=0;
+ const bool detected=cloaked&&!rawOnly&&explicitASWSource(p,actor)&&detectedNavalTarget(q,lastHouse);
+ if(cloaked&&!detected)return result;
  // Native selector owns naval targeting (including DEST primary/secondary).
  // Never substitute the approximate raw selector for a launcher's stance.
  if(spawnStance&&(rawOnly||!runtimeDirectActions||sampleReadDepth))return result;
@@ -44,10 +63,11 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  if(status<0){result.flags=4;return result;}if(!status)return result;
  planner::Actor source=actor,target=victim;
  source.flags|=planner::FixedWeapon;source.weapons[0]=rawWeaponInfo(weapon,true);
+ if(detected){char id[24]{};if(!readLiveWorld(weapon+0x24,id,23)||strcmp(id,"ASWLauncher")||!planner::unlimitedSpawnRange(source.weapons[0]))return result;target.flags&=~planner::Cloaked;}
  if(airborne)target.flags|=planner::Airborne;else target.flags&=~planner::Airborne;
  if(!planner::compatibleTarget(source,target,false))return result;
  result.slot=slot;result.effectiveness=source.weapons[0].effectiveness[target.armor];
- if(close||(spawnStance&&planner::unlimitedSpawnRange(source.weapons[0]))){result.flags=planner::InWeaponRange|planner::InAcquisitionRange;return result;}
+ if(close||(spawnStance&&planner::unlimitedSpawnRange(source.weapons[0]))){result.flags=planner::InWeaponRange|planner::InAcquisitionRange|(detected?planner::DetectedASWTarget:0);return result;}
  int64_t dx=int64_t(get<int>(p+0x9C))-get<int>(q+0x9C),dy=int64_t(get<int>(p+0xA0))-get<int>(q+0xA0);
  if(dx>=-1048576&&dx<=1048576&&dy>=-1048576&&dy<=1048576){
   const auto&weapon=source.weapons[0];int64_t dz=(source.flags&planner::Airborne)?0:int64_t(source.z)-target.z;
@@ -69,9 +89,10 @@ static void collectCombatProbes(planner::World&w,bool rawOnly=false){
  // lookup, selector calls and batch invalidation below remain per pair.
  static int enemyIndices[planner::MaxActors];
  int enemies=0;
- for(int n=0;n<w.count;++n)if(combatCandidate(w.actors[n])){
+ for(int n=0;n<w.count;++n){const auto&t=w.actors[n];const bool detected=!rawOnly&&sh->longRangeASW&&(t.flags&planner::Enemy)&&(t.flags&planner::Cloaked)&&!(t.flags&(planner::Protected|planner::Limbo|planner::OffMap|planner::Transported))&&t.kind==2&&worldByID(t.id)&&detectedNavalTarget(worldByID(t.id),lastHouse);
+ if(combatCandidate(t)||detected){
   enemyIndices[enemies++]=n;targetSamples[n].epoch=0;
- }
+ }}
  CombatProbeBatch batch{targetSamples};
  int visited=0,queries=0,sources=0;
  // Finish a source atomically within this fresh world. At least one source
@@ -83,7 +104,8 @@ static void collectCombatProbes(planner::World&w,bool rawOnly=false){
   if(rawOnly&&planner::spawnLauncher(a)&&unitStanceMode(p)==unitmodes::AttackStance)continue;
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount+enemies>planner::MaxCombatProbes)break;
   ++sources;const int first=w.combatCount;bool faulted=false;
-  for(int at=0;at<enemies;++at){const int n=enemyIndices[at];const auto&t=w.actors[n];++queries;uint32_t q=worldByID(t.id);if(!q)continue;
+  const bool asw=explicitASWSource(p,a);
+  for(int at=0;at<enemies;++at){const int n=enemyIndices[at];const auto&t=w.actors[n];if((t.flags&planner::Cloaked)&&!asw)continue;++queries;uint32_t q=worldByID(t.id);if(!q)continue;
    auto probe=probeCombatPair(p,q,a,t,int(std::min(uint32_t(sh->advancedRangeCells),30u))*256,&batch,n,rawOnly);
    if(probe.flags&4){faulted=true;break;}
    if(probe.flags)w.combat[w.combatCount++]=probe;

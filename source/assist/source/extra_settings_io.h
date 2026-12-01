@@ -84,6 +84,7 @@ static void loadAdditionalSettings(){
  extra.networkHousePreserve=value(L"Experimental",L"NetworkHousePreserve",0)!=0;
  extra.nativeSellCursor=value(L"Experimental",L"NativeSellCursor",0)!=0;
  extra.nativeMegaGateway=false;
+ extra.longRangeASW=value(L"Experimental",L"LongRangeASW",0)!=0;
  extra.nativeCombatQueries=value(L"Experimental",L"NativeCombatQueries",0)!=0;
  extra.controlCommandOwner=value(L"Experimental",L"ControlCommandOwner",0)!=0;
  // Slot 0 now selects hardware parameters; retain native slot 1 and legacy Master slot 2
@@ -207,6 +208,7 @@ static bool saveAdditionalSettings(){
  write(L"Experimental",L"NetworkHousePreserve",extra.networkHousePreserve);write(L"Experimental",L"NativeSellCursor",extra.nativeSellCursor);
  write(L"Experimental",L"NativeMegaGateway",extra.nativeMegaGateway);
  write(L"Experimental",L"PrivateOutMode",extra.privateOutMode);
+ write(L"Experimental",L"LongRangeASW",extra.longRangeASW);
  write(L"Experimental",L"NativeCombatQueries",extra.nativeCombatQueries);
  write(L"Experimental",L"ControlCommandOwner",extra.controlCommandOwner);
  write(L"Experimental",L"ControlImplementation",extra.controlImplementation);
@@ -342,6 +344,7 @@ static void syncAdditional(){
  shared->networkHousePreserve=extra.networkHouseRequested();shared->nativeSellCursor=extra.nativeSellCursor;
  // Do not publish a command-interception request, even from stale UI settings.
  shared->nativeMegaGateway=0;shared->privateOutMode=0;
+ shared->longRangeASW=extra.longRangeASW;
  shared->nativeCombatQueries=extra.nativeCombatQueries;
  shared->controlCommandOwner=extra.commandOwnerRequested();
  InterlockedIncrement(&shared->formationPolicySeq);shared->formationPolicy.enabled=extra.formationEnabled;shared->formationPolicy.hold=extra.formationHold;shared->formationPolicy.mouse=extra.formationMouse;memcpy(shared->formationPolicy.keys,extra.formationKeys,sizeof extra.formationKeys);MemoryBarrier();InterlockedIncrement(&shared->formationPolicySeq);

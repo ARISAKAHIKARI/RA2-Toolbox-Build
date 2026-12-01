@@ -4,7 +4,7 @@
   const Actor* best=nullptr;bool bestReady=false,bestReposition=false;double score=-1,value=-1;int64_t distance=INT64_MAX;
   const Actor* current=actor(task.target);bool currentReady=false,currentReposition=false;
   for(int n=0;n<a.combatCount;++n){const auto&probe=w.combat[a.combatFirst+n];const Actor*t=actor(probe.target);++targetChecks;
-   if(!t||!positionValid(*t)||!(t->flags&Enemy)||t->flags&(Protected|Cloaked|Limbo|OffMap|Transported)||!(probe.flags&InAcquisitionRange))continue;
+   if(!t||!positionValid(*t)||!(t->flags&Enemy)||t->flags&(Protected|Limbo|OffMap|Transported)||((t->flags&Cloaked)&&!(probe.flags&DetectedASWTarget))||!(probe.flags&InAcquisitionRange))continue;
    bool ready=(probe.flags&InWeaponRange)!=0;if(t->id==task.target){currentReady=ready;currentReposition=(probe.flags&NeedsReposition)!=0;}
    if(t->id==task.skipTarget&&w.frame<task.skipUntil)continue;
    int64_t dx=int64_t(a.x)-t->x,dy=int64_t(a.y)-t->y,d=dx*dx+dy*dy;
