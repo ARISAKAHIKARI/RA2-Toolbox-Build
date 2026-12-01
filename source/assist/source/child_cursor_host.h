@@ -30,7 +30,7 @@ static bool serviceChildCursor(const uint8_t*keys){
  const long seq=shared->childCursorHintSeq;if(seq&1)return false;MemoryBarrier();
  const auto h=shared->childCursorHintPoint;const int definition=shared->childCursorHintDefinition;MemoryBarrier();
  if(seq!=shared->childCursorHintSeq||!offlinetools::samePoint(h,p)||p.frame<h.frame||DWORD(now-h.tick)>100)return false;
- const Mode mode=definition==17?ChildSelect:definition==18?ChildMove:definition==20?ChildAttack:None;
- if(mode==None)return false;
+ const commandcursor::Mode mode=definition==17?commandcursor::ChildSelect:definition==18?commandcursor::ChildMove:definition==20?commandcursor::ChildAttack:commandcursor::None;
+ if(mode==commandcursor::None)return false;
  publish({pid,p.match,h.tick,0,mode,screen.x,screen.y});return true;
 }
