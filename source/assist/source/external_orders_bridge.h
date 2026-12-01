@@ -406,7 +406,7 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(o.mission==5&&(!combat||o.target||o.destination||o.destinationTag||o.pursuit))return false;
  if(o.mission==1&&!o.target)return false;
  if(o.target){uint32_t target=worldByID(o.target);if((!combat&&!defense)||o.mission!=1||!target||!nativeEnemy(target,house)||get<int>(target+0x6C)<=0||!get<bool>(target+0x74)||get<bool>(target+0x81)||!get<bool>(target+0x90)||get<uint32_t>(target+0x11C))return false;
-  const bool cloaked=get<int>(target+0x220)!=0;if(cloaked&&(!combat||mag||!sh->longRangeASW))return false;
+  const bool cloaked=get<int>(target+0x220)!=0;if(cloaked&&(!combat||mag||!anyASWEnabled()))return false;
   planner::Actor source{},victim{};int sk=kind(unit),tk=kind(target);uint32_t st=typeOf(unit,sk),tt=typeOf(target,tk);if(!st||!tt)return false;
   victim.kind=tk;rawCombatInfo(unit,st,sk,source,true);rawCombatInfo(target,tt,tk,victim,false);if(cloaked)victim.flags|=planner::Cloaked;
   int64_t dx=int64_t(get<int>(unit+0x9C))-get<int>(target+0x9C),dy=int64_t(get<int>(unit+0xA0))-get<int>(target+0xA0);

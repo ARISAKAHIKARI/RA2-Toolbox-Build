@@ -31,5 +31,6 @@ struct PanelState {
  uint32_t match=0,tick=0,receipt=0;
  int32_t magnetCount=0,commonMagnet=Hidden,stanceCount=0,commonStance=Mixed;
  Cohort selection{};
+ int32_t aswCount=0,commonASW=Hidden;
 };
 }

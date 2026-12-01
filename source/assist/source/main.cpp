@@ -1247,7 +1247,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
  }
  // A consumed request keeps its original world and catalogue identity.
  // readSnapshot/ensureBridge below may observe another match or mapping.
- if((command==SetPanelMagnetron||command==SetPanelStance)&&(!(command==SetPanelStance?unitmodes::validStance(arg):unitmodes::validMode(arg))||!requestToken||fromQueue||retries||!shared||!inputMatch||!commandFocus()||!commandFresh(inputAt)||incoming.chat||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack))return;
+ if((command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW)&&(!(command==SetPanelASW?(arg==0||arg==1):command==SetPanelStance?unitmodes::validStance(arg):unitmodes::validMode(arg))||!requestToken||fromQueue||retries||!shared||!inputMatch||!commandFocus()||!commandFresh(inputAt)||incoming.chat||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack))return;
  const bool reservation=command==ProduceReserved||command==ProduceDeferred;
  const uint32_t intentPID=queuedIntent?queuedIntent->pid:inputPID;
  const uint32_t intentMatch=queuedIntent?queuedIntent->match:inputMatch;
@@ -1282,7 +1282,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
   else notify(L"等待期间对局或命令连接已改变，本次指令已取消。");
   return;
  }
- if((command==SetPanelMagnetron||command==SetPanelStance)&&(pid!=inputPID||!inputMatch||commandMatch()!=inputMatch||shared!=inputConnection||DWORD(now-inputAt)>150))return;
+ if((command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW)&&(pid!=inputPID||!inputMatch||commandMatch()!=inputMatch||shared!=inputConnection||DWORD(now-inputAt)>150))return;
  if(command==AttackOwnGround&&(pid!=inputPID||!inputMatch||commandMatch()!=inputMatch||shared!=inputConnection||DWORD(now-inputAt)>150)){
   notify(L"攻击脚下未提交：输入已过期或对局已改变，请重新执行。");return;
  }
@@ -1302,7 +1302,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
  // Explicit gameplay commands are staged while the match is loading or bridge is busy.
  if(!connected||(!fromQueue&&userCommand(command)&&
                  (commandQueue.nextReadyIndex(now)>=0||commandQueue.has(command)))){
-  if(command==SetPanelMagnetron||command==SetPanelStance)return;
+  if(command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW)return;
   if(command==AttackOwnGround){notify(L"攻击脚下未提交：连接正忙，请重新执行。");return;}
   if(command==DestructPlayer){notify(L"自毁请求未提交：游戏状态已改变，请重新选择所属方后点击。");return;}
   if(userCommand(command)&&queueCommand(command,arg,arg2,(reservation||queuedIntent)?intentMatch:commandMatch(),
@@ -2472,6 +2472,10 @@ static void paint(){
       shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
    send(SetPanelMagnetron,next,0,0,false,panelMagnetronReceipt);
   });
+  unitpanelhost::panel.aswMode(panelStateReady&&panelState.aswCount?panelState.commonASW:unitmodes::Hidden,[](int next){
+   if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
+   send(SetPanelASW,next,0,0,false,panelMagnetronReceipt);
+  });
   unitpanelhost::panel.refreshCameos(selectionModel,
    [](uint32_t at,void*out,size_t n){return externalReader.readLive(at,out,n);},
    [](um::Type&t){gameassets::resolveCameo(t);},
@@ -2678,7 +2682,7 @@ static void result(){if(!shared)return;uint32_t a=shared->ack;if(a==ack)return;M
  else diag(L"ack command="+std::to_wstring(c)+L" result="+std::to_wstring(r)+L" count="+std::to_wstring(n)+L" ack="+std::to_wstring(a));
  if(r==CommandAwaitingSample){
   const DWORD now=GetTickCount();
-  if(c==SetPanelMagnetron||c==SetPanelStance){notify(L"单位状态未修改：请重新选择并点击。");return;}
+  if(c==SetPanelMagnetron||c==SetPanelStance||c==SetPanelASW){notify(L"单位状态未修改：请重新选择并点击。");return;}
   if(c==OpenTech){lastTechSampleWait=now;return;}
   if(c==SelectType&&commandQueue.has(SelectType))return;
   if(sentAt&&inFlightIntent.command==c&&inFlightIntent.pid==pid&&inFlightIntent.match==commandMatch()&&
@@ -2692,6 +2696,7 @@ static void result(){if(!shared)return;uint32_t a=shared->ack;if(a==ack)return;M
   notify(L"当前样本不足，本次指令已取消。请重新执行。");return;
  }
  if(r==CommandSelectionChanged){notify(L"等待期间选区或单位命令已改变，请重新选择后执行。");return;}
+ if(c==SetPanelASW){notify(r>0&&n>0?L"已配置 "+std::to_wstring(n)+L" 艘驱逐舰的反潜模式。":L"反潜状态未修改，请重新选择。");return;}
  if(c==SetPanelStance){notify(r>0&&n>0?L"已配置 "+std::to_wstring(n)+L" 个所选单位的持续状态。":L"单位状态未修改：选区、单位类型或连接状态已改变。");return;}
  if(c==SetPanelMagnetron){
   notify(r>0&&n>0?L"已修改 "+std::to_wstring(n)+L" 个所选磁电单位的状态。":L"磁电状态未修改：选区、单位类型或连接状态已改变。");return;

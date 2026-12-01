@@ -57,11 +57,13 @@ class Panel {
  bool folded_=false;
  int page_=0,focused_=-1,width_=390,height_=40;
  int magnetronMode_=unitmodes::Hidden;void(*magnetronChanged_)(int)=nullptr;
+ int aswMode_=unitmodes::Hidden;void(*aswChanged_)(int)=nullptr;
  int unitMode_=-1;void(*unitChanged_)(int)=nullptr;
  bool modeRoom_=false,modeReady_=false;
  bool showUnitModes()const{return modeRoom_&&unitChanged_&&panelmetrics::groundModes(model_);}
  bool showMagModes()const{return modeRoom_&&magnetronMode_>=unitmodes::Mixed&&magnetronChanged_;}
- int modeHeight()const{return panelmetrics::modeHeight(showUnitModes(),showMagModes());}
+ bool showASWModes()const{return modeRoom_&&aswMode_>=unitmodes::Mixed&&aswChanged_;}
+ int modeHeight()const{return panelmetrics::modeHeight(showUnitModes(),showMagModes(),showASWModes());}
  static constexpr int Header=38,Footer=30;
  static std::wstring name(const std::array<uint16_t,40>&src){
   std::wstring value;for(uint16_t c:src){if(!c)break;if(c>=32)value.push_back(wchar_t(c));}
@@ -231,7 +233,9 @@ class Panel {
   if(showMagModes()){
    const wchar_t*labels[]={L"正常",L"无限吸",L"自动砸",L"组合"};
    for(int i=0;i<4;++i)modeButton(i,labels[i],magnetronMode_==i,true,modeReady_);
+   my+=panelmetrics::ModePitch;
   }
+  if(showASWModes()){const wchar_t*labels[]={L"正常",L"远距反潜"};for(int i=0;i<2;++i)modeButton(i,labels[i],aswMode_==i,true,modeReady_);}
  }
  void invalidate(){
   paintBuffer_.valid=false;
@@ -253,10 +257,11 @@ class Panel {
   int footer=by+gh+2;
   const int modeTop=footer+(pages()>1?22:0);
   if(modeHeight()&&y>=modeTop){
-   const auto hit=panelmetrics::modeHit(x,y,bx,modeTop,showUnitModes(),showMagModes());
+   const auto hit=panelmetrics::modeHit(x,y,bx,modeTop,showUnitModes(),showMagModes(),showASWModes());
    if(!right&&modeReady_){
     if(hit.row==0&&hit.index>=0&&unitChanged_)unitChanged_(hit.index);
     else if(hit.row==1&&hit.index>=0&&magnetronChanged_)magnetronChanged_(hit.index);
+    else if(hit.row==2&&hit.index>=0&&aswChanged_)aswChanged_(hit.index);
    }
    return; // Gaps/disabled buttons never leak into pagination or grid.
   }
@@ -341,6 +346,7 @@ public:
   const bool change=unitMode_!=mode||unitChanged_!=changed;unitMode_=mode;unitChanged_=changed;
   if(change)invalidate();
  }
+ void aswMode(int mode,void(*changed)(int)){const bool dirty=mode!=aswMode_||changed!=aswChanged_;aswMode_=mode;aswChanged_=changed;if(dirty)invalidate();}
  void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,int(unitmodes::Hidden),int(unitmodes::Combined));if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
  template<class Read,class Resolve>void refreshCameos(
         const external::unitpanel::Model&model,Read read,Resolve resolve,

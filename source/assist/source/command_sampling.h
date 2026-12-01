@@ -14,7 +14,7 @@ constexpr DirectInput directInput(int command){
  case Cheer: case Taunt: case ClearBeacons:
  case SelectSuper: case SelectIron: case SelectChrono: case ProduceDeferred:
   return DirectInput::Local;
- case AutoBoard: case SmartUnload: case AirPathMove: case ProduceReserved: case AttackOwnGround: case SetPanelMagnetron: case SetPanelStance:
+ case AutoBoard: case SmartUnload: case AirPathMove: case ProduceReserved: case AttackOwnGround: case SetPanelMagnetron: case SetPanelStance: case SetPanelASW:
   return DirectInput::Roster;
  default:
   return DirectInput::Graph;
@@ -23,10 +23,10 @@ constexpr DirectInput directInput(int command){
 
 inline bool selectionBound(int command){
  return command==SmartUnload||command==SelectVariant||command==StickyGuard||
-        command==CancelAdvanced||command==SetPanelMagnetron||command==SetPanelStance||(command>=SetSleep&&command<=SetHarmless);
+        command==CancelAdvanced||command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW||(command>=SetSleep&&command<=SetHarmless);
 }
 inline bool canWait(int command){
- return command!=OpenTech&&command!=AttackOwnGround&&command!=SetPanelMagnetron&&command!=SetPanelStance&&command!=DestructPlayer&&
+ return command!=OpenTech&&command!=AttackOwnGround&&command!=SetPanelMagnetron&&command!=SetPanelStance&&command!=SetPanelASW&&command!=DestructPlayer&&
         command!=PlaceCompletedBuilding;
 }
 inline bool canAttempt(int command,Sample sample){
