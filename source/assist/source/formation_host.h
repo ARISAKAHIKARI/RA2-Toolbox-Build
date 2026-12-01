@@ -20,7 +20,8 @@ static asyncwork::Latest<Request,Frame> worker([](const Request&r)->std::shared_
  if(!current())return {};auto projection=r.projection;projection.zScale=external::projectionZScale(external::SharedReadView{&reader});
  static external::presentation::Profile applied;static bool have=false;if(!have||applied!=r.selection.profile){engine.reset();applied=r.selection.profile;have=true;}external::xbrzadapter::gpuPresentation(r.selection.profile.gpu);external::presentation::apply(r.selection.profile,assets,projection.width,projection.height,projection.width,projection.height);assets.beginPresentation();
  engine.update(r.preview,projection);auto out=std::make_shared<Frame>();out->pid=r.pid;out->match=r.match;out->sourceFrame=source;out->tick=r.tick;out->projection=projection;out->preview=r.preview;out->visuals=engine.visuals;out->missing=engine.missing;out->selection=r.selection;out->transform=r.transform;out->composite=engine.compose(r.selection.profile.precision!=0,unsigned(r.selection.profile.scale));if(!r.preview.dragging)engine.warmHeadings();
- if(!reader.worldFrameComplete()||!current())return {};return out;
+ if(!reader.worldFrameComplete()){engine.retryIncompleteModels();return {};}
+ if(!current())return {};return out;
 });
 static std::shared_ptr<const Frame> frame;
 // Keep only one prior visual result for a subsequent gesture. The current
@@ -83,9 +84,11 @@ static void draw(Graphics&g,const Drawing&d){
  // The asynchronous asset frame may lag a fast drag. Reuse only the same
  // actor's immutable sprite, never its previous screen position. This runs
  // on the existing raster worker, not on the game or UI thread.
- if(!exact&&d.frame){
+ // Exact geometry can also lack a composite (allocation, clipping, or
+ // an incomplete render). Draw its available individual images instead.
+ if(d.frame&&(!exact||!d.frame->composite)){
   std::unordered_map<uint32_t,const Engine::Visual*> cached;
-  for(const auto&v:d.frame->visuals)if(v.unitIndex>=0&&v.unitIndex<d.frame->preview.count)
+  for(const auto&v:d.frame->visuals)if(v.image&&v.unitIndex>=0&&v.unitIndex<d.frame->preview.count)
    cached.emplace(d.frame->preview.units[v.unitIndex].id,&v);
   external::Projection projection{d.cameraX,d.cameraY,d.width,d.height};projection.zScale=d.frame->projection.zScale;
   for(int n=0;n<d.geometry->count;++n){
