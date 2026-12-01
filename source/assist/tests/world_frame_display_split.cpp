@@ -6,6 +6,7 @@
 #include <cassert>
 #include <cstdio>
 #include "../../shared/source/world_frame_visual.h"
+#include "../../shared/source/world_frame_display_capture.h"
 int main(){
  using namespace fixture;
  Memory memory;setup(memory);Read read{&memory};
@@ -80,6 +81,28 @@ int main(){
  auto refreshed=movingHost.acquire(later,worldframe::Resources,220,read);uint32_t value=0;
  assert(refreshed&&refreshed!=first&&refreshed->visualTick==220&&refreshed->read(missing,&value,4)&&value==123);
  assert(movingHost.statistics.captures==2);
+ // Independent capture core consumes the actual local read interface. It
+ // can observe across game frames but cannot retag a command sample.
+ worldframe::DisplayCapture producer;uint32_t tick=230;
+ const auto clock=[&]{return tick;};const auto current=[] {return true;};
+ boundaryKey.tick=220;
+ auto observation=producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,current);
+ assert(observation&&observation->sealed()&&worldframe::displayGraphSource(observation->key));
+ assert(worldframe::observationOnlySource(observation->key)&&!worldframe::boundaryOnlySource(observation->key));
+ assert(worldframe::displayGraphCovers(observation->key,worldframe::Resources));
+ assert(!worldframe::displayGraphCovers(observation->key,worldframe::Visual));
+ assert(!worldframe::displayGraphCovers(observation->key,worldframe::Base));
+ assert(observation->key.frame==51&&observation->key.tick==230&&observation->read(ActorA+0x6C,&hp,sizeof hp)&&hp==100);
+ assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,[]{return false;}));
+ assert(producer.status==worldframe::DisplayCapture::Status::Cancelled);
+ memory.put(0xA83D4C,House+0x10000);
+ assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,current));
+ assert(producer.status==worldframe::DisplayCapture::Status::InvalidWorld);
+ memory.put(0xA83D4C,House);
+ auto slow=[&](uint32_t at,void*out,size_t n){tick+=130;return read(at,out,n);};
+ assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},slow,clock,current));
+ assert(producer.status==worldframe::DisplayCapture::Status::Budget);
+ std::puts("PASS independent display capture provenance, profile coverage, cancellation, world change and time budget");
  std::printf("PASS display/control separation: game-thread %u reads/%u bytes/%zu pages vs full %u reads/%u bytes/%zu pages; Host recovered actor and Type without mutating command source\n",
    shallowCalls,shallowBytes,shallowPages,
    full.counters.calls,full.counters.bytes,full.pages.size());

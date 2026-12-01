@@ -113,7 +113,7 @@ template<class Read>class CaptureGraph {
   // Host visual graphs own their missing-page acquisition. Batch large
   // contiguous map-pointer inventories in bounded spans; do not increase
   // the native callback's original small-record limit.
-  const bool hostVisual=bool(frame_.controlSource);
+  const bool hostVisual=bool(frame_.controlSource)||displayGraphSource(frame_.key);
   if(n>=2*PageSize&&n<=(hostVisual?256u:16u)*PageSize){
    auto&pages=scratch_->blockPages;pages.clear();
    for(uint32_t page=p&~uint32_t(PageSize-1);uint64_t(page)<uint64_t(p)+n;page+=PageSize)pages.push_back(page);

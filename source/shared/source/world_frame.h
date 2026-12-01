@@ -60,9 +60,18 @@ constexpr uint32_t BoundaryOnlyKeyBit=0x80000000u;
 // native EventClass. Runtime has a separate exact-frame admission check.
 constexpr uint32_t ObservationOnlyKeyBit=0x40000000u;
 constexpr uint32_t SceneKeyBit=0x20000000u;
-constexpr uint32_t PublicationKeyFlags=BoundaryOnlyKeyBit|ObservationOnlyKeyBit|SceneKeyBit;
+// Independent background display graphs encode their captured profile, not
+// the command page-request revision. They are never native command samples.
+constexpr uint32_t DisplayGraphKeyBit=0x10000000u;
+constexpr uint32_t DisplayCaptureProfile=Base|Combat|Passengers|Ore|Bullets|Visual|Resources|MonitorStats;
+constexpr uint32_t PublicationKeyFlags=BoundaryOnlyKeyBit|ObservationOnlyKeyBit|SceneKeyBit|DisplayGraphKeyBit;
 inline bool boundaryOnlySource(const Key&key){return (key.demand&BoundaryOnlyKeyBit)!=0;}
 inline bool observationOnlySource(const Key&key){return (key.demand&ObservationOnlyKeyBit)!=0;}
+inline bool displayGraphSource(const Key&key){return (key.demand&DisplayGraphKeyBit)!=0;}
+inline bool displayGraphCovers(const Key&key,uint32_t demand){
+ return displayGraphSource(key)&&observationOnlySource(key)&&visualDemand(demand)&&
+        !(canonicalHostDemand(demand)&~(key.demand&DisplayCaptureProfile));
+}
 inline bool canonicalDisplaySource(const Key&key,uint32_t demand){
  return observationOnlySource(key)&&!boundaryOnlySource(key)&&(!(demand&Visual)||(key.demand&SceneKeyBit));
 }

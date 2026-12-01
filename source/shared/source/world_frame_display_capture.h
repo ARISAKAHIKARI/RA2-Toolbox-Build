@@ -1,0 +1,63 @@
+#pragma once
+#include "world_frame_visual.h"
+
+namespace worldframe {
+// Worker-owned capture storage. This class never adopts a command roster,
+// touches Runtime globals, waits for the game thread, or submits an event.
+// The caller owns the background thread and validates the transport epoch
+// before publishing the immutable result. No Host fallback is hidden here.
+class DisplayCapture {
+ Snapshot frame_;
+ CaptureScratch scratch_;
+ uint32_t serial_=0;
+public:
+ static constexpr uint32_t MaxDurationMs=120,MaxCalls=8192;
+ static constexpr size_t MaxBytes=64u*1024u*1024u;
+ enum class Status {Idle,Ready,Cancelled,InvalidWorld,Budget,Incomplete};
+ Status status=Status::Idle;
+ uint32_t calls=0;size_t bytes=0;
+ template<class Live,class Clock,class Current>
+ const Snapshot* capture(Key boundary,uint32_t profile,const std::vector<uint32_t>&requests,
+                         Live live,Clock clock,Current current){
+  status=Status::Idle;calls=0;bytes=0;
+  if(!profile||(profile&~DisplayCaptureProfile)||requests.size()>MaxPages||
+     !boundary.pid||!boundary.owner||!boundary.match||boundary.frame<0){
+   status=Status::Incomplete;return nullptr;
+  }
+  if(!current()){status=Status::Cancelled;return nullptr;}
+  const uint32_t started=clock();
+  if(uint32_t(started-boundary.tick)>250){status=Status::InvalidWorld;return nullptr;}
+  boundary.demand=BoundaryOnlyKeyBit;
+  frame_.resetBoundary(boundary);
+  bool cancelled=false,exhausted=false;
+  const auto checked=[&](uint32_t at,void*out,size_t n){
+   if(cancelled||!current()){cancelled=true;return false;}
+   if(exhausted||uint32_t(clock()-started)>MaxDurationMs||calls>=MaxCalls||n>MaxBytes-bytes){
+    exhausted=true;return false;
+   }
+   ++calls;bytes+=n;return live(at,out,n);
+  };
+  const auto before=visualStamp(checked,frame_);
+  if(!before.valid){
+   status=cancelled?Status::Cancelled:exhausted?Status::Budget:Status::InvalidWorld;return nullptr;
+  }
+  // Preserve the actual first observation frame, not the request's frame.
+  // The boundary bit is removed only after the independent final bookend.
+  frame_.key.frame=before.frame;frame_.key.tick=started;
+  frame_.key.demand|=DisplayGraphKeyBit;
+  CaptureGraph<decltype(checked)> graph(frame_,checked,scratch_);
+  const bool complete=graph.capture(profile|Base,requests);
+  const auto after=visualStamp(checked,frame_);
+  if(cancelled||!current()){status=Status::Cancelled;return nullptr;}
+  if(exhausted||uint32_t(clock()-started)>MaxDurationMs){status=Status::Budget;return nullptr;}
+  if(!before.sameWorld(after)||after.frame<before.frame){status=Status::InvalidWorld;return nullptr;}
+  if(!complete||frame_.overflow()){status=Status::Incomplete;return nullptr;}
+  if(!++serial_)++serial_;
+  frame_.key.serial=serial_;
+  frame_.key.demand=DisplayGraphKeyBit|ObservationOnlyKeyBit|
+      ((profile&Visual)?SceneKeyBit:0u)|(profile|Base);
+  if(!frame_.seal()){status=Status::Incomplete;return nullptr;}
+  status=Status::Ready;return &frame_;
+ }
+};
+}

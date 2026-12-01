@@ -159,7 +159,8 @@ public:
   // No command reader may promote a display-only zero-page marker to its
   // authoritative input, even if it arrived during same-frame hotkey demand.
   if(frame&&!worldframe::visualDemand(worldDemand_)&&
-     worldframe::boundaryOnlySource(worldframe::authoritative(frame)->key))return false;
+     (worldframe::boundaryOnlySource(worldframe::authoritative(frame)->key)||
+      worldframe::displayGraphSource(worldframe::authoritative(frame)->key)))return false;
   if(worldframe::visualDemand(worldDemand_)){
    // Display readers always use Host VisualCache, even when a Runtime command
    // snapshot exists. This path is read-only and may lag behind game execution.
@@ -167,7 +168,7 @@ public:
   }else{
    frame=worldframe::authoritative(frame);
    // A producer scene boundary is never a command input.
-   if(frame&&worldframe::boundaryOnlySource(frame->key))return false;
+   if(frame&&(worldframe::boundaryOnlySource(frame->key)||worldframe::displayGraphSource(frame->key)))return false;
   }
   if(!frame||!frame->sealed()||frame->key.pid!=pid()||frame->key.owner!=GetCurrentProcessId()||(match&&frame->key.match!=match))return false;
   worldFrame_=std::move(frame);worldComplete_=true;worldSubscribedAt_=GetTickCount();return true;
