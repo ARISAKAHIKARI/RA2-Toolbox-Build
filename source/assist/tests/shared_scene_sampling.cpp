@@ -189,6 +189,35 @@ int main(){
  Reader parent(control);{radar::FrameScope child(parent,3,va,worldframe::Resources);assert(child);parent.markWorldIncomplete();}
  assert(parent.current==control&&parent.complete);
 
+ // Runtime display and Host fallback serials belong to different counters.
+ // Switching either way must accept a newer observation even on a paused
+ // game frame. A restarted display worker may reuse its first serial.
+ radar::SceneBank mixedBank;radar::SharedSceneProvider<Reader>mixed(mixedBank);
+ auto observation=[&](uint32_t serial,uint32_t tick,bool independent){
+  auto out=std::make_shared<worldframe::Snapshot>();auto k=control->key;
+  k.serial=serial;k.tick=tick;
+  if(independent)k.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Visual|worldframe::Base;
+  assert(out->import(k,control->counters,control->pages.data(),control->pages.size()));
+  if(independent){out->visualTick=tick;out->visualSerial=serial;}
+  return out;
+ };
+ auto fallback=observation(500,6100,false),display=observation(1,6101,true);
+ Reader fallbackReader(fallback),displayReader(display);
+ auto fallbackScene=acquire(mixed,fallbackReader,radar::SceneConsumer::Main,6100);assert(fallbackScene);
+ auto displayScene=acquire(mixed,displayReader,radar::SceneConsumer::Watch,6101);
+ assert(displayScene&&displayScene->sourceFrame==display&&displayScene!=fallbackScene);
+ assert(mixedBank.get(1,3,1,6101,true,display)==displayScene);
+ assert(!acquire(mixed,fallbackReader,radar::SceneConsumer::Main,6102));
+ auto displayLater=observation(1,6103,true);Reader displayLaterReader(displayLater);
+ auto laterScene=acquire(mixed,displayLaterReader,radar::SceneConsumer::Main,6103);
+ assert(laterScene&&laterScene->sourceFrame==displayLater&&laterScene!=displayScene);
+ auto fallbackLater=observation(501,6104,false);Reader fallbackLaterReader(fallbackLater);
+ auto recoveredScene=acquire(mixed,fallbackLaterReader,radar::SceneConsumer::Main,6104);
+ assert(recoveredScene&&recoveredScene->sourceFrame==fallbackLater);
+ assert(mixedBank.get(1,3,1,6104,true,fallbackLater)==recoveredScene);
+ assert(!acquire(mixed,displayLaterReader,radar::SceneConsumer::Watch,6105));
+ assert(mixed.statistics().captures==4);
+ 
  // A paused cold start with more than one terrain chunk must finish even
  // when the first minimap attempt was still building its diagram.
  setup();memory.resize(0x1800000);
