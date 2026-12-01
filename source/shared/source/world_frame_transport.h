@@ -192,12 +192,27 @@ class Client {
   channel_->displayDemandMask=displayCombined;
   demandCheckedAt_=now;demandAfter_=next;demandDirty_=false;
  }
+ bool pruneDisplayRequests(uint32_t now){
+  if(displayWanted_.empty()||uint32_t(now-displayPrunedAt_)<100)return false;
+  displayPrunedAt_=now;bool changed=false;
+  for(auto it=displayWanted_.begin();it!=displayWanted_.end();)
+   if(uint32_t(now-it->second)>250){it=displayWanted_.erase(it);changed=true;}else ++it;
+  return changed;
+ }
+ void publishDisplayRequests(){
+  InterlockedIncrement(&channel_->displayRequestSeq);
+  channel_->displayRequestWorld=displayRequestWorld_;uint32_t count=0;
+  for(const auto&entry:displayWanted_)channel_->displayRequests[count++]=entry.first;
+  channel_->displayRequestCount=count;MemoryBarrier();InterlockedIncrement(&channel_->displayRequestSeq);
+ }
  void heartbeat(uint32_t now){
   channel_->heartbeat=now;refreshDemand(now);
   // Polling/another remaining reader does not renew an old visual page set.
   // Idle sweeps are bounded; successful request() calls renew individual pages.
   if(wantedDirty_||!havePruned_||uint32_t(now-prunedAt_)>250)pruneRequests(now);
   publishRequests(now);
+  // A surviving reader must not keep retired display dependencies alive.
+  if(pruneDisplayRequests(now))publishDisplayRequests();
  }
  bool open(){
   if(channel_)return valid(channel_,pid_,owner_)&&connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32));wchar_t path[100];name(path,pid_,owner_);
@@ -355,21 +370,13 @@ public:
   if(!displayRequestWorld_.sameWorld(reported->key)){
    displayWanted_.clear();displayRequestWorld_=reported->key;changed=true;
   }
-  if(uint32_t(now-displayPrunedAt_)>=100){
-   displayPrunedAt_=now;
-   for(auto it=displayWanted_.begin();it!=displayWanted_.end();)
-    if(uint32_t(now-it->second)>250){it=displayWanted_.erase(it);changed=true;}else ++it;
-  }
+  changed=pruneDisplayRequests(now)||changed;
   for(uint32_t page:pages)if(!(page&4095u)&&range(page,PageSize)){
    auto found=displayWanted_.find(page);if(found!=displayWanted_.end()){found->second=now;continue;}
    const auto*covered=reported->find(page);
    if((!covered||!covered->full)&&displayWanted_.size()<DisplayPageLimit){displayWanted_.emplace(page,now);changed=true;}
   }
-  if(!changed)return;
-  InterlockedIncrement(&channel_->displayRequestSeq);
-  channel_->displayRequestWorld=displayRequestWorld_;uint32_t count=0;
-  for(const auto&entry:displayWanted_)channel_->displayRequests[count++]=entry.first;
-  channel_->displayRequestCount=count;MemoryBarrier();InterlockedIncrement(&channel_->displayRequestSeq);
+  if(changed)publishDisplayRequests();
  }
  void subscribe(uintptr_t reader,uint32_t demand){
   const bool display=visualDemand(demand);
