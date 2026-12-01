@@ -1,6 +1,7 @@
 // Actual tactical collector functions are extracted by tactical_frame_sampling.py.
 // Memory/native seams are synthetic; no original game or Windows is executed.
 #include "protocol.h"
+#include "unit_mode_policy.h"
 #include "object_index.h"
 #include "autoload.h"
 #include "ore_queue.h"
@@ -29,6 +30,9 @@
 using namespace assist;
 using DWORD=uint32_t;
 static Shared*sh;static Snapshot snap;static uint32_t match=1,lastHouse=0x20000;
+static unitmodes::Overrides unitASWOverrides;
+// This fixture exercises ordinary tactical capture, not panel stance enrollment.
+static int unitStanceMode(uint32_t){return unitmodes::Mixed;}
 static bool fault=false,externalInputFrame=true;static DWORD clockNow=1000;
 static uint64_t readRequests=0;
 static unsigned leaseChecks=0;static bool leaseAllowed=true;
