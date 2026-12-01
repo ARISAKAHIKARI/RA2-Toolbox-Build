@@ -513,14 +513,26 @@ public:
  // publication's tick. The capture records its own actual sample time.
  // Worker-owned destination; a torn request or a different world must
  // not import old addresses into this display capture.
- bool readDisplayRequests(const Key&world,std::vector<uint32_t>&out)const{
-  out.clear();if(!channel_||!clientAlive(GetTickCount()))return false;
-  const LONG seq=channel_->displayRequestSeq;if(seq&1)return false;
+ struct DisplayRequestCursor {
+  Key world{};LONG seq=0;bool valid=false;
+ };
+ bool readDisplayRequests(const Key&world,std::vector<uint32_t>&out,DisplayRequestCursor*cursor=nullptr)const{
+  const auto reject=[&]{out.clear();if(cursor)cursor->valid=false;return false;};
+  if(!channel_||!clientAlive(GetTickCount()))return reject();
+  const LONG seq=channel_->displayRequestSeq;if(seq&1)return reject();
   MemoryBarrier();const auto key=channel_->displayRequestWorld;const uint32_t count=channel_->displayRequestCount;
-  if(count>DisplayPageLimit||!key.sameWorld(world))return false;
-  out.resize(count);if(count)std::memcpy(out.data(),channel_->displayRequests,size_t(count)*4);
-  MemoryBarrier();if(seq!=channel_->displayRequestSeq||!connectionMatches(channel_,world.connectionLow,world.connectionHigh)){out.clear();return false;}
-  for(uint32_t p:out)if((p&4095u)||!range(p,PageSize)){out.clear();return false;}
+  if(count>DisplayPageLimit||!key.sameWorld(world))return reject();
+  // A stable descriptor already copied and validated by this worker does
+  // not need another list traversal. Never reuse across a world/epoch
+  // change, a torn descriptor or a failed validation.
+  const bool reuse=cursor&&cursor->valid&&cursor->seq==seq&&
+   cursor->world.sameWorld(world)&&out.size()==count;
+  if(!reuse){out.resize(count);if(count)std::memcpy(out.data(),channel_->displayRequests,size_t(count)*4);}
+  MemoryBarrier();if(seq!=channel_->displayRequestSeq||!connectionMatches(channel_,world.connectionLow,world.connectionHigh))return reject();
+  if(!reuse){
+   for(uint32_t p:out)if((p&4095u)||!range(p,PageSize))return reject();
+   if(cursor){cursor->world=world;cursor->seq=seq;cursor->valid=true;}
+  }
   return true;
  }
  // Announce only an actual capture attempt, not an idle worker heartbeat.
