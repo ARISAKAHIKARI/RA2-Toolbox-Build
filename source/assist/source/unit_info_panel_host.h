@@ -57,11 +57,15 @@ class Panel {
  bool folded_=false;
  int page_=0,focused_=-1,width_=390,height_=40;
  int magnetronMode_=unitmodes::Hidden;void(*magnetronChanged_)(int)=nullptr;
+ int aswMode_=unitmodes::Hidden;void(*aswChanged_)(int)=nullptr;
  int unitMode_=-1;void(*unitChanged_)(int)=nullptr;
  bool modeRoom_=false,modeReady_=false;
+ bool attackEnabled_=false,infiniteEnabled_=false,dropEnabled_=false,aswEnabled_=false;
+ bool buttonAllowed(int row,int mode)const{return row==0?unitmodes::stanceAllowed(mode,attackEnabled_):row==1?unitmodes::magnetronAllowed(mode,infiniteEnabled_,dropEnabled_):row==2?unitmodes::specialAllowed(mode,aswEnabled_):false;}
  bool showUnitModes()const{return modeRoom_&&unitChanged_&&panelmetrics::groundModes(model_);}
  bool showMagModes()const{return modeRoom_&&magnetronMode_>=unitmodes::Mixed&&magnetronChanged_;}
- int modeHeight()const{return panelmetrics::modeHeight(showUnitModes(),showMagModes());}
+ bool showASWModes()const{return modeRoom_&&aswMode_>=unitmodes::Mixed&&aswChanged_;}
+ int modeHeight()const{return panelmetrics::modeHeight(showUnitModes(),showMagModes(),showASWModes());}
  static constexpr int Header=38,Footer=30;
  static std::wstring name(const std::array<uint16_t,40>&src){
   std::wstring value;for(uint16_t c:src){if(!c)break;if(c>=32)value.push_back(wchar_t(c));}
@@ -225,13 +229,15 @@ class Panel {
   };
   if(showUnitModes()){
    const wchar_t*labels[]={L"攻击",L"警戒",L"区域警戒",L"无害"};
-   for(int i=0;i<4;++i)modeButton(i,labels[i],unitMode_==i,false,modeReady_);
+   for(int i=0;i<4;++i)modeButton(i,labels[i],unitMode_==i&&buttonAllowed(0,i),false,buttonAllowed(0,i));
    my+=panelmetrics::ModePitch;
   }
   if(showMagModes()){
    const wchar_t*labels[]={L"正常",L"无限吸",L"自动砸",L"组合"};
-   for(int i=0;i<4;++i)modeButton(i,labels[i],magnetronMode_==i,true,modeReady_);
+   for(int i=0;i<4;++i)modeButton(i,labels[i],magnetronMode_==i&&buttonAllowed(1,i),true,buttonAllowed(1,i));
+   my+=panelmetrics::ModePitch;
   }
+  if(showASWModes()){const wchar_t*labels[]={L"正常",L"远距反潜"};for(int i=0;i<2;++i)modeButton(i,labels[i],aswMode_==i&&buttonAllowed(2,i),true,buttonAllowed(2,i));}
  }
  void invalidate(){
   paintBuffer_.valid=false;
@@ -253,10 +259,11 @@ class Panel {
   int footer=by+gh+2;
   const int modeTop=footer+(pages()>1?22:0);
   if(modeHeight()&&y>=modeTop){
-   const auto hit=panelmetrics::modeHit(x,y,bx,modeTop,showUnitModes(),showMagModes());
-   if(!right&&modeReady_){
+   const auto hit=panelmetrics::modeHit(x,y,bx,modeTop,showUnitModes(),showMagModes(),showASWModes());
+   if(!right&&modeReady_&&buttonAllowed(hit.row,hit.index)){
     if(hit.row==0&&hit.index>=0&&unitChanged_)unitChanged_(hit.index);
     else if(hit.row==1&&hit.index>=0&&magnetronChanged_)magnetronChanged_(hit.index);
+    else if(hit.row==2&&hit.index>=0&&aswChanged_)aswChanged_(hit.index);
    }
    return; // Gaps/disabled buttons never leak into pagination or grid.
   }
@@ -337,10 +344,12 @@ class Panel {
   return true;
  }
 public:
+ void modePermissions(bool attack,bool infinite,bool drop,bool asw){if(attackEnabled_!=attack||infiniteEnabled_!=infinite||dropEnabled_!=drop||aswEnabled_!=asw){attackEnabled_=attack;infiniteEnabled_=infinite;dropEnabled_=drop;aswEnabled_=asw;invalidate();}}
  void unitMode(int mode,void(*changed)(int)){
   const bool change=unitMode_!=mode||unitChanged_!=changed;unitMode_=mode;unitChanged_=changed;
   if(change)invalidate();
  }
+ void aswMode(int mode,void(*changed)(int)){const bool dirty=mode!=aswMode_||changed!=aswChanged_;aswMode_=mode;aswChanged_=changed;if(dirty)invalidate();}
  void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,int(unitmodes::Hidden),int(unitmodes::Combined));if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
  template<class Read,class Resolve>void refreshCameos(
         const external::unitpanel::Model&model,Read read,Resolve resolve,
@@ -350,7 +359,9 @@ public:
   if(cameos_.revision()!=before)invalidate();
  }
  void hide(){lastGoodAt_=0;modeReady_=false;if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
- void miss(){if(modeReady_){modeReady_=false;invalidate();}if(lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
+ // A missing command receipt is not a changed visible stance. Retain the
+ // selected colours; callbacks remain disabled until fresh authorization.
+ void miss(){modeReady_=false;if(lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
  void destroy(){if(window_){DestroyWindow(window_);window_=nullptr;}paintBuffer_.reset();cameos_.clear();model_={};signature_=0;}
  void update(const external::unitpanel::Model&model,int x,int bottom,int availableWidth){
   if(model.selected==0){hide();return;} // confirmed empty, not a transient read miss
@@ -358,7 +369,7 @@ public:
   if(!ensure())return;
   lastGoodAt_=GetTickCount();
   const bool room=availableWidth>=panelmetrics::ModeRowsWidth;
-  if(!modeReady_||room!=modeRoom_){modeReady_=true;modeRoom_=room;invalidate();}
+  modeReady_=true;if(room!=modeRoom_){modeRoom_=room;invalidate();}
   const uint64_t key=model.visualSignature();
   const bool differentUnit=model_.match!=model.match||model_.selected!=model.selected||
     (model.selected==1&&model_.single.id!=model.single.id);

@@ -1,0 +1,68 @@
+#include "../source/child_control_policy.h"
+#include <cassert>
+using namespace assist::childcontrol;
+int main(){
+ assert(nativeLeadFrames(true,false)==0&&nativeLeadFrames(true,true)==2&&nativeLeadFrames(false,true)==0);
+ assert(clickAction(true,false,false,false,true,false)==ClickAction::Select);
+ assert(clickAction(false,true,false,false,true,false)==ClickAction::Clear);
+ assert(clickAction(false,true,false,false,true,true)==ClickAction::Ignore);
+ assert(clickAction(false,false,true,false,true,false)==ClickAction::Attack);
+ assert(clickAction(false,false,false,true,true,false)==ClickAction::Move);
+ assert(clickAction(false,false,false,true,false,false)==ClickAction::Ignore);
+ assert(clickAction(false,false,false,true,true,true)==ClickAction::Ignore);
+ assert(clickAction(false,false,false,false,true,false)==ClickAction::Ignore);
+ Identity a{1,2,3,4,5,6,7,Kind::CarrierAircraft};
+ Observation o{};o.identity=a;o.available=o.eligible=o.sessionAllowed=true;
+ Lease l;
+ assert(l.begin(a,Intent::Move,1001,0,90,nativeLeadFrames(true,true)));
+ assert(l.observe(o,90)==Decision::Wait);o.matching=true;assert(l.observe(o,91)==Decision::Wait);
+ o.matching=false;assert(l.observe(o,92)==Decision::Submit);l.clear();
+ assert(l.begin(a,Intent::Move,1001,0,100));
+ assert(l.observe(o,100)==Decision::Submit);l.submitted(100);
+ assert(l.observe(o,100)==Decision::Wait);
+ assert(l.observe(o,101)==Decision::Submit);l.submitted(101);
+ o.matching=true;assert(l.observe(o,102)==Decision::Wait);
+ o.matching=false;assert(l.observe(o,103)==Decision::Submit);
+ l.clear();o.network=true;assert(l.begin(a,Intent::Attack,42,0x1234,200));
+ assert(l.observe(o,200)==Decision::Submit);l.submitted(200);
+ for(int frame=201;frame<=203;++frame)assert(l.observe(o,frame)==Decision::Wait);
+ assert(l.observe(o,204)==Decision::Submit);l.submitted(204);
+ o.matching=true;assert(l.observe(o,205)==Decision::Wait);
+ o.matching=false;assert(l.observe(o,206)==Decision::Submit);l.submitted(206);
+ o.available=false;assert(l.observe(o,210)==Decision::Wait);
+ o.available=true;assert(l.observe(o,210)==Decision::Submit);
+ o.hasAmmo=false;assert(l.observe(o,211)==Decision::Release);o.hasAmmo=true;
+ l.clear();o.network=false;assert(l.begin(a,Intent::Move,1001,0,290));
+ o.hasAmmo=false;assert(l.observe(o,290)==Decision::Submit);o.hasAmmo=true;l.clear();
+ assert(l.begin(a,Intent::Move,1001,0,300));
+ for(int frame=300;frame<300+Lease::MaxSends;++frame){
+  assert(l.observe(o,frame)==Decision::Submit);l.submitted(frame);
+ }
+ assert(l.observe(o,300+Lease::MaxSends)==Decision::Release);
+ l.clear();assert(l.begin(a,Intent::Move,1001,0,600));
+ assert(l.observe(o,600+Lease::MaxDurationFrames)==Decision::Release);
+ l.clear();assert(l.begin(a,Intent::Move,1001,0,700));
+ o.identity.parentId++;assert(l.observe(o,700)==Decision::Release);
+ o.identity=a;o.sessionAllowed=false;assert(l.observe(o,701)==Decision::Release);
+ auto revised=a;revised.manual++;assert(a.sameSelection(revised)&&!a.same(revised));
+ Selection selection;Tasks tasks;
+ for(int i=0;i<Capacity;++i){auto b=a;b.id=uint32_t(i+1);b.pointer=uint32_t(0x10000+4*i);assert(selection.add(b));assert(!selection.add(b));assert(tasks.begin(b,Intent::Move,1001,0,800));}
+ assert(selection.count==Capacity&&tasks.count==Capacity);
+ selection.refresh([](Identity v){v.manual++;return v;});assert(selection.count==Capacity&&selection.items[0].manual==a.manual+1);
+ Selection check;check.add(a);check.refresh([](Identity v){v.parentId++;return v;});assert(!check.count);
+ Selection one;assert(one.add(selection.items[0]));selection.merge(one,true);assert(selection.count==Capacity-1);selection.merge(one,false);assert(selection.count==Capacity);selection.merge(one,false);assert(selection.count==Capacity);
+ selection.clear();assert(!selection.count&&tasks.count==Capacity);
+ unsigned seen[Capacity]{};
+ auto visit=[&](int index,Lease&){++seen[index];return true;};
+ for(int frame=800;frame<808;++frame){
+  tasks.service(frame,visit);tasks.service(frame,visit);
+  assert(tasks.attempts==FrameAttempts);
+ }
+ for(unsigned n:seen)assert(n==1);
+ auto b=a;b.id=1;b.pointer=0x10000;
+ assert(tasks.begin(b,Intent::Attack,42,0x1234,808)&&tasks.count==Capacity);
+ assert(tasks.slots[0].intent==Intent::Attack);
+ tasks.release(0);assert(tasks.count==Capacity-1);tasks.release(0);assert(tasks.count==Capacity-1);
+ tasks.clear();assert(!tasks.count&&tasks.attemptFrame==-1);
+}
+

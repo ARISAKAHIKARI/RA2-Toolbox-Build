@@ -31,7 +31,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=121; // Independent aircraft planning display snapshot; both components must match
+constexpr uint32_t Magic=0x41533130, Version=124; // Independent long-range ASW setting; both components must match
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {
@@ -43,7 +43,7 @@ inline void mappingName(wchar_t*out,uint32_t pid){const wchar_t*s=MappingPrefix.
 
 constexpr uint32_t DataMessage=0x8002, WakeTag=0x41533230;
 constexpr int MaxLabels=2048, MaxSW=32, MaxTypes=512, MaxThreats=128, MaxCrates=256, MaxCrateResults=16;
-enum Command { None, Repair, CombatSelection, EmptyTransports, DamagedSelection, IdleHarvester, IdleEngineer, IdleTransport, ClearBeacons, RevealMap, OpenTech, SelectSuper, Produce, SelectIron, SelectChrono, AutoBoard, SelectType, SmartUnload, CancelAdvanced, SelectVariant, ProduceReserved, AirPathMove, CancelTechProduction, SwitchPlayer, RestorePlayer, Cheer, Taunt, ProduceDeferred, StickyGuard, SetSleep, SetGuard, SetHarmless, DestructPlayer, PlaceCompletedBuilding, AttackOwnGround, SetPanelMagnetron, SetPanelStance };
+enum Command { None, Repair, CombatSelection, EmptyTransports, DamagedSelection, IdleHarvester, IdleEngineer, IdleTransport, ClearBeacons, RevealMap, OpenTech, SelectSuper, Produce, SelectIron, SelectChrono, AutoBoard, SelectType, SmartUnload, CancelAdvanced, SelectVariant, ProduceReserved, AirPathMove, CancelTechProduction, SwitchPlayer, RestorePlayer, Cheer, Taunt, ProduceDeferred, StickyGuard, SetSleep, SetGuard, SetHarmless, DestructPlayer, PlaceCompletedBuilding, AttackOwnGround, SetPanelMagnetron, SetPanelStance, SetPanelASW };
 constexpr int AutoBoardStaged=3;
 // AutoBoard request bits. The existing shared structure and allocation modes stay compatible.
 constexpr uint32_t AutoBoardPickupSelected=1,AutoBoardPickupVehiclesOnly=2;
@@ -330,6 +330,10 @@ struct Shared {
  volatile uint32_t unitPanelWanted=0;
  unitmodes::PanelState unitPanelState{}; // protected by Shared::seq
  alignas(8) volatile long airPreviewSeq=0;airevents::Preview airPreview{};
+ // Independent read-only child cursor preview; never authorizes a command.
+ volatile long childCursorPointSeq=0;offlinetools::Point childCursorPoint{};
+ volatile long childCursorHintSeq=0;offlinetools::Point childCursorHintPoint{};int childCursorHintDefinition=-1;
+ volatile uint32_t longRangeASW=0;
 };
 inline int remaining(int start,int duration,int frame){
  if(duration<=0)return 0; if(start==-1)return duration;

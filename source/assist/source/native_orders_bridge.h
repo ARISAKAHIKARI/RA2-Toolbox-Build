@@ -34,10 +34,11 @@ static GlobalMagnetronPause globalMagnetronPauses[nativeorders::MaxOrders];stati
 static ObjectIndex globalMagnetronPauseIndex;
 static int unitMagnetronMode(uint32_t p){
  if(!unitModeOverrides.size())return unitmodes::Mixed;
- return unitModeOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match);
+ return unitmodes::gatedMagnetron(unitModeOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match),sh->magnetronGlobal!=0,sh->magnetronDrop!=0);
 }
 static int unitStanceMode(uint32_t p){
- return unitStanceOverrides.size()?unitStanceOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match):unitmodes::Mixed;
+ const int mode=unitStanceOverrides.size()?unitStanceOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match):unitmodes::Mixed;
+ return unitmodes::stanceAllowed(mode,(sh->flags&AdvancedInput)!=0)?mode:unitmodes::Mixed;
 }
 static bool effectiveGlobalMagnetron(uint32_t p){return unitStanceMode(p)!=unitmodes::HarmlessStance&&unitmodes::infiniteEnabled(unitMagnetronMode(p),sh->magnetronGlobal!=0);}
 static bool effectiveGlobalOrder(const NativeOrder&o){if(unitMagnetronMode(o.p)==unitmodes::Combined&&globalMagnetronPauseIndex.contains(o.p))return false;return o.mode==planner::MagnetronMove?effectiveGlobalMagnetron(o.p):
@@ -226,7 +227,7 @@ static void nativeMagnetronRotation(uint32_t p,uint32_t house){
  // injecting an Attack MegaMission that would erase retained AttackMove.
  submitMagnetronIdle(house,id,true);
 }
-static void clearNativeOrders(bool retireHooks){nativebeam::clear();unitModeOverrides.clear();unitStanceOverrides.clear();panelMagnetronScan.reset();panelStanceScan.reset();queuedUnload.clear();globalMagnetronPauseCount=0;globalMagnetronPauseOverflow=-1;globalMagnetronPauseIndex.clear();nativeCount=nativeCursor=unloadCount=unloadCursor=recentPassengerCount=frozenUnloadCount=0;nativeFrame=-1;lastUnloadHistoryTick=0;advancedObjects.clear();snap.advancedUnits=snap.unloadPending=0;if(retireHooks)restoreNativeHooks();resetUnloadCalculation();}
+static void clearNativeOrders(bool retireHooks){nativebeam::clear();unitModeOverrides.clear();unitStanceOverrides.clear();unitASWOverrides.clear();panelMagnetronScan.reset();panelStanceScan.reset();queuedUnload.clear();globalMagnetronPauseCount=0;globalMagnetronPauseOverflow=-1;globalMagnetronPauseIndex.clear();nativeCount=nativeCursor=unloadCount=unloadCursor=recentPassengerCount=frozenUnloadCount=0;nativeFrame=-1;lastUnloadHistoryTick=0;advancedObjects.clear();snap.advancedUnits=snap.unloadPending=0;if(retireHooks)restoreNativeHooks();resetUnloadCalculation();}
 static bool nativeMember(uint32_t p){return worldObjects.contains(p);}
 static bool nativeReady(){return simulationReady()&&sh->foreground&&!get<bool>(0xA8BC60+25);}
 
@@ -955,6 +956,7 @@ static void panelStanceTick(uint32_t house,int frame){
  for(;examined<budget;++examined){
   auto&e=unitStanceOverrides.at(panelStanceScan.index(total,examined));
   const uint32_t p=e.unit.pointer,id=e.unit.id;
+  if(!unitmodes::stanceAllowed(e.mode,(sh->flags&AdvancedInput)!=0))continue;
   if(e.match!=match||e.house!=house||worldByID(id)!=p||!own(p,house)||!live(p)||
      stickyOwns(p)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x2B0)||formationOwns(id))continue;
   const uint32_t revision=manualVersions.get(id);
@@ -975,8 +977,11 @@ static void panelStanceTick(uint32_t house,int frame){
    const auto&o=nativeOrders[existing];
    if(!o.global||o.attacking||!idle||e.mode==unitmodes::AttackStance)continue;
   }
-  if(!e.force&&(!idle||nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)))continue;
-  if(mission!=desired||!idle){
+  // A stationary original auto-attack is not a new player command. Keep
+  // the explicit Attack stance eligible for enrollment after its Guard handoff.
+  const bool stationaryAttack=e.mode==unitmodes::AttackStance&&mission==1&&(queued==-1||queued==1)&&!get<uint32_t>(p+0x5A4)&&!e.force;
+  if(!e.force&&((!idle&&!stationaryAttack)||nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)))continue;
+  if(!stationaryAttack&&(mission!=desired||!idle)){
    if(submitted>=8||!outgoingRoom())continue;
    if(nativeMission(house,id,desired,0,0,0,0,0,taskarbiter::Owner::Generic)){
     ++submitted;e.force=false;e.waiting=true;e.queuedAt=now;
@@ -1009,6 +1014,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
  nativeFrame=frame;
  pruneMagnetronPauses(frame); // drop is independently enabled, even without NativeOrders
  unitModeOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&worldByID(e.unit.id)==e.unit.pointer&&own(e.unit.pointer,house)&&live(e.unit.pointer);});
+ unitASWOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&worldByID(e.unit.id)==e.unit.pointer&&own(e.unit.pointer,house)&&live(e.unit.pointer);});
  // Explicit directories are small in normal play; prune stance identities on
  // a wall-time cadence rather than repeating the entire list at high FPS.
  static DWORD lastStancePrune=0;const DWORD stanceNow=sampleClock(sh);
@@ -1046,12 +1052,12 @@ static void nativeOrdersTick(uint32_t house,int frame){
  }else if(!sh->magnetronGlobal)globalVehicleScan.reset();
  // Explicit overrides do not demand a second world roster scan. Admit only
  // their own dense directory, with the same bounded rotating cursor.
- if(unitModeOverrides.hasInfinite()&&!snap.chat&&globalMagnetronPauseOverflow<0){
+ if(enabledPanelMagnetron()&&!snap.chat&&globalMagnetronPauseOverflow<0){
   const unsigned total=unitModeOverrides.size(),budget=panelMagnetronScan.budget(total);
   unsigned examined=0;
   for(;examined<budget;++examined){
    const auto&e=unitModeOverrides.at(panelMagnetronScan.index(total,examined));
-   if(unitmodes::infiniteEnabled(e.mode,false)){nativeMagnetronRotation(e.unit.pointer,house);enrollGlobalMagnetron(e.unit.pointer,house);}
+   if(unitmodes::magnetronAllowed(e.mode,sh->magnetronGlobal!=0,sh->magnetronDrop!=0)&&unitmodes::infiniteEnabled(e.mode,false)){nativeMagnetronRotation(e.unit.pointer,house);enrollGlobalMagnetron(e.unit.pointer,house);}
   }
   panelMagnetronScan.advance(total,examined);
  }else panelMagnetronScan.reset();

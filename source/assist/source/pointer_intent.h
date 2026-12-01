@@ -3,8 +3,9 @@
 #include "../../shared/source/key_gesture.h"
 namespace assist { namespace pointerinput {
 constexpr int MaxSources=1024;
-enum Operation { Enhanced=1, AttackMove=2, Sell=3, FollowNative=4, Cancel=5, AirWaypoint=6, C4Test=7, PlayerSelect=8, PlayerOrder=9, OfflineRepair=10, OfflineSell=11 };
-enum Binding { Advanced=1, Magnetron=2, CS=4, Enter=8, AirFirst=16, AirSecond=32, Control=64, Shift=128, RightClick=1024, SellDrainedInput=2048, SellVehicleInput=4096, PerFeatureMouse=8192, BatchStart=16384, BatchNext=32768, LeftClick=65536, NativeForced=131072, EntrySabotage=262144 };
+enum Operation { Enhanced=1, AttackMove=2, Sell=3, FollowNative=4, Cancel=5, AirWaypoint=6, C4Test=7, PlayerSelect=8, PlayerOrder=9, OfflineRepair=10, OfflineSell=11, ChildPick=12, ChildOrder=13, ChildBox=14, ChildType=15, ChildClear=16 };
+inline bool childSelectionOperation(int operation){return operation==ChildPick||operation==ChildBox||operation==ChildType||operation==ChildClear;}
+enum Binding { Advanced=1, Magnetron=2, CS=4, Enter=8, AirFirst=16, AirSecond=32, Control=64, Shift=128, RightClick=1024, SellDrainedInput=2048, SellVehicleInput=4096, PerFeatureMouse=8192, BatchStart=16384, BatchNext=32768, LeftClick=65536, NativeForced=131072, EntrySabotage=262144, ChildTypeGlobal=524288, ChildNativeClick=1048576 };
 inline bool entryClick(int operation,uint32_t bindings){
  const uint32_t modifiers=Shift|RightClick|LeftClick|PerFeatureMouse|BatchStart|BatchNext;
  return operation==Enhanced&&(bindings&~modifiers)==Enter;
@@ -30,7 +31,7 @@ inline bool matchesHold(const uint8_t*keys,uint32_t key,int operation){
 struct Bindings {uint32_t advanced,magnetron,cs,enter,airFirst,airSecond,disk,sell,enabled;};
 // IPC v115: low 16 bits contain feature-enable flags; upper 16 bits store
 // the optional attack-move hold gesture. Preserve shared structure size.
-constexpr uint32_t FeatureEnableMask=0xffffu,IndependentSellKeys=0x400u;
+constexpr uint32_t FeatureEnableMask=0xffffu,IndependentSellKeys=0x400u,ChildControlEnabled=0x800u,ChildSelectionActive=0x1000u;
 inline uint32_t packedSellKeys(uint32_t drained,uint32_t vehicle){return (drained&0xffffu)|((vehicle&0xffffu)<<16);}
 inline uint32_t saleKey(const Bindings&c,bool vehicle){return vehicle&&(c.enabled&IndependentSellKeys)?c.sell>>16:c.sell&0xffffu;}
 inline bool gestureHold(const uint8_t*keys,uint32_t key,int operation){return matchesHold(keys,(key&255)?((key&~keygesture::ModeMask)|uint32_t(keygesture::Mode::Hold)):0,operation);}
@@ -137,6 +138,9 @@ struct Intent {
  Source sources[MaxSources];
 };
 // One host writer / one Runtime reader. Acknowledgement never comes from EXE.
+// ChildBox uses the otherwise empty sources[0] as the captured start x/y.
+// count remains zero; the end point is x/y, in the same viewport and camera.
+constexpr int ChildSelectionCapacity=128;
 struct Mailbox { volatile uint32_t request,ack,cancelSerial;Intent intent;int result,accepted,rejected;uint32_t resolvedCell,resolvedTarget;int resolvedZ;uint32_t sourceTokens[MaxSources],sourceAccepted[(MaxSources+31)/32]; };
 }}
 

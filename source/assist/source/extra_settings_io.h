@@ -84,6 +84,8 @@ static void loadAdditionalSettings(){
  extra.networkHousePreserve=value(L"Experimental",L"NetworkHousePreserve",0)!=0;
  extra.nativeSellCursor=value(L"Experimental",L"NativeSellCursor",0)!=0;
  extra.nativeMegaGateway=false;
+ extra.dolphinPierce=value(L"Experimental",L"DolphinPierce",0)!=0;
+ extra.longRangeASW=value(L"Experimental",L"LongRangeASW",0)!=0;
  extra.nativeCombatQueries=value(L"Experimental",L"NativeCombatQueries",0)!=0;
  extra.controlCommandOwner=value(L"Experimental",L"ControlCommandOwner",0)!=0;
  // Slot 0 now selects hardware parameters; retain native slot 1 and legacy Master slot 2
@@ -125,6 +127,7 @@ static void loadAdditionalSettings(){
 #ifndef RA2_UNIFIED
  extra.scrollRefreshHz=std::clamp(value(L"Experimental",L"ScrollRefreshHz",120),30,500);
 #endif
+ extra.childControlExperiment=value(L"Experimental",L"ChildControl",0)!=0;
  extra.c4Test=featureavailability::InfantryForcedEntry&&value(L"Experimental",L"InfantryC4",0)!=0;
  extra.c4Mode=uint32_t(std::clamp(value(L"Experimental",L"InfantryEntryMode",0),0,1));
  extra.c4Key=value(L"Experimental",L"C4HoldKey",'C'|(4<<8));extra.c4Mouse=std::clamp(value(L"Experimental",L"C4Mouse",1),0,6);if(extra.c4Mouse==5)extra.c4Mouse=1;
@@ -206,6 +209,8 @@ static bool saveAdditionalSettings(){
  write(L"Experimental",L"NetworkHousePreserve",extra.networkHousePreserve);write(L"Experimental",L"NativeSellCursor",extra.nativeSellCursor);
  write(L"Experimental",L"NativeMegaGateway",extra.nativeMegaGateway);
  write(L"Experimental",L"PrivateOutMode",extra.privateOutMode);
+ write(L"Experimental",L"DolphinPierce",extra.dolphinPierce);
+ write(L"Experimental",L"LongRangeASW",extra.longRangeASW);
  write(L"Experimental",L"NativeCombatQueries",extra.nativeCombatQueries);
  write(L"Experimental",L"ControlCommandOwner",extra.controlCommandOwner);
  write(L"Experimental",L"ControlImplementation",extra.controlImplementation);
@@ -267,6 +272,7 @@ static bool saveAdditionalSettings(){
 #ifndef RA2_UNIFIED
  write(L"Experimental",L"ScrollRefreshHz",extra.scrollRefreshHz);
 #endif
+ write(L"Experimental",L"ChildControl",extra.childControlExperiment);
  write(L"Experimental",L"InfantryC4",extra.c4Test);write(L"Experimental",L"C4HoldKey",extra.c4Key);write(L"Experimental",L"C4Mouse",extra.c4Mouse);write(L"Experimental",L"InfantryEntryMode",extra.c4Mode);
  write(L"Experimental",L"RenderReveal",extra.renderReveal);write(L"Rules",L"AircraftWaypoints",extra.nativeAirWaypoints);write(L"Experimental",L"NativeAirWaypoints",extra.nativeAirWaypoints);write(L"Aircraft",L"ZWaypoints",0);write(L"Aircraft",L"WaypointMode",extra.nativeAirWaypoints?2:0);write(L"Aircraft",L"WaypointHoldKey",0);write(L"Production",L"ReserveNext",extra.constructionQueue);write(L"Production",L"ReserveShowAvailableUnits",extra.constructionShowNativeUnits);write(L"Production",L"ReminderLines",extra.productionReminderMask);write(L"Display",L"EnemyMarkers",extra.enemyMarkers);write(L"Display",L"OwnMarkers",extra.ownMarkers);write(L"Display",L"EnemySpecialEnabled",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialOnly",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialMode",extra.enemySpecialMode);write(L"Display",L"IdleAircraftIndicator",extra.idleAircraft);
  write(L"Display",L"ParasiteMarker",extra.parasiteMarker);write(L"Display",L"CrateBuffMarkers",extra.crateBuffMarkers);
@@ -340,6 +346,7 @@ static void syncAdditional(){
  shared->networkHousePreserve=extra.networkHouseRequested();shared->nativeSellCursor=extra.nativeSellCursor;
  // Do not publish a command-interception request, even from stale UI settings.
  shared->nativeMegaGateway=0;shared->privateOutMode=0;
+ shared->longRangeASW=extra.longRangeASW;
  shared->nativeCombatQueries=extra.nativeCombatQueries;
  shared->controlCommandOwner=extra.commandOwnerRequested();
  InterlockedIncrement(&shared->formationPolicySeq);shared->formationPolicy.enabled=extra.formationEnabled;shared->formationPolicy.hold=extra.formationHold;shared->formationPolicy.mouse=extra.formationMouse;memcpy(shared->formationPolicy.keys,extra.formationKeys,sizeof extra.formationKeys);MemoryBarrier();InterlockedIncrement(&shared->formationPolicySeq);

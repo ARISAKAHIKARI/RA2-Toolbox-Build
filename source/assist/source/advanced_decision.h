@@ -4,7 +4,7 @@
   const Actor* best=nullptr;bool bestReady=false,bestReposition=false;double score=-1,value=-1;int64_t distance=INT64_MAX;
   const Actor* current=actor(task.target);bool currentReady=false,currentReposition=false;
   for(int n=0;n<a.combatCount;++n){const auto&probe=w.combat[a.combatFirst+n];const Actor*t=actor(probe.target);++targetChecks;
-   if(!t||!positionValid(*t)||!(t->flags&Enemy)||t->flags&(Protected|Cloaked|Limbo|OffMap|Transported)||!(probe.flags&InAcquisitionRange))continue;
+   if(!t||!positionValid(*t)||!(t->flags&Enemy)||t->flags&(Protected|Limbo|OffMap|Transported)||((t->flags&Cloaked)&&!(probe.flags&DetectedASWTarget))||!(probe.flags&InAcquisitionRange))continue;
    bool ready=(probe.flags&InWeaponRange)!=0;if(t->id==task.target){currentReady=ready;currentReposition=(probe.flags&NeedsReposition)!=0;}
    if(t->id==task.skipTarget&&w.frame<task.skipUntil)continue;
    int64_t dx=int64_t(a.x)-t->x,dy=int64_t(a.y)-t->y,d=dx*dx+dy*dy;
@@ -18,12 +18,15 @@
   if(task.pendingShot&&a.target==task.target&&a.mission==1&&(!moving||currentReposition))task.pendingShot=false;
   // Observe an in-flight Attack before issuing a duplicate. An in-range enemy
   // still suppresses all Move proposals while that event crosses the network.
-  if(task.pendingShot&&(bestReady||bestReposition)&&best->id==task.target&&w.frame-task.sent<12){task.progress.combat(a.x,a.y,w.frame);return;}
+  if(task.pendingShot&&best&&(bestReady||bestReposition)&&best->id==task.target&&w.frame-task.sent<12){task.progress.combat(a.x,a.y,w.frame);return;}
   if(currentReady&&a.target==task.target&&!moving){
    if(a.rearmDuration>0&&a.rearmStart!=task.lastFireStamp){task.attackProgress=w.frame;task.lastFireStamp=a.rearmStart;}
    if(a.flags&(BurstFiring|SustainedFire)){task.progress.combat(a.x,a.y,w.frame);return;}
    if(!task.urgent&&task.scanned&&scanHz>0&&uint32_t(w.tick-task.scannedAt)<uint32_t(1000/std::clamp(scanHz,1,60))){task.progress.combat(a.x,a.y,w.frame);return;}
   }
+  // Hold a valid in-range launcher target while native dispatch is active.
+  // Manual commands still cancel the task through the existing revision.
+  if(task.global&&spawnLauncher(a)&&currentReady&&a.target==task.target&&a.mission==1&&!moving){task.progress.combat(a.x,a.y,w.frame);return;}
   task.urgent=false;task.scanned=true;task.scannedAt=w.tick;
   if(task.global&&!best){
    // Independent Attack stance has no movement anchor. It waits for the

@@ -297,7 +297,10 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   }
  }
  for(int i=0;i<nativeCount&&w.intentCount<planner::MaxIntents;++i){const auto&o=nativeOrders[i];w.intents[w.intentCount++]={o.id,o.cell,o.token,o.mode,uint32_t(o.global)};}
+ // Launcher stance requires the original weapon selector even when the
+ // general experimental query option is off. Defer the pass beyond capture.
  queryCombat=allowNativeRead&&advanced&&sh->nativeCombatQueries;
+ if(allowNativeRead&&advanced&&!queryCombat)for(int n=0;n<w.count;++n){const auto&a=w.actors[n];if((a.flags&planner::Own)&&planner::spawnLauncher(a)&&unitStanceMode(a.sourcePointer)==unitmodes::AttackStance){queryCombat=true;break;}}
  if(advanced&&!queryCombat)collectCombatProbes(w,true);
  if((!native&&!sampleReadComplete)||(defenseProven&&(native?sh->featureConfigSeq!=defenseRevision:!antiTheftSourceCurrent(defenseSource,defenseRevision)))){
   // An incomplete observation must neither replace a valid input nor poison
@@ -402,9 +405,10 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(o.mission!=1&&o.mission!=2&&o.mission!=5&&o.mission!=7)return false;
  if(o.mission==5&&(!combat||o.target||o.destination||o.destinationTag||o.pursuit))return false;
  if(o.mission==1&&!o.target)return false;
- if(o.target){uint32_t target=worldByID(o.target);if((!combat&&!defense)||o.mission!=1||!target||!nativeEnemy(target,house)||get<int>(target+0x6C)<=0||!get<bool>(target+0x74)||get<bool>(target+0x81)||!get<bool>(target+0x90)||get<uint32_t>(target+0x11C)||get<int>(target+0x220)!=0)return false;
+ if(o.target){uint32_t target=worldByID(o.target);if((!combat&&!defense)||o.mission!=1||!target||!nativeEnemy(target,house)||get<int>(target+0x6C)<=0||!get<bool>(target+0x74)||get<bool>(target+0x81)||!get<bool>(target+0x90)||get<uint32_t>(target+0x11C))return false;
+  const bool cloaked=get<int>(target+0x220)!=0;if(cloaked&&(!combat||mag||!anyASWEnabled()))return false;
   planner::Actor source{},victim{};int sk=kind(unit),tk=kind(target);uint32_t st=typeOf(unit,sk),tt=typeOf(target,tk);if(!st||!tt)return false;
-  victim.kind=tk;rawCombatInfo(unit,st,sk,source,true);rawCombatInfo(target,tt,tk,victim,false);
+  victim.kind=tk;rawCombatInfo(unit,st,sk,source,true);rawCombatInfo(target,tt,tk,victim,false);if(cloaked)victim.flags|=planner::Cloaked;
   int64_t dx=int64_t(get<int>(unit+0x9C))-get<int>(target+0x9C),dy=int64_t(get<int>(unit+0xA0))-get<int>(target+0xA0);
   if(dx< -1048576||dx>1048576||dy< -1048576||dy>1048576)return false;
   if(combat&&!mag){auto probe=probeCombatPair(unit,target,source,victim,0);if(!(probe.flags&(planner::InWeaponRange|planner::NeedsReposition)))return false;}

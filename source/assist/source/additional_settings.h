@@ -28,6 +28,8 @@ struct AdditionalSettings {
  bool crcMapShadow=false;
  int privateOutMode=0; // 0 original, 1 private Hook, 2 private hardware breakpoints
  bool nativeMegaGateway=false; // Optional native observer; ordinary input uses the message path.
+ bool dolphinPierce=false; // Master permission; execution remains unimplemented.
+ bool longRangeASW=false; // Explicit detected-submarine acquisition; off by default.
  bool nativeCombatQueries=false; // Explicit engine selector/range calls; raw observations are the default.
  bool techProductionCompatibility=false;
  bool techEnhance=false,techEnhanceCompareLevel=false;int techEnhanceImplementation=0;int placementImplementation=0;
@@ -42,6 +44,7 @@ struct AdditionalSettings {
 #ifndef RA2_UNIFIED
  int scrollRefreshHz=120; // standalone assist only
 #endif
+ bool childControlExperiment=false; // Explicit side-button experiment, disabled by default.
  bool c4Test=false;uint32_t c4Key='C'|(4<<8),c4Mouse=1,c4Mode=0;
  uint32_t renderReveal=0;int mapStrategy=0;bool manualReveal=false,experimentalReveal=false,antiTheft=false,nativeAirWaypoints=false;
  int enemySpecialMode=0; // 0=markers, 1=opaque additive units; only when special-only is enabled.

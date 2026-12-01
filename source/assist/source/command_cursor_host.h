@@ -9,6 +9,7 @@ static void serviceCommandCursorHint(){
  if(!external::display::inspectLive(freshRead).visible()){clear();return;}
  if(serviceOfflineToolCursor())return;
  uint8_t keys[256]{};gameinput::keySnapshot(hook,keys);
+ if(serviceChildCursor(keys))return;
  const uint32_t featureFlags=flags();uint32_t allowed=0;
  if(featureFlags&AdvancedInput)allowed|=pointerinput::Advanced;
  if(featureFlags&MagnetronInput)allowed|=pointerinput::Magnetron;

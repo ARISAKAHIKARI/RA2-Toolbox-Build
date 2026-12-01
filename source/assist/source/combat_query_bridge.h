@@ -8,10 +8,11 @@ static int objectAirQuery(uint32_t p,int*airborne){
  if(sh&&sh->nativeCombatQueries)return GuardedObjectAir(p,airborne);
  *airborne=rawObjectAirborne(p,k);return 1;
 }
-static int combatWeaponQuery(uint32_t p,uint32_t q,uint32_t*weapon,int*selected,int*close,int*airborne){
+static int combatWeaponQuery(uint32_t p,uint32_t q,uint32_t*weapon,int*selected,int*close,int*airborne,bool forceNative=false){
  if(!p||!q||!weapon||!selected||!close||!airborne)return 0;
  const int k=kind(p),tk=kind(q);const uint32_t type=typeOf(p,k),targetType=typeOf(q,tk);
  if(k<0||tk<0||!type||!targetType||get<bool>(p+0x1C8))return 0;
+ if(forceNative){if(!runtimeDirectActions||sampleReadDepth)return 0;return GuardedCombatWeapon(p,q,weapon,selected,close,airborne);}
  if(sh&&sh->nativeCombatQueries)return GuardedCombatWeapon(p,q,weapon,selected,close,airborne);
  planner::Actor source{},target{};
  rawCombatInfo(p,type,k,source,true);rawCombatInfo(q,targetType,tk,target,false);

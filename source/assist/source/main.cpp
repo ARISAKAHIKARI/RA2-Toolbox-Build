@@ -1247,7 +1247,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
  }
  // A consumed request keeps its original world and catalogue identity.
  // readSnapshot/ensureBridge below may observe another match or mapping.
- if((command==SetPanelMagnetron||command==SetPanelStance)&&(!(command==SetPanelStance?unitmodes::validStance(arg):unitmodes::validMode(arg))||!requestToken||fromQueue||retries||!shared||!inputMatch||!commandFocus()||!commandFresh(inputAt)||incoming.chat||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack))return;
+ if((command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW)&&(!(command==SetPanelASW?(arg==0||arg==1):command==SetPanelStance?unitmodes::validStance(arg):unitmodes::validMode(arg))||!requestToken||fromQueue||retries||!shared||!inputMatch||!commandFocus()||!commandFresh(inputAt)||incoming.chat||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack))return;
  const bool reservation=command==ProduceReserved||command==ProduceDeferred;
  const uint32_t intentPID=queuedIntent?queuedIntent->pid:inputPID;
  const uint32_t intentMatch=queuedIntent?queuedIntent->match:inputMatch;
@@ -1282,7 +1282,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
   else notify(L"等待期间对局或命令连接已改变，本次指令已取消。");
   return;
  }
- if((command==SetPanelMagnetron||command==SetPanelStance)&&(pid!=inputPID||!inputMatch||commandMatch()!=inputMatch||shared!=inputConnection||DWORD(now-inputAt)>150))return;
+ if((command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW)&&(pid!=inputPID||!inputMatch||commandMatch()!=inputMatch||shared!=inputConnection||DWORD(now-inputAt)>150))return;
  if(command==AttackOwnGround&&(pid!=inputPID||!inputMatch||commandMatch()!=inputMatch||shared!=inputConnection||DWORD(now-inputAt)>150)){
   notify(L"攻击脚下未提交：输入已过期或对局已改变，请重新执行。");return;
  }
@@ -1302,7 +1302,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
  // Explicit gameplay commands are staged while the match is loading or bridge is busy.
  if(!connected||(!fromQueue&&userCommand(command)&&
                  (commandQueue.nextReadyIndex(now)>=0||commandQueue.has(command)))){
-  if(command==SetPanelMagnetron||command==SetPanelStance)return;
+  if(command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW)return;
   if(command==AttackOwnGround){notify(L"攻击脚下未提交：连接正忙，请重新执行。");return;}
   if(command==DestructPlayer){notify(L"自毁请求未提交：游戏状态已改变，请重新选择所属方后点击。");return;}
   if(userCommand(command)&&queueCommand(command,arg,arg2,(reservation||queuedIntent)?intentMatch:commandMatch(),
@@ -1780,7 +1780,21 @@ static void updateEnemyDisplay(const Snapshot&source){
  for(int i=0;i<f.count;++i){const auto&m=f.items[i];enemySample.label[i]={m.id,m.x,m.y,0,0,0,0,0,m.color,0};}
  enemyMotion.updatePublished(enemySample,f.frame,externalProjectionRevision,variant);
 }
+// A rejected visual projection must not replace a valid presentation.
+// This lease is display-only, never renews command or panel freshness.
+static DWORD externalGoodAt=0;static bool externalProjectionHeld=false;
+static bool holdExternalProjection(DWORD now){
+ if(!externalGoodAt||DWORD(now-externalGoodAt)>=500||!externalData||!externalWorldSource||!commandMatch()||
+    externalData->status!=1||externalData->renderStatus!=1||externalWorldSource->key.match!=commandMatch()||
+    externalWorldSource->key.pid!=externalReader.pid()||
+    ((uint64_t(externalWorldSource->key.connectionHigh)<<32)|externalWorldSource->key.connectionLow)!=externalReader.generation())return false;
+ const auto live=external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});
+ if(live.readable&&!live.visible())return false;
+ if(!externalProjectionHeld)critical(L"visual-projection hold: incomplete candidate; retaining verified same-match pixels");
+ externalProjectionHeld=true;externalSourceConfirmed=false;return true;
+}
 static void discardExternalWorld(){
+ externalGoodAt=0;externalProjectionHeld=false;
  externalData=nullptr;externalPublished={};externalWorldSource.reset();externalSourceConfirmed=false;externalSampler.reset();
  snap.readStatus=snap.renderStatus=0;snap.labels=snap.selected=snap.transports=snap.used=snap.capacity=snap.threatCount=snap.crateCount=0;
  motion.clear();statusMotion.clear();labelRasters.clear();clearEnemyDisplay();clearOwnedDisplay();clearPassengerDisplay();
@@ -1883,7 +1897,7 @@ static void sampleExternal(DWORD now){
   externalReader.setWorldDemand(displayDemand);
   external::WorldFrameScope worldScope(externalReader,commandMatch());
   if(!worldScope){
-   if(externalWorldSource){external::WorldFrameScope retained(externalReader,commandMatch(),externalWorldSource);if(!retained)discardExternalWorld();}
+   if(externalWorldSource){external::WorldFrameScope retained(externalReader,commandMatch(),externalWorldSource);if(!retained&&!holdExternalProjection(now))discardExternalWorld();}
    if(shared)wakeGame();return;
   }
   const auto source=externalReader.worldFrameToken();
@@ -1894,7 +1908,8 @@ static void sampleExternal(DWORD now){
   UIKey ui{flags(),statusOptions(),viewportTransform.generation,uint32_t(extra.enemySpecialMode),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers,unitPanelEnabled,viewportKnown};
   const bool sameUI=ui.flags==previousUI.flags&&ui.status==previousUI.status&&ui.viewport==previousUI.viewport&&ui.enemies==previousUI.enemies&&ui.specialOnly==previousUI.specialOnly&&ui.specialMode==previousUI.specialMode&&ui.owned==previousUI.owned&&ui.panel==previousUI.panel&&ui.viewportKnown==previousUI.viewportKnown;
   externalSampler.worldEpoch(source->key.match);
-  if(worldframe::sameObservation(externalWorldSource,source)&&sameUI){
+  if(!viewportKnown&&holdExternalProjection(now))return;
+  if(!externalProjectionHeld&&worldframe::sameObservation(externalWorldSource,source)&&sameUI){
    // The 100ms aircraft scan can precede the publication where play paused.
    // Fill that derived sample once from the already pinned immutable bytes;
    // its source tick stays unchanged and never renews command freshness.
@@ -1912,7 +1927,11 @@ static void sampleExternal(DWORD now){
    externalData=&externalPublished;externalSourceConfirmed=true;mergeExternal();return;
   }
   externalSampler.stopped(plannerState.stopped);const auto&candidate=externalSampler.sample(source->key.tick,flags(),extra.enemyMarkers,statusOptions(),source->key.serial,false,extra.enemySpecialOnly,extra.ownMarkers);
-  if(!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);return;}
+  if(!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);if(!holdExternalProjection(now))discardExternalWorld();return;}
+  if((candidate.status!=1||candidate.renderStatus!=1)&&holdExternalProjection(now)){
+   externalSampler.invalidateSample(&externalPublished);return;
+  }
+  externalProjectionHeld=false;externalGoodAt=candidate.status==1&&candidate.renderStatus==1?now:0;
   externalSampler.commitSample();
   if(++externalProjectionRevision==0)++externalProjectionRevision;
   externalPublished=candidate;externalData=&externalPublished;externalWorldSource=source;externalSourceConfirmed=true;previousUI=ui;
@@ -1968,6 +1987,7 @@ static void sampleExternal(DWORD now){
   }
  }
  else if(displayActive){
+  if(externalProjectionHeld){if(!holdExternalProjection(now))discardExternalWorld();return;}
   externalReader.begin();externalSampler.refreshCamera(displayNow);
   const auto&camera=externalSampler.state();
   // No new capture occurred. Do not copy MaxLabels/MaxTypes/etc. on a
@@ -2020,6 +2040,9 @@ static void logCommandReceipts(const Snapshot& s){
  for(uint32_t j=0;j<available;++j){
   const auto& e=s.recentReceipts[(lastReceiptWrite+j)%RecentReceiptCapacity];
   if(!e.serial||e.match!=s.match)continue;
+  if(e.flags==0x71||e.flags==0x72||e.flags>=0x80){
+   diag(L"child-task frame="+std::to_wstring(e.queuedAt)+L" unit="+std::to_wstring(e.unit)+L" target="+std::to_wstring(e.target)+L" transition="+std::to_wstring(e.flags)+L" sends="+std::to_wstring(e.observedAt));continue;
+  }
   diag(L"task receipt serial="+std::to_wstring(e.serial)+
     L" match="+std::to_wstring(e.match)+L" unit="+std::to_wstring(e.unit)+
     L" target="+std::to_wstring(e.target)+L" owner="+std::to_wstring(e.owner)+
@@ -2146,7 +2169,8 @@ static void drawEnemyMarker(Graphics&g,const external::enemies::Marker&m,const v
 #include "placement_event_drawing.h"
 #include "air_path_host.h"
 #include "air_path_events_host.h"
-static void serviceAirPath(){serviceAirEventFeedback();airway::service();}
+// The rule owns one native append/commit route. Never schedule Host arrival Moves.
+static void serviceAirPath(){serviceAirEventFeedback();}
 static void resetAirPath(){airway::reset();}
 static void airPathResult(int r,int n,uint32_t id,uint32_t token){airway::result(r,n,id,token);}
 #include "aircraft_indicator.h"
@@ -2177,7 +2201,7 @@ static overlaydisplay::Context passiveDisplayContext(const RECT&client){
 static overlaydisplay::State passiveDisplayState(const external::display::State&state,const RECT&client){
  const bool eligible=(enabled&&foregroundGame()&&!snap.chat)||secondaryDisplayAvailable();
  passiveProbeContext=passiveDisplayContext(client);passiveProbeTick=GetTickCount();passiveProbeEligible=eligible;
- const auto result=informationDisplayLease.inspect(passiveProbeContext,eligible,state.readable,state.visible(),snap.renderStatus==1,passiveProbeTick);
+ const auto result=informationDisplayLease.inspect(passiveProbeContext,eligible,state.readable,state.visible(),snap.renderStatus==1&&!externalProjectionHeld,passiveProbeTick,externalProjectionHeld?500u:overlaydisplay::ReadLease::Grace);
  passiveProbeReady=result==overlaydisplay::State::Ready;return result;
 }
 static overlaydisplay::State passiveDisplayState(){
@@ -2186,7 +2210,7 @@ static overlaydisplay::State passiveDisplayState(){
  if(!eligible){passiveProbeReady=false;informationDisplayLease.reset();return overlaydisplay::State::Hidden;}
  // Reservation hotkeys, queue lanes and hover/input checks share one good
  // display observation. Cache neither failed reads nor a HOLD deadline.
- if(passiveProbeReady&&snap.renderStatus==1&&passiveProbeEligible==eligible&&passiveProbeContext==passiveDisplayContext(client)&&uint32_t(GetTickCount()-passiveProbeTick)<8)return overlaydisplay::State::Ready;
+ if(passiveProbeReady&&snap.renderStatus==1&&!externalProjectionHeld&&passiveProbeEligible==eligible&&passiveProbeContext==passiveDisplayContext(client)&&uint32_t(GetTickCount()-passiveProbeTick)<8)return overlaydisplay::State::Ready;
  return passiveDisplayState(external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);}),client);
 }
 static bool constructionDisplayVisible(){
@@ -2339,6 +2363,7 @@ static bool unitPanelDisplayConfirmedEmpty(DWORD now){
  return model.match==externalData->match&&model.frame==externalData->frame&&
         model.selected==0&&externalData->selected==0;
 }
+ #include "child_control_display.h"
 static void paint(){
  static pipelineperf::Window timings(L"host-paint",{L"total",L"information",L"world-handoff",L"panels",L"hud"});pipelineperf::Scope total(timings,0,critical);
  ++displayCounters.paints;
@@ -2416,10 +2441,11 @@ static void paint(){
  const auto specialDrawing=specialoverlayhost::drawing();
  const auto moDrawing=moordershost::drawing();
  const auto placementDrawing=placementdrawing::capture();
+ const auto childDrawing=childdisplay::drawing(viewportTransform);
  auto opaquePanels=overlaystack::opaqueBoxes(game,snap.width,snap.height);
  static std::vector<RECT> priorOpaquePanels;if(priorOpaquePanels.size()!=opaquePanels.size()||(!opaquePanels.empty()&&memcmp(priorOpaquePanels.data(),opaquePanels.data(),opaquePanels.size()*sizeof(RECT)))){priorOpaquePanels=opaquePanels;++paintRevision;}
  auto passengerBubbles=passengerView(renderNow,viewportTransform,externalWorldSource,externalSourceConfirmed);
- auto airLines=airway::lines();auto directAirLines=airEventLines(viewportTransform);airLines.insert(airLines.end(),directAirLines.begin(),directAirLines.end());
+ auto airLines=airEventLines(viewportTransform);
  auto nativeBadges=buildreserve::nativeBadges();
  uint32_t pausedTabs=0,idleTabs=0;
  if(flags()&Production)externalSampler.productionReminders(extra.productionReminderMask,idleTabs,pausedTabs);
@@ -2456,19 +2482,30 @@ static void paint(){
      DWORD(GetTickCount()-panelState.tick)<=300&&panelState.selection.same(selectionModel.selection);
    }
   }
-  if(panelStateReady){panelMagnetronReceipt=panelState.receipt;panelMagnetronMatch=panelState.match;}
-  unitpanelhost::panel.unitMode(panelStateReady&&panelState.stanceCount==selectionModel.selected?panelState.commonStance:selectionModel.commonMode,[](int next){
+  // Visual cache never authorizes a click. Only a new same-cohort receipt
+  // updates the displayed override; a missed receipt cannot revert it to Guard.
+  static unitmodes::PanelState lastPanelVisual{};static uint32_t lastPanelPid=0;
+  if(lastPanelPid!=pid||lastPanelVisual.match!=selectionModel.match||!lastPanelVisual.selection.same(selectionModel.selection)){lastPanelVisual={};lastPanelPid=pid;}
+  if(panelStateReady){panelMagnetronReceipt=panelState.receipt;panelMagnetronMatch=panelState.match;lastPanelVisual=panelState;}
+  const bool panelVisualReady=lastPanelVisual.match==selectionModel.match&&lastPanelVisual.receipt&&lastPanelVisual.selection.same(selectionModel.selection);
+  if(!panelStateReady&&panelVisualReady)panelState=lastPanelVisual;
+  unitpanelhost::panel.modePermissions(hookAdvanced,extra.magnetronGlobal,extra.magnetronDrop,extra.longRangeASW);
+  unitpanelhost::panel.unitMode(panelVisualReady&&panelState.stanceCount==selectionModel.selected?panelState.commonStance:selectionModel.commonMode,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
       shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
       shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
-   send(SetPanelStance,next,0,0,false,panelMagnetronReceipt);
+   if(unitmodes::stanceAllowed(next,hookAdvanced))send(SetPanelStance,next,0,0,false,panelMagnetronReceipt);
   });
-  const int mode=panelStateReady&&panelState.magnetCount?panelState.commonMagnet:unitmodes::Hidden;
+  const int mode=panelVisualReady&&panelState.magnetCount?panelState.commonMagnet:unitmodes::Hidden;
   unitpanelhost::panel.magnetronMode(mode,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
       shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
       shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
-   send(SetPanelMagnetron,next,0,0,false,panelMagnetronReceipt);
+   if(unitmodes::magnetronAllowed(next,extra.magnetronGlobal,extra.magnetronDrop))send(SetPanelMagnetron,next,0,0,false,panelMagnetronReceipt);
+  });
+  unitpanelhost::panel.aswMode(panelVisualReady&&panelState.aswCount?panelState.commonASW:unitmodes::Hidden,[](int next){
+   if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
+   if(unitmodes::specialAllowed(next,extra.longRangeASW))send(SetPanelASW,next,0,0,false,panelMagnetronReceipt);
   });
   unitpanelhost::panel.refreshCameos(selectionModel,
    [](uint32_t at,void*out,size_t n){return externalReader.readLive(at,out,n);},
@@ -2486,11 +2523,11 @@ static void paint(){
  // not just enemy labels. Fixed screen UI, screen occlusion masks and
  // special image/gesture layers must still wait for the correct camera.
  const bool hasMapContent=enemyCount||labelCount||statusCount||snap.threatCount||snap.crateCount||!passengerBubbles.empty()||!airLines.empty();
- const bool fixedContent=specialDrawing.frame||placementDrawing.active||moDrawing.active||formationhost::visible()||
+ const bool fixedContent=!childDrawing.empty()||specialDrawing.frame||placementDrawing.active||moDrawing.active||formationhost::visible()||
   hasToast||summary||idleTabs||!nativeBadges.empty()||!opaquePanels.empty()||extra.enemySpecialOnly;
  const bool movable=worldpresentation::mapOnlyScroll(viewportTransform.active,hasMapContent,enemyCount>0&&airLines.empty(),fixedContent);
  worldrender::present(movable);
- if(!specialDrawing.frame&&!placementDrawing.active&&!moDrawing.active&&!formationhost::visible()&&!labelCount&&!hasToast&&!summary&&!snap.threatCount&&!snap.crateCount&&!enemyCount&&!statusCount&&!idleTabs&&passengerBubbles.empty()&&airLines.empty()&&nativeBadges.empty()){worldrender::invalidate();overlayRecovery.suspend();hideWorldOverlay();return;}
+ if(childDrawing.empty()&&!specialDrawing.frame&&!placementDrawing.active&&!moDrawing.active&&!formationhost::visible()&&!labelCount&&!hasToast&&!summary&&!snap.threatCount&&!snap.crateCount&&!enemyCount&&!statusCount&&!idleTabs&&passengerBubbles.empty()&&airLines.empty()&&nativeBadges.empty()){worldrender::invalidate();overlayRecovery.suspend();hideWorldOverlay();return;}
  viewport::Scale view;if(!view.set(snap.width,snap.height,r.right,r.bottom)){hideWorldOverlay();return;}
  const int physicalW=r.right,physicalH=r.bottom;r.right=view.gameWidth;r.bottom=view.gameHeight;
  const float sx=1,sy=1; // Positions, glyphs, icons and bounds share game-pixel space.
@@ -2501,6 +2538,7 @@ static void paint(){
  auto include=[&](float x,float y,float w,float h){int x0=std::clamp(int(std::floor(x)),0,int(r.right)),y0=std::clamp(int(std::floor(y)),0,int(r.bottom));int x1=std::clamp(int(std::ceil(x+w)),0,int(r.right)),y1=std::clamp(int(std::ceil(y+h)),0,int(r.bottom));if(x1>x0&&y1>y0){left=std::min(left,x0);up=std::min(up,y0);right=std::max(right,x1);bottom=std::max(bottom,y1);}};
  if(placementDrawing.active||formationhost::visible()||moDrawing.active)include(0,0,r.right,r.bottom);
  if(specialDrawing.frame){const auto&b=specialDrawing.bounds;include(b.x,b.y,b.w,b.h);}
+ childdisplay::bounds(childDrawing,include);
  for(const auto&b:passengerBubbles)include(b.left,b.top,b.width,b.height+6);
  for(const auto&b:nativeBadges)include(b.x*sx,b.y*sy,b.w*sx,b.h*sy);
  for(auto l:airLines)include(std::min(l.x,l.tx)*sx-6,std::min(l.y,l.ty)*sy-6,std::abs(l.x-l.tx)*sx+12,std::abs(l.y-l.ty)*sy+12);
@@ -2515,11 +2553,12 @@ static void paint(){
  static Snapshot drawn{};static visual::LabelView drawnViews[MaxLabels];static int drawnCount;static bool lastToast,lastPanel,lastSummary;static std::wstring oldToast;static int oldW,oldH,oldMargin;static uint32_t revision;
  static external::enemies::Marker drawnEnemies[external::enemies::Maximum];static visual::LabelView drawnEnemyViews[MaxLabels];static int drawnEnemyCount,drawnEnemyWidth,drawnEnemyHeight;
  static external::status::Marker drawnStatuses[external::status::Maximum];static visual::LabelView drawnStatusViews[MaxLabels];static int drawnStatusCount,drawnStatusWidth,drawnStatusHeight;
+ static childdisplay::Drawing drawnChildren;
  static bool drawnSpiderPhase=false;static moordershost::Drawing drawnMo;static placementdrawing::Drawing drawnPlacement;
  static uint32_t drawnIdleTabs=0,drawnShapeRevision=0;static bool drawnTabPhase=false;
  static std::vector<PassengerVisual> drawnPassengers;
  static std::vector<airway::Line> drawnAirLines;static std::vector<construction::NativeBadge> drawnBadges;
- bool changed=!placementdrawing::same(drawnPlacement,placementDrawing)||!moordershost::sameDrawing(drawnMo,moDrawing)||(statusCount&&drawnSpiderPhase!=spiderPhase)||drawnPassengers!=passengerBubbles||drawnBadges!=nativeBadges||drawnShapeRevision!=sidebarShapes.revision||drawn.width!=snap.width||drawn.height!=snap.height||drawnAirLines.size()!=airLines.size()||(!airLines.empty()&&memcmp(drawnAirLines.data(),airLines.data(),airLines.size()*sizeof(airway::Line)))||drawnIdleTabs!=idleTabs||(idleTabs&&drawnTabPhase!=tabPhase)||oldW!=physicalW||oldH!=physicalH||oldMargin!=topMargin||revision!=paintRevision||lastPanel!=panel||lastSummary!=summary||lastToast!=hasToast||(hasToast&&oldToast!=toast)||drawnCount!=labelCount||drawn.transports!=snap.transports||drawn.used!=snap.used||drawn.capacity!=snap.capacity||memcmp(drawnViews,labelViews,sizeof(visual::LabelView)*labelCount)||drawn.threatCount!=snap.threatCount||drawn.crateCount!=snap.crateCount||memcmp(drawn.threats,snap.threats,sizeof(Threat)*snap.threatCount)||memcmp(drawn.crates,snap.crates,sizeof(CrateMark)*snap.crateCount);
+ bool changed=!(drawnChildren==childDrawing)||!placementdrawing::same(drawnPlacement,placementDrawing)||!moordershost::sameDrawing(drawnMo,moDrawing)||(statusCount&&drawnSpiderPhase!=spiderPhase)||drawnPassengers!=passengerBubbles||drawnBadges!=nativeBadges||drawnShapeRevision!=sidebarShapes.revision||drawn.width!=snap.width||drawn.height!=snap.height||drawnAirLines.size()!=airLines.size()||(!airLines.empty()&&memcmp(drawnAirLines.data(),airLines.data(),airLines.size()*sizeof(airway::Line)))||drawnIdleTabs!=idleTabs||(idleTabs&&drawnTabPhase!=tabPhase)||oldW!=physicalW||oldH!=physicalH||oldMargin!=topMargin||revision!=paintRevision||lastPanel!=panel||lastSummary!=summary||lastToast!=hasToast||(hasToast&&oldToast!=toast)||drawnCount!=labelCount||drawn.transports!=snap.transports||drawn.used!=snap.used||drawn.capacity!=snap.capacity||memcmp(drawnViews,labelViews,sizeof(visual::LabelView)*labelCount)||drawn.threatCount!=snap.threatCount||drawn.crateCount!=snap.crateCount||memcmp(drawn.threats,snap.threats,sizeof(Threat)*snap.threatCount)||memcmp(drawn.crates,snap.crates,sizeof(CrateMark)*snap.crateCount);
  changed=changed||drawnEnemyCount!=enemyCount||drawnEnemyWidth!=enemyFrame.width||drawnEnemyHeight!=enemyFrame.height||memcmp(drawnEnemyViews,enemyViews,sizeof(visual::LabelView)*enemyCount)||memcmp(drawnEnemies,enemyFrame.items,sizeof(external::enemies::Marker)*enemyCount);
  changed=changed||drawnStatusCount!=statusCount||drawnStatusWidth!=statusFrame.width||drawnStatusHeight!=statusFrame.height||memcmp(drawnStatusViews,statusViews,sizeof(visual::LabelView)*statusCount)||memcmp(drawnStatuses,statusFrame.items,sizeof(external::status::Marker)*statusCount);
  origin.x+=view.left(left);origin.y+=view.top(up);
@@ -2531,7 +2570,7 @@ static void paint(){
  drawn.transports=snap.transports;drawn.used=snap.used;drawn.capacity=snap.capacity;drawn.threatCount=snap.threatCount;drawn.crateCount=snap.crateCount;memcpy(drawn.threats,snap.threats,sizeof(Threat)*snap.threatCount);memcpy(drawn.crates,snap.crates,sizeof(CrateMark)*snap.crateCount);drawnCount=labelCount;memcpy(drawnViews,labelViews,sizeof(visual::LabelView)*labelCount);oldW=physicalW;oldH=physicalH;oldMargin=topMargin;revision=paintRevision;lastPanel=panel;lastSummary=summary;lastToast=hasToast;oldToast=toast;
  drawnEnemyCount=enemyCount;drawnEnemyWidth=enemyFrame.width;drawnEnemyHeight=enemyFrame.height;memcpy(drawnEnemies,enemyFrame.items,sizeof(external::enemies::Marker)*enemyCount);memcpy(drawnEnemyViews,enemyViews,sizeof(visual::LabelView)*enemyCount);
  drawnStatusCount=statusCount;drawnStatusWidth=statusFrame.width;drawnStatusHeight=statusFrame.height;memcpy(drawnStatuses,statusFrame.items,sizeof(external::status::Marker)*statusCount);memcpy(drawnStatusViews,statusViews,sizeof(visual::LabelView)*statusCount);
- drawnPlacement=placementDrawing;drawnMo=moDrawing;drawnSpiderPhase=spiderPhase;drawnPassengers=passengerBubbles;drawn.width=snap.width;drawn.height=snap.height;drawnShapeRevision=sidebarShapes.revision;drawnAirLines=airLines;drawnBadges=nativeBadges;drawnIdleTabs=idleTabs;drawnTabPhase=tabPhase;
+ drawnChildren=childDrawing;drawnPlacement=placementDrawing;drawnMo=moDrawing;drawnSpiderPhase=spiderPhase;drawnPassengers=passengerBubbles;drawn.width=snap.width;drawn.height=snap.height;drawnShapeRevision=sidebarShapes.revision;drawnAirLines=airLines;drawnBadges=nativeBadges;drawnIdleTabs=idleTabs;drawnTabPhase=tabPhase;
  auto labels=std::vector<visual::LabelView>(labelViews,labelViews+labelCount),enemies=std::vector<visual::LabelView>(enemyViews,enemyViews+enemyCount),statuses=std::vector<visual::LabelView>(statusViews,statusViews+statusCount);
  // Capture only populated records; capturing Frame references by value in
  // the lambda otherwise copies the entire fixed-capacity arrays each job.
@@ -2554,6 +2593,7 @@ static void paint(){
    drawText(g,numbers,b.x*sx+2,b.y*sy,std::max(8.f,10.f*sy),Color(255,255,239,158));}
   auto mapState=g.Save();if(viewportTransform.active)g.SetClip(RectF(float(mapClip.x),float(mapClip.y),float(mapClip.w),float(mapClip.h)),CombineModeIntersect);
   specialoverlayhost::draw(g,specialDrawing);
+  childdisplay::draw(g,childDrawing);
   auto enemyClip=g.Save();if(!viewportTransform.active)g.SetClip(RectF(0,0,enemyWidth*sx,enemyHeight*sy),CombineModeIntersect);
   for(int i=0;i<enemyCount;++i){const auto&v=enemyViews[i];if(onMap(v.x,v.y)&&(viewportTransform.active||external::enemies::onScreen(v.x,v.y,enemyWidth,enemyHeight)))drawEnemyMarker(g,enemyMarkers[i],v,sx,sy);}g.Restore(enemyClip);
   Pen flightPen(Color(210,130,235,160),1.5f);flightPen.SetEndCap(LineCapArrowAnchor);
@@ -2673,7 +2713,7 @@ static void result(){if(!shared)return;uint32_t a=shared->ack;if(a==ack)return;M
  else diag(L"ack command="+std::to_wstring(c)+L" result="+std::to_wstring(r)+L" count="+std::to_wstring(n)+L" ack="+std::to_wstring(a));
  if(r==CommandAwaitingSample){
   const DWORD now=GetTickCount();
-  if(c==SetPanelMagnetron||c==SetPanelStance){notify(L"单位状态未修改：请重新选择并点击。");return;}
+  if(c==SetPanelMagnetron||c==SetPanelStance||c==SetPanelASW){notify(L"单位状态未修改：请重新选择并点击。");return;}
   if(c==OpenTech){lastTechSampleWait=now;return;}
   if(c==SelectType&&commandQueue.has(SelectType))return;
   if(sentAt&&inFlightIntent.command==c&&inFlightIntent.pid==pid&&inFlightIntent.match==commandMatch()&&
@@ -2687,6 +2727,7 @@ static void result(){if(!shared)return;uint32_t a=shared->ack;if(a==ack)return;M
   notify(L"当前样本不足，本次指令已取消。请重新执行。");return;
  }
  if(r==CommandSelectionChanged){notify(L"等待期间选区或单位命令已改变，请重新选择后执行。");return;}
+ if(c==SetPanelASW){notify(r>0&&n>0?L"已配置 "+std::to_wstring(n)+L" 艘驱逐舰的反潜模式。":L"反潜状态未修改，请重新选择。");return;}
  if(c==SetPanelStance){notify(r>0&&n>0?L"已配置 "+std::to_wstring(n)+L" 个所选单位的持续状态。":L"单位状态未修改：选区、单位类型或连接状态已改变。");return;}
  if(c==SetPanelMagnetron){
   notify(r>0&&n>0?L"已修改 "+std::to_wstring(n)+L" 个所选磁电单位的状态。":L"磁电状态未修改：选区、单位类型或连接状态已改变。");return;
@@ -3072,6 +3113,7 @@ static void updatePlayerTestUI(bool force=false){
 }
 #include "shift_click_host.h"
 #include "offline_tool_host.h"
+#include "child_cursor_host.h"
 #include "command_cursor_host.h"
 // Read-only pinning has no dependency on the game command queue. Retain the
 // same key validation and single/double-press routing as normal shortcuts.

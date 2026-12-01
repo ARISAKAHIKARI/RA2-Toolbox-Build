@@ -1,0 +1,113 @@
+#pragma once
+#include <stdint.h>
+
+namespace assist { namespace childcontrol {
+// Experimental synchronized-event lease. Independent selection and per-child leases; discovery only on input.
+enum class Kind : uint8_t { None, CarrierAircraft, AntiSubAircraft, Slave };
+enum class Intent : uint8_t { Move, Attack };
+enum class Decision : uint8_t { Wait, Submit, Release };
+enum class ReleaseReason : uint8_t { None, Session, Deadline, SendLimit, Actor, Manual, Ammo, Target, Arrived };
+// Selection and orders are mutually exclusive on one native left release.
+enum class ClickAction { Ignore, Select, Clear, Move, Attack };
+// Native selection only changes initial delivery, never task ownership.
+// Let the existing native click settle, then observe the actual mission.
+inline int nativeLeadFrames(bool nativeFollow,bool nativeSelected){return nativeFollow&&nativeSelected?2:0;}
+inline ClickAction clickAction(bool childHit,bool ownHit,bool enemyHit,bool ground,bool selected,bool shift){
+ if(childHit)return ClickAction::Select;
+ if(ownHit)return shift?ClickAction::Ignore:ClickAction::Clear;
+ if(shift||!selected)return ClickAction::Ignore;
+ if(enemyHit)return ClickAction::Attack;
+ if(ground)return ClickAction::Move;
+ return ClickAction::Ignore;
+}
+struct Identity {
+ uint32_t match=0,house=0,id=0,pointer=0,parent=0,parentId=0,manual=0;
+ Kind kind=Kind::None;
+ bool valid() const {return match&&house&&id&&pointer&&parent&&parentId&&kind!=Kind::None;}
+ // Selection identity survives unrelated manual revisions; task leases do not.
+ bool sameSelection(const Identity& b) const {
+  return match==b.match&&house==b.house&&id==b.id&&pointer==b.pointer&&
+   parent==b.parent&&parentId==b.parentId&&kind==b.kind;
+ }
+ bool same(const Identity& b) const {return sameSelection(b)&&manual==b.manual;}
+};
+struct Observation {
+ Identity identity{};
+ bool available=false,eligible=false,sessionAllowed=false,network=false,hasAmmo=true;
+ bool targetValid=true,arrived=false,matching=false;
+};
+struct Lease {
+ // Reclaim on the first observed overwritten frame. Before an MP order has
+ // been observed, use a short retry window instead of sending every frame.
+ static constexpr int RetryFrames=1, NetworkUnobservedRetryFrames=4, MaxDurationFrames=1200, MaxSends=256;
+ Identity actor{};Intent intent=Intent::Move;
+ uint32_t target=0,targetPointer=0;
+ int startFrame=-1,lastCheck=-1,lastSend=-1,sends=0,initialLead=0;
+ bool matchedSinceSend=false,everMatched=false;
+ ReleaseReason reason=ReleaseReason::None;
+ Decision release(ReleaseReason r){reason=r;return Decision::Release;}
+ bool active() const {return actor.valid();}
+ void clear(){*this={};}
+ bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame,int lead=0){
+  if(!a.valid()||!t||frame<0||(i==Intent::Attack&&!p))return false;
+  clear();actor=a;intent=i;target=t;targetPointer=p;startFrame=frame;initialLead=lead;return true;
+ }
+ Decision observe(const Observation& o,int frame){
+  if(!active())return Decision::Wait;
+  if(!o.sessionAllowed)return release(ReleaseReason::Session);
+  if(frame<startFrame||frame-startFrame>=MaxDurationFrames)return release(ReleaseReason::Deadline);
+  if(sends>=MaxSends)return release(ReleaseReason::SendLimit);
+  if(lastCheck==frame)return Decision::Wait;
+  if(!o.available)return Decision::Wait; // incomplete roster: no speculative send
+  lastCheck=frame;
+  if(!o.eligible||!actor.sameSelection(o.identity))return release(ReleaseReason::Actor);
+  if(actor.manual!=o.identity.manual)return release(ReleaseReason::Manual);
+  if(intent==Intent::Attack&&!o.hasAmmo)return release(ReleaseReason::Ammo);
+  if(!o.targetValid)return release(ReleaseReason::Target);
+  if(intent==Intent::Move&&o.arrived)return release(ReleaseReason::Arrived);
+  if(o.matching){matchedSinceSend=everMatched=true;return Decision::Wait;}
+  if(!matchedSinceSend&&lastSend<0&&frame-startFrame<initialLead)return Decision::Wait;
+  const int wait=o.network&&!matchedSinceSend?NetworkUnobservedRetryFrames:RetryFrames;
+  if(lastSend>=0&&frame-lastSend<wait)return Decision::Wait;
+  return Decision::Submit;
+ }
+ void submitted(int frame){lastSend=frame;++sends;matchedSinceSend=false;}
+};
+constexpr int Capacity=128, FrameAttempts=16;
+struct Selection {
+ Identity items[Capacity]{};int count=0;
+ void clear(){count=0;}
+ bool remove(uint32_t id){for(int i=0;i<count;++i)if(items[i].id==id){for(int j=i+1;j<count;++j)items[j-1]=items[j];--count;return true;}return false;}
+ bool add(Identity a){
+  if(!a.valid()||count>=Capacity)return false;
+  for(int i=0;i<count;++i)if(items[i].id==a.id)return false;
+  items[count++]=a;return true;
+ }
+ template<class Refresh>void refresh(Refresh get){int retained=0;for(int n=0;n<count;++n){Identity updated=get(items[n]);if(updated.valid()&&updated.sameSelection(items[n]))items[retained++]=updated;}count=retained;}
+ void merge(const Selection& other,bool toggleSingle){for(int n=0;n<other.count;++n){const auto&a=other.items[n];if(!(toggleSingle&&remove(a.id)))add(a);}}
+};
+struct Tasks {
+ Lease slots[Capacity]{};int count=0,cursor=0,attemptFrame=-1,attempts=0;
+ void clear(){if(count)for(auto&l:slots)l.clear();count=cursor=attempts=0;attemptFrame=-1;}
+ bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame,int lead=0){
+  int free=-1;
+  for(int n=0;n<Capacity;++n){
+   if(slots[n].active()&&slots[n].actor.id==a.id)return slots[n].begin(a,i,t,p,frame,lead);
+   if(!slots[n].active()&&free<0)free=n;
+  }
+  if(free<0||!slots[free].begin(a,i,t,p,frame,lead))return false;
+  ++count;return true;
+ }
+ void release(int n){if(slots[n].active()){slots[n].clear();--count;}}
+ void releaseActor(uint32_t id,uint32_t pointer){for(int n=0;n<Capacity;++n)if(slots[n].active()&&slots[n].actor.id==id&&slots[n].actor.pointer==pointer)release(n);}
+ // Round robin over fixed slots, at most one visit per actor per pass.
+ // Only actual submit attempts consume the feature budget.
+ template<class Visit>void service(int frame,Visit visit){
+  if(attemptFrame!=frame){attemptFrame=frame;attempts=0;}
+  for(int n=0;n<Capacity&&count&&attempts<FrameAttempts;++n){
+   const int i=cursor;cursor=(cursor+1)%Capacity;
+   if(slots[i].active()&&visit(i,slots[i]))++attempts;
+  }
+ }
+};
+}}
