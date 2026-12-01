@@ -2040,6 +2040,9 @@ static void logCommandReceipts(const Snapshot& s){
  for(uint32_t j=0;j<available;++j){
   const auto& e=s.recentReceipts[(lastReceiptWrite+j)%RecentReceiptCapacity];
   if(!e.serial||e.match!=s.match)continue;
+  if(e.flags==0x71||e.flags==0x72||e.flags>=0x80){
+   diag(L"child-task frame="+std::to_wstring(e.queuedAt)+L" unit="+std::to_wstring(e.unit)+L" target="+std::to_wstring(e.target)+L" transition="+std::to_wstring(e.flags)+L" sends="+std::to_wstring(e.observedAt));continue;
+  }
   diag(L"task receipt serial="+std::to_wstring(e.serial)+
     L" match="+std::to_wstring(e.match)+L" unit="+std::to_wstring(e.unit)+
     L" target="+std::to_wstring(e.target)+L" owner="+std::to_wstring(e.owner)+
