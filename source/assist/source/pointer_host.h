@@ -13,7 +13,7 @@ static void servicePointer(){
  // Never ask the target process for display facts when local admission
  // already excludes pointer input. Keep every actual input's live checks.
  const bool inputReady=viewportStable&&!formationInputOwns()&&!runtimeMiddleOwnsNow()&&
-  external::display::inspect([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);}).visible();
+  external::display::inspectLive([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);}).visible();
  gameinput::setPointerContext(hook,commandMatch(),inputReady,viewport.generation);
  if(pointerMatches.active()&&(!inputReady||!extra.allHotkeys||pointerMatches.revision!=settingsRevision||
     pointerMatches.capture.match!=commandMatch()||pointerMatches.capture.inputSerial!=gameinput::pointerCancelSerial(hook)))pointerMatches.clear();

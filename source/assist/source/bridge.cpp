@@ -241,23 +241,22 @@ static bool readSealed(uint32_t p,void*out,size_t n){
 }
 template<class T> static T get(uint32_t p){if(sampleReadDepth){T v{};readSealed(p,&v,sizeof v);return v;}return *(T*)(uintptr_t)p;}
 template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist)){nativeRosterDirectory.invalidateWrite(p,sizeof(T));*(T*)(uintptr_t)p=v;}}
+extern "C" int GuardedReadNativeFields(unsigned,void*,unsigned);
 static bool readLiveWorld(uint32_t p,void*out,size_t n){
- SIZE_T got=0;
- const bool ok=p>=0x10000&&uint64_t(p)+n<0x80000000ull&&ReadProcessMemory(GetCurrentProcess(),(void*)(uintptr_t)p,out,n,&got)&&got==n;
+ bool ok=false;
+ if(out&&n&&p>=0x10000&&p<0x80000000u&&n<0x80000000u-p){
+  // The admitted native control lane uses one bounded SEH reader for all
+  // small live fields. Large spans and other domains retain checked RPM.
+  if(runtimeDirectActions&&n<=64&&gameentry::active(gameentry::Client::Assist))
+   ok=GuardedReadNativeFields(p,out,unsigned(n))!=0;
+  else{SIZE_T got=0;ok=ReadProcessMemory(GetCurrentProcess(),(void*)(uintptr_t)p,out,n,&got)&&got==n;}
+ }
  if(runtimeDiag.enabled)runtimeDiag.read(false,ok,n);
  return ok;
 }
 static bool read(uint32_t p,void*out,size_t n){return sampleReadDepth?readSealed(p,out,n):readLiveWorld(p,out,n);}
-extern "C" int GuardedReadNativeFields(unsigned,void*,unsigned);
-// Small fields of current native objects, on the admitted game thread.
-// No world graph, no self-RPM, and no promotion of an observation to authority.
-static bool readNativeFields(uint32_t p,void*out,size_t n){
- if(sampleReadDepth)return readSealed(p,out,n);
- if(!runtimeDirectActions||!gameentry::active(gameentry::Client::Assist)||n>64)return readLiveWorld(p,out,n);
- const bool ok=GuardedReadNativeFields(p,out,unsigned(n))!=0;
- if(runtimeDiag.enabled)runtimeDiag.read(false,ok,n);
- return ok;
-}
+// Explicit native collectors still respect the sealed read scope.
+static bool readNativeFields(uint32_t p,void*out,size_t n){return read(p,out,n);}
 template<class R,class...Args> static R call(uint32_t address,uint32_t self,Args...args){if(sampleReadDepth){sampleReadComplete=false;return R();}if(!gameentry::active(gameentry::Client::Assist))return R();nativeRosterDirectory.invalidateObservation();return ((R(__thiscall*)(void*,Args...))(uintptr_t)address)((void*)(uintptr_t)self,args...);}
 template<class R,class...Args> static R callFast(uint32_t address,Args...args){
  if(sampleReadDepth){sampleReadComplete=false;return R();}

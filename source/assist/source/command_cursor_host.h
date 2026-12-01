@@ -6,7 +6,7 @@ static void serviceCommandCursorHint(){
  if(!enabled||!shared||!commandFresh(GetTickCount())||!foregroundGame()||incoming.chat){clear();return;}
  if(formationInputOwns()||runtimeMiddleOwnsNow()){clear();return;}
  auto freshRead=[](uint32_t at,void*p,size_t n){return external::radar::liveRead(externalReader,at,p,n);};
- if(!external::display::inspect(freshRead).visible()){clear();return;}
+ if(!external::display::inspectLive(freshRead).visible()){clear();return;}
  if(serviceOfflineToolCursor())return;
  uint8_t keys[256]{};gameinput::keySnapshot(hook,keys);
  const uint32_t featureFlags=flags();uint32_t allowed=0;

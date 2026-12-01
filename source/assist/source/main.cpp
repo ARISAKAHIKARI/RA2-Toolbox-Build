@@ -2187,7 +2187,7 @@ static overlaydisplay::State passiveDisplayState(){
  // Reservation hotkeys, queue lanes and hover/input checks share one good
  // display observation. Cache neither failed reads nor a HOLD deadline.
  if(passiveProbeReady&&snap.renderStatus==1&&passiveProbeEligible==eligible&&passiveProbeContext==passiveDisplayContext(client)&&uint32_t(GetTickCount()-passiveProbeTick)<8)return overlaydisplay::State::Ready;
- return passiveDisplayState(external::display::inspect([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);}),client);
+ return passiveDisplayState(external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);}),client);
 }
 static bool constructionDisplayVisible(){
  return enabled&&foregroundGame()&&!snap.chat&&passiveDisplayState()!=overlaydisplay::State::Hidden;
@@ -2333,7 +2333,7 @@ static void paint(){
  if(!overlayvisibility::visible()){unitpanelhost::panel.hide();renderupgrade::stop();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchhost::suspend();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
  {pipelineperf::Scope sample(timings,1);if(enabled||secondaryDisplayRequested())sampleExternal(GetTickCount());} // Display cadence is independent of command servicing.
  {auto&d=cameraDiagnostics;if(snap.renderStatus==1){if(d.valid&&d.previousPid==pid&&d.previousMatch==snap.match&&(d.x!=snap.cameraX||d.y!=snap.cameraY))++d.observed;d.x=snap.cameraX;d.y=snap.cameraY;d.previousPid=pid;d.previousMatch=snap.match;d.valid=true;}else d.valid=false;logCameraDiagnostics(GetTickCount());}
- const auto displayState=external::display::inspect([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});
+ const auto displayState=external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});
  RECT r{};GetClientRect(game,&r);POINT origin{};ClientToScreen(game,&origin);
  // The scene renderer validates its own live view. An unrelated information
  // scan can fail for one refresh without invalidating that completed scene.
