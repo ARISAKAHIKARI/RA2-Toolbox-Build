@@ -3,7 +3,7 @@
 // Host capture uses polling. Optional suppression lives only in the common Runtime message boundary.
 #include "control_mode_policy.h"
 static void servicePointer(){
- static pointerinput::Intent leftCapture{},childBoxStart{};static bool childBoxArmed=false;static bool leftCaptured=false;static uint32_t pointerCaptureGeneration=0;
+ static pointerinput::Intent leftCapture{};static bool leftCaptured=false;static uint32_t pointerCaptureGeneration=0;
  static pointerinput::KeyOnlyEdges keyOnly;
  static pointerinput::Intent normalChildStart{},pendingChild{};static bool normalChildArmed=false,childPending=false;static uint32_t normalChildGeneration=0,pendingChildGeneration=0;
  static uint32_t childTSerial=0,childTEpoch=0;static DWORD childTAt=0,childTLast=0;static bool childTReady=false,childTPending=false,childTGlobal=false,childTFirst=false;
@@ -16,10 +16,10 @@ static void servicePointer(){
  // already excludes pointer input. Keep every actual input's live checks.
  const bool inputReady=viewportStable&&!formationInputOwns()&&!runtimeMiddleOwnsNow()&&
   external::display::inspectLive([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);}).visible();
- gameinput::setPointerContext(hook,commandMatch(),inputReady,viewport.generation,extra.childControlExperiment);
+ gameinput::setPointerContext(hook,commandMatch(),inputReady,viewport.generation);
  if(pointerMatches.active()&&(!inputReady||!extra.allHotkeys||pointerMatches.revision!=settingsRevision||
     pointerMatches.capture.match!=commandMatch()||pointerMatches.capture.inputSerial!=gameinput::pointerCancelSerial(hook)))pointerMatches.clear();
- if(!inputReady||!extra.childControlExperiment){childBoxArmed=normalChildArmed=childPending=false;childdisplay::clear();}
+ if(!inputReady||!extra.childControlExperiment){normalChildArmed=childPending=false;childdisplay::clear();}
  if(!inputReady)leftCaptured=false;
  if(!shared){keyOnly.ready=false;return;}
  uint32_t allowed=0;const auto featureFlags=flags();
@@ -59,8 +59,9 @@ static void servicePointer(){
    notify(L"步兵强制进入建筑："+infantryEntryResult);
   }
   if(box.intent.operation==pointerinput::AirWaypoint)airway::capture(box.intent,box);
-  if(pointerinput::childSelectionOperation(box.intent.operation)){if(box.result>0&&box.intent.match==commandMatch())childdisplay::capture(box);notify(box.result>0?L"已选中 "+std::to_wstring(box.accepted)+L" 个子单位。":L"子单位选区未更新。");}
-  if(box.intent.operation==pointerinput::ChildOrder){if(box.result>0&&box.intent.match==commandMatch())childdisplay::order(box,incoming.frame);notify(box.result>0?L"已登记 "+std::to_wstring(box.accepted)+L" 个子单位的任务，等待原生事件执行。":L"子单位命令未登记，请重新指定对象。");}
+  const bool childOrderReceipt=box.intent.operation==pointerinput::ChildOrder||(box.intent.operation==pointerinput::ChildBox&&(box.intent.bindings&pointerinput::ChildNativeClick)&&(box.resolvedCell||box.resolvedTarget));
+  if(pointerinput::childSelectionOperation(box.intent.operation)&&!childOrderReceipt){if(box.result>0&&box.intent.match==commandMatch())childdisplay::capture(box);}
+  if(childOrderReceipt){if(box.result>0&&box.intent.match==commandMatch())childdisplay::order(box,incoming.frame);notify(box.result>0?L"已登记 "+std::to_wstring(box.accepted)+L" 个子单位的任务，等待原生事件执行。":L"子单位命令未登记，请重新指定对象。");}
   if(pointerMatches.active()){
    pointerMatches.accepted+=std::max(0,box.accepted);pointerMatches.rejected+=std::max(0,box.rejected);
    if(box.result==-7){pointerMatches.clear();notify(L"匹配组合已失效，未提交的操作已取消。");}
@@ -111,16 +112,15 @@ static void servicePointer(){
   e.point=hit;e.width=rect.right;e.height=rect.bottom;memcpy(e.keys,keyboard,sizeof e.keys);
  }
  if(!inputReady||e.viewportGeneration!=viewport.generation||e.serial!=box.cancelSerial||e.match!=commandMatch())return;
- const bool childGesture=extra.childControlExperiment&&!keyboardOnly&&e.keys[VK_CONTROL]&&e.keys[VK_MENU]&&e.keys[VK_SHIFT]&&(e.operation==2||e.operation==3||e.operation==8);
  // Resolve captured down-edge keys too: Runtime preview publication may follow this edge.
- if(!childGesture&&!keyboardOnly&&middleinput::ownsPointer(e.operation==7?6:e.operation,runtimeGesturePolicy(),runtimeGestureEnabled(),e.keys))return;
+ if(!keyboardOnly&&middleinput::ownsPointer(e.operation==7?6:e.operation,runtimeGesturePolicy(),runtimeGestureEnabled(),e.keys))return;
  // The explicit unload command owns this same chord. A polled native D/S/X
  // cancellation arriving afterwards must not erase its passenger follow-up.
  if(e.operation==5&&hookSmartUnload&&LOBYTE(unloadKey)&&
     pointerinput::matchesHold(e.keys,unloadKey,pointerinput::Enhanced))return;
- if(!childGesture&&!keyboardOnly){if(buildreserve::nativePointer(e)){leftCaptured=false;return;}if(captureOfflineToolClick(e,viewport)){leftCaptured=false;return;}airway::manual(e);}
+ if(!keyboardOnly){if(buildreserve::nativePointer(e)){leftCaptured=false;return;}if(captureOfflineToolClick(e,viewport)){leftCaptured=false;return;}airway::manual(e);}
  // Native Z planning owns the original click; do not append another feature.
- if(!childGesture&&(airway::native()||airpathpolicy::direct(snap.session,extra.nativeAirWaypoints&&!extra.airPathKey,extra.nativeAirNetwork))&&airway::held(e.keys)&&airway::selectedAircraft()){leftCaptured=false;return;}
+ if((airway::native()||airpathpolicy::direct(snap.session,extra.nativeAirWaypoints&&!extra.airPathKey,extra.nativeAirNetwork))&&airway::held(e.keys)&&airway::selectedAircraft()){leftCaptured=false;return;}
  RECT client{};if(!GetClientRect(game,&client)||client.right!=e.width||client.bottom!=e.height)return;
  DWORD now=GetTickCount();if(!commandFresh(now)||!foregroundGame()||DWORD(now-e.tick)>150||snap.chat)return;
  static pointerinput::Intent in;in={};in.tick=e.tick;in.inputSerial=e.serial;in.match=e.match;
@@ -134,9 +134,8 @@ static void servicePointer(){
   if(extra.allHotkeys&&routeCount&&routes[0].operation!=pointerinput::FollowNative)routes[routeCount++]=test;else{routes[0]=test;routeCount=1;}
  }
  if(playertest::Available&&shared&&controlmode::proxyOrders(shared->controlAll)&&e.keys[VK_MENU]&&!e.keys[VK_CONTROL]&&(e.operation==7||e.operation==6||e.operation==4)){routes[0]={e.operation==4?pointerinput::PlayerOrder:pointerinput::PlayerSelect,(e.keys[VK_SHIFT]?uint32_t(pointerinput::Shift):0)};routeCount=1;}
- if(childGesture){routes[0]={e.operation==3?pointerinput::ChildOrder:pointerinput::ChildBox,0};routeCount=1;}
  if(e.operation==7)normalChildArmed=false;
- const bool normalChild=extra.childControlExperiment&&!keyboardOnly&&!e.keys[VK_CONTROL]&&!e.keys[VK_MENU]&&(e.operation==7||e.operation==6)&&routeCount==1&&routes[0].operation==pointerinput::FollowNative;
+ const bool normalChild=extra.childControlExperiment&&!keyboardOnly&&!e.keys[VK_CONTROL]&&!e.keys[VK_MENU]&&(e.operation==7||e.operation==6||e.operation==4)&&routeCount==1&&routes[0].operation==pointerinput::FollowNative;
  if(!routeCount)return;in.operation=routes[0].operation;in.bindings=routes[0].bindings;
  if(in.operation==pointerinput::Sell&&!(in.bindings&pointerinput::Control))return;
  // Plain native clicks also carry mining hand-back, even when Auto CS is off.
@@ -151,9 +150,12 @@ static void servicePointer(){
  if(normalChild&&e.operation==7){normalChildStart=in;normalChildGeneration=e.viewportGeneration;normalChildArmed=true;}
  if(e.operation==6){
   if(normalChild&&normalChildArmed&&normalChildStart.match==in.match&&normalChildStart.house==in.house&&normalChildStart.inputSerial==in.inputSerial&&normalChildGeneration==e.viewportGeneration&&normalChildStart.width==in.width&&normalChildStart.height==in.height&&normalChildStart.cameraX==in.cameraX&&normalChildStart.cameraY==in.cameraY){
-   pendingChild=in;pendingChild.operation=pointerinput::ChildBox;pendingChild.bindings=e.keys[VK_SHIFT]?uint32_t(pointerinput::Shift):0;pendingChild.sources[0]={uint32_t(normalChildStart.x),uint32_t(normalChildStart.y)};pendingChildGeneration=e.viewportGeneration;childPending=true;
+   pendingChild=in;pendingChild.operation=pointerinput::ChildBox;pendingChild.bindings=pointerinput::ChildNativeClick|(e.keys[VK_SHIFT]?uint32_t(pointerinput::Shift):0);pendingChild.sources[0]={uint32_t(normalChildStart.x),uint32_t(normalChildStart.y)};pendingChildGeneration=e.viewportGeneration;childPending=true;
   }
   normalChildArmed=false;
+ }
+ if(normalChild&&e.operation==4&&!e.keys[VK_SHIFT]&&!childdisplay::selected.empty()){
+  pendingChild=in;pendingChild.operation=pointerinput::ChildClear;pendingChild.bindings=0;pendingChildGeneration=e.viewportGeneration;childPending=true;
  }
  bool selectionNeeded=false;for(int route=0;route<routeCount;++route)if(routes[route].operation!=pointerinput::Sell&&routes[route].operation!=pointerinput::PlayerSelect&&routes[route].operation!=pointerinput::ChildPick&&routes[route].operation!=pointerinput::ChildOrder&&routes[route].operation!=pointerinput::ChildBox)selectionNeeded=true;
  if(selectionNeeded&&e.operation==6&&(!leftCaptured||leftCapture.match!=in.match||leftCapture.inputSerial!=in.inputSerial))return;
@@ -173,12 +175,6 @@ static void servicePointer(){
  if(!read(0xA8ED84,&frameAfter,4)||frameAfter<in.frame||
     !read(0xA83D4C,&houseAfter,4)||houseAfter!=in.house||
     !read(tactical+0xB0,&cameraX,4)||!read(tactical+0xB4,&cameraY,4)||cameraX!=in.cameraX||cameraY!=in.cameraY||DWORD(GetTickCount()-in.tick)>150)return;
- if(childGesture&&e.operation==2){childBoxStart=in;childBoxArmed=true;pointerCaptureGeneration=e.viewportGeneration;childdisplay::beginDrag(in,e.viewportGeneration);return;}
- if(childGesture&&e.operation==8){
-  const bool valid=childBoxArmed&&childBoxStart.match==in.match&&childBoxStart.house==in.house&&childBoxStart.inputSerial==in.inputSerial&&pointerCaptureGeneration==e.viewportGeneration&&childBoxStart.width==in.width&&childBoxStart.height==in.height&&childBoxStart.cameraX==in.cameraX&&childBoxStart.cameraY==in.cameraY;
-  childBoxArmed=false;childdisplay::endDrag();if(!valid)return;
-  in.sources[0]={uint32_t(childBoxStart.x),uint32_t(childBoxStart.y)};
- }
  if(e.operation==7&&in.operation==pointerinput::PlayerSelect)return;
  if(e.operation==7){leftCapture=in;leftCaptured=true;return;}
  if(e.operation==6)leftCaptured=false;

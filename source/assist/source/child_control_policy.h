@@ -6,6 +6,16 @@ namespace assist { namespace childcontrol {
 enum class Kind : uint8_t { None, CarrierAircraft, AntiSubAircraft, Slave };
 enum class Intent : uint8_t { Move, Attack };
 enum class Decision : uint8_t { Wait, Submit, Release };
+// Selection and orders are mutually exclusive on one native left release.
+enum class ClickAction { Ignore, Select, Clear, Move, Attack };
+inline ClickAction clickAction(bool childHit,bool ownHit,bool enemyHit,bool ground,bool selected,bool shift){
+ if(childHit)return ClickAction::Select;
+ if(ownHit)return shift?ClickAction::Ignore:ClickAction::Clear;
+ if(shift||!selected)return ClickAction::Ignore;
+ if(enemyHit)return ClickAction::Attack;
+ if(ground)return ClickAction::Move;
+ return ClickAction::Ignore;
+}
 struct Identity {
  uint32_t match=0,house=0,id=0,pointer=0,parent=0,parentId=0,manual=0;
  Kind kind=Kind::None;

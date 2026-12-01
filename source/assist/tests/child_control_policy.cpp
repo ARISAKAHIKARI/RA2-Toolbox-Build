@@ -2,6 +2,14 @@
 #include <cassert>
 using namespace assist::childcontrol;
 int main(){
+ assert(clickAction(true,false,false,false,true,false)==ClickAction::Select);
+ assert(clickAction(false,true,false,false,true,false)==ClickAction::Clear);
+ assert(clickAction(false,true,false,false,true,true)==ClickAction::Ignore);
+ assert(clickAction(false,false,true,false,true,false)==ClickAction::Attack);
+ assert(clickAction(false,false,false,true,true,false)==ClickAction::Move);
+ assert(clickAction(false,false,false,true,false,false)==ClickAction::Ignore);
+ assert(clickAction(false,false,false,true,true,true)==ClickAction::Ignore);
+ assert(clickAction(false,false,false,false,true,false)==ClickAction::Ignore);
  Identity a{1,2,3,4,5,6,7,Kind::CarrierAircraft};
  Observation o{};o.identity=a;o.available=o.eligible=o.sessionAllowed=true;
  Lease l;assert(l.begin(a,Intent::Move,1001,0,100));

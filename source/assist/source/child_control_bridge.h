@@ -117,7 +117,8 @@ static int childSelectType(const pointerinput::Intent&i,DWORD now){
  if(!next.count)return -4;
  return childPublishSelection(next);
 }
-static int childControlBox(const pointerinput::Intent&i){
+static int childRegisterOrder(int frame,bool attack);
+static int childControlBox(const pointerinput::Intent&i,int frame){
  using namespace childcontrol;
  static_assert(Capacity==pointerinput::ChildSelectionCapacity,"selection ABI capacity");
  nativeviewportprojection::Transform view{};
@@ -131,6 +132,11 @@ static int childControlBox(const pointerinput::Intent&i){
     nativeSidebarUIHit(x0,y0)||nativeSidebarUIHit(i.x,i.y))return -4;
  const int l=x0<i.x?x0:i.x,r=x0>i.x?x0:i.x,t=y0<i.y?y0:i.y,b=y0>i.y?y0:i.y;
  const bool click=r-l<=5&&b-t<=5;
+ const bool ordinary=(i.bindings&pointerinput::ChildNativeClick)!=0;
+ // No selection/order is derived from a build placement or an invalid hit.
+ if(ordinary&&get<bool>(0x87F7E8+0x11B3))return -4;
+ if(ordinary&&click&&!pointerLocation(i))return -4;
+ const uint32_t hit=ordinary&&click?pointerTarget:0;
  Selection next;int best=INT32_MAX;
  // Native Techno roster is scanned once per explicit box release, not per frame.
  const auto all=vec(0xA8EC78);
@@ -150,6 +156,15 @@ static int childControlBox(const pointerinput::Intent&i){
  }
  if(!nativeViewTransformUnchanged(view)||get<uint32_t>(0x887324)!=tactical||
     i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4))return -4;
+ if(ordinary&&click){
+  const bool ownHit=hit&&own(hit,lastHouse),enemyHit=hit&&live(hit)&&nativeEnemy(hit,lastHouse);
+  // Prefer the actual native object hit over an overlapping approximate air anchor.
+  const bool childHit=next.count&&(!hit||hit==next.items[0].pointer);
+  const auto action=clickAction(childHit,ownHit,enemyHit,!hit,childMatch==match&&childHouse==lastHouse&&childSelection.count,(i.bindings&pointerinput::Shift)!=0);
+  if(action==ClickAction::Move||action==ClickAction::Attack)return childRegisterOrder(frame,action==ClickAction::Attack);
+  if(action==ClickAction::Ignore)return -4;
+  if(action==ClickAction::Clear)next.clear();
+ }
  childTypeSeeded=false;
  if(i.bindings&pointerinput::Shift){auto current=childCurrentSelection();current.merge(next,click);return childPublishSelection(current);}
  return childPublishSelection(next);
@@ -160,12 +175,22 @@ static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now)
     i.match!=match||i.house!=lastHouse||i.inputSerial!=sh->pointer.cancelSerial||
     i.count!=0||!pointerinput::clickFresh(i.operation,i.bindings,false,false,i.tick,now,i.frame,frame))
   return -7;
+ if(i.operation==pointerinput::ChildClear){
+  nativeviewportprojection::Transform view{};
+  if(!nativeViewTransform(view)||!nativeviewportprojection::contains(view.physical,i.x,i.y)||nativeSidebarUIHit(i.x,i.y))return -4;
+  childTypeSeeded=false;return childPublishSelection(Selection{});
+ }
  if(!commandRosterReady())return -4;
  if(i.operation==pointerinput::ChildType)return childSelectType(i,now);
- if(i.operation==pointerinput::ChildBox||i.operation==pointerinput::ChildPick)return childControlBox(i);
+ if(i.operation==pointerinput::ChildBox||i.operation==pointerinput::ChildPick)return childControlBox(i,frame);
  if(!pointerLocation(i)||childMatch!=match||childHouse!=lastHouse)return -4;
- const bool attack=pointerTarget&&live(pointerTarget)&&!own(pointerTarget,lastHouse);
+ if(pointerTarget&&(!live(pointerTarget)||!nativeEnemy(pointerTarget,lastHouse)))return -4;
+ return childRegisterOrder(frame,pointerTarget!=0);
+}
+static int childRegisterOrder(int frame,bool attack){
+ using namespace childcontrol;
  const uint32_t target=attack?pointerTargetID:pointerCell;
+ if(!target||(attack&&(!pointerTarget||!live(pointerTarget)||!nativeEnemy(pointerTarget,lastHouse))))return -4;
  int accepted=0;
  for(int n=0;n<childSelection.count;++n){
   const auto a=childControlIdentity(lastHouse,childSelection.items[n].id);
