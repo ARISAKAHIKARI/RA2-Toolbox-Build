@@ -1269,6 +1269,19 @@ void displayLeaseTransition(){
  currentPid=GamePid;{worldframe::Server passive;CHECK(passive.wanted(HostPid,clock));CHECK(passive.demandMask()==0);}
  currentPid=HostPid;subscriber->subscribe(79,worldframe::HostVisualBase);
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
+ // Display profiles have independent expiry even with a continuous Base
+ // or command subscription. They are never added to native command demand.
+ subscriber->subscribe(80,worldframe::Visual|worldframe::HostVisualCombat);
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat));
+ subscriber->subscribe(81,worldframe::Passengers);
+ CHECK(channel()->demandMask==(worldframe::Base|worldframe::Passengers));
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat));
+ clock+=200;subscriber->subscribe(80,worldframe::Resources);
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::Resources));
+ clock+=51;subscriber->subscribe(80,worldframe::Resources);
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Resources));
+ CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
+ clock+=251;CHECK(!subscriber->acquire(7));CHECK(channel()->displayDemandMask==0);
  subscriber.reset();clock=2400;
 }
 void hostBoundaryCommandGuard(){
