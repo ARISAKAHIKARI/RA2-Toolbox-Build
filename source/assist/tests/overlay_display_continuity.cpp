@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include "../source/native_badge_display.h"
+#include "../../external_reader/source/display_state.h"
 #include "../source/world_presentation.h"
 #include "../source/sidebar_presentation.h"
 #include "../../external_reader/source/passenger_bubbles.h"
@@ -37,6 +38,19 @@ void sidebarSetup(){
 }
 }
 int main(){
+ // Live dialog admission coalesces adjacent values, but an unreadable
+ // intervening field cannot invalidate the original narrow read set.
+ put(0xA8E378,uint8_t(1));put(0xA8ED8C,int32_t(0));put(0xA8EDA0,int32_t(0));
+ unsigned calls=0;auto counted=[&](uint32_t at,void*out,size_t n){++calls;return read(at,out,n);};
+ CHECK(external::display::inspectLive(counted).visible()&&calls==2);
+ put(0xA8EDA0,int32_t(1));calls=0;
+ CHECK(!external::display::inspectLive(counted).visible()&&calls==2);
+ put(0xA8EDA0,int32_t(0));failure=0xA8ED90;failureSize=4;calls=0;
+ CHECK(external::display::inspectLive(counted).visible()&&calls==4);
+ failure=0xA8EDA0;calls=0;CHECK(!external::display::inspectLive(counted).readable&&calls==4);
+ failureSize=0;put(0xA8ED8C,int32_t(2));calls=0;
+ CHECK(!external::display::inspectLive(counted).visible()&&calls==2);
+ put(0xA8ED8C,int32_t(0));
  passengerSetup();external::Projection projection{0,0,640,480};
  auto good=external::passengers::sampleChecked(read,House,projection,true,false);
  CHECK(good.complete&&good.bubbles.size()==1&&good.bubbles[0].groups[0].count==1);
