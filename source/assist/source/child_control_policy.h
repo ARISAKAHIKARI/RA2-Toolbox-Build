@@ -21,7 +21,9 @@ struct Observation {
  bool targetValid=true,arrived=false,matching=false;
 };
 struct Lease {
- static constexpr int RetryFrames=3, NetworkUnobservedRetryFrames=20, MaxDurationFrames=600, MaxSends=64;
+ // Reclaim on the first observed overwritten frame. Before an MP order has
+ // been observed, use a short retry window instead of sending every frame.
+ static constexpr int RetryFrames=1, NetworkUnobservedRetryFrames=4, MaxDurationFrames=1200, MaxSends=256;
  Identity actor{};Intent intent=Intent::Move;
  uint32_t target=0,targetPointer=0;
  int startFrame=-1,lastCheck=-1,lastSend=-1,sends=0;
