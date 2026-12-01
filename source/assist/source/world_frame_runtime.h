@@ -17,6 +17,7 @@ struct WorldFramePublication {
  void invalidate(){}
  bool stop(){return true;}
  bool publish(const worldframe::Snapshot&frame,const worldframe::Server&){return worldFrameServer.publish(frame);}
+ void requestDisplay(uint32_t){}
  bool requestRecovery(const worldframe::Key&,const worldframe::RequestedSpan*,size_t){return false;}
  size_t recovered(const worldframe::Key&,worldframe::RequestedSpan*,size_t){return 0;}
  void invalidateCatalogue(){}
@@ -286,6 +287,7 @@ template<class Live>static bool captureWorldFrame(Live live,const worldlife::Sam
  const bool reuseSync=!asyncCommand&&worldFrameReady&&haveCaptureAttempt&&
     lastCaptureAttempt.sameFrame(key)&&!(worldFrameBoundaryOnly&&!boundaryOnly);
  worldFrameServer.observe(key,boundaryOnly||reuseSync);
+ if(worldFrameServer.displayDemandMask())worldFramePublication.requestDisplay(key.owner);
 
  // A successful strict sample becomes a read-only candidate on the NEXT
  // simulation frame. Its hash can be reused without any 16K-game-roster scan;

@@ -444,6 +444,19 @@ public:
  uint32_t demandMask()const{return clientAlive(GetTickCount())?uint32_t(channel_->demandMask):0;}
  uint32_t displayDemandMask()const{return clientAlive(GetTickCount())?uint32_t(channel_->displayDemandMask):0;}
  uint64_t connection()const{return connection_;}
+ // The display thread reads only the latest game-owned identity descriptor.
+ // Refresh request time from the observation heartbeat, not the old
+ // publication's tick. The capture records its own actual sample time.
+ bool observedBoundary(Key&out,uint32_t now)const{
+  if(!clientAlive(now))return false;
+  const LONG seq=channel_->observationSeq;if(seq&1)return false;
+  MemoryBarrier();const Key key=channel_->observed;const uint32_t tick=channel_->observedTick;MemoryBarrier();
+  if(seq!=channel_->observationSeq||!tick||uint32_t(now-tick)>250||
+     key.pid!=GetCurrentProcessId()||key.owner!=owner_||!key.match||key.frame<0||
+     key.connectionLow!=uint32_t(connection_)||key.connectionHigh!=uint32_t(connection_>>32)||
+     !connectionMatches(channel_,key.connectionLow,key.connectionHigh))return false;
+  out=key;out.tick=tick;return true;
+ }
  bool observes(const Key&key)const{
   if(!channel_)return false;const LONG seq=channel_->observationSeq;if(seq&1)return false;MemoryBarrier();
   const Key observed=channel_->observed;const uint32_t tick=channel_->observedTick;MemoryBarrier();

@@ -3,6 +3,7 @@
 #include "world_frame_catalogue.h"
 #include "world_frame_recovery.h"
 #include "world_frame_transport.h"
+#include "world_frame_display_worker_win.h"
 #include <windows.h>
 
 namespace worldframe {
@@ -13,6 +14,7 @@ template<class Writer=Server>class AsyncPublisher {
  PublicationPool pool_;
  RecoveryMailbox recovery_;
  CatalogueMailbox catalogue_;
+ DisplayWorker display_;
  HANDLE thread_=nullptr,event_=nullptr;HMODULE module_=nullptr;
  std::atomic<bool>stopping_{false};
  std::atomic<uint32_t>attemptSerial_{0},attemptEpoch_{0},attemptAt_{0};
@@ -79,7 +81,8 @@ public:
  ~AsyncPublisher(){if(thread_)CloseHandle(thread_);if(event_)CloseHandle(event_);}
  AsyncPublisher()=default;AsyncPublisher(const AsyncPublisher&)=delete;AsyncPublisher&operator=(const AsyncPublisher&)=delete;
  bool begin(Snapshot&frame){return pool_.begin(frame);}
- void invalidate(){pool_.invalidate();
+ void requestDisplay(uint32_t owner){display_.request(owner);}
+ void invalidate(){display_.invalidate();pool_.invalidate();
   recovery_.invalidate();
   catalogue_.invalidate();
   if(event_)SetEvent(event_);}
@@ -127,12 +130,13 @@ public:
  // Poll only. Ordinary Runtime detach cannot acknowledge stop or unload while
  // the worker still uses a source lease or executes module code. No join here.
  bool stop(){
+  const bool displayStopped=display_.stop();
   stopping_.store(true,std::memory_order_release);pool_.invalidate();
   recovery_.invalidate();
   catalogue_.invalidate();
   if(event_)SetEvent(event_);
-  if(!thread_)return true;if(WaitForSingleObject(thread_,0)!=WAIT_OBJECT_0)return false;
-  CloseHandle(thread_);CloseHandle(event_);thread_=event_=nullptr;module_=nullptr;launchTried_=false;return true;
+  if(!thread_)return displayStopped;if(WaitForSingleObject(thread_,0)!=WAIT_OBJECT_0)return false;
+  CloseHandle(thread_);CloseHandle(event_);thread_=event_=nullptr;module_=nullptr;launchTried_=false;return displayStopped;
  }
 };
 }
