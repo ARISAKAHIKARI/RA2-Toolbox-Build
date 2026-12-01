@@ -168,7 +168,7 @@ static int childSelectType(const pointerinput::Intent&i,DWORD now){
   childTypeSeedAt=now;childTypeSeeded=true;
  }
  Selection next;const auto all=vec(0xA8EC78);
- for(int n=0;n<all.count&&next.count<Capacity;++n){const uint32_t p=item(all,n);if(!p||!worldObjects.contains(p)||!own(p,lastHouse)||!live(p))continue;
+ for(int n=0;n<all.count&&next.count<childcontrol::Capacity;++n){const uint32_t p=item(all,n);if(!p||!worldObjects.contains(p)||!own(p,lastHouse)||!live(p))continue;
   const int k=kind(p);if((k!=0&&k!=1)||!childTypeSeeds.contains(typeOf(p,k)))continue;
   const auto a=childControlIdentity(lastHouse,get<uint32_t>(p+0x10));if(!a.valid())continue;
   if(!global){POINT pt{};if(!call<bool>(0x6D2140,tactical,(const void*)(p+0x9C),&pt))continue;}
@@ -181,7 +181,7 @@ static int childSelectType(const pointerinput::Intent&i,DWORD now){
 static int childRegisterOrder(int frame,bool attack,bool nativeFollow=false);
 static int childControlBox(const pointerinput::Intent&i,int frame){
  using namespace childcontrol;
- static_assert(Capacity==pointerinput::ChildSelectionCapacity,"selection ABI capacity");
+ static_assert(childcontrol::Capacity==pointerinput::ChildSelectionCapacity,"selection ABI capacity");
  nativeviewportprojection::Transform view{};
  const uint32_t tactical=get<uint32_t>(0x887324);
  if(!tactical||!nativeViewTransform(view)||!nativeDependencyReady(0x6D2140)||
