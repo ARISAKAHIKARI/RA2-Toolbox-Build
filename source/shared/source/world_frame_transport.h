@@ -8,7 +8,7 @@
 #include <unordered_map>
 
 namespace worldframe {
-constexpr uint32_t Magic=0x57465231u,TransportVersion=6,DataMagic=0x57464436u;
+constexpr uint32_t Magic=0x57465231u,TransportVersion=7,DataMagic=0x57464437u;
 constexpr size_t DisplayPageLimit=2048;
 struct DataRef {uint32_t capacity=0,allocation=0;};
 struct Slot {
@@ -28,6 +28,9 @@ struct Channel {
  volatile LONG displayActive=-1;Slot displaySlots[2];
  volatile LONG displayRequestSeq=0;Key displayRequestWorld{};uint32_t displayRequestCount=0;
  uint32_t displayRequests[DisplayPageLimit];
+ // Single display producer announces an in-flight observation. Host never
+ // waits for this producer and may fall back once this bounded lease expires.
+ volatile LONG displayCaptureSeq=0;Key displayCapture{};
 };
 // The 32-bit game maps only this small control object until a real publication
 // needs payload storage. Each payload buffer grows geometrically and is reused
@@ -47,15 +50,15 @@ inline uint32_t dataBytes(uint32_t capacity){return dataCapacity(capacity)?uint3
 inline bool sameData(const DataRef&a,const DataRef&b){return a.capacity==b.capacity&&a.allocation==b.allocation;}
 inline void appendNumber(wchar_t*out,size_t&i,uint32_t n){wchar_t digits[10];unsigned at=0;do{digits[at++]=wchar_t(L'0'+n%10);n/=10;}while(n);while(at)out[i++]=digits[--at];}
 inline void name(wchar_t*out,uint32_t pid,uint32_t owner){
- const wchar_t*prefix=L"Local\\RA2WorldFrame_v006_";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldFrame_v007_";size_t i=0;while(*prefix)out[i++]=*prefix++;
  appendNumber(out,i,pid);out[i++]=L'_';appendNumber(out,i,owner);out[i]=0;
 }
 inline void notificationName(wchar_t*out,uint32_t pid,uint32_t owner,uint64_t connection){
- const wchar_t*prefix=L"Local\\RA2WorldReady_v006";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldReady_v007";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{pid,owner,uint32_t(connection),uint32_t(connection>>32)}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline void dataName(wchar_t*out,const Key&key,uint32_t slot,uint32_t allocation){
- const wchar_t*prefix=L"Local\\RA2WorldData_v006";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldData_v007";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{key.pid,key.owner,key.generationLow,key.generationHigh,key.connectionLow,key.connectionHigh,slot,allocation}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline bool valid(const Channel*c,uint32_t pid,uint32_t owner){return c&&c->magic==Magic&&c->version==TransportVersion&&c->bytes==sizeof(Channel)&&c->pid==pid&&c->owner==owner;}
@@ -345,6 +348,20 @@ public:
   }
   return displayLatest_&&(!match||displayLatest_->key.match==match)&&displayGraphCovers(displayLatest_->key,demand)&&acceptsObserved(displayLatest_,now)?displayLatest_:Token{};
  }
+ bool displayCapturePending(uint32_t match,uint32_t demand){
+  if(!visualDemand(demand))return false;
+  std::lock_guard<std::mutex>lock(mutex_);if(!open())return false;
+  const uint32_t now=GetTickCount();
+  const LONG seq=channel_->displayCaptureSeq,observedSeq=channel_->observationSeq;
+  if((seq|observedSeq)&1)return false;
+  MemoryBarrier();const Key capture=channel_->displayCapture,observed=channel_->observed;
+  const uint32_t observedTick=channel_->observedTick;MemoryBarrier();
+  return seq==channel_->displayCaptureSeq&&observedSeq==channel_->observationSeq&&
+   capture.match&&(!match||capture.match==match)&&capture.sameWorld(observed)&&
+   capture.frame<=observed.frame&&observedTick&&uint32_t(now-observedTick)<=250&&
+   uint32_t(now-capture.tick)<=150&&displayGraphCovers(capture,demand)&&
+   connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32));
+ }
  bool accepts(const Token&token){
   std::lock_guard<std::mutex>lock(mutex_);const auto source=authoritative(token);return source&&open()&&acceptsObserved(source,GetTickCount());
  }
@@ -506,6 +523,21 @@ public:
   for(uint32_t p:out)if((p&4095u)||!range(p,PageSize)){out.clear();return false;}
   return true;
  }
+ // Announce only an actual capture attempt, not an idle worker heartbeat.
+ // A failed attempt clears its lease so the legacy display producer can recover.
+ void announceDisplayCapture(Key key,uint32_t profile){
+  if(role_!=Role::DisplayPublicationOnly||!clientAlive(GetTickCount())||
+     !profile||!observes(key)||!connectionMatches(channel_,key.connectionLow,key.connectionHigh))return;
+  key.tick=GetTickCount();key.demand=DisplayGraphKeyBit|ObservationOnlyKeyBit|(profile|Base);
+  InterlockedIncrement(&channel_->displayCaptureSeq);channel_->displayCapture=key;
+  MemoryBarrier();InterlockedIncrement(&channel_->displayCaptureSeq);
+ }
+ void clearDisplayCapture(){
+  if(role_!=Role::DisplayPublicationOnly||!channel_||
+     !connectionMatches(channel_,uint32_t(connection_),uint32_t(connection_>>32)))return;
+  InterlockedIncrement(&channel_->displayCaptureSeq);channel_->displayCapture={};
+  MemoryBarrier();InterlockedIncrement(&channel_->displayCaptureSeq);
+ }
  bool observedBoundary(Key&out,uint32_t now)const{
   if(!clientAlive(now))return false;
   const LONG seq=channel_->observationSeq;if(seq&1)return false;
@@ -576,6 +608,6 @@ public:
   channel_->publishError=uint32_t(PublishError::None);channel_->publishSystemError=0;InterlockedExchange(&activeSlot,slot);signal();return true;
  }
  void retire(){if(channel_&&role_==Role::Control){const LONG active=InterlockedExchange(&channel_->active,-1);const LONG display=InterlockedExchange(&channel_->displayActive,-1);InterlockedIncrement(&channel_->observationSeq);channel_->observedTick=0;MemoryBarrier();InterlockedIncrement(&channel_->observationSeq);if(active>=0||display>=0)signal();}for(auto&view:data_)view.close();}
- void disconnect(){retire();close();openAt_=0;}
+ void disconnect(){clearDisplayCapture();retire();close();openAt_=0;}
 };
 }
