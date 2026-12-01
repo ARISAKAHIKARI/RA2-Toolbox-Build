@@ -17,6 +17,24 @@ void run(){
  currentPid=HostPid;auto third=client->acquire(7);CHECK(third&&third->key.serial==3);currentPid=GamePid;
  writer.disconnect();CHECK(channel()->observationSeq==observationSeq&&channel()->observedTick==2000&&channel()->active>=0);
  currentPid=HostPid;CHECK(client->acquire(7)==third);
+ // Independent display slots cannot overwrite command bytes or provenance.
+ client->subscribe(2,worldframe::Resources);
+ currentPid=GamePid;worldframe::Server displayWriter(worldframe::Server::Role::DisplayPublicationOnly);
+ CHECK(displayWriter.wanted(HostPid,fixture::clock));
+ worldframe::Snapshot display;fillPages(display,2,3,1,newer.generationLow);
+ display.key=newer;display.key.serial=90;
+ display.key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
+ const LONG commandSlot=channel()->active;
+ CHECK(!control.publish(display));CHECK(!displayWriter.publish(frame));CHECK(displayWriter.publish(display));
+ CHECK(channel()->active==commandSlot&&channel()->displayActive>=0);
+ currentPid=HostPid;auto visual=client->acquireDisplay(7,worldframe::Resources);
+ CHECK(visual&&visual->key.serial==90&&visual->pages.size()==2&&client->accepts(visual));
+ CHECK(client->acquire(7)==third&&!client->acquireDisplay(7,worldframe::Visual)&&!client->acquireDisplay(7,worldframe::Base));
+ CHECK(client->acquireDisplay(7,worldframe::Resources)==visual);
+ fixture::clock+=151;CHECK(!client->acquireDisplay(7,worldframe::Resources)&&!client->accepts(visual));
+ CHECK(client->acquire(7)==third);fixture::clock=2000;
+ currentPid=GamePid;displayWriter.disconnect();CHECK(channel()->observedTick==2000&&channel()->active==commandSlot);
+ currentPid=HostPid;
  // Retirement uses tick zero, including the first 500 ms after boot/wrap.
  fixture::clock=100;channel()->observedTick=0;CHECK(!client->unchanged(third,100)&&!client->accepts(third)&&!client->acquire(7));
  currentPid=GamePid;control.disconnect();currentPid=HostPid;CHECK(!client->acquire(7));
