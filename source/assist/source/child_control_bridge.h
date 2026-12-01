@@ -178,7 +178,7 @@ static int childSelectType(const pointerinput::Intent&i,DWORD now){
  if(!next.count)return -4;
  return childPublishSelection(next);
 }
-static int childRegisterOrder(int frame,bool attack);
+static int childRegisterOrder(int frame,bool attack,bool nativeFollow=false);
 static int childControlBox(const pointerinput::Intent&i,int frame){
  using namespace childcontrol;
  static_assert(Capacity==pointerinput::ChildSelectionCapacity,"selection ABI capacity");
@@ -232,7 +232,7 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
   const bool childHit=next.count&&(!hit||hit==next.items[0].pointer);
   const bool selected=childMatch==match&&childHouse==lastHouse&&childCurrentSelection().count;
   const auto action=clickAction(childHit,ownHit,enemyHit,!hit,selected,(i.bindings&pointerinput::Shift)!=0);
-  if(action==ClickAction::Move||action==ClickAction::Attack)return childRegisterOrder(frame,action==ClickAction::Attack);
+  if(action==ClickAction::Move||action==ClickAction::Attack)return childRegisterOrder(frame,action==ClickAction::Attack,true);
   if(action==ClickAction::Ignore)return -4;
   if(action==ClickAction::Clear)next.clear();
  }
@@ -258,7 +258,7 @@ static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now)
  if(pointerTarget&&(!live(pointerTarget)||!nativeEnemy(pointerTarget,lastHouse)))return -4;
  return childRegisterOrder(frame,pointerTarget!=0);
 }
-static int childRegisterOrder(int frame,bool attack){
+static int childRegisterOrder(int frame,bool attack,bool nativeFollow){
  using namespace childcontrol;
  const uint32_t target=attack?pointerTargetID:pointerCell;
  if(!target||(attack&&(!pointerTarget||!live(pointerTarget)||!nativeEnemy(pointerTarget,lastHouse))))return -4;
@@ -267,6 +267,7 @@ static int childRegisterOrder(int frame,bool attack){
  for(int n=0;n<childSelection.count;++n){
   const auto a=childSelection.items[n];
   if(!live(a.pointer))continue;
+  if(!independentOrder(nativeFollow,get<bool>(a.pointer+0x83))){childTasks.releaseActor(a.id,a.pointer);continue;}
   if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame))sh->pointer.sourceTokens[2+accepted++]=a.id;
  }
  if(!accepted)return -4;

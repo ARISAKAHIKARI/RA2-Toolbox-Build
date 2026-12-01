@@ -87,12 +87,13 @@ static void servicePointer(){
   if(!viewportStable||viewport.generation!=pointerCaptureGeneration){pointerMatches.clear();return;}
   shared->pointerViewportGeneration=pointerCaptureGeneration;box.intent=pointerMatches.next();MemoryBarrier();InterlockedIncrement((volatile LONG*)&box.request);wakeGame();return;
  }
- if(childPending){
+ const auto submitChild=[&](){
+  if(!childPending||box.request!=box.ack)return false;
   childPending=false;
-  if(inputReady&&pendingChildGeneration==viewport.generation&&pendingChild.match==commandMatch()&&pendingChild.inputSerial==box.cancelSerial&&DWORD(capturedNow-pendingChild.tick)<=150){
-   shared->pointerViewportGeneration=pendingChildGeneration;box.intent=pendingChild;MemoryBarrier();InterlockedIncrement((volatile LONG*)&box.request);wakeGame();return;
-  }
- }
+  if(!inputReady||pendingChildGeneration!=viewport.generation||pendingChild.match!=commandMatch()||pendingChild.inputSerial!=box.cancelSerial||DWORD(GetTickCount()-pendingChild.tick)>150)return false;
+  shared->pointerViewportGeneration=pendingChildGeneration;box.intent=pendingChild;MemoryBarrier();InterlockedIncrement((volatile LONG*)&box.request);wakeGame();return true;
+ };
+ if(submitChild())return;
  if(childTPending){
   childTPending=false;
   if(childTActive&&DWORD(capturedNow-childTAt)<=150){
@@ -139,7 +140,7 @@ static void servicePointer(){
   if(extra.allHotkeys&&routeCount&&routes[0].operation!=pointerinput::FollowNative)routes[routeCount++]=test;else{routes[0]=test;routeCount=1;}
  }
  if(playertest::Available&&shared&&controlmode::proxyOrders(shared->controlAll)&&e.keys[VK_MENU]&&!e.keys[VK_CONTROL]&&(e.operation==7||e.operation==6||e.operation==4)){routes[0]={e.operation==4?pointerinput::PlayerOrder:pointerinput::PlayerSelect,(e.keys[VK_SHIFT]?uint32_t(pointerinput::Shift):0)};routeCount=1;}
- if(e.operation==7)normalChildArmed=false;
+ if(e.operation==7){normalChildArmed=false;leftCaptured=false;}
  const bool normalChild=extra.childControlExperiment&&!keyboardOnly&&!e.keys[VK_CONTROL]&&!e.keys[VK_MENU]&&(e.operation==7||e.operation==6||e.operation==4)&&routeCount==1&&routes[0].operation==pointerinput::FollowNative;
  if(!routeCount)return;in.operation=routes[0].operation;in.bindings=routes[0].bindings;
  if(in.operation==pointerinput::Sell&&!(in.bindings&pointerinput::Control))return;
@@ -163,8 +164,8 @@ static void servicePointer(){
   pendingChild=in;pendingChild.operation=pointerinput::ChildClear;pendingChild.bindings=0;pendingChildGeneration=e.viewportGeneration;childPending=true;
  }
  bool selectionNeeded=false;for(int route=0;route<routeCount;++route)if(routes[route].operation!=pointerinput::Sell&&routes[route].operation!=pointerinput::PlayerSelect&&routes[route].operation!=pointerinput::ChildPick&&routes[route].operation!=pointerinput::ChildOrder&&routes[route].operation!=pointerinput::ChildBox)selectionNeeded=true;
- if(selectionNeeded&&e.operation==6&&(!leftCaptured||leftCapture.match!=in.match||leftCapture.inputSerial!=in.inputSerial))return;
- if(selectionNeeded&&e.operation==6&&leftCaptured&&in.operation==pointerinput::FollowNative&&(std::abs(int64_t(in.x)-leftCapture.x)>5||std::abs(int64_t(in.y)-leftCapture.y)>5)){leftCaptured=false;return;}
+ if(selectionNeeded&&e.operation==6&&(!leftCaptured||leftCapture.match!=in.match||leftCapture.inputSerial!=in.inputSerial)){submitChild();return;}
+ if(selectionNeeded&&e.operation==6&&leftCaptured&&in.operation==pointerinput::FollowNative&&(std::abs(int64_t(in.x)-leftCapture.x)>5||std::abs(int64_t(in.y)-leftCapture.y)>5)){leftCaptured=false;submitChild();return;}
  if(selectionNeeded&&e.operation==6&&leftCaptured&&leftCapture.match==in.match&&leftCapture.inputSerial==in.inputSerial){in.count=leftCapture.count;memcpy(in.sources,leftCapture.sources,size_t(in.count)*sizeof(in.sources[0]));}
  else if(selectionNeeded){
   if(!read(0xA8ECB8+16,&count,4)||count<0||count>pointerinput::MaxSources||!read(0xA8ECB8+4,&items,4))return;
@@ -172,7 +173,7 @@ static void servicePointer(){
    if(!read(items+i*4,&src.pointer,4)||src.pointer<0x10000||!read(src.pointer+0x10,&src.id,4)||!src.id||!read(src.pointer+0x21C,&owner,4))return;
    if(owner==in.house||in.operation==pointerinput::PlayerOrder)++in.count;
   }
-  if(!in.count){bool sale=false;for(int j=0;j<routeCount;++j)sale|=routes[j].operation==pointerinput::Sell;if(!sale)return;}
+  if(!in.count){bool sale=false;for(int j=0;j<routeCount;++j)sale|=routes[j].operation==pointerinput::Sell;if(!sale){submitChild();return;}}
  }
  int cameraX=0,cameraY=0;
  // The multi-read Host capture may span dozens of fast logic frames.

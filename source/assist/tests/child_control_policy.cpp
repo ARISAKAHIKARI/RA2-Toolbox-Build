@@ -2,6 +2,7 @@
 #include <cassert>
 using namespace assist::childcontrol;
 int main(){
+ assert(independentOrder(true,false)&&!independentOrder(true,true)&&independentOrder(false,true));
  assert(clickAction(true,false,false,false,true,false)==ClickAction::Select);
  assert(clickAction(false,true,false,false,true,false)==ClickAction::Clear);
  assert(clickAction(false,true,false,false,true,true)==ClickAction::Ignore);

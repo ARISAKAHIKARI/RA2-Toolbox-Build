@@ -8,6 +8,8 @@ enum class Intent : uint8_t { Move, Attack };
 enum class Decision : uint8_t { Wait, Submit, Release };
 // Selection and orders are mutually exclusive on one native left release.
 enum class ClickAction { Ignore, Select, Clear, Move, Attack };
+// A native-selected child already receives an ordinary native left order.
+inline bool independentOrder(bool nativeFollow,bool nativeSelected){return !nativeFollow||!nativeSelected;}
 inline ClickAction clickAction(bool childHit,bool ownHit,bool enemyHit,bool ground,bool selected,bool shift){
  if(childHit)return ClickAction::Select;
  if(ownHit)return shift?ClickAction::Ignore:ClickAction::Clear;
@@ -88,6 +90,7 @@ struct Tasks {
   ++count;return true;
  }
  void release(int n){if(slots[n].active()){slots[n].clear();--count;}}
+ void releaseActor(uint32_t id,uint32_t pointer){for(int n=0;n<Capacity;++n)if(slots[n].active()&&slots[n].actor.id==id&&slots[n].actor.pointer==pointer)release(n);}
  // Round robin over fixed slots, at most one visit per actor per pass.
  // Only actual submit attempts consume the feature budget.
  template<class Visit>void service(int frame,Visit visit){
