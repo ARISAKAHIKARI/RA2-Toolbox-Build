@@ -43,6 +43,8 @@ static bool formationInputOwns(){return false;}static bool runtimeMiddleOwnsNow(
 static uint32_t commandMatch(){return 8;}static uint32_t flags(){return featureFlags;}
 namespace airway {bool held(const uint8_t*){return false;}}
 static bool serviceOfflineToolCursor(){return false;}
+// The separate child preview owns Win32 pointer coordinates and IPC; this fixture exercises the ordinary command resolver.
+static bool serviceChildCursor(const uint8_t*){return false;}
 #include "../source/command_cursor_host.h"
 static constexpr uint32_t unit=0x20000,type=0x30000,house=0x40000,weapon=0x50000,projectile=0x60000,warhead=0x70000;
 void fixture(){
