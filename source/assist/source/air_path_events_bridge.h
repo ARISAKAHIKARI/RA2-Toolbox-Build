@@ -21,6 +21,11 @@ static bool pending(){return down||count||planning.active;}
 static void publishPreview(bool clear=false){
  if(!sh)return;
  preview.match=match;preview.tick=sampleClock(sh);
+ // Refresh the lead aircraft anchor for presentation, without changing any
+ // appended native node or scanning the whole selection.
+ if(!clear&&count){uint32_t id=0;int32_t xyz[3]{};
+  if(readLiveWorld(actors[0].pointer+0x10,&id,4)&&id==actors[0].id&&readLiveWorld(actors[0].pointer+0x9C,xyz,sizeof xyz)){
+   preview.startX=xyz[0];preview.startY=xyz[1];preview.startZ=xyz[2];}}
  preview.count=clear?0:pointCount;preview.active=!clear&&count&&pointCount;preview.loopStart=clear?-1:loopStart;
  InterlockedIncrement(&sh->airPreviewSeq);MemoryBarrier();sh->airPreview=preview;MemoryBarrier();InterlockedIncrement(&sh->airPreviewSeq);
  previewAt=preview.tick;

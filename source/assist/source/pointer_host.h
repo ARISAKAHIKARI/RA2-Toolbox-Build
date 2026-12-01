@@ -58,7 +58,7 @@ static void servicePointer(){
    else if(box.rejected)infantryEntryResult+=L"；跳过 "+std::to_wstring(box.rejected)+L" 个非己方有效步兵";
    notify(L"步兵强制进入建筑："+infantryEntryResult);
   }
-  if(box.intent.operation==pointerinput::AirWaypoint)airway::capture(box.intent,box);
+  // Legacy AirWaypoint mailboxes cannot start a Host arrival scheduler.
   const bool childOrderReceipt=box.intent.operation==pointerinput::ChildOrder||(box.intent.operation==pointerinput::ChildBox&&(box.intent.bindings&pointerinput::ChildNativeClick)&&(box.resolvedCell||box.resolvedTarget));
   // The mailbox is serialized: even if a newer physical click is queued,
   // the last committed selection remains authoritative until its own successor
@@ -124,7 +124,7 @@ static void servicePointer(){
  // cancellation arriving afterwards must not erase its passenger follow-up.
  if(e.operation==5&&hookSmartUnload&&LOBYTE(unloadKey)&&
     pointerinput::matchesHold(e.keys,unloadKey,pointerinput::Enhanced))return;
- if(!keyboardOnly){if(buildreserve::nativePointer(e)){leftCaptured=false;return;}if(captureOfflineToolClick(e,viewport)){leftCaptured=false;return;}airway::manual(e);}
+ if(!keyboardOnly){if(buildreserve::nativePointer(e)){leftCaptured=false;return;}if(captureOfflineToolClick(e,viewport)){leftCaptured=false;return;}}
  // Native Z planning owns the original click; do not append another feature.
  if((airway::native()||airpathpolicy::direct(snap.session,extra.nativeAirWaypoints&&!extra.airPathKey,extra.nativeAirNetwork))&&airway::held(e.keys)&&airway::selectedAircraft()){leftCaptured=false;return;}
  RECT client{};if(!GetClientRect(game,&client)||client.right!=e.width||client.bottom!=e.height)return;
@@ -134,7 +134,7 @@ static void servicePointer(){
  int routeCount=keyboardOnly?keyboardCount:pointerinput::resolveMouseMatches(e.keys,e.operation==7?6:e.operation,extra.mouseButtons,
   bindings,saleEnabled,extra.allHotkeys,routes);
  if(keyboardOnly)memcpy(routes,keyboardRoutes,size_t(keyboardCount)*sizeof(routes[0]));
- if(airway::active()&&!airway::ended&&airway::selectedAircraft()&&airway::held(e.keys)&&(e.operation==4||e.operation==6||e.operation==7)){routes[0]={pointerinput::AirWaypoint,e.operation==4?uint32_t(pointerinput::RightClick):uint32_t(pointerinput::LeftClick)};routeCount=1;}
+ // Aircraft waypoint clicks are consumed by the native append route in Runtime.
  if(extra.c4Test&&extra.c4Mouse&&uint32_t(e.operation==7?6:e.operation)==extra.c4Mouse&&pointerinput::matchesHold(e.keys,extra.c4Key,pointerinput::Enhanced)){
   pointerinput::MouseRoute test{pointerinput::C4Test,pointerinput::PerFeatureMouse|(extra.c4Mode==1?uint32_t(pointerinput::EntrySabotage):0)|(extra.c4Mouse==4?uint32_t(pointerinput::RightClick):extra.c4Mouse==6?uint32_t(pointerinput::LeftClick):0)};
   if(extra.allHotkeys&&routeCount&&routes[0].operation!=pointerinput::FollowNative)routes[routeCount++]=test;else{routes[0]=test;routeCount=1;}

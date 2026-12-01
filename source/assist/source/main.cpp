@@ -2169,7 +2169,8 @@ static void drawEnemyMarker(Graphics&g,const external::enemies::Marker&m,const v
 #include "placement_event_drawing.h"
 #include "air_path_host.h"
 #include "air_path_events_host.h"
-static void serviceAirPath(){serviceAirEventFeedback();airway::service();}
+// The rule owns one native append/commit route. Never schedule Host arrival Moves.
+static void serviceAirPath(){serviceAirEventFeedback();}
 static void resetAirPath(){airway::reset();}
 static void airPathResult(int r,int n,uint32_t id,uint32_t token){airway::result(r,n,id,token);}
 #include "aircraft_indicator.h"
@@ -2444,7 +2445,7 @@ static void paint(){
  auto opaquePanels=overlaystack::opaqueBoxes(game,snap.width,snap.height);
  static std::vector<RECT> priorOpaquePanels;if(priorOpaquePanels.size()!=opaquePanels.size()||(!opaquePanels.empty()&&memcmp(priorOpaquePanels.data(),opaquePanels.data(),opaquePanels.size()*sizeof(RECT)))){priorOpaquePanels=opaquePanels;++paintRevision;}
  auto passengerBubbles=passengerView(renderNow,viewportTransform,externalWorldSource,externalSourceConfirmed);
- auto airLines=airway::lines();auto directAirLines=airEventLines(viewportTransform);airLines.insert(airLines.end(),directAirLines.begin(),directAirLines.end());
+ auto airLines=airEventLines(viewportTransform);
  auto nativeBadges=buildreserve::nativeBadges();
  uint32_t pausedTabs=0,idleTabs=0;
  if(flags()&Production)externalSampler.productionReminders(extra.productionReminderMask,idleTabs,pausedTabs);

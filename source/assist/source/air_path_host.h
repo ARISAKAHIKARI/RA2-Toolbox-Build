@@ -134,7 +134,6 @@ static void service(){
  }
 }
 static std::vector<Line> lines(){std::vector<Line> out;if(!active())return out;nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform))return out;external::Projection projection{snap.cameraX,snap.cameraY,transform.active?transform.logical.w:snap.width,transform.active?transform.logical.h:snap.height};
- projection.zScale=external::projectionZScale([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});
  for(const auto&j:jobs){if(!j.positionKnown||!j.selected||j.match!=commandMatch())continue;int x=0,y=0;external::project(projection,j.x,j.y,j.z,x,y);
   for(auto point:j.points){int tx=0,ty=0;external::project(projection,int(point.cell%1000)*256+128,int(point.cell/1000)*256+128,std::max(j.z,point.z),tx,ty);int a=x,b=y,c=tx,d=ty;if(nativeviewhost::localPoint(transform,a,b)&&nativeviewhost::localPoint(transform,c,d))out.push_back({a,b,c,d});x=tx;y=ty;if(out.size()>=256)return out;}
  }return out;}
