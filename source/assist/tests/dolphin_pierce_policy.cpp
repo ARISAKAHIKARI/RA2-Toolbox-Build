@@ -13,6 +13,10 @@ int main(){
  auto rejected=choose(i,[&](Cell c,Coord&out){out=centre(c);return c.x<28;});
  assert(rejected.found&&rejected.cell.x==27);
  auto no=choose(i,[](Cell,Coord&){return false;});assert(!no.found);
+ int legality=0;
+ auto fire=choose(i,admit,[&](Cell c,Coord endpoint){++legality;assert(activePathHits(i.muzzle,endpoint,cellOf(i.target)));return c.x<28;});
+ assert(fire.found&&fire.cell.x==27&&legality>0);
+ assert(!choose(i,admit,[](Cell,Coord){return false;}).found);
  i.target=centre({28,20});assert(!choose(i,admit).found);
  i.target=centre({20,20});assert(!choose(i,admit).found);
  i.target=centre({17,17});r=choose(i,admit);

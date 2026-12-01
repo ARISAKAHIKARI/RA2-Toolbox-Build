@@ -37,7 +37,7 @@ struct Result {Cell cell{};Coord endpoint{};int64_t forward=0;bool found=false;}
 // Validator: (Cell, Coord& actualEndpoint) -> bool. It must reject dummy
 // cells, invalid terrain, incompatible weapon and any non-stationary fire.
 // Coordinates must be the native Cell GetTargetCoords, not inferred from UI.
-template<class Validate>Result choose(const Input&i,Validate validate){
+template<class Validate,class FireCheck>Result choose(const Input&i,Validate validate,FireCheck fireCheck){
  Result result{};
  if(!validXY(i.origin)||!validXY(i.muzzle)||!validXY(i.target)||i.range<=0||i.minimum<0||i.minimum>i.range)return result;
  const int range=std::min(i.range,RetailTrackingLimit);
@@ -79,10 +79,13 @@ template<class Validate>Result choose(const Input&i,Validate validate){
    const int64_t cross=std::abs(dx*(int64_t(endpoint.y)-i.muzzle.y)-dy*(int64_t(endpoint.x)-i.muzzle.x));
    if(!result.found||forward>result.forward||(forward==result.forward&&(cross<bestCross||
        (cross==bestCross&&(candidate.x<result.cell.x||(candidate.x==result.cell.x&&candidate.y<result.cell.y)))))){
+    if(!fireCheck(candidate,endpoint))continue;
     result={candidate,endpoint,forward,true};bestCross=cross;
    }
   }
  }
  return result;
 }
+// Geometry-only users/tests need not call an engine legality routine.
+template<class Validate>Result choose(const Input&i,Validate validate){return choose(i,validate,[](Cell,Coord){return true;});}
 }

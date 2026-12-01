@@ -83,6 +83,32 @@ extern "C" int GuardedCombatWeapon(unsigned source,unsigned target,unsigned* wea
   *selected=slot;*weapon=*info;return 1;
  }__except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0 ){return -1;}
 }
+// Retail cell target coordinates: CellClass vt+58 = 486890.
+ // The slot is verified at the caller; these boundaries never write a
+ // mission/target or perform FireAt. Query side effects remain a reason
+ // for keeping the feature unavailable until native validation is complete.
+extern "C" int GuardedSonicCellCoords(unsigned cell,int* xyz){
+ struct Coord{int x,y,z;};
+ if(!xyz||cell<0x10000u)return 0;
+ AssistInvalidateNativeRosterObservation();
+ __try {
+  const auto vt=*(unsigned**)cell;
+  if(vt[0x58/4]!=0x486890u)return 0;
+  Coord value{};auto*ret=((Coord*(__thiscall*)(void*,Coord*))vt[0x58/4])((void*)cell,&value);
+  if(ret!=&value)return 0;
+  xyz[0]=value.x;xyz[1]=value.y;xyz[2]=value.z;return 1;
+ }__except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
+}
+extern "C" int GuardedSonicCellFireError(unsigned source,unsigned cell,int slot,int* code){
+ if(!code||source<0x10000u||cell<0x10000u||slot!=0)return 0;
+ AssistInvalidateNativeRosterObservation();
+ __try {
+  const auto vt=*(unsigned**)source;
+  if(vt[0x3C0/4]!=0x740FD0u||(*(unsigned**)cell)[0x58/4]!=0x486890u)return 0;
+  *code=((int(__thiscall*)(void*,void*,int,bool))vt[0x3C0/4])((void*)source,(void*)cell,slot,false);
+  return 1;
+ }__except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
+}
 extern "C" int GuardedObjectAir(unsigned object,int* airborne){
  AssistInvalidateNativeRosterObservation();
  __try {*airborne=((bool(__thiscall*)(void*))(*(unsigned**)object)[0x54/4])((void*)object);return 1;}

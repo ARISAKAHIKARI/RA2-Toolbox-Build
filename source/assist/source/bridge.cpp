@@ -1417,6 +1417,7 @@ static bool nativeObjectUnhooked(){return nativeObjectSignature();}
 #include "anti_theft_bridge.h"
 #include "harvester_defense_raw.h"
 #include "external_orders_bridge.h"
+#include "dolphin_pierce_bridge.h"
 #include "harvester_defense_bridge.h"
 #include "player_test_bridge.h"
 #include "control_house_flags_bridge.h"
@@ -1718,12 +1719,6 @@ static int readSelectionReceipt(commandsampling::SelectionMember* selected){
   selected[i]={pointer,id,manualVersions.get(id)};
  }
  return v.count;
-}
-static bool rawDolphinUnit(uint32_t p){
- if(kind(p)!=2)return false;const auto type=typeOf(p,2);char id[24]{};
- if(!type||!read(type+0x24,id,23)||strcmp(id,"DLPH"))return false;
- const auto weapon=rawWeapon(type,get<float>(p+0x150),0);uint8_t sonic=0;
- return weapon>=0x10000&&read(weapon+0x130,&sonic,1)&&sonic!=0;
 }
 static unitmodes::PanelState captureUnitPanelState(DWORD now){
  unitmodes::PanelState state{};
