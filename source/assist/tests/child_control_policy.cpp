@@ -32,7 +32,9 @@ int main(){
  o.available=false;assert(l.observe(o,210)==Decision::Wait);
  o.available=true;assert(l.observe(o,210)==Decision::Submit);
  o.hasAmmo=false;assert(l.observe(o,211)==Decision::Release);o.hasAmmo=true;
- l.clear();o.network=false;assert(l.begin(a,Intent::Move,1001,0,300));
+ l.clear();o.network=false;assert(l.begin(a,Intent::Move,1001,0,290));
+ o.hasAmmo=false;assert(l.observe(o,290)==Decision::Submit);o.hasAmmo=true;l.clear();
+ assert(l.begin(a,Intent::Move,1001,0,300));
  for(int frame=300;frame<300+Lease::MaxSends;++frame){
   assert(l.observe(o,frame)==Decision::Submit);l.submitted(frame);
  }

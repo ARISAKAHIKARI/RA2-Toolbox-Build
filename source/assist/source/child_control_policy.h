@@ -6,6 +6,7 @@ namespace assist { namespace childcontrol {
 enum class Kind : uint8_t { None, CarrierAircraft, AntiSubAircraft, Slave };
 enum class Intent : uint8_t { Move, Attack };
 enum class Decision : uint8_t { Wait, Submit, Release };
+enum class ReleaseReason : uint8_t { None, Session, Deadline, SendLimit, Actor, Manual, Ammo, Target, Arrived };
 // Selection and orders are mutually exclusive on one native left release.
 enum class ClickAction { Ignore, Select, Clear, Move, Attack };
 // Native selection only changes initial delivery, never task ownership.
@@ -42,7 +43,9 @@ struct Lease {
  Identity actor{};Intent intent=Intent::Move;
  uint32_t target=0,targetPointer=0;
  int startFrame=-1,lastCheck=-1,lastSend=-1,sends=0,initialLead=0;
- bool matchedSinceSend=false;
+ bool matchedSinceSend=false,everMatched=false;
+ ReleaseReason reason=ReleaseReason::None;
+ Decision release(ReleaseReason r){reason=r;return Decision::Release;}
  bool active() const {return actor.valid();}
  void clear(){*this={};}
  bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame,int lead=0){
@@ -51,14 +54,18 @@ struct Lease {
  }
  Decision observe(const Observation& o,int frame){
   if(!active())return Decision::Wait;
-  if(!o.sessionAllowed||frame<startFrame||frame-startFrame>=MaxDurationFrames||sends>=MaxSends)
-   return Decision::Release;
+  if(!o.sessionAllowed)return release(ReleaseReason::Session);
+  if(frame<startFrame||frame-startFrame>=MaxDurationFrames)return release(ReleaseReason::Deadline);
+  if(sends>=MaxSends)return release(ReleaseReason::SendLimit);
   if(lastCheck==frame)return Decision::Wait;
   if(!o.available)return Decision::Wait; // incomplete roster: no speculative send
   lastCheck=frame;
-  if(!o.eligible||!actor.same(o.identity)||!o.hasAmmo||!o.targetValid||o.arrived)
-   return Decision::Release;
-  if(o.matching){matchedSinceSend=true;return Decision::Wait;}
+  if(!o.eligible||!actor.sameSelection(o.identity))return release(ReleaseReason::Actor);
+  if(actor.manual!=o.identity.manual)return release(ReleaseReason::Manual);
+  if(intent==Intent::Attack&&!o.hasAmmo)return release(ReleaseReason::Ammo);
+  if(!o.targetValid)return release(ReleaseReason::Target);
+  if(intent==Intent::Move&&o.arrived)return release(ReleaseReason::Arrived);
+  if(o.matching){matchedSinceSend=everMatched=true;return Decision::Wait;}
   if(!matchedSinceSend&&lastSend<0&&frame-startFrame<initialLead)return Decision::Wait;
   const int wait=o.network&&!matchedSinceSend?NetworkUnobservedRetryFrames:RetryFrames;
   if(lastSend>=0&&frame-lastSend<wait)return Decision::Wait;

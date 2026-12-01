@@ -160,8 +160,14 @@ static void pointerTick(bool candidateEntry=false){
      if(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::LeftClick)&&pointerTarget&&own(pointerTarget,lastHouse)&&!(i.bindings&pointerinput::NativeForced)){
       unsigned action=0;if(!GuardedEnterAction(get<uint32_t>(get<uint32_t>(p)+0x74),p,pointerTarget,&action)||action==0||action==2||action==7||action==8||action==30||action==31||action==32){pointerTokens[n]=manualVersions.get(i.sources[n].id);continue;}
      }
-     if(!cooperativeSingleInput(i.bindings))cancelNative(p,i.operation!=pointerinput::C4Test&&!(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::RightClick)));
-     if(i.operation==pointerinput::FollowNative)observeNativeOreIntent(p,pointerTarget,pointerCell,i.bindings);
+     // A native right release merely deselects. Do not invalidate a child lease.
+     // The ChildBox route owns plain child left-click replacement after this ACK.
+     const bool childObserver=i.operation==pointerinput::FollowNative&&childControlEnabled()&&
+      childControlIdentity(lastHouse,i.sources[n].id).valid()&&
+      ((i.bindings&pointerinput::RightClick)||((i.bindings&pointerinput::LeftClick)&&
+       !(i.bindings&(pointerinput::NativeForced|pointerinput::Shift))&&childSelectionHas(i.sources[n].id,p)));
+     if(!cooperativeSingleInput(i.bindings)&&!childObserver)cancelNative(p,i.operation!=pointerinput::C4Test&&!(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::RightClick)));
+     if(i.operation==pointerinput::FollowNative&&!childObserver)observeNativeOreIntent(p,pointerTarget,pointerCell,i.bindings);
     }pointerTokens[n]=manualVersions.get(i.sources[n].id);}
    else if(pointerBatchTickets[n]){actorLeaseArbiter.release(match,i.sources[n].id,pointerBatchTickets[n]);pointerBatchTickets[n]=0;}
   }
