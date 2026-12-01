@@ -21,13 +21,16 @@ static std::vector<Actor> actors;
 static std::vector<uint32_t> ordered;
 static uint32_t selectionMatch=0,selectionHouse=0,selectionPid=0,feedbackTarget=0,feedbackID=0;
 static int feedbackFrame=-1;
-static DWORD sampledAt=0;
+static DWORD sampledAt=0,metadataAt=0,typeCacheAt=0;
+static bool metadataReady=false,typeCacheReady=false;
+struct TypeInfo{int strength=0,delta=0;};
+static std::map<uint32_t,TypeInfo> typeCache;
 static bool dragging=false;
 static pointerinput::Intent dragStart{};
 static uint32_t dragGeneration=0;
 static void endDrag(){dragging=false;}
 static void clear(){
- selected.clear();actors.clear();ordered.clear();selectionMatch=selectionHouse=selectionPid=feedbackTarget=feedbackID=0;feedbackFrame=-1;sampledAt=0;endDrag();
+ selected.clear();actors.clear();ordered.clear();selectionMatch=selectionHouse=selectionPid=feedbackTarget=feedbackID=0;feedbackFrame=-1;sampledAt=metadataAt=typeCacheAt=0;metadataReady=typeCacheReady=false;typeCache.clear();endDrag();
 }
 static void beginDrag(const pointerinput::Intent&i,uint32_t generation){dragStart=i;dragGeneration=generation;dragging=true;}
 static void capture(const pointerinput::Mailbox&b){
@@ -92,21 +95,32 @@ static int nativeRect[4]{};
 // read dead/reused object is removed immediately. No retained data is used by Runtime.
 static constexpr DWORD DisplayGraceMs=100, UnreadableRefExpiryMs=1000;
 static void sample(DWORD now){
- const DWORD interval=selected.size()<=16?16:33;
+ // Small cohorts can follow the high-refresh overlay without multiplying
+ // full-roster work. Large groups retain a bounded observation cadence.
+ const DWORD interval=selected.size()<=8?6:selected.size()<=16?12:selected.size()<=32?20:33;
  if(sampledAt&&DWORD(now-sampledAt)<interval)return;
  sampledAt=now;
  auto expire=[&](){actors.erase(std::remove_if(actors.begin(),actors.end(),[&](const Actor&a){return DWORD(now-a.observedAt)>DisplayGraceMs;}),actors.end());};
  uint32_t house=0,rules=0;double conditions[2]{};int rect[4]{};
  if(!read(0xA83D4C,&house,4)){expire();return;}
  if(house!=selectionHouse){clear();return;}
- if(!read(0x8871E0,&rules,4)||!nf::range(rules,0x1710)||!read(rules+0x1700,conditions,sizeof conditions)||
-    !std::isfinite(conditions[0])||!std::isfinite(conditions[1])||conditions[1]<0||conditions[0]>1||conditions[1]>conditions[0]||
-    !read(0x886FA0,rect,sizeof rect)||rect[2]<=0||rect[3]<=0){expire();return;}
- memcpy(nativeRect,rect,sizeof rect);
- yellow=conditions[0];red=conditions[1];zscale=external::projectionZScale(read);
- struct TypeInfo{int strength=0,delta=0;};
- std::map<uint32_t,TypeInfo> types;
- std::vector<Actor> next;next.reserve(selected.size());
+ // Rules and projection geometry change much less frequently than position.
+ // Refresh transactionally; an unsuccessful refresh does not publish partial
+ // metadata or renew the lifetime of the previous successful observation.
+ if(!metadataReady||DWORD(now-metadataAt)>=100){
+  if(!read(0x8871E0,&rules,4)||!nf::range(rules,0x1710)||!read(rules+0x1700,conditions,sizeof conditions)||
+     !std::isfinite(conditions[0])||!std::isfinite(conditions[1])||conditions[1]<0||conditions[0]>1||conditions[1]>conditions[0]||
+     !read(0x886FA0,rect,sizeof rect)||rect[2]<=0||rect[3]<=0){expire();return;}
+  memcpy(nativeRect,rect,sizeof rect);
+  yellow=conditions[0];red=conditions[1];zscale=external::projectionZScale(read);
+  metadataAt=now;metadataReady=true;
+ }
+ if(!typeCacheReady||DWORD(now-typeCacheAt)>=250){
+  typeCache.clear();typeCacheAt=now;typeCacheReady=true;
+ }
+ // Retain both vector capacities across samples instead of allocating and
+ // freeing one cohort buffer at each render cadence.
+ static std::vector<Actor> next;next.clear();next.reserve(selected.size());
  auto keep=[&](const Ref&ref){
   for(const auto&a:actors)if(a.ref.id==ref.id&&a.ref.pointer==ref.pointer&&DWORD(now-a.observedAt)<=DisplayGraceMs){next.push_back(a);break;}
  };
@@ -130,12 +144,12 @@ static void sample(DWORD now){
   // Native selected objects already have their own bar.
   if(!raw[0x74]||raw[0x81]||raw[0x83])continue;
   uint32_t type=word(kind?0x6C0:0x6C4);
-  auto found=types.find(type);
-  if(found==types.end()){
+  auto found=typeCache.find(type);
+  if(found==typeCache.end()){
    TypeInfo t;
    if(!nf::range(type,0x3E4)||!read(type+0xA0,&t.strength,4)||!read(type+0x3E0,&t.delta,4)){keep(ref);continue;}
    if(t.strength<=0||t.delta<-2048||t.delta>2048)continue;
-   found=types.emplace(type,t).first;
+   found=typeCache.emplace(type,t).first;
   }
   const auto&t=found->second;
   next.push_back({ref,int32_t(word(0x9C)),int32_t(word(0xA0)),int32_t(word(0xA4)),int32_t(word(0x6C)),t.strength,t.delta,kind,now});
