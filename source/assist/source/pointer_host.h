@@ -60,7 +60,12 @@ static void servicePointer(){
   }
   if(box.intent.operation==pointerinput::AirWaypoint)airway::capture(box.intent,box);
   const bool childOrderReceipt=box.intent.operation==pointerinput::ChildOrder||(box.intent.operation==pointerinput::ChildBox&&(box.intent.bindings&pointerinput::ChildNativeClick)&&(box.resolvedCell||box.resolvedTarget));
-  if(pointerinput::childSelectionOperation(box.intent.operation)&&!childOrderReceipt){if(box.result>0&&box.intent.match==commandMatch()&&box.intent.inputSerial==box.cancelSerial){childdisplay::capture(box);if(box.intent.operation!=pointerinput::ChildType){childTPending=childTFirst=false;}}}
+  // The mailbox is serialized: even if a newer physical click is queued,
+  // the last committed selection remains authoritative until its own successor
+  // is acknowledged. A newer click may be Move rather than a selection.
+  if(pointerinput::childSelectionOperation(box.intent.operation)&&!childOrderReceipt){if(box.result>0&&inputReady&&extra.childControlExperiment&&box.intent.match==commandMatch()){
+   childdisplay::capture(box);if(box.intent.operation!=pointerinput::ChildType){childTPending=childTFirst=false;}
+  }}
   if(childOrderReceipt){if(box.result>0&&box.intent.match==commandMatch()&&box.intent.inputSerial==box.cancelSerial)childdisplay::order(box,incoming.frame);notify(box.result>0?L"已登记 "+std::to_wstring(box.accepted)+L" 个子单位的任务，等待原生事件执行。":L"子单位命令未登记，请重新指定对象。");}
   if(pointerMatches.active()){
    pointerMatches.accepted+=std::max(0,box.accepted);pointerMatches.rejected+=std::max(0,box.rejected);
