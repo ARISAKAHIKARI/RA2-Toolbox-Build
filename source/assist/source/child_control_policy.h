@@ -54,11 +54,13 @@ constexpr int Capacity=128, FrameAttempts=16;
 struct Selection {
  Identity items[Capacity]{};int count=0;
  void clear(){count=0;}
+ bool remove(uint32_t id){for(int i=0;i<count;++i)if(items[i].id==id){for(int j=i+1;j<count;++j)items[j-1]=items[j];--count;return true;}return false;}
  bool add(Identity a){
   if(!a.valid()||count>=Capacity)return false;
   for(int i=0;i<count;++i)if(items[i].id==a.id)return false;
   items[count++]=a;return true;
  }
+ void merge(const Selection& other,bool toggleSingle){for(int n=0;n<other.count;++n){const auto&a=other.items[n];if(!(toggleSingle&&remove(a.id)))add(a);}}
 };
 struct Tasks {
  Lease slots[Capacity]{};int count=0,cursor=0,attemptFrame=-1,attempts=0;

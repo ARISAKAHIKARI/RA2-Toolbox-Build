@@ -54,6 +54,12 @@ extern "C" int AssistFilterMessage(void* raw){
  }
  bool keyContext=sh&&!sh->stop&&!fault&&sh->foreground&&!get<bool>(0xA8BC60+25)&&DWORD(sampleClock(sh)-sh->heartbeat)<=150;
  recordRuntimeGesture(msg,keyContext,match,sampleClock(sh));
+ // The ordinary native T remains available for a mixed/native selection.
+ // Only a pure independent child selection owns this unmodified key pair.
+ if(pair.key=='T'&&pair.down&&((pair.repeat&&pair.prior)||(keyContext&&childSelection.count&&childControlEnabled()&&
+    (sh->pointerPolicy.bindings.enabled&pointerinput::ChildSelectionActive)&&vec(0xA8ECB8).count==0&&!(GetKeyState(VK_CONTROL)&0x8000)&&!(GetKeyState(VK_MENU)&0x8000)&&!(GetKeyState(VK_SHIFT)&0x8000)))){
+  msg->message=WM_NULL;msg->wParam=msg->lParam=0;return 1;
+ }
  if(nativePipMessage(msg))return 1;
  if(pauseViewMessage(msg))return 1;
  if(nativePlacementCompletionPending())nativePlacementCompletionTick(sampleClock(sh));

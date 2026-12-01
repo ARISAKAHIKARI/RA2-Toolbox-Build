@@ -176,7 +176,7 @@ inline void setPointerContext(Subscription id,uint32_t match,bool enabled,uint32
 }
 // Polling belongs to the EXE manager. No low-level mouse/keyboard hooks and no
 // game input is swallowed or rewritten. Right UP follows the native click.
-inline void keySnapshot(Subscription id,uint8_t*out,uint32_t*serial=nullptr){auto&h=host();std::lock_guard<std::recursive_mutex>lock(h.mutex);memset(out,0,256);for(auto&l:h.leases)if(id&&l.id==id){auto&t=h.targets[l.target];memcpy(out,t.keys.held,256);if(serial)memcpy(serial,t.keys.serial,256*sizeof(uint32_t));return;}}
+inline void keySnapshot(Subscription id,uint8_t*out,uint32_t*serial=nullptr,uint16_t*chords=nullptr,uint32_t*times=nullptr){auto&h=host();std::lock_guard<std::recursive_mutex>lock(h.mutex);memset(out,0,256);for(auto&l:h.leases)if(id&&l.id==id){auto&t=h.targets[l.target];memcpy(out,t.keys.held,256);if(serial)memcpy(serial,t.keys.serial,256*sizeof(uint32_t));if(chords)memcpy(chords,t.keys.chords,256*sizeof(uint16_t));if(times)memcpy(times,t.keys.at,256*sizeof(uint32_t));return;}}
 inline bool heldBinding(uint32_t binding){
  if(!(binding&255)||!keygesture::isHold(binding))return false;
  uint8_t keys[256]{};for(unsigned code:{binding&255,16u,17u,18u})keys[code]=(GetAsyncKeyState(code)&0x8000)!=0;

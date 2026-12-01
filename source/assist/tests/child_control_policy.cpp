@@ -32,6 +32,7 @@ int main(){
  Selection selection;Tasks tasks;
  for(int i=0;i<Capacity;++i){auto b=a;b.id=uint32_t(i+1);b.pointer=uint32_t(0x10000+4*i);assert(selection.add(b));assert(!selection.add(b));assert(tasks.begin(b,Intent::Move,1001,0,800));}
  assert(selection.count==Capacity&&tasks.count==Capacity);
+ Selection one;assert(one.add(selection.items[0]));selection.merge(one,true);assert(selection.count==Capacity-1);selection.merge(one,false);assert(selection.count==Capacity);selection.merge(one,false);assert(selection.count==Capacity);
  selection.clear();assert(!selection.count&&tasks.count==Capacity);
  unsigned seen[Capacity]{};
  auto visit=[&](int index,Lease&){++seen[index];return true;};

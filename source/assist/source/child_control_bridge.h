@@ -6,7 +6,8 @@ static childcontrol::Selection childSelection;
 static childcontrol::Tasks childTasks;
 static uint32_t childMatch=0,childHouse=0;
 static bool childVoicePending=false;
-static void resetChildControl(){childSelection.clear();childTasks.clear();childMatch=childHouse=0;childVoicePending=false;}
+static typekeys::TypeSet childTypeSeeds;static DWORD childTypeSeedAt=0;static bool childTypeSeeded=false;
+static void resetChildControl(){childSelection.clear();childTasks.clear();childMatch=childHouse=0;childVoicePending=false;childTypeSeeds.clear();childTypeSeeded=false;}
 static bool childControlPending(){return childTasks.count!=0;}
 static bool childControlEnabled(bool* stable=nullptr){
  if(stable)*stable=true;
@@ -82,7 +83,39 @@ static void childControlTick(uint32_t house,int frame,bool ready){
  });
 }
 static bool childControlPointerOperation(int operation){
- return operation==pointerinput::ChildPick||operation==pointerinput::ChildOrder||operation==pointerinput::ChildBox;
+ return pointerinput::childSelectionOperation(operation)||operation==pointerinput::ChildOrder;
+}
+static int childPublishSelection(const childcontrol::Selection&next){
+ childSelection=next;childMatch=match;childHouse=lastHouse;
+ for(int n=0;n<next.count;++n){sh->pointer.sourceTokens[n]=next.items[n].id;sh->pointer.sourceTokens[childcontrol::Capacity+n]=next.items[n].pointer;}
+ return next.count;
+}
+static childcontrol::Selection childCurrentSelection(){
+ childcontrol::Selection current;
+ if(childMatch==match&&childHouse==lastHouse)for(int n=0;n<childSelection.count;++n){const auto&a=childSelection.items[n];auto v=childControlIdentity(lastHouse,a.id);if(v.valid()&&v.pointer==a.pointer&&v.parentId==a.parentId&&live(v.pointer))current.add(v);}
+ return current;
+}
+static int childSelectType(const pointerinput::Intent&i,DWORD now){
+ using namespace childcontrol;
+ if(childMatch!=match||childHouse!=lastHouse||!childSelection.count)return -4;
+ const bool global=(i.bindings&pointerinput::ChildTypeGlobal)!=0;
+ const uint32_t tactical=get<uint32_t>(0x887324);
+ if(!global&&(!tactical||!nativeDependencyReady(0x6D2140)||i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4)))return -4;
+ if(!global||!childTypeSeeded||DWORD(now-childTypeSeedAt)>500){
+  childTypeSeeds.clear();const auto current=childCurrentSelection();
+  for(int n=0;n<current.count;++n){const auto p=current.items[n].pointer;childTypeSeeds.add(typeOf(p,kind(p)));}
+  childTypeSeedAt=now;childTypeSeeded=true;
+ }
+ Selection next;const auto all=vec(0xA8EC78);
+ for(int n=0;n<all.count&&next.count<Capacity;++n){const uint32_t p=item(all,n);if(!p||!worldObjects.contains(p)||!own(p,lastHouse)||!live(p))continue;
+  const int k=kind(p);if((k!=0&&k!=1)||!childTypeSeeds.contains(typeOf(p,k)))continue;
+  const auto a=childControlIdentity(lastHouse,get<uint32_t>(p+0x10));if(!a.valid())continue;
+  if(!global){POINT pt{};if(!call<bool>(0x6D2140,tactical,(const void*)(p+0x9C),&pt))continue;}
+  next.add(a);
+ }
+ if(!global&&(get<uint32_t>(0x887324)!=tactical||i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4)))return -4;
+ if(!next.count)return -4;
+ return childPublishSelection(next);
 }
 static int childControlBox(const pointerinput::Intent&i){
  using namespace childcontrol;
@@ -103,7 +136,7 @@ static int childControlBox(const pointerinput::Intent&i){
  const auto all=vec(0xA8EC78);
  for(int n=0;n<all.count;++n){
   const uint32_t p=item(all,n);
-  if(!p||!worldObjects.contains(p))continue;
+  if(!p||!worldObjects.contains(p)||!own(p,lastHouse)||!live(p))continue;
   const int k=kind(p);if(k!=0&&k!=1)continue;
   auto a=childControlIdentity(lastHouse,get<uint32_t>(p+0x10));if(!a.valid())continue;
   POINT pt{};if(!call<bool>(0x6D2140,tactical,(const void*)(p+0x9C),&pt))continue;
@@ -117,13 +150,9 @@ static int childControlBox(const pointerinput::Intent&i){
  }
  if(!nativeViewTransformUnchanged(view)||get<uint32_t>(0x887324)!=tactical||
     i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4))return -4;
- childSelection=next;childMatch=match;childHouse=lastHouse;
- // Existing receipt storage: IDs and pointers for the independent visual layer.
- for(int n=0;n<next.count;++n){
-  sh->pointer.sourceTokens[n]=next.items[n].id;
-  sh->pointer.sourceTokens[Capacity+n]=next.items[n].pointer;
- }
- return next.count;
+ childTypeSeeded=false;
+ if(i.bindings&pointerinput::Shift){auto current=childCurrentSelection();current.merge(next,click);return childPublishSelection(current);}
+ return childPublishSelection(next);
 }
 static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now){
  using namespace childcontrol;
@@ -132,6 +161,7 @@ static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now)
     i.count!=0||!pointerinput::clickFresh(i.operation,i.bindings,false,false,i.tick,now,i.frame,frame))
   return -7;
  if(!commandRosterReady())return -4;
+ if(i.operation==pointerinput::ChildType)return childSelectType(i,now);
  if(i.operation==pointerinput::ChildBox||i.operation==pointerinput::ChildPick)return childControlBox(i);
  if(!pointerLocation(i)||childMatch!=match||childHouse!=lastHouse)return -4;
  const bool attack=pointerTarget&&live(pointerTarget)&&!own(pointerTarget,lastHouse);
