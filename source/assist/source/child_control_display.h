@@ -6,7 +6,7 @@
 namespace childdisplay {
 namespace nf=external::nativefeedback;
 struct Ref {uint32_t id=0,pointer=0;};
-struct Actor {Ref ref;int x=0,y=0,z=0,hp=0,strength=0,delta=0,kind=0;};
+struct Actor {Ref ref;int x=0,y=0,z=0,hp=0,strength=0,delta=0,kind=0;DWORD observedAt=0;};
 struct Raster {int x=0,y=0,w=0,h=0;std::shared_ptr<const std::vector<uint32_t>> pixels;};
 struct Bar {int x=0,y=0,w=0,h=0,sourceW=0,sourceH=0;std::shared_ptr<const std::vector<uint32_t>> pixels;
  bool operator==(const Bar&b)const{return x==b.x&&y==b.y&&w==b.w&&h==b.h&&sourceW==b.sourceW&&sourceH==b.sourceH&&pixels==b.pixels;}
@@ -88,36 +88,54 @@ struct Assets {
 static Assets art;
 static double yellow=.5,red=.25,zscale=external::Projection{}.zScale;
 static int nativeRect[4]{};
+// Keep only a short-lived visual observation on a failed read; a successfully
+// read dead/reused object is removed immediately. No retained data is used by Runtime.
+static constexpr DWORD DisplayGraceMs=100;
 static void sample(DWORD now){
- if(sampledAt&&DWORD(now-sampledAt)<33)return;sampledAt=now;actors.clear();
- uint32_t house=0,rules=0;double conditions[2]{};
- if(!read(0xA83D4C,&house,4)||house!=selectionHouse||
-    !read(0x8871E0,&rules,4)||!nf::range(rules,0x1710)||!read(rules+0x1700,conditions,sizeof conditions)||
+ const DWORD interval=selected.size()<=16?16:33;
+ if(sampledAt&&DWORD(now-sampledAt)<interval)return;
+ sampledAt=now;
+ auto expire=[&](){actors.erase(std::remove_if(actors.begin(),actors.end(),[&](const Actor&a){return DWORD(now-a.observedAt)>DisplayGraceMs;}),actors.end());};
+ uint32_t house=0,rules=0;double conditions[2]{};int rect[4]{};
+ if(!read(0xA83D4C,&house,4)){expire();return;}
+ if(house!=selectionHouse){clear();return;}
+ if(!read(0x8871E0,&rules,4)||!nf::range(rules,0x1710)||!read(rules+0x1700,conditions,sizeof conditions)||
     !std::isfinite(conditions[0])||!std::isfinite(conditions[1])||conditions[1]<0||conditions[0]>1||conditions[1]>conditions[0]||
-    !read(0x886FA0,nativeRect,sizeof nativeRect)||nativeRect[2]<=0||nativeRect[3]<=0)return;
+    !read(0x886FA0,rect,sizeof rect)||rect[2]<=0||rect[3]<=0){expire();return;}
+ memcpy(nativeRect,rect,sizeof rect);
  yellow=conditions[0];red=conditions[1];zscale=external::projectionZScale(read);
  struct TypeInfo{int strength=0,delta=0;};
  std::map<uint32_t,TypeInfo> types;
- for(const auto&ref:selected){
+ std::vector<Actor> next;next.reserve(selected.size());
+ auto keep=[&](const Ref&ref){
+  for(const auto&a:actors)if(a.ref.id==ref.id&&a.ref.pointer==ref.pointer&&DWORD(now-a.observedAt)<=DisplayGraceMs){next.push_back(a);break;}
+ };
+ size_t retained=0;
+ for(size_t n=0;n<selected.size();++n){
+  const Ref ref=selected[n];
   // One bounded contiguous selected-object observation, no roster scan.
   std::array<uint8_t,0x6C8> raw{};
-  if(!read(ref.pointer,raw.data(),raw.size()))continue;
+  if(!read(ref.pointer,raw.data(),raw.size())){selected[retained++]=ref;keep(ref);continue;}
   auto word=[&](size_t n){uint32_t v=0;memcpy(&v,raw.data()+n,4);return v;};
   const uint32_t vt=word(0),id=word(0x10),owner=word(0x21C);
   const int kind=vt==0x7E22A4?0:vt==0x7EB058?1:-1;
-  if(kind<0||id!=ref.id||owner!=house||int32_t(word(0x6C))<=0||!raw[0x74]||raw[0x81]||!raw[0x90]||!word(kind?0x2DC:0x2D4))continue;
-  // A native-selectable modded child already has the original bar.
-  if(raw[0x83])continue;
+  if(kind<0||id!=ref.id||owner!=house||int32_t(word(0x6C))<=0||!raw[0x74])continue;
+  selected[retained++]=ref;
+  // A docked/limbo or natively selected child may become drawable again.
+  if(raw[0x81]||!raw[0x90]||!word(kind?0x2DC:0x2D4)||raw[0x83])continue;
   uint32_t type=word(kind?0x6C0:0x6C4);
   auto found=types.find(type);
   if(found==types.end()){
-   TypeInfo t;if(!nf::range(type,0x3E4)||!read(type+0xA0,&t.strength,4)||!read(type+0x3E0,&t.delta,4))continue;
+   TypeInfo t;
+   if(!nf::range(type,0x3E4)||!read(type+0xA0,&t.strength,4)||!read(type+0x3E0,&t.delta,4)){keep(ref);continue;}
    if(t.strength<=0||t.delta<-2048||t.delta>2048)continue;
    found=types.emplace(type,t).first;
   }
   const auto&t=found->second;
-  actors.push_back({ref,int32_t(word(0x9C)),int32_t(word(0xA0)),int32_t(word(0xA4)),int32_t(word(0x6C)),t.strength,t.delta,kind});
+  next.push_back({ref,int32_t(word(0x9C)),int32_t(word(0xA0)),int32_t(word(0xA4)),int32_t(word(0x6C)),t.strength,t.delta,kind,now});
  }
+ selected.resize(retained);
+ actors.swap(next);
 }
 static Drawing drawing(const nativeviewhost::Transform&transform){
  Drawing out;
@@ -137,6 +155,7 @@ static Drawing drawing(const nativeviewhost::Transform&transform){
  }
  if(selected.empty())return out;
  sample(GetTickCount());
+ if(actors.empty())return out;
  const bool barsReady=art.prepare(pid,epoch);
  auto rect=transform.active?transform.physical:nativeviewportprojection::Rect{nativeRect[0],nativeRect[1],nativeRect[2],nativeRect[3]};
  if(!nativeviewportprojection::valid(rect))return out;
