@@ -32,7 +32,7 @@ struct Health {
 };
 inline bool heldBinding(uint32_t binding);
 struct PointerPress {DWORD tick=0,serial=0;uint32_t match=0,viewportGeneration=0;int operation=0;POINT point{};int width=0,height=0;uint8_t keys[256]{};};
-struct PointerQueue {PointerPress items[128]{};unsigned head=0,count=0;DWORD dropped=0,cancelSerial=0;bool enabled=false,focused=false,rightArmed=false,leftArmed=false,rightDragged=false;POINT rightOrigin{};uint32_t match=0,viewportGeneration=0;DWORD contextAt=0;uint32_t down=0;uint8_t rightKeys[256]{},leftKeys[256]{};};
+struct PointerQueue {PointerPress items[128]{};unsigned head=0,count=0;DWORD dropped=0,cancelSerial=0;bool enabled=false,focused=false,rightArmed=false,leftArmed=false,rightDragged=false,childBoxArmed=false;POINT rightOrigin{};uint32_t match=0,viewportGeneration=0;DWORD contextAt=0;uint32_t down=0;uint8_t rightKeys[256]{},leftKeys[256]{},childBoxKeys[256]{};};
 struct Target {inputtransport::Recovery recovery;bool repairTransport=false;keygesture::Tracker keys;PointerQueue pointer{};Health lastDiagnostic{};DWORD pid=0,thread=0;HWND window=nullptr;HHOOK message=nullptr,post=nullptr;HANDLE mapping=nullptr,process=nullptr;runtime::Control*control=nullptr;uint64_t cursorAt=0,tacticalAt=0;DWORD lastPost=0,lastPostError=0;bool fastTactical=false,frameSampling=false,diagnosticFrame=false,fastLocalSampling=false;std::shared_ptr<framesignal::Client> frameSignal;
 #ifdef _WIN64
  uint32_t brokerToken=0,brokerGeneration=0;DWORD brokerRetry=0;uint64_t brokerIntent=0;bool brokerPending=false;
@@ -166,7 +166,7 @@ inline void reapTargets(){
  }
 }
 // Capture identity belongs to the producer, never to the dequeueing feature.
-inline void disarmPointer(PointerQueue&q){q.focused=false;q.rightArmed=false;q.leftArmed=false;q.count=q.head=0;++q.cancelSerial;}
+inline void disarmPointer(PointerQueue&q){q.focused=false;q.rightArmed=false;q.leftArmed=false;q.childBoxArmed=false;q.count=q.head=0;++q.cancelSerial;}
 inline void setPointerContext(Subscription id,uint32_t match,bool enabled,uint32_t viewportGeneration=0){
  auto&h=host();std::lock_guard<std::recursive_mutex>lock(h.mutex);
  for(auto&l:h.leases)if(id&&l.id==id&&l.client==gameentry::Client::Assist){auto&q=h.targets[l.target].pointer;
@@ -198,7 +198,7 @@ inline void pollPointer(Target&t,DWORD now){
  uint8_t physical[256]{};for(unsigned i=0;i<256;++i)physical[i]=(GetAsyncKeyState(i)&0x8000)!=0;
  if(!q.focused){q.focused=true;q.rightArmed=false;q.down=down;t.keys.clear();memcpy(t.keys.held,physical,256);return;}
  t.keys.sample(physical,now);t.keys.decorate(physical);
- POINT hit{};bool located=GetCursorPos(&hit);if(located){DWORD hitPID=0;GetWindowThreadProcessId(WindowFromPoint(hit),&hitPID);if(hitPID!=t.pid){if(q.rightArmed||q.leftArmed||q.count)disarmPointer(q);q.down=down;return;}}
+ POINT hit{};bool located=GetCursorPos(&hit);if(located){DWORD hitPID=0;GetWindowThreadProcessId(WindowFromPoint(hit),&hitPID);if(hitPID!=t.pid){if(q.rightArmed||q.leftArmed||q.childBoxArmed||q.count)disarmPointer(q);q.down=down;return;}}
  uint32_t pressed=down&~q.down,released=q.down&~down;q.down=down;
  if(q.rightArmed&&located&&(hit.x-q.rightOrigin.x>5||q.rightOrigin.x-hit.x>5||hit.y-q.rightOrigin.y>5||q.rightOrigin.y-hit.y>5))q.rightDragged=true;
  bool follow=(released&8)&&q.rightArmed&&!q.rightDragged,left=(released&128)&&q.leftArmed;
@@ -208,13 +208,16 @@ inline void pollPointer(Target&t,DWORD now){
  // A right press may become camera panning. It cancels stale input captures,
  // but must not emit a gameplay Cancel before the gesture is known.
  if(pressed&8){q.rightArmed=located;q.rightDragged=false;q.rightOrigin=hit;++q.cancelSerial;for(unsigned i=0;i<256;++i)q.rightKeys[i]=physical[i];}
- int operation=(pressed&112u)?5:left?6:(pressed&128)?7:follow?4:(pressed&1)?1:(pressed&2)?2:(pressed&4)?3:0;
- if(!operation)return;if(operation!=4&&operation!=6&&!(pressed&8))++q.cancelSerial;
+ const bool childBoxRelease=(released&2)&&q.childBoxArmed;
+ if(released&2)q.childBoxArmed=false;
+ if(pressed&2){q.childBoxArmed=physical[VK_CONTROL]&&physical[VK_MENU]&&physical[VK_SHIFT];if(q.childBoxArmed)memcpy(q.childBoxKeys,physical,256);}
+ int operation=(pressed&112u)?5:childBoxRelease?8:left?6:(pressed&128)?7:follow?4:(pressed&1)?1:(pressed&2)?2:(pressed&4)?3:0;
+ if(!operation)return;if(operation!=4&&operation!=6&&operation!=8&&!(pressed&8))++q.cancelSerial;
  PointerPress e{};e.tick=now;e.serial=q.cancelSerial;e.match=q.match;e.viewportGeneration=q.viewportGeneration;e.operation=operation;RECT rect{};
  if(!GetCursorPos(&e.point)||!ScreenToClient(t.window,&e.point)||!GetClientRect(t.window,&rect))return;
  e.width=rect.right;e.height=rect.bottom;
  if(e.width<=0||e.height<=0||e.point.x<0||e.point.y<0||e.point.x>=e.width||e.point.y>=e.height)return;
- for(unsigned i=0;i<256;++i)e.keys[i]=operation==4?q.rightKeys[i]:operation==6?q.leftKeys[i]:physical[i];
+ for(unsigned i=0;i<256;++i)e.keys[i]=operation==4?q.rightKeys[i]:operation==6?q.leftKeys[i]:operation==8?q.childBoxKeys[i]:physical[i];
  // Modifier authorization belongs to the configured host binding resolver.
  if(q.count==128){++q.dropped;return;}q.items[(q.head+q.count++)%128]=e;
 }

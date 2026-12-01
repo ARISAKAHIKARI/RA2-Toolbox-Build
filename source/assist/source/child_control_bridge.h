@@ -2,10 +2,12 @@
 // Included after pointerLocation, nativeMission and the game-thread roster.
 // No Selectable edits, mission-field writes, native receiver calls or hooks.
 #include "child_control_policy.h"
-static childcontrol::Identity childSelection{};
-static childcontrol::Lease childControl;
-static void resetChildControl(){childSelection={};childControl.clear();}
-static bool childControlPending(){return childControl.active();}
+static childcontrol::Selection childSelection;
+static childcontrol::Tasks childTasks;
+static uint32_t childMatch=0,childHouse=0;
+static bool childVoicePending=false;
+static void resetChildControl(){childSelection.clear();childTasks.clear();childMatch=childHouse=0;childVoicePending=false;}
+static bool childControlPending(){return childTasks.count!=0;}
 static bool childControlEnabled(){
  if(!sh||!sh->foreground||sh->stop||!readonly::commands(sh)||privateOutActive())return false;
  const long seq=sh->pointerPolicySeq;MemoryBarrier();
@@ -16,7 +18,7 @@ static bool childControlEnabled(){
 static childcontrol::Identity childControlIdentity(uint32_t house,uint32_t id){
  using K=childcontrol::Kind;
  const uint32_t p=worldByID(id);
- if(!p||!own(p,house))return {};
+ if(!p||!own(p,house)||get<uint32_t>(p+0x10)!=id)return {};
  const int k=kind(p);
  if(k!=0&&k!=1)return {};
  const uint32_t type=typeOf(p,k);
@@ -37,65 +39,108 @@ static childcontrol::Identity childControlIdentity(uint32_t house,uint32_t id){
 static void childControlTick(uint32_t house,int frame,bool ready){
  using namespace childcontrol;
  if(!childControlEnabled()||!eventdelivery::mayQueue(snap.session)||snap.chat||
-    (childSelection.valid()&&(childSelection.match!=match||childSelection.house!=house))){
+    (childMatch&&(childMatch!=match||childHouse!=house))){
   resetChildControl();return;
  }
- if(!childControl.active())return;
- Observation o{};
- o.sessionAllowed=true;o.network=eventdelivery::isMultiplayer(snap.session);
- o.available=ready&&commandRosterReady()&&simulationReady();
- if(o.available){
-  o.identity=childControlIdentity(house,childControl.actor.id);
-  o.eligible=o.identity.valid();
+ if(!childTasks.count)return;
+ if(!ready||!commandRosterReady()||!simulationReady())return;
+ childTasks.service([&](int index,Lease& lease){
+  Observation o{};o.sessionAllowed=true;o.network=eventdelivery::isMultiplayer(snap.session);o.available=true;
+  o.identity=childControlIdentity(house,lease.actor.id);o.eligible=o.identity.valid();
+  uint32_t target=0;
   if(o.eligible){
    const uint32_t p=o.identity.pointer;
    o.hasAmmo=o.identity.kind==Kind::Slave||get<int>(p+0x2FC)!=0;
    const int mission=get<int>(p+0xAC),queued=get<int>(p+0xB4);
-   if(childControl.intent==Intent::Attack){
-    const uint32_t target=worldByID(childControl.target);
-    o.targetValid=target&&target==childControl.targetPointer&&live(target)&&!own(target,house);
+   if(lease.intent==Intent::Attack){
+    target=worldByID(lease.target);
+    o.targetValid=target&&target==lease.targetPointer&&live(target)&&!own(target,house);
     o.matching=(mission==1||queued==1)&&get<uint32_t>(p+0x2B4)==target;
    }else{
-    const int x=int(childControl.target%1000),y=int(childControl.target/1000);
+    const int x=int(lease.target%1000),y=int(lease.target/1000);
     const uint32_t cell=readMapCell(x,y);
     o.targetValid=cell!=0;
     o.matching=(mission==2||queued==2)&&get<uint32_t>(p+0x5A4)==cell;
-    const int px=get<int>(p+0x9C)/256,py=get<int>(p+0xA0)/256;
-    o.arrived=px==x&&py==y;
+    o.arrived=get<int>(p+0x9C)/256==x&&get<int>(p+0xA0)/256==y;
    }
   }
- }
- const auto action=childControl.observe(o,frame);
- if(action==Decision::Release){childControl.clear();return;}
- if(action!=Decision::Submit)return;
- const bool attack=childControl.intent==Intent::Attack;
- if(nativeMission(house,childControl.actor.id,attack?1:2,
-      attack?childControl.target:0,attack?0:childControl.target,attack?0:11,0,0,
-      taskarbiter::Owner::Generic,nullptr,-1,OrderAuthority::Local,false,false,true))
-  childControl.submitted(frame);
+  const auto action=lease.observe(o,frame);
+  if(action==Decision::Release){childTasks.release(index);return false;}
+  if(action!=Decision::Submit)return false;
+  if(!outgoingRoom())return true;
+  const bool attack=lease.intent==Intent::Attack;
+  if(nativeMission(house,lease.actor.id,attack?1:2,
+      attack?lease.target:0,attack?0:lease.target,attack?0:11,0,0,
+      taskarbiter::Owner::Generic,nullptr,-1,OrderAuthority::Local,false,false,true)){
+   lease.submitted(frame);
+   if(childVoicePending){childVoicePending=false;inputFeedback(lease.actor.pointer,target,false);}
+  }
+  return true;
+ });
 }
 static bool childControlPointerOperation(int operation){
- return operation==pointerinput::ChildPick||operation==pointerinput::ChildOrder;
+ return operation==pointerinput::ChildPick||operation==pointerinput::ChildOrder||operation==pointerinput::ChildBox;
+}
+static int childControlBox(const pointerinput::Intent&i){
+ using namespace childcontrol;
+ static_assert(Capacity==pointerinput::ChildSelectionCapacity,"selection ABI capacity");
+ nativeviewportprojection::Transform view{};
+ const uint32_t tactical=get<uint32_t>(0x887324);
+ if(!tactical||!nativeViewTransform(view)||!nativeDependencyReady(0x6D2140)||
+    i.width!=get<int>(0x8A00A4)||i.height!=get<int>(0x8A00A8)||
+    i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4))return -4;
+ const int x0=i.operation==pointerinput::ChildBox?int(i.sources[0].id):i.x;
+ const int y0=i.operation==pointerinput::ChildBox?int(i.sources[0].pointer):i.y;
+ if(!nativeviewportprojection::contains(view.physical,x0,y0)||!nativeviewportprojection::contains(view.physical,i.x,i.y)||
+    nativeSidebarUIHit(x0,y0)||nativeSidebarUIHit(i.x,i.y))return -4;
+ const int l=x0<i.x?x0:i.x,r=x0>i.x?x0:i.x,t=y0<i.y?y0:i.y,b=y0>i.y?y0:i.y;
+ const bool click=r-l<=5&&b-t<=5;
+ Selection next;int best=INT32_MAX;
+ // Native Techno roster is scanned once per explicit box release, not per frame.
+ const auto all=vec(0xA8EC78);
+ for(int n=0;n<all.count;++n){
+  const uint32_t p=item(all,n);
+  if(!p||!worldObjects.contains(p))continue;
+  const int k=kind(p);if(k!=0&&k!=1)continue;
+  auto a=childControlIdentity(lastHouse,get<uint32_t>(p+0x10));if(!a.valid())continue;
+  POINT pt{};if(!call<bool>(0x6D2140,tactical,(const void*)(p+0x9C),&pt))continue;
+  int x=view.logical.x+pt.x,y=view.logical.y+pt.y;
+  if(!nativeviewportprojection::viewToScreen(view,x,y)||!nativeviewportprojection::contains(view.physical,x,y))continue;
+  if(click){
+   int dx=x-i.x,dy=y-i.y;if(dx<-14||dx>14||dy<-14||dy>14)continue;
+   int distance=dx*dx+dy*dy;if(distance>=best)continue;
+   best=distance;next.clear();next.add(a);
+  }else if(x>=l&&x<=r&&y>=t&&y<=b)next.add(a);
+ }
+ if(!nativeViewTransformUnchanged(view)||get<uint32_t>(0x887324)!=tactical||
+    i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4))return -4;
+ childSelection=next;childMatch=match;childHouse=lastHouse;
+ // Existing receipt storage: IDs and pointers for the independent visual layer.
+ for(int n=0;n<next.count;++n){
+  sh->pointer.sourceTokens[n]=next.items[n].id;
+  sh->pointer.sourceTokens[Capacity+n]=next.items[n].pointer;
+ }
+ return next.count;
 }
 static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now){
+ using namespace childcontrol;
  if(!childControlEnabled()||!eventdelivery::mayQueue(snap.session)||!simulationReady()||
     i.match!=match||i.house!=lastHouse||i.inputSerial!=sh->pointer.cancelSerial||
     i.count!=0||!pointerinput::clickFresh(i.operation,i.bindings,false,false,i.tick,now,i.frame,frame))
   return -7;
- if(!commandRosterReady()||!pointerLocation(i))return -4;
- if(i.operation==pointerinput::ChildPick){
-  auto next=childControlIdentity(lastHouse,pointerTargetID);
-  resetChildControl();
-  if(!next.valid()||next.pointer!=pointerTarget)return -4;
-  childSelection=next;sh->pointer.resolvedTarget=next.id;return 1;
- }
- const auto identity=childControlIdentity(lastHouse,childSelection.id);
- if(!identity.valid()||!childSelection.same(identity)){resetChildControl();return -4;}
+ if(!commandRosterReady())return -4;
+ if(i.operation==pointerinput::ChildBox||i.operation==pointerinput::ChildPick)return childControlBox(i);
+ if(!pointerLocation(i)||childMatch!=match||childHouse!=lastHouse)return -4;
  const bool attack=pointerTarget&&live(pointerTarget)&&!own(pointerTarget,lastHouse);
  const uint32_t target=attack?pointerTargetID:pointerCell;
- if(!childControl.begin(identity,attack?childcontrol::Intent::Attack:childcontrol::Intent::Move,
-    target,attack?pointerTarget:0,frame))return -4;
- childControlTick(lastHouse,frame,true);
- sh->pointer.resolvedTarget=childSelection.id;
- return 1; // accepted into the experimental lease, not proof of execution
+ int accepted=0;
+ for(int n=0;n<childSelection.count;++n){
+  const auto a=childControlIdentity(lastHouse,childSelection.items[n].id);
+  if(!a.valid()||!a.same(childSelection.items[n]))continue;
+  if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame))++accepted;
+ }
+ if(!accepted)return -4;
+ childVoicePending=true;
+ // The ordinary tick services the group once, after mailbox acknowledgement.
+ return accepted;
 }

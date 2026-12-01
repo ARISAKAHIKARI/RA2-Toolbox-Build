@@ -113,7 +113,7 @@ static void pointerTick(bool candidateEntry=false){
  const bool local=eventdelivery::isSingleplayer(snap.session);
  if(childControlPointerOperation(i.operation)){
   b.accepted=b.rejected=0;b.resolvedTarget=0;pointerFeedback=0;pointerBatchValid=false;
-  const int result=childControlPointer(i,frame,now);b.accepted=result>0?1:0;pointerFinish(result);return;
+  const int result=childControlPointer(i,frame,now);b.accepted=result<0?0:result;pointerFinish(result<0?result:1);return;
  }
  if(i.operation==pointerinput::OfflineRepair||i.operation==pointerinput::OfflineSell){
   b.accepted=b.rejected=0;pointerFeedback=0;

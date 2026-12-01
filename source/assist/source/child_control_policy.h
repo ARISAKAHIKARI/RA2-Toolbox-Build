@@ -2,7 +2,7 @@
 #include <stdint.h>
 
 namespace assist { namespace childcontrol {
-// Experimental synchronized-event lease. One explicit child, no global scan.
+// Experimental synchronized-event lease. Independent selection and per-child leases; discovery only on input.
 enum class Kind : uint8_t { None, CarrierAircraft, AntiSubAircraft, Slave };
 enum class Intent : uint8_t { Move, Attack };
 enum class Decision : uint8_t { Wait, Submit, Release };
@@ -49,5 +49,38 @@ struct Lease {
   return Decision::Submit;
  }
  void submitted(int frame){lastSend=frame;++sends;matchedSinceSend=false;}
+};
+constexpr int Capacity=128, FrameAttempts=16;
+struct Selection {
+ Identity items[Capacity]{};int count=0;
+ void clear(){count=0;}
+ bool add(Identity a){
+  if(!a.valid()||count>=Capacity)return false;
+  for(int i=0;i<count;++i)if(items[i].id==a.id)return false;
+  items[count++]=a;return true;
+ }
+};
+struct Tasks {
+ Lease slots[Capacity]{};int count=0,cursor=0;
+ void clear(){for(auto&l:slots)l.clear();count=cursor=0;}
+ bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame){
+  int free=-1;
+  for(int n=0;n<Capacity;++n){
+   if(slots[n].active()&&slots[n].actor.id==a.id)return slots[n].begin(a,i,t,p,frame);
+   if(!slots[n].active()&&free<0)free=n;
+  }
+  if(free<0||!slots[free].begin(a,i,t,p,frame))return false;
+  ++count;return true;
+ }
+ void release(int n){if(slots[n].active()){slots[n].clear();--count;}}
+ // Round robin over fixed slots, at most one visit per actor per pass.
+ // Only actual submit attempts consume the feature budget.
+ template<class Visit>void service(Visit visit){
+  int attempts=0;
+  for(int n=0;n<Capacity&&count&&attempts<FrameAttempts;++n){
+   const int i=cursor;cursor=(cursor+1)%Capacity;
+   if(slots[i].active()&&visit(i,slots[i]))++attempts;
+  }
+ }
 };
 }}
