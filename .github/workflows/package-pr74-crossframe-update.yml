@@ -1,4 +1,4 @@
-name: Package 1.0.52-pre.24 PR77 Update (paired x64 Host / x86 Runtime)
+name: Package current Update (paired x64 Host / x86 Runtime)
 on:
   pull_request:
     paths:
@@ -16,12 +16,32 @@ jobs:
     timeout-minutes: 40
     env:
       PYTHONUTF8: "1"
-      UPDATE_FILENAME: RA2Toolbox-1.0.52-pre.24-x64-Update.zip
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Resolve Update identity from checked-out source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, sys, subprocess
+          sys.path.insert(0, 'source/tools')
+          from verify_windows_outputs import read_release_version
+          version, label = read_release_version()
+          if version != label:
+              raise SystemExit('Update numeric and display versions differ')
+          commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          name = f'RA2Toolbox-{version}-{commit[:7]}-x64-Update'
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              for key, value in [('UPDATE_VERSION', version), ('UPDATE_COMMIT', commit),
+                                 ('UPDATE_ARTIFACT', name), ('UPDATE_FILENAME', name + '.zip')]:
+                  env.write(f'{key}={value}\n')
+          print(f'Packaging {version} from {commit}')
+          PY
       - name: Install pinned cross compiler
         shell: pwsh
         run: |
@@ -56,17 +76,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python source/tools/package_automation_no_deadlines.py --root update-candidate --sha "$GITHUB_SHA" \
+          python source/tools/package_automation_no_deadlines.py --root update-candidate --sha "$UPDATE_COMMIT" \
             --output-name "$UPDATE_FILENAME" \
-            --label "1.0.52-pre.24 PR77 high-FPS input, cooperative, AutoLoad, dodge and Runtime/UI fixes" | tee checks/package.log
+            --label "$UPDATE_VERSION" | tee checks/package.log
       - uses: actions/upload-artifact@v4
         with:
-          name: RA2Toolbox-1.0.52-pre.24-x64-Update
+          name: ${{ env.UPDATE_ARTIFACT }}
           retention-days: 30
           if-no-files-found: error
           path: update-candidate/${{ env.UPDATE_FILENAME }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pre24-Update-Compile-Evidence
+          name: ${{ env.UPDATE_ARTIFACT }}-Compile-Evidence
           path: checks/
