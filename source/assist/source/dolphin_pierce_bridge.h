@@ -1,5 +1,6 @@
 #pragma once
 #include "dolphin_pierce_policy.h"
+#include "dolphin_wave_policy.h"
 
 // Candidate proof only. There is deliberately no FireAt hook, target rewrite,
 // extra attack event or wave pointer mutation here. A future owner must supply
@@ -18,6 +19,9 @@ struct Prepared {
  Shot shot{};
  dolphinpierce::Result candidate{};
  uint32_t cell=0;
+ dolphinwave::Proof waveProof()const{
+  return {{shot.source,shot.sourceID},{shot.target,shot.targetID},shot.epoch,shot.house,cell,shot.frame,shot.slot,candidate.cell,candidate.endpoint};
+ }
 };
 }
 static bool rawDolphinUnit(uint32_t p){
