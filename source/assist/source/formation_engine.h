@@ -46,7 +46,15 @@ bool needed(const ModelKey&key){return std::find(wanted.begin(),wanted.end(),key
 bool evictModel(){auto oldest=models.end();for(auto it=models.begin();it!=models.end();++it)if(!needed(it->first)&&(oldest==models.end()||it->second.used<oldest->second.used))oldest=it;if(oldest==models.end())return false;models.erase(oldest);++revision;return true;}
 size_t imageBytes(){size_t n=0;for(const auto&e:models)for(const auto&v:e.second.views)n+=external::nativeimages::bytes(*v.second);return n;}
 bool roomForImage(size_t cost){const size_t budget=external::nativeimages::formationBudget();if(cost>budget)return false;
- while(imageBytes()>budget-cost){Cached*owner=nullptr;int angle=-1;uint64_t oldest=UINT64_MAX;for(auto&e:models)for(const auto&v:e.second.views)if(!(needed(e.first)&&v.first==wantedFacing)&&e.second.viewUsed[v.first]<oldest){owner=&e.second;angle=v.first;oldest=owner->viewUsed[angle];}if(owner){owner->views.erase(angle);++revision;}else if(!evictModel())return false;}return true;}
+ size_t used=imageBytes();
+ while(used>budget-cost){
+  Cached*owner=nullptr;int angle=-1;uint64_t oldest=UINT64_MAX;
+  for(auto&e:models)for(const auto&v:e.second.views)if(!(needed(e.first)&&v.first==wantedFacing)&&e.second.viewUsed[v.first]<oldest){owner=&e.second;angle=v.first;oldest=owner->viewUsed[angle];}
+  if(owner){auto at=owner->views.find(angle);used-=external::nativeimages::bytes(*at->second);owner->views.erase(at);++revision;}
+  else if(!evictModel())return false;
+  else used=imageBytes();
+ }
+ return true;}
 ModelKey modelKey(const formation::Unit&u){external::GameView game(read);int variant=-1;
  if(int(word(u.type+0x808))>0&&!uint8_t(word(u.type+0xCD5))){int n=int(word(u.pointer+0x124));if(n>=0&&n<18)variant=n;}
  return {u.type,word(u.pointer+0x21C),variant};
@@ -81,7 +89,7 @@ void update(const formation::Preview&next,const external::Projection&projection)
   if(!c.ready){++missing;continue;}
   auto it=c.views.find(facing);if(it==c.views.end()){if(!room()){++missing;continue;}++work;decodeCursor=size_t(n)+1;std::shared_ptr<const external::voxel::Image>rendered;external::GameView game(read);
    external::visual::Pose pose;pose.body=pose.turret=uint8_t(external::visual::previewBody(facing));pose.frame=external::visual::previewFrame(game,u.type,u.kind,facing);
-   if(!shared(assets,c.art,pose,rendered,0)){++missing;continue;}
+   if(!shared(assets,c.art,pose,rendered,0)||!rendered||rendered->incomplete){++missing;continue;}
    // Both SHP and VXL keep rendered headings; changing the drag direction
    // never reopens archives or redecodes the source model.
    // Keep up to all 32 headings; the shared pixel budget owns eviction.
@@ -101,6 +109,9 @@ void update(const formation::Preview&next,const external::Projection&projection)
 void warmHeadings(unsigned limit=2){
  if(missing||!preview.count||external::nativeimages::pressureActive.load(std::memory_order_relaxed))return;
  const auto start=std::chrono::steady_clock::now();unsigned done=0;
+ // Only this worker mutates the local cache. Account its retained images
+ // once per prewarm batch, then add the cost of each successful insertion.
+ size_t used=imageBytes();
  for(int distance=1;distance<=16&&done<limit;++distance)for(int sign:{1,-1}){
   const int facing=(wantedFacing+32+sign*distance)&31;
   for(const auto&entry:warmKinds){
@@ -110,13 +121,19 @@ void warmHeadings(unsigned limit=2){
    pose.body=pose.turret=uint8_t(external::visual::previewBody(facing));pose.frame=external::visual::previewFrame(game,std::get<0>(entry.first),entry.second,facing);
    // Speculative headings may fill free capacity, but may not evict
    // useful cached headings and then regenerate them on the next pass.
-   const size_t budget=external::nativeimages::formationBudget(),used=imageBytes();
+   const size_t budget=external::nativeimages::formationBudget();
    if(used>=budget)return;
    auto current=c.views.find(wantedFacing);
    if(current!=c.views.end()&&external::nativeimages::bytes(*current->second)>budget-used)continue;
    std::shared_ptr<const external::voxel::Image>image;++done;
-   if(shared(assets,c.art,pose,image,0)&&image&&external::nativeimages::bytes(*image)<=budget-used){
-    c.views.emplace(facing,std::move(image));c.viewUsed[facing]=++useSerial;
+   if(shared(assets,c.art,pose,image,0)&&image&&!image->incomplete){
+    const size_t cost=external::nativeimages::bytes(*image);
+    // Pressure may change while rasterization runs. No speculative pose
+    // may push the retained cache past the current budget.
+    const size_t currentBudget=external::nativeimages::formationBudget();
+    if(used<=currentBudget&&cost<=currentBudget-used){
+     c.views.emplace(facing,std::move(image));used+=cost;c.viewUsed[facing]=++useSerial;
+    }
    }
   }
  }
