@@ -87,6 +87,19 @@ extern "C" int GuardedCombatWeapon(unsigned source,unsigned target,unsigned* wea
  // The slot is verified at the caller; these boundaries never write a
  // mission/target or perform FireAt. Query side effects remain a reason
  // for keeping the feature unavailable until native validation is complete.
+extern "C" int GuardedSonicMuzzle(unsigned source,int* xyz){
+ struct Coord{int x,y,z;};
+ if(!xyz||source<0x10000u)return 0;
+ AssistInvalidateNativeRosterObservation();
+ __try{
+  const auto vt=*(unsigned**)source;
+  if(vt[0xB0/4]!=0x6F3AD0u)return 0;
+  Coord value{},base{};
+  auto*ret=((Coord*(__thiscall*)(void*,Coord*,int,Coord))vt[0xB0/4])((void*)source,&value,0,base);
+  if(ret!=&value)return 0;
+  xyz[0]=value.x;xyz[1]=value.y;xyz[2]=value.z;return 1;
+ }__except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
+}
 extern "C" int GuardedSonicCellCoords(unsigned cell,int* xyz){
  struct Coord{int x,y,z;};
  if(!xyz||cell<0x10000u)return 0;

@@ -11,6 +11,13 @@ static Observation observation(const Plan&p){
  o.readable=o.sourceValid=o.targetValid=o.enabled=true;o.targetPointer=p.target.pointer;o.wave=Wave::None;return o;
 }
 int main(){
+ assert(rearmRemaining(100,90,13)==3);
+ assert(rearmRemaining(100,90,10)==0);
+ assert(rearmRemaining(100,-1,3)==-1);
+ assert(rearmRemaining(100,101,3)==-1);
+ assert(!prepareWindow(4,true)&&!prepareWindow(3,false)&&!prepareWindow(-1,true));
+ assert(prepareWindow(3,true)&&prepareWindow(0,true));
+ assert(cellFireAdmitted(3,3)&&!cellFireAdmitted(3,0)&&!cellFireAdmitted(8,3));
  const auto p=plan();Task t;auto o=observation(p);
  assert(t.queued(p)&&!t.queued(p));assert(t.observe(o)==Action::Wait);
  o.frame+=1000;assert(t.observe(o)==Action::Wait); // no elapsed-time fake acknowledgement

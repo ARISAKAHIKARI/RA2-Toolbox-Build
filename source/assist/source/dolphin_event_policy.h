@@ -24,6 +24,21 @@ inline bool validPlan(const Plan&p){
    p.cellPointer>=0x10000&&p.cellID&&p.cellID%1000<512&&p.cellID/1000<512&&p.submittedFrame>=0&&
    !p.plannedPath;
 }
+// Retail Techno +2EC CDTimer, duration +2F4. A paused timer cannot
+// authorize early delivery. Negative/invalid values are not ready.
+inline int rearmRemaining(int frame,int start,int duration){
+ if(frame<0||start<0||start>frame||duration<0)return -1;
+ const int64_t remaining=int64_t(duration)-(int64_t(frame)-start);
+ return remaining>0?int(remaining):0;
+}
+constexpr int LeadFrames=3;
+inline bool prepareWindow(int remaining,bool waveAbsent){
+ return waveAbsent&&remaining>=0&&remaining<=LeadFrames;
+}
+inline bool cellFireAdmitted(int error,int remaining){
+ // REARM is provisional only during the verified pre-fire window.
+ return error==0||(error==3&&remaining>0&&remaining<=LeadFrames);
+}
 enum class Receipt { Pending, Applied, Rejected, Unknown };
 enum class Wave { Unknown, None, Matching, Foreign };
 enum class Phase { Empty, CellQueued, AwaitWave, WaveActive, RestoreReady, RestoreQueued };

@@ -1,6 +1,8 @@
 #pragma once
 #include "dolphin_pierce_policy.h"
 #include "dolphin_wave_policy.h"
+#include "dolphin_event_policy.h"
+extern "C" int GuardedSonicMuzzle(unsigned,int*);
 
 // Candidate proof only. There is deliberately no FireAt hook, target rewrite,
 // extra attack event or wave pointer mutation here. A future owner must supply
@@ -12,7 +14,7 @@ extern "C" int GuardedSonicCellFireError(unsigned,unsigned,int,int*);
 namespace dolphinruntime {
 struct Shot {
  uint32_t source=0,sourceID=0,target=0,targetID=0,weapon=0,house=0,epoch=0;
- int frame=-1,slot=-1;
+ int frame=-1,slot=-1,rearm=0;
  dolphinpierce::Coord muzzle{};
 };
 struct Prepared {
@@ -72,7 +74,7 @@ static bool dolphinLocation(uint32_t p,dolphinpierce::Coord&out){
   int error=-1;
   // Only FireError::OK is an immediate stationary shot. Facing/Range/
   // Moving/etc. must fall back to the original shot, not queue a new mission.
-  if(!GuardedSonicCellFireError(s.source,probedCell,s.slot,&error)||error!=0)return false;
+  if(!GuardedSonicCellFireError(s.source,probedCell,s.slot,&error)||!dolphinevent::cellFireAdmitted(error,s.rearm))return false;
   chosenCell=probedCell;return true;
  };
  const auto result=dolphinpierce::choose(input,coords,canFire);
