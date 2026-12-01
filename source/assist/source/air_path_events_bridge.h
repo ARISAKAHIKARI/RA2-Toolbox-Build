@@ -12,7 +12,8 @@ extern "C" int GuardedWaypointAction(unsigned,unsigned,unsigned,int,int,unsigned
 static uint32_t epoch=0,house=0,started=0,button=0,accepted=0;
 static uint32_t lastProgress=0,releasedAt=0;
 static bool down=false,submitting=false,committing=false;static NativePlanningInput planning;
-// An aircraft-only gesture can own the planning key without entering the native editor.
+// Prefer the actual native editor. A local gesture is a fallback only when
+// the original planning key did not open it.
 static unsigned localKey=0;static bool localReleased=false,localReady=false;
 static DWORD graphProbeAt=0,previewAt=0;
 static airevents::Preview preview{};static unsigned graphFailure=0,lastGraphFailure=0;
@@ -26,7 +27,9 @@ static void publishPreview(bool clear=false){
  if(!clear&&count){uint32_t id=0;int32_t xyz[3]{};
   if(readLiveWorld(actors[0].pointer+0x10,&id,4)&&id==actors[0].id&&readLiveWorld(actors[0].pointer+0x9C,xyz,sizeof xyz)){
    preview.startX=xyz[0];preview.startY=xyz[1];preview.startZ=xyz[2];}}
- preview.count=clear?0:pointCount;preview.active=!clear&&count&&pointCount;preview.loopStart=clear?-1:loopStart;
+ // Do not paint a duplicate Host route over the native planning graph.
+ // The independent editor retains its fallback preview.
+ preview.count=clear?0:pointCount;preview.active=!clear&&count&&pointCount&&localKey;preview.loopStart=clear?-1:loopStart;
  InterlockedIncrement(&sh->airPreviewSeq);MemoryBarrier();sh->airPreview=preview;MemoryBarrier();InterlockedIncrement(&sh->airPreviewSeq);
  previewAt=preview.tick;
 }
@@ -169,13 +172,11 @@ static bool message(MSG*msg){
   if(keyUp&&!localReleased){localReleased=true;releasedAt=sampleClock(sh);if(!pointCount&&!down)reset();else report(airevents::Released);}
   return swallow();
  }
- // Own only the actual game planning key for an aircraft-only selection, before
- // vanilla can reject its editor. Existing native editors remain untouched.
- if(!pending()&&keyDown&&!(msg->lParam&(1u<<30))&&enabled()&&moOrdersContext(true)&&!moOrdersPending()&&!formationView.active){
-  uint8_t editor=0;if(read(0x87F7E8+0x11B3,&editor,1)&&!editor){
-   const unsigned key=planningPrimary(vk);if(key&&capture(msg,key))return swallow();
-  }
- }
+ // Let the real planning-key down reach the game's UI, even for aircraft.
+ // Native mode entry and aircraft click admission are separate boundaries.
+ // Capture on the first mouse down, after the game has had its own key edge.
+ // If mode entry really failed, the existing independent path is still
+ // available, with exactly one explicit commit on the real key release.
  if(count&&edge.down&&edge.button!=4&&edge.button!=6){reset();return false;}
  if(count&&keyDown&&(msg->wParam==VK_ESCAPE||((msg->wParam=='S'||msg->wParam=='D'||msg->wParam=='X')&&!planning.primary[unsigned(msg->wParam)&255]))){reset();return false;}
  if(pending()&&(!enabled()||!moOrdersContext(true)||epoch!=match||house!=lastHouse)){reset();return false;}
