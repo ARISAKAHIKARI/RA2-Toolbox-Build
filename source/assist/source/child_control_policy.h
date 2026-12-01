@@ -2,7 +2,7 @@
 #include <stdint.h>
 
 namespace assist { namespace childcontrol {
-// Experimental single-player lease. One explicit child, no global scan.
+// Experimental synchronized-event lease. One explicit child, no global scan.
 enum class Kind : uint8_t { None, CarrierAircraft, AntiSubAircraft, Slave };
 enum class Intent : uint8_t { Move, Attack };
 enum class Decision : uint8_t { Wait, Submit, Release };
@@ -17,14 +17,15 @@ struct Identity {
 };
 struct Observation {
  Identity identity{};
- bool available=false,eligible=false,offline=false,hasAmmo=true;
+ bool available=false,eligible=false,sessionAllowed=false,network=false,hasAmmo=true;
  bool targetValid=true,arrived=false,matching=false;
 };
 struct Lease {
- static constexpr int RetryFrames=3, MaxDurationFrames=600, MaxSends=64;
+ static constexpr int RetryFrames=3, NetworkUnobservedRetryFrames=20, MaxDurationFrames=600, MaxSends=64;
  Identity actor{};Intent intent=Intent::Move;
  uint32_t target=0,targetPointer=0;
  int startFrame=-1,lastCheck=-1,lastSend=-1,sends=0;
+ bool matchedSinceSend=false;
  bool active() const {return actor.valid();}
  void clear(){*this={};}
  bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame){
@@ -33,17 +34,18 @@ struct Lease {
  }
  Decision observe(const Observation& o,int frame){
   if(!active())return Decision::Wait;
-  if(!o.offline||frame<startFrame||frame-startFrame>=MaxDurationFrames||sends>=MaxSends)
+  if(!o.sessionAllowed||frame<startFrame||frame-startFrame>=MaxDurationFrames||sends>=MaxSends)
    return Decision::Release;
   if(lastCheck==frame)return Decision::Wait;
-  lastCheck=frame;
   if(!o.available)return Decision::Wait; // incomplete roster: no speculative send
+  lastCheck=frame;
   if(!o.eligible||!actor.same(o.identity)||!o.hasAmmo||!o.targetValid||o.arrived)
    return Decision::Release;
-  if(o.matching)return Decision::Wait;
-  if(lastSend>=0&&frame-lastSend<RetryFrames)return Decision::Wait;
+  if(o.matching){matchedSinceSend=true;return Decision::Wait;}
+  const int wait=o.network&&!matchedSinceSend?NetworkUnobservedRetryFrames:RetryFrames;
+  if(lastSend>=0&&frame-lastSend<wait)return Decision::Wait;
   return Decision::Submit;
  }
- void submitted(int frame){lastSend=frame;++sends;}
+ void submitted(int frame){lastSend=frame;++sends;matchedSinceSend=false;}
 };
 }}
