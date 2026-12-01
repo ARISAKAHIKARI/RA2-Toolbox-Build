@@ -3,9 +3,17 @@
 int section=0,rowY=0;
 auto item=[&](const wchar_t* cls,const wchar_t* text,int x,int width,int id,DWORD style=0,int height=26){return pageControl(section,cls,text,x,rowY,width,height,id,style);};
 auto label=[&](const wchar_t* text,int x=20,int width=605){return item(L"STATIC",text,x,width,0);};
+// The legacy Win32 columns have their own headings. Web rows name each editor.
+auto columnHeading=[&](const wchar_t*text,int x,int width){
+ if(auto h=label(text,x,width))SetPropW(h,L"RA2.Console.Skip",reinterpret_cast<HANDLE>(1));
+};
 auto next=[&](int height=26){rowY+=height+12;};
 auto note=[&](const wchar_t* text,int=26){if(pageControls.empty())return;const int y=pageControls.back().rect.y;for(auto i=pageControls.rbegin();i!=pageControls.rend()&&i->page==section&&i->rect.y==y;++i)i->help=text;};
 auto heading=[&](int page,int id,const wchar_t* title,const wchar_t* hint){section=page;rowY=0;item(L"STATIC",title,20,605,id,0,30);next(30);note(hint,44);};
+auto consoleFeature=[&](size_t first,const wchar_t* name,HWND master){
+ for(size_t i=first;i<pageControls.size();++i)SetPropW(pageControls[i].hwnd,L"RA2.Console.Group",const_cast<wchar_t*>(name));
+ if(master)SetPropW(master,L"RA2.Console.GroupHeader",reinterpret_cast<HANDLE>(1));
+};
 auto toggle=[&](int id,const wchar_t* text,bool checked,int x=20,int width=605){auto h=item(L"BUTTON",text,x,width,id,BS_AUTOCHECKBOX|WS_TABSTOP);SendMessageW(h,BM_SETCHECK,checked?BST_CHECKED:BST_UNCHECKED,0);return h;};
 auto button=[&](int id,const wchar_t* text,int x=20,int width=605){return item(L"BUTTON",text,x,width,id,BS_PUSHBUTTON|WS_TABSTOP);};
 auto key=[&](int id,uint32_t binding,int x=345,int width=280,bool hold=false){auto h=item(HOTKEY_CLASSW,L"",x,width,id,WS_TABSTOP);if(hold){modernui::mouseOnly(h);modernui::holdKey(h);}SendMessageW(h,HKM_SETHOTKEY,binding,0);return h;};
@@ -21,7 +29,7 @@ auto mouse=[&](int slot){auto h=extraControls[MouseFirst+slot]=combo(729+slot,51
 auto holdPresetControl=[&](int preset,int custom,uint32_t binding){extraControls[preset]=combo(700+preset,240,100,180);choices(extraControls[preset],{L"仅鼠标",L"Alt",L"Ctrl",L"Shift",L"自定义"},holdPreset(binding));extraControls[custom]=key(700+custom,binding,350,148,true);};
 
 heading(0,900,L"键盘快捷操作",L"按一次快捷键执行或切换；选择单位后可直接装车、卸载或启用逃生。 ");
-label(L"操作 / 功能开关",20,306);label(L"快捷键",345,280);next();
+columnHeading(L"操作 / 功能开关",20,306);columnHeading(L"快捷键",345,280);next();
 for(int i:{11,1,2,3,4,5,6,7}){
  button(100+i,labels[i],20,306);keys[i]=key(200+i,hotkeys[i]);next();
 }
@@ -33,12 +41,15 @@ for(int i=1;i<9;++i){auto text=L"嘲讽 "+std::to_wstring(i);label(text.c_str(),
 note(L"绑定后由工具箱接管该组合；聊天和菜单中不接管。嘲讽仍遵循原版冷却与接收方设置。",44);
 activeFoldGroup=0;
 label(L"轮选空闲飞机",20,306);key(853,idleAircraftKey);next();
-label(L"按当前武器选择同类单位",20,306);extraControls[VariantKey]=key(724,extra.variantKey);next();
+label(L"按当前武器选择同类单位",20,306);
+extraControls[VariantKey]=key(724,extra.variantKey);
+EnableWindow(extraControls[VariantKey],featureavailability::VariantSelection);
+note(L"根据当前选中单位的普通武器与类型选择同类；单按选屏幕内，双按选全图。");next();
 button(454,L"停止所选单位的自动任务");next();
 label(L"组合选兵绑定",20,455);button(9608,L"展开设置",500,125);next();
 note(L"组合选兵：多个单位类型可使用同一快捷键；单按选屏幕内，双按选全图。",44);
 activeFoldGroup=9608;
-typeList=combo(440,20,315,300);typeKey=key(441,0,345,180);button(443,L"解除绑定",537,88);next();
+typeList=combo(440,20,315,300);SetPropW(typeList,L"RA2.Console.Label",const_cast<wchar_t*>(L"单位类型"));typeKey=key(441,0,345,180);SetPropW(typeKey,L"RA2.Console.Label",const_cast<wchar_t*>(L"选兵快捷键"));button(443,L"解除绑定",537,88);next();
 label(L"手动添加单位 ID",20,180);typeIdEdit=edit(467,L"",210,315);button(449,L"添加",537,88);next();
 tapEdit=number(444,L"选兵双按间隔 / 毫秒",doubleMs,L"20–5000");
 typeCS=toggle(445,L"此单位类型参与自动移动攻击（CS）",false);next();
@@ -47,7 +58,7 @@ toggle(786,L"快捷键冲突时执行所有匹配功能",extra.allHotkeys);next(
 note(L"同时执行多项功能时，同一单位后收到的命令可能替代前一条命令。",44);
 
 heading(1,901,L"键鼠组合操作",L"按住配置键并点击目标；配置键留空时仅用鼠标。每项鼠标键可独立设置。");
-label(L"功能开关",20,210);label(L"按住键 / 自定义组合",240,258);label(L"鼠标键",510,115);next();
+columnHeading(L"功能开关",20,210);columnHeading(L"按住键 / 自定义组合",240,258);columnHeading(L"鼠标键",510,115);next();
 hookChecks[0]=toggle(458,L"高级移动攻击",hookAdvanced,20,455);button(9606,L"展开设置",500,125);next();
 activeFoldGroup=9606;
 label(L"按住键 / 鼠标键",20,210);advancedKeyEdit=key(450,advancedKey,240,258,true);mouse(pointerinput::MouseAdvanced);next();
@@ -63,8 +74,10 @@ extraControls[AirEnabled]=toggle(705,L"飞机分配攻击",extra.air,20,455);but
 activeFoldGroup=9601;
 label(L"飞机分配攻击 · 1",20,210);holdPresetControl(AirPreset1,AirCustom1,extra.airKey1);mouse(pointerinput::MouseAirFirst);next();
 label(L"飞机分配攻击 · 2",20,210);holdPresetControl(AirPreset2,AirCustom2,extra.airKey2);mouse(pointerinput::MouseAirSecond);next();
-label(L"飞机分配策略（1 / 2 共用）",20,260);extraControls[AircraftPolicy]=combo(9195);choices(extraControls[AircraftPolicy],{L"按数量配额（原模式 1 / 2）",L"5格战车 · 预计伤害 120%",L"单目标 120% · 派出后取消选中"},extra.aircraftAllocationPolicy);next();
-note(L"5格策略只选点选中心5格圆形内敌方战车（含边界），预计有效伤害足额后改分；没有其他未覆盖的可攻击目标时才追加。单目标策略达到生命值120%即停，仅成功提交的飞机取消选中，未派出飞机保持任务和选中；左/右键须开启“优先执行增强指令”接管原点击，独占中键/侧键可用。单目标不支持Shift排队（按住Shift时不派出）。",76);
+label(L"飞机分配策略（1 / 2 共用）",20,260);extraControls[AircraftPolicy]=combo(9195);choices(extraControls[AircraftPolicy],{L"按数量配额（原模式 1 / 2）",L"范围战车 · 伤害覆盖",L"单目标 120% · 派出后取消选中"},extra.aircraftAllocationPolicy);next();
+number(9794,L"范围战车 · 搜索半径 / 格",extra.aircraftDamageRadiusCells,L"1–64 · 默认 5");
+ number(9795,L"范围战车 · 伤害覆盖 / %",extra.aircraftDamageCoveragePercent,L"1–500 · 默认 120");
+ note(L"范围战车只选点击中心 X 格圆形内敌方战车（含边界）；预计伤害达到目标当前血量的 Y% 后优先改分其他可攻击战车，找不到未覆盖目标才允许追加。单目标策略仍固定为 120%，仅成功提交的飞机取消选中；数量配额模式不受这两个参数影响。左/右键需开启增强指令接管，单目标不支持 Shift 排队。",84);
 label(L"飞机分配攻击数量");next();
 extraControls[DefaultFirst]=number(710,L"攻击模式 1 / 架每目标",extra.defaults.first,L"0–512 · 0 为不优先");
 extraControls[DefaultSecond]=number(711,L"攻击模式 2 / 架每目标",extra.defaults.second,L"0–512 · 0 为不优先");
@@ -77,10 +90,10 @@ extraControls[QuotaMaximum]=number(718,L"所选类型 · 最大数量",0,L"0–5
 activeFoldGroup=0;
 extraControls[DiskEnabled]=toggle(719,L"飞碟主武器攻击",extra.disk,20,210);holdPresetControl(DiskPreset,DiskCustom,extra.diskKey);mouse(pointerinput::MouseDisk);next();
 extraControls[SellDrainedEnabled]=toggle(720,L"出售被吸取目标",extra.sellDrained,20,210);holdPresetControl(SellPreset,SellCustom,extra.sellKey);mouse(pointerinput::MouseSellDrained);next();
-extraControls[SellVehiclesEnabled]=toggle(721,L"出售战车",extra.sellVehicles,20,210);key(789,extra.sellKey,240,258,true);mouse(pointerinput::MouseSellVehicle);next();
-note(L"出售战车不支持兰博玩；两种出售操作共用按住键，鼠标键分别设置。",44);
-label(L"直接攻击移动",20,210);label(L"仅鼠标",240,258);mouse(pointerinput::MouseAttack);next();
-note(L"直接攻击移动只下达一次命令；高级移动攻击会持续重新选择目标。",44);
+extraControls[SellVehiclesEnabled]=toggle(721,L"出售战车",extra.sellVehicles,20,210);key(789,extra.sellVehicleKey,240,258,true);mouse(pointerinput::MouseSellVehicle);next();
+note(L"出售战车不支持兰博玩；两种出售操作分别配置键盘和鼠标。",44);
+label(L"直接攻击移动",20,210);{auto h=key(9797,extra.attackMoveKey,240,258,true);modernui::keyboardOnly(h);}mouse(pointerinput::MouseAttack);next();
+note(L"按住配置的键并点击对应鼠标键，直接攻击移动只下达一次命令；键盘未绑定时保持原来的纯鼠标操作。高级移动攻击会持续重新选择目标。",44);
 toggle(9400,L"模糊下令",(extra.moFeatures&1)!=0,20,210);{auto h=key(9440,extra.moGestures.keys[0],240,258,true);modernui::keyboardOnly(h);}choices(combo(9441,510,115,180),{L"停用",L"中键",L"侧键 1",L"侧键 2",L"右键",L"左键"},extra.moGestures.buttons[0]==6?5:int(extra.moGestures.buttons[0]));next();
 toggle(9401,L"区域目标分配",(extra.moFeatures&2)!=0,20,210);{auto h=key(9442,extra.moGestures.keys[1],240,258,true);modernui::keyboardOnly(h);}choices(combo(9443,510,115,180),{L"停用",L"中键",L"侧键 1",L"侧键 2",L"右键",L"左键"},extra.moGestures.buttons[1]==6?5:int(extra.moGestures.buttons[1]));next();
 toggle(9402,L"自定义巡逻圈",(extra.moFeatures&4)!=0,20,210);{auto h=key(9444,extra.moGestures.keys[2],240,258,true);modernui::keyboardOnly(h);}choices(combo(9445,510,115,180),{L"停用",L"中键",L"侧键 1",L"侧键 2",L"右键",L"左键"},extra.moGestures.buttons[2]==6?5:int(extra.moGestures.buttons[2]));next();
@@ -105,45 +118,39 @@ label(L"队形按住键",20,306);key(9051,extra.formationHold,345,280,true);mode
 note(L"按住队形键或双击 Alt 进入，点按提交当前预览；拖动方向决定朝向。形状可共用键，每敲一次切换，长按不重复。Esc 取消。提交后退出预览；成员不变时后续移动保持队形。",44);
 note(L"正方形默认 B，空心框默认 N。框形未拖动时边框面积与中空面积约 3∶1，拖到最大变成单层边框；其余形状拖到最大为一横排。",44);
 activeFoldGroup=0;
-label(L"飞机路径点",20,260);choices(combo(803),{L"关闭",L"兼容路径点",L"原生路径点事件",L"高危：原生下单补丁",L"高危：完整原生补丁"},airpathpolicy::mode(extra.airWaypoints,extra.nativeAirWaypoints,extra.nativeAirNetwork));next();
-label(L"路径点按住键",20,306);{auto h=key(894,extra.airPathKey);modernui::holdKey(h);}next();
-note(L"按住路径点键点击地面，规划飞机航线。原生事件模式松键统一提交；兼容模式逐段下令，使用自定义按住键。下方分别设置触发按键与鼠标键。",60);
-item(L"STATIC",L"飞机路径点：关闭",20,605,866);next();
 toggle(795,L"Shift 五连点",shiftClickEnabled,20,270);choices(combo(796),{L"自动兼容",L"始终追加四次点击",L"不追加点击"},shiftClickMode);next();
 number(797,L"连续点击间隔 / 毫秒",shiftClickGap,L"0–250");
 label(L"超级武器目标选择",20,455);button(9611,L"展开设置",500,125);next();
 activeFoldGroup=9611;
-label(L"超级武器",20,306);label(L"启用快捷键",345,280);next();
+columnHeading(L"超级武器",20,306);columnHeading(L"启用快捷键",345,280);next();
 for(int i:{9,10}){button(100+i,labels[i],20,306);keys[i]=key(200+i,hotkeys[i]);next();}
-swList=combo(410,20,315,260);swHotkey=key(411,0,345,280);next();
-note(L"启用超级武器后，使用游戏内目标光标选择位置。",26);
+swList=combo(410,20,315,260);SetPropW(swList,L"RA2.Console.Label",const_cast<wchar_t*>(L"超级武器类型"));swHotkey=key(411,0,345,280);SetPropW(swHotkey,L"RA2.Console.Label",const_cast<wchar_t*>(L"超级武器快捷键"));next();
+note(L"启用超级武器后，使用游戏内目标鼠标指针选择位置。",26);
 activeFoldGroup=0;
 
 heading(2,902,L"自动功能",L"每项功能可独立设置开关快捷键；新快捷键默认留空。参数修改后自动保存并生效。");
-label(L"功能开关",20,306);label(L"开关快捷键",345,280);next();
+columnHeading(L"功能开关",20,306);columnHeading(L"开关快捷键",345,280);next();
+const size_t repairRows=pageControls.size();
 repairCheck=toggle(100,labels[0],value(L"Modes",L"AutoRepair",0)!=0,20,306);keys[0]=key(200,hotkeys[0]);next();
 repairEdit=number(312,L"自动维修间隔 / 毫秒",repairMs,L"500–30000 · 默认 2000");
 note(L"检查受损建筑并发出维修请求的间隔；数值越小检查越频繁，不改变游戏内维修速度。",44);
+toggle(780,L"允许维修通常不可维修的建筑",repairUnrepairable);next();
+consoleFeature(repairRows,L"自动维修",repairCheck);
 ejectCheck=toggle(455,L"载员自动逃生",ejectMode,20,306);ejectKeyEdit=key(456,ejectKey);next();
 automaticToggle(899,L"磁电全局自动摔落",extra.magnetronDrop);next();
 note(L"检测己方磁电吸起的载具，在建筑、地面单位、树木、矿柱、悬崖或不适合的水陆落点上方自动松开。包含手动强制吸起的己方、盟友与敌方载具；两栖和悬浮按各自通行类型处理，桥面和空中单位不计作障碍。",76);
-automaticToggle(799,L"生产预定",extra.constructionQueue);next();
-note(L"建筑/防御各可预定 32 项，步兵/载具各 128 项；按原生队列可用容量接续提交。",44);
+const size_t productionRows=pageControls.size();
+const auto productionMaster=automaticToggle(799,L"生产预定",extra.constructionQueue);next();
+toggle(9796,L"显示已可生产单位（批量预定）",extra.constructionShowNativeUnits);next();
+note(L"默认仅显示未来可造的步兵/载具和已有预定，隐藏原生生产栏已经能造的单位；勾选后可把已可生产单位加入工具箱 128 项批量队列。已预定项目始终可见。建筑/防御保留原逻辑。",60);
 number(817,L"建筑预定面板缩放 / %",constructionScalePercent,L"50–250 · 默认 100");
-toggle(780,L"允许维修通常不可维修的建筑",repairUnrepairable);next();
+consoleFeature(productionRows,L"生产预定",productionMaster);
 oreCheck=toggle(470,L"矿车自动卸矿",oreMode,20,245);key(9504,extra.automaticKeys[autofeatures::OreReturn],280,205);button(9605,L"展开设置",500,125);next();
 activeFoldGroup=9605;
 oreStatus=item(L"STATIC",L"等待对局",20,605,0,0,44);next(44);
-for(int i=0;i<2;++i){bool miner=i==0;toggle(781+i,miner?L"指定矿车类型":L"指定矿场类型",miner?oreTypes.customMiners:oreTypes.customRefineries);next();auto h=edit(783+i,miner?oreMiners:oreRefineries,20,605);SendMessageW(h,EM_SETLIMITTEXT,12287,0);next();}
-note(L"类型 ID 用逗号分隔；未启用清单时自动识别，启用后仅使用所列类型。",44);
 activeFoldGroup=0;
 automaticToggle(9496,L"自动点杀蜘蛛",extra.minerDefenseEnabled);next();
-note(L"默认由正在工作的己方武装矿车点杀敌方蜘蛛。可在下方单独指定参与单位，独立于自动卸矿的矿车清单。玩家手动命令优先。",60);
-{const int f=featuretypes::SpiderDefense;
- toggle(9200+f*2,L"自定义点杀单位类型",featureTypes.filters[f].custom);next();
- auto h=edit(9201+f*2,featureTypeText[f],20,605);SendMessageW(h,EM_SETLIMITTEXT,12287,0);SendMessageW(h,EM_SETCUEBANNER,TRUE,(LPARAM)L"参与点杀的己方单位类型 ID，以逗号分隔");next();
-}
-note(L"填写参与点杀的己方地面载具或步兵类型 ID（不是蜘蛛 ID），以逗号分隔。勾选后只处理清单；清单为空时不处理任何单位。未勾选时自动识别矿车。",76);
+note(L"默认由正在工作的己方武装矿车点杀敌方蜘蛛。可在“命令类型手动指定”中选择参与单位，独立于自动卸矿的矿车清单。玩家手动命令优先。",60);
 number(9497,L"防蛛额外索敌距离 / 格",extra.minerDefenseRangeCells,L"0–30 · 默认 1");
 note(L"蜘蛛进入武器射程＋N 格时点杀；目标死亡或离开射程＋N＋1 格后，矿车恢复采矿、卸矿或等待。其他单位只接管闲置警戒／区域警戒，结束后返回原位及原警戒状态。",76);
 item(L"STATIC",L"点杀蜘蛛：关闭",20,605,9498,0,44);next(44);
@@ -153,10 +160,12 @@ note(L"己方步兵被绑炸弹后，寻找范围内最近且可进入、有空�
 item(L"STATIC",L"绑弹步兵自动上车：关闭",20,605,9532,0,44);next(44);
 label(L"自动装车分配方式",20,260);extraControls[LoadLogic]=combo(700);choices(extraControls[LoadLogic],{L"就近优先",L"兵种均衡"},extra.loadMode);next();
 extraControls[LoadRadius]=number(701,L"自动装车范围 / 格",extra.loadRadius,L"1–512");
+toggle(uilayout::BoardingPickup,L"车和步兵双向会合",extra.loadPickupSelected);next();
+toggle(uilayout::BoardingPickupVehiclesOnly,L"只框载具也接人",extra.loadPickupVehiclesOnly);next();
 automaticToggle(804,L"防御建筑优先攻击渗透单位",extra.antiTheft);next();
-automaticToggle(885,L"自动躲弹",extra.dodgeEnabled);next();
-label(L"躲弹方式",20,260);choices(combo(895),{L"顺向移动 2 格",L"原版散开（Scatter）"},extra.dodgeMode);next();
-note(L"对己方可移动地面单位预判敌机攻击与逼近碾压，选择附近落点进行短距离躲避。下方可选择参与自动躲避的兵种。",60);
+automaticToggle(885,L"自动躲避空袭与碾压",extra.dodgeEnabled);next();
+label(L"空袭躲避方式",20,260);choices(combo(895),{L"顺向移动 2 格",L"原版散开（Scatter）"},extra.dodgeMode);next();
+note(L"指挥己方可移动地面单位躲避空袭和近距离碾压。遇到碾压威胁时使用原版散开。默认自动识别参与单位。",60);
 toggle(880,L"防空火控",extra.missileDefense,20,245);key(9508,extra.automaticKeys[autofeatures::MissileDefense],280,205);button(9603,L"展开设置",500,125);next();
 item(L"STATIC",L"防空火控：关闭",20,605,9499,0,44);next(44);
 activeFoldGroup=9603;
@@ -166,10 +175,12 @@ automaticToggle(9181,L"提前休眠留枪",extra.missileReserve);next();
 number(881,L"火控检测频率 / 次每秒",extra.missileScanHz,L"1–60 · 默认 10");
 note(L"智能分配以预计 120% 血量为覆盖线。提前休眠留枪：建筑、战车、步兵先 Sleep 等待已分配目标进入原生射程，冷却或多余火力继续等待；无候选时恢复 Guard。关闭留枪则沿用原版攻击接近。手动命令和队形优先。",60);
 activeFoldGroup=0;
-automaticToggle(9182,L"过滤低伤害自动目标",extra.lowDamageFilter);next();
+const size_t filterRows=pageControls.size();
+const auto filterMaster=automaticToggle(9182,L"过滤低伤害自动目标",extra.lowDamageFilter);next();
 toggle(9183,L"高危：修改原生索敌",extra.lowDamageNetwork);next();
-note(L"需先开启“自动功能”页的“过滤低伤害自动目标”。默认仅过滤工具箱自动命令，单机与联机均不修改原生索敌。另开高危选项会改写原生判断：单机影响己方，联机影响全部阵营，可能不同步。",60);
+note(L"需先开启“过滤低伤害自动目标”。默认仅过滤工具箱自动命令，单机与联机均不修改原生索敌。另开高危选项会改写原生判断：单机影响己方，联机影响全部阵营，可能不同步。",60);
 item(L"STATIC",L"",20,605,9184);pageControls.back().feedbackHidden=true;next();
+consoleFeature(filterRows,L"低伤害过滤",filterMaster);
 
 // One visible Auto CS switch represents the previous two enable flags.
 hookChecks[3]=placedControl({-3,{0,0,1,1}},L"BUTTON",L"",466,BS_AUTOCHECKBOX);
@@ -178,14 +189,20 @@ csStatus=item(L"STATIC",L"",20,605,0,0,44);pageControls.back().feedbackHidden=tr
 nativeStatus=item(L"STATIC",L"",20,605,0,0,44);pageControls.back().feedbackHidden=true;next(44);
 // Keep the heading/button visible; all saved per-feature controls retain
 // their HWND and values while the complete list is folded.
-section=5;rowY=0;item(L"STATIC",L"单位类型清单",20,455,905,0,30);button(9610,L"展开设置",500,125);next(30);
+section=5;rowY=0;item(L"STATIC",L"命令类型手动指定",20,455,905,0,30);button(9610,L"展开设置",500,125);next(30);
 note(L"每个功能独立设置。关闭限制时按功能本身的条件处理；开启且清单为空时不处理任何类型。");
 activeFoldGroup=9610;
+for(int i=0;i<2;++i){bool miner=i==0;toggle(781+i,miner?L"指定矿车类型":L"指定矿场类型",miner?oreTypes.customMiners:oreTypes.customRefineries);next();auto h=edit(783+i,miner?oreMiners:oreRefineries,20,605);SendMessageW(h,EM_SETLIMITTEXT,featuretypes::TypeListTextLimit,0);next();}
+note(L"类型 ID 用逗号分隔；未启用清单时自动识别，启用后仅使用所列类型。",44);
 for(int f=0;f<featuretypes::Count;++f){
- if(f==featuretypes::BurstRefresh||f==featuretypes::SpiderDefense)continue; // Retired slot; spider controls are beside the feature.
- label(featuretypes::name(f),20,350);toggle(9200+f*2,L"仅处理清单中的类型",featureTypes.filters[f].custom,380,245);next();
- auto h=edit(9201+f*2,featureTypeText[f],20,605);SendMessageW(h,EM_SETLIMITTEXT,12287,0);SendMessageW(h,EM_SETCUEBANNER,TRUE,(LPARAM)L"单位类型 ID，以逗号分隔");next();
- note(L"此开关和清单只作用于上方命名的功能；不勾选时忽略预填 ID，按功能自身能力条件自动识别；勾选后再按清单缩小范围，留空则不处理任何类型。");
+ if(f==featuretypes::BurstRefresh)continue; // Retired slot; preserve its ABI index.
+ auto caption=label(featuretypes::name(f),20,350);
+#ifdef RA2_CONSOLE_WEBVIEW2
+ SetPropW(caption,L"RA2.Console.Skip",reinterpret_cast<HANDLE>(1));
+#endif
+ toggle(9200+f*2,L"仅处理清单中的类型",featureTypes.filters[f].custom,380,245);next();
+ auto h=edit(9201+f*2,featureTypeText[f],20,605);SendMessageW(h,EM_SETLIMITTEXT,featuretypes::TypeListTextLimit,0);SendMessageW(h,EM_SETCUEBANNER,TRUE,(LPARAM)L"单位类型 ID，以逗号分隔");next();
+ note(f==featuretypes::SpiderDefense?L"填写参与点杀的己方地面载具或步兵类型 ID（不是蜘蛛 ID）。关闭时自动识别矿车；开启且留空时不处理任何单位。":L"用逗号分隔类型 ID。关闭限制时按功能条件自动识别；开启且留空时不处理任何类型。");
 }
 activeFoldGroup=0;
 
@@ -210,19 +227,24 @@ auto hiddenToggle=[&](int id,const wchar_t* text,bool on){auto h=placedControl({
 for(int i=0;i<7;++i){bool on=value(L"Display",displayIni[i],0)!=0;if(i==0||i==1||i==3)check[i]=hiddenToggle(300+i,displayNames[i],on);else{check[i]=toggle(300+i,displayNames[i],on);next();}}
 extraControls[FrozenEnabled]=hiddenToggle(723,L"冷冻剩余时间",extra.frozen);
 extraControls[EnemyMarkersEnabled]=hiddenToggle(785,L"敌方单位提示",extra.enemyMarkers);
+ hiddenToggle(9771,L"显示己方单位",extra.ownMarkers);
  hiddenToggle(9763,L"显示隐形、幻影和敌方间谍",extra.enemySpecialOnly);
  {auto h=placedControl({-3,{0,0,1,1}},L"COMBOBOX",L"",9764,CBS_DROPDOWNLIST);choices(h,{L"文字标记",L"真实模型叠加"},extra.enemySpecialMode);ShowWindow(h,SW_HIDE);}
 hiddenToggle(9770,L"单位面板",unitPanelEnabled);
 hiddenToggle(897,L"载具载员气泡",extra.passengerBubbles);hiddenToggle(898,L"危险载员常驻提示",extra.dangerPassengers);hiddenToggle(9533,L"载员气泡包含己方",extra.passengerOwn);hiddenToggle(9534,L"载员气泡常驻显示",extra.passengerAlways);
+hiddenToggle(9772,L"仅显示危险载员",extra.passengerDangerOnly);
 hiddenToggle(892,L"蜘蛛寄生标志",extra.parasiteMarker);hiddenToggle(893,L"火力 / 防御 / 速度强化",extra.crateBuffMarkers);
 #else
 for(int i=0;i<7;++i){check[i]=toggle(300+i,displayNames[i],value(L"Display",displayIni[i],0)!=0);next();}
 extraControls[FrozenEnabled]=toggle(723,L"冷冻剩余时间",extra.frozen);next();
 extraControls[EnemyMarkersEnabled]=toggle(785,L"显示敌方单位提示",extra.enemyMarkers);next();
+ toggle(9771,L"显示己方单位（含聚类）",extra.ownMarkers);next();
  toggle(9763,L"显示隐形、幻影和敌方间谍",extra.enemySpecialOnly);next();
  label(L"特殊单位显示方式",20,200);choices(combo(9764,240,385,130),{L"文字标记",L"真实模型叠加"},extra.enemySpecialMode);next();
 toggle(9770,L"单位面板",unitPanelEnabled);next();
-toggle(897,L"载具载员气泡",extra.passengerBubbles);next();toggle(898,L"危险载员常驻提示",extra.dangerPassengers);next();toggle(9533,L"载员气泡包含己方",extra.passengerOwn);next();toggle(9534,L"载员气泡常驻显示",extra.passengerAlways);next();
+toggle(897,L"载具载员气泡",extra.passengerBubbles);next();
+toggle(9772,L"仅显示危险载员",extra.passengerDangerOnly,36,589);next();
+toggle(898,L"危险载员常驻提示",extra.dangerPassengers);next();toggle(9533,L"载员气泡包含己方",extra.passengerOwn);next();toggle(9534,L"载员气泡常驻显示",extra.passengerAlways);next();
 toggle(892,L"蜘蛛寄生标志",extra.parasiteMarker);next();
 toggle(893,L"箱子强化标志",extra.crateBuffMarkers);next();
 #endif
@@ -232,7 +254,7 @@ toggle(9060,L"游戏内小窗跟踪",extra.watchEnabled);next();
 toggle(9163,L"第二显示器显示小窗跟踪",extra.watchSecondary);next();
 label(L"副屏跟踪组位置 X / Y",20,260);edit(9164,std::to_wstring(extra.watchSecondaryX),290,90,true);edit(9165,std::to_wstring(extra.watchSecondaryY),405,90,true);next();
 note(L"位置范围 0–10000：0 为左／上，10000 为右／下；在副屏小窗顶部拖动可整体移动三个窗口。",44);
-toggle(9061,L"自动跟随危险载员的敌方载具",extra.watchDanger);next();
+toggle(9061,L"危险载员自动跟踪",extra.watchDanger);next();
 for(int n=0;n<3;++n){const wchar_t* names[]={L"跟踪窗口 1 快捷键",L"跟踪窗口 2 快捷键",L"跟踪窗口 3 快捷键"};label(names[n],20,306);key(9062+n,extra.watchKeys[n]);next();}
 note(L"同键每按一次添加一个窗口，只使用该键绑定的空位。左击跳转；Shift＋右击关闭。组内目标死亡时，接替原选中组中距它 5 格内的最近单位。",44);
 toggle(798,L"空闲飞机指示器",extra.idleAircraft);next();
@@ -296,11 +318,16 @@ note(L"自定义坐标是布局框左上角，对齐决定地图在框内的位�
 detailCheck=toggle(481,L"显示运行耗时",showDetails);next();
 
 heading(4,904,L"高级与实验性设置",L"各项按实际实现单独标注。全图 CRC 原值镜像属于高危；原生武器／射程查询仍不标高危。详细限制悬停查看。");
-toggle(9220,L"原生画中画（实验）",extra.nativePip);next();
-label(L"固定区域／跟随选中单位快捷键",20,306);key(9221,extra.nativePipKey);next();
-button(9222,L"固定当前区域／跟随选中单位",20,605);next();
+toggle(uilayout::NativePipToggle,L"原生画中画（实验）",extra.nativePip);next();
+label(L"固定区域／跟随选中单位快捷键",20,306);key(uilayout::NativePipShortcut,extra.nativePipKey);next();
+button(uilayout::NativePipPin,L"固定当前区域／跟随选中单位",20,605);next();
 note(L"使用游戏原生画面，在右上角观察另一区域。开启时固定当前视野；按快捷键或点击按钮，有选中单位时独立跟随，无选中时固定当前区域。左击小窗可跳转主视图。与工具箱游戏内小窗互斥，副屏小窗独立。",65);
-item(L"STATIC",L"原生画中画：关闭",20,605,9223,0,44);next(44);
+item(L"STATIC",L"原生画中画：关闭",20,605,uilayout::NativePipStatus,0,44);next(44);
+toggle(uilayout::OfflineWrenchToggle,L"扩展扳手维修",extra.offlineWrench);next();
+toggle(uilayout::OfflineVehicleSellToggle,L"扩展变卖战车",extra.offlineVehicleSell);next();
+toggle(803,L"允许飞机使用路径点",extra.nativeAirWaypoints);next();
+note(L"使用游戏路径点键和原生规划事件，不安装飞机权限或到达补丁，不逐段提交普通移动命令。");
+item(L"STATIC",L"飞机路径点：关闭",20,605,866);next();
 toggle(9536,L"保持操作权限（解除触发输入锁）",extra.keepInputUnlocked);next();
 note(L"恢复被剧情触发器限制的鼠标和操作状态，并可阻止重复锁定或强制切换视角。重复锁定拦截与视角保护共用一个硬件断点。",60);
 item(L"STATIC",L"保持操作权限：关闭",20,605,9537,0,44);next(44);
@@ -335,7 +362,7 @@ note(L"默认关闭。对当前玩家的全部已注册超武，每个观察到�
 item(L"STATIC",L"持续授予超武：关闭",20,605,9491,0,44);next(44);
 
 toggle(9405,L"独立超级武器面板",extra.superweaponPanel);next();
-note(L"超武面板可拖动、折叠，点击超武后使用原生目标光标选择位置。",44);
+note(L"超武面板可拖动、折叠，点击超武后使用原生目标鼠标指针选择位置。",44);
 toggle(9403,L"高危：暂停与逐帧（单机实验性）",(extra.moFeatures&16u)!=0);next();
 label(L"暂停 / 恢复快捷键",20,306);{auto h=key(9454,extra.pauseKeys[0]);modernui::pressKey(h);modernui::keyboardOnly(h);}next();
 label(L"前进一帧快捷键",20,306);{auto h=key(9455,extra.pauseKeys[1]);modernui::pressKey(h);modernui::keyboardOnly(h);}next();
@@ -343,13 +370,13 @@ note(L"仅单机／战役：暂停后按一次前进一帧。此项修改原生�
 item(L"STATIC",L"逐帧操作：关闭",20,605,9406,0,44);next(44);
 item(L"STATIC",L"视角缩放：关闭",20,605,9093,0,48);next(48);
 #ifdef RA2_UNIFIED
-{auto h=placedControl({-3,{0,0,1,1}},L"COMBOBOX",L"",886,CBS_DROPDOWNLIST);choices(h,{L"仅光标",L"光标＋拖屏",L"全部",L"强制高刷（实验性 · 联机待验证）"},extra.scrollRefreshMode);}
+{auto h=placedControl({-3,{0,0,1,1}},L"COMBOBOX",L"",886,CBS_DROPDOWNLIST);choices(h,{L"仅鼠标",L"鼠标＋拖屏",L"全部",L"强制高刷（实验性 · 联机待验证）"},extra.scrollRefreshMode);}
 #else
-label(L"高刷策略（实验性）",20,260);choices(combo(886),{L"仅光标",L"光标＋拖屏",L"全部",L"强制高刷（实验性 · 联机待验证）"},extra.scrollRefreshMode);next();
+label(L"高刷策略（实验性）",20,260);choices(combo(886),{L"仅鼠标",L"鼠标＋拖屏",L"全部",L"强制高刷（实验性 · 联机待验证）"},extra.scrollRefreshMode);next();
 number(887,L"画面目标刷新率 / 帧每秒",extra.scrollRefreshHz,L"30–500 · 默认 120");
 EnableWindow(GetDlgItem(ui,886),FALSE);EnableWindow(GetDlgItem(ui,887),FALSE);
-note(L"当前仅保留光标高刷；拖屏、全部及强制高刷暂不可用。",44);
-item(L"STATIC",L"高刷策略：仅光标",20,605,888);next();
+note(L"当前仅保留鼠标高刷；拖屏、全部及强制高刷暂不可用。",44);
+item(L"STATIC",L"高刷策略：仅鼠标",20,605,888);next();
 #endif
 
 anywhereCheck=toggle(476,buildingmodes::placementCaption(extra.placementImplementation),buildAnywhereMode);next();
@@ -383,11 +410,11 @@ button(428,L"使用 INI 许可清单",20,285);button(814,L"取消所选类型的
 note(L"原生面板两种模式均请在游戏建造栏生产或取消；此清单只设置许可，不从工具箱下单。旧三种模式保留工具箱生产。完成建筑也可使用上方独立的原生事件放置。",65);
 item(L"STATIC",L"生产进度：等待游戏",20,605,815,0,105);next(105);
 activeFoldGroup=0;
-label(L"操控入队实现",20,180);choices(combo(9750,210,415),{L"原实现（默认）",L"高危实验：私有队列 Hook",L"高危实验：私有队列硬件断点（3 槽）"},extra.privateOutMode);next();
-note(L"将原生和工具箱操控指令交给私有队列处理。单机提交本地任务，联机交给游戏传输层；下方可选择 Hook 或硬件断点实现。切换模式时清空尚未发送的指令。",85);
+label(L"操控入队实现",20,180);choices(combo(9750,210,415),{L"原生指令（无功能 Hook）"},0);EnableWindow(GetDlgItem(ui,9750),FALSE);next();
+note(L"普通控制命令在 Runtime 游戏线程执行，不启用私有队列 Hook 或硬件断点。",85);
 item(L"STATIC",L"操控私有队列：原实现",20,605,9751,0,65);next(65);
-toggle(9191,L"高危：原生 MegaMission 成功入口观察",extra.nativeMegaGateway);next();
-note(L"扩展手动下令识别，在原生命令成功发送后登记玩家操作，取消与其冲突的自动任务。普通输入继续由现有消息与任务观察处理。",65);
+toggle(9191,L"原生命令入口观察（已停用）",false);EnableWindow(GetDlgItem(ui,9191),FALSE);next();
+note(L"普通输入由公共消息入口与任务观察处理，不安装额外的命令观察 Hook。",65);
 item(L"STATIC",L"原生命令仲裁：等待对局",20,605,9192,0,44);next(44);
 toggle(9198,L"精确原生战斗查询（实验）",extra.nativeCombatQueries);next();
 note(L"使用游戏原生查询选择武器、检查射程和空中状态，供移动攻击、防空与飞机分配等功能使用。关闭时由工具箱读取字段计算。",85);
@@ -406,7 +433,7 @@ activeFoldGroup=9613;
 item(L"STATIC",L"高危 · 全图 CRC 原值镜像：关闭",20,605,9197,0,60);next(60);
 activeFoldGroup=0;
 toggle(9187,L"高危：保留事件所属方",extra.networkHousePreserve,20,455);button(9614,L"展开设置",500,125);next();
-note(L"保留跨玩家操控事件的所属方信息，用于联机原生判定模式和原生变卖光标。与硬件控制、Master 模式互斥；切回原生判定模式后按已保存的开关恢复。",65);
+note(L"保留跨玩家操控事件的所属方信息，用于联机原生判定模式和原生变卖鼠标指针。与硬件控制、Master 模式互斥；切回原生判定模式后按已保存的开关恢复。",65);
 activeFoldGroup=9614;
 item(L"STATIC",L"事件所属方保留：关闭",20,605,9188,0,44);next(44);
 activeFoldGroup=0;
@@ -420,12 +447,12 @@ label(L"自毁快捷键（默认不绑定）",20,306);key(9254,extra.destructSel
 note(L"必须使用独立快捷键；不允许与其他动作共享，即使已开启“执行所有匹配功能”。忙碌、失焦、聊天或超时后须重新按键。",44);
 item(L"STATIC",L"",20,605,9186,0,52);pageControls.back().feedbackHidden=true;next(52);
 
-toggle(9189,L"高危：原生变卖光标允许对手建筑",extra.nativeSellCursor);next();
-note(L"启用后请自行点击游戏原版 $ 变卖按钮，再指向对手建筑。只放宽所属方资格，仍检查建筑能否出售；单机电脑建筑调用原版 Sell 接收器；其余沿用原版构造入队。联机电脑建筑不生效，原生光标仍需所属方保留已启用；与下面的特殊键鼠入口独立。",65);
-item(L"STATIC",L"原生变卖光标：关闭",20,605,9190,0,44);next(44);
+toggle(9189,L"高危：原生变卖鼠标指针允许对手建筑",extra.nativeSellCursor);next();
+note(L"启用后请自行点击游戏原版 $ 变卖按钮，再指向对手建筑。只放宽所属方资格，仍检查建筑能否出售；单机电脑建筑调用原版 Sell 接收器；其余沿用原版构造入队。联机电脑建筑不生效，原生鼠标指针仍需所属方保留已启用；与下面的特殊键鼠入口独立。",65);
+item(L"STATIC",L"原生变卖鼠标指针：关闭",20,605,9190,0,44);next(44);
 extraControls[SellEnemyEnabled]=toggle(722,L"快捷键变卖对手建筑（直接组包，暂不可用）",false);EnableWindow(extraControls[SellEnemyEnabled],FALSE);next();
 item(L"STATIC",L"快捷键变卖：暂不可用",20,605,9540,0,44);next(44);
-note(L"直接组包入口已停用，旧配置也不会启用。原生变卖光标仍使用上方的独立开关。",65);
+note(L"直接组包入口已停用，旧配置也不会启用。原生变卖鼠标指针仍使用上方的独立开关。",65);
 
 toggle(788,L"优先执行增强指令",extra.overrideNative);next();
 note(L"用于增强操作与普通地面命令冲突的情况；仅对支持的鼠标操作生效。",44);

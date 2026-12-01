@@ -8,7 +8,8 @@
 #include <unordered_map>
 
 namespace worldframe {
-constexpr uint32_t Magic=0x57465231u,TransportVersion=3,DataMagic=0x57464433u;
+constexpr uint32_t Magic=0x57465231u,TransportVersion=7,DataMagic=0x57464437u;
+constexpr size_t DisplayPageLimit=2048;
 struct DataRef {uint32_t capacity=0,allocation=0;};
 struct Slot {
  volatile LONG seq=0;uint32_t count=0;Key key{};Counters counters{};
@@ -22,6 +23,14 @@ struct Channel {
  volatile LONG demandSeq=0;uint32_t demandCount=0,demandRevision=0;
  volatile uint32_t publishFailures=0,publishError=0,publishSystemError=0;
  uint32_t demands[MaxPages];Slot slots[2];
+ // Independently leased display capture profile. Never included in command demandMask.
+ volatile uint32_t displayDemandMask=0;
+ volatile LONG displayActive=-1;Slot displaySlots[2];
+ volatile LONG displayRequestSeq=0;Key displayRequestWorld{};uint32_t displayRequestCount=0;
+ uint32_t displayRequests[DisplayPageLimit];
+ // Single display producer announces an in-flight observation. Host never
+ // waits for this producer and may fall back once this bounded lease expires.
+ volatile LONG displayCaptureSeq=0;Key displayCapture{};
 };
 // The 32-bit game maps only this small control object until a real publication
 // needs payload storage. Each payload buffer grows geometrically and is reused
@@ -41,15 +50,15 @@ inline uint32_t dataBytes(uint32_t capacity){return dataCapacity(capacity)?uint3
 inline bool sameData(const DataRef&a,const DataRef&b){return a.capacity==b.capacity&&a.allocation==b.allocation;}
 inline void appendNumber(wchar_t*out,size_t&i,uint32_t n){wchar_t digits[10];unsigned at=0;do{digits[at++]=wchar_t(L'0'+n%10);n/=10;}while(n);while(at)out[i++]=digits[--at];}
 inline void name(wchar_t*out,uint32_t pid,uint32_t owner){
- const wchar_t*prefix=L"Local\\RA2WorldFrame_v003_";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldFrame_v007_";size_t i=0;while(*prefix)out[i++]=*prefix++;
  appendNumber(out,i,pid);out[i++]=L'_';appendNumber(out,i,owner);out[i]=0;
 }
 inline void notificationName(wchar_t*out,uint32_t pid,uint32_t owner,uint64_t connection){
- const wchar_t*prefix=L"Local\\RA2WorldReady_v002";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldReady_v007";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{pid,owner,uint32_t(connection),uint32_t(connection>>32)}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline void dataName(wchar_t*out,const Key&key,uint32_t slot,uint32_t allocation){
- const wchar_t*prefix=L"Local\\RA2WorldData_v003";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldData_v007";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{key.pid,key.owner,key.generationLow,key.generationHigh,key.connectionLow,key.connectionHigh,slot,allocation}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline bool valid(const Channel*c,uint32_t pid,uint32_t owner){return c&&c->magic==Magic&&c->version==TransportVersion&&c->bytes==sizeof(Channel)&&c->pid==pid&&c->owner==owner;}
@@ -114,9 +123,14 @@ class Client {
  std::shared_ptr<SnapshotPool> copies_;
  std::array<DataView,2>data_;DataRef copiedData_{};LONG copiedSlot_=-1;
  uint64_t generation_=0;
+ // Display imports never displace the immutable command token or mappings.
+ Token displayLatest_;std::array<DataView,2>displayData_;std::shared_ptr<SnapshotPool>displayCopies_;
+ DataRef displayCopiedData_{};LONG displayCopiedSlot_=-1;
+ std::unordered_map<uint32_t,uint32_t> displayWanted_;Key displayRequestWorld_{};uint32_t displayPrunedAt_=0;
  struct Lease {
-  std::array<uint32_t,6>ticks{};uint32_t used=0;
+  std::array<uint32_t,7>ticks{};uint32_t used=0;
   uint32_t displayAt=0,controlAt=0;
+  std::array<uint32_t,14>displayTicks{};uint32_t displayUsed=0;
   bool everDisplay=false,everControl=false;
  };std::unordered_map<uintptr_t,Lease>leases_;
  std::unordered_map<uint32_t,uint32_t> wanted_;uint32_t publishedAt_=0,prunedAt_=0;
@@ -150,17 +164,23 @@ class Client {
   // Renewals only postpone an expiry. Until the earliest possible expiry,
   // an unchanged set of requested bits cannot change the aggregate mask.
   if(!demandDirty_&&uint32_t(now-demandCheckedAt_)<demandAfter_)return;
-  uint32_t combined=0,next=251;bool displayActive=false,controlActive=false;
+  uint32_t combined=0,displayCombined=0,next=251;
+  bool displayActive=false,controlActive=false;
   for(auto it=leases_.begin();it!=leases_.end();){uint32_t mask=0;
-   for(unsigned bit=0;bit<6;++bit)if(it->second.used&(1u<<bit)){
+   for(unsigned bit=0;bit<it->second.ticks.size();++bit)if(it->second.used&(1u<<bit)){
     const uint32_t age=uint32_t(now-it->second.ticks[bit]);
     if(age<=250){mask|=1u<<bit;next=std::min(next,251-age);}
    }
    if(!mask)it=leases_.erase(it);
    else{
-    combined|=mask;const auto&lease=it->second;
+    combined|=mask;
+    const auto&lease=it->second;
     if(lease.everDisplay&&uint32_t(now-lease.displayAt)<=250){
      displayActive=true;next=std::min(next,251-uint32_t(now-lease.displayAt));
+     for(unsigned bit=0;bit<lease.displayTicks.size();++bit)if(lease.displayUsed&(1u<<bit)){
+      const uint32_t age=uint32_t(now-lease.displayTicks[bit]);
+      if(age<=250){displayCombined|=1u<<bit;next=std::min(next,251-age);}
+     }
     }
     if(lease.everControl&&uint32_t(now-lease.controlAt)<=250){
      controlActive=true;next=std::min(next,251-uint32_t(now-lease.controlAt));
@@ -168,10 +188,25 @@ class Client {
     ++it;
    }
   }
-  // A single live command reader disables the fast display-only path.
+  // Display-only demand is intentionally independent of Runtime command demand;
+  // Runtime publishes a zero-page boundary and Host VisualCache owns the graph.
   channel_->demandMask=combined|
     ((combined==Base&&displayActive&&!controlActive)?HostDisplayOnly:0u);
+  channel_->displayDemandMask=displayCombined;
   demandCheckedAt_=now;demandAfter_=next;demandDirty_=false;
+ }
+ bool pruneDisplayRequests(uint32_t now){
+  if(displayWanted_.empty()||uint32_t(now-displayPrunedAt_)<100)return false;
+  displayPrunedAt_=now;bool changed=false;
+  for(auto it=displayWanted_.begin();it!=displayWanted_.end();)
+   if(uint32_t(now-it->second)>250){it=displayWanted_.erase(it);changed=true;}else ++it;
+  return changed;
+ }
+ void publishDisplayRequests(){
+  InterlockedIncrement(&channel_->displayRequestSeq);
+  channel_->displayRequestWorld=displayRequestWorld_;uint32_t count=0;
+  for(const auto&entry:displayWanted_)channel_->displayRequests[count++]=entry.first;
+  channel_->displayRequestCount=count;MemoryBarrier();InterlockedIncrement(&channel_->displayRequestSeq);
  }
  void heartbeat(uint32_t now){
   channel_->heartbeat=now;refreshDemand(now);
@@ -179,37 +214,43 @@ class Client {
   // Idle sweeps are bounded; successful request() calls renew individual pages.
   if(wantedDirty_||!havePruned_||uint32_t(now-prunedAt_)>250)pruneRequests(now);
   publishRequests(now);
+  // A surviving reader must not keep retired display dependencies alive.
+  if(pruneDisplayRequests(now))publishDisplayRequests();
  }
  bool open(){
   if(channel_)return valid(channel_,pid_,owner_)&&connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32));wchar_t path[100];name(path,pid_,owner_);
   mapping_=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,DWORD(sizeof(Channel)),path);
   if(!mapping_)return false;const bool created=GetLastError()!=ERROR_ALREADY_EXISTS;
   channel_=static_cast<Channel*>(MapViewOfFile(mapping_,FILE_MAP_ALL_ACCESS,0,0,sizeof(Channel)));
-  if(channel_&&created){channel_->active=-1;channel_->version=TransportVersion;channel_->bytes=sizeof(Channel);channel_->pid=pid_;channel_->owner=owner_;MemoryBarrier();channel_->magic=Magic;}
+  if(channel_&&created){channel_->active=-1;channel_->displayActive=-1;channel_->version=TransportVersion;channel_->bytes=sizeof(Channel);channel_->pid=pid_;channel_->owner=owner_;MemoryBarrier();channel_->magic=Magic;}
   if(!valid(channel_,pid_,owner_)){close();return false;}
   if(created||channel_->connectionLow!=uint32_t(generation_)||channel_->connectionHigh!=uint32_t(generation_>>32)){
-   InterlockedIncrement(&channel_->connectionSeq);InterlockedExchange(&channel_->active,-1);
+   InterlockedIncrement(&channel_->connectionSeq);InterlockedExchange(&channel_->active,-1);InterlockedExchange(&channel_->displayActive,-1);
    channel_->connectionLow=uint32_t(generation_);channel_->connectionHigh=uint32_t(generation_>>32);
-   channel_->demandCount=0;channel_->demandRevision=0;channel_->demandMask=0;
+   channel_->demandCount=0;channel_->demandRevision=0;channel_->demandMask=0;channel_->displayDemandMask=0;
    MemoryBarrier();InterlockedIncrement(&channel_->connectionSeq);
   }
   // A fresh Client may reopen a control mapping still owned by Server after
   // the last local reader closed. Its predecessor's demands are not its own.
   InterlockedIncrement(&channel_->demandSeq);channel_->demandCount=0;++channel_->demandRevision;
-  MemoryBarrier();InterlockedIncrement(&channel_->demandSeq);channel_->demandMask=0;
+  MemoryBarrier();InterlockedIncrement(&channel_->demandSeq);channel_->demandMask=0;channel_->displayDemandMask=0;
+  InterlockedIncrement(&channel_->displayRequestSeq);channel_->displayRequestCount=0;channel_->displayRequestWorld={};MemoryBarrier();InterlockedIncrement(&channel_->displayRequestSeq);
   wantedDirty_=!wanted_.empty();havePublished_=havePruned_=false;expiryAfter_=0;demandDirty_=true;demandAfter_=0;return true;
  }
  void clearCopy(){latest_.reset();if(copies_)copies_->clear();copies_.reset();copiedSerial_=0;copiedSlot_=-1;copiedData_={};for(auto&view:data_)view.close();}
- void close(){clearCopy();notification_.reset();if(channel_)UnmapViewOfFile(channel_);channel_=nullptr;if(mapping_)CloseHandle(mapping_);mapping_=nullptr;}
+ void clearDisplayCopy(){displayLatest_.reset();if(displayCopies_)displayCopies_->clear();displayCopies_.reset();displayCopiedSlot_=-1;displayCopiedData_={};for(auto&view:displayData_)view.close();}
+ void close(){clearCopy();clearDisplayCopy();notification_.reset();if(channel_)UnmapViewOfFile(channel_);channel_=nullptr;if(mapping_)CloseHandle(mapping_);mapping_=nullptr;}
  bool acceptsObserved(const Token&token,uint32_t now)const{
   if(!token||!valid(channel_,pid_,owner_))return false;
   for(unsigned retry=0;retry<2;++retry){
-   const LONG active=channel_->active,seq=channel_->observationSeq;if(active<0||active>1)return false;if(seq&1)continue;
+   const bool display=displayGraphSource(token->key);
+   const volatile LONG&activeSlot=display?channel_->displayActive:channel_->active;
+   const LONG active=activeSlot,seq=channel_->observationSeq;if(active<0||active>1)return false;if(seq&1)continue;
    MemoryBarrier();const Key observed=channel_->observed;const uint32_t tick=channel_->observedTick;MemoryBarrier();
-   if(seq!=channel_->observationSeq||active!=channel_->active)continue;
+   if(seq!=channel_->observationSeq||active!=activeSlot)continue;
    return connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32))&&tick&&uint32_t(now-tick)<=1000&&token->key.sameWorld(observed)&&
     token->key.connectionLow==uint32_t(generation_)&&token->key.connectionHigh==uint32_t(generation_>>32)&&
-    token->key.frame<=observed.frame&&(uint32_t(now-token->key.tick)<=500||token->key.frame==observed.frame);
+    token->key.frame<=observed.frame&&(display?uint32_t(now-token->key.tick)<=150:(uint32_t(now-token->key.tick)<=500||token->key.frame==observed.frame));
   }return false;
  }
 public:
@@ -232,6 +273,14 @@ public:
  // must never be hidden merely because a retained token has the same serial.
  bool unchanged(const Token&token,uint32_t now){
   std::lock_guard<std::mutex>lock(mutex_);
+  if(token&&displayGraphSource(token->key)){
+   if(token!=displayLatest_||!valid(channel_,pid_,owner_))return false;
+   const LONG active=channel_->displayActive;if(active<0||active>1||active!=displayCopiedSlot_)return false;
+   const auto&s=channel_->displaySlots[active];const LONG seq=s.seq;if(seq&1)return false;
+   MemoryBarrier();const Key key=s.key;const DataRef ref=s.data;MemoryBarrier();
+   return seq==s.seq&&active==channel_->displayActive&&!std::memcmp(&key,&token->key,sizeof key)&&
+    sameData(ref,displayCopiedData_)&&acceptsObserved(token,now);
+  }
   if(!token||token!=latest_||!valid(channel_,pid_,owner_)||!connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32)))return false;
   const LONG active=channel_->active;if(active<0||active>1||active!=copiedSlot_)return false;
   const auto&s=channel_->slots[active];const LONG seq=s.seq,observedSeq=channel_->observationSeq;if((seq|observedSeq)&1)return false;
@@ -270,29 +319,99 @@ public:
   // headers/imports still reject above. Never advance its tick or serial.
   return latest_&&(!match||latest_->key.match==match)&&acceptsObserved(latest_,now)?latest_:Token{};
  }
+ // A display snapshot has its own slots and freshness limit. A profile
+ // miss returns no token without changing the command reader's ownership.
+ Token acquireDisplay(uint32_t match,uint32_t demand){
+  if(!visualDemand(demand))return {};
+  std::lock_guard<std::mutex>lock(mutex_);if(!open())return {};
+  const uint32_t now=GetTickCount();heartbeat(now);
+  for(unsigned retry=0;retry<2;++retry){
+   const LONG active=channel_->displayActive;if(active<0||active>1){clearDisplayCopy();return {};}
+   const auto&s=channel_->displaySlots[active];const LONG seq=s.seq;if(seq&1)continue;
+   MemoryBarrier();const Key key=s.key;const uint32_t count=s.count;const DataRef ref=s.data;const Counters stats=s.counters;
+   MemoryBarrier();if(seq!=s.seq||active!=channel_->displayActive)continue;
+   if(!displayGraphCovers(key,demand)||key.pid!=pid_||key.owner!=owner_||!key.match||key.frame<0||
+      (match&&key.match!=match)||!count||count>MaxPages||!dataCapacity(ref.capacity)||count>ref.capacity||!ref.allocation||
+      key.connectionLow!=uint32_t(generation_)||key.connectionHigh!=uint32_t(generation_>>32)||uint32_t(now-key.tick)>150)return {};
+   if(displayLatest_&&displayCopiedSlot_==active&&sameData(displayCopiedData_,ref)&&
+      !std::memcmp(&displayLatest_->key,&key,sizeof key)&&displayLatest_->pages.size()==count){
+    if(seq==s.seq&&active==channel_->displayActive&&acceptsObserved(displayLatest_,now))return displayLatest_;
+    continue;
+   }
+   if(!displayData_[active].open(key,uint32_t(active)+2,ref))return {};
+   if(!displayCopies_)displayCopies_=std::make_shared<SnapshotPool>();
+   auto next=SnapshotPool::acquire(displayCopies_);const bool ok=next->import(key,stats,displayData_[active].pages(),count);
+   MemoryBarrier();if(seq!=s.seq||active!=channel_->displayActive)continue;
+   if(!ok||!acceptsObserved(next,now))return {};
+   next->visualFrame=key.frame;next->visualTick=key.tick;next->visualSerial=key.serial;
+   displayLatest_=std::move(next);displayCopiedSlot_=active;displayCopiedData_=ref;return displayLatest_;
+  }
+  return displayLatest_&&(!match||displayLatest_->key.match==match)&&displayGraphCovers(displayLatest_->key,demand)&&acceptsObserved(displayLatest_,now)?displayLatest_:Token{};
+ }
+ bool displayCapturePending(uint32_t match,uint32_t demand){
+  if(!visualDemand(demand))return false;
+  std::lock_guard<std::mutex>lock(mutex_);if(!open())return false;
+  const uint32_t now=GetTickCount();
+  const LONG seq=channel_->displayCaptureSeq,observedSeq=channel_->observationSeq;
+  if((seq|observedSeq)&1)return false;
+  MemoryBarrier();const Key capture=channel_->displayCapture,observed=channel_->observed;
+  const uint32_t observedTick=channel_->observedTick;MemoryBarrier();
+  return seq==channel_->displayCaptureSeq&&observedSeq==channel_->observationSeq&&
+   capture.match&&(!match||capture.match==match)&&capture.sameWorld(observed)&&
+   capture.frame<=observed.frame&&observedTick&&uint32_t(now-observedTick)<=250&&
+   uint32_t(now-capture.tick)<=150&&displayGraphCovers(capture,demand)&&
+   connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32));
+ }
  bool accepts(const Token&token){
   std::lock_guard<std::mutex>lock(mutex_);const auto source=authoritative(token);return source&&open()&&acceptsObserved(source,GetTickCount());
  }
  template<class Live>Token visual(const Token&source,uint32_t demand,Live live){
   std::lock_guard<std::mutex>lock(visualMutex_);return visuals_.acquire(source,demand,GetTickCount(),live);
  }
- void requestVisual(const std::vector<uint32_t>&pages,bool retry){
-  std::lock_guard<std::mutex>lock(visualMutex_);visuals_.request(pages,GetTickCount(),retry);
+ // Diagnostics never wait for another Host task's capture.
+ bool tryVisualStatistics(VisualCache::Statistics&out){
+  std::unique_lock<std::mutex>lock(visualMutex_,std::try_to_lock);
+  if(!lock.owns_lock())return false;
+  out=visuals_.statistics;return true;
+ }
+ void requestVisual(const std::vector<uint32_t>&pages,bool retry,const Token&reported={}){
+  std::lock_guard<std::mutex>lock(visualMutex_);visuals_.request(pages,GetTickCount(),retry,reported);
+ }
+ // Retain only dependencies not covered by the default graph, plus
+ // already leased pages which a live reader still consumes. No display
+ // request can enlarge the command page set or its revision.
+ void requestDisplay(const std::vector<uint32_t>&pages,const Token&reported){
+  std::lock_guard<std::mutex>lock(mutex_);const uint32_t now=GetTickCount();
+  if(!reported||!displayGraphSource(reported->key)||!open()||!acceptsObserved(reported,now))return;
+  bool changed=false;
+  if(!displayRequestWorld_.sameWorld(reported->key)){
+   displayWanted_.clear();displayRequestWorld_=reported->key;changed=true;
+  }
+  changed=pruneDisplayRequests(now)||changed;
+  for(uint32_t page:pages)if(!(page&4095u)&&range(page,PageSize)){
+   auto found=displayWanted_.find(page);if(found!=displayWanted_.end()){found->second=now;continue;}
+   const auto*covered=reported->find(page);
+   if((!covered||!covered->full)&&displayWanted_.size()<DisplayPageLimit){displayWanted_.emplace(page,now);changed=true;}
+  }
+  if(changed)publishDisplayRequests();
  }
  void subscribe(uintptr_t reader,uint32_t demand){
   const bool display=visualDemand(demand);
+  const uint32_t displayProfile=display?canonicalHostDemand(demand):0;
   demand=runtimeDemand(demand);
   std::lock_guard<std::mutex>lock(mutex_);if(!open())return;const uint32_t now=GetTickCount();
   if((demand|Base)&~uint32_t(channel_->demandMask))demandDirty_=true;
+  auto&lease=leases_[reader];lease.used|=demand|Base;
+  for(unsigned bit=0;bit<lease.ticks.size();++bit)if((demand|Base)&(1u<<bit))lease.ticks[bit]=now;
   // A previously active command lease may have aged out while its reader
   // continued subscribing display data. Resuming command mode must revoke
   // HostDisplayOnly IMMEDIATELY, even when everControl was already true.
   if(!display&&(channel_->demandMask&HostDisplayOnly))demandDirty_=true;
-  auto&lease=leases_[reader];lease.used|=demand|Base;
-  for(unsigned bit=0;bit<6;++bit)if((demand|Base)&(1u<<bit))lease.ticks[bit]=now;
   if(display){
-   if(!lease.everDisplay)demandDirty_=true;
+   if(!lease.everDisplay||(displayProfile&~uint32_t(channel_->displayDemandMask)))demandDirty_=true;
    lease.everDisplay=true;lease.displayAt=now;
+   lease.displayUsed|=displayProfile;
+   for(unsigned bit=0;bit<lease.displayTicks.size();++bit)if(displayProfile&(1u<<bit))lease.displayTicks[bit]=now;
   }else{
    if(!lease.everControl)demandDirty_=true;
    lease.everControl=true;lease.controlAt=now;
@@ -324,19 +443,19 @@ inline std::shared_ptr<Client>acquireClient(uint32_t pid,uint64_t generation){
 
 class Server {
 public:
- enum class Role {Control,PublicationOnly};
+ enum class Role {Control,PublicationOnly,DisplayPublicationOnly};
 private:
  Role role_=Role::Control;
  HANDLE mapping_=nullptr;Channel*channel_=nullptr;uint32_t owner_=0,openAt_=0;
  HANDLE notification_=nullptr;uint32_t notificationAttempt_=0;bool notificationTried_=false;
  std::array<DataView,2>data_;
- std::vector<uint32_t>requests_;uint32_t requestRevision_=0;
+ std::vector<uint32_t>requests_,requestScratch_;uint32_t requestRevision_=0;
  uint64_t connection_=0;
  bool clientAlive(uint32_t now)const{return channel_&&connectionMatches(channel_,uint32_t(connection_),uint32_t(connection_>>32))&&uint32_t(now-channel_->heartbeat)<=1000;}
  bool needed(uint32_t now){
   if(clientAlive(now))return true;
   requests_.clear();requestRevision_=0;
-  if(channel_&&connectionMatches(channel_,uint32_t(connection_),uint32_t(connection_>>32))&&channel_->active>=0)retire();
+  if(channel_&&connectionMatches(channel_,uint32_t(connection_),uint32_t(connection_>>32))&&(channel_->active>=0||channel_->displayActive>=0))retire();
   return false;
  }
  void closeNotification(){if(notification_)CloseHandle(notification_);notification_=nullptr;notificationTried_=false;}
@@ -369,45 +488,124 @@ public:
   const LONG seq=channel_->demandSeq;if(seq&1)return requests_;MemoryBarrier();
   const uint32_t count=channel_->demandCount,revision=channel_->demandRevision;
   if(revision==requestRevision_||count>MaxPages)return requests_;
-  std::vector<uint32_t>next(count);if(count)std::memcpy(next.data(),channel_->demands,size_t(count)*4);
+  // Reuse the previous accepted buffer as staging on the next revision.
+  // A torn/invalid descriptor must never modify the accepted request list.
+  requestScratch_.resize(count);if(count)std::memcpy(requestScratch_.data(),channel_->demands,size_t(count)*4);
   MemoryBarrier();if(seq!=channel_->demandSeq)return requests_;
-  for(uint32_t page:next)if((page&4095u)||!range(page,PageSize))return requests_;
-  requests_=std::move(next);requestRevision_=revision;return requests_;
+  for(uint32_t page:requestScratch_)if((page&4095u)||!range(page,PageSize))return requests_;
+  requests_.swap(requestScratch_);requestRevision_=revision;return requests_;
  }
  uint32_t demandRevision()const{return requestRevision_;}
+ // A paused world can receive a new page request while its last exact
+ // sample is still usable. Check the descriptor without importing its pages.
+ uint32_t requestedRevision()const{
+  if(!channel_)return requestRevision_;
+  const LONG seq=channel_->demandSeq;if(seq&1)return requestRevision_;
+  MemoryBarrier();const uint32_t revision=channel_->demandRevision;MemoryBarrier();
+  return seq==channel_->demandSeq?revision:requestRevision_;
+ }
+ bool hasPublication()const{const LONG active=channel_?channel_->active:-1;return active>=0&&active<2;}
  uint32_t demandMask()const{return clientAlive(GetTickCount())?uint32_t(channel_->demandMask):0;}
+ uint32_t displayDemandMask()const{return clientAlive(GetTickCount())?uint32_t(channel_->displayDemandMask):0;}
  uint64_t connection()const{return connection_;}
+ // The display thread reads only the latest game-owned identity descriptor.
+ // Refresh request time from the observation heartbeat, not the old
+ // publication's tick. The capture records its own actual sample time.
+ // Worker-owned destination; a torn request or a different world must
+ // not import old addresses into this display capture.
+ struct DisplayRequestCursor {
+  Key world{};LONG seq=0;bool valid=false;
+ };
+ bool readDisplayRequests(const Key&world,std::vector<uint32_t>&out,DisplayRequestCursor*cursor=nullptr)const{
+  const auto reject=[&]{out.clear();if(cursor)cursor->valid=false;return false;};
+  if(!channel_||!clientAlive(GetTickCount()))return reject();
+  const LONG seq=channel_->displayRequestSeq;if(seq&1)return reject();
+  MemoryBarrier();const auto key=channel_->displayRequestWorld;const uint32_t count=channel_->displayRequestCount;
+  if(count>DisplayPageLimit||!key.sameWorld(world))return reject();
+  // A stable descriptor already copied and validated by this worker does
+  // not need another list traversal. Never reuse across a world/epoch
+  // change, a torn descriptor or a failed validation.
+  const bool reuse=cursor&&cursor->valid&&cursor->seq==seq&&
+   cursor->world.sameWorld(world)&&out.size()==count;
+  if(!reuse){out.resize(count);if(count)std::memcpy(out.data(),channel_->displayRequests,size_t(count)*4);}
+  MemoryBarrier();if(seq!=channel_->displayRequestSeq||!connectionMatches(channel_,world.connectionLow,world.connectionHigh))return reject();
+  if(!reuse){
+   for(uint32_t p:out)if((p&4095u)||!range(p,PageSize))return reject();
+   if(cursor){cursor->world=world;cursor->seq=seq;cursor->valid=true;}
+  }
+  return true;
+ }
+ // Announce only an actual capture attempt, not an idle worker heartbeat.
+ // A failed attempt clears its lease so the legacy display producer can recover.
+ void announceDisplayCapture(Key key,uint32_t profile){
+  if(role_!=Role::DisplayPublicationOnly||!clientAlive(GetTickCount())||
+     !profile||!observes(key)||!connectionMatches(channel_,key.connectionLow,key.connectionHigh))return;
+  key.tick=GetTickCount();key.demand=DisplayGraphKeyBit|ObservationOnlyKeyBit|(profile|Base);
+  InterlockedIncrement(&channel_->displayCaptureSeq);channel_->displayCapture=key;
+  MemoryBarrier();InterlockedIncrement(&channel_->displayCaptureSeq);
+ }
+ void clearDisplayCapture(){
+  if(role_!=Role::DisplayPublicationOnly||!channel_||
+     !connectionMatches(channel_,uint32_t(connection_),uint32_t(connection_>>32)))return;
+  InterlockedIncrement(&channel_->displayCaptureSeq);channel_->displayCapture={};
+  MemoryBarrier();InterlockedIncrement(&channel_->displayCaptureSeq);
+ }
+ bool observedBoundary(Key&out,uint32_t now)const{
+  if(!clientAlive(now))return false;
+  const LONG seq=channel_->observationSeq;if(seq&1)return false;
+  MemoryBarrier();const Key key=channel_->observed;const uint32_t tick=channel_->observedTick;MemoryBarrier();
+  if(seq!=channel_->observationSeq||!tick||uint32_t(now-tick)>250||
+     key.pid!=GetCurrentProcessId()||key.owner!=owner_||!key.match||key.frame<0||
+     key.connectionLow!=uint32_t(connection_)||key.connectionHigh!=uint32_t(connection_>>32)||
+     !connectionMatches(channel_,key.connectionLow,key.connectionHigh))return false;
+  out=key;out.tick=tick;return true;
+ }
  bool observes(const Key&key)const{
   if(!channel_)return false;const LONG seq=channel_->observationSeq;if(seq&1)return false;MemoryBarrier();
   const Key observed=channel_->observed;const uint32_t tick=channel_->observedTick;MemoryBarrier();
   return seq==channel_->observationSeq&&tick&&uint32_t(GetTickCount()-tick)<=1000&&key.sameWorld(observed)&&key.frame<=observed.frame;
  }
- void observe(const Key&key){if(role_!=Role::Control||!needed(GetTickCount()))return;InterlockedIncrement(&channel_->observationSeq);channel_->observed=key;channel_->observedTick=GetTickCount();MemoryBarrier();InterlockedIncrement(&channel_->observationSeq);}
+ void observe(const Key&key,bool coalesceDisplayBoundary=false){
+  const uint32_t now=GetTickCount();if(role_!=Role::Control||!needed(now))return;
+  // Passive display metadata needs a heartbeat, not a new write on every
+  // high-refresh callback. World/frame changes and retired slots bypass this.
+  if(coalesceDisplayBoundary&&hasPublication()&&channel_->observedTick&&
+     !(channel_->observationSeq&1)&&channel_->observed.sameFrame(key)&&
+     uint32_t(now-channel_->observedTick)<16)return;
+  InterlockedIncrement(&channel_->observationSeq);channel_->observed=key;channel_->observedTick=now;MemoryBarrier();InterlockedIncrement(&channel_->observationSeq);
+ }
  template<class Frame>bool published(const Frame&frame)const{
   if(!channel_||!connectionMatches(channel_,frame.key.connectionLow,frame.key.connectionHigh))return false;
-  const LONG active=channel_->active;if(active<0||active>1)return false;const auto&slot=channel_->slots[active];const LONG seq=slot.seq;if(seq&1)return false;
+  const bool display=role_==Role::DisplayPublicationOnly;if(display!=displayGraphSource(frame.key))return false;
+  const volatile LONG&activeSlot=display?channel_->displayActive:channel_->active;
+  const LONG active=activeSlot;if(active<0||active>1)return false;const auto&slot=display?channel_->displaySlots[active]:channel_->slots[active];const LONG seq=slot.seq;if(seq&1)return false;
   MemoryBarrier();const bool same=slot.count==frame.pages.size()&&!std::memcmp(&slot.key,&frame.key,sizeof(Key));MemoryBarrier();
-  return same&&seq==slot.seq&&active==channel_->active&&connectionMatches(channel_,frame.key.connectionLow,frame.key.connectionHigh);
+  return same&&seq==slot.seq&&active==activeSlot&&connectionMatches(channel_,frame.key.connectionLow,frame.key.connectionHigh);
  }
  template<class Frame>bool publish(const Frame&frame){return publish(frame,[]{return true;});}
  template<class Frame,class Current>bool publish(const Frame&frame,Current current){
   if(!current())return false;
   if(!needed(GetTickCount()))return false;
-  if(frame.controlSource){failed(PublishError::Identity);return false;}
+  const bool display=role_==Role::DisplayPublicationOnly;
+  if(frame.controlSource||display!=displayGraphSource(frame.key)){failed(PublishError::Identity);return false;}
+  if(display&&(!observationOnlySource(frame.key)||boundaryOnlySource(frame.key)||!frame.pages.size()||!displayDemandMask()||!observes(frame.key)))return false;
   if(!frame.sealed()||frame.overflow()||frame.pages.size()>MaxPages){failed(PublishError::Capacity);return false;}
   if(frame.key.pid!=GetCurrentProcessId()||frame.key.owner!=owner_||!connectionMatches(channel_,frame.key.connectionLow,frame.key.connectionHigh)){failed(PublishError::Identity);return false;}
   // Same-frame wakeups may need to recover an expired transport, but an
   // already exported immutable sample must never be recopied on each wake.
-  const LONG active=channel_->active;
-  if(active>=0&&active<2){const auto&current=channel_->slots[active];
+  volatile LONG&activeSlot=display?channel_->displayActive:channel_->active;
+  auto*slots=display?channel_->displaySlots:channel_->slots;
+  const uint32_t slotOffset=display?2:0;
+  const LONG active=activeSlot;
+  if(active>=0&&active<2){const auto&current=slots[active];
    if(!(current.seq&1)&&current.count==frame.pages.size()&&!std::memcmp(&current.key,&frame.key,sizeof(Key))&&
-      (current.count?data_[active].matches(frame.key,uint32_t(active),current.data):(!current.data.capacity&&!current.data.allocation)))return true;
+      (current.count?data_[active].matches(frame.key,uint32_t(active)+slotOffset,current.data):(!current.data.capacity&&!current.data.allocation)))return true;
   }
-  const LONG slot=channel_->active==0?1:0;auto&out=channel_->slots[slot];
+  const LONG slot=activeSlot==0?1:0;auto&out=slots[slot];
   const uint32_t count=uint32_t(frame.pages.size());DataView next;bool replace=false;
   if(count){
-   const DataRef current=data_[slot].ref();replace=current.capacity<count||!data_[slot].matches(frame.key,uint32_t(slot),current);
-   if(replace){const auto error=next.create(frame.key,uint32_t(slot),grownCapacity(count));if(error!=PublishError::None){failed(error);return false;}}
+   const DataRef current=data_[slot].ref();replace=current.capacity<count||!data_[slot].matches(frame.key,uint32_t(slot)+slotOffset,current);
+   if(replace){const auto error=next.create(frame.key,uint32_t(slot)+slotOffset,grownCapacity(count));if(error!=PublishError::None){failed(error);return false;}}
   }
   // Allocation failure above leaves both the active descriptor and its pages
   // untouched. No published sample receives an invented newer timestamp.
@@ -418,9 +616,10 @@ public:
   MemoryBarrier();InterlockedIncrement(&out.seq);
   if(!current())return false;
   if(!connectionMatches(channel_,frame.key.connectionLow,frame.key.connectionHigh)){failed(PublishError::Identity);return false;}
-  channel_->publishError=uint32_t(PublishError::None);channel_->publishSystemError=0;InterlockedExchange(&channel_->active,slot);signal();return true;
+  if(display&&(!observes(frame.key)||!displayDemandMask()))return false;
+  channel_->publishError=uint32_t(PublishError::None);channel_->publishSystemError=0;InterlockedExchange(&activeSlot,slot);signal();return true;
  }
- void retire(){if(channel_&&role_==Role::Control){const LONG active=InterlockedExchange(&channel_->active,-1);InterlockedIncrement(&channel_->observationSeq);channel_->observedTick=0;MemoryBarrier();InterlockedIncrement(&channel_->observationSeq);if(active>=0)signal();}for(auto&view:data_)view.close();}
- void disconnect(){retire();close();openAt_=0;}
+ void retire(){if(channel_&&role_==Role::Control){const LONG active=InterlockedExchange(&channel_->active,-1);const LONG display=InterlockedExchange(&channel_->displayActive,-1);InterlockedIncrement(&channel_->observationSeq);channel_->observedTick=0;MemoryBarrier();InterlockedIncrement(&channel_->observationSeq);if(active>=0||display>=0)signal();}for(auto&view:data_)view.close();}
+ void disconnect(){clearDisplayCapture();retire();close();openAt_=0;}
 };
 }

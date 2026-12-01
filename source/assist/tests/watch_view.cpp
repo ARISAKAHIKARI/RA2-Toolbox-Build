@@ -14,6 +14,12 @@ int main(){
  uint32_t a=obj(carrierType,false,10,20,30),b=obj(carrierType,false,11,25,35),cargo=obj(engineerType,true,12,20,30),far=obj(carrierType,false,13,26,30),hidden=obj(carrierType,false,14,20,31);
  write(a+0x114,1);write(a+0x118,cargo);write(cargo+0x11C,a);write(hidden+0x220,1);vec(0xA8EC78,{a,b,cargo,far,hidden});vec(0xA8ECB8,{b});
  watch::Target ta{a,10},tb{b,11};assert(watch::choose(read,{}, {},true)==ta);assert(watch::choose(read,tb,ta,true)==tb);assert(!watch::choose(read,{},ta,false));
+ write(a+0x21C,local);assert(watch::choose(read,{}, {},true)==ta);
+ const uint32_t secondCargo=obj(engineerType,true,15,25,35);
+ write(b+0x114,1);write(b+0x118,secondCargo);write(secondCargo+0x11C,b);
+ assert(watch::choose(read,{},ta,true)==tb);
+ write(local+0x5788,2u);assert(watch::choose(read,{},tb,true)==ta);write(local+0x5788,0u);
+ write(b+0x114,0);write(b+0x118,0u);write(a+0x21C,enemy);
  assert(watch::manual(read)==tb);write(a+0x431,uint8_t(1));assert(watch::manual(read)==ta);write(a+0x431,uint8_t(0));
  uint32_t cells=alloc(512*512*4);write(radar::Map+0x13C,cells);write(radar::Map+0x140,512*512);
  write(radar::Map+0xF4,32);write(radar::Map+0xF8,64);write(radar::Map+0x104,32);write(radar::Map+0x108,64);
@@ -48,7 +54,7 @@ int main(){
  vec(0xA8ED28,{tileType});vec(0xA83D80,{overlayType});write(tileType+0xA4,0x30000u);write(overlayType+0xA4,0x31000u);
  write(center+0x38,0);write(center+0x11A,uint8_t(2));write(center+0x11B,uint8_t(3));write(center+0x44,0);write(center+0x11E,uint8_t(1));
  write(a+0xA4,312); // Put the focus on its level-3 terrain, not below that floor.
- write(tree,0x7F522Cu);write(tree+0x10,20u);write(tree+0x6C,100);write(tree+0x9C,20*256+128);write(tree+0xA0,30*256+128);write(tree+0xC8,treeType);write(tree+0xAC,1);vec(0xA8E988,{tree});
+ write(tree,0x7F522Cu);write(tree+0x10,20u);write(tree+0x6C,100);write(tree+0x9C,20*256+128);write(tree+0xA0,30*256+128);write(tree+0xC8,treeType);write(tree+0xAC,1);write(treeType+0x2B3,uint8_t(1));vec(0xA8E988,{tree});
  frame=watch::sample(read,ta,true);assert(frame.tiles[60].image==0x30000&&frame.tiles[60].sub==2&&frame.tiles[60].level==3&&frame.tiles[60].overlay==0x31000&&frame.tiles[60].overlayFrame==1);
  assert(frame.actors.size()==3&&std::any_of(frame.actors.begin(),frame.actors.end(),[&](const auto&a){return a.kind==4&&a.stage==1&&a.type==treeType;}));
  write(tree+0xCD,uint8_t(1));assert(watch::sample(read,ta,true).actors.size()==2);

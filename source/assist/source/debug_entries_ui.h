@@ -105,7 +105,7 @@ static void updateDebugEntries(bool force){
  if(!ui||!debugEntryChecks[0])return;
  debugentries::Snapshot sampled{};bool valid=false,catalogMismatch=false;
  if(shared&&shared->magic==Magic&&shared->version==Version&&shared->pid==pid){
-  shared->debugVisible=debugPageActive?1u:0u;
+  shared->debugVisible=(debugPageActive?featurediag::ProbeBit:0u)|(diagEnabled?featurediag::LogBit:0u);
   for(unsigned attempt=0;attempt<3;++attempt){const LONG before=InterlockedCompareExchange(&shared->debugSnapshotSeq,0,0);if(before&1)continue;
    memcpy(&sampled,&shared->debugSnapshot,sizeof sampled);MemoryBarrier();
    if(before==InterlockedCompareExchange(&shared->debugSnapshotSeq,0,0)){

@@ -7,6 +7,14 @@ namespace nativekeys {
 enum Command {Structure,Defense,Infantry,Unit,Planning,Count};
 struct Bindings {
  std::array<std::array<uint16_t,8>,Count> keys{};
+ // Planning gesture recovery only. Other hotkeys retain exact matching.
+ template<class K> static bool matchesWithExtraModifiers(uint16_t key,const K&down){
+  return key&&down[key&255]&&(!(key&0x100)||down[16])&&(!(key&0x200)||down[17])&&(!(key&0x400)||down[18]);
+ }
+ template<class K> bool heldWithExtraModifiers(Command command,const K&down)const{
+  for(auto key:keys[command])if(matchesWithExtraModifiers(key,down))return true;
+  return false;
+ }
  template<class K> bool held(Command command,const K& down)const {
   for(auto key:keys[command])if(key&&down[key&255]&&bool(down[16])==bool(key&0x100)&&bool(down[17])==bool(key&0x200)&&bool(down[18])==bool(key&0x400))return true;
   return false;

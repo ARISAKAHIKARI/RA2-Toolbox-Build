@@ -34,7 +34,7 @@ int main(){
  assert(state.complete&&sampler.idleAircraftDisplay().serial==10&&!shown(1551,true));
  f.mem.vector(0xA8E390,0x880000,{});state.liveReads=state.reads=0;
  assert(sampler.refreshAircraft(1050,11)&&state.complete&&state.reads>0&&state.liveReads==0);
- assert(sampler.idleAircraftDisplay().serial==10);sampler.commitSample();
+ assert(sampler.idleAircraftDisplay().serial==10);sampler.commitAircraftSample();
  assert(sampler.idleAircraftDisplay().serial==11&&sampler.idleAircraftCount==1&&sampler.idleAircraftIDs[0]==7&&sampler.idleAircraftTick==1050&&shown(60000,true));
  // The live array was already empty, but the derived read above used only the
  // pinned bytes. A failure must restore the last committed command cohort.

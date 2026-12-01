@@ -30,8 +30,15 @@ inline bool freshMarkers(const Frame&sample,const PublicationContext&sampled){
 }
 // A completed, validated bank crosses a thread boundary. Its usable age is
 // wall time: two game ticks can be only a few milliseconds at fast game speed.
-inline bool recentMarkers(const Frame&sample,const PublicationContext&current,uint32_t now,uint32_t maximumAge=100){
+inline bool recentMarkers(const Frame&sample,const PublicationContext&current,uint32_t now,uint32_t maximumAge=350){
  return sample.markerScanValid&&sameWorld(sample,current)&&
-  ((sample.sourceFrame&&sample.frame==current.frame)||uint32_t(now-sample.tick)<=maximumAge);
+  ((sample.sourceFrame&&sample.frame==current.frame)||
+   uint32_t(now-(sample.observationTick?sample.observationTick:sample.tick))<=maximumAge);
+}
+inline bool recoverableScene(const Frame&sample,const PublicationContext&current,uint32_t now,
+ int previousFrame,uint8_t revealOptions,bool particles,bool lasers,const worldframe::Token&source){
+ return sample.sourceFrame&&sample.frame>=previousFrame&&sample.revealOptions==revealOptions&&
+  (!source||sample.sourceFrame->key.sameWorld(source->key))&&
+  supportsEffects(sample,particles,lasers)&&recentMarkers(sample,current,now);
 }
 }}

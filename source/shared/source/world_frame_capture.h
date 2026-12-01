@@ -1,9 +1,43 @@
 #pragma once
 #include "world_frame.h"
 #include "world_frame_recovery.h"
+#include "world_frame_page_sort.h"
+#include "../../external_reader/source/catalogue_stamp.h"
 #include <limits>
 
 namespace worldframe {
+inline void stampTypeCatalogue(Snapshot& snapshot,bool isolated=false){
+ external::catalogue::Stamp stamp;
+ const auto read=[&](uint32_t address,void*out,size_t bytes){return snapshot.read(address,out,bytes);};
+ uint64_t projection=1469598103934665603ull;bool projectionComplete=true;
+ const bool stamped=snapshot.sealed()&&!snapshot.overflow()&&external::catalogue::captureVisit(read,stamp,
+  [&](uint32_t,int,const external::catalogue::TypeProbe&probe){
+   if(!isolated||!projectionComplete)return;
+   const auto type=probe.pointer;uint32_t name=0,cost=0,vtable=0;uint8_t naval=0;
+   projectionComplete=read(type,&vtable,4)&&read(type+0x60,&name,4)&&read(type+0x610,&cost,4)&&read(type+0xCCE,&naval,1);
+   auto mix=[&](uint32_t value){projection=(projection^value)*1099511628211ull;};
+   mix(vtable);mix(name);mix(cost);mix(naval);
+   if(projectionComplete&&name>=0x10000)for(unsigned n=0;n<39;++n){
+    uint16_t unit=0;if(!read(name+n*2,&unit,2)){mix(0x10000);break;}
+    mix(unit);if(!unit)break;
+   }
+  });
+ const bool complete=stamped&&projectionComplete;
+ snapshot.catalogue={complete?(isolated?stamp.hash^projection:stamp.hash):0,true,complete,isolated};
+}
+struct SceneGeometry {
+ std::array<int,6> bounds{};int width=0,height=0;bool readable=false;
+ bool same(const SceneGeometry&other)const{
+  return readable&&other.readable&&bounds==other.bounds&&width==other.width&&height==other.height;
+ }
+};
+template<class Read>SceneGeometry sceneGeometry(Read read){
+ SceneGeometry geometry;
+ geometry.readable=read(0x87F7E8+0xF4,geometry.bounds.data(),sizeof geometry.bounds)&&
+  read(0x87F7E8+0x1240,&geometry.width,sizeof geometry.width)&&
+  read(0x87F7E8+0x1244,&geometry.height,sizeof geometry.height)&&geometry.width>0&&geometry.height>0;
+ return geometry;
+}
 // Capture membership is temporary, but the game-thread allocator is shared
 // with the engine. Reusing flat buckets avoids allocating and freeing one
 // unordered_set node per object on every logic frame. Generations clear only
@@ -30,8 +64,12 @@ public:
  void clear(){size_=0;failed_=false;if(!++generation_){for(size_t i=0;i<capacity_;++i)entries_[i].generation=0;generation_=1;}}
  bool count(uint32_t address)const{return capacity_&&entries_[slot(address)].generation==generation_;}
  Insertion insert(uint32_t address){
-  if(failed_)return {false};if(capacity_&&entries_[slot(address)].generation==generation_)return {false};
-  if((!capacity_||size_>=capacity_/2)&&!grow())return {false};entries_[slot(address)]={address,generation_};++size_;return {true};
+  if(failed_)return {false};
+  size_t at=capacity_?slot(address):0;
+  if(capacity_&&entries_[at].generation==generation_)return {false};
+  // Reuse the first lookup unless a real growth changes the bucket mask.
+  if(!capacity_||size_>=capacity_/2){if(!grow())return {false};at=slot(address);}
+  entries_[at]={address,generation_};++size_;return {true};
  }
 };
 // Recently missed exact consumer field, not stale data. The acquisition
@@ -39,10 +77,21 @@ public:
 // store its last observed tick to bound the hint's lifetime.
 struct CaptureScratch {
  CaptureSet actors,types,small,houses;
- std::vector<uint32_t>queue,list,docks,warmPages;
- std::array<uint8_t,16*PageSize>pageScratch{};
+ std::vector<uint32_t>queue,list,docks,warmPages,warmSortScratch,technoRoster,blockPages;
+ Key technoKey{};uint32_t technoItems=0;int technoCount=-1;
+ // A saved roster is only a pointer LIST, never a native command grant.
+ // Match every source identity dimension before reusing its bytes.
+ const uint32_t* capturedTechnoRoster(const Key&key,uint32_t items,int count)const{
+  if(count<0||count>16384||count!=technoCount||items!=technoItems||
+     !technoKey.sameFrame(key)||technoKey.serial!=key.serial||
+     technoKey.tick!=key.tick||technoRoster.size()!=size_t(count))return nullptr;
+  return technoRoster.data();
+ }
+ // Retained worker-owned buffer: enough to read 32 contiguous actor pages
+ // with one OS call. No allocation, sort, or page scan on game callbacks.
+ std::array<uint8_t,32*PageSize>pageScratch{};
  explicit CaptureScratch(PageAllocator allocator={}):actors(allocator),types(allocator),small(allocator),houses(allocator){}
- void reset(){actors.clear();types.clear();small.clear();houses.clear();queue.clear();list.clear();docks.clear();warmPages.clear();}
+ void reset(){actors.clear();types.clear();small.clear();houses.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
  bool valid()const{return actors.valid()&&types.valid()&&small.valid()&&houses.valid();}
 };
 // These layouts are inherited from the supported YR readers, not new native
@@ -55,8 +104,32 @@ template<class Read>class CaptureGraph {
  uint32_t demand_=Base;bool failed_=false;
  bool working(){if(!failed_&&(!scratch_||!scratch_->valid())){failed_=true;++frame_.counters.overflows;}return !failed_&&!frame_.overflow();}
  template<class T>T value(uint32_t at,T fallback={}){T v{};return frame_.capture(live_,at,&v,sizeof v)?v:fallback;}
- void block(uint32_t p,size_t n){if(working()&&range(p,n))frame_.prefetch(live_,p,n);}
- void enqueue(uint32_t p){if(!working()||p<0x10000||p>=0x80000000u||scratch_->actors.count(p))return;if(scratch_->queue.size()>=65536){failed_=true;++frame_.counters.overflows;return;}scratch_->actors.insert(p);scratch_->queue.push_back(p);}
+ void block(uint32_t p,size_t n){
+  if(!working()||!range(p,n))return;
+  // Runtime graph discovery reads several contiguous pages for large records.
+  // Coalesce cold pages before the original exact-range acquisition. Failed
+  // speculative runs retain the existing individual/partial-page fallback.
+  // Limit this to small records; large map arrays retain their existing path.
+  // Host visual graphs own their missing-page acquisition. Batch large
+  // contiguous map-pointer inventories in bounded spans; do not increase
+  // the native callback's original small-record limit.
+  const bool hostVisual=bool(frame_.controlSource)||displayGraphSource(frame_.key);
+  if(n>=2*PageSize&&n<=(hostVisual?256u:16u)*PageSize){
+   auto&pages=scratch_->blockPages;pages.clear();
+   for(uint32_t page=p&~uint32_t(PageSize-1);uint64_t(page)<uint64_t(p)+n;page+=PageSize)pages.push_back(page);
+   frame_.prefetchPages(live_,pages,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false,hostVisual?32:16);
+  }
+  frame_.prefetch(live_,p,n);
+ }
+ void enqueue(uint32_t p){
+  if(!working()||p<0x10000||p>=0x80000000u)return;
+  if(scratch_->queue.size()>=65536){
+   // A duplicate at capacity is harmless; only a new actor overflows.
+   if(!scratch_->actors.count(p)){failed_=true;++frame_.counters.overflows;}return;
+  }
+  // One insertion lookup also answers whether this pointer was seen.
+  if(scratch_->actors.insert(p).second)scratch_->queue.push_back(p);
+ }
  void auxiliary(uint32_t p,size_t n){if(working()&&p>=0x10000&&scratch_->small.insert(p).second)block(p,n);}
  void animation(uint32_t p){
   if(!working()||p<0x10000||!scratch_->small.insert(p).second)return;
@@ -67,20 +140,66 @@ template<class Read>class CaptureGraph {
   auxiliary(value<uint32_t>(p+0x34),0x400);
   for(uint32_t offset:{0x53ACu,0x53B0u,0x53B4u,0x53B8u,0x53BCu,0x53CCu})auxiliary(value<uint32_t>(p+offset),0x80);
  }
- void type(uint32_t p){
-  if(!working()||p<0x10000||!scratch_->types.insert(p).second)return;block(p,0x2000);auxiliary(value<uint32_t>(p+0x60),128);
-  if(demand_&Ore){auto&docks=scratch_->docks;if(vector(p+0x3E8,256,docks))for(uint32_t dock:docks)block(dock,0x2000);}
-  if(!(demand_&Combat))return;
+ static constexpr uint32_t CatalogueTables[]={0xA8E348u,0xA83CE0u,0xA8B218u,0xA83C68u};
+ bool catalogueTypes(uint32_t table,std::vector<uint32_t>&list){
+  if(!vector(table,4096,list))return false;
+  for(uint32_t p:list){
+   if(!range(p,0xD55))continue;
+   block(p+0x24,24);block(p+0x232,1);block(p+0x634,0xBA);block(p+0xD54,1);
+   if(demand_&TypeCatalogue){
+    block(p,4);block(p+0x610,4);block(p+0xCCE,1);
+    auxiliary(value<uint32_t>(p+0x60),80);
+   }
+  }
+  return true;
+ }
+ // Unit Monitor shares the type metadata used by the Runtime catalogue.
+ void monitorStats(const std::vector<uint32_t>&houses){
+  constexpr uint32_t counters[]={0x5528u,0x5514u,0x553Cu,0x5500u};
+  auto&list=scratch_->docks;
+  for(size_t i=0;i<4;++i){
+   if(!catalogueTypes(CatalogueTables[i],list))continue;
+   for(uint32_t h:houses){
+    if(!range(h,0x5800))continue;
+    const int capacity=value<int>(h+counters[i]+8);
+    const size_t count=capacity>0&&capacity<=65536?std::min(size_t(capacity),list.size()):0;
+    if(count)block(value<uint32_t>(h+counters[i]+4),count*sizeof(int));
+   }
+  }
+  for(uint32_t h:houses)if(range(h,90200))block(h+90154,40);
+  if(vector(0xA8DA74u,32,list))for(uint32_t node:list)auxiliary(node,0x74);
+  if(vector(0xA83E30u,1024,list))
+   for(uint32_t factory:list){
+    if(!range(factory,0x72))continue;
+    block(factory,0x72);
+    const uint32_t items=value<uint32_t>(factory+68);
+    const int count=value<int>(factory+80),capacity=value<int>(factory+72);
+    if(count>0&&count<=4096&&capacity>=count&&capacity<=65536)block(items,size_t(count)*4);
+    block(value<uint32_t>(factory+88),0x6C8);
+   }
+ }
+ void weaponDependencies(uint32_t p){
   for(unsigned slot=0;slot<18;++slot)for(uint32_t base:{0x898u,0xA94u}){
    if(!working())return;
    const uint32_t weapon=value<uint32_t>(p+base+slot*28);if(weapon<0x10000||!scratch_->small.insert(weapon).second)continue;
    block(weapon,0x200);auxiliary(value<uint32_t>(weapon+0xA0),0x400);auxiliary(value<uint32_t>(weapon+0xAC),0x200);
   }
  }
+ void type(uint32_t p){
+  if(!working()||p<0x10000||!scratch_->types.insert(p).second)return;block(p,0x2000);auxiliary(value<uint32_t>(p+0x60),128);
+  if(demand_&Ore){auto&docks=scratch_->docks;if(vector(p+0x3E8,256,docks))for(uint32_t dock:docks)block(dock,0x2000);}
+  if(demand_&Combat)weaponDependencies(p);
+ }
  void actor(uint32_t p){
   block(p,0x800);const uint32_t vt=value<uint32_t>(p);
   const int kind=vt==0x7F5C70?2:vt==0x7EB058?1:vt==0x7E3EBC?3:vt==0x7E22A4?0:-1;
-  if(kind<0)return;type(value<uint32_t>(p+(kind==3?0x520:kind==1?0x6C0:0x6C4)));house(value<uint32_t>(p+0x21C));
+  if(kind<0)return;
+  const uint32_t actorType=value<uint32_t>(p+(kind==3?0x520:kind==1?0x6C0:0x6C4));
+  type(actorType);house(value<uint32_t>(p+0x21C));
+  // Watch classifies loaded units' weapon warheads without building the
+  // full combat graph or adding work to Runtime command capture.
+  if(frame_.controlSource&&(demand_&Passengers)&&!(demand_&Combat)&&kind!=3&&
+     actorType>=0x10000&&value<uint32_t>(p+0x11C)>=0x10000)weaponDependencies(actorType);
   // A visual publication must include the native disguise as well as the
   // real type. Main-view replacement needs BOTH bounds from the same epoch.
   if((demand_&Visual)&&(kind==1||kind==2)&&value<uint8_t>(p+0x1D8)){
@@ -114,12 +233,21 @@ public:
  CaptureGraph(Snapshot&frame,Read live):frame_(frame),live_(live){
   if(void*p=std::malloc(sizeof(CaptureScratch))){scratch_=::new(p)CaptureScratch;owned_.reset(scratch_);}
  }
- bool vector(uint32_t address,int limit,std::vector<uint32_t>&out){
+ bool vector(uint32_t address,int limit,std::vector<uint32_t>&out,uint32_t*itemsOut=nullptr){
   struct Vector {uint32_t vt,items;int capacity;uint32_t flags;int count,step;}v{};
   out.clear();++frame_.counters.rosterCaptures;
   if(!frame_.capture(live_,address,&v,sizeof v)||v.count<0||v.count>limit||v.capacity<v.count||v.capacity>262144||(v.count&&v.items<0x10000))return false;
-  out.resize(size_t(v.count));if(!v.count)return true;
-  return frame_.capture(live_,v.items,out.data(),out.size()*4);
+  out.resize(size_t(v.count));
+  if(v.count&&!frame_.capture(live_,v.items,out.data(),out.size()*4))return false;
+  if(itemsOut)*itemsOut=v.items; // Publish only after complete, immutable roster.
+  return true;
+ }
+ bool captureCatalogue(){
+  if(!working())return false;
+  demand_=TypeCatalogue;
+  block(0xA8B230,12);block(0xA8ED84,4);
+  for(uint32_t table:external::catalogue::TypeTables)if(!catalogueTypes(table,scratch_->docks))return false;
+  return working();
  }
  bool capture(uint32_t demand,const std::vector<uint32_t>&requests,
               const RequestedSpan*exact=nullptr,size_t exactCount=0){
@@ -163,13 +291,59 @@ public:
   // collector originally owned them. No Selected object list is frozen here.
   for(uint32_t p:{0xA80208u,0xA83CE0u,0xA8B230u,0xA8BC60u,0xA8E348u,0xA8ED84u,0x8871E0u,0x887324u,0x8A00A4u,0x8B4108u,0xAC1198u,0xB0CD48u})block(p,128);
   block(0x87F7E8,0x1500);block(frame_.key.scenario,0x1300);house(frame_.key.house);
+  // Resource consumers share the native sidebar's four cameo strips with
+  // Runtime instead of faulting these pages into an independent Host scan.
+  if(demand_&Resources){
+   block(0x87F7E8+0x1500,0x53A0-0x1500);
+   // Local building and defense factories own their current products even
+   // when those products are in limbo and absent from the Techno vector.
+   for(uint32_t offset:{0x53BCu,0x53CCu}){
+    const uint32_t factory=value<uint32_t>(frame_.key.house+offset);
+    if(!range(factory,0x70))continue;
+    block(factory,0x70);
+    if(value<uint32_t>(factory+0x6C)!=frame_.key.house)continue;
+    const uint32_t product=value<uint32_t>(factory+0x58);
+    if(range(product,0x524)){
+     block(product,0x524);
+     type(value<uint32_t>(product+0x520));
+    }
+   }
+   // Record same-sample unit production evidence, including products that
+   // have yet to enter the Techno roster. Queued entries are type pointers.
+   for(uint32_t offset:{0x53B0u,0x53B4u,0x53B8u,0x53ACu}){
+    const uint32_t factory=value<uint32_t>(frame_.key.house+offset);
+    if(!range(factory,0x70))continue;
+    block(factory,0x70);
+    if(value<uint32_t>(factory+0x6C)!=frame_.key.house)continue;
+    const int count=value<int>(factory+0x50);
+    if(count>0&&count<=128)block(value<uint32_t>(factory+0x44),size_t(count)*4);
+    block(value<uint32_t>(factory+0x58),0x6C8);
+   }
+  }
   auxiliary(value<uint32_t>(0x887324),0xD0);auxiliary(value<uint32_t>(0x8871E0),0x1000);
   if(!working())return false;auto&list=scratch_->list;
   for(uint32_t table:{0xA8EC78u,0xA8EB40u,0x8B4108u}){
    if(table==0x8B4108&&!(demand_&Ore))continue;
-   if(!vector(table,16384,list))return false;for(uint32_t p:list)enqueue(p);
+   uint32_t capturedItems=0;
+   if(!vector(table,16384,list,table==0xA8EC78u?&capturedItems:nullptr))return false;
+   if(table==0xA8EC78u){
+    // Retain the exact first-stage inventory for the later game-thread
+    // identity index. std::vector::swap moves ownership in O(1): no second
+    // 16K-pointer copy, no extra game read, no stale bytes after reset().
+    scratch_->technoRoster.swap(list);
+    scratch_->technoKey=frame_.key;
+    scratch_->technoItems=capturedItems;
+    scratch_->technoCount=int(scratch_->technoRoster.size());
+    for(uint32_t p:scratch_->technoRoster)enqueue(p);
+   }else for(uint32_t p:list)enqueue(p);
   }
+  // Passenger consumers also need the infantry roster, including inactive
+  // loaded infantry. A missing roster leaves passenger admission unknown.
+  if((demand_&Passengers)&&vector(0xA83DE8,16384,list))
+   for(uint32_t p:list)enqueue(p);
   if(!vector(0xA80228,32,list))return false;for(uint32_t p:list)house(p);
+  if(demand_&MonitorStats)monitorStats(list);
+  else if(demand_&TypeCatalogue)for(uint32_t table:CatalogueTables)catalogueTypes(table,scratch_->docks);
   if(demand_&(Bullets|Visual)){
    if(!vector(0xA8ED40,16384,list))return false;
    for(uint32_t p:list){if(!working())return false;block(p,0x200);auxiliary(value<uint32_t>(p+0xAC),0x400);enqueue(value<uint32_t>(p+0xB0));enqueue(value<uint32_t>(p+0x10C));}
@@ -207,11 +381,12 @@ public:
   auto&warm=scratch_->warmPages;
   for(uint32_t p:scratch_->queue)if(range(p,0x800))
    for(uint32_t page=p&~4095u;uint64_t(page)<uint64_t(p)+0x800;page+=PageSize)warm.push_back(page);
-  std::sort(warm.begin(),warm.end());warm.erase(std::unique(warm.begin(),warm.end()),warm.end());
-  frame_.prefetchPages(live_,warm,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false);
+  sortUniquePageAddresses(warm,scratch_->warmSortScratch);
+  frame_.prefetchPages(live_,warm,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false,32);
   for(size_t i=0;i<scratch_->queue.size();++i){if(!working())return false;actor(scratch_->queue[i]);}
   if(!working())return false;
-  frame_.prefetchPages(live_,requests,scratch_->pageScratch.data(),scratch_->pageScratch.size());
+  // Required Host pages keep tighter 16-page fault isolation.
+  frame_.prefetchPages(live_,requests,scratch_->pageScratch.data(),scratch_->pageScratch.size(),true,16);
   return working();
  }
 };

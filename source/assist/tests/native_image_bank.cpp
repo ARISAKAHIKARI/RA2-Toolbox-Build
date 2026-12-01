@@ -20,5 +20,16 @@ int main(){
  limited.put(k1,tiny);auto unit=limited.stats().resident;Bank pair(unit*2);
  pair.put(k1,tiny);pair.put(k2,tiny);assert(pair.get(k1)==tiny);pair.put(k1,tiny);pair.put(k3,tiny);
  assert(!pair.get(k2)&&pair.get(k1)==tiny&&pair.get(k3)==tiny&&pair.stats().entries==2);
+ // Pressure trims are bounded; active immutable references survive.
+ Bank pressure(unit*4);pressure.put(k1,tiny);pressure.put(k2,tiny);pressure.put(k3,tiny);
+ assert(pressure.get(k1)==tiny);
+ assert(pressure.setBudget(unit,1)==unit&&pressure.stats().entries==2);
+ assert(!pressure.get(k2)&&pressure.get(k1)==tiny);
+ assert(pressure.setBudget(unit,1)==unit&&pressure.stats().entries==1);
+ pressure.setBudget(unit*4);pressure.put(k3,tiny);assert(pressure.get(k3)==tiny);
+ using namespace external::rendermemory;
+ assert(imagePressure(false,true,4096*MiB,true,500*MiB));
+ assert(imagePressure(true,true,4096*MiB,true,1500*MiB));
+ assert(!imagePressure(true,true,4096*MiB,true,3000*MiB));
  std::cout<<"PASS native pre-scale image identity, 10000 concurrent shared reads, world/profile/palette isolation, bounded eviction and live ownership\n";
 }

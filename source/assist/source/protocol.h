@@ -17,6 +17,8 @@
 #include "mega_queue_backend.h"
 #include "cooperative_types.h"
 #include "pointer_intent.h"
+#include "offline_tool_policy.h"
+#include "../../shared/source/unit_mode_wire.h"
 #include "construction_input.h"
 #include "compute_policy.h"
 #include "compute_tasks.h"
@@ -29,7 +31,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=110;
+constexpr uint32_t Magic=0x41533130, Version=121; // Independent aircraft planning display snapshot; both components must match
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {
@@ -41,7 +43,16 @@ inline void mappingName(wchar_t*out,uint32_t pid){const wchar_t*s=MappingPrefix.
 
 constexpr uint32_t DataMessage=0x8002, WakeTag=0x41533230;
 constexpr int MaxLabels=2048, MaxSW=32, MaxTypes=512, MaxThreats=128, MaxCrates=256, MaxCrateResults=16;
-enum Command { None, Repair, CombatSelection, EmptyTransports, DamagedSelection, IdleHarvester, IdleEngineer, IdleTransport, ClearBeacons, RevealMap, OpenTech, SelectSuper, Produce, SelectIron, SelectChrono, AutoBoard, SelectType, SmartUnload, CancelAdvanced, SelectVariant, ProduceReserved, AirPathMove, CancelTechProduction, SwitchPlayer, RestorePlayer, Cheer, Taunt, ProduceDeferred, StickyGuard, SetSleep, SetGuard, SetHarmless, DestructPlayer, PlaceCompletedBuilding, AttackOwnGround };
+enum Command { None, Repair, CombatSelection, EmptyTransports, DamagedSelection, IdleHarvester, IdleEngineer, IdleTransport, ClearBeacons, RevealMap, OpenTech, SelectSuper, Produce, SelectIron, SelectChrono, AutoBoard, SelectType, SmartUnload, CancelAdvanced, SelectVariant, ProduceReserved, AirPathMove, CancelTechProduction, SwitchPlayer, RestorePlayer, Cheer, Taunt, ProduceDeferred, StickyGuard, SetSleep, SetGuard, SetHarmless, DestructPlayer, PlaceCompletedBuilding, AttackOwnGround, SetPanelMagnetron, SetPanelStance };
+constexpr int AutoBoardStaged=3;
+// AutoBoard request bits. The existing shared structure and allocation modes stay compatible.
+constexpr uint32_t AutoBoardPickupSelected=1,AutoBoardPickupVehiclesOnly=2;
+constexpr int RepairStaged=3;
+constexpr int SelectionBatchStaged=4;
+// No command was executed. For a selection-bound command, count carries the
+// Runtime's selection receipt, echoed in requestToken on a later attempt.
+constexpr int CommandAwaitingSample=-46;
+constexpr int CommandSelectionChanged=-47;
 // DestructPlayer: arg=House pointer, arg2=House UniqueID, requestToken=House
 // array index. Standard requestMatch/requestTick and ack/result apply.
 namespace selectedmode {
@@ -165,7 +176,7 @@ struct Shared {
  volatile uint32_t reserveInput,reserveConsumed;construction::InputClick reserveClick;
  // Requested mask is host-owned; Runtime latches it only at a new match.
  // This prevents pending state/receipts from being executed by two planners.
- volatile uint32_t computeRequested=compute::Default,computeApplied=compute::Default;
+ volatile uint32_t computeRequested=compute::Fixed,computeApplied=compute::Fixed;
  uint32_t advancedScanHz=10,advancedPriority=0;
  volatile uint32_t runtimeTracking=0,runtimePlannerMicros=0;
  // Runtime produces raw immutable tasks; host publishes pure results and the
@@ -239,7 +250,7 @@ struct Shared {
  volatile long viewportSerial=0;volatile uint32_t viewportActive=0,viewportGeneration=0,viewportHostCapabilities=0;
  int32_t viewportPhysical[4]{},viewportLogical[4]{};
  volatile uint32_t pointerViewportGeneration=0;
- uint32_t reservedAssist91Tail=0; // retain previous ABI padding before the v92 tail
+ volatile uint32_t reservedAssist91Tail=0; // former v91 padding, now last graph-admission blocker mask (diagnostic only; wire layout unchanged)
  volatile uint32_t techEnhanceImplementation=0; // 0 legacy rule data / 1 exact local TechLevel interception
  volatile int32_t techEnhanceParameterStatus=0;
  volatile uint32_t techEnhanceParameterError=0,techEnhanceParameterSlots=0,techEnhanceParameterExceptions=0;
@@ -289,6 +300,36 @@ struct Shared {
  volatile uint32_t nativePipVisible=1,nativePipEnabled=0,nativePipPinRequest=0,nativePipPinAck=0,nativePipPinMatch=0,nativePipPinTick=0;
  volatile int32_t nativePipStatus=0;
  volatile uint32_t nativePipFrames=0,nativePipMicros=0,nativePipMaxMicros=0;
+ // Host preferences only: a click snapshots these into cooperative::Request.
+ volatile uint32_t aircraftDamageRadiusCells=cooperative::DefaultDamageRadiusCells;
+ volatile uint32_t aircraftDamageCoveragePercent=cooperative::DefaultDamagePercent;
+ // ABI v114, append-only. All values are fixed-width counters copied into
+ // shared IPC by Runtime; Host logs them at most once per five seconds.
+ // A stale/absent diagnostic is never permission to execute a native order.
+ struct SamplingDiagnostic {
+  volatile uint32_t captureCalls=0,gateDeferred=0,workerDeferred=0,requestsQueued=0;
+  volatile uint32_t strictAdopted=0,candidateAdopted=0,strictWorldRejected=0,indexUnavailable=0;
+  volatile uint32_t workerStarted=0,workerPublished=0,workerExact=0,workerCandidate=0;
+  volatile uint32_t workerStale=0,workerWorldChanged=0,workerBudget=0,workerRosterFailed=0;
+  volatile uint32_t workerGraphIncomplete=0,workerRejected=0;
+  volatile uint32_t workerLastDurationMs=0,workerMaxDurationMs=0;
+  volatile uint32_t workerLastCalls=0,workerLastBytes=0,workerLastPages=0;
+  volatile int32_t workerFirstFrame=-1,workerLastFrame=-1;
+  volatile uint32_t workerLastDurationUs=0; // Uses the former 4-byte tail padding.
+  // v116: actual producer work, not just calls to the capture entry.
+  volatile uint32_t syncGraphAttempts=0,syncGraphCompleted=0,boundaryAttempts=0,boundaryCompleted=0,reuseHits=0;
+  // Exclusive subscription context of synchronous graph attempts; the last
+  // two counters are independent context flags, not causal proof.
+  volatile uint32_t graphHostDemand=0,graphDisplayOnly=0,graphNoHost=0,graphCatalogue=0,graphRequestedPages=0;
+ } sampling{};
+ // Offline tool mode is a Host preference; hover replies never authorize orders.
+ alignas(8) volatile uint32_t offlineToolMask=0;
+ volatile long offlineToolPointSeq=0;offlinetools::Point offlineToolPoint{};
+ volatile long offlineToolHintSeq=0;offlinetools::Hint offlineToolHint{};
+ // v118: Host requests the read-only panel projection; Runtime owns modes.
+ volatile uint32_t unitPanelWanted=0;
+ unitmodes::PanelState unitPanelState{}; // protected by Shared::seq
+ alignas(8) volatile long airPreviewSeq=0;airevents::Preview airPreview{};
 };
 inline int remaining(int start,int duration,int frame){
  if(duration<=0)return 0; if(start==-1)return duration;

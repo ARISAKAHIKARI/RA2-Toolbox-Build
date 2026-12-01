@@ -24,5 +24,14 @@ int main(){
  do{frame=worker.get();if(frame)assert(*frame==1000);std::this_thread::yield();}while(!frame&&std::chrono::steady_clock::now()<deadline);
  assert(frame&&*frame==1000);worker.shutdown();assert(callbacks==1);assert((executed==std::vector<int>{1,1000}));
  // Completed immutable storage survives shutdown while a presenter owns it.
- assert(*frame==1000);std::cout<<"PASS nonblocking submission, independent execution, bounded newest-only queue, stale-world rejection and shutdown ownership\n";
+ assert(*frame==1000);
+ // Retire an in-flight old world on its owning thread, before a new job.
+ {std::atomic<int> stage{0};std::mutex m;std::condition_variable gate;bool started=false,proceed=false;
+  asyncwork::Latest<int,int> retiring([&](const int&v){if(v==1){std::unique_lock<std::mutex> l(m);started=true;gate.notify_all();gate.wait(l,[&]{return proceed;});}else assert(stage==1);return std::make_shared<const int>(v);});
+  retiring.submit(1);{std::unique_lock<std::mutex>l(m);assert(gate.wait_for(l,std::chrono::seconds(2),[&]{return started;}));}
+  retiring.retire([&]{assert(std::this_thread::get_id()!=ui);++stage;});retiring.submit(2);assert(!retiring.get());
+  {std::lock_guard<std::mutex>l(m);proceed=true;gate.notify_all();}
+  auto end=std::chrono::steady_clock::now()+std::chrono::seconds(2);while(!retiring.get()){assert(std::chrono::steady_clock::now()<end);std::this_thread::yield();}
+  assert(*retiring.get()==2&&stage==1);retiring.shutdown();}
+ std::cout<<"PASS nonblocking submission, independent execution, bounded newest-only queue, stale-world rejection and shutdown ownership\n";
 }

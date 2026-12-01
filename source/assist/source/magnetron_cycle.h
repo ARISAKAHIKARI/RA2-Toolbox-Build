@@ -1,6 +1,15 @@
 #pragma once
 #include <algorithm>
+#include <cstdint>
 namespace assist { namespace magnetcycle {
+enum class Attachment {Free, Own, Unavailable};
+// Other units avoid the attachment immediately; its owner waits for real lift.
+inline bool mayRotate(uint32_t ownLift,int height){return !ownLift||height>0;}
+// ownLift is a reciprocal native locomotor link, not the attack target.
+inline Attachment attachment(uint32_t target,uint32_t ownLift,bool manipulated){
+ if(target&&ownLift==target)return Attachment::Own;
+ return manipulated?Attachment::Unavailable:Attachment::Free;
+}
 // Local planning policy only.  Never modifies a weapon, timer or game mission.
 inline bool shotObserved(int frame, int sentFrame, int readyRemaining,
                          int rearmStart, int shotStart, bool liftedOrManipulated) {

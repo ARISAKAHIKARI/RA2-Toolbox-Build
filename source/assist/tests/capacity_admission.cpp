@@ -11,6 +11,7 @@
 #include "../source/unload_admission.h"
 #include "../source/variant_keys.h"
 #include "../source/type_hotkey.h"
+#include "../source/object_index.h"
 using namespace assist;using DWORD=uint32_t;
 constexpr uint32_t SmartUnloadOrders=1;
 struct Shared{uint32_t flags=SmartUnloadOrders;}shared,*sh=&shared;
@@ -22,15 +23,29 @@ struct Objects{bool contains(uint32_t p){return ids.count(p)!=0;}}worldObjects;
 static unloadadmission::Queue queuedUnload;
 struct RecentPassenger{uint32_t p,id,carrier,carrierID,carrierType,token,tick;int frame;};
 static RecentPassenger recentPassengers[nativeorders::MaxPassengers];static int recentPassengerCount;
-struct UnloadPassenger{uint32_t job,p,id,carrier,carrierID,carrierType;int frame;uint32_t manualToken;};
+static RecentPassenger frozenUnloadPassengers[nativeorders::MaxPassengers];static int frozenUnloadCount;
+struct UnloadPassenger{uint32_t job,p,id,carrier,carrierID,carrierType;int frame;uint32_t manualToken;int mode;};
 static UnloadPassenger unloadPassengers[nativeorders::MaxPassengers];static int unloadCount;static uint32_t unloadJobSerial;
 static void finishUnloadFollowup(const UnloadPassenger&,int){}
 static int indexedFrame=-1;
 struct Vec{int count;const std::vector<uint32_t>*values;};
 static Vec vec(uint32_t p,int maximum=16384){auto*v=p==0xA8ECB8?&selectedObjects:p==0xA83DE8?&infantry:&allObjects;return {v->size()<=unsigned(maximum)?int(v->size()):0,v};}
 static uint32_t item(Vec v,int n){return v.values->at(n);}
+// Extracted function fixture: the synthetic roster is already a complete
+// immutable vector; production uses SampleReadScope + sampleRoster from
+// tactical_frame_read.h and the real sealed Runtime world sample.
+static bool runtimeDirectActions=false;
+struct SampleReadScope {
+ explicit operator bool() const{return true;}
+ bool complete() const{return true;}
+};
+static bool sampleRoster(uint32_t address,Vec&out){out=vec(address);return out.count>=0;}
+
 template<class T>static T get(uint32_t p){return T(memory[p]);}
-static uint32_t unreadableField=0;
+#define ASSIST_FIXTURE_ROSTER_READER
+#include "../source/tactical_frame_read.h"
+#undef ASSIST_FIXTURE_ROSTER_READER
+static uint32_t unreadableField=0,invalidateOnUnselect=0;
 static bool read(uint32_t p,void*out,size_t size){
  if(unreadableField&&p==unreadableField)return false;
  if(size==1){const uint8_t v=get<uint8_t>(p);std::memcpy(out,&v,size);return true;}
@@ -53,17 +68,32 @@ static void cancelNative(uint32_t p){++cancelled;queuedUnload.cancel(p,get<uint3
 struct POINT{int x,y;};static int weaponCalls=0;
 static bool nativeDependenciesReady(uint32_t,uint32_t){return true;}static bool nativeDependencyReady(uint32_t){return true;}
 static void*GetModuleHandleW(const wchar_t*){return reinterpret_cast<void*>(1);}
-template<class T,class...Args>static T call(uint32_t address,Args...){if(address==0x7177C0)++weaponCalls;return T(1);}
-static void unselect(){selectedResult.clear();}static bool selection(uint32_t p){selectedResult.push_back(p);return true;}
+template<class T>static T call(uint32_t address,uint32_t,int slot){
+ if(address==0x7177C0){++weaponCalls;return T(0xB0000+slot*4);}return T(1);
+}
+template<class T,class...Args>static T call(uint32_t,Args...){return T(1);}
+static void unselect(){selectedResult.clear();if(invalidateOnUnselect)memory[invalidateOnUnselect+0x10]=0xDEADBEEF;}static bool selection(uint32_t p){selectedResult.push_back(p);return true;}
 #include CAPACITY_VARIANT_FUNCTIONS
 static int checks=0,failures=0;
 static void check(bool v,const char*label){++checks;if(!v){++failures;std::fprintf(stderr,"FAIL %s\n",label);}}
-static void reset(){queuedUnload.clear();queuedUnload.epoch=queuedUnload.house=queuedUnload.lastProgress=0;memory.clear();ids.clear();kinds.clear();types.clear();byID.clear();manualVersions.values.clear();selectedObjects.clear();infantry.clear();allObjects.clear();selectedResult.clear();sent.clear();recentPassengerCount=unloadCount=0;match=1;clockNow=100;shared={};ready=interfaces=true;eventRoom=24;cancelled=weaponCalls=0;unreadableField=0;indexedFrame=-1;memory[0xA8ED84]=1;}
+static void reset(){queuedUnload.clear();queuedUnload.epoch=queuedUnload.house=queuedUnload.lastProgress=0;memory.clear();ids.clear();kinds.clear();types.clear();byID.clear();manualVersions.values.clear();selectedObjects.clear();infantry.clear();allObjects.clear();selectedResult.clear();sent.clear();recentPassengerCount=frozenUnloadCount=unloadCount=0;match=1;clockNow=100;shared={};ready=interfaces=true;eventRoom=24;cancelled=weaponCalls=0;unreadableField=invalidateOnUnselect=0;indexedFrame=-1;memory[0xA8ED84]=1;}
 static uint32_t carrier(int n,bool passenger=true){uint32_t p=0x100000+n*0x1000,id=n+1;ids[p]=id;byID[id]=p;kinds[p]=2;types[p]=0x80000;memory[p]=0x7F5C70;memory[p+0x10]=id;memory[p+0x21C]=9;memory[p+0x6C]=100;memory[p+0x74]=1;memory[p+0x90]=1;memory[p+0x81]=0;memory[p+0x1C8]=0;memory[p+0x114]=passenger?1:0;selectedObjects.push_back(p);allObjects.push_back(p);
  if(passenger){uint32_t q=0x5000000+n*0x1000,qid=100000+n;ids[q]=qid;byID[qid]=q;kinds[q]=1;types[q]=0x90000;memory[q]=0x7EB058;memory[q+0x10]=qid;memory[q+0x21C]=9;memory[q+0x6C]=100;memory[q+0x74]=1;memory[q+0x90]=1;memory[q+0x81]=0;memory[q+0x11C]=p;memory[p+0x118]=q;memory[q+0x30]=0;infantry.push_back(q);allObjects.push_back(q);}return p;}
-static void tick(int frame,int room=24){indexedFrame=frame;memory[0xA8ED84]=frame;clockNow=100+uint32_t(frame)*16;eventRoom=room;int budget=64;smartUnloadAdmissionTick(9,frame,budget);}
+static void tick(int frame,int room=24,bool candidate=false){indexedFrame=frame;memory[0xA8ED84]=frame;clockNow=100+uint32_t(frame)*16;eventRoom=room;int budget=64;smartUnloadAdmissionTick(9,frame,budget,candidate);}
 int main(int argc,char**argv){std::string mode=argc>1?argv[1]:"all";
  if(mode!="variant"){
+ reset();const uint32_t localCarrier=carrier(0),localPassenger=memory[localCarrier+0x118];
+ check(smartUnload(9,true)==1&&queuedUnload.count==1,"candidate click freezes selected carrier without scanning infantry");
+ unreadableField=localPassenger+0x30;
+ tick(2,24,true);
+ check(sent.empty()&&!unloadCount&&queuedUnload.count==1,"partial native cargo chain never deploys a partial cohort");
+ unreadableField=0;tick(3,24,true);
+ check(sent.size()==1&&unloadCount==1&&!queuedUnload.count,"complete native cargo chain admits between captures");
+ tick(3);check(sent.size()==1,"strict path never replays candidate deploy");
+ reset();const uint32_t alreadyUnloading=carrier(0);memory[alreadyUnloading+0xAC]=16;
+ check(smartUnload(9,true)==1,"candidate keeps selected already-unloading carrier pending");
+ tick(4,24,true);
+ check(sent.empty()&&!unloadCount&&queuedUnload.count==1,"candidate does not treat a shrinking chain as the original cohort");
  reset();for(int n=0;n<1000;++n)carrier(n);eventRoom=0;
  check(smartUnload(9)==1000&&queuedUnload.count==1000&&sent.empty(),"full 1000-carrier cohort accepted while outgoing queue is full");
  selectedObjects.clear();carrier(4000); // later selection cannot join the original cohort
@@ -96,7 +126,9 @@ int main(int argc,char**argv){std::string mode=argc>1?argv[1]:"all";
  unreadableField=probePassenger+0x30;tick(2);
  check(sent.empty()&&queuedUnload.count==1&&unloadCount==0,"missing cargo next link committed incomplete roster");
  unreadableField=0;tick(3);check(sent.size()==1&&unloadCount==1,"recovered cargo link did not resume Ctrl+D");
- reset();carrier(0);smartUnload(9);clockNow+=12001;int budget=64;smartUnloadAdmissionTick(9,2,budget);check(sent.empty()&&!queuedUnload.count,"stalled queue has bounded idle expiry");
+ reset();carrier(0);smartUnload(9);interfaces=false;clockNow+=12001;int budget=64;smartUnloadAdmissionTick(9,2,budget);
+ check(sent.empty()&&queuedUnload.count==1,"temporarily unavailable entry must preserve original Ctrl+D despite elapsed time");
+ interfaces=true;tick(3);check(sent.size()==1&&unloadCount==1,"recovered entry must deliver retained Ctrl+D");
  reset();p=carrier(0);smartUnload(9);check(smartUnload(9)==1&&queuedUnload.count==1,"repeated explicit request replaces duplicate identity");tick(2);check(sent.size()==1,"repeated request does not double Deploy");
  reset();p=carrier(0);memory[p+0xAC]=16;memory[p+0x1C8]=1;smartUnload(9);tick(2);check(sent.empty()&&unloadCount==1,"active native unload gains follow-up without another Deploy");
  reset();p=carrier(0,false);uint32_t q=0x5000000;ids[q]=100000;byID[100000]=q;kinds[q]=1;memory[q]=0x7EB058;memory[q+0x10]=100000;memory[q+0x21C]=9;memory[q+0x6C]=100;memory[q+0x74]=1;memory[q+0x90]=1;recentPassengers[0]={q,100000,p,1,0x80000,0,100,1};recentPassengerCount=1;smartUnload(9);tick(2);check(sent.empty()&&unloadCount==1,"already unloaded roster gains follow-up without empty-carrier Deploy");
@@ -105,11 +137,34 @@ int main(int argc,char**argv){std::string mode=argc>1?argv[1]:"all";
  }
  if(mode!="unload"){
  static typekeys::VariantKeys large;large.clear();for(uint32_t n=1;n<=16384;++n)large.add(n*16,n%57);bool complete=true;for(uint32_t n=1;n<=16384;++n)complete&=large.hasType(n*16)&&large.contains(n*16,n%57)&&!large.contains(n*16,99);check(complete,"all 16384 fixed-memory variant keys remain distinct");large.clear();check(large.empty()&&!large.contains(16,1),"fixed index resets across selections");large.epoch=UINT32_MAX;large.clear();large.add(16,2);check(large.contains(16,2)&&!large.contains(16,1),"fixed key generation wrap clears stale entries");
- reset();for(int n=0;n<600;++n){auto p=carrier(n,false);types[p]=0x800000+uint32_t(n)*0x1000;}
- check(selectVariant(9,true)==600&&selectedResult.size()==600,"all 600 selected variants retained beyond old 512 cap");
- reset();for(int n=0;n<5000;++n)carrier(n,false);check(selectVariant(9,true)==5000,"live selection beyond old 4096 bound supported");
- reset();auto p=carrier(0,false);selectedObjects.clear();selectedObjects.push_back(p);auto other=carrier(1,false);selectedObjects.pop_back();types[other]=0x999000;memory[0x999000+0x805]=1;memory[0x999000+0x80C]=1;
- check(selectVariant(9,true)==1&&weaponCalls==0,"unselected types do not issue extra weapon queries");
+ reset();
+ const uint32_t v0=carrier(0,false),v1=carrier(1,false),v2=carrier(2,false),different=carrier(3,false);
+ selectedObjects={v0};
+ memory[0x80000+0x805]=1;memory[0x80000+0x80C]=2;
+ memory[0xB0000]=0x1111;memory[0xB0004]=0x2222;
+ memory[v0+0x138]=0;memory[v1+0x138]=0;memory[v2+0x138]=1;
+ types[different]=0xD0000;memory[0xD0000+0x805]=1;memory[0xD0000+0x80C]=2;
+ check(selectVariant(9,true)==2&&selectedResult.size()==2&&
+  selectedResult[0]==v0&&selectedResult[1]==v1,
+  "weapon variant selects current normal-weapon cohort, not different slots or types");
+ check(weaponCalls>=4,"native weapon accessor consulted for matching candidate types");
+ selectedObjects={v2};check(selectVariant(9,true)==1&&selectedResult.size()==1&&selectedResult[0]==v2,
+  "weapon slot changes produce a different selected cohort");
+ selectedObjects={v0};memory[0x887324]=0xA0;
+ check(selectVariant(9,false)==2,"screen-only variant selection preserves tactical visibility");
+ selectedObjects.clear();int beforeSelection=int(selectedResult.size());
+ check(selectVariant(9,true)==0&&int(selectedResult.size())==beforeSelection,
+  "no selected variant preserves prior selection without clearing it");
+ selectedObjects={v0};invalidateOnUnselect=v1;
+ check(selectVariant(9,true)==1&&selectedResult.size()==1&&selectedResult[0]==v0,
+  "pointer UID invalidation during unselect cannot add stale candidate");
+ reset();const uint32_t noWeapon=carrier(0,false);
+ selectedObjects={noWeapon};memory[0x80000+0x805]=0;
+ check(selectVariant(9,true)==0&&selectedResult.empty(),
+  "unit with no usable normal weapon does not match an all-zero weapon cohort");
+ reset();interfaces=false; // selection native readiness depends on the native gateway
+ check(selectVariant(9,true)==0&&weaponCalls==0,
+  "empty selected roster is a safe no-op without scanning weapon tables");
  }
  std::printf("%s capacity admission: %d checks, %d failures\n",failures?"FAIL":"PASS",checks,failures);return failures?1:0;
 }

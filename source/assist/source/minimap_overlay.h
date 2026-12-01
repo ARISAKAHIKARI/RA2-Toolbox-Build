@@ -29,24 +29,26 @@ class Worker {
  std::mutex mutex;std::condition_variable cv;std::thread thread;bool stop=false,paused=false;Request request{};uint64_t generation=0;
  std::shared_ptr<const external::radar::Frame> latest;
  void run(){
-  external::ReadSession reader;external::cameraassets::Context<external::ReadSession> assets(reader);external::radar::SceneRenderer<decltype(assets)> renderer;external::radar::DiagramRenderer diagram;external::sceneextras::Layers radarLayers;external::materialmotion::Timeline motion;uint64_t active=~uint64_t(0);int previousFrame=-1;uint32_t previousSerial=0;Request activeRequest{};
+  external::ReadSession reader;external::cameraassets::Context<external::ReadSession> assets(reader);external::radar::SceneRenderer<decltype(assets)> renderer;external::radar::DiagramRenderer diagram;external::sceneextras::Layers radarLayers;external::materialmotion::Timeline motion;uint64_t active=~uint64_t(0);Request activeRequest{};
+  std::weak_ptr<const external::radar::Frame> previousScene;
   DWORD diagnosticAt=0;pipelineperf::Window timings(L"minimap-worker",{L"total",L"sample",L"snapshot",L"diagram",L"render",L"publish"});
   for(;;){Request r;uint64_t token;{std::unique_lock<std::mutex> lock(mutex);cv.wait(lock,[&]{return stop||(!paused&&request.pid);});if(stop)return;r=request;token=generation;}
    const auto iterationStarted=std::chrono::steady_clock::now();
    pipelineperf::Scope total(timings,0,critical);
-   if(token!=active){if(r.pid!=activeRequest.pid||r.match!=activeRequest.match){reader.close();renderer.reset();diagram.reset();radarLayers.reset();motion.reset();}else {if(r.mode!=activeRequest.mode)renderer.reset();if(r.gpu!=activeRequest.gpu||r.selection.revision!=activeRequest.selection.revision)renderer.reset();}activeRequest=r;active=token;previousFrame=-1;previousSerial=0;}
+   if(token!=active){if(r.pid!=activeRequest.pid||r.match!=activeRequest.match){reader.close();renderer.reset();diagram.reset();radarLayers.reset();motion.reset();}else {if(r.mode!=activeRequest.mode)renderer.reset();if(r.gpu!=activeRequest.gpu||r.selection.revision!=activeRequest.selection.revision)renderer.reset();}activeRequest=r;active=token;previousScene.reset();}
    external::xbrzadapter::gpuPresentation(r.gpu); // this worker owns its GPU state; native assets stay CPU-prepared
-   std::shared_ptr<const external::radar::Frame> next,retired;
+   std::shared_ptr<const external::radar::Frame> next,retired,renderedScene;
    if(reader.open(r.pid)){reader.begin();
     external::radar::FrameScope worldScope(reader,r.match);
     if(worldScope){
     pipelineperf::Scope sample(timings,1);
     auto fresh=[&](uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);};
     auto shared=external::radar::sharedScene(reader,r.pid,r.match,r.reveal,GetTickCount(),external::radar::SceneConsumer::Minimap,r.mode==1,r.selection.profile.particles,r.selection.profile.lasers);
-    const bool ok=shared&&external::radar::recentMarkers(*shared,external::radar::publicationContext(fresh),GetTickCount());
+    external::radar::FrameScope sceneScope(reader,r.match,shared?shared->sourceFrame:worldframe::Token{});
+    const bool ok=shared&&sceneScope&&external::radar::recentMarkers(*shared,external::radar::publicationContext(fresh),GetTickCount());
     const auto sampleReads=reader.reads,samplePages=reader.prefetchedPages;
-    const int frame=shared?shared->frame:-1;const uint32_t serial=reader.worldFrameSerial();sample.finish();
-    if(ok&&(r.mode==1||frame!=previousFrame||serial!=previousSerial)){
+    sample.finish();
+    if(ok&&(r.mode==1||previousScene.lock()!=shared)){
      pipelineperf::Scope snapshot(timings,2);auto data=*shared;assets.identity(r.pid,r.match);snapshot.finish();
      bool reusedDiagram=false;
      if(r.mode==1){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&external::radar::reusableRealScene(*latest,data,r.width,r.height)){data.map=latest->map;data.scene=latest->scene;reusedDiagram=true;}}
@@ -65,7 +67,7 @@ class Worker {
       // snapshot twice or destroying the retired snapshot under the UI lock.
       if(initial&&reader.worldFrameComplete()){std::shared_ptr<const external::radar::Frame> provisional=std::make_shared<external::radar::Frame>(data);{std::lock_guard<std::mutex> lock(mutex);if(token==generation)latest.swap(provisional);}}
       if(r.mode==1){
-       const auto&profile=r.selection.profile;external::presentation::apply(profile,assets,data.terrain->geo.rawWidth*30,data.terrain->geo.rawHeight*15,r.width,r.height);assets.identity(r.pid,r.match);renderer.features(profile);renderer.directPresentation(true);
+       const auto&profile=r.selection.profile;external::presentation::apply(profile,assets,data.terrain->geo.rawWidth*30,data.terrain->geo.rawHeight*15,r.width,r.height);renderer.features(profile);renderer.directPresentation(true);
        motion.observe(data,external::materialmotion::now());auto animated=motion.sampleLatest(external::materialmotion::now(),profile.motion,profile.detail!=0);animated.tick=GetTickCount();
        renderer.outputSized(true);
        pipelineperf::Scope renderTime(timings,4);const auto renderStarted=std::chrono::steady_clock::now();const auto renderReadsAt=reader.reads,renderPagesAt=reader.prefetchedPages;
@@ -74,7 +76,7 @@ class Worker {
         swprintf(line,768,L"minimap render ok=%d gpu=%d reused=%d diagram-reused=%d raster=%dx%d ground=%dx%d pages=%llu resident=%llu actors=%llu ms terrain=%.2f palette=%.2f decode=%.2f voxel=%.2f objects=%.2f resolve=%.2f effects=%.2f total=%.2f",bool(scene),external::xbrzadapter::gpuUsed(),s.reused,reusedDiagram,r.width,r.height,n.width,n.height,(unsigned long long)n.pages,(unsigned long long)n.resident,(unsigned long long)s.actors,s.terrainMs,s.palettesMs,s.decodeMs,s.voxelMs,s.objectsMs,s.resolveMs,s.effectsMs,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-renderStarted).count());critical(line);
         wchar_t io[256];swprintf(io,256,L"minimap reads shared=%d sample-rpm=%u sample-prefetched-pages=%u render-rpm=%u render-prefetched-pages=%u",bool(shared),sampleReads,samplePages,reader.reads-renderReadsAt,reader.prefetchedPages-renderPagesAt);critical(io);
         wchar_t visibility[256];swprintf(visibility,256,L"minimap visibility sampled=%d ms=%.2f rpm=%llu pages=%llu cells=%llu cpu-terrain-reused=%d",s.visibilityAttempted,s.visibilityMs,(unsigned long long)s.visibilityCalls,(unsigned long long)s.visibilityPages,(unsigned long long)s.visibilityCells,s.cpuTerrainReused);critical(visibility);
-        wchar_t work[768];swprintf(work,768,L"minimap preparation rpm-known=%d terrain=%llu [setup=%llu scan=%llu mask=%llu extras=%llu] palettes=%llu decode=%llu voxel=%llu objects=%llu resolve=%llu effects=%llu light-cells=%llu geometry-checks=%llu probe-copies=%llu art-wanted=%llu art-scanned=%llu invalidation-keys=%llu invalidation-visits=%llu",s.readCountsKnown,(unsigned long long)s.terrainReads,(unsigned long long)s.setupReads,(unsigned long long)s.terrainScanReads,(unsigned long long)s.maskReads,(unsigned long long)s.extraReads,(unsigned long long)s.paletteReads,(unsigned long long)s.decodeReads,(unsigned long long)s.voxelReads,(unsigned long long)s.objectReads,(unsigned long long)s.resolveReads,(unsigned long long)s.effectReads,(unsigned long long)s.terrainLightCells,(unsigned long long)s.terrainGeometryChecks,(unsigned long long)s.terrainProbeCopies,(unsigned long long)s.artWanted,(unsigned long long)s.artScanned,(unsigned long long)s.invalidationKeys,(unsigned long long)s.invalidationVisits);critical(work);
+        wchar_t work[1024];swprintf(work,1024,L"minimap preparation rpm-known=%d terrain=%llu [setup=%llu scan=%llu mask=%llu extras=%llu] palettes=%llu decode=%llu voxel=%llu objects=%llu resolve=%llu effects=%llu light-cells=%llu light-reuses=%llu sealed-light-cells=%llu geometry-checks=%llu probe-copies=%llu prepared-slots=%llu art-wanted=%llu art-scanned=%llu invalidation-keys=%llu invalidation-visits=%llu",s.readCountsKnown,(unsigned long long)s.terrainReads,(unsigned long long)s.setupReads,(unsigned long long)s.terrainScanReads,(unsigned long long)s.maskReads,(unsigned long long)s.extraReads,(unsigned long long)s.paletteReads,(unsigned long long)s.decodeReads,(unsigned long long)s.voxelReads,(unsigned long long)s.objectReads,(unsigned long long)s.resolveReads,(unsigned long long)s.effectReads,(unsigned long long)s.terrainLightCells,(unsigned long long)s.terrainLightReuses,(unsigned long long)s.terrainSealedCells,(unsigned long long)s.terrainGeometryChecks,(unsigned long long)s.terrainProbeCopies,(unsigned long long)s.terrainPreparedSlots,(unsigned long long)s.artWanted,(unsigned long long)s.artScanned,(unsigned long long)s.invalidationKeys,(unsigned long long)s.invalidationVisits);critical(work);
         const auto ini=assets.liveINIDiagnostics();wchar_t bindings[384];swprintf(bindings,384,L"minimap bindings palettes=%llu shared-palette-hits=%llu ini-cumulative builds=%llu failures=%llu failed-build-reuses=%llu",(unsigned long long)assets.paletteSamples(),(unsigned long long)assets.paletteSampleHits(),(unsigned long long)ini.builds,(unsigned long long)ini.failures,(unsigned long long)ini.failureReuses);critical(bindings);
         wchar_t cache[256];swprintf(cache,256,L"minimap vxl-geometry-cache cumulative builds=%llu hits=%llu face-checks=%llu evictions=%llu charged-bytes=%llu",(unsigned long long)assets.voxelGeometryBuilds(),(unsigned long long)assets.voxelGeometryHits(),(unsigned long long)assets.voxelGeometryFaceChecks(),(unsigned long long)assets.voxelGeometryEvictions(),(unsigned long long)assets.voxelGeometryCacheBytes());critical(cache);
         if(!scene){std::wstring reason;for(unsigned char c:s.assetFailure){if(reason.size()==160)break;reason.push_back(c>=32&&c<127?wchar_t(c):L'_');}
@@ -88,16 +90,15 @@ class Worker {
        }}
        if(scene)data.scene=std::move(scene);
       }
-      if(reader.worldFrameComplete())next=std::make_shared<external::radar::Frame>(std::move(data));
+      if(reader.worldFrameComplete()){next=std::make_shared<external::radar::Frame>(std::move(data));renderedScene=shared;}
      }else if(!same&&sampled.readable){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&!external::radar::sameWorld(*latest,sampled))retired=std::move(latest);}
-     previousFrame=frame;previousSerial=serial;
     }
     if(!ok){auto fresh=[&](uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);};auto observed=external::radar::publicationContext(fresh);
      if(observed.readable){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&!external::radar::sameWorld(*latest,observed))retired=std::move(latest);}}
     }
    }else{std::lock_guard<std::mutex> lock(mutex);if(token==generation)retired=std::move(latest);}
    auto fresh=[&](uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);};auto completed=external::radar::publicationContext(fresh);
-   {pipelineperf::Scope publish(timings,5);std::lock_guard<std::mutex> lock(mutex);if(token==generation&&next){if(external::radar::sameWorld(*next,completed))latest.swap(next);else if(completed.readable&&latest&&!external::radar::sameWorld(*latest,completed))retired=std::move(latest);}}
+   {pipelineperf::Scope publish(timings,5);std::lock_guard<std::mutex> lock(mutex);if(token==generation&&next){if(external::radar::sameWorld(*next,completed)){latest.swap(next);previousScene=renderedScene;}else if(completed.readable&&latest&&!external::radar::sameWorld(*latest,completed))retired=std::move(latest);}}
    next.reset();retired.reset();total.finish();
    {std::unique_lock<std::mutex> lock(mutex);cv.wait_until(lock,iterationStarted+std::chrono::microseconds(monitorrefresh::periodMicros(r.rate)),[&]{return stop||paused||generation!=token||request.rate!=r.rate;});if(stop)return;}
   }

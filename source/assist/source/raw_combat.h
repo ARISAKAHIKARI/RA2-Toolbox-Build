@@ -3,6 +3,23 @@
 // and INI readers for Organic / BalloonHover. No virtual/game decision calls.
 #include "weapon_policy.h"
 static bool rawObjectAirborne(uint32_t p,int k){return k==0||get<bool>(p+0x134)||get<int>(p+0x94)==3||get<bool>(p+0x84)||get<bool>(p+0x8D);}
+// Vera20k object_flight_height oracle: Object::GetHeight (5F5F40)
+ // subtracts Map floor (578080) and the separate OnBridge deck (416).
+ // Only call this native read outside an immutable observation scope.
+static int rawMagnetronLiftHeight(uint32_t source,uint32_t victim){
+ if(!source||!victim||sampleReadDepth||!worldObjects.contains(victim)||kind(victim)!=2||!live(victim)||
+    get<uint32_t>(source+0x2AC)!=victim||get<uint32_t>(victim+0x2B0)!=source||!nativeDependencyReady(0x578080))return 0;
+ struct {int x,y,z;} position{};uint8_t onBridge=0;
+ // Missing coordinates or bridge state are unknown, not ground/air evidence.
+ if(!read(victim+0x9C,&position,sizeof position)||!read(victim+0x8C,&onBridge,1)||
+    !readMapCell(position.x/256,position.y/256))return 0;
+ const int floor=call<int>(0x578080,0x87F7E8,&position);
+ return position.z-floor-(onBridge?416:0);
+}
+static bool rawMagnetronMayRelease(uint32_t source){
+ const uint32_t victim=get<uint32_t>(source+0x2AC);
+ return !victim||rawMagnetronLiftHeight(source,victim)>0;
+}
 static uint32_t rawWeapon(uint32_t type,float veterancy,int index){
  uint32_t weapon=get<uint32_t>(type+0x898+index*28);
  if(veterancy>=2.0f&&get<uint32_t>(type+0xA94+index*28))weapon=get<uint32_t>(type+0xA94+index*28);return weapon;
@@ -51,7 +68,10 @@ static void rawCombatInfo(uint32_t p,uint32_t type,int k,planner::Actor& a,bool 
  if(get<bool>(type+0xD97))a.flags|=planner::Organic;
  if(remaining(get<int>(p+0x18C),get<int>(p+0x194),get<int>(0xA8ED84))||get<bool>(type+0x233)||!get<bool>(type+0x231))a.flags|=planner::Protected;
  if(weapons){
-  a.rearmStart=get<int>(p+0x2EC);a.rearmDuration=get<int>(p+0x2F4);a.liftTarget=rawObjectID(get<uint32_t>(p+0x2AC));
+  a.rearmStart=get<int>(p+0x2EC);a.rearmDuration=get<int>(p+0x2F4);
+  // Same reciprocal locomotor relationship as nativeMagnetronRotation.
+  const uint32_t victim=get<uint32_t>(p+0x2AC);
+  a.liftTarget=victim&&worldObjects.contains(victim)&&kind(victim)==2&&get<uint32_t>(victim+0x2B0)==p?rawObjectID(victim):0;
   int slots[2],count=rawWeaponSlots(p,type,slots);if(count==1)a.flags|=planner::FixedWeapon;else if(get<bool>(type+0xCD5))a.flags|=planner::StagedWeapon;
   a.airRangeBonus=get<int>(type+0x68C);if(a.airRangeBonus< -32768||a.airRangeBonus>32768)a.airRangeBonus=0;
   if(get<int>(type+0x684)>=0&&get<int>(p+0x2FC)<=0)a.flags|=planner::OutOfAmmo;

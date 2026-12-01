@@ -55,6 +55,13 @@ int main(){using namespace assist;Memory m;Read read{&m};constexpr uint32_t hous
  assert(sampler.enemyMarkers().items[0].y==normal.y-11&&sampler.specialEnemyMarkers().items[0].y==specific.y-11);
  sampler.invalidateSample(&stable);assert(sampler.enemyMarkers().count==2&&sampler.specialEnemyMarkers().count==1);
  assert(sampler.enemyMarkers().items[0].x==normal.x&&sampler.specialEnemyMarkers().items[0].x==specific.x);
+ sampler.rebaseCamera(stable.cameraX+7,stable.cameraY+11);
+ auto moved=sampler.state();sampler.commitAircraftSample();
+ sampler.invalidateSample(&moved);
+ assert(sampler.enemyMarkers().items[0].x==normal.x-7&&sampler.specialEnemyMarkers().items[0].y==specific.y-11);
+ sampler.invalidateSample(&moved);
+ assert(sampler.enemyMarkers().items[0].x==normal.x-7&&sampler.specialEnemyMarkers().items[0].y==specific.y-11);
+ sampler.invalidateSample(&stable);
  m.put(unit+0x220,2);m.worldScans=0;sampler.sample(102,0,true,0,30,false,true);
  assert(m.worldScans==1&&sampler.enemyMarkers().count==2&&sampler.specialEnemyMarkers().count==2);
  m.put(unit+0x220,0);sampler.sample(103,0,true,0,31,false,true);assert(sampler.specialEnemyMarkers().count==1);

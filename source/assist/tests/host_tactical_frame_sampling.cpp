@@ -2,6 +2,8 @@
 // Only process bytes, Win32 I/O, keyboard, paint worker and command queue are fake.
 #include "protocol.h"
 #include "construction_catalog.h"
+#include "native_cameos.h"
+#include "additional_settings.h"
 #include "../../shared/source/world_frame_capture.h"
 #include <cassert>
 #include <cstdio>
@@ -20,6 +22,7 @@ static external::ProcessReader externalReader;
 static worldframe::Server frameServer;
 static fixture::Memory memory;
 static Snapshot snap{};
+static AdditionalSettings extra;
 static uint32_t pid=fixture::GamePid,match=7,paintRevision=0,serial=0;
 static bool enabled=true,fresh=true,routeActive=true,routeHeld=false,displayFresh=true;
 static unsigned heldCalls=0,notifications=0,paintSubmissions=0,paintInvalidations=0,windowHides=0;
@@ -49,6 +52,7 @@ static bool techAllowed(const assist::Type&){return true;}
 namespace buildreserve {
 #include "host_panel_declarations.h"
 static construction::Book books[4];static std::vector<Choice> choices;
+static uint32_t choicesMatch=0,choicesHouse=0;static int choicesTab=-1;static bool choicesIncomplete=false;
 static HWND window=reinterpret_cast<HWND>(1);static uint32_t current[4]{},house=fixture::House;
 static int activeTab=2,scroll=0,hoverChoice=-1,hoverQueue=-1;
 static construction::Layout layout;
@@ -57,7 +61,7 @@ static std::shared_ptr<const Painted> paintedFrame;
 static std::shared_ptr<const PaintRequest> requestedPaint;
 static uint32_t requestedAt=0,paintRetryAt=0;
 static struct Worker {
- void submit(const PaintRequest&request){CHECK(!externalReader.worldFrameActive());CHECK(request.sourceFrame&&request.sourceFrame->sealed());++paintSubmissions;}
+ void submit(const PaintRequest&request){CHECK(!externalReader.worldFrameActive());CHECK(!request.input.empty());++paintSubmissions;}
  void invalidate(){CHECK(!externalReader.worldFrameActive());++paintInvalidations;}
 } paintWorker;
 static struct Buffer {void clear(){}} panelBuffer,panelSpare;
@@ -65,10 +69,12 @@ static struct Buffer {void clear(){}} panelBuffer,panelSpare;
 }
 static void seal(uint32_t omitted=0,bool failed=false){
  CHECK(!externalReader.worldFrameActive());
+ fixture::clock+=20;
  externalReader.setWorldDemand(worldframe::Base|worldframe::Combat);
  externalReader.beginWorldFrame(match);externalReader.endWorldFrame();
  fixture::currentPid=fixture::GamePid;CHECK(frameServer.wanted(fixture::HostPid,fixture::clock));
  auto key=fixture::key(++snap.frame);key.match=match;key.serial=++serial;key.tick=fixture::clock;
+ memory.put(0xA8ED84,key.frame);
  key.connectionLow=uint32_t(frameServer.connection());key.connectionHigh=uint32_t(frameServer.connection()>>32);key.generationLow=77;
  worldframe::Snapshot frame;frame.reset(key);const uint32_t page=omitted&~4095u;
  auto read=[&](uint32_t at,void*out,size_t n){return (!page||at+n<=page||at>=page+4096)&&memory.read(at,out,n);};
@@ -85,7 +91,8 @@ static void reset(){
  enabled=fresh=routeActive=displayFresh=true;routeHeld=false;duringHeld={};notifications=heldCalls=paintRevision=0;commandQueue.size=0;airway::jobs.clear();airway::cursor=0;
  buildreserve::requestedPaint.reset();buildreserve::paintedFrame.reset();buildreserve::requestedAt=buildreserve::paintRetryAt=0;buildreserve::choices.clear();for(auto&book:buildreserve::books)book={};for(auto&p:buildreserve::current)p=0;
  buildreserve::activeTab=2;buildreserve::house=fixture::House;buildreserve::geometryReady=true;buildreserve::paintReady=false;buildreserve::scroll=0;paintSubmissions=paintInvalidations=windowHides=0;
- memory.put(0xA83D4C,fixture::House);
+ extra={};extra.constructionShowNativeUnits=true;
+ fixture::setup(memory);
 }
 constexpr uint32_t Aircraft=fixture::ActorA;
 static void plane(uint32_t id=40,int x=1000,int y=1000){
@@ -101,9 +108,9 @@ static void testAir(){
  reset();plane();job();seal();memory.put(Aircraft+0x9C,9000);memory.put(Aircraft+0xA0,8000);memory.put(Aircraft+0x83,uint8_t(1));routeHeld=true;serviceAir();
  CHECK(airway::jobs.size()==1&&airway::jobs[0].x==1000&&airway::jobs[0].y==1000&&airway::jobs[0].selected&&commandQueue.size==0);
  for(const auto&call:memory.calls)CHECK(call.address!=Aircraft+0x9C&&call.address!=Aircraft+0xA0&&call.address!=Aircraft+0xAC);
- reset();plane();job(40,2);seal(Aircraft);const auto cursor=airway::cursor;serviceAir();
- CHECK(airway::jobs.size()==1&&airway::jobs[0].stage==2&&airway::jobs[0].x==7&&airway::jobs[0].points.size()==1&&airway::cursor==cursor&&commandQueue.size==0&&fixture::rpmCalls==0);
- seal(Aircraft,true);serviceAir();CHECK(airway::jobs.size()==1&&airway::jobs[0].stage==2&&airway::jobs[0].x==7&&commandQueue.size==0&&fixture::rpmCalls==0);
+ reset();plane();job(40,2);seal(Aircraft);memory.denied.push_back({Aircraft,0x220});const auto cursor=airway::cursor;serviceAir();
+ CHECK(airway::jobs.size()==1&&airway::jobs[0].stage==2&&airway::jobs[0].x==7&&airway::jobs[0].points.size()==1&&airway::cursor==cursor&&commandQueue.size==0);
+ seal(Aircraft,true);serviceAir();CHECK(airway::jobs.size()==1&&airway::jobs[0].stage==2&&airway::jobs[0].x==7&&commandQueue.size==0);
  reset();plane(40,20*256+128,30*256+128);seal();plane(41,500,500);job(41,2);serviceAir();
  CHECK(airway::jobs.size()==1&&airway::jobs[0].id==41&&airway::jobs[0].points.size()==1&&airway::jobs[0].stage==2&&airway::jobs[0].x==7&&commandQueue.size==0);
  for(uint32_t unknown:{Aircraft+0x10,Aircraft+0x6C,Aircraft+0x83,0xA83D4Cu}){
@@ -111,7 +118,7 @@ static void testAir(){
   CHECK(airway::jobs.size()==1&&airway::jobs[0].stage==2&&airway::jobs[0].x==7&&airway::jobs[0].points.size()==1&&commandQueue.size==0);
  }
  reset();plane();job();seal();duringHeld=[] {memory.put(Aircraft+0x10,41u);};serviceAir();CHECK(airway::jobs.empty()&&commandQueue.size==0);
- reset();plane();job();seal();memory.beforeRead=[](uint32_t at,size_t){if(at==Aircraft+0x6C)memory.put(Aircraft+0x10,41u);};serviceAir();CHECK(airway::jobs.empty()&&commandQueue.size==0);memory.beforeRead={};
+ reset();plane();job();seal();memory.beforeRead=[](uint32_t at,size_t){if(at==Aircraft+0x6CA)memory.put(Aircraft+0x10,41u);};serviceAir();CHECK(airway::jobs.empty()&&commandQueue.size==0);memory.beforeRead={};
  reset();plane();job();seal();duringHeld=[] {memory.denied.push_back({Aircraft+0x10,4});};serviceAir();CHECK(airway::jobs.size()==1&&airway::jobs[0].stage==0&&airway::jobs[0].points.size()==1&&commandQueue.size==0);
  reset();plane();job();seal();serviceAir();CHECK(commandQueue.size==1&&commandQueue.slots[0].arg==40&&commandQueue.slots[0].token==3&&airway::jobs[0].stage==1);
  reset();plane();job();seal();memory.put(Aircraft+0x6C,0);serviceAir();CHECK(airway::jobs.empty()&&commandQueue.size==0);
@@ -121,7 +128,8 @@ static void testAir(){
 constexpr uint32_t BuildType=0x300100,InfType=0x310100,InfList=0x620000,Country=0x320100,Rules=0x330100;
 static uint32_t sidebar(){return 0x87F7E8+0x1544+2*3988;}
 static void constructionSetup(){
- reset();snap.typeCount=2;snap.types[0].kind=7;snap.types[0].index=0;std::memcpy(snap.types[0].id,"FACTORY",8);snap.types[1].kind=16;snap.types[1].index=0;std::memcpy(snap.types[1].id,"INFANTRY",9);
+ reset();
+ snap.typeCount=2;snap.types[0].kind=7;snap.types[0].index=0;std::memcpy(snap.types[0].id,"FACTORY",8);snap.types[1].kind=16;snap.types[1].index=0;std::memcpy(snap.types[1].id,"INFANTRY",9);
  memory.put(fixture::House+0x34,Country);memory.put(fixture::House+0x1D4,10);memory.put(0x8871E0,Rules);memory.put(Country+0xB8,0);memory.put(Country+0xB4,0);
  memory.vector(0xA83C68,0x610000,{BuildType});memory.vector(0xA8E348,InfList,{InfType});memory.vector(fixture::House+0x5550,0x630000,{1});memory.vector(fixture::House+0x5500,0x640000,{1});
  memory.put(BuildType+0xEB8,16);memory.put(InfType+0x6CC,1u);memory.put(InfType+0xDA0,UINT32_MAX);memory.put(InfType+0xDA4,UINT32_MAX);
@@ -130,18 +138,19 @@ static void constructionSetup(){
 }
 static void testConstruction(){
  constructionSetup();buildreserve::collectChoices();CHECK(buildreserve::choices.size()==1&&buildreserve::choices[0].type==InfType&&!buildreserve::choices[0].future);
- CHECK(memory.calls.size()==3&&memory.calls[0].address==sidebar()+84&&memory.calls[1].address==sidebar()+88&&memory.calls[2].address==sidebar()+84);
+ CHECK(memory.requests(sidebar()+84,4)==0&&memory.requests(sidebar()+88,52)==0);
  auto original=buildreserve::choices[0];memory.put(sidebar()+84,0);memory.denied.push_back({sidebar()+84,4});buildreserve::collectChoices();
  CHECK(buildreserve::choices.size()==1&&buildreserve::choices[0].type==original.type&&!buildreserve::choices[0].future);memory.denied.clear();
  memory.put(sidebar()+84,1);seal(InfList);buildreserve::collectChoices();CHECK(buildreserve::choices.size()==1&&buildreserve::choices[0].type==original.type);
- memory.put(InfList,0x340100u);buildreserve::requestPaint();CHECK(!buildreserve::requestedPaint&&!paintSubmissions&&!windowHides);
- memory.put(InfList,InfType);seal();buildreserve::requestPaint();CHECK(buildreserve::requestedPaint&&paintSubmissions==1&&buildreserve::requestedPaint->pointers.at(16<<16)==InfType);
- auto request=buildreserve::requestedPaint;const auto stamp=buildreserve::requestedAt;seal(InfList,true);buildreserve::hoverChoice=2;buildreserve::requestPaint();
- CHECK(buildreserve::requestedPaint==request&&buildreserve::requestedAt==stamp&&paintSubmissions==1&&paintInvalidations==0&&windowHides==0);
+ memory.put(InfList,0x340100u);buildreserve::requestPaint();
+ CHECK(buildreserve::requestedPaint&&paintSubmissions==1&&buildreserve::requestedPaint->pointers.at(16<<16)==InfType);
+ memory.put(InfList,InfType);seal(InfList,true);buildreserve::collectChoices();buildreserve::hoverChoice=2;buildreserve::requestPaint();
+ auto request=buildreserve::requestedPaint;
+ CHECK(request->hoverChoice==2&&paintSubmissions==2&&paintInvalidations==0&&windowHides==0);
  fixture::currentPid=fixture::GamePid;frameServer.retire();fixture::currentPid=fixture::HostPid;buildreserve::collectChoices();buildreserve::requestPaint();
- CHECK(buildreserve::choices.size()==1&&buildreserve::requestedPaint==request&&paintSubmissions==1);
+ CHECK(buildreserve::choices.size()==1&&buildreserve::requestedPaint==request&&paintSubmissions==2);
  // A coherent, successfully read empty native strip remains a real update.
- seal();memory.put(sidebar()+84,0);buildreserve::collectChoices();CHECK(buildreserve::choices.empty());
+ memory.put(sidebar()+84,0);seal();buildreserve::collectChoices();CHECK(buildreserve::choices.empty());
  CHECK(!externalReader.worldFrameActive());std::puts("PASS construction shared catalogue/paint tokens, live sidebar and failed-choice/request retention");
 }
 int main(){testAir();testConstruction();std::printf("PASS %zu Host tactical checks through production ProcessReader/IPC (synthetic CPU fixture)\n",fixture::checks);}

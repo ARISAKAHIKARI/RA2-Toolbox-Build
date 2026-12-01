@@ -11,6 +11,17 @@ constexpr uint64_t TotalBytes=Wide?8ull*1024*1024*1024:768ull*1024*1024;
 constexpr size_t NativePages=Wide?35746:2978; // shared:6GiB / 512MiB RGBA+scene-Z+native-u16-Z+A
 constexpr size_t SharedImages=Wide?1536*1024*1024:96*1024*1024;
 constexpr size_t SharedTiles=Wide?1024*1024*1024:64*1024*1024;
+constexpr size_t FormationImages=Wide?64*1024*1024:8*1024*1024;
+constexpr uint64_t MiB=1024ull*1024;
+// Hysteresis: stop shrinking only after both monitored resources recover.
+// Commit headroom matters even when physical RAM is still available.
+inline bool imagePressure(bool prior,bool ramKnown,uint64_t ramFree,bool commitKnown,uint64_t commitFree){
+ if((ramKnown&&ramFree<768*MiB)||(commitKnown&&commitFree<1024*MiB))return true;
+ if(prior&&(!ramKnown||ramFree<1536*MiB||!commitKnown||commitFree<2048*MiB))return true;
+ return false;
+}
+constexpr size_t PressuredImages=Wide?256*1024*1024:32*1024*1024;
+constexpr size_t PressuredFormationImages=Wide?8*1024*1024:4*1024*1024;
 constexpr size_t Geometry=Wide?512*1024*1024:128*1024*1024;
 constexpr size_t PosePixels=Wide?128*1024*1024:8*1024*1024;
 constexpr size_t LiveFaces=Wide?32*1024*1024:2*1024*1024;

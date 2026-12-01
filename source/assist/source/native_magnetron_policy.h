@@ -1,0 +1,31 @@
+#pragma once
+#include <stdint.h>
+namespace unitmodes {
+// YRpp Mission enumeration; Vera20k mega_mission.rs confirms that retained
+// AttackMove=29 normally executes as current Move or Attack, not current 29.
+// Only a verified committed loop is patrol evidence. A token pointer alone
+// may survive the previous plan. Manual input owns the transition even while
+// the original Guard/Patrol mission is still visible.
+inline bool nativeAutomaticSource(int mission,int queued,int retained,bool activeLoop,bool tracked,bool manual=false){
+ if(tracked)return true; // explicit toolbox targeting task, with current manual revision
+ if(manual||queued==1||queued==29)return false;
+ if(mission==25||queued==25)return true;
+ if(activeLoop&&(mission==2||mission==1||mission==29))return true;
+ if(retained==29||mission==29||mission==1)return false;
+ return (mission==5||mission==11)&&(queued==-1||queued==mission);
+}
+inline bool combinedManualStillActive(int mission,int queued,int retained,bool attached,bool target){
+ return mission==1||queued==1||mission==29||queued==29||retained==29||attached||target;
+}
+inline bool committedPatrol(int nodes,int pending,int length,int start){
+ return nodes>0&&nodes<=1024&&pending==-1&&start>=0&&start<nodes&&length>0&&length==nodes-start;
+}
+enum class ResumeAction : uint8_t { Wait, Finish, Restore };
+inline ResumeAction decideNativeResume(bool released,bool goalValid,bool originalRetained,bool otherRetained,
+ bool nativeResumed,bool planned,bool idle,bool reached){
+ if(!released)return ResumeAction::Wait;
+ if(!goalValid||otherRetained||nativeResumed||planned||reached)return ResumeAction::Finish;
+ if(originalRetained||!idle)return ResumeAction::Wait;
+ return ResumeAction::Restore;
+}
+}

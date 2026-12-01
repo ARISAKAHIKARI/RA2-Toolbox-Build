@@ -1,0 +1,90 @@
+name: Package naval overlay x64 Update
+on:
+  push:
+    branches: [work/04ed529-naval-overlay-animation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: source
+      - name: Overlay animation and lifecycle regression
+        run: |
+          set -euo pipefail
+          mkdir -p checks
+          g++ -std=c++17 -O1 -UNDEBUG -pthread source/assist/tests/special_unit_overlay.cpp source/third_party/xbrz/xbrz.cpp -o checks/special_unit_overlay
+          checks/special_unit_overlay | tee checks/special_unit_overlay.log
+          python3 source/assist/tests/special_overlay_lifecycle.py --out checks/lifecycle
+          for name in unit_info_panel_mix_cameos unit_info_panel_layout unit_info_panel_model autoload_reservation_state; do
+            g++ -std=c++17 -O1 -UNDEBUG source/assist/tests/$name.cpp -o checks/$name
+            checks/$name | tee checks/$name.log
+          done
+          python3 source/assist/tests/unit_info_panel_host_contract.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: naval-overlay-checks
+          path: checks/
+  build:
+    needs: regression
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            source
+            .github
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          $ProgressPreference='SilentlyContinue'
+          Invoke-WebRequest 'https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip' -OutFile zig.zip
+          Expand-Archive zig.zip zig
+          Add-Content $env:GITHUB_ENV "ZIG_EXE=$((Resolve-Path 'zig/zig-windows-x86_64-0.13.0/zig.exe').Path)"
+          python -m pip install Pillow==11.3.0
+      - name: Build matched x64 host and x86 Runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ZIG="$(cygpath -u "$ZIG_EXE")"
+          export RA2_CONSOLE_UI=webview2
+          export RA2_OUTPUT_DIR="$PWD/compiled"
+          mkdir -p checks
+          bash source/build-zig-x64.sh > checks/build.log 2>&1 || { tail -120 checks/build.log; exit 1; }
+          python source/tools/verify_windows_outputs.py --root compiled --host-arch x64 --webview2
+      - name: Assemble verified Update archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force update,dist | Out-Null
+          foreach($f in 'RA2Toolbox.exe','GameRuntime.dll','GameRuntimeHost32.exe','WebView2Loader.dll','BUILD_TARGET.json','BUILD_SOURCE_MANIFEST.json','WINDOWS_BUILD_ARTIFACTS.json'){
+            if(!(Test-Path "compiled/$f")){throw "Missing $f"}
+            Copy-Item "compiled/$f" update/
+          }
+          if(Test-Path compiled/CONSOLE_COMPILE.json){Copy-Item compiled/CONSOLE_COMPILE.json update/}
+          if(Test-Path compiled/licenses){Copy-Item compiled/licenses update/ -Recurse}
+          Set-Content -Encoding ascii update/BUILD_COMMIT.txt $env:GITHUB_SHA
+          $zip='dist/RA2Toolbox-naval-overlay-x64-Update.zip'
+          Compress-Archive -Path update/* -DestinationPath $zip
+          python -m zipfile -t $zip
+          if($LASTEXITCODE -ne 0){throw 'ZIP verification failed'}
+          $hash=(Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii dist/SHA256SUMS.txt "$hash  RA2Toolbox-naval-overlay-x64-Update.zip"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: naval-overlay-build-log
+          path: checks/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RA2Toolbox-naval-overlay-x64-Update
+          path: dist/*
+          if-no-files-found: error

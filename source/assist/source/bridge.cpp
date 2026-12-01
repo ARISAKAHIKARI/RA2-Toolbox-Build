@@ -7,7 +7,10 @@
 #include <stddef.h>
 #include <utility>
 #include "protocol.h"
+#include "unit_mode_policy.h"
+#include "feature_diagnostics.h"
 #include "command_intent.h"
+#include "command_sampling.h"
 #include "runtime_allocation.h"
 #include "external_planner.h"
 #include "../../external_reader/source/catalogue_stamp.h"
@@ -38,6 +41,7 @@
 #include "world_lifecycle.h"
 #include "../../shared/source/world_frame_command_worker_win.h"
 #include "world_capture_admission.h"
+#include "readonly_idle_retirement.h"
 #include "control_link.h"
 #include "control_mode_policy.h"
 #include "scheduler_policy.h"
@@ -60,6 +64,50 @@ extern "C" __declspec(dllexport) const uint32_t AssistProtocolInfo[2]={Version,s
 extern "C" __declspec(dllexport) const MappingPrefixValue AssistMappingPrefix{};
 static Shared*sh;static HANDLE mapping;static bool checked,good,fault;static DWORD last,slow;static uint32_t lastHouse,match,pendingAck;static int lastFrame;
 static sessionepoch::Tracker sessionTracker;static Snapshot snap;
+static unitmodes::Overrides unitModeOverrides,unitStanceOverrides;
+static bool nativeMagnetronPending();
+static uint32_t modeFlags(){return sh->flags|(unitModeOverrides.hasInfinite()?uint32_t(MagnetronInput|NativeOrders):0u)|
+ ((unitStanceOverrides.size()||nativeMagnetronPending())?uint32_t(NativeOrders):0u)|(unitStanceOverrides.hasMode(unitmodes::AttackStance)?uint32_t(AdvancedInput):0u);}
+static bool modeDropDemand(){return sh->magnetronDrop||unitModeOverrides.hasDrop();}
+static unitmodes::PanelState captureUnitPanelState(DWORD now);
+static featurediag::Tracker runtimeDiag;
+static featurediag::Wire* runtimeDiagWire;
+static HANDLE runtimeDiagMapping;
+static DWORD runtimeDiagAttempt;
+static uint32_t runtimeDiagOwner;
+static void closeFeatureDiagnostics(){
+ runtimeDiag.stop();
+ if(runtimeDiagWire)UnmapViewOfFile(runtimeDiagWire);
+ if(runtimeDiagMapping)CloseHandle(runtimeDiagMapping);
+ runtimeDiagWire=nullptr;runtimeDiagMapping=nullptr;runtimeDiagOwner=0;runtimeDiagAttempt=0;
+}
+static void syncFeatureDiagnostics(){
+ if(!sh||!(sh->debugVisible&featurediag::LogBit)){if(runtimeDiagMapping||runtimeDiagAttempt)closeFeatureDiagnostics();return;}
+ if(runtimeDiagOwner!=sh->owner){closeFeatureDiagnostics();runtimeDiagOwner=sh->owner;}
+ const DWORD now=GetTickCount();
+ if(!runtimeDiagWire&&(!runtimeDiagAttempt||DWORD(now-runtimeDiagAttempt)>=1000)){
+  runtimeDiagAttempt=now;wchar_t name[64];featurediag::mapName(name,sh->pid,sh->owner);
+  runtimeDiagMapping=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(featurediag::Wire),name);
+  if(runtimeDiagMapping)runtimeDiagWire=static_cast<featurediag::Wire*>(MapViewOfFile(runtimeDiagMapping,FILE_MAP_WRITE,0,0,sizeof(featurediag::Wire)));
+  if(!runtimeDiagWire&&runtimeDiagMapping){CloseHandle(runtimeDiagMapping);runtimeDiagMapping=nullptr;}
+  if(runtimeDiagWire){
+   InterlockedExchange(&runtimeDiagWire->seq,1);runtimeDiagWire->report={};MemoryBarrier();InterlockedExchange(&runtimeDiagWire->seq,2);
+  }
+ }
+ if(runtimeDiagWire){runtimeDiag.interrupted();runtimeDiag.begin(now,match,snap.frame);}
+}
+static void publishFeatureDiagnostics(bool force=false){
+ if(!runtimeDiagWire||!runtimeDiag.enabled)return;
+ const DWORD now=GetTickCount();if(!force&&!runtimeDiag.due(now))return;
+ static featurediag::Report report;runtimeDiag.take(now,report);
+ InterlockedIncrement(&runtimeDiagWire->seq);runtimeDiagWire->report=report;MemoryBarrier();InterlockedIncrement(&runtimeDiagWire->seq);
+}
+static featurediag::Effects runtimeEffects(){return {snap.queueSent,snap.queuedEvents,snap.commandRejected,snap.observedEvents};}
+template<class Fn> static decltype(auto) featureMeasure(featurediag::Stage stage,Fn&& fn){
+ return runtimeDiag.run(stage,fn,runtimeEffects);
+}
+#define FEATURE_MEASURE(stage, expression) featureMeasure(featurediag::stage,[&](){return (expression);})
+
 static worldlife::Tracker hookWorld;static bool commandDormant=false,worldCleanupPending=false;
 static readonly::RuntimeState readOnlyState;static uint32_t commandComputeEpoch=0;
 static runtimefault::Context faultContext;
@@ -78,6 +126,9 @@ template<class Fn>static void withNativeQueueCallDepth(unsigned&depth,Fn&&work){
 }
 static volatile LONG schedulerBusy;
 static volatile LONG hostWorkPending; // one coalesced grant from the Runtime host-message ingress
+// Only the dispatcher owns this scoped physical-input admission demand.
+static bool inputEdgeWork=false;
+static bool gestureWantsColdAdmission(const MSG*);
 static volatile LONG messageGameThread; // Thread confirmed by WH_GETMESSAGE for this game window.
 
 static bool playableHouse(uint32_t);static bool enemyBuildingSellAllowed(uint32_t);static bool playerContextChanged;static void playerMaintenance();static void restorePlayerContext();static void publishPlayers();
@@ -93,24 +144,29 @@ static bool controlCommandOwnerReady(uint32_t);
 static void controlCommandOwnerTick();static void restoreControlCommandOwner();static void controlObjectOwnerTick();static void restoreControlObjectOwner();
 static void nativeSellCursorTick();static void restoreNativeSellCursor();static void nativeMegaGatewayTick();static void restoreNativeMegaGateway();
 static void resetRuntimePlanner();static void resetLoadCalculation();
-static uint64_t catalogueHash;static DWORD catalogueAt;static bool catalogueReady,catalogueDirty;
+static uint64_t catalogueHash;static DWORD catalogueAt,catalogueRequestedAt;static bool catalogueReady,catalogueDirty;
+static external::catalogue::ProbeRetryGate nativeCatalogueProbe;
 static void restoreFrameDriver();
 static void resetDirectSell();static bool directSellPending();
 static bool privateOutActive();static bool privateOutPending();static int privateOutRoom();
 static bool privateOutQueue(const vanilla::Packet&,bool);static void privateOutTick();static void servicePrivateOut();static void restorePrivateOut();static bool privateOutRetired();
-static void resetBombBoard();static bool validateBombBoardSubmission(const intent::EventOrder&);
+static void resetBombBoard();static bool validateBombBoardSubmission(const intent::EventOrder&,bool checkCapacity=true);
 static bool validateDirectAirSubmission(const intent::EventOrder&);
 static void resetDirectAir();static bool directAirPending();
-static void resetMoOrders();static bool moOrdersPending();static bool validateMoSubmission(const intent::EventOrder&);
+static void resetMoOrders();static bool moOrdersPending();static bool validateMoSubmission(const intent::EventOrder&,bool checkCapacity=true);
 static void restoreBuildTimeTooltip();
 static void restoreViewZoom();static void restorePauseView();static void pauseViewTick();
 static bool restoreSidebarView();static bool sidebarViewRendering();static void sidebarViewTick();
 static void superweaponGrantReset();
 static void nativePlacementReset();static void nativePlacementTick(DWORD);static void nativePlacementCompletionReset();
-static uint32_t repairIDs[8192];static int repairCount,repairAt,repairDone;
+static repairdelivery::Source repairOrders[8192];
+static int repairCount,repairAt,repairCursor;
+static bool manualRepairPending,manualRepairNeedsInput;
+static DWORD manualRepairStarted;
+static void resetRepairBatch();
+static commandsampling::SelectionReceipt selectionReceipt;
 // Request serial zero is valid after wrap; pending state is explicit.
-static bool pendingAckReady,repairAckPending;
-static uint32_t repairAckRequest;static DWORD repairAckStarted;
+static bool pendingAckReady;
 static bool releaseSticky(uint32_t);static bool stickyOwns(uint32_t);static void stickyTick(bool);static int stickyCount;
 static int formationJobCount;static void resetFormation();static bool formationOwns(uint32_t);
 static void pauseMissileForManual(uint32_t,uint32_t);static bool missileManualOverflowed();
@@ -125,9 +181,14 @@ static uint32_t lastIdle[3];static int prevBusy,prevPaused,prevCompleted;static 
 static uint8_t techAllowed[MaxTypes];static bool enhancementChangedCatalogue=false;
 static uint32_t typePointers[MaxTypes];
 static ManualVersions manualVersions;static ObjectIndexView worldObjects;static int indexedFrame=-1,indexedCount=-1;static uint32_t indexedItems;
+static NativeRosterDirectory nativeRosterDirectory;
+static NativePassengerDirectory nativePassengerDirectory;
+static loading::ObservationTypeValues<int> nativeBoardingCapacities;
+static loading::ObservationTypeValues<double> nativePassengerSizes,nativePassengerLimits;
+extern "C" void AssistInvalidateNativeRosterObservation(){nativeRosterDirectory.invalidateObservation();}
 // Reuse the mandatory world-index traversal for global magnetron discovery.
 // Input and planning still revalidate identities and native eligibility.
-static uint32_t globalVehicleCandidates[16384];static int globalVehicleCandidateCount=0;static bool indexedGlobalVehicles=false;static uint32_t indexedVehicleHouse=0;
+static int globalVehicleCandidateCount=0;static uint32_t globalVehicleCandidates[16384]{};static bool indexedGlobalVehicles=false;static uint32_t indexedVehicleHouse=0;
 // The candidate list itself is worker-owned in async mode, not copied into
 // another 64 KiB main-thread array on every accepted command snapshot.
 static globalvehicle::Cursor globalVehicleScan;
@@ -142,6 +203,8 @@ static void recordReceipt(const gateway::Receipt&r){
 }
 static gateway::MissionObserver<1024> missionObserver;
 static bool externalInputFrame=false;static int inputFrame=-1;static uint32_t inputMatch=0;
+static int indexedInputFrame=-1;static uint32_t indexedInputMatch=0;
+static bool indexedWorkDeferred=false;
 static taskarbiter::FrameArbiter<8192> actorFrameArbiter;
 static taskarbiter::LeaseArbiter<8192> actorLeaseArbiter;
 static bool bridgePinned,autoWas;static DWORD lastAuto,techRefresh;
@@ -171,14 +234,34 @@ static loading::Ledger<> loadLedger;
 static int sceneFrame=-2147483647,sceneWidth,sceneHeight;static uint32_t sceneFlags,sceneTactical;
 static DWORD sceneTick;static int cameraX,cameraY;static double sceneZoom;static uint32_t sceneResultSerial;
 #include "world_frame_runtime.h"
-template<class T> static T get(uint32_t p){if(sampleReadDepth){T v{};readWorldSample(p,&v,sizeof v);return v;}return *(T*)(uintptr_t)p;}
-template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist))*(T*)(uintptr_t)p=v;}
-static bool readLiveWorld(uint32_t p,void*out,size_t n){SIZE_T got=0;return p>=0x10000&&uint64_t(p)+n<0x80000000ull&&ReadProcessMemory(GetCurrentProcess(),(void*)(uintptr_t)p,out,n,&got)&&got==n;}
-static bool read(uint32_t p,void*out,size_t n){return sampleReadDepth?readWorldSample(p,out,n):readLiveWorld(p,out,n);}
-template<class R,class...Args> static R call(uint32_t address,uint32_t self,Args...args){if(sampleReadDepth){sampleReadComplete=false;return R();}if(!gameentry::active(gameentry::Client::Assist))return R();return ((R(__thiscall*)(void*,Args...))(uintptr_t)address)((void*)(uintptr_t)self,args...);}
+static bool readSealed(uint32_t p,void*out,size_t n){
+ const bool ok=readWorldSample(p,out,n);
+ if(runtimeDiag.enabled)runtimeDiag.read(true,ok,n);
+ return ok;
+}
+template<class T> static T get(uint32_t p){if(sampleReadDepth){T v{};readSealed(p,&v,sizeof v);return v;}return *(T*)(uintptr_t)p;}
+template<class T> static void put(uint32_t p,T v){if(sampleReadDepth){sampleReadComplete=false;return;}if(gameentry::active(gameentry::Client::Assist)){nativeRosterDirectory.invalidateWrite(p,sizeof(T));*(T*)(uintptr_t)p=v;}}
+extern "C" int GuardedReadNativeFields(unsigned,void*,unsigned);
+static bool readLiveWorld(uint32_t p,void*out,size_t n){
+ bool ok=false;
+ if(out&&n&&p>=0x10000&&p<0x80000000u&&n<0x80000000u-p){
+  // The admitted native control lane uses one bounded SEH reader for all
+  // small live fields. Large spans and other domains retain checked RPM.
+  if(runtimeDirectActions&&n<=64&&gameentry::active(gameentry::Client::Assist))
+   ok=GuardedReadNativeFields(p,out,unsigned(n))!=0;
+  else{SIZE_T got=0;ok=ReadProcessMemory(GetCurrentProcess(),(void*)(uintptr_t)p,out,n,&got)&&got==n;}
+ }
+ if(runtimeDiag.enabled)runtimeDiag.read(false,ok,n);
+ return ok;
+}
+static bool read(uint32_t p,void*out,size_t n){return sampleReadDepth?readSealed(p,out,n):readLiveWorld(p,out,n);}
+// Explicit native collectors still respect the sealed read scope.
+static bool readNativeFields(uint32_t p,void*out,size_t n){return read(p,out,n);}
+template<class R,class...Args> static R call(uint32_t address,uint32_t self,Args...args){if(sampleReadDepth){sampleReadComplete=false;return R();}if(!gameentry::active(gameentry::Client::Assist))return R();nativeRosterDirectory.invalidateObservation();return ((R(__thiscall*)(void*,Args...))(uintptr_t)address)((void*)(uintptr_t)self,args...);}
 template<class R,class...Args> static R callFast(uint32_t address,Args...args){
  if(sampleReadDepth){sampleReadComplete=false;return R();}
  if(!gameentry::active(gameentry::Client::Assist))return R();
+ nativeRosterDirectory.invalidateObservation();
  return ((R(__fastcall*)(Args...))(uintptr_t)address)(args...);
 }
 struct Vec {uint32_t vt,items;int capacity;uint32_t flags;int count,step;};
@@ -193,114 +276,315 @@ static void name(uint32_t t,uint16_t*out,int n){uint32_t p=get<uint32_t>(t+0x60)
 #include "build_time_tooltip.h"
 static bool sameid(const char*a,const char*b){for(int i=0;i<24;++i){if(a[i]!=b[i])return false;if(!a[i])return true;}return true;}
 static bool own(uint32_t p,uint32_t house){return live(p)&&get<uint32_t>(p+0x21c)==house;}
-static void indexWorld(int frame){
- Vec all{};const auto unknown=[](){worldObjects.clear();indexedFrame=-1;globalVehicleCandidateCount=0;};
- if(!read(0xA8EC78,&all,sizeof all)||all.count<0||all.count>16384||all.capacity<all.count||all.capacity>262144||(all.count&&all.items<0x10000)){unknown();return;}
- if(indexedFrame==frame&&indexedCount==all.count&&indexedItems==all.items&&indexedGlobalVehicles==bool(sh&&sh->magnetronGlobal)&&indexedVehicleHouse==lastHouse)return;
- // One bounded roster read. In particular a live retry must not reinterpret
- // a failed header, item span or UID read as an absent unit.
- static uint32_t pointers[16384];if(all.count&&!read(all.items,pointers,size_t(all.count)*4)){unknown();return;}
- globalVehicleCandidateCount=0;indexedGlobalVehicles=sh&&sh->magnetronGlobal;indexedVehicleHouse=lastHouse;worldObjects.clear();bool complete=true;
- for(int i=0;i<all.count;++i){const uint32_t p=pointers[i];if(p<0x10000)continue;uint32_t id=0;
-  if(!read(p+0x10,&id,4)){complete=false;continue;}if(id)worldObjects.add(p,id);
-  if(id&&indexedGlobalVehicles&&kind(p)==2&&get<uint32_t>(p+0x21C)==lastHouse)globalVehicleCandidates[globalVehicleCandidateCount++]=p;
- }
- if(!complete||(sampleReadDepth&&!sampleReadComplete)){unknown();return;}
- indexedFrame=frame;indexedCount=all.count;indexedItems=all.items;
- static int prunedFrame=-100000;if((!sampleReadDepth||sampleReadComplete)&&manualVersions.used>=ManualVersions::Size/2&&(frame<prunedFrame||frame-prunedFrame>=300)){
-  // Only the complete index proves membership; do not perform a second
-  // fallible UID read while deciding which manual revisions to retain.
-  static ManualVersions liveVersions;liveVersions.copyLive(manualVersions,[](uint32_t id){return worldObjects.byId(id)!=0;});minerDefenseReindexManual(liveVersions);manualVersions=liveVersions;prunedFrame=frame;
- }
-}
-// A sealed snapshot may still contain failed pages. An incomplete identity
-// projection is unknown, not an empty world. Execution guards may rebuild the
-// live identity index after leaving the sealed scope; pure observers must wait.
+// An incomplete worker identity projection is UNKNOWN, not an empty world.
+// No execution guard may rebuild the full live roster as a fallback.
 // The worker-built identity projection is not a native EventClass grant.
 // Its only lifetime is the currently sealed exact game logic frame. Every
 // native operation still verifies live UID, House, mission and eligibility.
 static bool commandRosterReady(){
- return worldFrameCommandWorker.enabled()&&worldFrameReady&&!worldFrameBoundaryOnly&&
-  worldFrame.key.match==match&&worldFrame.key.frame==snap.frame&&
-  worldFrameCommandRoster.current(worldFrame.key)&&
-  worldFrameCommandRoster.global==bool(sh&&sh->magnetronGlobal)&&
-  worldFrame.key.house==lastHouse;
+ if(worldFrameCommandWorker.enabled())
+  return worldFrameReady&&!worldFrameBoundaryOnly&&
+   worldFrame.key.match==match&&worldFrame.key.frame==snap.frame&&
+   worldFrameCommandRoster.current(worldFrame.key)&&
+   worldFrameCommandRoster.global==bool(sh&&sh->magnetronGlobal)&&
+   worldFrame.key.house==lastHouse;
+ // The synchronous Runtime index is built in this exact game callback.
+ // It proves membership only; every action still re-reads live UID, House,
+ // mission and current eligibility immediately before native execution.
+ return indexedFrame==snap.frame&&indexedCount>=0&&
+  indexedVehicleHouse==lastHouse&&
+  indexedGlobalVehicles==bool(sh&&sh->magnetronGlobal);
 }
-static bool refreshWorldIndex(int frame,bool executionGuards){
+
+// The production background worker builds a full world index off-thread.
+// Strict same-frame identity is still required for command SNAPSHOT authority,
+// but delayed complete results may be used as candidates for UID discovery.
+// Every candidate lookup is checked against the current live UID before any
+// native command can be submitted. This is a bounded read, not a 16K scan.
+static bool candidateRosterReady(){
+ if(!worldFrameCandidateAvailable||!sh||!worldFrameCandidateRoster.objects)return false;
+ const auto&source=worldFrameCandidateRoster.key;
+ worldframe::Key current=source;
+ current.pid=GetCurrentProcessId();current.owner=sh->owner;
+ current.match=match;current.house=lastHouse;current.frame=snap.frame;
+ current.connectionLow=uint32_t(worldFrameServer.connection());
+ current.connectionHigh=uint32_t(worldFrameServer.connection()>>32);
+ current.generationLow=uint32_t(worldProducerGeneration);
+ current.generationHigh=uint32_t(worldProducerGeneration>>32);
+ current.session=snap.session;
+ return worldframe::acceptObservationCandidate(source,current,worldframe::Base,
+          worldframe::Base,GetTickCount())&&
+        worldFrameCandidateRoster.current(source)&&
+        worldFrameCandidateRoster.global==bool(sh->magnetronGlobal);
+}
+static bool verifyCandidateID(uint32_t id,uint32_t pointer){
+ if(sampleReadDepth){
+  // Pure candidate conversion never calls the original native executor.
+  // Avoid one live game-thread RPM for every lookup during large-world scans.
+  return sampleWorldSource==&worldFrameCandidate&&
+         worldFrameCandidateRoster.objects&&
+         worldFrameCandidateRoster.objects->byId(id)==pointer;
+ }
+ uint32_t observed=0;
+ // Outside the sealed read scope, including every final native order path,
+ // re-read the live UID to reject despawn/reuse of a stale candidate address.
+ return pointer>=0x10000&&readLiveWorld(pointer+0x10,&observed,sizeof observed)&&
+        id&&observed==id;
+}
+static bool verifyCandidatePointer(uint32_t pointer){
+ if(sampleReadDepth){
+  // A sealed observation is not command authority. Preserve its immutable
+  // membership without triggering an O(N) stream of live UID probes.
+  return sampleWorldSource==&worldFrameCandidate&&
+         worldFrameCandidateRoster.objects&&
+         worldFrameCandidateRoster.objects->contains(pointer);
+ }
+ uint32_t observed=0;
+ return pointer>=0x10000&&readLiveWorld(pointer+0x10,&observed,sizeof observed)&&
+        observed&&worldFrameCandidateRoster.objects&&
+        worldFrameCandidateRoster.objects->byId(observed)==pointer;
+}
+static NativeRosterView nativeRosterView(const Vec& all,NativeRosterGroup group=NativeRosterGroup::All){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return {};
+ const auto full=nativeRosterDirectory.observe(match,lastHouse,snap.frame,all.items,all.count,readLiveWorld);
+ return nativeRosterDirectory.select(full,group,[](uint32_t p){return kind(p);});
+}
+// Projection fields are for pure discovery only. Strict lane admission has
+// already been checked for the view. An expired view cannot supply fields.
+static const NativeRosterBasic* nativeRosterBasic(const NativeRosterView& view,int ordinal,uint32_t fields){
+ if(!runtimeDirectActions||sampleReadDepth)return nullptr;
+ return nativeRosterDirectory.basic(view,ordinal,fields,[](uint32_t p,uint32_t missing,NativeRosterBasic&v){
+  if(missing&BasicClass)v.kind=kind(p);
+  if(missing&BasicOwner)v.owner=get<uint32_t>(p+0x21C);
+  if(missing&BasicHealth)v.hp=get<int>(p+0x6C);
+  if(missing&BasicMap)v.onMap=get<bool>(p+0x74);
+  if(missing&BasicLife){v.limbo=get<bool>(p+0x81);v.alive=get<bool>(p+0x90);}
+  if(missing&BasicCarrier)v.carrier=get<uint32_t>(p+0x11C);
+  if(missing&BasicDisabled)v.disabled=get<bool>(p+0x1C8);
+  if(missing&BasicType)v.type=typeOf(p,v.kind);
+  if(missing&BasicPosition){v.x=get<int>(p+0x9C);v.y=get<int>(p+0xA0);v.z=get<int>(p+0xA4);}
+  if(missing&BasicMissions){v.mission=get<int>(p+0xAC);v.queued=get<int>(p+0xB4);}
+  if(missing&BasicTarget)v.target=get<uint32_t>(p+0x2B4);
+  if(missing&BasicDestination)v.destination=v.kind==3?0:get<uint32_t>(p+0x5A4);
+  if(missing&BasicQueuedTarget)v.queuedTarget=get<uint32_t>(p+0x500);
+ });
+}
+static NativePassengerView nativePassengerView(const Vec& infantry,bool checked=false){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return {};
+ // Match each old consumer's read domain. History and explicit Ctrl+D
+ // already used direct carrier reads under the Runtime fault boundary.
+ // Do not replace those cheap loads with one RPM syscall per infantry.
+ return nativePassengerDirectory.observe(nativeRosterDirectory.observationEpoch(),
+  infantry.items,infantry.count,checked,readLiveWorld,
+  [=](uint32_t p,uint32_t&carrier){
+   if(checked)return readNativeFields(p+0x11C,&carrier,sizeof carrier);
+   carrier=get<uint32_t>(p+0x11C);return true;
+  });
+}
+// Shared checked static facts are discovery only; never substitute them
+// into post-clock order admission or a sealed world-frame read.
+static bool nativeObservedTypeCapacity(uint32_t type,int&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
+ return nativeBoardingCapacities.read(nativeRosterDirectory.observationEpoch(),type,out,
+  [](uint32_t t,int&value){return t>=0x10000&&readNativeFields(t+0x5E0,&value,sizeof value);});
+}
+static bool nativeObservedPassengerSize(uint32_t type,double&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
+ return nativePassengerSizes.read(nativeRosterDirectory.observationEpoch(),type,out,
+  [](uint32_t t,double&value){return t>=0x10000&&readNativeFields(t+0x380,&value,sizeof value);});
+}
+static bool nativeObservedPassengerLimit(uint32_t type,double&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady())return false;
+ return nativePassengerLimits.read(nativeRosterDirectory.observationEpoch(),type,out,
+  [](uint32_t t,double&value){return t>=0x10000&&readNativeFields(t+0x388,&value,sizeof value);});
+}
+// Pure native collectors share successful roster headers within the same
+// observation. Do not cache malformed headers, and keep sealed sampling and
+// authoritative index/dispatch reads on their original read path.
+static bool nativeReadCollectorRoster(uint32_t address,Vec&out){
+ if(!runtimeDirectActions||sampleReadDepth||!commandRosterReady()||
+    (address!=0xA8EC78&&address!=0xA83DE8))return read(address,&out,sizeof out);
+ static loading::ObservationTypeValues<Vec,8> headers;
+ return headers.read(nativeRosterDirectory.observationEpoch(),address,out,
+  [](uint32_t at,Vec&v){
+   return read(at,&v,sizeof v)&&v.count>=0&&v.count<=16384&&v.capacity>=v.count&&
+    (!v.count||(v.items>=0x10000&&uint64_t(v.items)+uint64_t(v.count)*4<0x80000000ull));
+  });
+}
+// tactical_frame_read.h supplies a no-directory fallback for standalone fixtures.
+#define ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE 1
+static void indexWorld(int frame){
+ Vec all{};const bool native=runtimeDirectActions&&!sampleReadDepth;
+ const auto unknown=[](){
+  nativeRosterDirectory.invalidate();worldObjects.unbind();worldObjects.clear();indexedFrame=indexedCount=-1;
+  indexedItems=0;globalVehicleCandidateCount=0;indexedGlobalVehicles=false;indexedVehicleHouse=0;
+ };
+ if(!read(0xA8EC78,&all,sizeof all)||all.count<0||all.count>16384||
+    all.capacity<all.count||all.capacity>262144||(all.count&&all.items<0x10000)){
+  unknown();return;
+ }
+ const uint32_t* roster=nullptr;
+ if(indexedFrame==frame&&indexedCount==all.count&&indexedItems==all.items&&
+    indexedGlobalVehicles==bool(sh&&sh->magnetronGlobal)&&indexedVehicleHouse==lastHouse&&
+    (!native||nativeRosterDirectory.observe(match,lastHouse,frame,all.items,all.count,readLiveWorld,&roster)))return;
+ // One bounded roster read. A failed header, item span or UID read is UNKNOWN,
+ // never an empty world and never permission to use a partial index.
+ static uint32_t pointers[16384];
+ // CaptureGraph already decoded this exact pointer vector. Borrow it only
+ // inside its original sealed read scope; never substitute it for live
+ // native membership or for a different observation candidate.
+ if(!roster&&sampleReadDepth&&sampleWorldSource==&worldFrame)
+  roster=worldFrameCaptureScratch.capturedTechnoRoster(worldFrame.key,all.items,all.count);
+ if(!roster){
+  if(all.count&&!read(all.items,pointers,size_t(all.count)*4)){unknown();return;}
+  roster=pointers;
+ }
+ if(native){
+  if(!nativeRosterDirectory.begin(match,lastHouse,frame,all.items,all.count,roster)){unknown();return;}
+ }else nativeRosterDirectory.invalidate();
+ worldObjects.unbind();worldObjects.clear();globalVehicleCandidateCount=0;
+ indexedGlobalVehicles=bool(sh&&sh->magnetronGlobal);indexedVehicleHouse=lastHouse;
+ bool complete=true;
+ for(int i=0;i<all.count;++i){
+  const uint32_t p=roster[i];if(p<0x10000)continue;
+  if(native&&p>0x7ffffddfu){complete=false;continue;}
+  uint32_t id=0;
+  if(native)id=get<uint32_t>(p+0x10);
+  else if(!read(p+0x10,&id,4)){complete=false;continue;}
+  const int classified=id&&indexedGlobalVehicles?kind(p):-1;
+  if(native)nativeRosterDirectory.identity(i,id,classified);
+  if(id)worldObjects.add(p,id);
+  if(classified==2){
+   uint32_t owner=0;
+   if(native)owner=get<uint32_t>(p+0x21C);
+   else if(!read(p+0x21C,&owner,4)){complete=false;continue;}
+   if(owner==lastHouse)globalVehicleCandidates[globalVehicleCandidateCount++]=p;
+  }
+ }
+ if(!complete||(sampleReadDepth&&!sampleReadComplete)){unknown();return;}
+ indexedFrame=frame;indexedCount=all.count;indexedItems=all.items;
+ if(native)nativeRosterDirectory.publish();
+ static int prunedFrame=-100000;
+ if((!sampleReadDepth||sampleReadComplete)&&manualVersions.used>=ManualVersions::Size/2&&
+    (frame<prunedFrame||frame-prunedFrame>=300)){
+  static ManualVersions liveVersions;
+  liveVersions.copyLive(manualVersions,[](uint32_t id){return worldObjects.byId(id)!=0;});
+  minerDefenseReindexManual(liveVersions);manualVersions=liveVersions;prunedFrame=frame;
+ }
+}
+static bool refreshWorldIndex(int frame,bool executionGuards=true){
  static uint32_t failedMatch=0,failedAt=0;static int failedFrame=-1;
  if(worldFrameCommandWorker.enabled()){
-  if(!commandRosterReady()||frame!=worldFrame.key.frame){
-   indexedFrame=-1;globalVehicleCandidateCount=0;
-   return false; // no synchronous full-roster or hash construction
+  nativeRosterDirectory.invalidate();
+  const bool strict=commandRosterReady()&&frame==worldFrame.key.frame;
+  const bool candidate=!strict&&candidateRosterReady();
+  if(!strict&&!candidate){
+   worldObjects.clear();indexedFrame=indexedCount=-1;indexedItems=0;
+   globalVehicleCandidateCount=0;return false;
   }
-  static uint32_t adoptedSerial=0;
-  if(indexedFrame!=frame||adoptedSerial!=worldFrame.key.serial){
-   worldObjects.bind(&worldFrameCommandRoster.objects,commandRosterReady);
-   indexedCount=worldFrameCommandRoster.count;indexedItems=worldFrameCommandRoster.items;
-   indexedGlobalVehicles=worldFrameCommandRoster.global;indexedVehicleHouse=lastHouse;
-   const auto&candidates=worldFrameCommandRoster.globalVehicles;
-   globalVehicleCandidateCount=int(std::min<size_t>(16384,candidates.size()));
-   // Ownership is already on the dispatcher, and the vector remains sealed
-   // until the next controlled Snapshot/roster swap. Never copy all entries.
-   indexedFrame=frame;adoptedSerial=worldFrame.key.serial;
+  static uint32_t adoptedSerial=0;static bool previouslyCandidate=false;
+  const uint32_t version=candidate?worldFrameCandidateVersion:worldFrame.key.serial;
+  if(indexedFrame!=frame||adoptedSerial!=version||previouslyCandidate!=candidate){
+   if(candidate)
+    worldObjects.bindCandidate(&worldFrameCandidateRoster.objects,candidateRosterReady,
+                              verifyCandidateID,verifyCandidatePointer);
+   else worldObjects.bind(&worldFrameCommandRoster.objects,commandRosterReady);
+   const auto&roster=candidate?worldFrameCandidateRoster:worldFrameCommandRoster;
+   indexedCount=roster.count;indexedItems=roster.items;
+   indexedGlobalVehicles=roster.global;indexedVehicleHouse=lastHouse;
+   globalVehicleCandidateCount=int(std::min<size_t>(16384,roster.globalVehicles.size()));
+   indexedFrame=frame;adoptedSerial=version;previouslyCandidate=candidate;
+  }
+  static int prunedFrame=-100000;
+  if(!candidate&&manualVersions.used>=ManualVersions::Size/2&&
+     (frame<prunedFrame||frame-prunedFrame>=300)){
+   static ManualVersions liveVersions;
+   liveVersions.copyLive(manualVersions,[](uint32_t id){return worldObjects.byId(id)!=0;});
+   minerDefenseReindexManual(liveVersions);manualVersions=liveVersions;prunedFrame=frame;
   }
   return true;
  }
+ if(runtimeDirectActions){
+  // A current native roster can be reused within the same frame; no world
+  // graph or page lease is needed to resolve the IDs of live command actors.
+  if(!executionGuards)return false;
+  indexWorld(frame);return indexedFrame==frame&&commandRosterReady();
+ }
  const uint32_t now=sampleClock(sh);
- if(failedMatch==match&&failedFrame==frame&&uint32_t(now-failedAt)<16)return false;
- if(worldFrameReady){
+ // Prefer a newly sealed same-frame Runtime sample even if a prior direct
+ // fallback failed less than 16ms ago. The throttle applies only to another
+ // expensive live-roster fallback, never to fresh authoritative evidence.
+ if(worldFrameReady&&!worldFrameBoundaryOnly){
   bool complete=false;
   {SampleReadScope sample;indexWorld(frame);complete=sample.complete();}
   if(complete&&indexedFrame==frame)return true;
  }
- worldObjects.clear();indexedFrame=-1;globalVehicleCandidateCount=0;
- if(!executionGuards||worldFrameCommandWorker.enabled()){
-  // Do not fall through to a synchronous 16K-actor index scan when the
-  // latest worker observation is late or missing. Keep tasks pending.
-  return false;
- }
- indexWorld(frame);if(indexedFrame==frame)return true;
+ if(failedMatch==match&&failedFrame==frame&&uint32_t(now-failedAt)<16)return false;
+ worldObjects.unbind();worldObjects.clear();indexedFrame=indexedCount=-1;
+ indexedItems=0;globalVehicleCandidateCount=0;
+ if(!executionGuards)return false;
+ indexWorld(frame);
+ if(indexedFrame==frame)return true;
  failedMatch=match;failedFrame=frame;failedAt=now;return false;
 }
+
 // Identity-index publication already checked every UID. Avoid a second
 // fallible live UID read when deciding whether an automatic lease still exists.
 static void sweepActiveLeases(int frame){
- if(!actorLeaseArbiter.count)return;
- actorLeaseArbiter.sweep(match,frame,[](uint32_t id){
+ if(indexedFrame!=frame||!commandRosterReady()||!actorLeaseArbiter.count)return;
+ // Tiny cohorts are deliberately rechecked on each callback: a manual
+ // revision or a newly complete identity index can change within the SAME
+ // game frame. The large-cohort budget must not regress that native priority.
+ const auto liveLease=[&](uint32_t id){
   return std::pair<uint32_t,uint32_t>{worldObjects.byId(id),manualVersions.get(id)};
- });
+ };
+ if(actorLeaseArbiter.count<=8)actorLeaseArbiter.sweep(match,frame,liveLease);
+ else actorLeaseArbiter.sweepBudgeted(match,frame,liveLease);
 }
 // Mission receipts must not turn a failed mission/queue read into a valid
 // default-zero observation (e.g. a spurious mission 0 acknowledgement).
 static gateway::MissionState observeMissionReceipt(uint32_t id){
+ if(indexedFrame!=snap.frame||!commandRosterReady())return {};
  const uint32_t p=worldObjects.byId(id);if(!p)return {};
  uint32_t currentID=0,carrier=0;int mission=-1,queued=-1;
- if(!read(p+0x10,&currentID,sizeof currentID)||!read(p+0xAC,&mission,sizeof mission)||
-    !read(p+0xB4,&queued,sizeof queued)||!read(p+0x11C,&carrier,sizeof carrier)||currentID!=id)return {};
+ if(!readNativeFields(p+0x10,&currentID,sizeof currentID)||currentID!=id)return {};
+ // Native receipt polling can combine the adjacent mission fields. Sealed
+ // pages retain the exact original read set; narrow fallback also preserves
+ // partial-read handling on the live path.
+ int missions[3]{};
+ if(runtimeDirectActions&&!sampleReadDepth&&readNativeFields(p+0xAC,missions,sizeof missions)){
+  mission=missions[0];queued=missions[2];
+ }else if(!readNativeFields(p+0xAC,&mission,sizeof mission)||!readNativeFields(p+0xB4,&queued,sizeof queued))return {};
+ if(!readNativeFields(p+0x11C,&carrier,sizeof carrier))return {};
  return {true,mission,queued,carrier};
 }
 
 // Never dereference an old/stale worker roster from a native command path.
 static uint32_t globalVehicleCandidateAt(int index){
  if(index<0||index>=globalVehicleCandidateCount)return 0;
- if(worldFrameCommandWorker.enabled()){
-  if(!commandRosterReady()||size_t(index)>=worldFrameCommandRoster.globalVehicles.size())return 0;
-  return worldFrameCommandRoster.globalVehicles[size_t(index)];
- }
- return globalVehicleCandidates[index];
+ if(!worldFrameCommandWorker.enabled())return indexedFrame==snap.frame?globalVehicleCandidates[index]:0;
+ const bool strict=commandRosterReady();
+ if(!strict&&!candidateRosterReady())return 0;
+ const auto&roster=strict?worldFrameCommandRoster:worldFrameCandidateRoster;
+ if(size_t(index)>=roster.globalVehicles.size())return 0;
+ const uint32_t pointer=roster.globalVehicles[size_t(index)];
+ return !strict&&!worldObjects.contains(pointer)?0:pointer;
 }
+
 // Native hook maintenance is still permitted to use exact per-object
 // admission, but must never rebuild a 16K-object roster when the dedicated
 // command capture worker owns all graph reads. A missing worker index is
 // UNKNOWN: caller skips this observation; native game events stay untouched.
 static bool prepareWorldIndex(int frame){
  if(worldFrameCommandWorker.enabled())return refreshWorldIndex(frame,false);
- indexWorld(frame);return indexedFrame==frame;
+ indexWorld(frame);
+ return indexedFrame==frame;
 }
+
 #include "../../shared/source/key_gesture.h"
 static keygesture::Tracker runtimeKeys;
-static void reset(bool retireHooks=true,bool preserveMissile=false){retireWorldFrame();restorePrivateOut();minerDefenseReset();restoreTriggerInput();restoreSinglePlayerFPS();resetOwnGround();superweaponGrantReset();restoreMapVisibilityParameters();restoreControlParameters();restoreTechEnhanceParameters();restoreTechParameters();nativePlacementReset();if(retireHooks)nativePlacementCompletionReset();restorePauseView();resetMoOrders();resetDirectAir();resetDirectSell();resetBombBoard();if(retireHooks){restoreSidebarView();resetHookReadiness();restoreCrcMapShadow();restoreBuildTimeTooltip();restorePrivateOut();restoreNativeSellCursor();restoreNativeMegaGateway();restoreControlObjectOwner();restoreControlCommandOwner();restoreNetworkSender();restoreTechEnhancement();enhancementChangedCatalogue=false;stickyTick(true);restoreViewZoom();}stickyCount=0;runtimeKeys.clear();resetLoadCalculation();resetRuntimePlanner();catalogueReady=false;catalogueHash=0;catalogueAt=0;catalogueDirty=true;resetFeatureTypes();resetPointerInput();if(sh&&sh->pointer.request!=sh->pointer.ack){sh->pointer.result=-7;sh->pointer.accepted=0;sh->pointer.rejected=sh->pointer.intent.count;MemoryBarrier();sh->pointer.ack=sh->pointer.request;}nativeMegaQueueCallDepth=nativeObjectQueueCallDepth=0;snap.lastSubmitError=0;missionObserver.clear();actorFrameArbiter.clear();actorLeaseArbiter.clear();snap.megaQueueStatus=0;snap.megaQueueAccepted=snap.megaQueueRejected=0;snap.objectQueueStatus=0;snap.objectQueueAccepted=snap.objectQueueRejected=0;
- snap.queueSent=snap.queueFull=snap.queueTimingFailure=snap.planDeferred=snap.queuedEvents=snap.observedEvents=snap.commandRejected=snap.receiptCancelled=snap.receiptExpired=snap.receiptDropped=0;snap.receiptWrite=snap.receiptCount=0;if(retireHooks)restoreClickHooks();resetCooperativeState();resetFormation();if(!preserveMissile)resetMissileControl();resetBurstControl();resetDodgeControl();if(retireHooks&&sh)sh->clickHookStatus=0;clearOreOrders();if(retireHooks)restorePlacement();indexedFrame=indexedCount=-1;globalVehicleScan.reset();outgoingFrame=-1;clearNativeOrders(retireHooks);snap.labels=snap.selected=snap.transports=snap.used=snap.capacity=snap.swCount=0;snap.unloadIssued=0;if(retireHooks){snap.nativeHookStatus=0;snap.techOpen=0;restoreTech();restoreCSHook();}clearFlashes();resetProduction();if(retireHooks)snap.inputPatchMask=0;repairCount=repairAt=repairDone=0;repairAckRequest=0;repairAckPending=false;repairCalculationPending=false;for(auto&v:lastIdle)v=0;productionBaseline=false;snap.typeCount=0;snap.threatCount=snap.crateCount=crateCount=0;cratesOn=false;autoWas=false;snap.autoRepair=0;snap.repairTotal=0;if(retireHooks){snap.techVisible=snap.techUnavailable=0;snap.techError=techDataPending()?-44:0;}snap.crateHookStatus=snap.crateResultCount=0;snap.crateResultSerial=0;sceneResultSerial=0;if(retireHooks)snap.csHookStatus=0;snap.csConverted=0;loadLedger.clear();snap.loadUnits=snap.loadVehicles=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;if(retireHooks)memset(techAllowed,0,sizeof techAllowed);pendingRepairs.clear();}
+static void reset(bool retireHooks=true,bool preserveMissile=false){retireWorldFrame();restorePrivateOut();minerDefenseReset();restoreTriggerInput();restoreSinglePlayerFPS();resetOwnGround();superweaponGrantReset();restoreMapVisibilityParameters();restoreControlParameters();restoreTechEnhanceParameters();restoreTechParameters();nativePlacementReset();if(retireHooks)nativePlacementCompletionReset();restorePauseView();resetMoOrders();resetDirectAir();resetDirectSell();resetBombBoard();if(retireHooks){restoreSidebarView();resetHookReadiness();restoreCrcMapShadow();restoreBuildTimeTooltip();restorePrivateOut();restoreNativeSellCursor();restoreNativeMegaGateway();restoreControlObjectOwner();restoreControlCommandOwner();restoreNetworkSender();restoreTechEnhancement();enhancementChangedCatalogue=false;stickyTick(true);restoreViewZoom();}stickyCount=0;runtimeKeys.clear();resetLoadCalculation();resetRuntimePlanner();nativeCatalogueProbe.reset();catalogueReady=false;catalogueHash=0;catalogueAt=0;catalogueDirty=true;resetFeatureTypes();resetPointerInput();if(sh&&sh->pointer.request!=sh->pointer.ack){sh->pointer.result=-7;sh->pointer.accepted=0;sh->pointer.rejected=sh->pointer.intent.count;MemoryBarrier();sh->pointer.ack=sh->pointer.request;}nativeMegaQueueCallDepth=nativeObjectQueueCallDepth=0;snap.lastSubmitError=0;missionObserver.clear();actorFrameArbiter.clear();actorLeaseArbiter.clear();snap.megaQueueStatus=0;snap.megaQueueAccepted=snap.megaQueueRejected=0;snap.objectQueueStatus=0;snap.objectQueueAccepted=snap.objectQueueRejected=0;
+ snap.queueSent=snap.queueFull=snap.queueTimingFailure=snap.planDeferred=snap.queuedEvents=snap.observedEvents=snap.commandRejected=snap.receiptCancelled=snap.receiptExpired=snap.receiptDropped=0;snap.receiptWrite=snap.receiptCount=0;if(retireHooks)restoreClickHooks();resetCooperativeState();resetFormation();if(!preserveMissile)resetMissileControl();resetBurstControl();resetDodgeControl();if(retireHooks&&sh)sh->clickHookStatus=0;clearOreOrders();if(retireHooks)restorePlacement();nativeRosterDirectory.invalidate();indexedFrame=indexedCount=-1;globalVehicleScan.reset();outgoingFrame=-1;clearNativeOrders(retireHooks);snap.labels=snap.selected=snap.transports=snap.used=snap.capacity=snap.swCount=0;snap.unloadIssued=0;if(retireHooks){snap.nativeHookStatus=0;snap.techOpen=0;restoreTech();restoreCSHook();}clearFlashes();resetProduction();if(retireHooks)snap.inputPatchMask=0;resetRepairBatch();manualRepairPending=manualRepairNeedsInput=false;selectionReceipt.clear();for(auto&v:lastIdle)v=0;productionBaseline=false;snap.typeCount=0;snap.threatCount=snap.crateCount=crateCount=0;cratesOn=false;autoWas=false;snap.autoRepair=0;snap.repairTotal=0;if(retireHooks){snap.techVisible=snap.techUnavailable=0;snap.techError=techDataPending()?-44:0;}snap.crateHookStatus=snap.crateResultCount=0;snap.crateResultSerial=0;sceneResultSerial=0;if(retireHooks)snap.csHookStatus=0;snap.csConverted=0;loadLedger.clear();snap.loadUnits=snap.loadVehicles=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;if(retireHooks)memset(techAllowed,0,sizeof techAllowed);pendingRepairs.clear();}
 static void mapName(wchar_t*out,DWORD p){mappingName(out,p);}
 static HANDLE controllerProcess;static DWORD controllerPID,controllerCheckAt;
 static void disconnect(){
@@ -310,6 +594,7 @@ static void disconnect(){
  // In particular, raw direct patches have no disabled callback to fall back
  // through. Do not acknowledge stop/unmap IPC while any feature still owns one.
  if(!featureRestorationComplete()||!worldFramePublication.stop()||!worldFrameShadow.stop()||!worldFrameCommandWorker.stop())return;
+ closeFeatureDiagnostics();
  if(sh&&sh->magic==Magic&&sh->version==Version&&sh->pid==GetCurrentProcessId()&&sh->stop){MemoryBarrier();sh->stop=2;}
  InterlockedExchange(&hostWorkPending,0);if(controllerProcess)CloseHandle(controllerProcess);controllerProcess=nullptr;controllerPID=controllerCheckAt=0;restoreFrameDriver();InterlockedExchange(&messageGameThread,0);sessionTracker.update(false,0,-1,-1);hookWorld.reset();commandDormant=worldCleanupPending=false;readOnlyState={};commandComputeEpoch=0;if(sh)UnmapViewOfFile(sh);sh=nullptr;if(mapping)CloseHandle(mapping);mapping=nullptr;lastHouse=pendingAck=0;pendingAckReady=false;
  // The pinned DLL outlives a Host connection. Only completed retirement and
@@ -394,7 +679,7 @@ static void publishDebugEntries(DWORD now){
  static DWORD lastAt=0;static uint32_t revision=0;
  if(lastAt&&DWORD(now-lastAt)<500&&revision==debugentries::policyRevision)return;
  lastAt=now;revision=debugentries::policyRevision;debugentries::clockTick=now;
- if(sh->debugVisible){
+ if(sh->debugVisible&featurediag::ProbeBit){
   // Probes only read instructions. Opening Debug never installs an optional Hook.
   for(const auto&s:Signatures)startupSignature(s);
   for(const auto&e:debugentries::Entries)if(e.kind==debugentries::Kind::Patch)gameentry::inspect(e.address,true);
@@ -403,6 +688,7 @@ static void publishDebugEntries(DWORD now){
  debugentries::snapshot(sh->debugSnapshot,now);MemoryBarrier();InterlockedIncrement(&sh->debugSnapshotSeq);
 }
 static void publishSnapshot(DWORD now){
+ const auto unitPanelState=captureUnitPanelState(now);
  sh->missileManualOverflow=missileManualOverflowed()?1u:0u;
  publishDebugEntries(now);
  if(readonly::commands(sh)&&!readOnlyState.active)nativePlacementOffers(now);else snap.placementOfferCount=0;
@@ -411,7 +697,7 @@ static void publishSnapshot(DWORD now){
  snap.hookConflicts=int(entryState.conflicts);snap.hookInstalled=int(entryState.installed);
  snap.entryThread=entryState.gameThread;snap.entryCalls=entryState.entries;
  snap.entryReentrant=entryState.reentrant;snap.entryContended=entryState.contended;snap.entryWrongThread=entryState.wrongThread;
- snap.sampledTick=now;InterlockedIncrement(&sh->seq);publishPlayers();
+ snap.sampledTick=now;InterlockedIncrement(&sh->seq);publishPlayers();sh->unitPanelState=unitPanelState;
  // Only copy populated arrays. The live type table is static within a match.
  memcpy(&sh->data,&snap,offsetof(Snapshot,label));
  memcpy(sh->data.label,snap.label,size_t(snap.labels)*sizeof(Label));
@@ -470,6 +756,7 @@ static bool gameSendTiming(uint32_t& result){
  DWORD protection=mbi.Protect&0xFF;
  if(protection!=PAGE_EXECUTE&&protection!=PAGE_EXECUTE_READ&&
     protection!=PAGE_EXECUTE_READWRITE&&protection!=PAGE_EXECUTE_WRITECOPY)return false;
+ nativeRosterDirectory.invalidateObservation(); // external engine/clock boundary
  result=invokeGameClock(callback);
  return true;
 }
@@ -489,7 +776,7 @@ static bool simulationReady(bool allowNewerFrame=false,bool allowDisplayHidden=f
 #include "sell_single_bridge.h"
 static bool enqueue(Event&e,const intent::EventOrder& order,OrderAuthority authority,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr){
  if(!simulationReady()||get<bool>(0xA8BC60+25)){++snap.commandRejected;return false;}
- if(!validateMoSubmission(order)||!validateBombBoardSubmission(order)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
+ if(!validateMoSubmission(order,false)||!validateBombBoardSubmission(order,false)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
  if(!validateNativePlacement(order,placement)||!nativePlacementPacket(e,order)){
   snap.lastSubmitError=43;++snap.commandRejected;return false;
  }
@@ -589,7 +876,10 @@ static entrygate::Snapshot currentEntryBoundary(){
 // Caller / planner supplies a semantic intent, never a raw address or packet.
 // This does not replace the two separately verified high-level append backends.
 static bool submitConstructed(const intent::EventOrder& order,OrderAuthority authority=OrderAuthority::Local,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr){
- if(!validateMoSubmission(order)||!validateBombBoardSubmission(order)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
+ // Check the order and live identities before the constructor. Capacity
+ // has already been checked by the dispatcher and must be proved again
+ // only at the final queue write after the native timing callback.
+ if(!validateMoSubmission(order,false)||!validateBombBoardSubmission(order,false)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
  if(!authorizePlayerOrder(order,authority)){++snap.commandRejected;return false;}
  if(!validateNativePlacement(order,placement)){snap.lastSubmitError=43;++snap.commandRejected;return false;}
  const entrygate::Snapshot boundary=currentEntryBoundary();
@@ -748,7 +1038,7 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
  const gateway::Context ctx{match,submittedAt,sh&&((!sh->stop&&readonly::commands(sh)&&!readOnlyState.active)||missileCleanup)&&!fault&&snap.status==1,
                             get<bool>(0xA8BC60+25)};
  const gateway::Intent intent{match,submittedAt,id,target,manualVersions.get(id)};
- if(gateway::validate(ctx,intent,3500)!=gateway::Failure::None){++snap.commandRejected;return false;}
+ if(const auto failure=gateway::validate(ctx,intent,3500);failure!=gateway::Failure::None){snap.lastSubmitError=100+int(failure);++snap.commandRejected;return false;}
  // The command gateway, not just the planner, owns the final game-thread
  // actor/ownership preflight. Never serialize a vanished/foreign actor ID.
  uint32_t object=worldByID(id);
@@ -759,7 +1049,7 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
  uint32_t destObject=(destTag==0x34&&dest)?worldByID(dest):0;
  auto reject=orderpolicy::missionWithTargetTag(object!=0,object&&own(object,house),object&&live(object),
   mission,resolvedTargetTag,target,targetObject!=0,targetCellValid,destTag==0x34,destObject!=0);
- if(reject!=orderpolicy::Reject::None){++snap.commandRejected;return false;}
+ if(reject!=orderpolicy::Reject::None){snap.lastSubmitError=200+int(reject);++snap.commandRejected;return false;}
  // The original planner's proof is optional on legacy/manual callers, but
  // mandatory for migrated delayed planners. A candidate never grants authority.
  // Verify UID->current pointer, original manual token, House, object-bound
@@ -772,7 +1062,7 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
       [](uint32_t uid){return manualVersions.get(uid);},
       [](uint32_t p,uint32_t h){return own(p,h);}):orderFailure;
   if(liveFailure!=executionproof::Failure::None){
-   snap.lastSubmitError=7;++snap.commandRejected;return false;
+   snap.lastSubmitError=300+int(liveFailure);++snap.commandRejected;return false;
   }
  }
  const int frame=get<int>(0xA8ED84);
@@ -781,9 +1071,9 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
  // actors alone. Replace old autonomous ownership only AFTER the new event
  // physically queues; early cancelNative would change every candidate.
  const bool takeover=cooperativeTakeover&&owner==taskarbiter::Owner::Cooperative&&authority==OrderAuthority::Local&&house==lastHouse&&mission==1&&!appendWaypoint;
- if(!actorFrameArbiter.canIssue(id,manualVersions.get(id))||
-    (!actorLeaseArbiter.canIssue(match,frame,id,object,manualVersions.get(id),owner)&&!(takeover&&actorLeaseArbiter.find(id)>=0))){
-  ++snap.commandRejected;return false;
+ if(!actorFrameArbiter.canIssue(id,manualVersions.get(id))){snap.lastSubmitError=401;++snap.commandRejected;return false;}
+ if(!actorLeaseArbiter.canIssue(match,frame,id,object,manualVersions.get(id),owner)&&!(takeover&&actorLeaseArbiter.find(id)>=0)){
+  snap.lastSubmitError=402;++snap.commandRejected;return false;
  }
  gateway::MissionState before{};
  before.valid=true;before.mission=get<int>(object+0xAC);
@@ -823,7 +1113,7 @@ static bool submitProvenMission(uint32_t house,uint32_t id,int mission,uint32_t 
 }
 static bool sellAllowed(uint32_t);
 #include "sell_direct_bridge.h"
-static bool nativeObjectEvent(int houseIndex,int eventType,uint32_t objectId,OrderAuthority authority=OrderAuthority::Local,gateway::Receipt* receipt=nullptr,bool hazardDrop=false){
+static bool nativeObjectEvent(int houseIndex,int eventType,uint32_t objectId,OrderAuthority authority=OrderAuthority::Local,gateway::Receipt* receipt=nullptr,bool hazardDrop=false,bool nativeToolbar=false){
  if(houseIndex<0||houseIndex>=32||!objectId||!lastHouse){++snap.commandRejected;return false;}
  uint32_t object=worldByID(objectId);
  uint32_t owner=object?get<uint32_t>(object+0x21C):0;
@@ -842,7 +1132,10 @@ static bool nativeObjectEvent(int houseIndex,int eventType,uint32_t objectId,Ord
  const gateway::Intent objIntent{match,submittedAt,objectId,0,rev};
  if(gateway::validate(ctx,objIntent,3500)!=gateway::Failure::None){++snap.commandRejected;return false;}
  const int frame=get<int>(0xA8ED84);
- const auto objOwner=eventType==0x06?(hazardDrop?taskarbiter::Owner::MagnetronDrop:taskarbiter::Owner::Magnetron):eventType==0x07?taskarbiter::Owner::Dodge:eventType==0x16?taskarbiter::Owner::Sell:taskarbiter::Owner::Repair;
+ // YRpp GeneralDefinitions.h: EventType::Idle = 0x06 (not Mission::Stop).
+ // Vera20k 69f2ed1, src/sim/command.rs: retail StopCommand730EA0 ->
+ // ClickedEvent6FFE00 -> IDLE6. Magnetron release uses that same object event.
+ const auto objOwner=eventType==vanilla::EventType::Idle?(hazardDrop?taskarbiter::Owner::MagnetronDrop:taskarbiter::Owner::Magnetron):eventType==vanilla::EventType::Scatter?taskarbiter::Owner::Scatter:eventType==vanilla::EventType::Sell?taskarbiter::Owner::Sell:taskarbiter::Owner::Repair;
  actorFrameArbiter.begin(match,frame);
  if(!actorFrameArbiter.canIssue(objectId,rev)||
     !actorLeaseArbiter.canIssue(match,frame,objectId,object,rev,objOwner)){
@@ -857,12 +1150,14 @@ static bool nativeObjectEvent(int houseIndex,int eventType,uint32_t objectId,Ord
   recordReceipt(queued);if(receipt)*receipt=queued;
   return true;
  };
- if(eventType==0x16&&mp&&!privateOutActive()){
+ // Toolbar operations use the common native EventClass queue rather than the separate direct-sale transport.
+ if(nativeToolbar&&(authority!=OrderAuthority::Local||uint32_t(houseIndex)!=localIndex||uint32_t(houseIndex)!=ownerIndex||(eventType!=0x15&&eventType!=0x16))){++snap.commandRejected;return false;}
+ if(eventType==0x16&&mp&&!privateOutActive()&&!nativeToolbar){
   if(!queueDirectSell(intent::object(houseIndex,eventType,objectId),authority,object))return false;
   return acceptedObject();
  }
  if(authority!=OrderAuthority::Local){if(!submitConstructed(intent::object(houseIndex,eventType,objectId),authority))return false;return acceptedObject();}
- if(privateOutActive()||eventType==0x06||eventType==0x07||eventType==0x16||!sh||sh->objectQueueMode!=1||eventdelivery::isSingleplayer(mode)){
+ if(nativeToolbar||privateOutActive()||eventType==0x06||eventType==0x07||eventType==0x16||!sh||sh->objectQueueMode!=1||eventdelivery::isSingleplayer(mode)){
   snap.objectQueueStatus=int(objectqueue::Result::DefaultEventClass);
   if(!submitConstructed(intent::object(houseIndex,eventType,objectId)))return false;
   return acceptedObject();
@@ -943,35 +1238,167 @@ static bool repairEvent(uint32_t house,uint32_t id){return nativeObjectEvent(get
 #include "feature_type_bridge.h"
 #include "autoload_bridge.h"
 static bool selection(uint32_t p){return nativeDependencyReady(0x6FBFA0)&&call<bool>(0x6FBFA0,p);}
-static void unselect(){if(gameentry::active(gameentry::Client::Assist)&&nativeDependencyReady(0x48DC90))((void(__cdecl*)())0x48DC90)();}
-static int selectFilter(uint32_t house,int action){
- static uint32_t chosen[4096];int n=0;Vec v=vec(action==EmptyTransports?0xA8EC78:0xA8ECB8);
- for(int i=0;i<v.count&&n<4096;++i){uint32_t p=item(v,i);if(!own(p,house))continue;int k=kind(p);if(k<0||k==3)continue;uint32_t t=typeOf(p,k);if(!t)continue;
- bool harv=k==2&&(get<bool>(t+0xE0E)||get<bool>(t+0xE0F)),eng=k==1&&get<bool>(t+0xEC3);
- bool ok=action==CombatSelection?(!harv&&!eng&&get<bool>(t+0xDBC)):action==EmptyTransports?(get<int>(t+0x5E0)>0&&get<int>(p+0x114)==0):get<int>(p+0x6c)<get<int>(t+0xA0);
- if(ok)chosen[n++]=p;
- }if(!n)return 0;if(!nativeDependenciesReady(0x48DC90,0x6FBFA0))return -12;
- unselect();int selected=0;for(int i=0;i<n;++i)if(selection(chosen[i]))++selected;return selected;
+static void unselect(){
+ if(gameentry::active(gameentry::Client::Assist)&&nativeDependencyReady(0x48DC90)){
+  nativeRosterDirectory.invalidateObservation();
+  ((void(__cdecl*)())0x48DC90)();
+ }
 }
-static int findIdle(uint32_t house,int mode){Vec v=vec(0xA8EC78);uint32_t next=0,first=0,nextid=0xffffffff,firstid=0xffffffff;int slot=mode-IdleHarvester;
- for(int i=0;i<v.count;++i){uint32_t p=item(v,i);if(!own(p,house))continue;int k=kind(p);if(k<0||k==3)continue;uint32_t t=typeOf(p,k);if(!t)continue;
- bool category=slot==0?(k==2&&(get<bool>(t+0xE0E)||get<bool>(t+0xE0F))):slot==1?(k==1&&get<bool>(t+0xEC3)):(get<int>(t+0x5E0)>0&&get<int>(p+0x114)==0);
- if(!category||!idleMission(get<int>(p+0xAC),get<int>(p+0xB4),get<uint32_t>(p+0x2B4)!=0,get<bool>(p+0x1C8)))continue;
- uint32_t id=get<uint32_t>(p+0x10);if(id<firstid){firstid=id;first=p;}if(id>lastIdle[slot]&&id<nextid){nextid=id;next=p;}
- }if(!next){next=first;nextid=firstid;}if(!next)return 0;
- uint32_t tactical=get<uint32_t>(0x887324);
+static int selectFilter(uint32_t house,int action){
+ static uint32_t chosen[4096],ids[4096];int n=0;
+ if(!commandRosterReady())return -12;
+ const auto collect=[&]()->bool{
+ Vec v{};const uint32_t source=action==EmptyTransports?0xA8EC78:0xA8ECB8;
+ if(!sampleRoster(source,v,source==0xA8EC78?16384:4096))return false;
+ for(int i=0;i<v.count&&n<4096;++i){
+  const uint32_t p=item(v,i);if(!p||!own(p,house))continue;
+  const int k=kind(p);if(k<0||k==3)continue;const uint32_t t=typeOf(p,k);if(!t)continue;
+  const bool harv=k==2&&(get<bool>(t+0xE0E)||get<bool>(t+0xE0F));
+  const bool eng=k==1&&get<bool>(t+0xEC3);
+  const bool ok=action==CombatSelection?(!harv&&!eng&&get<bool>(t+0xDBC)):
+   action==EmptyTransports?(get<int>(t+0x5E0)>0&&get<int>(p+0x114)==0):
+   get<int>(p+0x6c)<get<int>(t+0xA0);
+  if(ok){const uint32_t id=get<uint32_t>(p+0x10);if(id){chosen[n]=p;ids[n++]=id;}}
+ }
+ return true;
+ };
+ if(runtimeDirectActions){if(!collect())return -12;}
+ else {SampleReadScope sample;if(!sample||!collect()||!sample.complete())return -12;}
+ if(!n)return 0;if(!nativeDependenciesReady(0x48DC90,0x6FBFA0))return -12;
+ unselect();int selected=0;
+ for(int i=0;i<n;++i)if(worldByID(ids[i])==chosen[i]&&own(chosen[i],house)&&selection(chosen[i]))++selected;
+ return selected;
+}
+static int findIdle(uint32_t house,int mode){
+ static uint32_t lastIdle[3],firstPointer[3],firstID[3],nextPointer[3],nextID[3];
+ const int slot=mode-IdleHarvester;if(slot<0||slot>=3)return -4;
+ firstPointer[slot]=nextPointer[slot]=0;firstID[slot]=0xffffffffu;nextID[slot]=0xffffffffu;
+ if(!commandRosterReady())return -12;
+ const auto collect=[&]()->bool{
+ Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
+ for(int i=0;i<all.count;++i){
+  const uint32_t p=item(all,i);if(!p||!own(p,house))continue;
+  const int k=kind(p);if(k<0||k==3)continue;const uint32_t t=typeOf(p,k);if(!t)continue;
+  const bool category=slot==0?(k==2&&(get<bool>(t+0xE0E)||get<bool>(t+0xE0F))):
+   slot==1?(k==1&&get<bool>(t+0xEC3)):(get<int>(t+0x5E0)>0&&get<int>(p+0x114)==0);
+  if(!category||!idleMission(get<int>(p+0xAC),get<int>(p+0xB4),get<uint32_t>(p+0x2B4)!=0,get<bool>(p+0x1C8)))continue;
+  const uint32_t id=get<uint32_t>(p+0x10);if(!id)continue;
+  if(id<firstID[slot]){firstID[slot]=id;firstPointer[slot]=p;}
+  if(id>lastIdle[slot]&&id<nextID[slot]){nextID[slot]=id;nextPointer[slot]=p;}
+ }
+ return true;
+ };
+ if(runtimeDirectActions){if(!collect())return -12;}
+ else {SampleReadScope sample;if(!sample||!collect()||!sample.complete())return -12;}
+ uint32_t next=nextPointer[slot],nextid=nextID[slot];
+ auto stillIdle=[&](uint32_t p,uint32_t id){
+  if(!p||worldByID(id)!=p||!own(p,house))return false;
+  return idleMission(get<int>(p+0xAC),get<int>(p+0xB4),get<uint32_t>(p+0x2B4)!=0,get<bool>(p+0x1C8));
+ };
+ if(!stillIdle(next,nextid)){next=firstPointer[slot];nextid=firstID[slot];if(!stillIdle(next,nextid))return 0;}
+ const uint32_t tactical=get<uint32_t>(0x887324);
  if(!nativeDependenciesReady(0x48DC90,0x6FBFA0)||(tactical&&!nativeDependencyReady(0x6D2420)))return -12;
- lastIdle[slot]=nextid;unselect();if(!selection(next))return 0;
+ unselect();if(!selection(next))return 0;lastIdle[slot]=nextid;
  if(tactical)call<void>(0x6D2420,tactical,(void*)(next+0x9C),0);return 1;
 }
-static void scanTypes(){catalogueDirty=true;
- uint32_t oldPointers[MaxTypes];uint8_t oldAllowed[MaxTypes];int oldCount=snap.typeCount;memcpy(oldPointers,typePointers,sizeof oldPointers);memcpy(oldAllowed,techAllowed,sizeof oldAllowed);memset(techAllowed,0,sizeof techAllowed);snap.typeCount=0;const uint32_t arrays[]={0xA8B218,0xA8E348,0xA83CE0,0xA83C68};const int kinds[]={3,16,40,7};
- for(int k=0;k<4;++k){Vec v=vec(arrays[k],4096);for(int i=0;i<v.count&&snap.typeCount<MaxTypes;++i){uint32_t t=item(v,i);if(!t)continue;const int level=get<int>(t+0x634);
- const bool insignificant=get<bool>(t+0x232)&&!techEnhancementCatalogueIncludesInsignificant(t,arrays[k],i,level);
- if(!validType(techEnhancementCatalogueLevel(t,level),insignificant,get<bool>(t+0xD54),get<uint32_t>(t+0x6CC)))continue;
- for(int prior=0;prior<oldCount;++prior)if(oldPointers[prior]==t){techAllowed[snap.typeCount]=oldAllowed[prior];break;}
- typePointers[snap.typeCount]=t;auto&d=snap.types[snap.typeCount++];memset(&d,0,sizeof d);memcpy(d.id,(void*)(t+0x24),23);name(t,d.name,40);d.kind=kinds[k];d.index=i;d.naval=get<bool>(t+0xCCE);d.cost=get<int>(t+0x610);
- }}
+static void requestTypeCatalogue(){
+ worldFramePublication.invalidateCatalogue();
+ nativeCatalogueProbe.reset();catalogueReady=false;catalogueRequestedAt=GetTickCount();worldFrameCatalogueProbeAt=0;
+}
+static bool scanTypes(bool direct=false,const std::array<std::vector<external::catalogue::TypeProbe>,4>* probes=nullptr){
+ if(probes&&!direct)return false;
+ if(direct?sampleReadDepth!=0:(!sampleReadDepth||!sampleReadComplete))return false;
+ struct Projection {Type types[MaxTypes];uint32_t pointers[MaxTypes];uint8_t allowed[MaxTypes];
+  std::array<std::pair<uint32_t,int>,MaxTypes> priorByPointer;};
+ static Projection next;
+ // Preserve the first previous entry for a duplicate pointer, exactly like
+ // the old linear scan. Build the lookup once per catalogue projection.
+ const int priorCount=std::min<int>(MaxTypes,std::max<int>(0,snap.typeCount));
+ auto& priorByPointer=next.priorByPointer;
+ for(int prior=0;prior<priorCount;++prior)priorByPointer[prior]={typePointers[prior],prior};
+ std::sort(priorByPointer.begin(),priorByPointer.begin()+priorCount);
+ int count=0;
+ const auto&arrays=external::catalogue::TypeTables;
+ const int kinds[]={3,16,40,7};
+ static uint32_t nativeTypes[4096];
+ for(int k=0;k<4;++k){
+  Vec types{};
+  if(direct){
+   // A failed header is not an empty type vector. Retain the previous
+   // published catalogue until the full native pointer list is available.
+   if(!read(arrays[k],&types,sizeof types)||types.count<0||types.count>4096||
+      types.capacity<types.count||types.capacity>65536||
+      (types.count&&(types.items<0x10000||uint64_t(types.items)+uint64_t(types.count)*4>=0x80000000ull)))return false;
+   if(probes){
+    const auto&batch=(*probes)[k];
+    if(batch.size()!=size_t(types.count)||(!batch.empty()&&batch.front().items!=types.items))return false;
+   }else if(count<MaxTypes&&types.count&&!read(types.items,nativeTypes,size_t(types.count)*4))return false;
+  }else types=vec(arrays[k],4096);
+  for(int i=0;i<types.count&&count<MaxTypes;++i){
+   const auto*probe=probes?&(*probes)[k][i]:nullptr;
+   const uint32_t type=probe?probe->pointer:direct?nativeTypes[i]:item(types,i);
+   if(type<0x10000)return false;
+   int level=0,cost=0;uint8_t insignificantRaw=0,spawned=0,naval=0;uint32_t owners=0,localizedName=0;
+   if(probe){
+    level=probe->level;owners=probe->owners;insignificantRaw=probe->insignificant;spawned=probe->spawned;
+   }else if(direct){
+    // A failed metadata read is not a false filter bit or a zero price.
+    // Read the nearby cost/level fields together and stage all results.
+    uint32_t costLevel[(0x634-0x610)/4+1]{};
+    if(!read(type+0x610,costLevel,sizeof costLevel)||
+       !read(type+0x232,&insignificantRaw,1)||!read(type+0xD54,&spawned,1)||
+       !read(type+0x6CC,&owners,4))return false;
+    memcpy(&cost,costLevel,4);memcpy(&level,costLevel+(0x634-0x610)/4,4);
+   }else{
+    level=get<int>(type+0x634);insignificantRaw=get<bool>(type+0x232);
+    spawned=get<bool>(type+0xD54);owners=get<uint32_t>(type+0x6CC);
+   }
+   const bool insignificant=insignificantRaw&&!techEnhancementCatalogueIncludesInsignificant(type,arrays[k],i,level);
+   if(!validType(techEnhancementCatalogueLevel(type,level),insignificant,spawned!=0,owners))continue;
+   Type& out=next.types[count];out={};
+   if(probe){
+    memcpy(out.id,probe->id,23);
+    if(!read(type+0x610,&cost,4))return false;
+   }else if(!read(type+0x24,out.id,23))return false;
+   if(direct){
+    if(!read(type+0x60,&localizedName,4)||!read(type+0xCCE,&naval,1))return false;
+   }else{
+    localizedName=get<uint32_t>(type+0x60);naval=get<bool>(type+0xCCE);cost=get<int>(type+0x610);
+   }
+   const bool isolated=!direct&&sampleWorldSource->catalogue.isolated;
+   if(localizedName>=0x10000&&(direct||isolated)){
+    // Reuse the already read name pointer. Most names fit in a single
+    // contiguous read. Fall back to the original bounded character walk
+    // when the speculative suffix crosses an unreadable region.
+    uint16_t text[39]{};
+    const auto readName=[&](uint32_t at,void*out,size_t size){
+     return isolated?sampleWorldSource->read(at,out,size):read(at,out,size);
+    };
+    int n=0;
+    if(readName(localizedName,text,sizeof text)){
+     while(n<39&&text[n]){out.name[n]=text[n];++n;}
+    }else{
+     for(;n<39;++n){uint16_t ch=0;if(!readName(localizedName+uint32_t(n)*2,&ch,2)||!ch)break;out.name[n]=ch;}
+    }
+    if(!n)for(int i=0;i<23&&out.id[i];++i)out.name[i]=uint8_t(out.id[i]);
+   }else if(localizedName>=0x10000)name(type,out.name,40);
+   else for(int n=0;n<23&&out.id[n];++n)out.name[n]=uint8_t(out.id[n]);
+   out.kind=kinds[k];out.index=i;out.naval=naval!=0;out.cost=cost;
+   next.pointers[count]=type;next.allowed[count]=0;
+   const auto prior=std::lower_bound(priorByPointer.begin(),priorByPointer.begin()+priorCount,std::make_pair(type,0));
+   if(prior!=priorByPointer.begin()+priorCount&&prior->first==type)next.allowed[count]=techAllowed[prior->second];
+   ++count;
+  }
+  if(direct){
+   Vec after{};
+   if(!read(arrays[k],&after,sizeof after)||after.items!=types.items||
+      after.count!=types.count||after.capacity!=types.capacity)return false;
+  }
+ }
+ if(!direct&&!sampleReadComplete)return false;
+ std::copy_n(next.types,count,snap.types);std::copy_n(next.pointers,count,typePointers);
+ std::fill(std::begin(techAllowed),std::end(techAllowed),0);std::copy_n(next.allowed,count,techAllowed);
+ snap.typeCount=count;catalogueDirty=true;return true;
 }
 #include "sidebar.h"
 #include "tech_enhancement_bridge.h"
@@ -1035,7 +1462,7 @@ static bool featureRestorationComplete(){
 // Reserve a share for other active task families, then let a lone family use
 // the remaining capacity. All sends still obey the shared 64-event frame cap.
 static int recurringBudget(EventLane lane){
- bool external=sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||(sh->moFeatures&7u)||moOrdersPending()||directAirPending()||sh->formationPolicy.enabled||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||sh->dodgeEnabled||dodgeCount||sh->burstEnabled||sh->burstHoldEnabled||burstCount||sh->missileEnabled||missileHoldCount||nativeCount||runtimeCoopPending||sh->plannerTracking||sh->runtimeTracking||sh->planRequest!=sh->planAck||sh->cooperativePlan!=sh->cooperativeAck;
+ bool external=sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||(sh->moFeatures&7u)||moOrdersPending()||directAirPending()||sh->formationPolicy.enabled||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||sh->dodgeEnabled||dodgeCount||burstCount||sh->missileEnabled||missileHoldCount||nativeCount||runtimeCoopPending||sh->plannerTracking||sh->runtimeTracking||sh->planRequest!=sh->planAck||sh->cooperativePlan!=sh->cooperativeAck;
  bool repairs=repairAt<repairCount,loading=loadLedger.count!=0,unloading=unloadCount!=0||queuedUnload.count!=0;
  if(lane==EventLane::Planning)return repairs||(sh->flags&AutoRepair)||loading||unloading?32:64;
  if(external)return 16;
@@ -1097,48 +1524,108 @@ static void uiSoundCommand(DWORD now){
 static DWORD clampedRepairInterval(uint32_t ms){
  return ms<500?500:ms>30000?30000:ms;
 }
-static compute::FrameHistory<compute::RepairInput> repairFrames;static compute::RepairResult repairResultCopy;
+struct RepairCapture {
+ compute::RepairInput input;
+ repairdelivery::Source identities[8192];
+ uint32_t sourceSerial=0;
+};
+static compute::FrameHistory<RepairCapture> repairFrames;
+static compute::RepairResult repairResultCopy;
 // Input membership proof is staged across callbacks, never 8K-sort on Game.
 static repairfilter::Filter repairResultGate;
 static uint32_t repairValidatedSerial=0;static unsigned repairStagedCount=0;
-static void cancelAutomaticRepairWork(){
- // A manual Repair request owns its pending calculation and candidate list.
- // Keep queued toggle receipts: disabling automation cannot retract an event
- // already handed to the engine, nor make its next scan toggle it twice.
- if(repairAckPending||(!repairCalculationPending&&repairAt>=repairCount))return;
+static void resetRepairBatch(){
+ repairCount=repairAt=repairCursor=0;
  repairCalculationPending=false;repairCalculationStarted=0;
  repairResultGate.reset();repairStagedCount=0;repairValidatedSerial=0;
- repairCount=repairAt=repairDone=0;repairFrames.clear();
- repairTaskSeen=sh->repairComputed;
+ repairFrames.clear();
+ if(sh)repairTaskSeen=sh->repairComputed;
+}
+static void cancelAutomaticRepairWork(){
+ // Disabling automation cannot retract an already queued toggle, and a
+ // manual request owns its own pending input and candidates.
+ if(!manualRepairPending&&(repairCalculationPending||repairAt<repairCount))resetRepairBatch();
+}
+static void stageManualRepair(DWORD now){
+ // New explicit input supersedes only the unsubmitted work.
+ resetRepairBatch();
+ manualRepairPending=manualRepairNeedsInput=true;manualRepairStarted=now;
+}
+static bool readRepairTypeFilter(uint32_t type,bool&allowed){
+ allowed=true;
+ if(!featureConfig.filters[featuretypes::RepairBuilding].custom)return true;
+ char id[24]{};
+ if(!read(type+0x24,id,23))return false;
+ allowed=featuretypes::allowed(featureConfig,featuretypes::RepairBuilding,id);return true;
 }
 static int collectRepairs(uint32_t house,DWORD now,bool refresh=false){
  if(repairCalculationPending&&!refresh)return -6;
- bool internal=compute::inside(sh->computeApplied,compute::Repair);
- static compute::RepairInput candidate;static std::array<uint32_t,8192> candidates;int count=0;
- SampleReadScope source;if(!source)return -6;
- Vec v{};if(!sampleRoster(0xA8EB40,v))return -6;
- candidate.match=match;candidate.tick=now;candidate.frame=worldFrame.key.frame;candidate.count=0;
- for(int i=0;i<v.count&&count<8192;++i){uint32_t p=item(v,i);if(!p||!own(p,house))continue;uint32_t t=typeOf(p,3),id=get<uint32_t>(p+0x10);
-  if(!t||!featureTypeAllowed(featuretypes::RepairBuilding,t)||(!(sh->flags&RepairUnrepairable)&&!get<uint8_t>(t+0x157A)))continue;
-  decisions::RepairView view{get<int>(p+0x6C),get<int>(t+0xA0),true,get<bool>(p+0x6E8),pendingRepairs.contains(id,p)};
-  if(internal){if(decisions::shouldRepair(view))candidates[count++]=id;}
-  else if(candidate.count<8192)candidate.items[candidate.count++]={id,view};
+ const bool internal=compute::inside(sh->computeApplied,compute::Repair);
+ static RepairCapture candidate;int count=0;
+ // Native synchronous collectors use current fields, not a copied graph.
+ // The legacy Host lane keeps immutable provenance for asynchronous results.
+ auto& in=candidate.input;
+ const auto collect=[&](const worldframe::Key&key)->bool{
+ if(refresh){
+  const auto*last=repairFrames.find(sh->repairTask);
+  if(last&&last->sourceSerial==key.serial&&last->input.frame==key.frame)return false;
  }
- if(!source.complete())return -6;source.finish();
- repairCount=repairAt=repairDone=0;
- if(internal){repairCount=count;std::copy_n(candidates.begin(),count,repairIDs);return count;}
+ Vec v{};if(!sampleRoster(0xA8EB40,v))return false;
+ const long filterRevision=sh->featureConfigSeq;
+ if(!refreshFeatureTypes())return false;
+ const bool allowUnrepairable=(sh->flags&RepairUnrepairable)!=0;
+ // Type metadata is shared by all buildings of a type during this one
+ // collection. The actual command still checks each building live.
+ struct TypeInfo {uint32_t type=0;int maximum=0;bool allowed=false;};
+ TypeInfo types[64]{};
+ candidate.sourceSerial=key.serial;
+ in.match=match;in.tick=now;in.frame=key.frame;in.count=0;
+ for(int i=0;i<v.count&&count<8192;++i){
+  const uint32_t p=item(v,i);if(!p||!own(p,house))continue;
+  const uint32_t t=typeOf(p,3),id=get<uint32_t>(p+0x10);
+  if(!id||t<0x10000)continue;
+  auto&metadata=types[((t>>4)^(t>>12)^(t>>20))&63];
+  if(metadata.type!=t){
+   int maximum=0;uint8_t repairable=1;bool allowed=false;
+   if(!readRepairTypeFilter(t,allowed)||
+      (allowed&&!allowUnrepairable&&!read(t+0x157A,&repairable,1))||
+      (allowed&&repairable&&!read(t+0xA0,&maximum,4)))return false;
+   metadata={t,maximum,allowed&&repairable};
+  }
+  if(!metadata.allowed)continue;
+  const decisions::RepairView view{get<int>(p+0x6C),metadata.maximum,true,get<bool>(p+0x6E8),pendingRepairs.contains(id,p)};
+  if(internal){
+   if(decisions::shouldRepair(view))candidate.identities[count++]={id,p,manualVersions.get(id)};
+  }else if(in.count<8192){
+   in.items[in.count]={id,view};
+   candidate.identities[in.count++]={id,p,manualVersions.get(id)};
+  }
+ }
+ return filterRevision==sh->featureConfigSeq;
+ };
+ if(internal&&runtimeDirectActions){
+  worldframe::Key key{};key.match=match;key.frame=get<int>(0xA8ED84);key.tick=now;
+  if(!collect(key))return -6;
+ }else{
+  ObservationReadScope source;if(!source)return -6;
+  const auto&key=(sampleWorldSource?sampleWorldSource:&worldFrame)->key;
+  if(!collect(key)||!source.complete())return -6;
+ }
+ repairCount=repairAt=repairCursor=0;
+ if(internal){
+  repairCalculationPending=false;
+  repairCount=count;std::copy_n(candidate.identities,count,repairOrders);return count;
+ }
  if(!refresh){repairFrames.clear();repairTaskSeen=sh->repairComputed;}
- auto&in=sh->repairInput;in=candidate;
- repairCalculationPending=true;if(!refresh)repairCalculationStarted=now;const uint32_t serial=compute::nextTask(sh->repairTask);repairFrames.retain(serial,in);MemoryBarrier();sh->repairTask=serial;notifyHost();return -30;
+ sh->repairInput=in;
+ repairCalculationPending=true;if(!refresh)repairCalculationStarted=now;
+ const uint32_t serial=compute::nextTask(sh->repairTask);
+ repairFrames.retain(serial,candidate);MemoryBarrier();sh->repairTask=serial;notifyHost();
+ return -30;
 }
 static void repairCalculationTick(DWORD now){
  if(!repairCalculationPending)return;
- if(DWORD(now-repairCalculationStarted)>1000){
-  repairResultGate.reset();repairStagedCount=0;repairValidatedSerial=0;
-  repairCount=repairAt=repairDone=0;repairCalculationPending=false;
-  if(repairAckPending){sh->result=-7;sh->count=0;pendingAck=repairAckRequest;pendingAckReady=true;repairAckPending=false;}
-  return;
- }
+ if(DWORD(now-repairCalculationStarted)>1000){resetRepairBatch();return;}
  const uint32_t completed=sh->repairComputed;
  if(!repairResultGate.running&&compute::newer(completed,repairTaskSeen)){
   const long seq=sh->repairResultSeq;
@@ -1146,23 +1633,25 @@ static void repairCalculationTick(DWORD now){
    MemoryBarrier();repairResultCopy=sh->repairResult;MemoryBarrier();
    if(seq==sh->repairResultSeq&&completed==sh->repairComputed){
     repairTaskSeen=completed;
-    const auto*input=repairFrames.find(completed);const auto&r=repairResultCopy;
-    if(input&&input->count>=0&&input->count<=8192&&r.count>=0&&r.count<=8192&&
-       r.match==input->match&&r.tick==input->tick&&r.frame==input->frame&&
-       freshness::valid(input->match,match,input->tick,input->frame,now,get<int>(0xA8ED84),freshness::Cooperative)&&
-       !get<bool>(0xA8BC60+25)){
-     repairCount=repairAt=repairDone=0;repairStagedCount=0;repairValidatedSerial=completed;
-     if(r.count==0){repairCalculationPending=false;return;}
-     // New proof epoch is O(1): no 8192-ID copy or sort.
-     if(!repairResultGate.begin(input->count,r.count))repairValidatedSerial=0;
+    const auto*capture=repairFrames.find(completed);const auto&r=repairResultCopy;
+    if(capture){
+     const auto&input=capture->input;
+     if(input.count>=0&&input.count<=8192&&r.count>=0&&r.count<=8192&&
+        r.match==input.match&&r.tick==input.tick&&r.frame==input.frame&&
+        freshness::valid(input.match,match,input.tick,input.frame,now,get<int>(0xA8ED84),freshness::Cooperative)&&
+        !get<bool>(0xA8BC60+25)){
+      repairCount=repairAt=repairCursor=0;repairStagedCount=0;repairValidatedSerial=completed;
+      if(r.count==0){repairCalculationPending=false;return;}
+      if(!repairResultGate.begin(input.count,r.count))repairValidatedSerial=0;
+     }
     }
    }
   }
  }
  if(repairResultGate.running){
-  // A refreshed Host input or a world change cannot promote partial proof.
-  const auto*input=repairFrames.find(repairValidatedSerial);
+  const auto*capture=repairFrames.find(repairValidatedSerial);
   const auto&r=repairResultCopy;
+  const auto*input=capture?&capture->input:nullptr;
   if(!input||input->count<0||input->count>8192||r.count<0||r.count>8192||
      r.match!=input->match||r.tick!=input->tick||r.frame!=input->frame||
      !freshness::valid(input->match,match,input->tick,input->frame,now,get<int>(0xA8ED84),freshness::Cooperative)||
@@ -1172,11 +1661,11 @@ static void repairCalculationTick(DWORD now){
    const bool finished=repairResultGate.step(unsigned(input->count),unsigned(r.count),
     [&](unsigned i){return input->items[i].id;},
     [&](unsigned i){return r.ids[i];},
-    [&](uint32_t id){repairIDs[repairStagedCount++]=id;});
+    [&](uint32_t,unsigned index){repairOrders[repairStagedCount++]=capture->identities[index];});
    if(repairResultGate.failed){
     repairResultGate.reset();repairStagedCount=0;repairValidatedSerial=0;
    }else if(finished){
-    repairCount=int(repairStagedCount);repairAt=repairDone=0;
+    repairCount=int(repairStagedCount);repairAt=repairCursor=0;
     repairResultGate.reset();repairValidatedSerial=0;repairCalculationPending=false;
     return;
    }else return;
@@ -1184,7 +1673,6 @@ static void repairCalculationTick(DWORD now){
  }
  if(externalInputFrame&&!get<bool>(0xA8BC60+25))collectRepairs(lastHouse,now,true);
 }
-
 static int superSelect(uint32_t house,int index){Vec v=vec(house+0x254,256);uint32_t p=item(v,index);if(!p||get<uint32_t>(p+0x2C)!=house||!get<bool>(p+0x6D))return -4;
  if(!nativeDependencyReady(0x6CC360))return -12;
  if(!call<char>(0x6CC360,p))return -5;uint32_t t=get<uint32_t>(p+0x28);if(!t)return -4;
@@ -1217,30 +1705,153 @@ static int namedSuper(uint32_t house,int command){const char* id=command==Select
 #include "native_placement_bridge.h"
 #include "superweapon_sidebar_bridge.h"
 #include "superweapon_grant_bridge.h"
-static void command(uint32_t house,DWORD now){uint32_t req=sh->request;if(req==sh->ack||(pendingAckReady&&req==pendingAck)||(repairAckPending&&req==repairAckRequest)||(loadAckPending&&req==loadAckRequest)||(ownground::job.pending&&req==ownground::job.request))return;MemoryBarrier();int c=sh->command,arg=sh->arg;int result=1,n=0;
+static int readSelectionReceipt(commandsampling::SelectionMember* selected){
+ Vec v{};
+ if(!read(0xA8ECB8,&v,sizeof v)||v.count<0||v.count>commandsampling::SelectionReceipt::Capacity||
+    v.count>v.capacity||(v.count&&v.items<0x10000))return -1;
+ uint32_t pointers[commandsampling::SelectionReceipt::Capacity];
+ if(v.count&&!read(v.items,pointers,size_t(v.count)*sizeof(uint32_t)))return -1;
+ for(int i=0;i<v.count;++i){
+  const uint32_t pointer=pointers[i];uint32_t id=0;
+  if(pointer<0x10000||pointer>0x7fffffebu||!readNativeFields(pointer+0x10,&id,4)||!id||!manualVersions.trackable(id))return -1;
+  selected[i]={pointer,id,manualVersions.get(id)};
+ }
+ return v.count;
+}
+static unitmodes::PanelState captureUnitPanelState(DWORD now){
+ unitmodes::PanelState state{};
+ if(!sh||!sh->unitPanelWanted||!simulationReady()||snap.chat)return state;
+ commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
+ const int count=readSelectionReceipt(members);if(count<0)return state;
+ // A proven empty selection is an observation, not a missing receipt.
+ if(!count){state.match=match;state.tick=now;return state;}
+ for(int i=0;i<count;++i){
+  const auto&m=members[i];const uint32_t p=m.pointer;
+  if(!own(p,lastHouse)||!live(p)||!state.selection.add({p,m.id}))return {};
+  if(kind(p)==1||kind(p)==2){
+   const int saved=unitStanceOverrides.mode({p,m.id},lastHouse,match);
+   const int stance=unitmodes::validStance(saved)?saved:unitmodes::nativeStance(get<int>(p+0xAC),get<int>(p+0xB4));
+   state.commonStance=unitmodes::mergeMode(state.commonStance,stance,state.stanceCount++);
+  }
+  if(!rawMagnetron(p)&&!rawMagnetron(p,featuretypes::MagnetronDrop))continue;
+  const int mode=unitmodes::displayMode(unitModeOverrides.mode({p,m.id},lastHouse,match),sh->magnetronGlobal!=0,sh->magnetronDrop!=0);
+  state.commonMagnet=unitmodes::mergeMode(state.commonMagnet,mode,state.magnetCount++);
+ }
+ if(!state.magnetCount&&!state.stanceCount)return state;
+ state.match=match;state.tick=now;state.receipt=selectionReceipt.capture(members,count);return state;
+}
+static int setPanelMagnetron(uint32_t house,int mode){
+ if(!unitmodes::validMode(mode)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
+ commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
+ const int count=readSelectionReceipt(members);if(count<=0||!selectionReceipt.matches(members,count))return CommandSelectionChanged;
+ uint32_t eligible[commandsampling::SelectionReceipt::Capacity]{};unsigned used=0,missing=0;
+ for(int i=0;i<count;++i){const auto&m=members[i];const uint32_t p=m.pointer;
+  if(!worldObjects.contains(p)||worldByID(m.id)!=p||!own(p,house)||!live(p))return CommandSelectionChanged;
+  if(!rawMagnetron(p)&&!rawMagnetron(p,featuretypes::MagnetronDrop))continue;
+  if((mode==unitmodes::Infinite&&!rawMagnetron(p))||((mode==unitmodes::Drop||mode==unitmodes::Combined)&&(!rawMagnetron(p)||!rawMagnetron(p,featuretypes::MagnetronDrop))))return -4;
+  if(!unitModeOverrides.find({p,m.id},house,match))++missing;
+  eligible[used++]=p;
+ }
+ if(!used)return 0;
+ if(missing>unitModeOverrides.remaining())return -42;
+ for(unsigned i=0;i<used;++i){const uint32_t p=eligible[i],id=get<uint32_t>(p+0x10);
+  if(!unitModeOverrides.set({p,id},house,match,mode))return -42;
+  const int index=orderIndex(p);
+  if(index>=0&&nativeOrders[index].global)removeOrder(index);
+ }
+ ++inputSerial;planningFrame=-1;
+ return int(used);
+}
+static int setPanelStance(uint32_t house,int stance){
+ if(!unitmodes::validStance(stance)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
+ if(!eventdelivery::mayQueue(get<int>(0xA8B238)))return -40;
+ commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
+ const int count=readSelectionReceipt(members);if(count<=0||!selectionReceipt.matches(members,count))return CommandSelectionChanged;
+ unsigned eligible[commandsampling::SelectionReceipt::Capacity]{},used=0,missing=0;
+ for(int i=0;i<count;++i){const auto&m=members[i];const uint32_t p=m.pointer;
+  if(!worldObjects.contains(p)||worldByID(m.id)!=p||!own(p,house)||!live(p))return CommandSelectionChanged;
+  if(!ownGroundEligible(p,house)||stickyOwns(p)||get<int>(p+0xAC)==6||get<int>(p+0xB4)==6)continue;
+  if(stance==unitmodes::AttackStance&&(!rawArmed(p)||(!featureObjectAllowed(featuretypes::AdvancedAttack,p)&&!rawMagnetron(p))))continue;
+  if(!unitStanceOverrides.find({p,m.id},house,match))++missing;
+  eligible[used++]=unsigned(i);
+ }
+ if(missing>unitStanceOverrides.remaining())return -42;
+ for(unsigned i=0;i<used;++i){const auto&m=members[eligible[i]];
+  cancelNative(m.pointer,false);
+  const unitmodes::Identity id{m.pointer,m.id};
+  if(!unitStanceOverrides.set(id,house,match,stance))return -42;
+  auto*e=unitStanceOverrides.findMutable(id,house,match);
+  e->manual=manualVersions.get(m.id);e->force=true;
+ }
+ ++inputSerial;planningFrame=-1;
+ return int(used);
+}
+static bool selectionReceiptMatches(uint32_t receipt){
+ if(receipt!=selectionReceipt.serial)return false;
+ commandsampling::SelectionMember live[commandsampling::SelectionReceipt::Capacity]{};
+ return selectionReceipt.matches(live,readSelectionReceipt(live));
+}
+static int awaitCommandSample(int command,int& receipt){
+ if(commandsampling::selectionBound(command)){
+  if(sh->requestToken)receipt=int(sh->requestToken);
+  else {
+   commandsampling::SelectionMember live[commandsampling::SelectionReceipt::Capacity]{};
+   receipt=int(selectionReceipt.capture(live,readSelectionReceipt(live)));
+  }
+ }
+ return CommandAwaitingSample;
+}
+static void command(uint32_t house,DWORD now,commandsampling::Sample sample=commandsampling::Sample::Exact){
+ const uint32_t req=sh->request;
+ if(req==sh->ack||(pendingAckReady&&req==pendingAck))return;
+ MemoryBarrier();
+ const int c=sh->command,arg=sh->arg;
+ // A command posted after direct-lane admission must wait for its own full
+ // graph; never acknowledge an unmigrated command against a zero-page source.
+ if(runtimeDirectActions&&worldFrameBoundaryOnly){
+  const auto input=commandsampling::directInput(c);
+  if(input==commandsampling::DirectInput::Graph||(input==commandsampling::DirectInput::Roster&&!commandRosterReady()))return;
+ }
+ const bool candidateOnly=sample!=commandsampling::Sample::Exact;
+ int result=1,n=0;
  if(sh->requestMatch!=match||DWORD(now-sh->requestTick)>3500){result=-7;}
- else if(c==AttackOwnGround&&DWORD(now-sh->requestTick)>150){result=-7;}
+ else if((c==AttackOwnGround||c==SetPanelMagnetron||c==SetPanelStance)&&DWORD(now-sh->requestTick)>150){result=-7;}
  else if((enhancementChangedCatalogue||sh->requestTypeHash)&&typeIndexedCommand(c,arg)&&sh->requestTypeHash!=typeListHash(snap.types,snap.typeCount)){result=-7;}
  else if(get<bool>(0xA8BC60+25)){result=-8;}
- else if(c==Repair){
-  // The manual command runs before repairTick. Retire an automatic task that
-  // was disabled in this same message before admitting the manual request.
-  if(!(sh->flags&AutoRepair))cancelAutomaticRepairWork();
-  n=collectRepairs(house,now);if(n<0&&n!=-30){result=n;n=0;}
-  if(n>0||n==-30){repairAckRequest=req;repairAckPending=true;repairAckStarted=now;sh->result=1;sh->count=0;return;}
+ else if(commandsampling::selectionBound(c)&&sh->requestToken&&!selectionReceiptMatches(sh->requestToken)){
+  result=CommandSelectionChanged;
  }
+ else if(!commandsampling::canAttempt(c,sample)){result=awaitCommandSample(c,n);}
+ else if(c==Repair){stageManualRepair(now);result=RepairStaged;}
  else if(c==Cheer||c==Taunt){result=socialCommand(house,c,arg,now);n=result>0;}
  else if(c==DestructPlayer){result=destructPlayerCommand(uint32_t(arg),uint32_t(sh->arg2),sh->requestToken);n=result>0?1:0;}
  else if(c==PlaceCompletedBuilding){result=nativePlacementCommand(house,now);n=result>0?1:0;}
  else if(c==SwitchPlayer||c==RestorePlayer){result=-4;n=0;} // unavailable in this release, including stale commands
  else if(c==SelectType){n=selectType(house,arg,sh->arg2!=0);if(n<0){result=n;n=0;}}
  else if(c==SelectVariant){n=selectVariant(house,sh->arg2!=0);if(n<0){result=n;n=0;}}
- else if(c==SmartUnload){int sent=smartUnload(house);if(sent<0)result=sent;else n=sent;}
+ else if(c==SmartUnload){
+  const int sent=smartUnload(house,candidateOnly);
+  if(sent==-30)result=awaitCommandSample(c,n);
+  else if(sent<0)result=sent;
+  else n=sent;
+ }
+ else if(c==SetPanelMagnetron){n=setPanelMagnetron(house,arg);if(n<0){result=n;n=0;}}
+ else if(c==SetPanelStance){n=setPanelStance(house,arg);if(n<0){result=n;n=0;}}
  else if(c==StickyGuard){n=stickyCommand(house);if(n<0){result=n;n=0;}}
- else if(c==AttackOwnGround){attackOwnGroundCommand(house,now,req);return;}
- else if(selectedmode::index(c)>=0){n=selectedModeCommand(house,selectedmode::mission(selectedmode::index(c)));if(n==-30)return;if(n<0){result=n;n=0;}}
+ else if(c==AttackOwnGround||selectedmode::index(c)>=0){
+  if(ownground::job.pending)result=-6;
+  else{
+   if(c==AttackOwnGround){attackOwnGroundCommand(house,now,req);if(!ownground::job.pending)return;}
+   else n=selectedModeCommand(house,c==SetGuard&&arg==11?11:selectedmode::mission(selectedmode::index(c)));
+   if(ownground::job.pending){
+    ownground::job.detached=true;result=SelectionBatchStaged;n=ownground::job.sent;
+   }else if(n<0){result=n;n=0;}
+  }
+ }
  else if(c==CancelAdvanced){Vec v=vec(0xA8ECB8);for(int i=0;i<v.count;++i){uint32_t p=item(v,i);if(p&&own(p,house)){cancelAutomatic(p);++n;}}}
- else if(c==AutoBoard){result=autoLoad(house);n=snap.loadIssued;if(result==-30){loadAckRequest=req;loadAckPending=true;return;}}
+ else if(c==AutoBoard){result=autoLoad(house,false,candidateOnly,uint32_t(arg));n=snap.loadIssued;
+  if(result==-30){result=AutoBoardStaged;n=0;}
+ }
  else if(c>=CombatSelection&&c<=DamagedSelection){n=selectFilter(house,c);if(n<0){result=n;n=0;}}
  else if(c>=IdleHarvester&&c<=IdleTransport){n=findIdle(house,c);if(n<0){result=n;n=0;}}
  else if(c==ClearBeacons){if(!startupSignature(Signatures[8]))result=-12;else {call<void>(0x431410,0x89C3B0,get<int>(house+0x30));n=1;}}
@@ -1270,12 +1881,14 @@ static void command(uint32_t house,DWORD now){uint32_t req=sh->request;if(req==s
  }
  else if(c==SelectIron||c==SelectChrono){result=namedSuper(house,c);n=result>0;}
  else if(c==AirPathMove){uint32_t id=uint32_t(arg),p=worldByID(id),cell=uint32_t(sh->arg2);
-  if(!airpathpolicy::events(get<int>(0xA8B238),(sh->flags&AirWaypoints)!=0,(sh->flags&NativeAirWaypoints)!=0,sh->nativeAirNetwork)||!p||!own(p,house)||kind(p)!=0||manualVersions.get(id)!=sh->requestToken||get<bool>(p+0x81)||get<uint32_t>(p+0x11C)||!readMapCell(int(cell%1000),int(cell/1000)))result=-4;
+  if(candidateOnly&&!p)result=CommandAwaitingSample;
+  else if(!airpathpolicy::events(get<int>(0xA8B238),(sh->flags&AirWaypoints)!=0,(sh->flags&NativeAirWaypoints)!=0,sh->nativeAirNetwork)||!p||!own(p,house)||kind(p)!=0||manualVersions.get(id)!=sh->requestToken||get<bool>(p+0x81)||get<uint32_t>(p+0x11C)||!readMapCell(int(cell%1000),int(cell/1000)))result=-4;
   else if(nativeMission(house,id,2,0,cell,11,0,0,taskarbiter::Owner::Generic))n=1;else result=-6;
  }
  else if(c==ProduceReserved){
   uint32_t origin=worldByID(uint32_t(sh->arg2));
-  if(!(sh->flags&ReserveConstruction)||arg<0||arg>=snap.typeCount||snap.types[arg].kind!=7||!origin||!own(origin,house)||kind(origin)!=3||get<bool>(origin+0x81)||!get<bool>(origin+0x90))result=-4;
+  if(candidateOnly&&!origin)result=CommandAwaitingSample;
+  else if(!(sh->flags&ReserveConstruction)||arg<0||arg>=snap.typeCount||snap.types[arg].kind!=7||!origin||!own(origin,house)||kind(origin)!=3||get<bool>(origin+0x81)||!get<bool>(origin+0x90))result=-4;
   else if(!nativeDependenciesReady(0x6ABC60,0x4F7870,0x5F7900))result=-12;
   else {const auto&t=snap.types[arg];int tab=typeTab(arg);uint32_t f=tab==0||tab==1?get<uint32_t>(house+(tab?0x53CC:0x53BC)):0;
    if(tab<0||tab>1||!hasCameo(7,t.index)||!typePointers[arg]||!reservationCanBuild(typePointers[arg],house))result=-9;
@@ -1316,9 +1929,9 @@ static void command(uint32_t house,DWORD now){uint32_t req=sh->request;if(req==s
  else result=-4;
  sh->result=result;sh->count=n;pendingAck=req;pendingAckReady=true;
 }
-static repairdelivery::Observation observePendingRepair(uint32_t id,uint32_t pointer,uint32_t house){
+static repairdelivery::Observation observePendingRepair(uint32_t id,uint32_t pointer,uint32_t house,bool exact){
  const uint32_t p=worldObjects.byId(id);
- if(!p||p!=pointer)return {}; // Complete UID roster proves absence/replacement.
+ if(!p||p!=pointer)return {false,false,false,!exact}; // Candidate absence is unknown.
  uint32_t liveID=0,vt=0,owner=0,type=0;int hp=0,maxHP=0;
  uint8_t alive=0,onMap=0,limbo=1,repairing=0;
  // A failed live field does not prove that the toggle was consumed.
@@ -1335,9 +1948,10 @@ static repairdelivery::Observation observePendingRepair(uint32_t id,uint32_t poi
 // A second live UID or building field read can fail after indexWorld succeeds;
 // treating the default-zero result as a rejected building silently loses Repair.
 enum class RepairAdmission { Unknown, Skip, Issue };
-static RepairAdmission checkedRepairAdmission(uint32_t id,uint32_t house,uint32_t&pointer,bool&recent){
- pointer=worldObjects.byId(id);recent=false;
- if(!pointer)return RepairAdmission::Skip;
+static RepairAdmission checkedRepairAdmission(const repairdelivery::Source&source,uint32_t house,bool exact){
+ const uint32_t id=source.id,pointer=worldObjects.byId(id);
+ if(!pointer)return exact?RepairAdmission::Skip:RepairAdmission::Unknown;
+ if(pointer!=source.pointer||manualVersions.get(id)!=source.manual||!manualVersions.trackable(id))return RepairAdmission::Skip;
  uint32_t uid=0,vt=0,owner=0,type=0;int hp=0,maximum=0;
  uint8_t alive=0,onMap=0,limbo=1,repairing=0,repairable=0;
  if(!read(pointer+0x10,&uid,sizeof uid)||!read(pointer,&vt,sizeof vt)||
@@ -1349,54 +1963,65 @@ static RepairAdmission checkedRepairAdmission(uint32_t id,uint32_t house,uint32_
  if(type<0x10000)return RepairAdmission::Skip;
  if(!read(type+0xA0,&maximum,sizeof maximum)||!read(type+0x157A,&repairable,sizeof repairable))return RepairAdmission::Unknown;
  if(!refreshFeatureTypes())return RepairAdmission::Unknown;
- // When customized, the TypeID source itself must be readable; a failed
- // read is not proof that the building was explicitly filtered out.
- if(featureConfig.filters[featuretypes::RepairBuilding].custom){
-  char typeName[24]{};
-  if(!read(type+0x24,typeName,23))return RepairAdmission::Unknown;
- }
- if(!featureTypeAllowed(featuretypes::RepairBuilding,type)||
-    (!((sh->flags&RepairUnrepairable)!=0)&&!repairable))return RepairAdmission::Skip;
- recent=pendingRepairs.contains(id,pointer);
+ bool allowed=false;
+ if(!readRepairTypeFilter(type,allowed))return RepairAdmission::Unknown;
+ if(!allowed||(!(sh->flags&RepairUnrepairable)&&!repairable))return RepairAdmission::Skip;
+ const bool recent=pendingRepairs.contains(id,pointer);
  return decisions::shouldRepair({hp,maximum,true,repairing!=0,recent})?
    RepairAdmission::Issue:RepairAdmission::Skip;
 }
-static void repairTick(uint32_t house,DWORD now){
+static void repairTick(uint32_t house,DWORD now,bool localCandidate){
  const bool automatic=(sh->flags&AutoRepair)!=0;
- // Cancel before polling: a late host result must not resurrect disabled work.
+ snap.autoRepair=automatic;
+ // Quiescent disabled repair has no native observation or budget work.
+ // Keep transitions, manual intake and already queued toggles on the old
+ // path; the current flag/request is inspected on every callback.
+ if(!automatic&&!autoWas&&!manualRepairPending&&!manualRepairNeedsInput&&
+    !repairCalculationPending&&repairAt>=repairCount&&!pendingRepairs.count)return;
+ const int frame=get<int>(0xA8ED84);
+ const bool currentRoster=indexedFrame==frame&&commandRosterReady();
+ if(manualRepairPending&&DWORD(now-manualRepairStarted)>3000){
+  resetRepairBatch();manualRepairPending=manualRepairNeedsInput=false;
+ }
+ // Cancel before polling so a late Host result cannot revive disabled work.
  if(!automatic)cancelAutomaticRepairWork();
+ if(get<bool>(0xA8BC60+25))return;
+ if(manualRepairNeedsInput&&collectRepairs(house,now)!=-6)manualRepairNeedsInput=false;
  repairCalculationTick(now);
- pendingRepairs.observe([&](uint32_t id,uint32_t pointer){
-  return observePendingRepair(id,pointer,house);
+ if(currentRoster||localCandidate)pendingRepairs.observeBudgeted([&](uint32_t id,uint32_t pointer){
+  return observePendingRepair(id,pointer,house,currentRoster);
  });
  const DWORD interval=clampedRepairInterval(sh->repairMs);
  bool deferred=false;
- if(!repairCalculationPending&&!repairAckPending&&automatic&&(!autoWas||(DWORD(now-lastAuto)>=interval&&repairAt>=repairCount))){const int captured=collectRepairs(house,now);deferred=captured==-6;if(!deferred)lastAuto=now;}
- autoWas=automatic&&!deferred;snap.autoRepair=automatic;
+ if(!repairCalculationPending&&!manualRepairPending&&automatic&&
+    (!autoWas||(DWORD(now-lastAuto)>=interval&&repairAt>=repairCount))){
+  deferred=collectRepairs(house,now)==-6;if(!deferred)lastAuto=now;
+ }
+ autoWas=automatic&&!deferred;
  static int budgetFrame=-1,budget;static uint32_t budgetMatch;
- int frame=get<int>(0xA8ED84);if(budgetFrame!=frame||budgetMatch!=match){budgetFrame=frame;budgetMatch=match;budget=recurringBudget(EventLane::Repair);}
- if(repairAt<repairCount&&budget>0&&
-    (!worldFrameCommandWorker.enabled()||commandRosterReady())){
-  if(!worldFrameCommandWorker.enabled())indexWorld(frame);
-  // Pre14's tri-state repair eligibility stays in place.
-  if(indexedFrame==frame||worldFrameCommandWorker.enabled())while(repairAt<repairCount&&budget>0){
-   const uint32_t id=repairIDs[repairAt];uint32_t p=0;bool recent=false;
-   const RepairAdmission status=checkedRepairAdmission(id,house,p,recent);
-   if(status==RepairAdmission::Unknown)break;
-   if(status==RepairAdmission::Issue){
-    if(!pendingRepairs.room(id)||!repairEvent(house,id))break;
-    pendingRepairs.queued(id,p);--budget;++repairDone;++snap.repairTotal;
+ if(budgetFrame!=frame||budgetMatch!=match){budgetFrame=frame;budgetMatch=match;budget=recurringBudget(EventLane::Repair);}
+ if(repairAt<repairCount&&budget>0&&(currentRoster||localCandidate)){
+  // In a cross-frame candidate a single missing UID need not hold the rest
+  // of the batch. Keep that UID pending. Bound the number of checks per pass.
+  unsigned remaining=unsigned(repairCount-repairAt);
+  if(!currentRoster)remaining=std::min(remaining,64u);
+  while(repairAt<repairCount&&budget>0&&remaining--){
+   if(repairCursor<repairAt||repairCursor>=repairCount)repairCursor=repairAt;
+   const auto& source=repairOrders[repairCursor];
+   const RepairAdmission status=checkedRepairAdmission(source,house,currentRoster);
+   if(status==RepairAdmission::Unknown){
+    if(currentRoster)break;
+    ++repairCursor;continue;
    }
-   ++repairAt;
+   if(status==RepairAdmission::Issue){
+    if(!pendingRepairs.room(source.id)||!repairEvent(house,source.id))break;
+    pendingRepairs.queued(source.id,source.pointer);--budget;++snap.repairTotal;
+   }
+   if(repairCursor!=repairAt)repairOrders[repairCursor]=repairOrders[repairAt];
+   ++repairAt;++repairCursor;
   }
  }
- // Completion reports events actually queued, not the number of candidates.
- // A congested native queue must also produce a terminal ACK, not wait forever.
- if(repairAckPending&&!repairCalculationPending&&(repairAt>=repairCount||DWORD(now-repairAckStarted)>3000)){
-  sh->result=repairDone?1:-6;sh->count=repairDone;
-  pendingAck=repairAckRequest;pendingAckReady=true;repairAckPending=false;repairAckRequest=0;
-  repairAt=repairCount; // Drop unsent candidates on timeout; no surprise later repair.
- }
+ if(manualRepairPending&&!manualRepairNeedsInput&&!repairCalculationPending&&repairAt>=repairCount)manualRepairPending=false;
 }
 static void scanCrates(uint32_t tactical,int frame,DWORD now,uint32_t flags){
  snap.crateCount=0;if(!(flags&Crates)){cratesOn=false;crateCount=0;return;}
@@ -1414,30 +2039,44 @@ static void scanCrates(uint32_t tactical,int frame,DWORD now,uint32_t flags){
  if(tactical)for(int i=0;i<crateCount;++i){auto&c=crateCache[i];POINT pt{};if(!call<bool>(0x6D2140,tactical,c.coords,&pt))continue;snap.crates[snap.crateCount++]={c.cellX,c.cellY,pt.x,pt.y,c.preview};}
 }
 static void scan(uint32_t house,int frame,DWORD now){
- snap.labels=0;snap.selected=0;snap.transports=snap.used=snap.capacity=0;
- uint32_t tactical=get<uint32_t>(0x887324),flags=sh->flags;
+ snap.labels=0;snap.selected=0;snap.transports=snap.used=snap.capacity=0;snap.threatCount=0;
+ const uint32_t tactical=get<uint32_t>(0x887324),flags=sh->flags;
  const bool capacityReady=(flags&Capacity)&&nativeDependencyReady(0x473460);
  const bool projectionReady=tactical&&nativeDependencyReady(0x6D2140);
- bool global=(flags&(Iron|Psychic))||((flags&Capacity)&&(flags&AllTransports))||nativeCount;
- Vec v=vec(global?0xA8EC78:0xA8ECB8);
- snap.threatCount=0;uint32_t allies=get<uint32_t>(house+0x5788);
- for(int i=0;i<v.count;++i){uint32_t p=item(v,i);if(!p||!live(p))continue;int k=kind(p);if(k<0)continue;
- bool local=get<uint32_t>(p+0x21C)==house;
- if(!local){
-  if((flags&Psychic)&&projectionReady&&snap.threatCount<MaxThreats){uint32_t owner=get<uint32_t>(p+0x21C),target=get<uint32_t>(p+0x2B4);
-   int ownerIndex=owner>=0x10000?get<int>(owner+0x30):-1;
-   if(ownerIndex>=0&&ownerIndex<32&&!(allies&(1u<<ownerIndex))&&target>=0x10000&&kind(target)>=0&&own(target,house)){
-    POINT a{},b{};if(call<bool>(0x6D2140,tactical,(const void*)(p+0x9C),&a)&&call<bool>(0x6D2140,tactical,(const void*)(target+0x9C),&b))snap.threats[snap.threatCount++]={get<uint32_t>(p+0x10),get<uint32_t>(target+0x10),a.x,a.y,b.x,b.y};
-   }
+ // Global Iron/Psychic/AllTransports projections are suspended until the
+ // Worker produces a dedicated display projection. Only the bounded current
+ // selection is read from the sealed Runtime sample in this phase.
+ static uint32_t selectedPointers[4096],selectedIDs[4096];int selectedCount=0;
+ {
+  SampleReadScope sample;
+  Vec selected{};
+  if(!sample||!sampleRoster(0xA8ECB8,selected,4096)){
+   snap.frame=frame;snap.width=get<int>(0x8A00A4);snap.height=get<int>(0x8A00A8);
+   snap.credits=get<int>(house+0x30C);scanCrates(tactical,frame,now,flags);return;
   }
+  for(int i=0;i<selected.count&&selectedCount<4096;++i){
+   const uint32_t p=item(selected,i);if(!p)continue;
+   const uint32_t id=get<uint32_t>(p+0x10);if(!id)continue;
+   selectedPointers[selectedCount]=p;selectedIDs[selectedCount++]=id;
+  }
+  if(!sample.complete())selectedCount=0;
  }
- bool selected=local&&get<bool>(p+0x83);if(selected)++snap.selected;
- int iron=(flags&Iron)?remaining(get<int>(p+0x18C),get<int>(p+0x194),frame):0;uint32_t t=typeOf(p,k);int capacity=local&&t&&k!=3&&capacityReady?get<int>(t+0x5E0):0;bool capacityShow=capacity>0&&(selected||(flags&AllTransports));
- int used=0;if(capacityShow){used=call<int>(0x473460,p+0x114);if(selected){++snap.transports;snap.used+=used;snap.capacity+=capacity;}}
- int advancedIndex=local&&nativeCount?orderIndex(p):-1;int advanced=local&&get<int>(p+0xAC)==6?2:advancedIndex>=0&&nativeOrders[advancedIndex].stopped;
- if((!capacityShow&&!iron&&!advanced)||!projectionReady||snap.labels>=MaxLabels)continue;
- POINT pt{};if(!call<bool>(0x6D2140,tactical,(const void*)(p+0x9C),&pt))continue;
- auto&l=snap.label[snap.labels++];l={get<uint32_t>(p+0x10),pt.x,pt.y,used,capacityShow?capacity:0,iron,get<int>(p+0x1C4)!=0,advanced};
+ for(int i=0;i<selectedCount;++i){
+  const uint32_t p=selectedPointers[i];uint32_t liveID=0;
+  if(!readLiveWorld(p+0x10,&liveID,sizeof liveID)||liveID!=selectedIDs[i]||!own(p,house))continue;
+  const int k=kind(p);if(k<0)continue;
+  const bool selected=get<bool>(p+0x83);if(selected)++snap.selected;
+  const int iron=(flags&Iron)?remaining(get<int>(p+0x18C),get<int>(p+0x194),frame):0;
+  const uint32_t t=typeOf(p,k);
+  const int capacity=t&&k!=3&&capacityReady?get<int>(t+0x5E0):0;
+  const bool capacityShow=capacity>0&&(selected||(flags&AllTransports));
+  int used=0;
+  if(capacityShow){used=call<int>(0x473460,p+0x114);if(selected){++snap.transports;snap.used+=used;snap.capacity+=capacity;}}
+  const int advancedIndex=nativeCount?orderIndex(p):-1;
+  const int advanced=get<int>(p+0xAC)==6?2:advancedIndex>=0&&nativeOrders[advancedIndex].stopped;
+  if((!capacityShow&&!iron&&!advanced)||!projectionReady||snap.labels>=MaxLabels)continue;
+  POINT pt{};if(!call<bool>(0x6D2140,tactical,(const void*)(p+0x9C),&pt))continue;
+  auto&l=snap.label[snap.labels++];l={liveID,pt.x,pt.y,used,capacityShow?capacity:0,iron,get<int>(p+0x1C4)!=0,advanced};
  }
  snap.frame=frame;snap.width=get<int>(0x8A00A4);snap.height=get<int>(0x8A00A8);snap.credits=get<int>(house+0x30C);
  scanCrates(tactical,frame,now,flags);
@@ -1465,13 +2104,19 @@ static void shiftScene(int dx,int dy){
 // the callback provider or write EventClass data themselves.
 static void consumeSubmittedIntents(uint32_t house,int frame,DWORD now){
  crcMapShadowTick();networkSenderTick(sh->networkHousePreserve!=0);nativeSellCursorTick();controlObjectOwnerTick();controlCommandOwnerTick();nativeMegaGatewayTick();
- selectionCommand(house,now);uiSoundCommand(now);
+ if(!runtimeDirectActions||!worldFrameBoundaryOnly)selectionCommand(house,now);uiSoundCommand(now);
  // Preserve the ordering of the known-good path: input observers first,
  // then command / planner / cooperative requests.
- uint32_t inputFlags=sh->flags|((unloadCount||queuedUnload.count)?NativeOrders:0);
+ uint32_t inputFlags=modeFlags()|((unloadCount||queuedUnload.count)?NativeOrders:0);
  csHooksTick(inputFlags);nativeHooksTick(inputFlags);clickHooksTick(inputFlags);
- snap.inputPatchMask=0;pointerTick();
- ownGroundTick(house,frame,now);command(house,now);if(playerContextChanged)return;reservedSidebarTick(house,now);externalOrdersTick(house,frame,now);cooperativeTick(house,frame,now);placementTick();
+ snap.inputPatchMask=0;
+ // Pointer intents are native work. A late mailbox publication waits for
+ // the next current roster, never for a full graph or display snapshot.
+ if(!runtimeDirectActions||commandRosterReady())pointerTick();
+ ownGroundTick(house,frame,now);command(house,now);if(playerContextChanged)return;reservedSidebarTick(house,now);
+ if(!runtimeDirectActions||!worldFrameBoundaryOnly)externalOrdersTick(house,frame,now);
+ if(!runtimeDirectActions||commandRosterReady())cooperativeTick(house,frame,now);
+ placementTick();
 }
 // A suspended command context retains selected code/vtable ownership. Only
 // explicit option changes retire command sites here; no command installer or
@@ -1513,7 +2158,7 @@ static void suspendedSnapshot(DWORD now,bool render,int reason){
  uint8_t chat=1;const bool chatKnown=read(0xA8BC79,&chat,sizeof chat);
  snap.commandStatus=reason;snap.chat=!chatKnown||chat!=0;runtimeKeys.clear();
  // Already accepted commands do not depend on the tactical window being visible.
- if(reason==activation::DisplayHidden&&privateOutPending()&&simulationReady(false,true)){indexWorld(snap.frame);servicePrivateOut();}
+ if(reason==activation::DisplayHidden&&privateOutPending()&&simulationReady(false,true)&&prepareWorldIndex(snap.frame))servicePrivateOut();
  if(render&&good&&chatKnown){pauseViewTick();buildTimeTooltipTick();renderRevealTick();viewZoomTick();sidebarViewTick();smallMapCameraTick();radarNavigationTick(now);highScrollTick(preciseclock::micros());}
  if(!render&&riskRenderActive)riskRenderRedrawPending=true;
  pointerTick();publishSnapshot(now);
@@ -1532,16 +2177,21 @@ static bool hostFrameCaptureWanted(DWORD now){
  // raw capture. Idle repair intervals do not add a full capture every frame.
  if((sh->flags&AutoRepair)&&(!autoWas||DWORD(now-lastAuto)>=clampedRepairInterval(sh->repairMs)))return true;
  if(sh->flags&AutoOreReturn)return true;
+ if(sh->pointer.request!=sh->pointer.ack)return false;
  const auto&r=sh->cooperativeRequest;
+ if(r.pointerRequest!=sh->pointer.request)return false;
+ const auto&captured=sh->cooperativeInputFrame;
+ const bool admitted=captured.frame>=0&&captured.request.serial==r.serial&&captured.match==r.match;
  if(compute::inside(sh->computeApplied,r.mode==cooperative::Enter?compute::Enter:compute::Aircraft)||
-    !cooperative::valid(r)||r.match!=match||!freshness::intentAlive(r.tick,now))return false;
- return sh->cooperativeInputFrame.request.serial!=r.serial||sh->cooperativeFrameWanted==r.serial;
+    !cooperative::valid(r)||r.match!=match||(!admitted&&!freshness::intentAlive(r.tick,now)))return false;
+ return !admitted||sh->cooperativeFrameWanted==r.serial;
 }
 template<class Fn>static void withInputPublication(Shared*value,uint32_t session,DWORD now,int frame,bool advanced,Fn&&tailWork){
  const unsigned priorReadDepth=sampleReadDepth;const bool priorReadComplete=sampleReadComplete;
+ const bool priorDirectActions=runtimeDirectActions;
  bool complete=false;InterlockedIncrement(&value->computeFrameSeq);
  runtimeunwind::run([&]{tailWork();complete=true;},[&]{
-  sampleReadDepth=priorReadDepth;sampleReadComplete=priorReadComplete;
+  sampleReadDepth=priorReadDepth;sampleReadComplete=priorReadComplete;runtimeDirectActions=priorDirectActions;
   if(complete){
    if(advanced){value->computeFrameMatch=session;value->computeFrameTick=now;value->computeFrame=frame;++value->computeFrameSerial;}
   }else{
@@ -1549,7 +2199,7 @@ template<class Fn>static void withInputPublication(Shared*value,uint32_t session
    // partial sample as complete. Recapture on the next admitted tick; events
    // and their request/ack state are left to the existing delivery guards.
    value->computeFrameMatch=value->computeFrameTick=0;value->computeFrame=-1;
-   inputMatch=0;inputFrame=-1;externalInputFrame=false;
+   inputMatch=indexedInputMatch=0;inputFrame=indexedInputFrame=-1;externalInputFrame=false;
   }
   MemoryBarrier();InterlockedIncrement(&value->computeFrameSeq);notifyHost();
  });
@@ -1557,7 +2207,7 @@ template<class Fn>static void withInputPublication(Shared*value,uint32_t session
 static void cancelReadOnlyMailboxes(){
  if(!sh)return;
  // A delayed internal ACK must not overwrite the terminal pause receipt.
- pendingAckReady=false;pendingAck=sh->request;repairAckPending=false;
+ pendingAckReady=false;pendingAck=sh->request;
  readonly::cancelMailboxes(*sh,[]{MemoryBarrier();});
 }
 static bool retireForReadOnly(){
@@ -1570,7 +2220,7 @@ static bool retireForReadOnly(){
   outgoingFrame=previousOutgoingFrame;outgoingBudget=previousOutgoingBudget;
   missileFrames.clear();missileApplied=sh?sh->missileComputed:0;missilePending=missileScanned=false;missileFrame=-1;
   missileSourceCursor=missileTargetCursor=missileManagedCursor=0;
-  const int frame=get<int>(0xA8ED84);snap.frame=frame;indexWorld(frame);missileCleanup=true;
+  const int frame=get<int>(0xA8ED84);snap.frame=frame;missileCleanup=true;
   const bool released=releaseMissileHolds(lastHouse,frame,sampleClock(sh));missileCleanup=false;
   if(!released)return false;
   resetMissileControl();
@@ -1581,39 +2231,69 @@ static void applyCommandComputeEpoch(){
  if(commandComputeEpoch==match)return;
  sh->computeApplied=sh->computeRequested&compute::All;commandComputeEpoch=match;
 }
+// Both explicit read-only and view-only authority admit only the Host's
+// zero-page display boundary. Reject stale mixed/native subscriptions.
+static void captureDisplayOnlyWorld(const worldlife::Sample&world,uint32_t house,DWORD now,bool connected){
+ const uint32_t demand=connected?worldFrameServer.demandMask():0u;
+ if(demand==uint32_t(worldframe::Base|worldframe::HostDisplayOnly))
+  captureWorldFrame(readLiveWorld,world,house,now,demand,true);
+ else retireWorldFrame();
+}
+// Passive callbacks have no local snapshot consumer. A live mapping or
+// heartbeat alone does not establish an active world-data subscription.
+static void capturePassiveWorld(const worldlife::Sample&world,uint32_t house,DWORD now,bool connected){
+ if(!connected)return;
+ const uint32_t demand=worldFrameServer.demandMask();
+ if(demand)captureWorldFrame(readLiveWorld,world,house,now,demand,true);
+}
 static bool serviceReadOnlyRuntime(DWORD now){
+ // Only the fully retired, explicit read-only path can suppress duplicate
+ // cleanup. Never retain the marker across command authority or a capture.
+ static readonly_idle_cleanup::IdleRetirement idleRetired;
  const bool wasReadOnly=readOnlyState.active;
+ if(!wasReadOnly)idleRetired.valid=false;
  const auto admission=readOnlyState.service(*sh,cancelReadOnlyMailboxes,retireForReadOnly,[]{MemoryBarrier();});
  if(admission==readonly::Admission::Commands){
+  idleRetired.valid=false;
   if(wasReadOnly){commandDormant=worldCleanupPending=false;lastFrame=-1;slow=now-100;sceneFrame=-2147483647;sceneTick=0;}
   return false;
  }
  runtimeKeys.clear();snap.commandStatus=admission==readonly::Admission::Retiring?activation::CleanupPending:activation::HostReadOnly;
  snap.bridgeStatus=1;snap.labels=snap.selected=snap.transports=snap.used=snap.capacity=snap.swCount=0;
  snap.readStatus=snap.renderStatus=0;snap.placementOfferCount=0;
- if(admission==readonly::Admission::Retiring){retireWorldFrame();publishSnapshot(now);return true;}
+ if(admission==readonly::Admission::Retiring){idleRetired.valid=false;retireWorldFrame();publishSnapshot(now);return true;}
  const bool wanted=worldFrameServer.wanted(sh->owner,GetTickCount());
  const auto world=worldlife::capture(readLiveWorld);const auto change=hookWorld.observe(world);
- if(change==worldlife::Change::Unknown){retireWorldFrame();snap.status=hookWorld.bound?1:0;publishSnapshot(now);return true;}
- if(change==worldlife::Change::Absent){retireWorldFrame();sessionTracker.update(false,0,-1,-1);lastHouse=0;lastFrame=-1;snap.status=0;snap.match=0;publishSnapshot(now);return true;}
+ if(change==worldlife::Change::Unknown){idleRetired.valid=false;retireWorldFrame();snap.status=hookWorld.bound?1:0;publishSnapshot(now);return true;}
+ if(change==worldlife::Change::Absent){idleRetired.valid=false;retireWorldFrame();sessionTracker.update(false,0,-1,-1);lastHouse=0;lastFrame=-1;snap.status=0;snap.match=0;publishSnapshot(now);return true;}
  if(change==worldlife::Change::Start||change==worldlife::Change::Replaced||change==worldlife::Change::Rewind){
-  retireWorldFrame();sessionTracker.update(false,0,-1,-1);
+  idleRetired.valid=false;retireWorldFrame();sessionTracker.update(false,0,-1,-1);
  }
- uint32_t house=0;if(worldlife::authority(readLiveWorld,house)==worldlife::Authority::Unknown){retireWorldFrame();snap.status=1;publishSnapshot(now);return true;}
+ uint32_t house=0;if(worldlife::authority(readLiveWorld,house)==worldlife::Authority::Unknown){idleRetired.valid=false;retireWorldFrame();snap.status=1;publishSnapshot(now);return true;}
  const auto transition=sessionTracker.update(true,house,world.session,world.frame);
- if(transition!=sessionepoch::Transition::None)retireWorldFrame();
+ if(transition!=sessionepoch::Transition::None){idleRetired.valid=false;retireWorldFrame();}
  match=sessionTracker.epoch;lastHouse=house;lastFrame=world.frame;
  snap.status=1;snap.match=match;snap.frame=world.frame;snap.session=world.session;
  uint8_t chat=1;snap.chat=!readLiveWorld(0xA8BC79,&chat,1)||chat!=0;
- // The normal immutable producer remains the only world sampler. No command
- // maintenance, native view update or suspendedSnapshot(render) runs here.
- if(wanted)captureWorldFrame(readLiveWorld,world,house,now,worldFrameServer.demandMask(),true);
- else retireWorldFrame();
+ const uint32_t demand=wanted?worldFrameServer.demandMask():0u;
+ // Admit only the same display boundary as before. Re-read inside the
+ // existing helper on all nonzero demands; never skip mixed-demand cleanup.
+ if(demand!=0u){
+  idleRetired.valid=false;
+  captureDisplayOnlyWorld(world,house,now,wanted);
+ }else if(idleRetired.needsRetirement(sh->owner,match,worldFrameServer.connection(),worldProducerGeneration,
+           worldFrameReady||haveCaptureAttempt||worldFrameCandidateAvailable||
+           !runtimeWorldDemands.empty()||runtimeDemandOverflow)){
+  retireWorldFrame();
+  idleRetired={true,sh->owner,match,worldFrameServer.connection(),worldProducerGeneration};
+ }
  publishSnapshot(now);return true;
 }
 static void tick(){
  LARGE_INTEGER start{},end{},controlEnd{},worldEnd{};static LARGE_INTEGER frequency{};if(!frequency.QuadPart)QueryPerformanceFrequency(&frequency);QueryPerformanceCounter(&start);
- sampleReadDepth=0;sampleReadComplete=true; // A platform unwind must never leak the sample domain.
+ nativeRosterDirectory.invalidateObservation(); // game state can change between callbacks
+ nativePassengerDirectory.invalidate();
+ sampleReadDepth=0;sampleReadComplete=true;runtimeDirectActions=false; // A platform unwind must never leak the sample domain.
  // A detached legacy fault may still own asynchronous retirement. Finish it
  // before opening a fresh mailbox; mapped failures retain their Host below.
  if(fault&&!sh){maintainTechParameters();disconnect();return;}
@@ -1621,6 +2301,7 @@ static void tick(){
  // A deferred disconnect must never turn an invalid mapping into a usable
  // command connection on the next callback.
  if(!sh||sh->magic!=Magic||sh->version!=Version||sh->pid!=GetCurrentProcessId()){disconnect();return;}
+ syncFeatureDiagnostics();
  syncDebugPolicy(GetTickCount()); // Before every cold feature/DR admission.
  DWORD now=sampleClock(sh);if(sh->stop||(DWORD(now-sh->heartbeat)>3000&&controllerExited(now))){
   maintainTechParameters();
@@ -1628,7 +2309,7 @@ static void tick(){
   // Release our automatic attack/hold orders before acknowledging detach. No game
   // field is changed locally, including when the controlling EXE has exited.
   if(missileHoldCount&&lastHouse&&get<uint32_t>(0xA83D4C)==lastHouse&&get<bool>(0xA8E9A0)){
-   int cleanupFrame=get<int>(0xA8ED84);snap.frame=cleanupFrame;indexWorld(cleanupFrame);missileCleanup=true;
+   int cleanupFrame=get<int>(0xA8ED84);snap.frame=cleanupFrame;missileCleanup=true;
    bool released=releaseMissileHolds(lastHouse,cleanupFrame,now);missileCleanup=false;if(!released)return;
   }
   // Stop admitting native input before retiring the sender. A changed world
@@ -1648,26 +2329,48 @@ static void tick(){
  if(techDataRestoring&&techImplementation!=3)restoreTechData();
  const bool sharedWorldWanted=worldFrameServer.wanted(sh->owner,GetTickCount());
  const auto worldSample=worldlife::capture(readLiveWorld);const auto worldChange=hookWorld.observe(worldSample);
- if(sharedWorldWanted&&worldFrameReady&&worldSample.valid()&&worldSample.scenario==worldFrame.key.scenario&&worldSample.cells==worldFrame.key.cells&&uint32_t(worldSample.count)==worldFrame.key.cellCount&&worldSample.session==worldFrame.key.session){uint32_t currentHouse=0;if(readLiveWorld(0xA83D4C,&currentHouse,4)&&currentHouse==worldFrame.key.house){auto observed=worldFrame.key;observed.frame=worldSample.frame;worldFrameServer.observe(observed);}}
+ if(sharedWorldWanted&&worldFrameReady&&worldSample.valid()&&worldSample.scenario==worldFrame.key.scenario&&worldSample.cells==worldFrame.key.cells&&uint32_t(worldSample.count)==worldFrame.key.cellCount&&worldSample.session==worldFrame.key.session){uint32_t currentHouse=0;if(readLiveWorld(0xA83D4C,&currentHouse,4)&&currentHouse==worldFrame.key.house){auto observed=worldFrame.key;observed.frame=worldSample.frame;worldFrameServer.observe(observed,observed.frame==worldFrame.key.frame||(worldFrameBoundaryOnly&&worldFrameServer.demandMask()==uint32_t(worldframe::Base|worldframe::HostDisplayOnly)));}}
  if(worldCleanupPending){reset();worldCleanupPending=!featureRestorationComplete();if(worldCleanupPending){snap.commandStatus=activation::CleanupPending;publishSnapshot(now);return;}}
  if(worldChange==worldlife::Change::Unknown){retireWorldFrame();snap.status=hookWorld.bound?1:0;snap.bridgeStatus=1;suspendedSnapshot(now,false,activation::WorldUnknown);return;}
- DWORD period=sh->foreground?sh->scanMs:((sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||(sh->flags&(AdvancedInput|MagnetronInput|AutoOreReturn|AirWaypoints|AntiTheft)))?64:500);if(period<2)period=2;if(period>1000)period=1000;
- // Focus changes execution cadence, not Hook ownership. Explicitly disabling
- // the refresh option still wakes cleanup promptly.
- if(sh->foreground&&(scrollRefreshActive||sh->burstEnabled||sh->burstHeld||burstCount||sh->scrollRefreshHz))period=4;
+ const uint32_t runtimeActionFlags=AutoRepair|EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AirWaypoints|AntiTheft;
+ const bool runtimeActionDemand=(sh->flags&runtimeActionFlags)||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||
+  sh->missileEnabled||sh->dodgeEnabled||
+  sh->minerDefenseEnabled||sh->bombBoardEnabled||sh->loadMode||sh->cooperativeFrameWanted||
+  sh->formationPolicy.enabled||sh->moFeatures||sh->runtimeTracking||sh->plannerTracking||
+  sh->privateOutMode||sh->keepInputUnlocked||sh->blockTriggerCamera;
+ const uint32_t runtimeFrameFlags=EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AntiTheft;
+ const bool runtimeFrameDemand=(sh->flags&runtimeFrameFlags)||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||
+  sh->missileEnabled||sh->dodgeEnabled||
+  sh->minerDefenseEnabled||sh->bombBoardEnabled||sh->loadMode||sh->cooperativeFrameWanted||
+  sh->formationPolicy.enabled||sh->moFeatures||sh->runtimeTracking||sh->plannerTracking;
+ DWORD period=sh->foreground?sh->scanMs:((runtimeActionDemand||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending())?64:500);if(period<2)period=2;if(period>1000)period=1000;
+ // Runtime-owned actions bypass the ordinary display scan cadence. The game
+ // frame remains the scheduler; this only bounds waits between frame callbacks.
+ if(sh->foreground&&(runtimeActionDemand||scrollRefreshActive||burstCount||sh->scrollRefreshHz))period=4;
  bool selectionPending=sh->selectRequest!=sh->selectAck;bool planPending=sh->planRequest!=sh->planAck;bool cooperativePending=sh->cooperativePlan!=sh->cooperativeAck;bool cmd=sh->request!=sh->ack||selectionPending||planPending||cooperativePending||sh->pointer.request!=sh->pointer.ack;// A message wake observes the current simulation frame; pending work bypasses
  // display cadence. This is not a frame hook and does not advance the game.
  bool frameDue=worldSample.frame!=lastFrame&&
-   (sharedWorldWanted||(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->keepInputUnlocked||sh->blockTriggerCamera||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||sh->superweaponGrant||sh->placementPreview.active||nativePlacementCompletionPending()||snap.techOpen||techPending||techDataPending()||hostFrameCaptureWanted(now)||(sh->moFeatures&7u)||moOrdersPending()||directAirPending()||sh->formationPolicy.enabled||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||sh->dodgeEnabled||dodgeCount||sh->burstEnabled||sh->burstHoldEnabled||burstCount||sh->missileEnabled||missileHoldCount||nativeCount||unloadCount||queuedUnload.count||sh->runtimeTracking||runtimeCoopPending||loadCalculationPending||repairCalculationPending||loadLedger.count||repairAt<repairCount||repairAckPending||pendingRepairs.count||entryReservationCount||cooperativeEffectCount||missionObserver.pending()||actorLeaseArbiter.count||ownground::job.pending||(sh->flags&(EjectAssist|AntiTheft))||oreHarvestNeedsWork()||
-    (sh->plannerTracking&&(sh->flags&(AdvancedInput|MagnetronInput|AutoOreReturn)))||
-    sh->planRequest!=sh->planAck||sh->cooperativePlan!=sh->cooperativeAck);
- bool resultsDue=(loadCalculationPending&&compute::newer(sh->loadComputed,loadTaskSeen))||(repairCalculationPending&&compute::newer(sh->repairComputed,repairTaskSeen))||((sh->missileEnabled||missileHoldCount)&&compute::newer(sh->missileComputed,missileApplied))||((sh->dodgeEnabled||dodgeCount)&&compute::newer(sh->dodgeComputed,dodgeApplied))||(unloadCount&&compute::newer(sh->unloadComputed,unloadApplied));
+   (sharedWorldWanted||(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->keepInputUnlocked||sh->blockTriggerCamera||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||sh->superweaponGrant||sh->placementPreview.active||nativePlacementCompletionPending()||snap.techOpen||techPending||techDataPending()||hostFrameCaptureWanted(now)||(sh->moFeatures&7u)||moOrdersPending()||directAirPending()||sh->formationPolicy.enabled||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||sh->dodgeEnabled||dodgeCount||burstCount||sh->missileEnabled||missileHoldCount||nativeCount||unloadCount||queuedUnload.count||sh->runtimeTracking||runtimeCoopPending||loadCalculationPending||repairCalculationPending||loadLedger.count||repairAt<repairCount||manualRepairPending||pendingRepairs.count||entryReservationCount||cooperativeEffectCount||missionObserver.pending()||actorLeaseArbiter.count||ownground::job.pending||(sh->flags&(EjectAssist|AntiTheft))||oreHarvestNeedsWork()||
+    runtimeFrameDemand||sh->planRequest!=sh->planAck||sh->cooperativePlan!=sh->cooperativeAck);
+ // The native dodge/missile consumers only read Host results in outside
+ // placement. Old serials must not keep the dispatcher or full graph hot.
+ const bool missileResultDue=compute::hostResultDue(sh->computeApplied,compute::MissileDefense,
+  sh->missileEnabled||missileHoldCount,compute::newer(sh->missileComputed,missileApplied));
+ const bool dodgeResultDue=compute::hostResultDue(sh->computeApplied,compute::Dodge,
+  sh->dodgeEnabled||dodgeCount,compute::newer(sh->dodgeComputed,dodgeApplied));
+ bool resultsDue=(loadCalculationPending&&compute::newer(sh->loadComputed,loadTaskSeen))||
+  (repairCalculationPending&&compute::newer(sh->repairComputed,repairTaskSeen))||
+  missileResultDue||dodgeResultDue||(unloadCount&&compute::newer(sh->unloadComputed,unloadApplied));
  bool soundPending=sh->uiSoundRequest!=sh->uiSoundAck;
  const uint64_t preciseNow=preciseclock::micros();static uint64_t fastSampleAt=0;
  bool refreshDue=(featureavailability::SceneRefresh&&sh->foreground&&sh->scrollRefreshMode&&sh->scrollRefreshHz&&scrollCadence.ready(preciseNow,sh->scrollRefreshHz))||
    (scrollRefreshActive&&(!sh->scrollRefreshMode||!sh->scrollRefreshHz));
- bool fastDue=sh->foreground&&(sh->dodgeEnabled||dodgeCount||sh->burstEnabled||sh->burstHeld||burstCount)&&preciseNow-fastSampleAt>=2000;
- if(worldChange==worldlife::Change::Same&&!cmd&&!resultsDue&&!soundPending&&!frameDue&&!refreshDue&&!fastDue&&DWORD(now-last)<period)return;last=now;fastSampleAt=preciseNow;
+ bool fastDue=sh->foreground&&(sh->dodgeEnabled||dodgeCount||burstCount)&&preciseNow-fastSampleAt>=2000;
+ // Updating the display consumes its frame wake. Continue polling for a
+ // pending strict capture on the existing 4 ms Host pulse.
+ const bool indexRetryDue=indexedWorkDeferred&&DWORD(now-last)>=4;
+ if(worldChange==worldlife::Change::Same&&!inputEdgeWork&&!cmd&&!resultsDue&&!soundPending&&!frameDue&&!refreshDue&&!fastDue&&!indexRetryDue&&DWORD(now-last)<period)return;last=now;fastSampleAt=preciseNow;
+ indexedWorkDeferred=false;
  // Include admission and maintenance in game-thread timing.
  uint32_t house=0;const auto authority=worldlife::authority(read,house);const int frame=worldSample.frame,sessionMode=worldSample.session;
  const bool worldGone=worldChange==worldlife::Change::Absent;
@@ -1682,12 +2385,13 @@ static void tick(){
  auto matchTransition=sessionTracker.update(true,house,sessionMode,frame);
  const bool houseChanged=!replaced&&matchTransition==sessionepoch::Transition::HouseChanged;
  bool newMatch=replaced||matchTransition!=sessionepoch::Transition::None;
- if(newMatch){if(houseChanged){cancelCooperativePlan(-3);reset(false);}match=sessionTracker.epoch;lastHouse=house;sh->inputUnlockCount=0;sh->triggerInputBlocked=sh->triggerCameraBlocked=0;sh->sellDirectSent=sh->sellDirectRejected=0;sh->inputUnlockStatus=sh->keepInputUnlocked?inputlock::Waiting:inputlock::Off;scanTypes();slow=now-100;sceneFrame=-2147483647;sceneTick=0;}
+ if(newMatch){sh->reservedAssist91Tail=0;if(houseChanged){cancelCooperativePlan(-3);reset(false);}match=sessionTracker.epoch;lastHouse=house;sh->inputUnlockCount=0;sh->triggerInputBlocked=sh->triggerCameraBlocked=0;sh->sellDirectSent=sh->sellDirectRejected=0;sh->inputUnlockStatus=sh->keepInputUnlocked?inputlock::Waiting:inputlock::Off;snap.typeCount=0;catalogueDirty=true;requestTypeCatalogue();slow=now-100;sceneFrame=-2147483647;sceneTick=0;}
  // A read-only world can predate the first command entry of this epoch.
  // Same-match pause/resume must retain its already latched placement.
  applyCommandComputeEpoch();
  // Local playable state above is sufficient; do not wait for remote FrameInfo.
  snap.frame=frame;snap.match=match;snap.session=sessionMode;snap.status=1;snap.bridgeStatus=1;
+ if(runtimeDiag.enabled)runtimeDiag.context(GetTickCount(),match,frame);
  // Function entries are checked by their actual consumers. This startup
  // boundary only retains fail-closed handling for unclassified future probes;
  // world, protocol, authority and owned-hook cleanup gates remain independent.
@@ -1700,119 +2404,259 @@ static void tick(){
  if(!active){
   resetOwnGround();
   if(authority==worldlife::Authority::ViewOnly&&!commandDormant){cancelCooperativePlan(-3);reset(false);commandDormant=true;}
-  if(sharedWorldWanted)captureWorldFrame(readLiveWorld,worldSample,house,now,worldFrameServer.demandMask(),true);
+  if(authority==worldlife::Authority::ViewOnly)
+   captureDisplayOnlyWorld(worldSample,house,now,sharedWorldWanted);
+  else capturePassiveWorld(worldSample,house,now,sharedWorldWanted);
   suspendedSnapshot(now,worldSample.running&&display.visible(),authority==worldlife::Authority::ViewOnly?activation::ViewOnly:!worldSample.running?activation::Paused:activation::DisplayHidden);return;
  }
  commandDormant=false;
  techEnhancementTick(now);techEnhanceParametersTick(house,now);mapVisibilityParametersTick(house);
- if(newMatch||DWORD(now-catalogueAt)>=DWORD(catalogueReady?500:100)){
-  external::catalogue::Stamp stamp;catalogueAt=now;
-  if(external::catalogue::capture([](uint32_t a,void*p,size_t n){return read(a,p,n);},stamp)){
-   if(!catalogueReady||catalogueHash!=stamp.hash)scanTypes();catalogueHash=stamp.hash;catalogueReady=true;
-  }else{
-   // A failed stamp read means UNKNOWN, not a changed type catalogue.
-   // Keep the last complete cache and retry the cheap stamp. Never trigger
-   // full type scanning every 100ms because of a transient missing page.
+ const bool catalogueDue=newMatch||!worldFrameCatalogueProbeAt||DWORD(now-worldFrameCatalogueProbeAt)>=DWORD(catalogueReady?500:100);
+ // Type metadata is acquired independently of the tactical graph. The game
+ // thread applies its current production rules to the sealed observation.
+ const bool nativeCatalogue=!worldFrameCommandWorker.enabled()&&
+  sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);
+ const bool graphCatalogueDue=catalogueDue&&!nativeCatalogue;
+ if(nativeCatalogue&&catalogueDue){
+  static worldframe::Snapshot catalogue;
+  const auto catalogueKey=samplingKey(worldSample,house);
+  bool updated=false;
+  if(worldFramePublication.takeCatalogue(catalogueKey,catalogue)){
+   const auto observed=catalogue.catalogue;
+   SampleReadScope sample(false,&catalogue);
+   if(sample&&((catalogueReady&&catalogueHash==observed.hash)||(FEATURE_MEASURE(Catalogue, scanTypes())&&sample.complete()))){
+    catalogueHash=observed.hash;catalogueReady=true;catalogueAt=catalogue.key.tick;
+    catalogueRequestedAt=0;worldFrameCatalogueProbeAt=now;updated=true;
+   }
   }
+  if(!updated&&nativeCatalogueProbe.begin(catalogueKey.tick))worldFramePublication.requestCatalogue(catalogueKey);
  }
  uint32_t worldDemand=worldframe::Base;
- if(sharedWorldWanted)worldDemand|=worldFrameServer.demandMask();
+ if(graphCatalogueDue)worldDemand|=worldframe::TypeCatalogue;
+ const uint32_t hostDemand=sharedWorldWanted?worldFrameServer.demandMask():0u;
+ worldDemand|=hostDemand;
  if(sh->dodgeEnabled||dodgeCount)worldDemand|=worldframe::Bullets|worldframe::Combat;
- if(sh->missileEnabled||missileHoldCount||sh->minerDefenseEnabled||minerDefensePending()||sh->magnetronGlobal||sh->magnetronDrop||(sh->flags&(AdvancedInput|MagnetronInput|AircraftSpread|AdvancedEnter|AntiTheft))||nativeCount||runtimeCoopPending||unloadCount||queuedUnload.count)worldDemand|=worldframe::Combat;
+ if(sh->missileEnabled||missileHoldCount||sh->minerDefenseEnabled||minerDefensePending()||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||(sh->flags&(AdvancedInput|MagnetronInput|AircraftSpread|AdvancedEnter|AntiTheft))||nativeCount||runtimeCoopPending||unloadCount||queuedUnload.count)worldDemand|=worldframe::Combat;
  if(capturepolicy::passengerGraphNeeded(sh->flags,sh->externalDisplay!=0)||sh->bombBoardEnabled||loadLedger.count||loadCalculationPending||unloadCount||queuedUnload.count||cooperativeEffectCount)worldDemand|=worldframe::Passengers;
  if((sh->flags&AutoOreReturn)||oreHarvestNeedsWork()||sh->minerDefenseEnabled||minerDefensePending())worldDemand|=worldframe::Ore;
  // The full display graph belongs to the separate Host VisualCache. The
  // game thread may publish a small scene boundary only if ALL Host readers
  // are display-only and no local native command feature has any pending work.
  // A same-frame hotkey later upgrades this boundary to a full graph.
- const bool noCommandWork=!cmd&&!resultsDue&&!newMatch&&!sh->flags&&!sh->moFeatures&&
-  !sh->keepInputUnlocked&&!sh->blockTriggerCamera&&!sh->bombBoardEnabled&&
-  !sh->minerDefenseEnabled&&!minerDefensePending()&&!sh->superweaponGrant&&
-  !sh->placementPreview.active&&!sh->runtimeTracking&&!sh->plannerTracking&&
-  !sh->magnetronGlobal&&!sh->magnetronDrop&&!sh->dodgeEnabled&&!sh->burstEnabled&&
-  !sh->burstHoldEnabled&&!sh->burstHeld&&!sh->missileEnabled&&!sh->scrollRefreshHz&&
-  !sh->formationPolicy.enabled&&!formationJobCount&&!stickyCount&&!dodgeCount&&
-  !burstCount&&!missileHoldCount&&!nativeCount&&!unloadCount&&!queuedUnload.count&&
-  !loadLedger.count&&!loadCalculationPending&&!repairCalculationPending&&
-  !(repairAt<repairCount)&&!pendingRepairs.count&&!entryReservationCount&&
-  !cooperativeEffectCount&&!actorLeaseArbiter.count&&!missionObserver.pending()&&
-  !ownground::job.pending&&!nativePlacementCompletionPending()&&!scrollRefreshActive&&
-  !runtimeCoopPending&&!oreHarvestNeedsWork()&&!moOrdersPending()&&
-  !directAirPending()&&!directSellPending()&&!privateOutPending()&&
-  !sh->privateOutMode&&!techPending&&!techDataPending()&&!snap.techOpen;
+ // Scene refresh is native camera/composition work, not a world graph consumer.
+ // Bomb boarding, formation and direct aircraft gestures use current native
+ // objects. They still participate in command-index and frame scheduling.
+ // A live area discovery needs a graph. Patrol/queued input runs from the
+ // saved selection, current roster and bounded local reads.
+ // Input-lock and trigger-view maintenance read their own live local
+ // state. They still wake the dispatcher, but do not consume CaptureGraph.
+ // The native placement preview/completion reads only the current offer,
+ // cursor and viewport. Superweapon maintenance reads the local House list.
+ // All retain their existing wake and command guards; neither needs a
+ // tactical snapshot just to service an already active local task.
+ // Sticky maintenance uses the current native identity index, not CaptureGraph.
+ // The retired Burst slot only has local cleanup. Neither may force a graph.
+ const uint32_t graphJobs=
+  capturepolicy::graphBlock((sh->runtimeTracking&~uint32_t(AdvancedInput|MagnetronInput|AutoOreReturn))!=0,capturepolicy::TrackingGraph)|
+  capturepolicy::graphBlock(sh->plannerTracking!=0,capturepolicy::HostPlanner)|
+  capturepolicy::graphBlock(moOrdersNeedWorldSample(),capturepolicy::AreaDiscovery)|
+  capturepolicy::graphBlock(directSellPending(),capturepolicy::DirectSell)|
+  capturepolicy::graphBlock(privateOutPending()||sh->privateOutMode,capturepolicy::PrivateQueue)|
+  capturepolicy::graphBlock(techPending||techDataPending()||snap.techOpen,capturepolicy::TechState);
+ const bool noGraphJobs=graphJobs==0;
+ // Match start by itself is not a command or display graph consumer.
+ // Native catalogue publication above is independent; if catalogue data
+ // still needs a graph, TypeCatalogue in worldDemand excludes this lane.
+ const bool noCommandWork=!inputEdgeWork&&!cmd&&!resultsDue&&noGraphJobs&&
+   !loadCalculationPending&&!ownground::job.pending&&!moOrdersPending()&&!stickyCount&&!burstCount&&
+   !sh->bombBoardEnabled&&!formationView.active&&!formationButton&&!formationFollow.cell&&!formationFollow.down&&!formationJobCount&&!directAirPending()&&
+   !sh->runtimeTracking&&!sh->minerDefenseEnabled&&!minerDefensePending()&&!oreHarvestNeedsWork()&&!manualVersions.pausedCount&&!sh->magnetronGlobal&&!sh->magnetronDrop&&!(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())&&!sh->dodgeEnabled&&!dodgeCount&&!nativeCount&&
+   !sh->missileEnabled&&!missileHoldCount&&!missileSendCount&&!loadLedger.count&&
+   !unloadCount&&!queuedUnload.count&&!entryReservationCount&&!cooperativeEffectCount&&
+   !runtimeCoopPending&&!sh->cooperativeFrameWanted&&
+   !actorLeaseArbiter.count&&!missionObserver.pending()&&
+   !capturepolicy::needsNativeFlagWork(sh->flags,sh->externalDisplay!=0)&&
+   !repairCalculationPending&&!manualRepairPending&&!(repairAt<repairCount)&&!pendingRepairs.count;
  const bool hostDisplayOnly=sharedWorldWanted&&noCommandWork&&
   worldDemand==uint32_t(worldframe::Base|worldframe::HostDisplayOnly);
- if(sharedWorldWanted||frameDue||cmd||resultsDue||fastDue||newMatch||hostFrameCaptureWanted(now))
-  captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,hostDisplayOnly);
- externalInputFrame=inputMatch!=match||inputFrame!=frame;if(externalInputFrame){inputMatch=match;inputFrame=frame;}
- bool finishSnapshot=false;
- withInputPublication(sh,match,now,frame,externalInputFrame,[&]{
- // Control time belongs to the dispatcher, never to the optional display scan.
- rebuildPlayerSidebar(house);lastFrame=frame;snap.frame=frame;snap.match=match;snap.session=sessionMode;snap.status=1;snap.bridgeStatus=1;snap.commandStatus=1;pauseViewTick();buildTimeTooltipTick();
- snap.chat=get<bool>(0xA8BC60+25);if(!sh->foreground||snap.chat)runtimeKeys.clear();inputLockTick();
- if(worldChange==worldlife::Change::Same&&lastHouse)oreHarvestObserve(lastHouse,frame,now);
- bool needsIndex=hookpolicy::needsWorldIndex(cmd,(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||(sh->moFeatures&7u)||moOrdersPending()||directAirPending()||sh->formationPolicy.enabled||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||sh->planRequest!=sh->planAck||sh->dodgeEnabled||dodgeCount||sh->burstEnabled||sh->burstHoldEnabled||burstCount||sh->missileEnabled||missileHoldCount||missionObserver.pending()||pendingRepairs.count||actorLeaseArbiter.count||loadLedger.count||loadCalculationPending||repairCalculationPending||runtimeCoopPending||nativeCount||unloadCount||queuedUnload.count||repairAt<repairCount||entryReservationCount||cooperativeEffectCount||sh->cooperativePlan!=sh->cooperativeAck,
-  sh->flags|sh->plannerTracking|((sh->cooperativePlan!=sh->cooperativeAck)?AutoOreReturn:0),(sh->flags&AutoRepair)&&(!autoWas||DWORD(now-lastAuto)>=clampedRepairInterval(sh->repairMs)));
- if(needsIndex){
-  const bool liveGuards=(directSellPending()||privateOutPending()||sh->privateOutMode)||cmd||resultsDue||actorLeaseArbiter.count||missionObserver.pending()||pendingRepairs.count||loadLedger.count||repairAt<repairCount||repairCalculationPending||loadCalculationPending||runtimeCoopPending||entryReservationCount||cooperativeEffectCount||nativeCount||unloadCount||queuedUnload.count||missileHoldCount||dodgeCount||stickyCount||formationJobCount||moOrdersPending()||directAirPending()||minerDefensePending()||ownground::job.pending||oreHarvestNeedsWork();
-  if(!refreshWorldIndex(frame,liveGuards)){
-   // Leave requests, passenger history, manual revisions and all active jobs
-   // untouched. Missing live guards are unknown too; retry on the next wake.
-   ++sh->worldSampleFailures;publishSnapshot(now);return;
+ // Direct Runtime lane: native repair, selection, combat, dodge, missile defense, boarding, unload and cooperative planning.
+ // Only the remaining graph-dependent collectors and command mailboxes
+ // retain their old path. Pointer admission is independent of visual publication.
+ const bool directCommand=sh->request==sh->ack||
+  commandsampling::directInput(sh->command)!=commandsampling::DirectInput::Graph;
+ // A missing Host subscription is not a graph consumer either. Preserve
+ // the existing direct-command eligibility and retain pending Runtime page
+ // requests when no Host display boundary is available.
+ const uint32_t directGraphBlockers=graphJobs|
+  capturepolicy::graphBlock(resultsDue,capturepolicy::PendingResult)|
+  capturepolicy::graphBlock(graphCatalogueDue,capturepolicy::DueCatalogue)|
+  capturepolicy::graphBlock(worldFrameCommandWorker.enabled(),capturepolicy::CommandWorker)|
+  capturepolicy::graphBlock(!sh->externalDisplay,capturepolicy::LegacyDisplay)|
+  capturepolicy::graphBlock((sh->flags&~capturepolicy::NativeDirectFlags)!=0,capturepolicy::UnknownFlags)|
+  capturepolicy::graphBlock(capturepolicy::pointerNeedsGraph(sh->flags,sh->pointer.request,sh->pointer.ack),capturepolicy::PointerGraph)|
+  capturepolicy::graphBlock(selectionPending||planPending||cooperativePending,capturepolicy::PendingMailbox)|
+  capturepolicy::graphBlock(!directCommand,capturepolicy::GraphCommand)|
+  capturepolicy::graphBlock(repairCalculationPending,capturepolicy::RepairResult)|
+  capturepolicy::graphBlock(sh->computeApplied!=compute::All,capturepolicy::MixedCompute)|
+  capturepolicy::graphBlock(hostDemand&&hostDemand!=uint32_t(worldframe::Base|worldframe::HostDisplayOnly),capturepolicy::HostGraph)|
+  capturepolicy::graphBlock(!hostDemand&&(!runtimeWorldDemands.empty()||runtimeDemandOverflow),capturepolicy::LocalPageDemand);
+ const bool directRuntime=directGraphBlockers==0;
+ // Display-only demand publishes a zero-page world boundary. The Host
+ // VisualCache independently samples the read-only display graph; it never
+ // becomes a source of Runtime commands or action-planning authority.
+ // Do not mistake a connected but unsubscribed Host, a fresh match or an
+ // ordinary idle wake for a graph consumer. Keep legacy rendering, pending
+ // work, unknown dependencies and every existing command lane unchanged.
+ // Catalogue mode itself is not a consumer between catalogue deadlines.
+ // An actual due graph catalogue still excludes this idle lane.
+ const bool idleWithoutGraph=noCommandWork&&sh->externalDisplay&&!graphCatalogueDue&&
+  worldDemand==uint32_t(worldframe::Base)&&
+  !hostDemand&&
+  runtimeWorldDemands.empty()&&!runtimeDemandOverflow;
+ if(hostDisplayOnly)
+  FEATURE_MEASURE(WorldCapture, captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,true));
+ else if(directRuntime&&!idleWithoutGraph)
+  FEATURE_MEASURE(WorldCapture, captureWorldFrame(readLiveWorld,worldSample,house,now,worldframe::Base|worldframe::HostDisplayOnly,true));
+ else if(!idleWithoutGraph&&(sharedWorldWanted||frameDue||inputEdgeWork||cmd||resultsDue||fastDue||newMatch||hostFrameCaptureWanted(now))){
+  // Reuse the ABI's existing reserved 32-bit word; never read it for control.
+  sh->reservedAssist91Tail=directGraphBlockers;
+  FEATURE_MEASURE(WorldCapture, captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,false));
+ }
+ if(!nativeCatalogue&&(worldFrame.catalogue.attempted||worldFrameCandidate.catalogue.attempted)){
+  ObservationReadScope sample;
+  if(sample&&sampleWorldSource->catalogue.complete){
+   const auto sourceTick=sampleWorldSource->key.tick;
+   const auto observed=sampleWorldSource->catalogue;
+   if((!catalogueRequestedAt||int32_t(sourceTick-catalogueRequestedAt)>0)&&
+      (!catalogueAt||int32_t(sourceTick-catalogueAt)>0)){
+    if((catalogueReady&&catalogueHash==observed.hash)||FEATURE_MEASURE(Catalogue, scanTypes())){
+     catalogueAt=sourceTick;catalogueHash=observed.hash;catalogueReady=true;
+     catalogueRequestedAt=0;
+    }
+   }
   }
  }
- privateOutTick();servicePrivateOut();serviceDirectSell();
- // Release stale leases before any feature sends a new game order. No game
- // state mutation occurs here: only indexed actor identities are inspected.
- sweepActiveLeases(frame);
- stickyTick(false);
- observePausedOre(house,frame);
- observeUnloadRoster(house,frame,now);
- viewZoomTick();sidebarViewTick();smallMapCameraTick();radarNavigationTick(now);if(nativePipJumpPending&&nativePipDemand())GuardedNativePipAction(4,0);highScrollTick(preciseNow);
+ const bool observationFrame=inputMatch!=match||inputFrame!=frame;
+ if(observationFrame){inputMatch=match;inputFrame=frame;}
+ bool finishSnapshot=false;
+ withInputPublication(sh,match,now,frame,observationFrame,[&]{
+ // Native execution and snapshot publication are independent. A legacy
+ // collector or catalogue refresh may still require a graph, but that must
+ // never force migrated synchronous consumers back into SampleReadScope.
+ runtimeDirectActions=!worldFrameCommandWorker.enabled()&&sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);
+ // Control time belongs to the dispatcher, never to the optional display scan.
+ FEATURE_MEASURE(SidebarView, rebuildPlayerSidebar(house));lastFrame=frame;snap.frame=frame;snap.match=match;snap.session=sessionMode;snap.status=1;snap.bridgeStatus=1;snap.commandStatus=1;pauseViewTick();buildTimeTooltipTick();
+ snap.chat=get<bool>(0xA8BC60+25);if(!sh->foreground||snap.chat)runtimeKeys.clear();FEATURE_MEASURE(InputLock, inputLockTick());
+ offlineToolPreview(house,frame,now);
+ if(worldChange==worldlife::Change::Same&&lastHouse)FEATURE_MEASURE(OreObservation, oreHarvestObserve(lastHouse,frame,now));
+ const bool needsIndex=hookpolicy::needsWorldIndex(cmd||inputEdgeWork,(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||moOrdersPending()||directAirPending()||formationView.active||formationButton||formationFollow.cell||formationFollow.down||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||sh->planRequest!=sh->planAck||dodgeIndexNeeded(house,frame,now)||burstCount||sh->missileEnabled||missileHoldCount||missileSendCount||missionObserver.pending()||pendingRepairs.count||actorLeaseArbiter.count||loadLedger.count||loadCalculationPending||repairCalculationPending||manualVersions.pausedCount||oreHarvestNeedsWork()||runtimeCoopPending||sh->cooperativeFrameWanted||(cooperative::valid(sh->cooperativeRequest)&&sh->cooperativeRequest.serial!=runtimeCoopRequest.serial)||nativeCount||unloadCount||queuedUnload.count||repairAt<repairCount||manualRepairPending||ownground::job.pending||entryReservationCount||cooperativeEffectCount||sh->cooperativePlan!=sh->cooperativeAck,
+  sh->flags|sh->plannerTracking|((sh->cooperativePlan!=sh->cooperativeAck)?AutoOreReturn:0),(sh->flags&AutoRepair)&&(!autoWas||DWORD(now-lastAuto)>=clampedRepairInterval(sh->repairMs)));
+ const bool deferIndexedWork=needsIndex&&(!FEATURE_MEASURE(UnitIndex, refreshWorldIndex(frame))||!commandRosterReady());
+ indexedWorkDeferred=deferIndexedWork;
+ if(deferIndexedWork){++sh->worldSampleFailures;++sh->sampling.indexUnavailable;}
+ const bool localDeferred=deferIndexedWork&&eventdelivery::isSingleplayer(sessionMode);
+ const bool localCandidate=localDeferred&&candidateRosterReady();
+ // Service delayed planning once per current frame, with a wall-clock floor
+ // when an uncapped local match advances multiple frames per callback burst.
+ static uint32_t candidateWorkMatch=0,candidateWorkVersion=0;static int candidateWorkFrame=-1;
+ static uint64_t candidateWorkAt=0;
+ const bool candidateInputFrame=localCandidate&&
+  (candidateWorkMatch!=match||(candidateWorkFrame!=frame&&candidateWorkVersion!=worldFrameCandidateVersion&&preciseNow-candidateWorkAt>=4000));
+ if(candidateInputFrame){candidateWorkMatch=match;candidateWorkFrame=frame;candidateWorkVersion=worldFrameCandidateVersion;candidateWorkAt=preciseNow;}
+ // The first strict pass may follow an observation in the same game frame.
+ // Keep the frame-driven command inputs pending until that pass can run.
+ externalInputFrame=!deferIndexedWork&&(indexedInputMatch!=match||indexedInputFrame!=frame);
+ if(externalInputFrame){indexedInputMatch=match;indexedInputFrame=frame;}
+ if(needsIndex&&!deferIndexedWork){
+  FEATURE_MEASURE(PrivateQueue, privateOutTick());FEATURE_MEASURE(PrivateQueue, servicePrivateOut());FEATURE_MEASURE(Sell, serviceDirectSell());
+  // Release stale leases before any feature sends a new game order.
+  sweepActiveLeases(frame);
+ }
+ if(!deferIndexedWork){FEATURE_MEASURE(Sticky, stickyTick(false));FEATURE_MEASURE(OrePauseObservation, observePausedOre(house,frame));FEATURE_MEASURE(UnloadRoster, observeUnloadRoster(house,frame,now));}
+ FEATURE_MEASURE(ViewZoom, viewZoomTick());FEATURE_MEASURE(SidebarView, sidebarViewTick());FEATURE_MEASURE(SmallMap, smallMapCameraTick());FEATURE_MEASURE(Radar, radarNavigationTick(now));if(nativePipJumpPending&&nativePipDemand())GuardedNativePipAction(4,0);FEATURE_MEASURE(Scroll, highScrollTick(preciseNow));
  // Only tick consumes feature requests; neither Hook callback can bypass
  // the shared game-thread intent/validation/event pipeline.
- superweaponGrantTick(house,frame,now);
- consumeSubmittedIntents(house,frame,now);nativePlacementTick(now);
+ if(!deferIndexedWork){FEATURE_MEASURE(Superweapon, superweaponGrantTick(house,frame,now));FEATURE_MEASURE(Input, consumeSubmittedIntents(house,frame,now));}
+ else{
+  uiSoundCommand(now);
+  // Missing the exact frame at high FPS only delays work that needs a
+  // complete current view. An already proposed local attack can be proved
+  // against the two live objects, with the original manual revision.
+  // New input and unit production use their own narrow validation even
+  // before a candidate arrives. Commands that need a parent UID still wait.
+  ownGroundTick(house,frame,now,false);
+  command(house,now,localCandidate?commandsampling::Sample::LocalCandidate:commandsampling::Sample::Missing);
+  if(localCandidate){
+   if(queuedUnload.count||unloadCount){
+    int budget=recurringBudget(EventLane::Unload);
+    FEATURE_MEASURE(UnloadAdmission, smartUnloadAdmissionTick(house,frame,budget,true));FEATURE_MEASURE(Unload, smartUnloadTick(house,frame,budget,true));
+   }
+   if(candidateInputFrame&&loadLedger.count)FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,true,inputSerial,uint32_t(sh->featureConfigSeq)));
+   if(sh->planRequest!=sh->planAck){
+    if(snap.nativeHookStatus!=1)nativeHooksTick(modeFlags());
+    FEATURE_MEASURE(NativeOrders, externalOrdersTick(house,frame,now,true));
+   }
+   if(sh->pointer.request!=sh->pointer.ack)pointerTick(true);
+   FEATURE_MEASURE(CooperativeDelivery, serviceCooperativePlan(house,frame,now,true,preciseNow));
+  }
+ }
+ FEATURE_MEASURE(NativePlacement, nativePlacementTick(now));
  if(playerContextChanged){playerContextChanged=false;snap.commandStatus=activation::HouseChanged;publishSnapshot(now);return;}
  QueryPerformanceCounter(&controlEnd);snap.controlMicros=micros(start,controlEnd,frequency);
  // Release receipts before any recurring work or overlay projection. In a busy
  // scene the next user command can now be staged while rendering catches up.
- if(cmd){snap.scanMicros=snap.controlMicros;publishSnapshot(now);}
- formationTick(house,frame,now);moOrdersTick(house,frame,now);directair::tick(house,frame,now);bombboard::tick(house,frame);loadingCalculationTick(house,now);repairTick(house,now);autoLoadTick(house,frame);nativeOrdersTick(house,frame);
- // Read-only observation, bounded to 32 outstanding orders per game frame.
- if(missionObserver.pending())snap.observedEvents+=missionObserver.pollWithReceipts(match,frame,now,[](uint32_t id){
-  return observeMissionReceipt(id);
- },[](const gateway::Receipt& receipt){
+ if(cmd&&(!deferIndexedWork||pendingAckReady)){snap.scanMicros=snap.controlMicros;publishSnapshot(now);}
+ FEATURE_MEASURE(Formation, formationTick(house,frame,now,!deferIndexedWork));FEATURE_MEASURE(MoOrders, moOrdersTick(house,frame,now,!deferIndexedWork));
+ if(!deferIndexedWork){FEATURE_MEASURE(Aircraft, directair::tick(house,frame,now));FEATURE_MEASURE(BombBoard, bombboard::tick(house,frame));}
+ if(!deferIndexedWork||candidateInputFrame)FEATURE_MEASURE(LoadCalculation, loadingCalculationTick(house,now,deferIndexedWork));
+ FEATURE_MEASURE(Repair, repairTick(house,now,candidateInputFrame));
+ if(!deferIndexedWork){FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,false,inputSerial,uint32_t(sh->featureConfigSeq)));FEATURE_MEASURE(NativeOrders, nativeOrdersTick(house,frame));}
+ // Terminal receipts also release ownership. Observe only with a strict roster.
+ if(!deferIndexedWork&&missionObserver.pending()){
+  gateway::MissionPollSamples<> samples;
+  snap.observedEvents+=missionObserver.pollWithReceipts(match,frame,now,[&](uint32_t id){
+   return samples.sample(id,observeMissionReceipt);
+  },[](const gateway::Receipt& receipt){
   recordReceipt(receipt);
   actorLeaseArbiter.release(receipt.match,receipt.unit,receipt.serial);
   if(receipt.phase==gateway::Phase::Cancelled)++snap.receiptCancelled;
   else if(receipt.phase==gateway::Phase::Expired)++snap.receiptExpired;
- });
- const bool dodgeChanged=dodgeControlTick(house,frame,now);
+  });
+ }
+ // A new setting may arrive after the index admission above. Admit its
+ // discovery on a wake with a current index. An idle feature still resets.
+ const bool dodgeAdmitted=needsIndex||!runtimeDirectActions||(!sh->dodgeEnabled&&!dodgeCount);
+ const bool dodgeChanged=dodgeAdmitted&&(!deferIndexedWork||candidateInputFrame)&&FEATURE_MEASURE(Dodge, dodgeControlTick(house,frame,now,deferIndexedWork));
  resetBurstControl(); // Removed feature: old shared flags never produce commands.
  const bool burstChanged=false;
- captureCooperativeFrame(house,frame,now);
- const bool planningChanged=publishPlanningWorld(house,frame,now);
- const bool minerDefenseChanged=minerDefenseTick(house,frame,now);
- oreHarvestTick(house,frame,now);
- runtimePlanningTick(house,frame,now);
- const bool missileChanged=missileControlTick(house,frame,now);
+ FEATURE_MEASURE(CooperativeCapture, captureCooperativeFrame(now,!deferIndexedWork));
+ const bool planningChanged=FEATURE_MEASURE(PlanningCapture, publishPlanningWorld(house,frame,now,!deferIndexedWork));
+ const bool minerDefenseChanged=!deferIndexedWork&&FEATURE_MEASURE(MinerDefense, minerDefenseTick(house,frame,now));
+ FEATURE_MEASURE(OreReturn, oreHarvestTick(house,frame,now,!deferIndexedWork));
+ if(!deferIndexedWork)FEATURE_MEASURE(RuntimePlanner, runtimePlanningTick(house,frame,now));
+ const bool missileChanged=!deferIndexedWork&&FEATURE_MEASURE(Missile, missileControlTick(house,frame,now));
  QueryPerformanceCounter(&worldEnd);snap.worldMicros=micros(controlEnd,worldEnd,frequency);
  uint32_t tactical=get<uint32_t>(0x887324),flags=sh->flags;int cx=tactical?get<int>(tactical+0xB0):0,cy=tactical?get<int>(tactical+0xB4):0;
  double zoom=tactical?get<double>(tactical+0xB8):0;int width=get<int>(0x8A00A4),height=get<int>(0x8A00A8);
  bool cameraMoved=cx!=cameraX||cy!=cameraY;
  // Render cadence is independent of world scans. Scan at most about 60 Hz;
  // unchanged frames reuse their scene, and camera-only changes shift it.
- static uint32_t selectedStamp;uint32_t stamp=2166136261u;Vec selected=vec(0xA8ECB8);for(int i=0;i<selected.count;++i)stamp=(stamp^item(selected,i))*16777619u;
- bool selectionChanged=stamp!=selectedStamp;selectedStamp=stamp;
+ static uint32_t selectedStamp;bool selectionChanged=false;
+ // Host overlays already track selection on their own input path.
+ if(!sh->externalDisplay&&!deferIndexedWork){
+  uint32_t stamp=2166136261u;Vec selected=vec(0xA8ECB8);for(int i=0;i<selected.count;++i)stamp=(stamp^item(selected,i))*16777619u;
+  selectionChanged=stamp!=selectedStamp;selectedStamp=stamp;
+ }
  bool force=newMatch||selectionPending||selectionChanged||flags!=sceneFlags||tactical!=sceneTactical||width!=sceneWidth||height!=sceneHeight||zoom!=sceneZoom||snap.crateResultSerial!=sceneResultSerial;
  bool full=force||(DWORD(now-sceneTick)>=16&&(frame!=sceneFrame||(cameraMoved&&DWORD(now-sceneTick)>=32)||DWORD(now-sceneTick)>=100));
- bool summaryChanged=scanSummary(house,frame,now,flags);
- if((snap.techOpen||techPending)&&((techPending&&DWORD(now-techRefresh)>=16)||DWORD(now-techRefresh)>=1000))refreshTech(house,now);
- maintainTechCameos(house,frame,now);
- if(full){if(!sh->externalDisplay)scan(house,frame,now);sceneFrame=frame;sceneTick=now;sceneFlags=flags;sceneTactical=tactical;sceneWidth=width;sceneHeight=height;sceneZoom=zoom;sceneResultSerial=snap.crateResultSerial;}
+ bool summaryChanged=(sh->externalDisplay||!deferIndexedWork)&&FEATURE_MEASURE(Summary, scanSummary(house,frame,now,flags));
+ if(!deferIndexedWork){
+  if((snap.techOpen||techPending)&&((techPending&&DWORD(now-techRefresh)>=16)||DWORD(now-techRefresh)>=1000))FEATURE_MEASURE(TechMaintenance, refreshTech(house,now));
+  FEATURE_MEASURE(TechMaintenance, maintainTechCameos(house,frame,now));
+ }
+ if(full&&(sh->externalDisplay||!deferIndexedWork)){if(!sh->externalDisplay)FEATURE_MEASURE(DisplayScan, scan(house,frame,now));sceneFrame=frame;sceneTick=now;sceneFlags=flags;sceneTactical=tactical;sceneWidth=width;sceneHeight=height;sceneZoom=zoom;sceneResultSerial=snap.crateResultSerial;}
  else if(cameraMoved)shiftScene(cx-cameraX,cy-cameraY);
- else if(!externalInputFrame&&!cmd&&!summaryChanged&&!planningChanged&&!minerDefenseChanged&&!missileChanged&&!burstChanged&&!dodgeChanged&&DWORD(now-snap.sampledTick)<250)return;
+ else if(!observationFrame&&!deferIndexedWork&&!cmd&&!summaryChanged&&!planningChanged&&!minerDefenseChanged&&!missileChanged&&!burstChanged&&!dodgeChanged&&DWORD(now-snap.sampledTick)<250)return;
  cameraX=cx;cameraY=cy;snap.cameraX=cx;snap.cameraY=cy;
  finishSnapshot=true;
  });
@@ -1841,6 +2685,7 @@ static void dispatchFromTrigger(dispatchrouter::Trigger trigger,DWORD now,const 
   if(trigger!=dispatchrouter::Trigger::Message)return;
   if(InterlockedCompareExchange(&schedulerBusy,1,0)!=0)return;
   const auto previousFaultContext=faultContext;
+  const bool previousInputEdgeWork=inputEdgeWork;
   // Only the successful CAS owns this release, including an SEH unwind.
   runtimeunwind::run([&]{
    // A frame callback is a safe execution point, not an independent producer.
@@ -1849,10 +2694,11 @@ static void dispatchFromTrigger(dispatchrouter::Trigger trigger,DWORD now,const 
    // Producers and event gateway do not know which provider woke this tick.
    // The shared request/ack serials and unit arbiter prevent redispatching an
    // already accepted user request when ownership changes between callbacks.
+   inputEdgeWork=gestureWantsColdAdmission(message);
    GuardedAssistTick(); // tick owns normal admission and cleanup-only faults
    // Install / remove experimental hooks only from the original message path.
    if(trigger==dispatchrouter::Trigger::Message)maintainScheduler();
-  },[&]{faultContext=previousFaultContext;InterlockedExchange(&schedulerBusy,0);});
+  },[&]{inputEdgeWork=previousInputEdgeWork;faultContext=previousFaultContext;InterlockedExchange(&schedulerBusy,0);});
  });
 }
 extern "C" unsigned BeginAssistCapture(){
@@ -1861,8 +2707,8 @@ extern "C" unsigned BeginAssistCapture(){
 extern "C" void EndAssistCapture(unsigned token){
  gameentry::Request r{};r.module=gameentry::moduleIdentity();r.client=gameentry::Client::Assist;r.token=token;gameentry::leave(r);
 }
-extern "C" void AssistTick(){if(gameentry::active(gameentry::Client::Assist))tick();}
-extern "C" void AssistFault(){fault=true;resetOwnGround();maintainTechParameters();superweaponGrantReset();restoreMapVisibilityParameters();restoreControlParameters();restoreTechEnhanceParameters();restoreTechParameters();restoreSidebarView();nativePlacementReset();nativePlacementCompletionReset();restorePauseView();restoreCrcMapShadow();restoreBuildTimeTooltip();restorePrivateOut();restoreNativeSellCursor();restoreNativeMegaGateway();restoreControlObjectOwner();restoreControlCommandOwner();restoreNetworkSender();restoreTechEnhancement();restorePlayerContext();faultContext={};nativeMegaQueueCallDepth=nativeObjectQueueCallDepth=0;resetMoOrders();resetDirectAir();resetDirectSell();resetBombBoard();restoreClickHooks();resetCooperativeState();resetFormation();resetMissileControl();resetBurstControl();resetDodgeControl();clearNativeOrders();restorePlacement();restoreTech();restoreCSHook();if(sh){sh->result=-10;InterlockedIncrement(&sh->seq);sh->data.status=-2;sh->data.bridgeStatus=-2;sh->data.commandStatus=0;sh->data.labels=0;MemoryBarrier();InterlockedIncrement(&sh->seq);sh->ack=sh->request;sh->selectResult=sh->planResult=-10;sh->selectAck=sh->selectRequest;sh->planAccepted=0;sh->planAcceptedMask=sh->planRejectedMask=0;sh->planAck=sh->planRequest;notifyHost();}}
+extern "C" void AssistTick(){if(gameentry::active(gameentry::Client::Assist)){tick();publishFeatureDiagnostics();}}
+extern "C" void AssistFault(){runtimeDiag.interrupted();publishFeatureDiagnostics(true);fault=true;resetOwnGround();maintainTechParameters();superweaponGrantReset();restoreMapVisibilityParameters();restoreControlParameters();restoreTechEnhanceParameters();restoreTechParameters();restoreSidebarView();nativePlacementReset();nativePlacementCompletionReset();restorePauseView();restoreCrcMapShadow();restoreBuildTimeTooltip();restorePrivateOut();restoreNativeSellCursor();restoreNativeMegaGateway();restoreControlObjectOwner();restoreControlCommandOwner();restoreNetworkSender();restoreTechEnhancement();restorePlayerContext();faultContext={};nativeMegaQueueCallDepth=nativeObjectQueueCallDepth=0;resetMoOrders();resetDirectAir();resetDirectSell();resetBombBoard();restoreClickHooks();resetCooperativeState();resetFormation();resetMissileControl();resetBurstControl();resetDodgeControl();clearNativeOrders();restorePlacement();restoreTech();restoreCSHook();if(sh){sh->result=-10;InterlockedIncrement(&sh->seq);sh->data.status=-2;sh->data.bridgeStatus=-2;sh->data.commandStatus=0;sh->data.labels=0;MemoryBarrier();InterlockedIncrement(&sh->seq);sh->ack=sh->request;sh->selectResult=sh->planResult=-10;sh->selectAck=sh->selectRequest;sh->planAccepted=0;sh->planAcceptedMask=sh->planRejectedMask=0;sh->planAck=sh->planRequest;notifyHost();}}
 extern "C" void GuardedAssistTick();
 #include "native_message_policy.h"
 extern "C" void AssistRuntimeMessage(int code,WPARAM wp,LPARAM lp){

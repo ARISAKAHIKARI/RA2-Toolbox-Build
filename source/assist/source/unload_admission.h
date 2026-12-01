@@ -8,7 +8,7 @@ constexpr int Capacity=8192;
 inline bool retainAfterCarrierMove(uint32_t admittedToken,uint32_t currentToken,int loaded){
  return currentToken==admittedToken||loaded<=0;
 }
-struct Carrier {uint32_t pointer=0,id=0,token=0,attemptedAt=0;bool attempted=false;};
+struct Carrier {uint32_t pointer=0,id=0,token=0,attemptedAt=0;bool attempted=false,frozen=false;};
 // Runtime-only storage, separate from both passenger planning batches and the
 // game's event budget. Swap removal keeps cancellation and admission bounded.
 struct Queue {
@@ -43,8 +43,9 @@ struct Queue {
  }
  bool add(Carrier value){
   int at=find(value.pointer,value.id);
+  if(at>=0&&carriers[at].token==value.token)return true;
   if(at<0){if(count==Capacity)return false;at=count++;}
-  carriers[at]=value;insertIndex(value,at);++changes;return true;
+  carriers[at]=value;insertIndex(value,at);frame=-1;++changes;return true;
  }
  void remove(int at){
   if(at<0||at>=count)return;

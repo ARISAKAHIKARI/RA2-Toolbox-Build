@@ -25,9 +25,9 @@ static struct {bool readFresh(uint32_t p,void*out,size_t n){if(ownershipRace&&p=
 namespace gameassets {static uint64_t revision(){return 1;}static int captures=0,renders=0;struct ActorArt {external::voxel::Model model;bool voxel=false;};static void update(){}static bool captureActor(uint32_t,uint32_t,uint32_t id,ActorArt&){if(id!=100)return false;++captures;return true;}static bool renderActor(const ActorArt&,const external::visual::Pose&pose,external::voxel::Image&image){++renders;image.width=image.height=1;image.pixels={uint32_t(0xff804000|pose.body)};return true;}}
 #include "../source/formation_engine.h"
 struct Backend {
- int sharedRenders=0;
+ int sharedRenders=0;bool failCapture=false;
  using ActorArt=gameassets::ActorArt;void identity(uint32_t,uint32_t){}uint64_t revision(){return 1;}
- bool captureActor(uint32_t p,uint32_t t,uint32_t id,ActorArt&a){return gameassets::captureActor(p,t,id,a);}
+ bool captureActor(uint32_t p,uint32_t t,uint32_t id,ActorArt&a){return !failCapture&&gameassets::captureActor(p,t,id,a);}
  bool renderActor(const ActorArt&a,const external::visual::Pose&p,external::voxel::Image&i){return gameassets::renderActor(a,p,i);}
  bool renderSharedActor(const ActorArt&a,const external::visual::Pose&p,std::shared_ptr<const external::voxel::Image>&out){++sharedRenders;external::voxel::Image image;if(!renderActor(a,p,image))return false;out=std::make_shared<const external::voxel::Image>(std::move(image));return true;}
 } backend;
@@ -51,6 +51,20 @@ int main(){
  auto partial=engine.compose(false,1);assert(partial);unsigned maximum=0;for(auto pixel:partial->pixels){maximum=std::max(maximum,pixel>>24);assert((pixel>>16&255)<=(pixel>>24)&&(pixel>>8&255)<=(pixel>>24)&&(pixel&255)<=(pixel>>24));}assert(maximum==62);
  // A quiet round may decode more than four unique models/headings.
  engine.reset();engine.decodeBudgetMs=10000;v.count=12;for(int n=0;n<v.count;++n){uint32_t object=0x40000+n*0x1000;v.units[n]={100,object,uint32_t(0x80000+n*0x1000)};v.slots[n]={256+n*32,256,0,1};memory[object+0x10]=100;memory[object+0x21C]=2;}step();assert(engine.visuals.size()==12&&engine.missing==0&&engine.models.size()==12);
+ // Prewarm all headings incrementally, preserving the current image.
+ engine.reset();v.count=1;v.facing=0;step();
+ for(int i=0;i<40;++i)engine.warmHeadings(2);
+ assert(engine.models.begin()->second.views.size()==32);
+ assert(engine.visuals[0].unitIndex==0);
+ // A transient incomplete resource observation must not impose the normal
+ // two-second negative-cache delay on the next complete observation.
+ engine.reset();backend.failCapture=true;step();
+ assert(engine.visuals.empty()&&engine.missing==1&&engine.models.begin()->second.attempted);
+ backend.failCapture=false;step();assert(engine.visuals.empty());
+ engine.retryIncompleteModels();step();
+ assert(engine.visuals.size()==1&&engine.missing==0);
+ auto recovered=engine.visuals.front().image;engine.retryIncompleteModels();step();
+ assert(engine.visuals.front().image==recovered);
  // A published frame owns its images even after the renderer drops every cache.
  engine.reset();assert(engine.models.empty()&&published->pixels[0]==0xff804008);
  std::cout<<"PASS shared preview material calls and compositor, warm composite reuse, intrinsic alpha/premultiplication, twelve new models in one round, cached headings, image ownership and live destination/bridge lighting\n";

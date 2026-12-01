@@ -123,8 +123,8 @@ static bool validateNativePlacement(const intent::EventOrder&,const NativePlacem
 static bool nativePlacementPacket(const Event&,const intent::EventOrder&);
 // This fixture exercises Place, never MO Waypoints. The production MO guard
 // accepts every non-Waypoints order unless a MO submission is in progress.
-static bool validateMoSubmission(const intent::EventOrder&o){return o.domain==vanilla::Domain::Place;}
-static bool validateBombBoardSubmission(const intent::EventOrder&o){return o.domain==vanilla::Domain::Place;}
+static bool validateMoSubmission(const intent::EventOrder&o,bool=true){return o.domain==vanilla::Domain::Place;}
+static bool validateBombBoardSubmission(const intent::EventOrder&o,bool=true){return o.domain==vanilla::Domain::Place;}
 static bool validateDirectAirSubmission(const intent::EventOrder&o){return o.domain==vanilla::Domain::Place;}
 #define memcpy queueCopy
 #include "native_placement_entry_extract.h"

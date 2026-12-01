@@ -19,26 +19,111 @@ static asyncwork::Latest<Request,Frame> worker([](const Request&r)->std::shared_
  auto current=[&]{uint32_t house=0,scenario=0;int frame=-1;return source&&reader.readLive(0xA83D4C,&house,4)&&house==source->key.house&&reader.readLive(0xA8B230,&scenario,4)&&scenario==source->key.scenario&&reader.readLive(0xA8ED84,&frame,4)&&frame>=source->key.frame&&(frame==source->key.frame||uint32_t(GetTickCount()-source->key.tick)<=150);};
  if(!current())return {};auto projection=r.projection;projection.zScale=external::projectionZScale(external::SharedReadView{&reader});
  static external::presentation::Profile applied;static bool have=false;if(!have||applied!=r.selection.profile){engine.reset();applied=r.selection.profile;have=true;}external::xbrzadapter::gpuPresentation(r.selection.profile.gpu);external::presentation::apply(r.selection.profile,assets,projection.width,projection.height,projection.width,projection.height);assets.beginPresentation();
- engine.update(r.preview,projection);auto out=std::make_shared<Frame>();out->pid=r.pid;out->match=r.match;out->sourceFrame=source;out->tick=r.tick;out->projection=projection;out->preview=r.preview;out->visuals=engine.visuals;out->missing=engine.missing;out->selection=r.selection;out->transform=r.transform;out->composite=engine.compose(r.selection.profile.precision!=0,unsigned(r.selection.profile.scale));if(!reader.worldFrameComplete()||!current())return {};return out;
+ engine.update(r.preview,projection);auto out=std::make_shared<Frame>();out->pid=r.pid;out->match=r.match;out->sourceFrame=source;out->tick=r.tick;out->projection=projection;out->preview=r.preview;out->visuals=engine.visuals;out->missing=engine.missing;out->selection=r.selection;out->transform=r.transform;out->composite=engine.compose(r.selection.profile.precision!=0,unsigned(r.selection.profile.scale));if(!r.preview.dragging)engine.warmHeadings();
+ if(!reader.worldFrameComplete()){engine.retryIncompleteModels();return {};}
+ if(!current())return {};return out;
 });
 static std::shared_ptr<const Frame> frame;
-static bool visible(){return shared&&shared->formationPreview.active&&extra.formationEnabled&&!snap.chat;}
+// Keep only one prior visual result for a subsequent gesture. The current
+// slot geometry and full actor identity are still required when drawing.
+static std::shared_ptr<const Frame> warmFrame;
+static std::shared_ptr<const formation::Preview> geometry;
+static uint32_t geometryPid=0,lastRequestAt=0,lastRequestRevision=0;
+static long geometrySeq=0;
+static const void*geometryMapping=nullptr;
+static nativeviewhost::Transform lastRequestTransform;
+static bool visible(){return shared&&extra.formationEnabled&&!snap.chat&&
+ (shared->formationPreview.active||(geometry&&geometryPid==pid&&geometry->match==commandMatch()&&(shared->formationSeq&1)));}
+static void clearPreview(){
+ if(frame||geometry){if(frame&&frame->pid==pid&&frame->match==commandMatch())warmFrame=frame;frame.reset();geometry.reset();++paintRevision;worker.invalidate();}
+ if(warmFrame&&(warmFrame->pid!=pid||warmFrame->match!=commandMatch()||DWORD(GetTickCount()-warmFrame->tick)>15000))warmFrame.reset();
+ geometryPid=lastRequestAt=lastRequestRevision=0;geometrySeq=0;geometryMapping=nullptr;
+}
 static void update(){
- if(!visible()||!foregroundGame()){if(frame){frame.reset();++paintRevision;}worker.invalidate();return;}
- nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform)){frame.reset();worker.invalidate();return;}
- auto preview=std::make_unique<formation::Preview>();long seq=shared->formationSeq;if(seq&1)return;MemoryBarrier();*preview=shared->formationPreview;MemoryBarrier();if(seq!=shared->formationSeq||!preview->active||preview->match!=commandMatch()||preview->count<0||preview->count>formation::Maximum)return;
- if(frame&&(frame->pid!=pid||frame->match!=commandMatch()||frame->transform!=transform||DWORD(GetTickCount()-frame->tick)>=500)){frame.reset();++paintRevision;}
- auto next=worker.get();if(next&&next->pid==pid&&next->match==commandMatch()&&next->transform==transform&&DWORD(GetTickCount()-next->tick)<500&&next!=frame){frame=std::move(next);++paintRevision;}
- auto selection=external::presentation::settings().get();if(frame&&frame->selection.revision!=selection.revision){frame.reset();worker.invalidate();++paintRevision;}
- Request request{pid,commandMatch(),GetTickCount(),{snap.cameraX,snap.cameraY,transform.active?transform.logical.w:snap.width,transform.active?transform.logical.h:snap.height},*preview,selection,transform};worker.submit(std::move(request));
+ if(!shared||!extra.formationEnabled||snap.chat||!foregroundGame()){clearPreview();return;}
+ // Geometry has its own seqlock and does not depend on a complete resource
+ // sample. A concurrent publication is not an inactive gesture.
+ long seq=shared->formationSeq;
+ if(!(seq&1)&&(!geometry||geometryMapping!=shared||geometryPid!=pid||geometry->match!=commandMatch()||geometrySeq!=seq)){
+  auto preview=std::make_shared<formation::Preview>();
+  MemoryBarrier();*preview=shared->formationPreview;MemoryBarrier();
+  if(seq==shared->formationSeq){
+   geometrySeq=seq;geometryMapping=shared;
+   if(!preview->active||preview->match!=commandMatch()||preview->count<0||preview->count>formation::Maximum){clearPreview();return;}
+   if(!geometry||geometryPid!=pid||geometry->match!=preview->match||geometry->revision!=preview->revision){
+    if(!geometry||geometryPid!=pid||geometry->match!=preview->match){worker.invalidate();frame.reset();lastRequestAt=0;}
+    geometry=std::move(preview);geometryPid=pid;++paintRevision;
+   }
+  }
+ }
+ if(!geometry||geometryPid!=pid||geometry->match!=commandMatch()){clearPreview();return;}
+ nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform))return;
+ auto selection=external::presentation::settings().get();
+ if(!frame&&warmFrame&&warmFrame->pid==pid&&warmFrame->match==commandMatch()&&
+    warmFrame->transform==transform&&warmFrame->selection.revision==selection.revision){frame=warmFrame;++paintRevision;}
+ if(frame&&(frame->pid!=pid||frame->match!=commandMatch()||frame->transform!=transform||frame->selection.revision!=selection.revision)){frame.reset();++paintRevision;}
+ auto next=worker.get();
+ if(next&&next->pid==pid&&next->match==commandMatch()&&next->transform==transform&&next->selection.revision==selection.revision&&next!=frame){frame=std::move(next);++paintRevision;}
+ // Keep matching successful images for the lifetime of the gesture. For a
+ // newer geometry revision never show old positions; draw the current slots.
+ const DWORD now=GetTickCount();
+ const bool changed=!lastRequestAt||lastRequestRevision!=geometry->revision||lastRequestTransform!=transform;
+ if(lastRequestAt&&DWORD(now-lastRequestAt)<(changed?16u:100u))return;
+ Request request{pid,commandMatch(),now,{snap.cameraX,snap.cameraY,transform.active?transform.logical.w:snap.width,transform.active?transform.logical.h:snap.height},*geometry,selection,transform};
+ lastRequestAt=now;lastRequestRevision=geometry->revision;lastRequestTransform=transform;worker.submit(std::move(request));
 }
-struct Drawing {std::shared_ptr<const Frame> frame;bool active=false;int mouse=0,cameraX=0,cameraY=0;std::wstring quickHint;nativeviewhost::Transform transform;};
-static Drawing drawing(){nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform))return {};return {frame&&frame->transform==transform?frame:nullptr,visible(),int(extra.formationMouse),snap.cameraX,snap.cameraY,runtimeGestureDescription(moorders::QuickFormation),transform};}
+struct Drawing {std::shared_ptr<const Frame> frame;std::shared_ptr<const formation::Preview> geometry;bool active=false;int mouse=0,cameraX=0,cameraY=0,width=0,height=0;std::wstring quickHint;nativeviewhost::Transform transform;};
+static Drawing drawing(){
+ nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform)||!visible()||!geometry||geometryPid!=pid||geometry->match!=commandMatch())return {};
+ return {frame&&frame->transform==transform?frame:nullptr,geometry,true,int(extra.formationMouse),snap.cameraX,snap.cameraY,transform.active?transform.logical.w:snap.width,transform.active?transform.logical.h:snap.height,runtimeGestureDescription(moorders::QuickFormation),transform};
+}
 static void draw(Graphics&g,const Drawing&d){
- if(d.frame&&d.frame->composite)previewoverlay::draw(g,*d.frame->composite,d.frame->projection,d.transform,d.cameraX,d.cameraY);
- if(d.active){const wchar_t*names[]={L"矩形横队",L"分散横队",L"圆形聚集",L"扇形",L"正方形聚集",L"空心框聚集"};bool quick=d.frame&&d.frame->preview.shape==formation::quick::Shape;std::wstring text=L"队形 · "+std::wstring(quick?L"快速占位":names[d.frame?std::clamp(d.frame->preview.shape,0,formation::Shapes-1):0])+(quick?L" · "+d.quickHint+L" 点按聚集 / 拖线排位 · Esc 取消":d.mouse==1?L" · 左拖排列 / 左击提交预览 · Esc 取消":L" · 右拖排列 / 右击提交预览 · Esc 取消");if(d.frame&&d.frame->missing)text+=L" · "+std::to_wstring(d.frame->missing)+L" 个模型未载入";drawText(g,text,18,44,12,Color(230,220,244,255));}
+ if(!d.active||!d.geometry)return;
+ const bool exact=d.frame&&d.frame->preview.revision==d.geometry->revision;
+ if(exact&&d.frame->composite)previewoverlay::draw(g,*d.frame->composite,d.frame->projection,d.transform,d.cameraX,d.cameraY);
+ // The asynchronous asset frame may lag a fast drag. Reuse only the same
+ // actor's immutable sprite, never its previous screen position. This runs
+ // on the existing raster worker, not on the game or UI thread.
+ // Exact geometry can also lack a composite (allocation, clipping, or
+ // an incomplete render). Draw its available individual images instead.
+ if(d.frame&&(!exact||!d.frame->composite)){
+  std::unordered_map<uint32_t,const Engine::Visual*> cached;
+  for(const auto&v:d.frame->visuals)if(v.image&&v.unitIndex>=0&&v.unitIndex<d.frame->preview.count)
+   cached.emplace(d.frame->preview.units[v.unitIndex].id,&v);
+  external::Projection projection{d.cameraX,d.cameraY,d.width,d.height};projection.zScale=d.frame->projection.zScale;
+  for(int n=0;n<d.geometry->count;++n){
+   const auto&u=d.geometry->units[n];const auto&s=d.geometry->slots[n];auto found=cached.find(u.id);
+   if(!s.valid||found==cached.end())continue;const auto&v=*found->second;
+   const auto&prior=d.frame->preview.units[v.unitIndex];if(prior.pointer!=u.pointer||prior.type!=u.type)continue;
+   int x=0,y=0;if(!external::project(projection,s.x,s.y,s.z,x,y))continue;
+   external::voxel::Image image;const int scale=std::max(1,v.image->rasterScale);
+   image.width=v.image->width;image.height=v.image->height;image.x=x*scale+v.image->x;image.y=y*scale+v.image->y;
+   external::camera::previewPixels(*v.image,v.light,Engine::PreviewOpacity,image.pixels);
+   // Image pixels are at native raster scale, anchors are logical pixels.
+   float l=float(x)+float(v.image->x)/scale,t=float(y)+float(v.image->y)/scale;
+   float right=l+float(image.width)/scale,bottom=t+float(image.height)/scale;
+   if(!nativeviewhost::localPoint(d.transform,l,t)||!nativeviewhost::localPoint(d.transform,right,bottom))continue;
+   Bitmap bitmap(image.width,image.height,image.width*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(image.pixels.data()));
+   auto saved=g.Save();if(d.transform.active){const auto area=d.transform.physical;g.SetClip(RectF(float(area.x),float(area.y),float(area.w),float(area.h)),CombineModeIntersect);}
+   g.DrawImage(&bitmap,RectF(l,t,right-l,bottom-t),0.f,0.f,float(image.width),float(image.height),UnitPixel,nullptr);g.Restore(saved);
+  }
+ }
+ // Model loading is optional. A current formation remains visible using its
+ // own slots even if every resource frame failed or the render is behind.
+ if(!exact||!d.frame->composite||d.frame->missing){
+  external::Projection p{d.cameraX,d.cameraY,d.width,d.height};if(d.frame)p.zScale=d.frame->projection.zScale;
+  Pen edge(Color(200,165,225,255),1.5f);auto saved=g.Save();
+  if(d.transform.active){const auto area=d.transform.physical;g.SetClip(RectF(float(area.x),float(area.y),float(area.w),float(area.h)),CombineModeIntersect);}
+  for(int n=0;n<d.geometry->count;++n){const auto&s=d.geometry->slots[n];int sx=0,sy=0;if(!s.valid||!external::project(p,s.x,s.y,s.z,sx,sy))continue;
+   float x=float(sx),y=float(sy);if(!nativeviewhost::localPoint(d.transform,x,y))continue;
+   g.DrawEllipse(&edge,x-6.f,y-3.f,12.f,6.f);
+  }g.Restore(saved);
+ }
+ const wchar_t*names[]={L"矩形横队",L"分散横队",L"圆形聚集",L"扇形",L"正方形聚集",L"空心框聚集"};bool quick=d.geometry->shape==formation::quick::Shape;
+ std::wstring text=L"队形 · "+std::wstring(quick?L"快速占位":names[std::clamp(d.geometry->shape,0,formation::Shapes-1)])+(quick?L" · "+d.quickHint+L" 点按聚集 / 拖线排位 · Esc 取消":d.mouse==1?L" · 左拖排列 / 左击提交预览 · Esc 取消":L" · 右拖排列 / 右击提交预览 · Esc 取消");
+ drawText(g,text,18,44,12,Color(230,220,244,255));
 }
-static void shutdown(){worker.shutdown();}
+static void shutdown(){worker.shutdown();frame.reset();warmFrame.reset();geometry.reset();}
 }
 static bool formationHotkey(WORD key){
  static uint32_t revision=0;if(revision!=settingsRevision){formationTap.clear();revision=settingsRevision;}

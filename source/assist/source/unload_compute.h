@@ -9,8 +9,9 @@ struct State {
  int stage=0,sentFrame=0,seenUnload=0,retries=0,x=0,y=0,stableSince=0,deployedSince=0;
  uint32_t sleepObserved=0;
 };
+enum ViewOptions : uint32_t { KeepBuildingSearch=1, ExitMotion=2, RetryDeploy=4 };
 struct View {
- int frame=0,mode=0,landedFrame=0,mission=0,queued=0,sequence=0,x=0,y=0;
+ int frame=0,mode=0;uint32_t options=0;int mission=0,queued=0,sequence=0,x=0,y=0;
  uint32_t deployer=0,ready=0,engineer=0,spy=0,c4=0,queryFailed=0;
 };
 struct Source {uint32_t job=0,id=0,pointer=0,type=0,token=0;State state;View view;};
@@ -30,6 +31,7 @@ inline bool valid(const Input&i){return i.count>=0&&i.count<=MaxSources&&i.targe
 inline Decision decide(const Source&s,const Target*targets,const uint8_t*actions,int count){
  Decision d;d.observed=s.state;auto&r=d.observed;const auto&v=s.view;const int frame=v.frame;
  auto send=[&](int mission,bool done=false){d.mission=mission;d.doneAfter=done;d.accepted=r;};
+ if(v.queued==13||v.mission==13){d.done=1;return d;}
  const bool ejectDeployer=v.deployer&&v.mode!=1;
  if(v.deployer){
   if(v.x!=r.x||v.y!=r.y){r.x=v.x;r.y=v.y;r.stableSince=frame;r.deployedSince=0;}
@@ -45,6 +47,10 @@ inline Decision decide(const Source&s,const Target*targets,const uint8_t*actions
    d.accepted.stableSince=frame;d.accepted.sleepObserved=0;d.accepted.seenUnload=0;
   }else if(r.stage==1&&(v.mission==0||v.mission==5||v.mission==11)&&frame-r.sentFrame>=2&&frame-r.stableSince>=2&&v.ready){
    send(16);d.accepted.stage=2;d.accepted.sentFrame=frame;d.accepted.seenUnload=0;
+  }else if(v.mode==0&&r.stage==2){
+   if(v.mission==16||!v.ready||!(v.options&RetryDeploy))return d;
+   if(r.retries>=11){if(v.mission==0)send(5,true);else d.done=1;}
+   else{send(16);++d.accepted.retries;d.accepted.seenUnload=0;}
   }else if(r.stage==2&&v.mission!=16&&frame-r.sentFrame>=(r.seenUnload?12:301)){
    // A queued order can disappear without a sampled Deploy mission (blocked
    // exit or a very short interrupted animation). Wait out the native receipt
@@ -59,9 +65,12 @@ inline Decision decide(const Source&s,const Target*targets,const uint8_t*actions
  }
  if(v.x!=r.x||v.y!=r.y||!r.stableSince){r.x=v.x;r.y=v.y;r.stableSince=frame;}
  const bool specialist=v.engineer||v.spy;
- if(v.sequence==31||(!specialist&&(frame-r.stableSince<2||v.mission==2||v.queued==2)))return d;
+ const bool explicitBuildingSearch=specialist&&v.mode==0;
+ const bool moving=(v.options&ExitMotion)||v.mission==2||v.queued==2;
+ const bool settling=!specialist&&(frame-r.stableSince<2||moving);
+ if(v.sequence==31||(v.mode!=0&&settling))return d;
  if(frame<r.sentFrame)return d;
- if(v.queryFailed){r.sentFrame=frame+6;return d;}
+ if(v.queryFailed){if(!explicitBuildingSearch)r.sentFrame=frame+6;return d;}
  int best=-1;int64_t distance=INT64_MAX;bool special=false;
  for(int i=0;i<count;++i){const uint8_t action=actions[i];if(!action)continue;
   const bool candidateSpecial=(action&64)!=0;
@@ -73,9 +82,11 @@ inline Decision decide(const Source&s,const Target*targets,const uint8_t*actions
   if((candidateSpecial&&!special)||value<distance||(value==distance&&(best<0||t.id<targets[best].id))){best=i;distance=value;special=candidateSpecial;}
  }
  if(best>=0){
-  send(int(actions[best]&63)-1,!(v.engineer||v.spy));d.target=targets[best].id;
-  if(v.engineer||v.spy){d.follow=1;d.accepted.stage=3;d.accepted.sentFrame=frame;}
- }else if((v.engineer||v.spy)&&frame-r.stableSince<90)r.sentFrame=frame+6;
+  const bool follow=specialist||v.mode==0;
+  send(int(actions[best]&63)-1,!follow);d.target=targets[best].id;
+  if(follow){d.follow=1;d.accepted.stage=3;d.accepted.sentFrame=frame;}
+ }else if((v.mode==0&&(moving||v.mission==7))||settling||(explicitBuildingSearch&&(v.options&KeepBuildingSearch)))return d;
+ else if(specialist&&!explicitBuildingSearch&&frame-r.stableSince<90)r.sentFrame=frame+6;
  else if(v.mission!=0)d.done=1;
  else send(5,true);
  return d;

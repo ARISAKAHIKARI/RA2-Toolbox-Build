@@ -12,6 +12,7 @@
 // by exception_policy_windows.cpp, whose main is not used here.
 extern "C" unsigned FixtureRuntimeScopeOuter(void*);
 extern "C" int GuardedReadObjectIdentity(unsigned,unsigned*);
+extern "C" int GuardedReadNativeFields(unsigned,void*,unsigned);
 static DWORD WINAPI foreignValidation(void*){
  for(unsigned i=0;i<10000;++i)if(gameentry::active(gameentry::Client::Assist))return 1;
  return 0;
@@ -144,5 +145,15 @@ int main(){
  controlWord(originalControl);mxcsr(originalMxcsr);
  assert(RemoveVectoredExceptionHandler(handler));assert(VirtualFree(page,0,MEM_RELEASE));
  std::puts("STAGE identity-start");identityReadChecks();
+ auto* fields=static_cast<unsigned char*>(VirtualAlloc(nullptr,8192,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));assert(fields);
+ for(unsigned i=0;i<64;++i)fields[i]=static_cast<unsigned char>(i+1);
+ unsigned char result[64]{};SetLastError(0x6432);
+ assert(GuardedReadNativeFields(unsigned(uintptr_t(fields)),result,64)&&GetLastError()==0x6432);
+ for(unsigned i=0;i<64;++i)assert(result[i]==i+1);
+ DWORD protection=0;assert(VirtualProtect(fields+4096,4096,PAGE_NOACCESS,&protection));SetLastError(0x6432);
+ assert(!GuardedReadNativeFields(unsigned(uintptr_t(fields+4088)),result,16)&&GetLastError()==0x6432);
+ for(unsigned i=0;i<64;++i)assert(result[i]==i+1);
+ assert(!GuardedReadNativeFields(0,result,4)&&!GuardedReadNativeFields(unsigned(uintptr_t(fields)),result,65));
+ assert(VirtualFree(fields,0,MEM_RELEASE));
  std::printf("PASS Windows x86 production scoped entry/manager + SEH finally: %u normal/outer-AV/resumed-debug cases; exact nested capture, rejected entry/CAS, FP restore and reentry passed; no game process\n",checks);
 }

@@ -39,7 +39,7 @@ static construction::InputPolicy reservationPolicy;static construction::InputCli
 static void publishReservationPolicy(const construction::InputPolicy&p){reservationPolicy=p;}
 static bool takeReservationClick(construction::InputClick&out){if(!inputPending)return false;inputPending=false;out=inputClick;reservationPolicy={};return true;}
 static bool SetLayeredWindowAttributes(HWND,int,int alpha,int flags){assert(flags==LWA_ALPHA);panelAlpha=alpha;return true;}
-static struct{bool constructionQueue=true,techEnhance=false,techEnhanceCompareLevel=false;int techEnhanceImplementation=0;}extra;
+static struct{bool constructionQueue=true,constructionShowNativeUnits=false,techEnhance=false,techEnhanceCompareLevel=false;int techEnhanceImplementation=0;}extra;
 static struct{int typeCount=3,chat=0,renderStatus=1,width=2560,height=1440;struct{int kind=7,index=0,naval=0;char id[24]{};wchar_t name[40]{};}types[8];}snap;
 static bool techAllowed(const decltype(snap.types[0])&){return techWhitelist;}
 static delivery::Queue commandQueue;
@@ -50,7 +50,8 @@ struct Reader:fixtureframe::SealedHostReader<Reader>{std::vector<uint8_t>bytes=s
  void capture(uint32_t epoch){
   int frame=-1;uint32_t owner=0;if(!readLive(0xA8ED84,&frame,4)||frame<0){available.reset();return;}
   if(available&&available->key.match==epoch&&available->key.frame==frame)return;
-  auto next=std::make_shared<worldframe::Snapshot>();worldframe::Key key{};key.match=epoch;key.frame=frame;next->reset(key);
+  auto next=std::make_shared<worldframe::Snapshot>();worldframe::Key key{};key.match=epoch;key.frame=frame;key.tick=now;
+  readLive(0xA83D4C,&owner,4);key.house=owner;next->reset(key);
   auto read=[&](uint32_t at,void*out,size_t n){return readLive(at,out,n);};for(uint32_t page:pages)next->prefetch(read,page,4096);
   if(readLive(0xA83D4C,&owner,4)&&owner>=0x10000)next->prefetch(read,owner,0x5800);
   assert(next->seal());available=std::move(next);
@@ -87,6 +88,7 @@ static void setup(){
  for(int i=0;i<3;++i){auto t=T+i*0x2000;snap.types[i].index=i;w(t+0x634,1);w(t+0x6CC,1);w(t+0xDA0,-1);w(t+0xDA4,-1);w(t+0xDF8,i);list(t+0x638,i==1?std::initializer_list<int>{-1}:i==2?std::initializer_list<int>{1}:std::initializer_list<int>{});list(t+0x654,{});}
  w(P+0x10,100);w(P+0x21C,H);w(P+0x6C,100);byte(P+0x74,1);byte(P+0x81,1);w(P+0x520,T);w(H+0x53BC,F);w(F+0x6C,H);w(F+0x58,P);
  w(0x87F7E8+0x539C,0);w(0x8A00A4,2560);w(0x8A00A8,1440);w(0x87F7E8+0x1544+84,1);w(0x87F7E8+0x1544+88,0);w(0x87F7E8+0x1544+92,7);
+ for(int tab=1;tab<4;++tab)w(0x87F7E8+0x1544+tab*3988+84,0);
  now+=300;externalReader.capture(match);buildreserve::service();
 }
 static int choice(int index){for(int i=0;i<int(buildreserve::choices.size());++i)if(buildreserve::choices[i].index==index)return i;return -1;}
@@ -94,13 +96,23 @@ static void tick(int ms=110,bool advance=true){now+=ms;if(advance)w(0xA8ED84,bui
 static void place(){byte(P+0x81,0);byte(P+0x90,1);w(F+0x58,0);w(0x87F7E8+0x1544+84,3);for(int i=0;i<3;++i){w(0x87F7E8+0x1544+88+i*52,i);w(0x87F7E8+0x1544+92+i*52,7);}tick();assert(commandQueue.size==0);tick();}
 int main(){
  using namespace buildreserve;
+ setup();assert(current[0]==P&&currentID[0]==100);
+ w(F+0x58,0);tick(110,false);assert(current[0]==P&&currentID[0]==100);
+ externalReader.fail=F+0x58;tick();assert(current[0]==P&&currentID[0]==100);
+ externalReader.fail=0;tick();assert(current[0]==0&&currentID[0]==0);
+ std::cout<<"PASS: production display uses sealed factory identity, retains on missing pages and accepts confirmed empty\n";
  setup();w(F+0x24,54);tick();assert(choice(0)>=0);reserve(choice(0));assert(books[0].items==std::vector<int>({0})&&commandQueue.size==0);
  setup();nativekeyhost::bindings.keys[nativekeys::Infantry][0]='I';nativekeyhost::keys['I']=1;tick();assert(activeTab==2&&get<int>(0x87F7E8+0x539C)==0);nativekeyhost::keys['I']=0;tick();assert(activeTab==2);snap.chat=1;nativekeyhost::keys['I']=1;tick();snap.chat=0;nativekeyhost::keys['I']=0;nativekeyhost::bindings={};
 
  setup();assert(choice(0)<0&&choice(1)>=0&&choice(2)<0);assert(choices[choice(1)].future);assert(layout.width()==216&&layout.x(60)==90&&layout.y(48)==72);
  constructionScalePercent=150;tick();assert(layout.width()==324&&layout.x(60)==135);constructionScalePercent=100;tick();
- reserve(choice(1));assert(choice(2)>=0);reserve(choice(2));reserve(choice(1));reserveChoice({0,0,0,T,false},true);reserve(choice(0));assert(books[0].items==std::vector<int>({1,2,1,0,0}));reserve(choice(0));assert(books[0].items.size()==6);removeTop();
- removeTop();assert(books[0].items==std::vector<int>({1,2,1,0}));removeItem(0,1);assert(books[0].items==std::vector<int>({1,1,0}));removeTop(true);assert(books[0].items.empty());
+ reserve(choice(1));assert(choice(2)>=0);reserve(choice(2));reserve(choice(1));reserveChoice({0,0,0,T,false},true);reserve(choice(0));assert(books[0].items==std::vector<int>({1,2,1,0,0}));reserve(choice(0));assert(books[0].items.size()==6);removeVisibleRow(activeTab,std::min(int(books[activeTab].items.size()),construction::VisibleCapacity)-1);
+ removeVisibleRow(activeTab,std::min(int(books[activeTab].items.size()),construction::VisibleCapacity)-1);assert(books[0].items==std::vector<int>({1,2,1,0}));removeVisibleRow(0,1);assert(books[0].items==std::vector<int>({1,1,0}));removeVisibleRow(activeTab,0,true);assert(books[0].items.empty());
+ setup();reserve(choice(1));reserve(choice(2));reserve(choice(1));reserveChoice({0,0,0,T,false},true);reserve(choice(0));reserve(choice(0));
+ assert(books[0].items==std::vector<int>({1,2,1,0,0,0}));
+ removeVisibleRow(0,0);assert(books[0].items==std::vector<int>({1,1,0,0,0})); // displayed row zero was FIFO index one
+ removeVisibleRow(0,2);assert(books[0].items==std::vector<int>({1,1,0,0}));
+ removeVisibleRow(0,4);assert(books[0].items.size()==4);removeVisibleRow(0,1,true);assert(books[0].items.empty());
  reserve(choice(1));w(P+0x6C,0);byte(P+0x74,0);for(int i=0;i<20;++i)tick();assert(books[0].items==std::vector<int>({1})&&commandQueue.size==0);w(F+0x58,0);tick();tick(300);assert(books[0].items.empty());
  setup();reserve(choice(1));w(F+0x58,0);tick();assert(!books[0].items.empty());tick(300);assert(books[0].items.empty());
  setup();reserve(choice(1));reserve(choice(2));place();assert(books[0].stage==1&&commandQueue.size==1);auto token=books[0].token;result(1,1,100,token+1);assert(books[0].stage==1);result(1,1,100,token);assert(books[0].stage==2);commandQueue.clear();
@@ -160,7 +172,9 @@ int main(){
  techWhitelist=false;w(F+0x58,0);byte(P+0x81,0);byte(P+0x90,1);w(H+0x5550,0);tick();tick(700);assert(books[0].items.empty());
  // Same game frame: wall-clock ticks cannot release next Produce.
  setup();reserve(choice(1));byte(P+0x81,0);byte(P+0x90,1);w(F+0x58,0);w(0x87F7E8+0x1544+84,2);w(0x87F7E8+0x1544+88+52,1);w(0x87F7E8+0x1544+92+52,7);
- tick(110,false);for(int i=0;i<20;++i)tick(110,false);assert(commandQueue.size==0);tick();assert(commandQueue.size==1);
+ tick(110,false);for(int i=0;i<20;++i)tick(110,false);assert(commandQueue.size==0);
+ tick();assert(commandQueue.size==0); // First sealed observation of the placement.
+ tick();assert(commandQueue.size==1);
  // Old placed building can be sold/freed before observing the accepted new
  // product. Adopt new parent first, retain remaining queue and visible panel.
  setup();reserve(choice(1));reserve(choice(2));place();token=books[0].token;result(1,1,100,token);commandQueue.clear();
@@ -184,15 +198,15 @@ int main(){
   for(int i=0;i<std::min(candidates,l.rows*2);++i)assert(l.choiceAt(l.x(i%2*72+36),l.pointY(l.headerHeight()+i/2*66+33),0,candidates)==i);
   assert(l.choiceAt(l.x(36),l.height(),0,candidates)==-1);
  }
- setup();reserve(choice(1));int addedSound=soundRequests;removeTop();assert(soundRequests==addedSound+1);removeTop();assert(soundRequests==addedSound+1);
- reserve(choice(1));reserve(choice(1));addedSound=soundRequests;removeTop(true);assert(soundRequests==addedSound+1); // clear once, not once per item
- reserve(choice(1));place();commandQueue.clear();addedSound=soundRequests;removeItem(0,0);assert(soundRequests==addedSound); // submitted head cannot be removed
+ setup();reserve(choice(1));int addedSound=soundRequests;removeVisibleRow(activeTab,std::min(int(books[activeTab].items.size()),construction::VisibleCapacity)-1);assert(soundRequests==addedSound+1);removeVisibleRow(activeTab,std::min(int(books[activeTab].items.size()),construction::VisibleCapacity)-1);assert(soundRequests==addedSound+1);
+ reserve(choice(1));reserve(choice(1));addedSound=soundRequests;removeVisibleRow(activeTab,0,true);assert(soundRequests==addedSound+1); // clear once, not once per item
+ reserve(choice(1));place();commandQueue.clear();addedSound=soundRequests;removeVisibleRow(0,0);assert(soundRequests==addedSound); // submitted head cannot be removed
  setup();assert(panelAlpha==construction::PanelOpacity&&layout.rows==1&&layout.queueCount==0&&layout.height()==layout.pointY(132));
  int shortHeight=layout.height();reserve(choice(1));assert(soundRequests==1&&layout.queueCount==1&&layout.height()>shortHeight);
  reserveChoice({0,0,0,T,false},true);assert(soundRequests==1); // original sidebar owns its sound
  focused=false;reserve(choice(1));assert(soundRequests==1);focused=true;
  while(books[0].items.size()<construction::Capacity)reserve(choice(1));int heard=soundRequests;reserve(choice(1));assert(soundRequests==heard); // rejected click stays quiet
- removeTop(true);assert(layout.queueCount==0&&layout.height()==shortHeight);
+ removeVisibleRow(activeTab,0,true);assert(layout.queueCount==0&&layout.height()==shortHeight);
  std::cout<<"PASS: 2016 content/scale/viewport combinations, fitted growth/shrink, 236/255 alpha, successful add/cancel feedback, clear once and no sound on empty/locked cancel\n";
  // A live read-only panel must survive a suspended command lane. Native
  // input authorization closes and no Produce is issued until commands resume.
@@ -216,76 +230,131 @@ int main(){
  snap.typeCount=3;setup();reserve(choice(1));w(T+0x4000+0xE08,5);
  selectedTab=activeTab=1;refreshChoices();assert(choice(2)>=0);reserve(choice(2));assert(!books[1].source);
  removeItem(0,0,true);tick();tick(600);assert(books[1].items.empty());
- // Unit production waits for native cameo; consumes exactly once at ACK.
+ // Unit production waits for the native cameo and a matching factory observation.
  snap.typeCount=3;setup();reserve(choice(1));w(T+0x2000+0xEB8,16);
  list(0xA8E348,{int(I)});w(I+0x634,1);w(I+0x6CC,1);w(I+0xDA0,-1);w(I+0xDA4,-1);list(I+0x638,{1});list(I+0x654,{});
  snap.typeCount=4;snap.types[3].kind=16;snap.types[3].index=0;
  selectedTab=activeTab=2;refreshChoices();reserve(choice(encode(16,0)));tick();assert(commandQueue.size==0);
  uint32_t infantryStrip=0x87F7E8+0x1544+2*3988;w(infantryStrip+84,1);w(infantryStrip+88,0);w(infantryStrip+92,16);
- tick();assert(commandQueue.size==1&&commandQueue.slots[0].command==ProduceDeferred);
- auto deferredToken=books[2].token;result(1,1,0,deferredToken);assert(books[2].items.empty());result(1,1,0,deferredToken);assert(books[2].items.empty());
- std::cout<<"PASS: missing-barracks infantry, cross-tab defense, canceled prerequisite cascade, native-cameo wait and exactly-once unit ACK\n";
- // The original unit sidebar works even when no building is producing. Its
- // first native cameo must open an empty reservation panel and allow a click.
+ tick(1);assert(commandQueue.size==1&&commandQueue.slots[0].command==ProduceDeferred);
+ auto deferredToken=books[2].token;commandQueue.clear();result(1,1,0,deferredToken);
+ assert(books[2].stage==2&&books[2].items.size()==1);
+ tick(20);assert(books[2].items.size()==1&&!commandQueue.size);
+ w(H+0x53B0,F+0x1000);w(F+0x1000+0x6C,H);w(F+0x1000+0x58,P);w(F+0x1000+0x50,0);w(P+0x6C0,I);
+ tick(20);assert(books[2].items.empty());
+ result(1,1,0,deferredToken);assert(books[2].items.empty());
+ std::cout<<"PASS: missing-barracks infantry, cross-tab defense, canceled prerequisite cascade, native-cameo wait and unit factory confirmation\n";
+ // The first native cameo may open an empty panel when no building is
+ // producing. It appears only in the native sidebar until explicitly queued.
  setup();snap.typeCount=4;snap.types[3].kind=16;snap.types[3].index=0;
  list(0xA8E348,{int(I)});w(I+0x634,1);w(I+0x6CC,1);w(I+0xDA0,-1);w(I+0xDA4,-1);list(I+0x638,{});list(I+0x654,{});
  w(F+0x58,0);selectedTab=activeTab=2;w(infantryStrip+84,1);w(infantryStrip+88,0);w(infantryStrip+92,16);
- tick();assert(geometryReady&&choice(encode(16,0))>=0&&books[2].items.empty());reserve(choice(encode(16,0)));assert(books[2].items.size()==1);
+ tick();assert(geometryReady&&choice(encode(16,0))<0&&books[2].items.empty());
+ // A reserved entry remains available for cancellation after its native
+ // cameo appears. The service checks the sidebar before the 100 ms throttle.
+ auto reserveNativeInfantry=[&]{reserveChoice({3,encode(16,0),2,I,false},true,true);};
+ reserveNativeInfantry();assert(books[2].items.size()==1&&choice(encode(16,0))>=0);
+ removeVisibleRow(activeTab,0,true);assert(choice(encode(16,0))<0);
+ extra.constructionShowNativeUnits=true;refreshChoices();assert(choice(encode(16,0))>=0);
+ extra.constructionShowNativeUnits=false;refreshChoices();assert(choice(encode(16,0))<0);
  // A larger host FIFO preserves the native 30-item factory window; remaining
  // reservations stay pending until the game consumes native entries.
  setup();snap.typeCount=4;snap.types[3].kind=16;snap.types[3].index=0;
  list(0xA8E348,{int(I)});w(I+0x634,1);w(I+0x6CC,1);w(I+0xDA0,-1);w(I+0xDA4,-1);list(I+0x638,{});list(I+0x654,{});
  w(H+0x53B0,F);w(F+0x6C,H);w(F+0x58,0);w(F+0x50,0);
  w(infantryStrip+84,1);w(infantryStrip+88,0);w(infantryStrip+92,16);selectedTab=activeTab=2;refreshChoices();
- assert(choice(encode(16,0))>=0);for(int i=0;i<construction::UnitReservationCapacity;++i)reserve(choice(encode(16,0)));
+ assert(choice(encode(16,0))<0);for(int i=0;i<construction::UnitReservationCapacity;++i)reserveNativeInfantry();
  assert(books[2].items.size()==construction::UnitReservationCapacity&&books[2].visibleStart()==construction::UnitReservationCapacity-construction::VisibleCapacity&&layout.queueCount==5);
- int sounds=soundRequests;reserve(choice(encode(16,0)));assert(books[2].items.size()==construction::UnitReservationCapacity&&sounds==soundRequests);
- for(int accepted=0;accepted<construction::UnitCapacity;++accepted){tick(accepted?20:110);assert(commandQueue.size==1&&books[2].stage==1&&commandQueue.slots[0].arg==3);
-  uint32_t token=books[2].token;commandQueue.clear();result(1,1,0,token);result(1,1,0,token);w(F+0x58,P);w(F+0x50,accepted);
+ int sounds=soundRequests;reserveNativeInfantry();assert(books[2].items.size()==construction::UnitReservationCapacity&&sounds==soundRequests);
+ // The raw factory fixture contains the actual queued type pointer array.
+ auto unitFactory=[&](uint32_t f,uint32_t productType,int queued,uint32_t queuedType=0){
+  w(f+0x6C,H);w(f+0x50,queued);w(f+0x44,0x910000);
+  for(int i=0;i<queued;++i)w(0x910000+i*4,queuedType?queuedType:I);
+  w(f+0x58,productType?P:0);
+  if(productType){w(P+0x6C0,productType);w(P+0x6C4,productType);}
+ };
+ auto ackHead=[&]{
+  assert(commandQueue.size==1);
+  const auto token=books[2].token;
+  commandQueue.clear();result(1,1,0,token);result(1,1,0,token);
+  assert(books[2].stage==2&&books[2].token==token);
+ };
+ for(int accepted=0;accepted<construction::UnitCapacity;++accepted){
+  tick();assert(books[2].stage==1&&commandQueue.slots[0].arg==3);
+  ackHead();
+  assert(books[2].items.size()==size_t(construction::UnitReservationCapacity-accepted));
+  unitFactory(F,I,accepted);tick(20);
+  assert(books[2].items.size()==size_t(construction::UnitReservationCapacity-accepted-1));
  }
  tick();assert(commandQueue.size==0&&books[2].items.size()==construction::UnitReservationCapacity-construction::UnitCapacity);
  for(int accepted=construction::UnitCapacity;accepted<construction::UnitReservationCapacity;++accepted){
-  w(F+0x58,0);w(F+0x50,0);tick();assert(commandQueue.size==1&&books[2].stage==1);
-  uint32_t token=books[2].token;commandQueue.clear();result(1,1,0,token);w(F+0x58,P);w(F+0x50,0);
-  if(accepted+1<construction::UnitReservationCapacity)unitRoom(0);
+  unitFactory(F,0,0);tick();assert(commandQueue.size==1&&books[2].stage==1);
+  ackHead();unitFactory(F,I,0);tick(20);
  }
- assert(books[2].items.empty()&&commandQueue.size==0&&unitBudgets[0].pending==1);
- uint32_t replacement=F+0x400;w(H+0x53B0,replacement);w(replacement+0x6C,H);w(replacement+0x58,0);w(replacement+0x50,29);
- reserve(choice(encode(16,0)));tick();assert(commandQueue.size==0&&books[2].items.size()==1); // unobserved ACK survives factory replacement
- w(replacement+0x50,28);tick();assert(commandQueue.size==1);commandQueue.clear();result(-13,0,0,books[2].token);
- // First native Produce can allocate a new FactoryClass. Its first product
- // reconciles the ACK shadow instead of consuming two slots in the budget.
- setup();snap.typeCount=4;snap.types[3].kind=16;snap.types[3].index=0;
- list(0xA8E348,{int(I)});w(I+0x634,1);w(I+0x6CC,1);w(I+0xDA0,-1);w(I+0xDA4,-1);list(I+0x638,{});list(I+0x654,{});
- w(infantryStrip+84,1);w(infantryStrip+88,0);w(infantryStrip+92,16);selectedTab=activeTab=2;refreshChoices();
- reserve(choice(encode(16,0)));reserve(choice(encode(16,0)));tick();assert(commandQueue.size==1);
- deferredToken=books[2].token;commandQueue.clear();result(1,1,0,deferredToken);assert(unitBudgets[0].pending==1);
- w(H+0x53B0,F);w(F+0x6C,H);w(F+0x58,P);w(F+0x50,0);tick(20);assert(commandQueue.size==1&&unitBudgets[0].pending==0);
- commandQueue.clear();result(-13,0,0,books[2].token);
- // At 29 native waiting plus one active, keep the tail. ACKed events count
- // against capacity until FactoryClass's vector reflects them.
- setup();snap.typeCount=4;snap.types[3].kind=16;snap.types[3].index=0;
- list(0xA8E348,{int(I)});w(I+0x634,1);w(I+0x6CC,1);w(I+0xDA0,-1);w(I+0xDA4,-1);list(I+0x638,{});list(I+0x654,{});
- w(H+0x53B0,F);w(F+0x6C,H);w(F+0x58,P);w(F+0x50,29);
- w(infantryStrip+84,1);w(infantryStrip+88,0);w(infantryStrip+92,16);selectedTab=activeTab=2;refreshChoices();
- reserve(choice(encode(16,0)));reserve(choice(encode(16,0)));tick();assert(commandQueue.size==0&&books[2].items.size()==2);
- w(F+0x50,28);tick();assert(commandQueue.size==1);deferredToken=books[2].token;commandQueue.clear();result(1,1,0,deferredToken);
- tick(20);assert(commandQueue.size==0&&books[2].items.size()==1);w(F+0x50,29);tick();assert(commandQueue.size==0);
- w(F+0x50,28);tick();assert(commandQueue.size==1);commandQueue.clear();result(-9,0,0,books[2].token);assert(books[2].items.size()==1);
- removeTop(true);assert(books[2].items.empty());
- // A ground vehicle, plane and ship have distinct factory slots. A busy
- // vehicle factory must not block an aircraft or ship in the same tab.
+ assert(books[2].items.empty()&&commandQueue.size==0);
+
+ // An ACK, a wrong native type, and movement of a previously queued copy
+ // into the active slot must not consume or resubmit an unconfirmed order.
+ auto setupInfantry=[&]{
+  setup();snap.typeCount=4;snap.types[3].kind=16;snap.types[3].index=0;
+  list(0xA8E348,{int(I)});w(I+0x634,1);w(I+0x6CC,1);w(I+0xDA0,-1);w(I+0xDA4,-1);list(I+0x638,{});list(I+0x654,{});
+  w(infantryStrip+84,1);w(infantryStrip+88,0);w(infantryStrip+92,16);selectedTab=activeTab=2;refreshChoices();
+ };
+ setupInfantry();
+ const uint32_t infantryFactory=F+0x1000,otherType=I+0x4000;
+ reserveNativeInfantry();reserveNativeInfantry();tick();ackHead();
+ w(H+0x53B0,infantryFactory);unitFactory(infantryFactory,otherType,0);
+ tick(20,false);tick(20);
+ assert(books[2].stage==2&&books[2].items.size()==2&&!commandQueue.size);
+ // An unrelated building factory page can go missing without stalling the
+ // unit line. The expected infantry first appears in the native queue.
+ externalReader.fail=F+0x58;unitFactory(infantryFactory,otherType,1);
+ tick(20);assert(books[2].stage==0&&books[2].items.size()==1);
+ externalReader.fail=0;
+
+ setupInfantry();
+ w(H+0x53B0,infantryFactory);unitFactory(infantryFactory,otherType,1);
+ reserveNativeInfantry();reserveNativeInfantry();tick();ackHead();
+ unitFactory(infantryFactory,I,0);w(P+0x10,101);tick(20);
+ assert(books[2].stage==2&&books[2].items.size()==2&&!commandQueue.size);
+ tick(6000);
+ assert(books[2].confirmationWarned&&books[2].items.size()==2&&!commandQueue.size);
+ removeItem(2,0);assert(books[2].stage==0&&books[2].items.size()==1);
+ removeVisibleRow(activeTab,0,true);assert(books[2].items.empty());
+ setupInfantry();
+ w(H+0x53B0,infantryFactory);unitFactory(infantryFactory,I,29);
+ reserveNativeInfantry();reserveNativeInfantry();tick();assert(!commandQueue.size&&books[2].items.size()==2);
+ unitFactory(infantryFactory,I,28);tick();ackHead();
+ // A missing native queue page is not execution evidence.
+ unitFactory(infantryFactory,I,29);externalReader.fail=0x910000;tick(20);
+ assert(books[2].stage==2&&books[2].items.size()==2&&!commandQueue.size);
+ externalReader.fail=0;tick(20);assert(books[2].stage==0&&books[2].items.size()==1);
+ tick();assert(!commandQueue.size);unitFactory(infantryFactory,I,28);tick();
+ assert(commandQueue.size==1);commandQueue.clear();result(-9,0,0,books[2].token);assert(books[2].items.size()==1);
+ removeVisibleRow(activeTab,0,true);assert(books[2].items.empty());
+
+ // One tab carries three independent native factories.
  setup();uint32_t V=T+0x8000,N=T+0xA000,A=T+0xC000;
  list(0xA83CE0,{int(V),int(N)});list(0xA8B218,{int(A)});byte(N+0xCCE,1);
  for(uint32_t p:{V,N,A}){w(p+0x634,1);w(p+0x6CC,1);w(p+0xDA0,-1);w(p+0xDA4,-1);list(p+0x638,{});list(p+0x654,{});}
  snap.typeCount=6;snap.types[3].kind=40;snap.types[3].index=0;snap.types[4].kind=3;snap.types[4].index=0;snap.types[5].kind=40;snap.types[5].index=1;snap.types[5].naval=1;
  uint32_t vehicleStrip=0x87F7E8+0x1544+3*3988;w(vehicleStrip+84,3);w(vehicleStrip+88,0);w(vehicleStrip+92,40);w(vehicleStrip+88+52,0);w(vehicleStrip+92+52,3);w(vehicleStrip+88+104,1);w(vehicleStrip+92+104,40);
- uint32_t groundF=F,airF=F+0x100,seaF=F+0x200;w(H+0x53B4,groundF);w(H+0x53AC,airF);w(H+0x53B8,seaF);
- for(uint32_t f:{groundF,airF,seaF}){w(f+0x6C,H);w(f+0x58,P);w(f+0x50,0);}
- selectedTab=activeTab=3;refreshChoices();for(int index:{encode(40,0),encode(3,0),encode(40,1)}){int c=choice(index);assert(c>=0);reserve(c);}
- assert(books[3].items.size()==3);for(int slot:{3,4,5}){tick();assert(commandQueue.size==1&&commandQueue.slots[0].arg==slot);
-  uint32_t token=books[3].token;commandQueue.clear();result(1,1,0,token);assert(books[3].items.size()==size_t(5-slot));}
- std::cout<<"PASS: visible first unit cameo, 128-item FIFO with a native 30-item window, native full queue and ACK shadow, separate ground/air/naval factories\n";
+ const uint32_t vehicleFactories[]={F+0x1000,F+0x2000,F+0x3000},vehicleTypes[]={V,A,N};
+ w(H+0x53B4,vehicleFactories[0]);w(H+0x53AC,vehicleFactories[1]);w(H+0x53B8,vehicleFactories[2]);
+ for(auto f:vehicleFactories)unitFactory(f,0,0);
+ selectedTab=activeTab=3;refreshChoices();
+ for(const auto&c:{Choice{3,encode(40,0),3,V,false},Choice{4,encode(3,0),3,A,false},Choice{5,encode(40,1),3,N,false}}){
+  assert(choice(c.index)<0);reserveChoice(c,true,true);assert(choice(c.index)>=0);
+ }
+ assert(books[3].items.size()==3);
+ for(int slot:{3,4,5}){
+  tick();assert(commandQueue.size==1&&commandQueue.slots[0].arg==slot);
+  const auto token=books[3].token;commandQueue.clear();result(1,1,0,token);
+  assert(books[3].stage==2&&books[3].items.size()==size_t(6-slot));
+  unitFactory(vehicleFactories[slot-3],vehicleTypes[slot-3],0);tick(20);
+  assert(books[3].items.size()==size_t(5-slot));
+ }
+ std::cout<<"PASS: 128-item FIFO with a native 30-item window, typed factory confirmation, missing pages, manual cancellation, separate ground/air/naval factories\n";
 
  // Exact enhancement previews the same two signed level tests as Runtime.
  // It must never turn into full technology or authorize a same-name impostor.
@@ -332,7 +401,8 @@ int main(){
  w(T+0x2000+0x634,-1);uint32_t strip=0x87F7E8+0x1544;
  w(strip+84,2);w(strip+88+52,1);w(strip+92+52,7);tick();tick(700);
  assert(books[0].items==std::vector<int>({1})&&commandQueue.size==0);
- w(strip+84,1);tick();tick(700);assert(books[0].items.empty());
+ w(strip+84,1);tick();tick(700,false);assert(books[0].items.size()==1);
+ tick();assert(books[0].items.empty());
  std::cout<<"PASS: "<<exactCases<<" exact-enhancement forecast cases, original/full distinctions, signed optional comparison, country/prerequisite/factory/identity failures; native cameo preserves FIFO until removal\n";
  assert(!l.set(0,0,3840,2160));
  std::cout<<"PASS: actual host service FIFO32/128/duplicates/future unlock/cancel parent/right cancel/round/token ACK/retry/busy/menu; catalogue sentinels/parent/stolen flags/read failure; six resolution transforms and hit regions\n";

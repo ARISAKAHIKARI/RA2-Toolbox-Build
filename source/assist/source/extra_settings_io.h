@@ -26,6 +26,7 @@ static void syncDebugEntrySettings(){
 static void loadAdditionalSettings(){
  autofeatures::loadKeys(extra.automaticKeys,[](const wchar_t*section,const wchar_t*name,int fallback){return value(section,name,fallback);});
  {const int rate=value(L"SinglePlayer",L"FPS",0);extra.singlePlayerFPS=singlefps::valid(unsigned(rate))?rate:0;}
+ extra.offlineWrench=value(L"SinglePlayer",L"ExtendedWrench",0)!=0;extra.offlineVehicleSell=value(L"SinglePlayer",L"ExtendedVehicleSell",0)!=0;
  extra.keepInputUnlocked=value(L"Input",L"KeepUnlocked",0)!=0;extra.blockTriggerCamera=value(L"Input",L"BlockTriggerCamera",0)!=0;
  extra.bombBoardEnabled=value(L"BombBoard",L"Enabled",0)!=0;extra.bombBoardRangeCells=std::clamp(value(L"BombBoard",L"RangeCells",8),1,64);
  extra.minerDefenseEnabled=value(L"MinerDefense",L"Enabled",0)!=0;
@@ -78,10 +79,11 @@ static void loadAdditionalSettings(){
  extra.crcMapShadow=value(L"Experimental",L"CrcMapIsClearShadow",0)!=0;
  extra.destructSelectedOwner=value(L"Experimental",L"DestructSelectedOwner",0)!=0;
  extra.destructSelectedOwnerKey=uint32_t(value(L"Hotkeys",L"DestructSelectedOwner",0))&65535;
- extra.privateOutMode=std::clamp(value(L"Experimental",L"PrivateOutMode",0),0,2);
+ // Legacy command interception preferences are retired in the normal product.
+ extra.privateOutMode=0;
  extra.networkHousePreserve=value(L"Experimental",L"NetworkHousePreserve",0)!=0;
  extra.nativeSellCursor=value(L"Experimental",L"NativeSellCursor",0)!=0;
- extra.nativeMegaGateway=explicitPatchPreferences&&value(L"Experimental",L"NativeMegaGateway",0)!=0;
+ extra.nativeMegaGateway=false;
  extra.nativeCombatQueries=value(L"Experimental",L"NativeCombatQueries",0)!=0;
  extra.controlCommandOwner=value(L"Experimental",L"ControlCommandOwner",0)!=0;
  // Slot 0 now selects hardware parameters; retain native slot 1 and legacy Master slot 2
@@ -133,13 +135,17 @@ static void loadAdditionalSettings(){
  extra.experimentalReveal=shroudpolicy::revealEnabled(extra.manualReveal,extra.mapStrategy);
  extra.nativeAirWaypoints=value(L"Experimental",L"NativeAirWaypoints",0)!=0;
  extra.airWaypoints=value(L"Aircraft",L"ZWaypoints",0)!=0;
- int pathMode=std::clamp(value(L"Aircraft",L"WaypointMode",extra.nativeAirWaypoints?2:extra.airWaypoints?1:0),0,4);extra.airWaypoints=pathMode==1;extra.nativeAirWaypoints=pathMode>=2;extra.nativeAirNetwork=pathMode>=3?uint32_t(pathMode-2):0;extra.airPathKey=uint32_t(value(L"Aircraft",L"WaypointHoldKey",0));
+ int pathMode=std::clamp(value(L"Aircraft",L"WaypointMode",extra.nativeAirWaypoints?2:extra.airWaypoints?1:0),0,4);
+ // Migrate all enabled legacy modes to the no-patch native planning event rule.
+ extra.nativeAirWaypoints=value(L"Rules",L"AircraftWaypoints",pathMode!=0)!=0;extra.airWaypoints=false;extra.nativeAirNetwork=0;extra.airPathKey=0;
  extra.productionReminderMask=uint32_t(value(L"Production",L"ReminderLines",0))&63;
  extra.constructionQueue=value(L"Production",L"ReserveNext",0)!=0;
+ extra.constructionShowNativeUnits=value(L"Production",L"ReserveShowAvailableUnits",0)!=0;
  extra.idleAircraft=value(L"Display",L"IdleAircraftIndicator",0)!=0;
  extra.parasiteMarker=value(L"Display",L"ParasiteMarker",0)!=0;extra.crateBuffMarkers=value(L"Display",L"CrateBuffMarkers",0)!=0;
  extra.passengerBubbles=value(L"Display",L"PassengerBubbles",0)!=0;extra.dangerPassengers=value(L"Display",L"DangerPassengers",0)!=0;extra.passengerOwn=value(L"Display",L"PassengerOwn",0)!=0;extra.passengerAlways=value(L"Display",L"PassengerAlways",0)!=0;extra.magnetronDrop=value(L"Magnetron",L"AutoDrop",0)!=0;
- extra.enemyMarkers=value(L"Display",L"EnemyMarkers",0)!=0;
+ extra.passengerDangerOnly=value(L"Display",L"PassengerDangerOnly",0)!=0;
+ extra.enemyMarkers=value(L"Display",L"EnemyMarkers",0)!=0;extra.ownMarkers=value(L"Display",L"OwnMarkers",0)!=0;
  extra.enemySpecialOnly=value(L"Display",L"EnemySpecialEnabled",value(L"Display",L"EnemySpecialOnly",0))!=0;
  extra.enemySpecialMode=std::clamp(value(L"Display",L"EnemySpecialMode",0),0,1);
  extra.overrideNative=value(L"Mouse",L"OverrideNative",0)!=0;
@@ -152,11 +158,15 @@ static void loadAdditionalSettings(){
  }
 
  extra.loadMode=std::clamp(value(L"AutoLoad",L"Logic",0),0,1);extra.loadRadius=std::clamp(value(L"AutoLoad",L"RangeCells",30),1,512);
+ extra.loadPickupSelected=value(L"AutoLoad",L"SelectedVehiclePickup",0)!=0;
+ extra.loadPickupVehiclesOnly=value(L"AutoLoad",L"VehiclesOnlyPickup",0)!=0;
  extra.enter=value(L"Cooperative",L"AdvancedEnter",0)!=0;extra.air=value(L"Cooperative",L"AircraftSpread",0)!=0;
  extra.aircraftAllocationPolicy=std::clamp(value(L"Cooperative",L"AircraftAllocationPolicy",0),0,2);
+  extra.aircraftDamageRadiusCells=std::clamp(value(L"Cooperative",L"AirDamageRadiusCells",cooperative::DefaultDamageRadiusCells),cooperative::MinDamageRadiusCells,cooperative::MaxDamageRadiusCells);
+  extra.aircraftDamageCoveragePercent=std::clamp(value(L"Cooperative",L"AirDamagePercent",cooperative::DefaultDamagePercent),cooperative::MinDamagePercent,cooperative::MaxDamagePercent);
  extra.enterKey=value(L"Cooperative",L"EnterHoldKey",18)&65535;extra.airKey1=value(L"Cooperative",L"AirHoldKey1",17)&65535;extra.airKey2=value(L"Cooperative",L"AirHoldKey2",0)&65535;
 
- extra.diskKey=value(L"SpecialClick",L"DiskHoldKey",17)&65535;extra.sellKey=value(L"SpecialClick",L"SellHoldKey",17)&65535;
+ extra.diskKey=value(L"SpecialClick",L"DiskHoldKey",17)&65535;extra.sellKey=value(L"SpecialClick",L"SellHoldKey",17)&65535;extra.sellVehicleKey=value(L"SpecialClick",L"SellVehicleHoldKey",extra.sellKey)&65535;extra.attackMoveKey=value(L"SpecialClick",L"AttackMoveHoldKey",0)&65535;
  extra.disk=value(L"SpecialClick",L"DiskPrimary",0)!=0;extra.sellDrained=value(L"SpecialClick",L"SellDrained",0)!=0;extra.sellVehicles=value(L"SpecialClick",L"SellVehicles",0)!=0;const bool sellOptIn=value(L"Experimental",L"EnemyBuildingSellOptInVersion",0)>=1;extra.sellEnemy=playertest::SellAvailable&&sellOptIn&&value(L"SpecialClick",L"SellEnemyBuildings",0)!=0;extra.controlAll=playertest::Available&&value(L"Experimental",L"ControlAll",0)!=0;extra.switchPlayerEnabled=false;
  extra.frozen=value(L"Display",L"Frozen",0)!=0;extra.variantKey=value(L"TypeSelection",L"VariantKey",'T'|(2<<8))&65535;
  extra.defaults=cooperative::bounded({value(L"AircraftQuota",L"First",1),value(L"AircraftQuota",L"Second",2),value(L"AircraftQuota",L"Maximum",0)});
@@ -169,6 +179,7 @@ static void loadAdditionalSettings(){
 static bool saveAdditionalSettings(){
  autofeatures::saveKeys(extra.automaticKeys,[](const wchar_t*section,const wchar_t*name,uint32_t key){write(section,name,int(key));});
  write(L"SinglePlayer",L"FPS",extra.singlePlayerFPS);
+ write(L"SinglePlayer",L"ExtendedWrench",extra.offlineWrench);write(L"SinglePlayer",L"ExtendedVehicleSell",extra.offlineVehicleSell);
  write(L"Input",L"KeepUnlocked",extra.keepInputUnlocked);write(L"Input",L"BlockTriggerCamera",extra.blockTriggerCamera);
  write(L"BombBoard",L"Enabled",extra.bombBoardEnabled);write(L"BombBoard",L"RangeCells",extra.bombBoardRangeCells);
  write(L"MinerDefense",L"Enabled",extra.minerDefenseEnabled);write(L"MinerDefense",L"ExtraRangeCells",extra.minerDefenseRangeCells);
@@ -208,6 +219,7 @@ static bool saveAdditionalSettings(){
  write(L"Formation",L"Enabled",extra.formationEnabled);write(L"Formation",L"HoldKey",extra.formationHold);write(L"Formation",L"MouseButton",extra.formationMouse);
  const wchar_t* shapeKeys[]={L"RectangleKey",L"DispersedKey",L"CircleKey",L"FanKey",L"SquareKey",L"FrameKey"};for(int n=0;n<6;++n)write(L"Formation",shapeKeys[n],extra.formationKeys[n]);
  write(L"Display",L"PassengerBubbles",extra.passengerBubbles);write(L"Display",L"DangerPassengers",extra.dangerPassengers);write(L"Display",L"PassengerOwn",extra.passengerOwn);write(L"Display",L"PassengerAlways",extra.passengerAlways);write(L"Magnetron",L"AutoDrop",extra.magnetronDrop);
+ write(L"Display",L"PassengerDangerOnly",extra.passengerDangerOnly);
  // Keep obsolete [Compute] entries unchanged; they no longer control runtime.
  write(L"Hotkeys",L"IdleAircraft",idleAircraftKey);
  for(int i=0;i<9;++i)write(L"Hotkeys",i?(L"Taunt"+std::to_wstring(i)).c_str():L"Cheer",socialKeys[i]);
@@ -256,14 +268,16 @@ static bool saveAdditionalSettings(){
  write(L"Experimental",L"ScrollRefreshHz",extra.scrollRefreshHz);
 #endif
  write(L"Experimental",L"InfantryC4",extra.c4Test);write(L"Experimental",L"C4HoldKey",extra.c4Key);write(L"Experimental",L"C4Mouse",extra.c4Mouse);write(L"Experimental",L"InfantryEntryMode",extra.c4Mode);
- write(L"Experimental",L"RenderReveal",extra.renderReveal);write(L"Experimental",L"NativeAirWaypoints",extra.nativeAirWaypoints);write(L"Aircraft",L"ZWaypoints",extra.airWaypoints);write(L"Aircraft",L"WaypointMode",airpathpolicy::mode(extra.airWaypoints,extra.nativeAirWaypoints,extra.nativeAirNetwork));write(L"Aircraft",L"WaypointHoldKey",extra.airPathKey);write(L"Production",L"ReserveNext",extra.constructionQueue);write(L"Production",L"ReminderLines",extra.productionReminderMask);write(L"Display",L"EnemyMarkers",extra.enemyMarkers);write(L"Display",L"EnemySpecialEnabled",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialOnly",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialMode",extra.enemySpecialMode);write(L"Display",L"IdleAircraftIndicator",extra.idleAircraft);
+ write(L"Experimental",L"RenderReveal",extra.renderReveal);write(L"Rules",L"AircraftWaypoints",extra.nativeAirWaypoints);write(L"Experimental",L"NativeAirWaypoints",extra.nativeAirWaypoints);write(L"Aircraft",L"ZWaypoints",0);write(L"Aircraft",L"WaypointMode",extra.nativeAirWaypoints?2:0);write(L"Aircraft",L"WaypointHoldKey",0);write(L"Production",L"ReserveNext",extra.constructionQueue);write(L"Production",L"ReserveShowAvailableUnits",extra.constructionShowNativeUnits);write(L"Production",L"ReminderLines",extra.productionReminderMask);write(L"Display",L"EnemyMarkers",extra.enemyMarkers);write(L"Display",L"OwnMarkers",extra.ownMarkers);write(L"Display",L"EnemySpecialEnabled",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialOnly",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialMode",extra.enemySpecialMode);write(L"Display",L"IdleAircraftIndicator",extra.idleAircraft);
  write(L"Display",L"ParasiteMarker",extra.parasiteMarker);write(L"Display",L"CrateBuffMarkers",extra.crateBuffMarkers);
  write(L"Hotkeys",L"ExecuteAllMatches",extra.allHotkeys);write(L"Mouse",L"OverrideNative",extra.overrideNative);
  for(int i=0;i<pointerinput::MouseCount;++i)write(L"Mouse",pointerinput::mouseSetting(i),extra.mouseButtons[i]);
 
  write(L"AutoLoad",L"Logic",extra.loadMode);write(L"AutoLoad",L"RangeCells",extra.loadRadius);
- write(L"Cooperative",L"AircraftAllocationPolicy",extra.aircraftAllocationPolicy);write(L"Cooperative",L"AdvancedEnter",extra.enter);write(L"Cooperative",L"AircraftSpread",extra.air);write(L"Cooperative",L"EnterHoldKey",extra.enterKey);write(L"Cooperative",L"AirHoldKey1",extra.airKey1);write(L"Cooperative",L"AirHoldKey2",extra.airKey2);
- write(L"SpecialClick",L"DiskHoldKey",extra.diskKey);write(L"SpecialClick",L"SellHoldKey",extra.sellKey);
+ write(L"AutoLoad",L"SelectedVehiclePickup",extra.loadPickupSelected);
+ write(L"AutoLoad",L"VehiclesOnlyPickup",extra.loadPickupVehiclesOnly);
+ write(L"Cooperative",L"AircraftAllocationPolicy",extra.aircraftAllocationPolicy);write(L"Cooperative",L"AirDamageRadiusCells",extra.aircraftDamageRadiusCells);write(L"Cooperative",L"AirDamagePercent",extra.aircraftDamageCoveragePercent);write(L"Cooperative",L"AdvancedEnter",extra.enter);write(L"Cooperative",L"AircraftSpread",extra.air);write(L"Cooperative",L"EnterHoldKey",extra.enterKey);write(L"Cooperative",L"AirHoldKey1",extra.airKey1);write(L"Cooperative",L"AirHoldKey2",extra.airKey2);
+ write(L"SpecialClick",L"DiskHoldKey",extra.diskKey);write(L"SpecialClick",L"SellHoldKey",extra.sellKey);write(L"SpecialClick",L"SellVehicleHoldKey",extra.sellVehicleKey);write(L"SpecialClick",L"AttackMoveHoldKey",extra.attackMoveKey);
  write(L"SpecialClick",L"DiskPrimary",extra.disk);write(L"SpecialClick",L"SellDrained",extra.sellDrained);write(L"SpecialClick",L"SellVehicles",extra.sellVehicles);write(L"SpecialClick",L"SellEnemyBuildings",playertest::SellAvailable&&extra.sellEnemy);
  write(L"Experimental",L"PlayerCommandOptionsVersion",1);write(L"Experimental",L"EnemyBuildingSellOptInVersion",1);write(L"Experimental",L"ControlAll",playertest::Available&&extra.controlAll);write(L"Experimental",L"SwitchPlayerEnabled",0);
  write(L"Display",L"Frozen",extra.frozen);write(L"TypeSelection",L"VariantKey",extra.variantKey);
@@ -280,7 +294,10 @@ static void readTargetQuota(){ControlUpdate guard;auto id=quotaID();if(id.empty(
 static bool extraNumber(int control,int minimum,int maximum,int&out){BOOL ok;int n=GetDlgItemInt(ui,700+control,&ok,FALSE);if(!ok||n<minimum||n>maximum)return false;out=n;return true;}
 static bool readAdditionalControls(){
  AdditionalSettings next=extra;next.aircraftAllocationPolicy=std::clamp(int(SendMessageW(extraControls[AircraftPolicy],CB_GETCURSEL,0,0)),0,2);next.loadMode=SendMessageW(extraControls[LoadLogic],CB_GETCURSEL,0,0)==1?1:0;
- if(!extraNumber(LoadRadius,1,512,next.loadRadius)||!extraNumber(DefaultFirst,0,512,next.defaults.first)||!extraNumber(DefaultSecond,0,512,next.defaults.second)||!extraNumber(DefaultMaximum,0,512,next.defaults.maximum)){notify(L"请输入有效的范围（1–512）和受击数（0–512）。");return false;}
+ BOOL validRadius=FALSE,validPercent=FALSE;const int chosenRadius=GetDlgItemInt(ui,9794,&validRadius,FALSE),chosenPercent=GetDlgItemInt(ui,9795,&validPercent,FALSE);
+  if(!validRadius||!validPercent||chosenRadius<cooperative::MinDamageRadiusCells||chosenRadius>cooperative::MaxDamageRadiusCells||chosenPercent<cooperative::MinDamagePercent||chosenPercent>cooperative::MaxDamagePercent){notify(L"范围战车分配请输入 1–64 格和 1–500% 预计伤害。");return false;}
+  next.aircraftDamageRadiusCells=chosenRadius;next.aircraftDamageCoveragePercent=chosenPercent;
+  if(!extraNumber(LoadRadius,1,512,next.loadRadius)||!extraNumber(DefaultFirst,0,512,next.defaults.first)||!extraNumber(DefaultSecond,0,512,next.defaults.second)||!extraNumber(DefaultMaximum,0,512,next.defaults.maximum)){notify(L"请输入有效的范围（1–512）和受击数（0–512）。");return false;}
  auto binding=[](int preset,int custom){return presetKey(int(SendMessageW(extraControls[preset],CB_GETCURSEL,0,0)),uint32_t(SendMessageW(extraControls[custom],HKM_GETHOTKEY,0,0)));};
  next.enterKey=binding(EnterPreset,EnterCustom);next.airKey1=binding(AirPreset1,AirCustom1);next.airKey2=binding(AirPreset2,AirCustom2);
  if(!extra.allHotkeys&&keygesture::physical(next.airKey1)&&keygesture::normalize(next.airKey1,keygesture::Mode::Hold)==keygesture::normalize(next.airKey2,keygesture::Mode::Hold)){notify(L"飞机攻击的两个按键需要不同。");return false;}
@@ -294,7 +311,7 @@ static void fillExtraTypes(bool force=false){
  for(const auto&t:savedTypes.types){std::string id=t.id;if(!typecatalog::validId(id))continue;std::wstring label=(const wchar_t*)t.name;label+=L" ["+wide(id.c_str())+L"]";int row=int(SendMessageW(extraControls[QuotaType],CB_ADDSTRING,0,(LPARAM)label.c_str()));if(row<0)continue;quotaTypeIDs.push_back(id);if(id==keep)restore=row;}
  if(restore>=0)SendMessageW(extraControls[QuotaType],CB_SETCURSEL,restore,0);
 }
-static uint32_t additionalFlags(){uint32_t f=extra.frozen?Frozen:0;if(techMode)f|=UnsafeTech;if(extra.antiTheft)f|=AntiTheft;if(extra.constructionQueue)f|=ReserveConstruction;if(extra.nativeAirWaypoints&&!extra.airPathKey)f|=NativeAirWaypoints;else if(extra.airWaypoints||extra.nativeAirWaypoints)f|=AirWaypoints;if(extra.experimentalReveal)f|=ExperimentalReveal;if(extra.enter)f|=AdvancedEnter;if(extra.air)f|=AircraftSpread;if(extra.disk)f|=DiskPrimary;if(extra.sellDrained)f|=SellDrained;if(extra.sellVehicles)f|=SellVehicles;if(playertest::SellAvailable&&extra.sellEnemy)f|=SellEnemy;return f;}
+static uint32_t additionalFlags(){uint32_t f=extra.frozen?Frozen:0;if(techMode)f|=UnsafeTech;if(extra.antiTheft)f|=AntiTheft;if(extra.constructionQueue)f|=ReserveConstruction;if(extra.nativeAirWaypoints)f|=NativeAirWaypoints;if(extra.experimentalReveal)f|=ExperimentalReveal;if(extra.enter)f|=AdvancedEnter;if(extra.air)f|=AircraftSpread;if(extra.disk)f|=DiskPrimary;if(extra.sellDrained)f|=SellDrained;if(extra.sellVehicles)f|=SellVehicles;if(playertest::SellAvailable&&extra.sellEnemy)f|=SellEnemy;return f;}
 static void syncRefreshRate(){extra.scrollRefreshMode=0;if(!shared)return;
  shared->scrollRefreshHz=0;shared->scrollRefreshMode=0;
 }
@@ -306,6 +323,7 @@ static void syncAdditional(){
  shared->viewZoomPercent=extra.viewZoomEnabled?uint32_t(extra.viewZoomPercent):100;
  shared->smallMapClamp=extra.smallMapClamp;
  shared->singlePlayerFPS=uint32_t(extra.singlePlayerFPS);
+ shared->offlineToolMask=(extra.offlineWrench?1u:0u)|(extra.offlineVehicleSell?2u:0u);
  shared->keepInputUnlocked=extra.keepInputUnlocked;shared->blockTriggerCamera=extra.blockTriggerCamera;
  shared->bombBoardRangeCells=uint32_t(std::clamp(extra.bombBoardRangeCells,1,64));shared->bombBoardEnabled=extra.bombBoardEnabled;
  shared->minerDefenseRangeCells=uint32_t(std::clamp(extra.minerDefenseRangeCells,0,30));shared->minerDefenseEnabled=extra.minerDefenseEnabled;
@@ -317,14 +335,15 @@ static void syncAdditional(){
  shared->superweaponGrant=extra.superweaponGrant;
  shared->techProductionCompatibility=extra.techProductionCompatibility;
  shared->buildTimeTooltip=buildTimeTooltipEnabled;shared->placementImplementation=extra.placementImplementation;shared->techEnhance=extra.techEnhance;shared->techEnhanceImplementation=uint32_t(extra.techEnhanceImplementation);shared->techEnhanceCompareLevel=extra.techEnhanceCompareLevel;
- shared->nativeAirNetwork=extra.nativeAirNetwork;
+ shared->nativeAirNetwork=0; // Rule submits planning events; never requests aircraft patches.
  shared->crcMapShadow=extra.crcMapShadow;
  shared->networkHousePreserve=extra.networkHouseRequested();shared->nativeSellCursor=extra.nativeSellCursor;
- shared->nativeMegaGateway=extra.nativeMegaGateway;shared->privateOutMode=extra.privateOutMode;
+ // Do not publish a command-interception request, even from stale UI settings.
+ shared->nativeMegaGateway=0;shared->privateOutMode=0;
  shared->nativeCombatQueries=extra.nativeCombatQueries;
  shared->controlCommandOwner=extra.commandOwnerRequested();
  InterlockedIncrement(&shared->formationPolicySeq);shared->formationPolicy.enabled=extra.formationEnabled;shared->formationPolicy.hold=extra.formationHold;shared->formationPolicy.mouse=extra.formationMouse;memcpy(shared->formationPolicy.keys,extra.formationKeys,sizeof extra.formationKeys);MemoryBarrier();InterlockedIncrement(&shared->formationPolicySeq);
- shared->missileReserve=extra.missileDefense&&extra.missileReserve;shared->lowDamageFilter=extra.lowDamageFilter;shared->lowDamageNetwork=extra.lowDamageFilter&&extra.lowDamageNetwork;syncRefreshRate();shared->magnetronDrop=extra.magnetronDrop;shared->dodgeEnabled=extra.dodgeEnabled;shared->dodgeMode=extra.dodgeMode;shared->burstEnabled=shared->burstHoldEnabled=shared->burstHeld=0;shared->missileScope=extra.missileScope;shared->missileAllocation=extra.missileAllocation;shared->magnetronGlobal=extra.magnetronGlobal;shared->missileEnabled=extra.missileDefense;shared->missileScanHz=extra.missileScanHz;shared->controlAll=extra.controlRequest();shared->switchPlayerEnabled=extra.switchPlayerEnabled;shared->computeRequested=compute::Fixed;shared->advancedScanHz=advancedScanHz;shared->advancedPriority=advancedTargetPriority;shared->c4Test=featureavailability::InfantryForcedEntry&&extra.c4Test;shared->renderReveal=extra.renderReveal;shared->loadMode=extra.loadMode;shared->loadRadius=extra.loadRadius;shared->enterKey=extra.enterKey;shared->airKey1=extra.airKey1;shared->airKey2=extra.airKey2;shared->aircraftAllocationPolicy=extra.aircraftAllocationPolicy;
+ shared->missileReserve=extra.missileDefense&&extra.missileReserve;shared->lowDamageFilter=extra.lowDamageFilter;shared->lowDamageNetwork=extra.lowDamageFilter&&extra.lowDamageNetwork;syncRefreshRate();shared->magnetronDrop=extra.magnetronDrop;shared->dodgeEnabled=extra.dodgeEnabled;shared->dodgeMode=extra.dodgeMode;shared->burstEnabled=shared->burstHoldEnabled=shared->burstHeld=0;shared->missileScope=extra.missileScope;shared->missileAllocation=extra.missileAllocation;shared->magnetronGlobal=extra.magnetronGlobal;shared->missileEnabled=extra.missileDefense;shared->missileScanHz=extra.missileScanHz;shared->controlAll=extra.controlRequest();shared->switchPlayerEnabled=extra.switchPlayerEnabled;shared->computeRequested=compute::Fixed;shared->advancedScanHz=advancedScanHz;shared->advancedPriority=advancedTargetPriority;shared->c4Test=featureavailability::InfantryForcedEntry&&extra.c4Test;shared->renderReveal=extra.renderReveal;shared->loadMode=extra.loadMode;shared->loadRadius=extra.loadRadius;shared->enterKey=extra.enterKey;shared->airKey1=extra.airKey1;shared->airKey2=extra.airKey2;shared->aircraftAllocationPolicy=extra.aircraftAllocationPolicy;shared->aircraftDamageRadiusCells=uint32_t(extra.aircraftDamageRadiusCells);shared->aircraftDamageCoveragePercent=uint32_t(extra.aircraftDamageCoveragePercent);
  static uint32_t publishedSettings=~0u;
  if(!shared->quotaConfigSeq||publishedSettings!=settingsRevision){publishedSettings=settingsRevision;
   InterlockedIncrement(&shared->quotaConfigSeq);auto&c=shared->quotaConfig;c.defaults=extra.defaults;c.count=0;
@@ -348,10 +367,9 @@ static void serviceCooperative(){
    if(i<size_t(std::max(0,shared->cooperativeProcessed)))processedCooperative.push_back(submittedCooperative[i]);
   }
   if(cooperative::damageMode(cooperativePending.mode))retryCooperative=(shared->cooperativeResult==-7||(shared->cooperativeResult==1&&shared->cooperativeRejected>0))&&
-   cooperative::retrySourcePool(cooperativePending,cooperativeSourcePool,processedCooperative)&&freshness::intentAlive(cooperativePending.tick,now);
+   cooperative::retrySourcePool(cooperativePending,cooperativeSourcePool,processedCooperative);
   else retryCooperative=shared->cooperativeResult==-7&&
-   cooperative::retryRemaining(cooperativePending,submittedCooperative.data(),int(submittedCooperative.size()),shared->cooperativeProcessed)&&
-   freshness::intentAlive(cooperativePending.tick,now);
+   cooperative::retryRemaining(cooperativePending,submittedCooperative.data(),int(submittedCooperative.size()),shared->cooperativeProcessed);
   submittedCooperative.clear();
   if(!retryCooperative)notify(L"协同指令本批已提交 "+std::to_wstring(shared->cooperativeAccepted)+L" 个"+(shared->cooperativeRejected?L"；失效或已被手动接管 "+std::to_wstring(shared->cooperativeRejected)+L" 个。":L"。"));
  }
@@ -364,23 +382,33 @@ static void serviceCooperative(){
  bool retry=retryCooperative&&request.serial==cooperativePending.serial&&request.match==cooperativePending.match;
  if(retry)request=cooperativePending;else {retryCooperative=false;acceptedCooperative.clear();processedCooperative.clear();cooperativeSourcePool=request;}
  if(!cooperative::valid(request)||(!retry&&request.serial==cooperativeDelivered)||request.match!=snap.match||DWORD(now-request.tick)<8)return;
- if(!freshness::intentAlive(request.tick,now)){
+ if(!retry&&!freshness::intentAlive(request.tick,now)){
   cooperativeDelivered=request.serial;retryCooperative=false;notify(L"协同请求已超时，请重新下令。");return;
  }
+ // Do not allocate from a partial prefix of a pointer cohort that is still
+ // being admitted/retried by Runtime.
+ if(shared->pointer.request!=shared->pointer.ack)return;
+ if(request.pointerRequest!=shared->pointer.request){cooperativeDelivered=request.serial;retryCooperative=false;return;}
  // Read the immutable game-thread frame capture; never independently scan
  // another game frame from the host/UI while preparing this command.
  shared->cooperativeFrameWanted=request.serial;
  const long batch=shared->computeFrameSeq;if(batch&1)return;
  static auto captured=std::make_unique<cooperative::FrameInput>();MemoryBarrier();
  if(!cooperative::copyFrame(*captured,shared->cooperativeInputFrame))return;MemoryBarrier();
- if(batch!=shared->computeFrameSeq||captured->request.serial!=request.serial||captured->match!=uint32_t(snap.match)||captured->frame!=shared->computeFrame){wakeGame();return;}
- const DWORD acquired=captured->tick;const int frameBefore=captured->frame;
+ if(batch!=shared->computeFrameSeq||captured->request.serial!=request.serial||captured->match!=uint32_t(snap.match)||captured->match!=shared->computeFrameMatch||captured->frame>shared->computeFrame){wakeGame();return;}
+ const DWORD acquired=captured->tick;const int frameBefore=captured->frame;const bool candidate=frameBefore<shared->computeFrame;
+ // A missing execution proof asks for a newer observation. Do not
+ // spend another trip through the same already-unresolved plan.
+ if(retry&&shared->cooperativeResult==-7&&(frameBefore<shared->cooperativeFrame||
+    (frameBefore==shared->cooperativeFrame&&acquired==shared->cooperativeTick))){wakeGame();return;}
  if(!freshness::valid(captured->match,snap.match,acquired,frameBefore,now,shared->computeFrame,freshness::Cooperative)){wakeGame();return;}
  auto input=cooperative::unpack(*captured);cooperative::restrictSources(input,request);
  if(retry)cooperative::reserveAccepted(input,acceptedCooperative);
  auto assignments=cooperative::allocate(input);
  if(!freshness::valid(request.match,shared->computeFrameMatch,acquired,frameBefore,GetTickCount(),shared->computeFrame,freshness::Cooperative)||
-    !freshness::intentAlive(request.tick,GetTickCount())||shared->cooperativeRequest.serial!=request.serial||shared->cooperativeSeq!=seq){wakeGame();return;}
+    (!retry&&!freshness::intentAlive(request.tick,GetTickCount()))||shared->cooperativeRequest.serial!=request.serial||shared->cooperativeRequest.pointerRequest!=request.pointerRequest||shared->pointer.request!=request.pointerRequest||shared->pointer.ack!=request.pointerRequest||shared->cooperativeSeq!=seq){wakeGame();return;}
+ // An older sample can propose a target, but cannot prove there are none now.
+ if(candidate&&assignments.empty()){wakeGame();return;}
  shared->cooperativeFrameWanted=0;
  cooperativeDelivered=request.serial;retryCooperative=false;
  if(assignments.empty()){notify(cooperative::damageMode(request.mode)?L"预计伤害已足额，或没有有效的可分配目标。":L"屏幕内没有可分配的同类空位或有效敌方目标。");return;}

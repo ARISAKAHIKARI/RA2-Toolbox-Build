@@ -2,6 +2,7 @@
 // Memory/native seams are synthetic; no original game or Windows is executed.
 #include "protocol.h"
 #include "object_index.h"
+#include "autoload.h"
 #include "ore_queue.h"
 #include "native_orders.h"
 #include "unload_followup_state.h"
@@ -9,6 +10,7 @@
 #include "unit_task_arbiter.h"
 #include "execution_proof.h"
 #include "../../shared/source/world_frame.h"
+#include "../../shared/source/world_frame_capture.h"
 #include "../../shared/source/world_frame_command_index.h"
 #include "../../shared/source/runtime_fault.h"
 #include "../../external_reader/source/cooperative_reader.h"
@@ -31,39 +33,86 @@ static bool fault=false,externalInputFrame=true;static DWORD clockNow=1000;
 static uint64_t readRequests=0;
 static unsigned leaseChecks=0;static bool leaseAllowed=true;
 static unsigned nativeCalls=0,hostNotifies=0,submissions=0,liveReads=0,liveRosterReads=0,missingLiveReads=0;
+static unsigned liveTechnoItemReads=0;
+static unsigned liveMapHeaderReads=0;
 static bool denyLivePage=false;static uint32_t missingPage=0,nextAddress=0x100000;static int enterResult=3;
 static std::vector<uint8_t> memory(0xC00000);
 static std::function<void()> nativeMutation;
 static std::map<uint32_t,int> airOverride;
 static std::set<uint64_t> forbiddenEnter;
 static std::vector<std::pair<uint32_t,uint32_t>> assignments;
+static std::vector<std::pair<uint32_t,uint32_t>> pickupMoves,boardingOrders;
+static bool usePickupSubmit=false,moveBlocked=false;
+static constexpr uint32_t PickupWalkMethod=0x601000,PickupMapCells=0x400000;
 static worldframe::Snapshot worldFrame;
+static worldframe::Snapshot worldFrameCandidate;
+static bool worldFrameCandidateAvailable=false;
+static const worldframe::Snapshot*sampleWorldSource=nullptr;
+static uint32_t sampleScopeTick=0;
+static bool observationalFrameReady(){
+ return worldFrameCandidateAvailable&&worldFrameCandidate.sealed()&&
+        worldFrameCandidate.key.match==match&&worldFrameCandidate.key.frame<=snap.frame;
+}
+static uint32_t GetTickCount(){return clockNow;}
+// This fixture seals raw synthetic bytes, then builds the same worker-owned
+// CommandRoster used by production before exposing the immutable index.
+static worldframe::CaptureScratch worldFrameCaptureScratch;
 static bool worldFrameReady=false,sampleReadComplete=true;
 static unsigned sampleReadDepth=0;
 static std::array<uint64_t,8192> runtimeDemandBits{};
 static std::vector<uint32_t> runtimeWorldDemands;
+static bool runtimeDemandOverflow=false,runtimeDemandBufferPrepared=false;
 static uint32_t runtimeDemandRevision=1;
-struct CommandWorkerFixture {static bool enabled(){return false;}};static CommandWorkerFixture worldFrameCommandWorker;
+struct CommandWorkerFixture {bool active=true;bool enabled()const{return active;}};static CommandWorkerFixture worldFrameCommandWorker;
 static worldframe::CommandRoster worldFrameCommandRoster;
-static bool commandRosterReady(){return false;}
+// The fixture models the canonical worker as already completed for each
+// sealed synthetic frame. Observation-only candidates remain a separate type
+// and are never treated as current command authority.
+static worldframe::CommandRoster worldFrameCandidateRoster;
+static uint32_t worldFrameCandidateVersion=0;
+static bool candidateReadyForCooperative=false;
+static bool candidateRosterReady(){return candidateReadyForCooperative;}
+static bool candidateEntryCohortReady(){return candidateRosterReady()&&worldFrameCandidateRoster.count>0&&worldFrameCandidateRoster.count<=64;}
+static bool verifyCandidateID(uint32_t id,uint32_t pointer){
+ if(sampleReadDepth)return worldFrameCandidateRoster.objects->byId(id)==pointer;
+ uint32_t liveID=0;std::memcpy(&liveID,memory.data()+pointer+0x10,4);return liveID==id;
+}
+static bool verifyCandidatePointer(uint32_t pointer){
+ uint32_t id=0;
+ if(sampleReadDepth)return worldFrameCandidateRoster.objects->contains(pointer);
+ std::memcpy(&id,memory.data()+pointer+0x10,4);return worldFrameCandidateRoster.objects->byId(id)==pointer;
+}
+static bool commandRosterReady();
 #include "sample_scope_production.h"
 static bool liveRead(uint32_t at,void*out,size_t n){
- ++liveReads;if(at==0xA8EC78||(at>=0x800000&&at<0x810000))++liveRosterReads;
+ ++liveReads;if(at==0x87F7E8+316||at==0x87F7E8+320)++liveMapHeaderReads;
+ if(at==0xA8EC78||(at>=0x800000&&at<0x810000))++liveRosterReads;
+ if(at>=0x800000&&at<0x810000)++liveTechnoItemReads;
  if(missingPage&&at<missingPage+4096&&uint64_t(at)+n>missingPage){++missingLiveReads;if(denyLivePage)return false;}
  if(at<0x10000||uint64_t(at)+n>memory.size())return false;
  std::memcpy(out,memory.data()+at,n);return true;
 }
+static bool readLiveWorld(uint32_t at,void*out,size_t n){return liveRead(at,out,n);}
 static bool read(uint32_t at,void*out,size_t n){++readRequests;return sampleReadDepth?readWorldSample(at,out,n):liveRead(at,out,n);}
+static bool readNativeFields(uint32_t at,void*out,size_t n){return read(at,out,n);}
 template<class T>static T get(uint32_t at){T value{};read(at,&value,sizeof value);return value;}
 template<class T>static void set(uint32_t at,T value){assert(uint64_t(at)+sizeof value<=memory.size());std::memcpy(memory.data()+at,&value,sizeof value);}
 static uint32_t alloc(){const uint32_t out=nextAddress;nextAddress+=0x2000;assert(nextAddress<0x400000);return out;}
 struct Vec {uint32_t vt,items;int capacity;uint32_t flags;int count,step;};
 static Vec vec(uint32_t at,int limit=16384){Vec v{};if(!read(at,&v,sizeof v)||v.count<0||v.count>limit||v.count>v.capacity||v.items<0x10000)return {};return v;}
 static uint32_t item(Vec v,int n){return n>=0&&n<v.count?get<uint32_t>(v.items+uint32_t(n)*4):0;}
-#include "tactical_frame_read.h"
 static ObjectIndexView worldObjects;static ManualVersions manualVersions;
+static NativeRosterDirectory nativeRosterDirectory;
+static loading::ObservationTypeValues<int> nativeBoardingCapacities;
+static loading::ObservationTypeValues<double> nativePassengerSizes,nativePassengerLimits;
 static int kind(uint32_t p){const uint32_t vt=get<uint32_t>(p);return vt==0x7F5C70?2:vt==0x7EB058?1:vt==0x7E3EBC?3:vt==0x7E22A4?0:-1;}
 static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4)):0;}
+// Techno views use the real Runtime adapter. Passenger-only tests use their
+// own fixtures with an independent InfantryClass array.
+#include "native_roster_production.h"
+#define ASSIST_NATIVE_ROSTER_VIEW_AVAILABLE
+static NativePassengerView nativePassengerView(const Vec&,bool=false){return {};}
+#include "tactical_frame_read.h"
 static bool live(uint32_t p){return p>=0x10000&&get<int>(p+0x6C)>0&&get<bool>(p+0x74)&&!get<bool>(p+0x81)&&get<bool>(p+0x90);}
 static bool own(uint32_t p,uint32_t h){return live(p)&&get<uint32_t>(p+0x21C)==h;}
 static uint32_t worldByID(uint32_t id){uint32_t p=worldObjects.byId(id),actual=0;return p&&read(p+0x10,&actual,4)&&actual==id?p:0;}
@@ -82,7 +131,7 @@ static bool featureTypeAllowed(featuretypes::Feature,uint32_t type){return type>
 static bool featureObjectAllowed(featuretypes::Feature f,uint32_t p){return p&&featureTypeAllowed(f,typeOf(p,kind(p)));}
 static bool stickyOwns(uint32_t){return false;}static bool formationOwns(uint32_t){return false;}static bool burstOwns(uint32_t){return false;}
 static bool minerDefensePending(){return false;}static bool minerDefenseMiner(uint32_t);static bool minerDefenseType(uint32_t,int){return false;}static bool minerDefenseOwns(uint32_t){return false;}static bool minerDefenseThreat(uint32_t,uint32_t,bool){return false;}
-static bool antiTheftBuilding(uint32_t){return false;}static bool antiTheftThreat(uint32_t,uint32_t){return false;}
+static bool antiTheftBuilding(uint32_t,bool=false){return false;}static bool antiTheftThreat(uint32_t,uint32_t){return false;}
 struct NativeOrder {uint32_t id=0,cell=0,token=0,mode=0;bool global=false;uint32_t pointer=0;};
 static NativeOrder nativeOrders[128];static int nativeCount=0;
 static int orderIndex(uint32_t p){for(int n=0;n<nativeCount;++n)if(nativeOrders[n].pointer==p)return n;return -1;}
@@ -94,14 +143,24 @@ static DWORD sampleClock(Shared*){return clockNow;}
 static void MemoryBarrier(){}
 template<class T>static void InterlockedIncrement(volatile T*p){assert(!sampleReadDepth);++*p;}
 static void notifyHost(){assert(!sampleReadDepth);++hostNotifies;}
-static void nativeBoundary(){assert(!sampleReadDepth);++nativeCalls;if(nativeMutation){auto mutation=std::move(nativeMutation);nativeMutation={};mutation();}}
-template<class R,class...Args>static R call(uint32_t,uint32_t,Args...){nativeBoundary();return R(1);}
+static void nativeBoundary(){assert(!sampleReadDepth);nativeRosterDirectory.invalidateObservation();++nativeCalls;if(nativeMutation){auto mutation=std::move(nativeMutation);nativeMutation={};mutation();}}
+template<class R,class...Args>static R call(uint32_t address,uint32_t,Args...){nativeBoundary();return R(address!=PickupWalkMethod);}
+static bool nativeExecutableRange(uint32_t address,unsigned){return address==PickupWalkMethod||address==0x578460||address==0x5F5F00;}
+// This fixture has no per-unit mode overrides. Preserve its global settings
+// and the real production collector, including the native-call boundary.
+static uint32_t modeFlags(){return sh->flags;}
+static bool modeDropDemand(){return sh->magnetronDrop!=0;}
+static bool effectiveMagnetronDrop(uint32_t){return modeDropDemand();}
+static bool nativeDependencyReady(uint32_t address){assert(!sampleReadDepth);return address==0x578080;}
 static bool rawMagnetronDrop(uint32_t p,uint32_t q,uint32_t){nativeBoundary();return p&&q;}
 namespace gameentry {enum class Client{Assist};static bool active(Client){++leaseChecks;return leaseAllowed;}}
 static runtimefault::Context faultContext;
 struct FaultPhase {runtimefault::Context previous=faultContext;FaultPhase(unsigned phase,unsigned source=0,unsigned target=0){faultContext={phase,source,target};}~FaultPhase(){faultContext=previous;}};
+static uint32_t failedEnterActor=0;
 extern "C" int GuardedEnterAction(unsigned,unsigned p,unsigned target,unsigned*out){
- if(!leaseAllowed)std::abort();nativeBoundary();const uint64_t key=(uint64_t(get<uint32_t>(p+0x10))<<32)|get<uint32_t>(target+0x10);
+ if(!leaseAllowed)std::abort();nativeBoundary();
+ if(failedEnterActor&&get<uint32_t>(p+0x10)==failedEnterActor)return 0;
+ const uint64_t key=(uint64_t(get<uint32_t>(p+0x10))<<32)|get<uint32_t>(target+0x10);
  *out=live(p)&&live(target)&&!forbiddenEnter.count(key)?unsigned(enterResult):0;return 1;
 }
 extern "C" int GuardedObjectAir(unsigned p,int*out){nativeBoundary();auto found=airOverride.find(p);*out=found==airOverride.end()?(kind(p)==0||get<bool>(p+0x134)):found->second;return 1;}
@@ -112,26 +171,78 @@ static bool loadInterfaces(){assert(!sampleReadDepth);return interfacesReady;}
 enum class EventLane {Boarding};
 static int recurringBudget(EventLane){return 4;}
 static bool outgoingRoom(){return true;}
-static bool enterEvent(uint32_t,uint32_t,uint32_t,const executionproof::Ticket&,uint32_t*ticket){++loadingResends;if(ticket)*ticket=1234;return true;}
+static int planningRoom(int){return 64;}
+static bool nativeReady(){return true;}
+static int cooperativeSubmitted=0;
+static uint32_t cooperativeUnreadable=0;
+static int admitCooperative(const cooperative::Assignment&o,int,uint32_t house,int,DWORD now,const executionproof::Ticket*proof,bool=false){
+ assert(!sampleReadDepth&&proof&&proof->actor.id==o.id&&proof->target.id==o.target);
+ if(o.id==cooperativeUnreadable)return -2;
+ const auto result=executionproof::verify(*proof,{match,house,now},
+   [](uint32_t id){return worldByID(id);},
+   [](uint32_t id){return manualVersions.get(id);},
+   [](uint32_t p,uint32_t h){return get<uint32_t>(p+0x21C)==h;});
+ if(result!=executionproof::Failure::None)return -1;
+ ++cooperativeSubmitted;return 1;
+}
+static int loadingSubmitResult=1;
+static bool loadingCandidatePath=false,candidateCapacityReady=false;
+static uint32_t onlyCandidateActor=0;
+static unsigned candidateCapacityChecks=0;
+static bool candidateLoadAdmission(uint32_t,uint32_t,uint32_t id,uint32_t,int){
+ assert(!sampleReadDepth);++candidateCapacityChecks;
+ return candidateCapacityReady&&(!onlyCandidateActor||onlyCandidateActor==id);
+}
+static bool enterEvent(uint32_t,uint32_t id,uint32_t carrier,const executionproof::Ticket&,uint32_t*ticket){
+ ++loadingResends;if(ticket)*ticket=1234;if(usePickupSubmit)boardingOrders.emplace_back(id,carrier);return true;
+}
+static bool submitProvenMission(uint32_t house,uint32_t id,int mission,uint32_t target,uint32_t cell,int tag,
+ taskarbiter::Owner owner,const executionproof::Ticket&proof){
+ assert(!sampleReadDepth&&mission==2&&!target&&tag==11&&owner==taskarbiter::Owner::AutoLoad);
+ assert(executionproof::verify(proof,{match,house,clockNow},worldByID,
+   [](uint32_t uid){return manualVersions.get(uid);},own)==executionproof::Failure::None);
+ if(moveBlocked)return false;
+ pickupMoves.emplace_back(id,cell);return true;
+}
+static void cancelUnloadPassenger(uint32_t){}
 static loading::Ledger<> loadLedger;
+// This fixture intentionally isolates AutoLoad sampling; cooperative pending
+// capacity is exercised separately against source-extracted production code.
+static bool cooperativePendingActor(uint32_t){return false;}
+static void cooperativePendingSlotsBatch(const loading::Vehicle*,int count,int*out){std::fill_n(out,count,0);}
+static void cooperativePendingActors(std::unordered_set<uint32_t>&){}
 static repairdelivery::Pending<> pendingRepairs;
-static compute::FrameHistory<compute::RepairInput> repairFrames;
-static uint32_t repairIDs[8192],repairTaskSeen;static int repairCount,repairAt,repairDone;
+static repairdelivery::Source repairOrders[8192];static uint32_t repairTaskSeen;static int repairCount,repairAt,repairCursor;
 static bool repairCalculationPending;static DWORD repairCalculationStarted;
 static void finishLoadingReservation(const loading::Reservation&,uint32_t,int,bool boarded){assert(!sampleReadDepth);++loadingFinished;if(boarded)++loadingBoarded;}
-static int submitLoading(uint32_t,const loading::Infantry*soldiers,int ns,const loading::Vehicle*vehicles,int nv,const int*assignment,const uint32_t*tokens){
+static int submitLoadingForPickup(uint32_t,const loading::Infantry*,int,const loading::Vehicle*,int,const int*,const uint32_t*,bool);
+static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,const loading::Vehicle*vehicles,int nv,const int*assignment,const uint32_t*tokens,bool candidateOnly=false){
+ if(usePickupSubmit)return submitLoadingForPickup(house,soldiers,ns,vehicles,nv,assignment,tokens,candidateOnly);
+ loadingCandidatePath=candidateOnly;
+ if(loadingSubmitResult==-30)return -30;
  assert(!sampleReadDepth);++submissions;assignments.clear();
  for(int n=0;n<ns;++n){const int target=assignment[n];if(target>=0&&target<nv&&worldByID(soldiers[n].id)==soldiers[n].object&&manualVersions.get(soldiers[n].id)==tokens[n])assignments.emplace_back(soldiers[n].id,vehicles[target].id);}
  return 1;
 }
 static int indexedFrame=-1,indexedCount=-1,globalVehicleCandidateCount=0;
 static uint32_t indexedItems=0,indexedVehicleHouse=0,globalVehicleCandidates[16384]{};static bool indexedGlobalVehicles=false;
+static bool commandRosterReady(){
+ if(runtimeDirectActions)return indexedFrame==snap.frame&&indexedCount>=0&&indexedVehicleHouse==lastHouse&&indexedGlobalVehicles==bool(sh&&sh->magnetronGlobal);
+ return worldFrameReady&&worldFrameCommandWorker.enabled()&&
+        worldFrameCommandRoster.current(worldFrame.key)&&
+        worldFrame.key.match==match&&worldFrame.key.frame==snap.frame&&
+        worldFrame.key.house==lastHouse&&
+        worldFrameCommandRoster.global==bool(sh&&sh->magnetronGlobal);
+}
 static void minerDefenseReindexManual(ManualVersions&){}
 #include "tactical_frame_production.h"
 static void cancelDodge(uint32_t id){for(int i=0;i<dodgeCount;++i)if(dodgeJobs[i].id==id){dodgeJobs[i]=dodgeJobs[--dodgeCount];++dodgeCancelled;return;}}
 static void recordReceipt(const gateway::Receipt&){++dodgeObserved;}
 #include "fixtures/tactical_frame/missile_edge_pre1513.h"
 static compute::FrameHistory<compute::LoadInput>legacyLoadFrames;
+static DWORD loadCalculationStarted; // Used only by the frozen pre-migration controls.
+static bool captureLoadSelection(const compute::LoadInput*legacy){assert(!legacy);return captureLoadSelection();}
+static bool collectLoadFacts(uint32_t house,int frame){return collectLoadFacts(house,frame,false);}
 #define loadFrames legacyLoadFrames
 #include "fixtures/tactical_frame/autoload_before.h"
 #include "fixtures/tactical_frame/autoload_pre1513.h"
@@ -147,23 +258,33 @@ static uint32_t object(uint32_t type,int k,uint32_t id,uint32_t owner=0x20000,in
 }
 static uint32_t makeWeapon(uint32_t type,bool air=true,bool ground=true){uint32_t w=alloc(),projectile=alloc(),warhead=alloc();set<uint32_t>(type+0x898,w);set<int>(w+0xB4,4096);set<int>(w+0xA4,40);set<uint32_t>(w+0xA0,projectile);set<uint32_t>(w+0xAC,warhead);set<bool>(projectile+0x2A4,air);set<bool>(projectile+0x2A5,ground);for(int n=0;n<11;++n)set<double>(warhead+0xA0+n*8,1.);return w;}
 static void seal(uint32_t omit=0,bool knownFailure=false){
- check(!sampleReadDepth,"scope leaked into next capture");worldFrameReady=false;worldframe::Key key{};key.match=match;key.frame=snap.frame;key.house=lastHouse;worldFrame.reset(key);
+ check(!sampleReadDepth,"scope leaked into next capture");worldFrameReady=false;
+ worldObjects.unbind();worldObjects.clear();worldFrameCommandRoster.invalidate();
+ indexedFrame=indexedCount=-1;indexedItems=0;globalVehicleCandidateCount=0;
+ indexedGlobalVehicles=false;indexedVehicleHouse=0;
+ worldframe::Key key{};key.match=match;key.frame=snap.frame;key.house=lastHouse;key.tick=clockNow;worldFrame.reset(key);
  runtimeWorldDemands.clear();runtimeDemandBits.fill(0);missingPage=omit&~4095u;
  for(uint32_t page=0x10000;page<memory.size();page+=4096){if(page==missingPage&&!knownFailure)continue;
   auto acquire=[&](uint32_t at,void*out,size_t n){if(missingPage&&at<missingPage+4096&&uint64_t(at)+n>missingPage)return false;return liveRead(at,out,n);};
   worldFrame.prefetch(acquire,page,4096);
  }
- check(worldFrame.seal(),"seal failed");worldFrameReady=true;liveReads=liveRosterReads=missingLiveReads=0;
+ check(worldFrame.seal(),"seal failed");
+ worldFrameReady=worldFrameCommandRoster.build(worldFrame,bool(sh&&sh->magnetronGlobal),worldFrameCaptureScratch.list);
+ if(worldFrameReady)check(refreshWorldIndex(snap.frame),"worker roster failed to bind");
+ liveReads=liveRosterReads=missingLiveReads=0;
 }
 static void advance(uint32_t omit=0,bool failure=false){++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);seal(omit,failure);}
 static void reset(){
  check(!sampleReadDepth,"scope leaked between tests");memory.assign(memory.size(),0);::new(static_cast<void*>(sh)) Shared{};std::memset(&snap,0,sizeof snap);
- leaseChecks=0;leaseAllowed=true;worldObjects.clear();manualVersions.clear();actorLeaseArbiter.clear();loadLedger.clear();nextAddress=0x100000;lastHouse=0x20000;++match;clockNow=1000;snap.status=snap.commandStatus=1;snap.frame=100;snap.session=3;snap.match=match;
- worldFrameReady=false;nativeCalls=hostNotifies=submissions=liveReads=liveRosterReads=0;missingPage=missingLiveReads=0;denyLivePage=false;nativeMutation={};airOverride.clear();forbiddenEnter.clear();assignments.clear();enterResult=3;nativeCount=dodgeCount=missileHoldCount=0;oreConfig={};oreConfigRevision=0;fault=false;
- loadCalculationPending=loadCaptureWaiting=loadAckPending=false;loadSelectionCount=0;loadCarrierSelectionCount=-1;loadFrames.clear();loadTaskSeen=0;
+ nativeRosterDirectory.invalidate();worldFrameCommandWorker.active=true;liveTechnoItemReads=0;
+ leaseChecks=0;leaseAllowed=true;worldObjects.unbind();worldObjects.clear();worldFrameCommandRoster.invalidate();worldFrameCandidateRoster.invalidate();worldFrameCandidateAvailable=false;indexedFrame=indexedCount=-1;indexedItems=0;globalVehicleCandidateCount=0;indexedGlobalVehicles=false;indexedVehicleHouse=0;manualVersions.clear();actorLeaseArbiter.clear();loadLedger.clear();nextAddress=0x100000;lastHouse=0x20000;++match;clockNow=1000;snap.status=snap.commandStatus=1;snap.frame=100;snap.session=3;snap.match=match;
+ worldFrameReady=false;worldFrameCaptureScratch.reset();nativeCalls=hostNotifies=submissions=liveReads=liveRosterReads=0;missingPage=missingLiveReads=0;denyLivePage=false;nativeMutation={};airOverride.clear();forbiddenEnter.clear();assignments.clear();enterResult=3;nativeCount=dodgeCount=missileHoldCount=0;oreConfig={};oreConfigRevision=0;fault=false;
+ loadCalculationPending=loadCaptureWaiting=loadVehicleOnly=false;loadPickupOptions=0;candidateReadyForCooperative=false;
+ loadSelectionCount=loadFactCount=loadPickupCount=0;loadFrames.clear();loadTaskSeen=0;
+ usePickupSubmit=moveBlocked=false;failedEnterActor=0;pickupMoves.clear();boardingOrders.clear();
  missileSendCount=missileManualCount=missileMotionCursor=missileSourceCursor=missileTargetCursor=missileManagedCursor=0;for(auto&m:missileMotion)m={};
  dodgeThreatCount=dodgeCursor=dodgeJobCursor=0;unloadSampleTargetFrame=-1;unloadSampleTargetCount=0;planningFrame=-1;planningWorld.count=planningWorld.intentCount=0;planningSerial=inputSerial=0;std::memset(weaponCache,0,sizeof weaponCache);oreHarvestReset();harvestEvents=0;
- repairFrames.clear();pendingRepairs.clear();repairCount=repairAt=repairDone=0;repairTaskSeen=repairCalculationStarted=0;repairCalculationPending=false;
+ repairFrames.clear();pendingRepairs.clear();repairCount=repairAt=repairCursor=0;repairTaskSeen=repairCalculationStarted=0;repairCalculationPending=false;
  minerDefenseLinkedRefinery.clear();minerDefenseRefineryCount=0;minerDefenseRefineryIncomplete=false;
  set<uint32_t>(0xA83D4C,lastHouse);set<uint32_t>(lastHouse+0x10,101);set<uint32_t>(lastHouse+0x34,0x40000);set<int>(lastHouse+0x30,0);set<int>(0x30000+0x30,1);set<uint32_t>(0x30000+0x34,0x50000);
  set<uint32_t>(0xA8B230,0x60000);set<int>(0xA8B238,3);set<int>(0xA8ED84,100);set<uint8_t>(0xA8E9A0,1);set<double>(0xB0CD48,0.0866025403784);
@@ -171,14 +292,90 @@ static void reset(){
  vectorAt(0xA8EC78,0x800000,{});vectorAt(0xA8ED40,0x810000,{});vectorAt(0xA8ECB8,0x820000,{});vectorAt(0x8B4108,0x830000,{});vectorAt(0xA8EB40,0x840000,{});vectorAt(0xA83CE0,0x850000,{});
 }
 static void testCooperative(){
- reset();const uint32_t tt=makeType(),bt=makeType();set<double>(tt+0x380,3.);set<bool>(tt+0xD2E,true);set<bool>(bt+0x16AB,true);std::memcpy(memory.data()+bt+0x24,"TEST",5);
+ // Exercise the legacy Host observation-only path explicitly; product policy fixes all action planners in Runtime.
+ reset();sh->computeApplied=0;const uint32_t tt=makeType(),bt=makeType();set<double>(tt+0x380,3.);set<bool>(tt+0xD2E,true);set<bool>(bt+0x16AB,true);std::memcpy(memory.data()+bt+0x24,"TEST",5);
  uint32_t p=object(tt,2,7,lastHouse,25600,25600),target=object(bt,3,8,lastHouse,25600,25600);vectorAt(0xA8EC78,0x800000,{p,target});seal();
- cooperative::Request request{};request.serial=1;request.match=match;request.target=8;request.type=bt;request.mode=cooperative::Enter;request.count=1;request.sources[0]={7,0};request.cameraX=-320;request.cameraY=2700;request.viewWidth=640;request.viewHeight=480;
+ cooperative::Request request{};request.serial=1;request.match=match;request.pointerRequest=1;sh->pointer.request=sh->pointer.ack=1;request.target=8;request.type=bt;request.mode=cooperative::Enter;request.count=1;request.sources[0]={7,0};request.cameraX=-320;request.cameraY=2700;request.viewWidth=640;request.viewHeight=480;
  compute::QuotaConfig quotas{};quotas.count=1;std::memcpy(quotas.entries[0].id,"TEST",5);quotas.entries[0].quota.first=7;
  cooperative::Input input;check(collectCooperativeInput(request,quotas,input)&&input.units.size()==1&&input.targets.size()==1,"cooperative complete capture");
  set<int>(p+0x6C,0);std::memcpy(memory.data()+bt+0x24,"LIVE",5);check(collectCooperativeInput(request,quotas,input)&&input.units.size()==1&&input.targets[0].quota.first==7,"cooperative shares frozen objects and quota type bytes");check(liveReads==0,"cooperative pure converter made a live read");
  set<int>(p+0x6C,100);advance(bt);check(!collectCooperativeInput(request,quotas,input)&&input.units.size()==1&&input.targets[0].quota.first==7,"cooperative missing page must preserve input");check(!missingLiveReads,"cooperative missing page fell back live");
+ std::memcpy(memory.data()+bt+0x24,"TEST",5);seal();
+ request.tick=clockNow;sh->cooperativeRequest=request;sh->quotaConfig=quotas;
+ worldFrameCandidate.swap(worldFrame);worldFrameCandidateRoster.swap(worldFrameCommandRoster);worldFrameCandidateAvailable=true;worldFrameReady=false;
+ ++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);
+ captureCooperativeFrame(clockNow,false);
+ auto&frame=sh->cooperativeInputFrame;
+ check(frame.request.serial==request.serial&&frame.frame==snap.frame-1&&frame.tick==request.tick,
+       "cooperative candidate lost its source age during publication");
+ sh->cooperativeFrameWanted=request.serial;
+ const auto readsAfterPublication=readRequests;
+ for(int i=0;i<12;++i){
+  ++snap.frame;++clockNow;set<int>(0xA8ED84,snap.frame);
+  captureCooperativeFrame(clockNow,false);
+ }
+ check(readRequests==readsAfterPublication&&frame.frame==snap.frame-13&&frame.tick==request.tick,
+       "unsampled game frames rebuilt or retimestamped the cooperative graph");
+ sh->quotaConfig.entries[0].quota.first=9;sh->quotaConfigSeq+=2;
+ captureCooperativeFrame(clockNow,false);
+ check(frame.targets[0].quota.first==9&&frame.tick==request.tick,
+       "revised quota did not update the graph from the same sealed observation");
+ ++snap.frame;++clockNow;set<int>(0xA8ED84,snap.frame);seal();
+ const int secondSample=snap.frame;const DWORD secondTick=clockNow;
+ worldFrameCandidate.swap(worldFrame);worldFrameCandidateRoster.swap(worldFrameCommandRoster);worldFrameReady=false;
+ snap.frame+=9;clockNow+=10;set<int>(0xA8ED84,snap.frame);
+ captureCooperativeFrame(clockNow,false);
+ check(frame.frame==secondSample&&frame.tick==secondTick,
+       "a newer delayed observation could not advance cooperative input");
+ seal();
+ captureCooperativeFrame(clockNow,true);
+ check(frame.frame==snap.frame&&frame.tick==clockNow,
+       "same-frame strict capture could not replace the pending cooperative observation");
+ cooperative::CapturedIdentities identities;
+ check(collectCooperativeInput(request,quotas,input,nullptr,&identities)&&
+       identities.house==lastHouse&&identities.actors.front().pointer==p&&identities.targets.front().pointer==target,
+       "capture identities did not come from the same sealed graph as the assignments");
  std::puts("PASS cooperative sealed fields, quota bytes and missing-frame retention");
+}
+static void testDelayedAircraftPlan(){
+ reset();sh->computeApplied=0;cooperativeCaptures={};cooperativePlanSeen=cooperativeAt=0;cooperativeCandidateAt=0;cooperativeSubmitted=0;
+ uint32_t type=makeType(),target=object(type,2,30,0x30000);
+ cooperative::CapturedIdentities identities;
+ identities.stamp={1,match,clockNow,snap.frame};identities.house=lastHouse;
+ identities.targets.push_back({30,target});
+ for(uint32_t id=16;id>=10;--id){uint32_t p=object(type,0,id);identities.actors.push_back({id,p,0});}
+ cooperativeCaptures.keep(std::move(identities));
+ sh->flags=AircraftSpread;sh->cooperativeRequest.serial=1;sh->cooperativeRequest.match=match;sh->cooperativeRequest.tick=clockNow;
+ sh->cooperativeRequest.mode=sh->cooperativeMode=cooperative::AirDamage;
+ sh->cooperativeSerial=1;sh->cooperativeMatch=match;sh->cooperativeFrame=snap.frame;sh->cooperativeTick=clockNow;
+ sh->cooperativeCount=7;for(int i=0;i<7;++i)sh->cooperativeOrders[i]={uint32_t(10+i),0,30,type,20};
+ sh->cooperativePlan=1;candidateReadyForCooperative=true;
+ snap.frame+=24;clockNow+=30;set<int>(0xA8ED84,snap.frame);
+ const uint64_t start=uint64_t(clockNow)*1000;
+ serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start);
+ serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start);
+ serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start+3999);
+ check(cooperativeSubmitted==4&&sh->cooperativeProcessed==4&&!sh->cooperativeAck,
+       "cross-frame plan exceeded its budget or acknowledged before completion");
+ manualVersions.change(14);
+ cooperativeUnreadable=15;worldFrameCandidate.key.frame=snap.frame;
+ clockNow+=4;
+ serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start+4000);
+ check(cooperativeSubmitted==4&&sh->cooperativeAcceptedBits[0]==15&&sh->cooperativeProcessed==5&&
+       sh->cooperativeResult==1&&!sh->cooperativeAck,
+       "UNKNOWN aircraft identity must preserve accepted prefix and unprocessed suffix");
+ cooperativeUnreadable=0;
+ clockNow+=4;
+ serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start+8000);
+ check(cooperativeSubmitted==6&&sh->cooperativeAcceptedBits[0]==111&&sh->cooperativeProcessed==7&&
+       sh->cooperativeAccepted==6&&sh->cooperativeRejected==1&&sh->cooperativeAck==1,
+       "next complete game observation must drain remaining actors once without replaying prefix");
+ sh->cooperativePlan=2;sh->cooperativeMode=cooperative::Enter;
+ ++snap.frame;set<int>(0xA8ED84,snap.frame);
+ serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start+12000);
+ check(sh->cooperativeAck==1,"capacity-dependent boarding used an aircraft-only candidate");
+ candidateReadyForCooperative=false;
+ std::puts("PASS delayed aircraft admission uses frozen identity; UNKNOWN retains suffix, later 4ms pass accepts once");
 }
 static void setupLoad(int variant){
  reset();sh->computeApplied=compute::All;sh->loadMode=variant%2;sh->loadRadius=30;
@@ -191,23 +388,198 @@ static void setupLoad(int variant){
  vectorAt(0xA8EC78,0x800000,all);vectorAt(0xA8ECB8,0x820000,selected);seal();
 }
 static void testLoad(){
+ // The physical press is a transaction: one header, one pointer span, and
+ // each UID. A later missing UID must not publish the earlier prefix.
+ setupLoad(0);
+ const auto beforeSelection=readRequests;
+ check(captureLoadSelection()&&loadSelectionCount==6&&readRequests==beforeSelection+8,
+       "physical selection repeated pointer reads");
+ const uint32_t second=get<uint32_t>(0x820004);
+ missingPage=(second+0x10)&~4095u;denyLivePage=true;
+ check(!captureLoadSelection()&&loadSelectionCount==0,"partial selection escaped a failed UID read");
+ denyLivePage=false;missingPage=0;
+ check(captureLoadSelection()&&loadSelectionCount==6,"physical selection did not recover");
+ unsigned avoidedQueries=0;
  for(int variant=0;variant<32;++variant){setupLoad(variant);int old=legacyAutoLoad(lastHouse,nullptr);auto expected=assignments;int oldUnits=snap.loadUnits,oldWaiting=snap.loadWaiting,oldUnassigned=snap.loadUnassigned;check(old==1,"legacy load fixture rejected");
   setupLoad(variant);check(pre1513AutoLoad(lastHouse,nullptr)==old&&assignments==expected,"pre.3 assignment reference changed");
-  const auto oldLeases=leaseChecks,oldQueries=nativeCalls;assignments.clear();submissions=0;liveRosterReads=0;loadCalculationPending=false;leaseChecks=nativeCalls=0;int next=autoLoad(lastHouse);check(nativeCalls==oldQueries,"load changed native legality queries");check(leaseChecks==1&&oldLeases>1,"load batch repeated manager validation");check(next==old&&assignments==expected,"load assignment changed");check(snap.loadUnits==oldUnits&&snap.loadWaiting==oldWaiting&&snap.loadUnassigned==oldUnassigned,"load cohort counters changed");check(liveRosterReads==0,"load collector reacquired Techno roster");}
+  const auto oldLeases=leaseChecks,oldQueries=nativeCalls;assignments.clear();submissions=0;liveRosterReads=0;loadCalculationPending=false;leaseChecks=nativeCalls=0;
+  const int next=autoLoad(lastHouse);
+  check(nativeCalls<=oldQueries,"load repeated more native legality queries than the baseline");
+  avoidedQueries+=oldQueries-nativeCalls;
+  check(leaseChecks==1&&oldLeases>1,"load batch repeated manager validation");check(next==old&&assignments==expected,"load assignment changed");
+  check(snap.loadUnits==oldUnits&&snap.loadWaiting==oldWaiting&&snap.loadUnassigned==oldUnassigned,"load cohort counters changed");
+  check(liveRosterReads==0,"load collector reacquired Techno roster");
+ }
+ check(avoidedQueries>0,"same-pass boarding probes were not reused");
+ std::printf("AutoBoard: avoided %u native legality queries across 32 equivalent allocations\n",avoidedQueries);
  setupLoad(0);uint32_t passenger=get<uint32_t>(0x820000),carrier=get<uint32_t>(0x800000);seal(carrier);const uint32_t task=sh->loadTask;
  check(autoLoad(lastHouse)==-30&&loadCaptureWaiting&&sh->loadTask==task&&!submissions,"load missing page published or executed");check(!missingLiveReads,"load missing raw page fell back live");
- vectorAt(0xA8ECB8,0x820000,{});advance();compute::LoadInput cohort{};check(autoLoad(lastHouse,&cohort)==1&&submissions==1&&!assignments.empty()&&assignments[0].first==get<uint32_t>(passenger+0x10),"load retry lost original click cohort");
- setupLoad(0);passenger=get<uint32_t>(0x820000);const uint32_t replacement=get<uint32_t>(passenger+0x10)+1000;set<uint32_t>(passenger+0x10,replacement);worldObjects.add(passenger,replacement);
+ vectorAt(0xA8ECB8,0x820000,{});advance();check(autoLoad(lastHouse,true)==1&&submissions==1&&!assignments.empty()&&assignments[0].first==get<uint32_t>(passenger+0x10),"load retry lost original click cohort");
+ setupLoad(0);passenger=get<uint32_t>(0x820000);const uint32_t replacement=get<uint32_t>(passenger+0x10)+1000;set<uint32_t>(passenger+0x10,replacement);
  check(autoLoad(lastHouse)==-30&&loadCaptureWaiting&&!submissions,"load combined a new click identity with old sealed facts");
- advance();check(autoLoad(lastHouse,&cohort)==1&&submissions==1&&!assignments.empty()&&assignments[0].first==replacement,"load replacement identity did not retry on its own frame");
+ advance();check(autoLoad(lastHouse,true)==1&&submissions==1&&!assignments.empty()&&assignments[0].first==replacement,"load replacement identity did not retry on its own frame");
  setupLoad(0);leaseAllowed=false;const auto beforeQueries=nativeCalls;check(autoLoad(lastHouse)==-12&&nativeCalls==beforeQueries&&!submissions,"load queried native engine without a lease");leaseAllowed=true;
- std::puts("PASS 32 load assignment variants, shared roster, native matrix boundary and frozen-cohort retry");
+ setupLoad(0);sh->computeApplied=0;
+ check(autoLoad(lastHouse)==-30&&loadCalculationPending,"load did not stage the external calculation");
+ const uint32_t originalTask=sh->loadTask;
+ externalInputFrame=true;advance();loadingCalculationTick(lastHouse,clockNow);
+ check(loadCalculationPending&&sh->loadTask==originalTask&&!submissions,
+       "waiting for the worker replaced the original AutoBoard generation");
+ static loading::Workspace workspace;
+ sh->loadResult=compute::load(sh->loadInput,workspace);sh->loadComputed=sh->loadTask;
+ loadingSubmitResult=-30;
+ loadingCalculationTick(lastHouse,clockNow);
+ check(loadCalculationPending&&loadTaskSeen!=sh->loadComputed,
+       "load consumed a result before capacity pages were complete");
+ loadingSubmitResult=1;advance();loadingCalculationTick(lastHouse,clockNow);
+ check(!loadCalculationPending&&submissions==1,
+       "load did not resume the same result after capacity pages became available");
+
+ setupLoad(0);passenger=get<uint32_t>(0x820000);carrier=get<uint32_t>(0x800000);
+ const uint32_t uid=get<uint32_t>(passenger+0x10),carrierID=get<uint32_t>(carrier+0x10);
+ check(autoLoad(lastHouse,false,true)==-30&&loadCalculationPending&&loadSelectionCount>0&&
+       !submissions,"candidate input did not retain the saved click");
+ const uint32_t other=get<uint32_t>(0x820004);
+ vectorAt(0xA8ECB8,0x820000,{other});
+ worldFrameCandidate.swap(worldFrame);worldFrameCandidateRoster.swap(worldFrameCommandRoster);
+ worldFrameCandidateAvailable=candidateReadyForCooperative=true;
+ check(worldFrameCandidateRoster.current(worldFrameCandidate.key),
+       "candidate load roster did not move with its sealed graph");
+ worldFrameReady=false;++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);
+ check(refreshWorldIndex(snap.frame)&&!commandRosterReady(),"candidate load did not bind");
+ liveRosterReads=0;
+ loadingCalculationTick(lastHouse,clockNow,true);
+ check(!loadCalculationPending&&loadingCandidatePath&&submissions==1&&!assignments.empty()&&
+       assignments[0].first==uid&&!liveRosterReads,"delayed load lost the original selection or scanned the live roster");
+ loading::Reservation waiting{passenger,uid,carrier,carrierID,1,snap.frame};
+ waiting.kind=kind(passenger);waiting.manualToken=manualVersions.get(uid);waiting.initial=loadingObservation(passenger);
+ check(loadLedger.add(waiting),"fixture could not reserve candidate passenger");
+ candidateCapacityReady=false;candidateCapacityChecks=loadingResends=0;
+ autoLoadTick(lastHouse,snap.frame,true);
+ check(candidateCapacityChecks==1&&!loadingResends&&loadLedger.count==1,"unknown seats issued or retired a candidate load");
+ candidateCapacityReady=true;++snap.frame;set<int>(0xA8ED84,snap.frame);refreshWorldIndex(snap.frame);
+ autoLoadTick(lastHouse,snap.frame,true);autoLoadTick(lastHouse,snap.frame,true);
+ check(candidateCapacityChecks==2&&loadingResends==1&&snap.loadIssued==1&&loadLedger.count==1,
+       "proved candidate seats did not release the staged load exactly once");
+ loadLedger.clear();loadLedger.add(waiting);
+ for(int n=1;n<4;++n){
+  auto next=waiting;next.object=get<uint32_t>(0x800008+4*n);
+  next.id=get<uint32_t>(next.object+0x10);next.kind=kind(next.object);
+  next.initial=loadingObservation(next.object);check(loadLedger.add(next),"candidate rotation setup");
+ }
+ onlyCandidateActor=uid;candidateCapacityChecks=loadingResends=0;
+ for(int n=0;n<4;++n){++snap.frame;set<int>(0xA8ED84,snap.frame);refreshWorldIndex(snap.frame);autoLoadTick(lastHouse,snap.frame,true);}
+ check(candidateCapacityChecks==4&&loadingResends==1,"a denied carrier starved the next candidate in the ledger");
+ onlyCandidateActor=0;
+ std::puts("PASS 32 load assignment variants, frozen candidate click, bounded seat proof and single retry");
+}
+struct PickupFixture {uint32_t carrier,other,first,second,overflow;};
+static PickupFixture setupPickup(bool paired){
+ reset();sh->computeApplied=compute::All;sh->loadRadius=30;usePickupSubmit=true;
+ const uint32_t transportType=makeType(),infantryType=makeType();
+ set<int>(transportType+0x5E0,2);set<double>(transportType+0x388,2.0);set<double>(infantryType+0x380,1.0);
+ const uint32_t a=object(transportType,2,10,lastHouse,10*256,10*256),b=object(transportType,2,11,lastHouse,26*256,10*256);
+ const uint32_t p=object(infantryType,1,20,lastHouse,22*256,10*256),q=object(infantryType,1,21,lastHouse,23*256,10*256);
+ const uint32_t excess=object(infantryType,1,22,lastHouse,(paired?24:120)*256,10*256);
+ const uint32_t busy=object(infantryType,1,23,lastHouse,11*256,10*256),foreign=object(infantryType,1,24,0x30000,12*256,10*256);
+ set<int>(busy+0xAC,2);
+ for(uint32_t table:{0x7EB058u,0x7F5C70u})set<uint32_t>(table+0x1AC,PickupWalkMethod);
+ for(int y=6;y<=14;++y)for(int x=8;x<=32;++x)
+  set<uint32_t>(PickupMapCells+uint32_t(y*512+x)*4,0x510000+uint32_t(y*512+x)*4);
+ vectorAt(0xA8EC78,0x800000,{a,b,p,q,excess,busy,foreign});
+ vectorAt(0xA8ECB8,0x820000,paired?std::vector<uint32_t>{a,p,q,excess}:std::vector<uint32_t>{a,b});seal();
+ return {a,b,p,q,excess};
+}
+static void pickupTime(uint32_t delay=loading::FirstRetryMs){
+ clockNow+=delay;advance();autoLoadTick(lastHouse,snap.frame);
+}
+static void arrived(const loading::Reservation&job){
+ check(job.meeting&&job.meetingAddress,"expected carrier route is missing");
+ set<int>(job.vehicle+0x9C,int(job.meeting%1000)*256+128);
+ set<int>(job.vehicle+0xA0,int(job.meeting/1000)*256+128);
+ set<int>(job.vehicle+0xAC,5);
+}
+static void testPickup(){
+ auto ready=setupPickup(true);
+ vectorAt(0xA8ECB8,0x820000,{ready.carrier,ready.first});seal();
+ const auto queries=nativeCalls;
+ check(autoLoad(lastHouse)==1&&boardingOrders==decltype(boardingOrders){{20,10}}&&nativeCalls==queries+2,
+       "AutoBoard should reuse the planning probe but check legality again at submission");
+ ready=setupPickup(true);
+ vectorAt(0xA8ECB8,0x820000,{ready.carrier,ready.first});seal();
+ nativeMutation=[=](){set<bool>(ready.carrier+0x1C8,true);};
+ check(autoLoad(lastHouse)==1&&boardingOrders.empty()&&!loadLedger.count,
+       "a planning probe permitted boarding a newly disabled carrier");
+ auto moving=setupPickup(true);
+ vectorAt(0xA8ECB8,0x820000,{moving.carrier,moving.first});
+ set<int>(moving.carrier+0xAC,2);forbiddenEnter.insert((uint64_t(20)<<32)|10);seal();
+ check(autoLoad(lastHouse)==2&&loadLedger.count==1&&boardingOrders.empty()&&pickupMoves.empty(),
+       "ordinary AutoBoard should wait for a moving transport without ordering it to move");
+ pickupTime();
+ check(boardingOrders.empty()&&loadLedger.count==1,"native Enter was sent while the engine rejected boarding");
+ set<int>(moving.carrier+0xAC,5);forbiddenEnter.clear();pickupTime();
+ check(boardingOrders==decltype(boardingOrders){{20,10}}&&pickupMoves.empty(),
+       "the original AutoBoard request should issue Enter once the transport is available");
+
+ auto f=setupPickup(true);
+ set<int>(f.carrier+0xAC,2);forbiddenEnter.insert((uint64_t(20)<<32)|10);forbiddenEnter.insert((uint64_t(21)<<32)|10);seal();
+ check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==2&&loadLedger.count==3&&
+       boardingOrders==decltype(boardingOrders){{22,11}}&&pickupMoves.empty(),
+       "moving selected transport should reserve a full group and leave overflow on legacy boarding");
+ check(loadLedger.records[0].meeting&&loadLedger.records[0].meeting==loadLedger.records[1].meeting,
+       "two passengers assigned to one selected transport need one shared meeting");
+ // Executing Enter owns Destination, not the stale QueuedTarget. Keep a
+ // different stale queued target to exercise that distinction explicitly.
+ set<int>(f.overflow+0xAC,7);set<uint32_t>(f.overflow+0x500,f.carrier);
+ set<uint32_t>(f.overflow+0x5A4,f.other);
+ moveBlocked=true;pickupTime();check(pickupMoves.empty()&&boardingOrders.size()==1,"queue refusal advanced a pickup");
+ moveBlocked=false;pickupTime();pickupTime();
+ check(pickupMoves.size()==3&&pickupMoves[0].first==10&&pickupMoves[1].first!=pickupMoves[2].first&&
+       pickupMoves[1].second!=pickupMoves[2].second&&boardingOrders.size()==1,
+       "mixed selection requires one carrier movement and two distinct infantry approaches");
+ for(int n=0;n<2;++n){const auto&job=loadLedger.records[n];set<int>(job.object+0xAC,2);set<uint32_t>(job.object+0x5A4,job.approachAddress);}
+ arrived(loadLedger.records[0]);forbiddenEnter.clear();
+ // Preserve the behavioral assertion; report the exact ledger and native
+ // evidence if the rendezvous handoff is denied.
+ auto dumpPickup=[&](const char*stage){
+  std::fprintf(stderr,"pickup %s: clock=%u frame=%d moves=%zu boards=%zu ledger=%d\n",stage,clockNow,snap.frame,pickupMoves.size(),boardingOrders.size(),loadLedger.count);
+  for(int j=0;j<loadLedger.count;++j){auto&r=loadLedger.records[j];auto v=loadingReservationView(r,lastHouse,snap.frame);auto copy=r;
+   std::fprintf(stderr," id=%u carrier=%u state=%d mission=%d queued=%d target=%x dest=%x approach=%x meeting=%u meetingAddress=%x transport=%d queued=%d incoming=%x last=%d due=%u takeover=%d nearby=%d rally=%d\n",r.id,r.vehicleID,int(v.state),v.mission.mission,v.mission.queued,v.mission.target,v.mission.destination,r.approachAddress,r.meeting,r.meetingAddress,v.transport.mission,v.transport.queued,v.incoming,r.lastSent,r.retryAfterAt,int(loading::takenOver(copy,v.mission,v.incoming)),int(loading::freeToBoardPickup(r,v)),int(pickupVehicleApproaching(r,v,clockNow)));
+  }
+ };
+ pickupTime();
+ if(boardingOrders.size()!=3||boardingOrders[1].second!=10||boardingOrders[2].second!=10||pickupMoves.size()!=3)dumpPickup("after arrival service");
+ check(boardingOrders.size()==3&&boardingOrders[1].second==10&&boardingOrders[2].second==10&&pickupMoves.size()==3,
+       "after verified arrival both reservations must enter instead of losing their own approach missions");
+
+ f=setupPickup(false);
+ check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==1&&!loadLedger.count&&
+       boardingOrders.empty()&&pickupMoves.empty(),"mixed pickup switch should not discover unselected infantry");
+ check(autoLoad(lastHouse,false,false,AutoBoardPickupVehiclesOnly)==2&&loadLedger.count==2,
+       "vehicles-only mode did not find the two idle local unselected infantry");
+ const auto first=loadLedger.records[0],second=loadLedger.records[1];
+ check(first.object==f.first&&second.object==f.second&&first.vehicle!=second.vehicle&&
+       first.stationaryPickup&&second.stationaryPickup,"vehicle-only matching should use two carriers and skip busy, foreign, and distant units");
+ clockNow+=loading::FirstRetryMs;advance();autoLoadTick(lastHouse,snap.frame,true);
+ check(pickupMoves.empty()&&boardingOrders.empty()&&loadLedger.count==2,"candidate-only lane sent a vehicle-only pickup");
+ pickupTime();pickupTime();
+ check(pickupMoves.size()==2&&pickupMoves[0].first==first.vehicleID&&pickupMoves[1].first==second.vehicleID&&boardingOrders.empty(),
+       "only the selected carriers should move before pickup");
+ arrived(loadLedger.records[0]);manualVersions.change(second.vehicleID);
+ pickupTime();check(boardingOrders==decltype(boardingOrders){{first.id,first.vehicleID}}&&loadLedger.count==1&&pickupMoves.size()==2,
+       "unselected infantry should board after arrival and honor a new manual vehicle order");
+
+ f=setupPickup(true);
+ autoLoad(lastHouse,false,false,AutoBoardPickupVehiclesOnly);
+ check(!loadVehicleOnly&&std::none_of(loadLedger.records,loadLedger.records+loadLedger.count,[](const auto&r){return r.pickup;}),
+       "vehicle-only switch leaked into the mixed-selection path");
+ std::puts("PASS grouped pickup, ordinary overflow, vehicles-only rendezvous, independent switches, arrival and manual takeover");
 }
 static void testBoardingLedgerUnknown(){
  setupLoad(0);const uint32_t passenger=get<uint32_t>(0x820000),carrier=get<uint32_t>(0x800000),passengerID=get<uint32_t>(passenger+0x10),carrierID=get<uint32_t>(carrier+0x10);
  const int sourceKind=kind(passenger);
  loading::Reservation r{passenger,passengerID,carrier,carrierID,1,snap.frame};
- r.kind=sourceKind;r.initial=loadingObservation(passenger);r.lastSent=snap.frame;r.progress=snap.frame;r.retryAfter=snap.frame+30;
+ r.kind=sourceKind;r.initial=loadingObservation(passenger);r.lastSent=snap.frame;r.progress=snap.frame;r.lastSentAt=clockNow;r.progressAt=clockNow;r.retryAfterAt=clockNow+loading::RetryIntervalMs;
  check(loadLedger.add(r),"boarding ledger fixture did not reserve");
  interfacesReady=true;loadingFinished=loadingBoarded=loadingResends=0;
  // Unknown live UID/owner/motion must not cancel, send, or change the ledger.
@@ -218,32 +590,43 @@ static void testBoardingLedgerUnknown(){
   check(loadLedger.count==1&&!loadingFinished&&!loadingResends&&loadLedger.records[0].progress==previousProgress,"missing live boarding field changed ledger");
   denyLivePage=false;missingPage=0;
  }
+ // A fault from an otherwise available native Action query is UNKNOWN
+ // for this passenger only. Its existing reservation remains retryable.
+ failedEnterActor=passengerID;loadLedger.records[0].lastSent=-1;
+ loadLedger.records[0].retryAfterAt=0;
+ advance();autoLoadTick(lastHouse,snap.frame);
+ check(loadLedger.count==1&&!loadingResends,"failed native Action discarded a live reservation");
+ failedEnterActor=0;clockNow+=loading::RetryBackoffMs;
+ advance();autoLoadTick(lastHouse,snap.frame);
+ check(loadLedger.count==1&&loadingResends==1,"native Action recovery did not resume original reservation");
+ loadingFinished=loadingBoarded=loadingResends=0;
  // A temporary query-interface outage does not discard accepted native tickets.
  advance();interfacesReady=false;autoLoadTick(lastHouse,snap.frame);
  check(loadLedger.count==1&&!loadingFinished&&!loadingResends,"interface outage erased pending boarding ticket");
  interfacesReady=true;
  // Confirm the transport pointer even when the passenger has left the roster.
- set<uint32_t>(passenger+0x11C,carrier);worldObjects.clear();worldObjects.add(carrier,carrierID);
+ set<uint32_t>(passenger+0x11C,carrier);vectorAt(0xA8EC78,0x800000,{carrier});
  advance();autoLoadTick(lastHouse,snap.frame);
  check(!loadLedger.count&&loadingFinished==1&&loadingBoarded==1&&!loadingResends,"confirmed boarding did not complete native ticket");
  // A UID replacement cannot retain or complete the predecessor's reservation.
  setupLoad(0);const uint32_t p2=get<uint32_t>(0x820000),v2=get<uint32_t>(0x800000);
  loading::Reservation old{p2,get<uint32_t>(p2+0x10),v2,get<uint32_t>(v2+0x10),1,snap.frame};
- old.kind=kind(p2);old.initial=loadingObservation(p2);old.lastSent=snap.frame;old.retryAfter=snap.frame+30;
+ old.kind=kind(p2);old.initial=loadingObservation(p2);old.lastSent=snap.frame;old.progress=snap.frame;old.lastSentAt=clockNow;old.progressAt=clockNow;old.retryAfterAt=clockNow+loading::RetryIntervalMs;
  check(loadLedger.add(old),"replacement fixture ledger missing");
  loadingFinished=loadingBoarded=loadingResends=0;
  set<uint32_t>(p2+0x10,old.id+1000);advance();autoLoadTick(lastHouse,snap.frame);
  check(!loadLedger.count&&loadingFinished==1&&!loadingBoarded&&!loadingResends,"recycled source UID was not retired");
- // Native gateway stays unavailable: only the independent 900-frame expiry applies.
+ // Native gateway unavailable is UNKNOWN, not a reason to expire a still-valid
+ // reservation. The original UID and manual-version proof remains required.
  setupLoad(0);const uint32_t p3=get<uint32_t>(0x820000),v3=get<uint32_t>(0x800000);
  loading::Reservation expires{p3,get<uint32_t>(p3+0x10),v3,get<uint32_t>(v3+0x10),1,snap.frame};
  expires.kind=kind(p3);expires.initial=loadingObservation(p3);check(loadLedger.add(expires),"expiry fixture ledger missing");
  loadingFinished=loadingBoarded=loadingResends=0;interfacesReady=false;
  snap.frame+=901;clockNow+=901*16;set<int>(0xA8ED84,snap.frame);
  autoLoadTick(lastHouse,snap.frame);
- check(!loadLedger.count&&loadingFinished==1&&!loadingBoarded&&!loadingResends,"unavailable gateway removed bounded expiry");
+ check(loadLedger.count==1&&!loadingFinished&&!loadingBoarded&&!loadingResends,"unavailable gateway must retain valid booking despite 900 game frames");
  interfacesReady=true;
- std::puts("PASS automatic boarding ledger: missing live reads retain, boarding confirms, identity replacement and expiry retire");
+ std::puts("PASS automatic boarding ledger: missing live reads retain, boarding confirms, identity replacement retires, age alone cannot expire");
 }
 static void testDodge(){
  reset();sh->dodgeEnabled=1;uint32_t type=makeType(),airType=makeType(),p=object(type,2,20),owner=object(airType,0,21,0x30000),bullet=alloc();
@@ -323,23 +706,63 @@ static void testMissile(){
  const auto oldReads=readRequests;readRequests=0;int motions[32];std::fill_n(motions,32,-2);
  {SampleReadScope scope;for(int n=0;n<32;++n){const int record=missileRecord(500+n);for(int t=0;t<32;++t){const auto edge=missileEdgeFacts(sources[n],targets[t],weapon,0,1,record,&motions[t]);check(!std::memcmp(&edge,&beforeEdges[n][t],sizeof edge),"cached missile edge changed");}}check(scope.complete(),"indexed matrix incomplete");}
  const auto newReads=readRequests;check(newReads*4<oldReads,"missile pair loop repeated per-target lookup");
+ // The raw selector already produced these immutable facts. Edge projection
+ // must match the unbatched path, even after the batch epoch is invalidated.
+ static CombatProbeTargetSample edgeSamples[32]{};
+ CombatProbeBatch edgeBatch{edgeSamples};
+ {SampleReadScope scope;
+  for(int t=0;t<32;++t){const auto q=targets[t];edgeSamples[t]={q,airType,edgeBatch.epoch,0,get<int>(airType+0x9C),get<int>(q+0x9C),get<int>(q+0xA0),get<int>(q+0xA4),planner::Airborne};}
+  for(int n=0;n<32;++n){const auto p=sources[n];edgeBatch.sourcePointer=p;edgeBatch.sourceKind=2;edgeBatch.sourceEpoch=edgeBatch.epoch;
+   edgeBatch.source.x=get<int>(p+0x9C);edgeBatch.source.y=get<int>(p+0xA0);edgeBatch.source.z=get<int>(p+0xA4);
+   for(int t=0;t<32;++t){const auto edge=missileEdgeFacts(p,targets[t],weapon,0,1,992+n,&motions[t],&edgeBatch,t);check(!std::memcmp(&edge,&beforeEdges[n][t],sizeof edge),"batched coordinates or armor changed edge");}
+  }
+  edgeBatch.invalidate();const auto edge=missileEdgeFacts(sources[0],targets[0],weapon,0,1,992,&motions[0],&edgeBatch,0);
+  check(!std::memcmp(&edge,&beforeEdges[0][0],sizeof edge)&&scope.complete(),"invalidated batch did not use current fields");
+ }
  std::printf("PASS missile dense edge parity: 1024 pairs, logical field reads %llu -> %llu; source history lookup once per row and motion identity once per column\n",(unsigned long long)oldReads,(unsigned long long)newReads);
  }
  std::puts("PASS missile raw/fresh selector facts, missing retention, manual generations and native query boundaries");
 }
-static void testIdentitySampleFailure(){
- reset();const auto t=makeType(),carrier=object(t,2,20),passenger=object(t,1,21);vectorAt(0xA8EC78,0x800000,{carrier,passenger});
- sh->magnetronGlobal=1;manualVersions.change(21,passenger,false);manualVersions.change(21,passenger,false);for(unsigned id=100;id<100+ManualVersions::Size/2;++id)manualVersions.change(id,0,false);
- indexedFrame=-1;seal(passenger);check(refreshWorldIndex(snap.frame,true)&&worldObjects.contains(carrier)&&worldObjects.contains(passenger),"partial sampled UID page erased active identities");check(missingLiveReads>0&&!sampleReadDepth,"execution identity retry must run outside sampled scope");check(manualVersions.get(21)==2,"partial UID sample erased manual revision");
- advance(passenger);indexedFrame=-1;denyLivePage=true;check(!refreshWorldIndex(snap.frame,true)&&indexedFrame==-1&&!worldObjects.contains(passenger)&&globalVehicleCandidateCount==0&&manualVersions.get(21)==2,"failed live UID retry published an empty/partial authoritative world");
- const auto failedReads=liveReads;denyLivePage=false;check(!refreshWorldIndex(snap.frame,true)&&liveReads==failedReads,"same-frame identity retry busy-looped");clockNow+=16;check(refreshWorldIndex(snap.frame,true)&&worldObjects.contains(passenger)&&manualVersions.get(21)==2,"same-frame identity retry did not recover");
- for(uint32_t missing:{0xA8EC78u,0x800000u}){advance(missing);indexedFrame=-1;denyLivePage=true;check(!refreshWorldIndex(snap.frame,true)&&indexedFrame==-1&&manualVersions.get(21)==2,"failed live roster/header became authoritative empty index");denyLivePage=false;clockNow+=16;check(refreshWorldIndex(snap.frame,true)&&worldObjects.contains(passenger),"roster/header identity retry did not recover");}
- advance(passenger);indexedFrame=-1;check(!refreshWorldIndex(snap.frame,false)&&!worldObjects.contains(carrier)&&indexedFrame==-1&&globalVehicleCandidateCount==0,"pure observer must not live-rescan or use partial index");check(!missingLiveReads,"pure observer retried missing identity live");
- advance();check(refreshWorldIndex(snap.frame,false)&&worldObjects.contains(carrier)&&worldObjects.contains(passenger),"complete next sample failed to recover index");
- std::puts("PASS identity-sample recovery: partial UID sample retries execution identity guard after scope exit; pure observation waits; complete next frame recovers");
+static void testCapturedRosterIndex(){
+ reset();const auto type=makeType(),p=object(type,2,20),q=object(type,2,21);
+ vectorAt(0xA8EC78,0x800000,{p,q});seal();indexedFrame=-1;
+ // seal() has already built and bound the exact worker-owned UID roster.
+ readRequests=0;const auto beforeLive=liveReads;
+ check(refreshWorldIndex(snap.frame)&&indexedFrame==snap.frame,"worker roster index marked incomplete");
+ check(worldObjects.byId(20)==p&&worldObjects.byId(21)==q,"sealed worker roster lost native UIDs");
+ check(liveReads==beforeLive&&readRequests==0,"worker index binding reacquired the live Techno roster");
+ ++worldFrame.key.frame;indexedFrame=-1;readRequests=0;
+ check(!refreshWorldIndex(snap.frame)&&indexedFrame==-1&&!worldObjects.byId(20),
+       "stale worker frame remained visible");
+ check(liveReads==beforeLive&&readRequests==0,"stale worker index fell back to a live roster scan");
+ advance();
+ check(refreshWorldIndex(snap.frame)&&worldObjects.byId(20)==p&&worldObjects.byId(21)==q,
+       "next complete worker sample did not restore UID index");
+ std::puts("PASS worker-owned native index: immutable UID handoff, stale serial fail-close and no live roster reads");
 }
+static void testIdentitySampleFailure(){
+ reset();const auto t=makeType(),carrier=object(t,2,20),passenger=object(t,1,21);
+ vectorAt(0xA8EC78,0x800000,{carrier,passenger});
+ sh->magnetronGlobal=1;manualVersions.change(21,passenger,false);manualVersions.change(21,passenger,false);
+ for(unsigned id=100;id<100+ManualVersions::Size/2;++id)manualVersions.change(id,0,false);
+ seal(passenger);
+ check(!worldFrameReady&&!refreshWorldIndex(snap.frame)&&!worldObjects.contains(carrier)&&
+       !worldObjects.contains(passenger)&&!missingLiveReads&&manualVersions.get(21)==2,
+       "incomplete worker UID graph was published or triggered a live roster fallback");
+ advance(passenger);
+ check(!worldFrameReady&&!refreshWorldIndex(snap.frame)&&!worldObjects.contains(passenger)&&
+       !missingLiveReads&&manualVersions.get(21)==2,
+       "repeated incomplete graph changed identity/manual state");
+ advance();
+ check(worldFrameReady&&refreshWorldIndex(snap.frame)&&worldObjects.contains(carrier)&&
+       worldObjects.contains(passenger)&&manualVersions.get(21)==2&&!missingLiveReads,
+       "complete next worker graph failed to restore index/manual state");
+ std::puts("PASS identity sample fail-closed: incomplete graph stays UNKNOWN, no live roster fallback, next complete worker graph recovers");
+}
+
 static void testMissionReceiptIncomplete(){
  reset();uint32_t t=makeType(),p=object(t,2,20);set<int>(p+0xAC,0);set<int>(p+0xB4,-1);
+ vectorAt(0xA8EC78,0x800000,{p});seal();
  auto observed=observeMissionReceipt(20);
  check(observed.valid&&observed.mission==0&&observed.queued==-1,"complete mission 0 observation rejected");
  // Native receipt must not treat an unreadable mission as a zero-value mission.
@@ -362,7 +785,7 @@ static void testMissionReceiptIncomplete(){
  std::puts("PASS native mission receipts: missing UID/mission/queue/carrier never acknowledges default-zero mission");
 }
 static void testLeasesNeedCompleteIdentityNotSecondLiveRead(){
- reset();const uint32_t type=makeType(),p=object(type,2,20);
+ reset();const uint32_t type=makeType(),p=object(type,2,20);vectorAt(0xA8EC78,0x800000,{p});seal();
  check(actorLeaseArbiter.record(match,snap.frame,20,p,manualVersions.get(20),taskarbiter::Owner::Dodge,77),"cannot seed original automatic lease");
  // The live roster has already produced a complete indexed UID. A second
  // readWorldByID may nevertheless fail between the producer and sweep.
@@ -375,7 +798,7 @@ static void testLeasesNeedCompleteIdentityNotSecondLiveRead(){
  manualVersions.change(20,p,false);sweepActiveLeases(snap.frame);
  check(actorLeaseArbiter.find(20)<0,"explicit manual revision must still release lease");
  manualVersions.clear();check(actorLeaseArbiter.record(match,snap.frame,20,p,0,taskarbiter::Owner::Dodge,79),"cannot seed replacement lease");
- worldObjects.clear();sweepActiveLeases(snap.frame);
+ vectorAt(0xA8EC78,0x800000,{});advance();sweepActiveLeases(snap.frame);
  check(actorLeaseArbiter.find(20)<0,"complete index absence must retire old lease");
  std::puts("PASS shared automatic lease sweep: unknown second UID does not retire ownership; manual and complete absence do");
 }
@@ -395,12 +818,24 @@ static void testUnload(){
  check(unloadSourceCurrent(r,input.sources[0],lastHouse,snap.frame),
        "unload final admission did not recover after missing live pages");
  set<int>(p+0xAC,2);check(!unloadSourceCurrent(r,input.sources[0],lastHouse,snap.frame),"unload local apply would accept later mission");
- const auto queries=nativeCalls;set<uint32_t>(p+0x10,44);worldObjects.add(p,44);r.id=44;check(!collectUnloadSource(input,r,lastHouse,snap.frame)&&input.count==1&&nativeCalls==queries,"unload combined a new job identity with old sampled fields");r.id=20;set<uint32_t>(p+0x10,20);
+ r.carrier=0x980000;
+ set<int>(p+0xAC,7);set<uint32_t>(p+0x5A4,r.carrier);seal();
+ r.exitWait.observe(true,r.x,r.y,clockNow-unloadfollowup::ExitWait::StallMs);
+ r.exitWait.observe(true,r.x,r.y,clockNow);
+ input.count=0;
+ check(collectUnloadSource(input,r,lastHouse,snap.frame)&&input.sources[0].view.mission==0&&
+       unloadSourceCurrent(r,input.sources[0],lastHouse,snap.frame),
+       "stalled landed passenger cannot run its follow-up through the native gateway");
+ set<uint32_t>(p+0x5A4,r.carrier+0x2000);
+ check(!unloadSourceCurrent(r,input.sources[0],lastHouse,snap.frame),
+       "a new boarding destination must invalidate an already captured follow-up");
+ const auto queries=nativeCalls;set<uint32_t>(p+0x10,44);r.id=44;check(!collectUnloadSource(input,r,lastHouse,snap.frame)&&input.count==1&&nativeCalls==queries,"unload combined a new job identity with old sampled fields");r.id=20;set<uint32_t>(p+0x10,20);
  advance(target);const int before=input.count;check(!collectUnloadSource(input,r,lastHouse,snap.frame)&&input.count==before,"unload missing target published partial source");check(!missingLiveReads,"unload missing target fell back live");
  std::puts("PASS unload raw facts/native legality split, source-current guard and failed-source retention");
 }
 static void testPlanning(){
- reset();uint32_t type=makeType(),targetType=makeType(),p=object(type,2,20),q=object(targetType,2,30,0x30000,1200,1000),weapon=makeWeapon(type);nativeOrders[0]={20,0,0,planner::OrdinaryMove,false,p};nativeCount=1;sh->flags=AdvancedInput;vectorAt(0xA8EC78,0x800000,{p,q});seal();
+ // This test covers the read-only Host projection path, not Runtime action planning.
+ reset();sh->computeApplied=0;uint32_t type=makeType(),targetType=makeType(),p=object(type,2,20),q=object(targetType,2,30,0x30000,1200,1000),weapon=makeWeapon(type);nativeOrders[0]={20,0,0,planner::OrdinaryMove,false,p};nativeCount=1;sh->flags=AdvancedInput;vectorAt(0xA8EC78,0x800000,{p,q});seal();
  check(publishPlanningWorld(lastHouse,snap.frame,clockNow)&&planningWorld.count==2&&planningWorld.actors[0].x==1000,"planning raw capture");check(liveReads==0,"planning pure projection read live");const auto seq=sh->worldSeq;
  advance(p);check(!publishPlanningWorld(lastHouse,snap.frame,clockNow)&&sh->worldSeq==seq&&planningWorld.actors[0].x==1000,"incomplete planning input replaced world");check(!missingLiveReads,"planning missing source fell back live");
  set<bool>(weapon+0x15C,true);set<bool>(get<uint32_t>(weapon+0xAC)+0x15B,true);set<uint32_t>(p+0x2AC,q);sh->magnetronDrop=1;sh->nativeCombatQueries=1;
@@ -417,16 +852,205 @@ static void testRepair(){
  set<int>(type+0xA0,200);set<uint8_t>(type+0x157A,1);set<int>(other+0xA0,200);set<bool>(b+0x6E8,true);pendingRepairs.queued(22,c);
  vectorAt(0xA8EB40,0x840000,{a,b,c,d});sh->computeApplied=1u<<compute::Repair;seal();
  set<int>(a+0x6C,200);set<uint8_t>(type+0x157A,0);
- check(collectRepairs(lastHouse,clockNow)==1&&repairCount==1&&repairIDs[0]==20,"repair internal sealed candidates");check(!liveReads&&!hostNotifies,"repair internal collector escaped sample");
- repairAt=1;repairDone=3;advance(a);check(collectRepairs(lastHouse,clockNow)==-6&&repairCount==1&&repairAt==1&&repairDone==3&&repairIDs[0]==20,"repair missing sample cleared internal candidates");check(!missingLiveReads,"repair missing page fell back live");
+ check(collectRepairs(lastHouse,clockNow)==1&&repairCount==1&&repairOrders[0].id==20,"repair internal sealed candidates");check(!liveReads&&!hostNotifies,"repair internal collector escaped sample");
+ repairAt=1;repairCursor=3;advance(a);check(collectRepairs(lastHouse,clockNow)==-6&&repairCount==1&&repairAt==1&&repairCursor==3&&repairOrders[0].id==20,"repair missing sample cleared internal candidates");check(!missingLiveReads,"repair missing page fell back live");
  set<int>(a+0x6C,100);set<uint8_t>(type+0x157A,1);advance();sh->computeApplied=0;
  check(collectRepairs(lastHouse,clockNow)==-30&&repairCalculationPending&&sh->repairInput.count==3&&sh->repairInput.items[0].id==20&&sh->repairInput.items[1].view.alreadyRepairing&&sh->repairInput.items[2].view.issuedRecently,"repair Host publication facts");
  const auto task=sh->repairTask;const auto notices=hostNotifies;const auto started=repairCalculationStarted;const auto published=sh->repairInput;
- repairCount=2;repairAt=1;repairDone=5;repairIDs[0]=70;repairIDs[1]=71;advance(type);
- check(collectRepairs(lastHouse,clockNow,true)==-6&&repairCount==2&&repairAt==1&&repairDone==5&&repairIDs[0]==70&&repairIDs[1]==71,"repair missing refresh cleared candidate IDs");
+ repairCount=2;repairAt=1;repairCursor=5;repairOrders[0].id=70;repairOrders[1].id=71;advance(type);
+ check(collectRepairs(lastHouse,clockNow,true)==-6&&repairCount==2&&repairAt==1&&repairCursor==5&&repairOrders[0].id==70&&repairOrders[1].id==71,"repair missing refresh cleared candidate IDs");
  check(sh->repairTask==task&&hostNotifies==notices&&repairCalculationStarted==started&&repairCalculationPending&&!std::memcmp(&published,&sh->repairInput,sizeof published)&&repairFrames.find(task),"repair missing refresh replaced Host input or history");
  worldFrameReady=false;check(collectRepairs(lastHouse,clockNow,true)==-6&&sh->repairTask==task&&repairCount==2,"repair absent sample published empty work");
  std::puts("PASS repair internal/Host outputs, pending-toggle facts and failed refresh retention");
+}
+static void testDodgeThreatIndex(){
+ static dodgecompute::ThreatIndex index;index.clear();
+ check(index.add(100,4)&&index.add(200,2)&&index.add(100,2)&&index.add(200,5)&&index.add(300,1)&&index.add(100,0),"threat index admission");
+ index.seal();int seen[8]{},count=0;
+ index.visit(100,200,[&](int n){seen[count++]=n;return true;});
+ check(count==4&&seen[0]==0&&seen[1]==2&&seen[2]==4&&seen[3]==5,"threat index must preserve collection order and deduplicate two keys");
+ count=0;index.visit(100,100,[&](int n){seen[count++]=n;return count<2;});
+ check(count==2&&seen[0]==0&&seen[1]==2,"same-key query or threat cap");
+ count=0;index.visit(400,500,[&](int){++count;return true;});check(!count,"unrelated threats visited");
+ index.clear();index.seal();index.visit(100,200,[&](int){++count;return true;});check(!count,"old threats survived callback reset");
+ std::puts("PASS ordered native dodge index, duplicate keys, cap and callback reset");
+}
+static void testDirectCombatDodge(){
+ reset();sh->computeApplied=compute::All;sh->flags=AdvancedInput;sh->dodgeEnabled=1;
+ const uint32_t type=makeType(),airType=makeType(),p=object(type,2,20),
+  target=object(type,2,30,0x30000,1200,1000),owner=object(airType,0,21,0x30000),bullet=alloc();
+ makeWeapon(type);nativeOrders[0]={20,0,0,planner::OrdinaryMove,false,p};nativeCount=1;
+ set<uint32_t>(bullet,0x7E46E4);set<uint32_t>(bullet+0x10,50);set<int>(bullet+0x6C,25);
+ set<bool>(bullet+0x90,true);set<uint32_t>(bullet+0xB0,owner);set<uint32_t>(bullet+0x10C,p);
+ set<int>(bullet+0x140,1000);set<int>(bullet+0x144,1000);set<double>(bullet+0xE8,5.);
+ vectorAt(0xA8EC78,0x800000,{target,p,owner});vectorAt(0xA8ED40,0x810000,{bullet});
+ // Model the dispatcher-local native index without copying a single page.
+ worldObjects.unbind();worldObjects.clear();worldObjects.add(p,20);worldObjects.add(target,30);worldObjects.add(owner,21);
+ worldframe::Key key{};key.match=match;key.frame=snap.frame;key.house=lastHouse;key.tick=clockNow;
+ worldFrame.resetBoundary(key);check(worldFrame.seal(),"direct combat boundary");
+ worldFrameReady=worldFrameBoundaryOnly=runtimeDirectActions=true;runtimeWorldDemands.clear();runtimeDemandBits.fill(0);
+ // Emulate the current native roster proof (the worker remains a fixture
+ // seam for the other cases). No graph is available on this boundary.
+ indexedFrame=snap.frame;indexedCount=3;indexedVehicleHouse=lastHouse;indexedGlobalVehicles=false;
+ check(advancedTargetInRange(20,lastHouse),"native movement range recheck required full graph");
+ check(worldFrame.pages.size()==0&&runtimeWorldDemands.empty(),"native range recheck registered graph dependencies");
+ int a=0,b=0;
+ const auto initialSequence=sh->worldSeq;
+ const auto initialSharedFrame=sh->world.frame;
+ check(publishPlanningWorld(lastHouse,snap.frame,clockNow,true)&&planningWorld.count>=2&&planningWorld.actors[0].id==20&&planningWorld.actors[0].x==1000&&planningWorld.actors[1].id==30,
+       "native planner required a copied graph");
+ check(sh->worldSeq==initialSequence&&sh->world.frame==initialSharedFrame,
+       "all-Runtime local publication needlessly copied the Host mailbox");
+ // A legacy Host consumer still tracking work can arrive on the same frame.
+ sh->plannerTracking=AdvancedInput;
+ check(publishPlanningWorld(lastHouse,snap.frame,clockNow,true)&&sh->worldSeq==initialSequence+2&&
+       sh->world.frame==snap.frame&&sh->world.count==planningWorld.count&&sh->world.actors[0].id==20,
+       "Host tracking did not restore same-frame mailbox publication");
+ sh->plannerTracking=0;
+ const auto hostSequence=sh->worldSeq;
+ check(collectDodgeThreats()&&collectDodgeInput(lastHouse,snap.frame,clockNow,a,b)&&dodgeInput.count==1&&dodgeInput.sources[0].shots[0]==50,
+       "native dodge required a copied graph");
+ reversedodge::Point delta{};
+ check(collectReverseTargets(dodgeThreatRefs[0],lastHouse,delta)&&reverseTargetCount==1&&reverseTargets[0].id==20,
+       "native reverse targets required a copied graph");
+ ++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);set<int>(p+0x9C,1100);set<uint32_t>(bullet+0x10,51);
+ check(publishPlanningWorld(lastHouse,snap.frame,clockNow,true)&&planningWorld.frame==snap.frame&&planningWorld.actors[0].x==1100,
+       "native planner did not use current game frame");
+ check(sh->worldSeq==hostSequence,"local-only frame republished stale Host work");
+ check(collectDodgeThreats()&&collectDodgeInput(lastHouse,snap.frame,clockNow,a,b)&&dodgeInput.sources[0].shots[0]==51,
+       "native dodge reused old projectile facts");
+ check(worldFrame.pages.size()==0&&runtimeWorldDemands.empty()&&!sampleReadDepth,
+       "direct tactical collectors copied pages or registered dependencies");
+ // Retiring the final native planning task must publish an empty world
+ // without touching the Techno vector, including if the old roster is gone.
+ sh->flags=0;sh->runtimeTracking=AdvancedInput;nativeCount=0;
+ ++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);
+ const auto emptyRosterReads=liveRosterReads;
+ check(publishPlanningWorld(lastHouse,snap.frame,clockNow,true)&&planningWorld.count==0&&planningWorld.intentCount==0,
+       "empty native planning publication could not drain old actors");
+ check(liveRosterReads==emptyRosterReads&&sh->worldSeq==hostSequence,
+       "empty native planning publication read the Techno roster or copied Host mailbox");
+ runtimeDirectActions=worldFrameBoundaryOnly=worldFrameReady=false;
+ std::puts("PASS direct native combat and dodge collectors without copied world pages");
+}
+static void testNativeRosterObservation(){
+ reset();
+ runtimeDirectActions=true;worldFrameCommandWorker.active=false;sh->computeApplied=compute::All;sh->dodgeEnabled=1;
+ const uint32_t type=makeType(),enemyType=makeType();
+ const uint32_t infantry=object(type,1,21),vehicle=object(type,2,22),enemy=object(enemyType,2,23,0x30000,1200,1000);
+ const uint32_t replacement=object(enemyType,2,24,0x30000,1400,1000);
+ set<int>(type+0x5E0,5);set<double>(type+0x388,4.);set<double>(type+0x380,1.);
+ vectorAt(0xA8EC78,0x800000,{enemy,infantry,vehicle});
+ check(refreshWorldIndex(snap.frame)&&liveTechnoItemReads==1,"native identity index did not batch the Techno entries");
+ Vec all{};check(sampleRoster(0xA8EC78,all),"native roster header");
+ const auto headerReads=readRequests;
+ Vec sharedHeader{};check(sampleRoster(0xA8EC78,sharedHeader)&&sharedHeader.items==all.items&&sharedHeader.count==all.count&&readRequests==headerReads,
+       "same-observation collectors repeated the roster header");
+ check(!sampleRoster(0xA8EC78,sharedHeader,2)&&readRequests==headerReads,"shared header bypassed caller count limit");
+ const auto ground=nativeRosterView(all,NativeRosterGroup::Ground);
+ check(ground&&ground.count==3,"native ground projection rejected current membership");
+ check(collectDodgeThreats()&&collectUnloadTargets(lastHouse,snap.frame)&&unloadSampleTargetCount==1,
+       "multiple collectors could not use the current roster");
+ cooperative::Input input;
+ cooperative::Request request{};
+ request.serial=1;request.match=match;request.pointerRequest=1;request.target=22;request.type=type;
+ request.mode=cooperative::Enter;request.count=1;request.sources[0]={21,0};
+ request.viewWidth=640;request.viewHeight=480;
+ check(collectCooperativeInput(request,{},input)&&input.units.size()==1&&input.targets.size()==1&&input.targets[0].id==22,
+       "native cooperative reader lost its target or source identity");
+ check(refreshWorldIndex(snap.frame)&&liveTechnoItemReads==1,"overlapping collectors repeated the pointer array read");
+ const auto* before=nativeRosterBasic(ground,0,BasicPosition|BasicMissions);
+ check(before&&before->x==1200&&before->mission==5,"initial position or mission observation");
+ set<int>(enemy+0x9C,1300);set<int>(enemy+0xAC,7);
+ nativeBoundary();
+ check(!nativeRosterBasic(ground,0,BasicPosition),"a native call left an old observation accessible");
+ const auto beforeHeaderRetry=readRequests;
+ check(sampleRoster(0xA8EC78,sharedHeader)&&readRequests==beforeHeaderRetry+1,"native boundary failed to retire collector header");
+ const auto current=nativeRosterView(all,NativeRosterGroup::Ground);
+ const auto* after=nativeRosterBasic(current,0,BasicPosition|BasicMissions);
+ check(after&&after->x==1300&&after->mission==7&&liveTechnoItemReads==2,"post-call observation did not refresh precisely once");
+ nativeBoundary();vectorAt(0xA8EC78,0x800000,{replacement,infantry,vehicle});
+ check(!nativeRosterView(all),"same-count pointer replacement kept the old roster live");
+ check(refreshWorldIndex(snap.frame)&&worldByID(24)==replacement&&!worldByID(23),"native identity index did not rebuild after replacement");
+ nativeBoundary();vectorAt(0xA8EC78,0x800000,{enemy,infantry,vehicle});
+ const auto reads=liveTechnoItemReads;
+ check(refreshWorldIndex(snap.frame)&&worldByID(23)==enemy&&!worldByID(24)&&liveTechnoItemReads==reads+1,
+       "same-frame identity rebuild repeated the pointer array read after finding a replacement");
+ nativeBoundary();set<int>(0xA8EC78+16,-1);
+ check(!sampleRoster(0xA8EC78,sharedHeader),"malformed roster accepted");
+ set<int>(0xA8EC78+16,3);
+ check(sampleRoster(0xA8EC78,sharedHeader)&&sharedHeader.count==3,"failed same-observation roster did not retry");
+ runtimeDirectActions=false;worldFrameCommandWorker.active=true;
+ std::puts("PASS native roster array and headers shared across collectors; engine boundary and same-count replacement refresh identities and mutable facts");
+}
+static void testDirectMissileLoad(){
+ reset();sh->computeApplied=compute::All;
+ const uint32_t type=makeType(),airType=makeType(),p=object(type,2,20),q=object(airType,0,40,0x30000,1300,1000);
+ const uint32_t weapon=makeWeapon(type);set<int>(type+0x808,1);set<bool>(airType+0xD68,true);set<int>(q+0xA4,200);sh->missileScope=0;
+ vectorAt(0xA8EC78,0x800000,{p,q});
+ worldObjects.unbind();worldObjects.clear();worldObjects.add(p,20);worldObjects.add(q,40);
+ worldframe::Key key{};key.match=match;key.frame=snap.frame;key.house=lastHouse;key.tick=clockNow;
+ worldFrame.resetBoundary(key);check(worldFrame.seal(),"direct missile boundary");
+ worldFrameReady=worldFrameBoundaryOnly=runtimeDirectActions=true;
+ runtimeWorldDemands.clear();runtimeDemandBits.fill(0);
+ int sc=0,tc=0,mc=0;
+ check(collectMissileInput(lastHouse,snap.frame,clockNow,sc,tc,mc)&&missileInput.count==1&&missileInput.targetCount==1&&missileInput.edges[0][0].damage==40,"native missile required copied pages");
+ const auto distance=missileInput.edges[0][0].distance;
+ set<int>(q+0x9C,1700);
+ check(collectMissileInput(lastHouse,snap.frame,clockNow,sc,tc,mc)&&missileInput.edges[0][0].distance!=distance,"native missile reused old target coordinates");
+ // A target outside the firing circle can still be inside acquisition.
+ // Keep the exact inclusive advance boundary, and the still-valid cached
+ // weapon range even if fresh type metadata changes in this callback.
+ set<int>(q+0xA4,0);set<int>(q+0x9C,1000+4096+missilecompute::AdvanceLeash);
+ check(collectMissileInput(lastHouse,snap.frame,clockNow,sc,tc,mc)&&missileInput.edges[0][0].damage==40&&!missileInput.edges[0][0].close,
+       "AA spatial screening lost exact advance boundary");
+ set<int>(weapon+0xB4,2048);
+ check(collectMissileInput(lastHouse,snap.frame,clockNow,sc,tc,mc)&&missileInput.edges[0][0].damage==40,
+       "AA spatial screening lost cached-range acquisition");
+ set<int>(q+0x9C,1000+4096+missilecompute::AdvanceLeash+1);
+ check(collectMissileInput(lastHouse,snap.frame,clockNow,sc,tc,mc)&&missileInput.edges[0][0].damage==0,
+       "AA spatial screening admitted a distant target");
+ check(runtimeWorldDemands.empty()&&worldFrame.pages.size()==0&&!sampleReadDepth,"native missile registered page requests");
+ runtimeDirectActions=worldFrameBoundaryOnly=worldFrameReady=false;
+ setupLoad(0);const int legacy=autoLoad(lastHouse);const auto expected=assignments;
+ setupLoad(0);worldObjects.unbind();worldObjects.clear();
+ Vec all=vec(0xA8EC78);for(int n=0;n<all.count;++n){const auto p=item(all,n);if(p)worldObjects.add(p,get<uint32_t>(p+0x10));}
+ key.match=match;key.frame=snap.frame;key.house=lastHouse;key.tick=clockNow;
+ worldFrame.resetBoundary(key);check(worldFrame.seal(),"direct boarding boundary");
+ worldFrameReady=worldFrameBoundaryOnly=runtimeDirectActions=true;
+ runtimeWorldDemands.clear();runtimeDemandBits.fill(0);
+ check(autoLoad(lastHouse)==legacy&&assignments==expected&&!assignments.empty(),"native boarding changed assignment or required a copied graph");
+ check(runtimeWorldDemands.empty()&&worldFrame.pages.size()==0&&!sampleReadDepth,"native boarding registered page requests");
+ runtimeDirectActions=worldFrameBoundaryOnly=worldFrameReady=false;
+ std::puts("PASS direct missile and boarding collectors without world copies");
+}
+static void testDirectRuntimeRepair(){
+ reset();const uint32_t type=makeType(),p=object(type,3,20);
+ set<int>(type+0xA0,200);set<uint8_t>(type+0x157A,1);
+ set<int>(p+0x6C,100);vectorAt(0xA8EB40,0x840000,{p});
+ sh->computeApplied=1u<<compute::Repair;
+ worldframe::Key key{};key.match=match;key.frame=snap.frame;key.house=lastHouse;key.tick=clockNow;
+ worldFrame.resetBoundary(key);check(worldFrame.seal(),"direct boundary seal");
+ worldFrameReady=worldFrameBoundaryOnly=true;runtimeDirectActions=true;
+ runtimeWorldDemands.clear();runtimeDemandBits.fill(0);
+ {SampleReadScope legacy;check(!legacy,"unmigrated collector accepted direct boundary");}
+ check(collectRepairs(lastHouse,clockNow)==1&&repairOrders[0].id==20&&liveReads&&!hostNotifies,
+       "direct repair did not collect native facts");
+ set<int>(p+0x6C,200);
+ check(collectRepairs(lastHouse,clockNow)==0,"direct repair reused stale object fields");
+ set<int>(p+0x6C,100);
+ check(collectRepairs(lastHouse,clockNow)==1,"direct repair missed native change");
+ // Native scalar access does not emulate snapshot missing-page behavior.
+ // Keep the single bounded roster admission check before traversing objects.
+ set<int>(0xA8EB40+16,16385);
+ check(collectRepairs(lastHouse,clockNow)==-6&&repairCount==1&&repairOrders[0].id==20,
+       "invalid native roster destroyed previous candidate list");
+ check(runtimeWorldDemands.empty()&&worldFrame.pages.size()==0&&!sampleReadDepth,
+       "direct collector copied pages, created dependencies or leaked scope");
+ runtimeDirectActions=false;
+ check(collectRepairs(lastHouse,clockNow)==-6,"direct collector escaped dispatcher admission");
+ worldFrameBoundaryOnly=false;worldFrameReady=false;
+ std::puts("PASS direct repair: native changes, invalid roster retention, explicit admission and zero copied pages");
 }
 struct OreFixture {uint32_t miner,type,refinery,refineryType,links,resource,distant;};
 static uint32_t resource(int x,int y){uint32_t cell=alloc();set<int16_t>(cell+0x24,int16_t(x));set<int16_t>(cell+0x26,int16_t(y));set<int>(cell+0x44,0);set<int>(cell+0xEC,0);set<uint32_t>(0x400000+uint32_t(y*512+x)*4,cell);return cell;}
@@ -444,17 +1068,82 @@ static void testOre(){
  unloaded(f);advance(f.refinery);oreHarvestObserve(lastHouse,snap.frame,clockNow);check(oreHarvestPending()&&!oreHarvestNeedsWork()&&oreHarvestObservedFrame==100,"ore failed observer committed partial state");check(!missingLiveReads,"ore observer read missing refinery live");
  advance(f.resource);oreHarvestTick(lastHouse,snap.frame,clockNow);check(oreHarvestNeedsWork()&&!harvestEvents,"ore missing search page submitted");
  const auto before=oreHarvestJobs[0].search;check(before.radius==0&&before.at==0&&!before.done,"ore incomplete search advanced checkpoint");
- advance();oreHarvestTick(lastHouse,snap.frame,clockNow);check(harvestEvents==1&&harvestLast.destination==62056&&!oreHarvestPending(),"ore retry failed to find/send exact nearest cell");
+ advance();oreHarvestTick(lastHouse,snap.frame,clockNow,false);
+ check(oreHarvestJobs[0].search.done&&oreHarvestJobs[0].attemptedFrame!=snap.frame&&!harvestEvents,
+       "deferred ore search failed to prepare the destination without consuming its submit turn");
+ oreHarvestTick(lastHouse,snap.frame,clockNow);check(harvestEvents==1&&harvestLast.destination==62056&&!oreHarvestPending(),"ore retry failed to find/send exact nearest cell");
  f=setupOre();oreHarvestObserve(lastHouse,snap.frame,clockNow);unloaded(f);advance();set<int>(f.resource+0x44,-1);oreHarvestTick(lastHouse,snap.frame,clockNow);check(!harvestEvents,"ore execution guard used stale sampled resource");
  std::puts("PASS ore Unit/Building observation, failed transaction/search retry and live admission guard");
 }
+static void testDirectOre(){
+ auto f=setupOre();sh->computeApplied=compute::All;
+ worldObjects.unbind();worldObjects.clear();worldObjects.add(f.miner,20);worldObjects.add(f.refinery,30);
+ worldframe::Key key{};key.match=match;key.frame=snap.frame;key.house=lastHouse;key.tick=clockNow;
+ worldFrame.resetBoundary(key);check(worldFrame.seal(),"direct ore boundary");
+ worldFrameReady=worldFrameBoundaryOnly=runtimeDirectActions=true;
+ runtimeWorldDemands.clear();runtimeDemandBits.fill(0);
+ oreHarvestObserve(lastHouse,snap.frame,clockNow);check(oreHarvestPending()&&!oreHarvestNeedsWork(),"native ore failed to detect unloading");
+ const auto&job=oreHarvestJobs[0];
+ OreHarvestState observed{};const auto readsBefore=liveReads;
+ check(oreHarvestState(job,lastHouse,observed)==1&&observed.unloading,"batched native miner facts changed");
+ check(liveReads-readsBefore==9,"native miner field grouping did not reduce read count");
+ const auto refineryReads=liveReads;
+ check(oreHarvestRefinery(job,lastHouse)==1,"batched refinery radio facts changed");
+ check(liveReads-refineryReads==7,"native refinery field grouping did not reduce read count");
+ unloaded(f);++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);
+ oreHarvestTick(lastHouse,snap.frame,clockNow);
+ check(harvestEvents==1&&harvestLast.destination==62056&&!oreHarvestPending(),"native ore failed to find and submit exact nearest resource");
+ check(runtimeWorldDemands.empty()&&worldFrame.pages.size()==0&&!sampleReadDepth,"native ore required copied pages");
+ // Unsorted native dock metadata must retain its original membership, and
+ // an off-map unloading miner must remain in the planner with OffMap set.
+ const auto extraType=makeType(),otherType=makeType();
+ const auto extraDock=object(extraType,3,31,lastHouse,54*256,60*256);
+ const auto otherBuilding=object(otherType,3,32,lastHouse,58*256,60*256);
+ const auto docks=get<uint32_t>(f.type+0x3EC);
+ vectorAt(f.type+0x3E8,docks,{extraType,f.refineryType,extraType});
+ vectorAt(0xA8EC78,0x800000,{f.miner,f.refinery,extraDock,otherBuilding});
+ worldObjects.add(extraDock,31);worldObjects.add(otherBuilding,32);
+ ++oreConfigRevision;++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);
+ set<bool>(f.miner+0x74,false);set<bool>(f.miner+0x6D1,true);
+ set<uint32_t>(f.miner+0x5A4,0); // No unrelated destination cell lookup.
+ const auto mapHeaderReads=liveMapHeaderReads;
+ check(publishPlanningWorld(lastHouse,snap.frame,clockNow,true)&&planningWorld.count==3,
+       "native planning lost dock membership or unloading miner");
+ check(planningWorld.actors[0].id==20&&(planningWorld.actors[0].flags&planner::OffMap)&&
+       (planningWorld.actors[0].flags&planner::Unloading)&&planningWorld.actors[1].id==30&&planningWorld.actors[2].id==31,
+       "native planning changed own roster order, dock membership or off-map flags");
+ check(planningWorld.refineryCount==2&&liveMapHeaderReads-mapHeaderReads==2,
+       "native waiting rings repeatedly read the same map-vector header");
+ runtimeDirectActions=worldFrameBoundaryOnly=worldFrameReady=false;
+ std::puts("PASS native ore unload transition and resource search with no copied graph");
+}
+static void testDelayedPlanning(){
+ auto f=setupOre();sh->computeApplied=0;const auto sourceFrame=snap.frame;const auto sourceTick=clockNow;
+ worldFrameCandidate.swap(worldFrame);worldFrameCandidateRoster.swap(worldFrameCommandRoster);worldFrameCandidateAvailable=true;worldFrameReady=false;
+ ++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);
+ set<int>(f.miner+0x9C,52*256);
+ check(!commandRosterReady()&&publishPlanningWorld(lastHouse,snap.frame,clockNow,false),
+       "a late complete observation should publish without strict index authority");
+ check(planningWorld.frame==sourceFrame&&planningWorld.tick==sourceTick&&
+       planningWorld.actors[0].x==51*256&&!liveReads&&!nativeCalls&&!submissions,
+       "delayed planning substituted current live data or advanced its source age");
+ const auto seq=sh->worldSeq;
+ ++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);
+ check(!publishPlanningWorld(lastHouse,snap.frame,clockNow,false)&&sh->worldSeq==seq,
+       "the same candidate was republished as a new world frame");
+ seal();
+ check(commandRosterReady()&&publishPlanningWorld(lastHouse,snap.frame,clockNow,true)&&
+       planningWorld.frame==snap.frame&&planningWorld.actors[0].x==52*256,
+       "strict data arriving in the same dispatcher frame did not replace the candidate");
+ std::puts("PASS delayed planner observations keep source age and never use native enrichment before strict admission");
+}
 static void testDefenseIndex(){
- auto f=setupOre();check(publishPlanningWorld(lastHouse,snap.frame,clockNow)&&minerDefenseIndexRefineries()&&minerDefenseRefineryCount==1&&minerDefenseLinkedRefinery.at(20)==30&&!minerDefenseRefineryIncomplete,"defense shared radio index");
+ auto f=setupOre();sh->computeApplied=0;check(publishPlanningWorld(lastHouse,snap.frame,clockNow)&&minerDefenseIndexRefineries()&&minerDefenseRefineryCount==1&&minerDefenseLinkedRefinery.at(20)==30&&!minerDefenseRefineryIncomplete,"defense shared radio index");
  set<uint32_t>(f.links,0);check(minerDefenseIndexRefineries()&&minerDefenseLinkedRefinery.at(20)==30&&!liveReads,"defense recaptured radio links live");
  advance(f.links);planningWorld.frame=snap.frame;check(!minerDefenseIndexRefineries()&&minerDefenseRefineryIncomplete&&minerDefenseRefineryCount==1&&minerDefenseLinkedRefinery.at(20)==30&&!missingLiveReads,"defense missing radio index replaced prior facts");
  --planningWorld.frame;check(!minerDefenseIndexRefineries()&&minerDefenseLinkedRefinery.at(20)==30,"defense mixed prior planning world with a new frame");
  std::puts("PASS harvester-defense shared refinery/radio index, missing retention and frame identity");
 }
 #ifndef TACTICAL_FRAME_NO_MAIN
-int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testLoad();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testOre();testDefenseIndex();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
+int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
 #endif

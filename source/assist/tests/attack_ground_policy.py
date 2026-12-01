@@ -22,7 +22,7 @@ code=r'''
 #include <unordered_map>
 #include <set>
 using DWORD=uint32_t;using std::size_t;
-'''+commands+r'''
+'''+commands+f'\n#define CHECK_DETACHED_BATCH {int(not a.baseline)}\n'+r'''
 static_assert(AttackOwnGround==34&&PlaceCompletedBuilding==33&&SetSleep==29);
 static_assert(selectedmode::Count==4&&selectedmode::command(3)==AttackOwnGround&&selectedmode::index(AttackOwnGround)==3);
 struct Shared{uint32_t request=1,stop=0;int result=0,count=0;}shared,*sh=&shared;
@@ -49,7 +49,7 @@ void cancelNative(uint32_t,bool){++cancelled;}void inputFeedback(uint32_t,int,bo
 namespace eventdelivery{bool mayQueue(int){return session;}}
 namespace taskarbiter{enum class Owner{Generic};}
 bool nativeMission(uint32_t,uint32_t id,int mission,uint32_t target,uint32_t dest,int destTag,uint32_t nearest=0,int nearestTag=0,taskarbiter::Owner=taskarbiter::Owner::Generic,uint32_t* =nullptr,int tag=0x34){
- assert((mission==1||mission==0||mission==5||mission==23)&&!dest&&!destTag&&!nearest&&!nearestTag&&(tag==11||tag==0x34));
+ assert((mission==1||mission==0||mission==5||mission==11||mission==23)&&!dest&&!destTag&&!nearest&&!nearestTag&&(tag==11||tag==0x34));
  if(failed)return false;assert(budget>0);--budget;events.push_back({id,target,tag,mission});return true;
 }
 '''
@@ -114,7 +114,7 @@ int main(){unsigned checks=0;auto check=[&](bool x){++checks;if(!x){std::fprintf
  key={{1727,1001},{1727,1001}};ownGroundHotkey(key,true);check(keySends==1&&notifications==2&&key.actions==std::vector<int>{1001});
  key={{1001},{1001}};ownGroundHotkey(key,true);check(keySends==1&&key.actions.size()==1);
  int ids[]={9176,9177};check(suite::categories::row(4,ids,2)==suite::categories::Control);
- for(int mission:{0,5,23}){
+ for(int mission:{0,5,11,23}){
   fresh();for(int n=0;n<60;++n)actor(n);check(selectedModeCommand(0x90000,mission)==-30);
   check(events.size()==24&&ownground::job.pending&&!pendingAckReady);
   selection.clear();actor(500);tokens[1050]=1;w(0x1000000+49*4096+0x6c,0);
@@ -131,6 +131,18 @@ int main(){unsigned checks=0;auto check=[&](bool x){++checks;if(!x){std::fprintf
   budget=24;ownGroundTick(0x90000,11,3601);check(events.empty()&&shared.result==-7);
   fresh();actor(0);attackOwnGroundCommand(0x90000,100,1);check(events.size()==1&&events[0].mission==1);
  }
+#if CHECK_DETACHED_BATCH
+ fresh();actor(0);actor(1);budget=1;check(selectedModeCommand(0x90000,5)==-30&&events.size()==1);
+ ownground::job.detached=true;shared.request=2;shared.result=42;shared.count=19;
+ budget=24;ownGroundTick(0x90000,11,116,false);
+ check(ownground::job.pending&&events.size()==1&&!pendingAckReady);
+ ownGroundTick(0x90000,12,132,true);
+ check(!ownground::job.pending&&events.size()==2&&!pendingAckReady&&shared.result==42&&shared.count==19);
+ fresh();actor(0);budget=0;attackOwnGroundCommand(0x90000,100,1);
+ ownground::job.detached=true;shared.request=2;shared.result=43;shared.count=20;
+ budget=24;ownGroundTick(0x90000,90,3601,false);
+ check(!ownground::job.pending&&events.empty()&&!pendingAckReady&&shared.result==43&&shared.count==20);
+#endif
  std::printf("PASS %u production own-ground batching/input checks\n",checks);
 }
 '''
