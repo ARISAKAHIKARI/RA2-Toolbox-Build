@@ -1437,6 +1437,20 @@ void canonicalDisplayTransport(){
 
 #ifndef WORLD_FRAME_FIXTURE_ONLY
 int main(){
+ // Repeated successful renewals must not create another lease, hide a
+ // newly admitted dependency, or survive a clear/prune of its backing entry.
+ {
+  worldframe::DemandLeases leases;
+  using Result=worldframe::DemandLeases::RetainResult;
+  CHECK(leases.retainStatus(0x10000,100)==Result::Added);
+  for(int i=0;i<1024;++i)CHECK(leases.retainStatus(0x10000,100)==Result::Existing);
+  CHECK(leases.size()==1);
+  CHECK(leases.retainStatus(0x11000,101)==Result::Added);
+  CHECK(leases.retainStatus(0x10000,102)==Result::Existing);
+  std::vector<uint32_t> pages;leases.append(1103,pages);CHECK(pages.empty());
+  CHECK(leases.retainStatus(0x10000,1103)==Result::Added);
+  leases.clear();CHECK(leases.retainStatus(0x10000,1103)==Result::Added);
+ }
  fixture::isolatedCatalogue();fixture::hostVisual();fixture::overlap();fixture::partial();fixture::graphs();fixture::speculativeBatchFaultIsolation();fixture::contiguousWarmBatch32();fixture::capacity();fixture::nothrowPages();
 #ifdef WORLD_FRAME_PLATFORM_FIXTURE
 #ifdef WORLD_FRAME_PRODUCT_DISPLAY_FIXTURE
