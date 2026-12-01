@@ -20,10 +20,12 @@ struct Identity {
  uint32_t match=0,house=0,id=0,pointer=0,parent=0,parentId=0,manual=0;
  Kind kind=Kind::None;
  bool valid() const {return match&&house&&id&&pointer&&parent&&parentId&&kind!=Kind::None;}
- bool same(const Identity& b) const {
+ // Selection identity survives unrelated manual revisions; task leases do not.
+ bool sameSelection(const Identity& b) const {
   return match==b.match&&house==b.house&&id==b.id&&pointer==b.pointer&&
-   parent==b.parent&&parentId==b.parentId&&manual==b.manual&&kind==b.kind;
+   parent==b.parent&&parentId==b.parentId&&kind==b.kind;
  }
+ bool same(const Identity& b) const {return sameSelection(b)&&manual==b.manual;}
 };
 struct Observation {
  Identity identity{};
@@ -70,6 +72,7 @@ struct Selection {
   for(int i=0;i<count;++i)if(items[i].id==a.id)return false;
   items[count++]=a;return true;
  }
+ template<class Refresh>void refresh(Refresh get){int retained=0;for(int n=0;n<count;++n){Identity updated=get(items[n]);if(updated.valid()&&updated.sameSelection(items[n]))items[retained++]=updated;}count=retained;}
  void merge(const Selection& other,bool toggleSingle){for(int n=0;n<other.count;++n){const auto&a=other.items[n];if(!(toggleSingle&&remove(a.id)))add(a);}}
 };
 struct Tasks {

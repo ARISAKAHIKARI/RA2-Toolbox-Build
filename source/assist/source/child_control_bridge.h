@@ -5,9 +5,9 @@
 static childcontrol::Selection childSelection;
 static childcontrol::Tasks childTasks;
 static uint32_t childMatch=0,childHouse=0;
-static bool childVoicePending=false;
+static bool childVoicePending=false;static DWORD childSelectionChecked=0;static bool childSelectionCheckValid=false;
 static typekeys::TypeSet childTypeSeeds;static DWORD childTypeSeedAt=0;static bool childTypeSeeded=false;
-static void resetChildControl(){childSelection.clear();childTasks.clear();childMatch=childHouse=0;childVoicePending=false;childTypeSeeds.clear();childTypeSeeded=false;}
+static void resetChildControl(){childSelection.clear();childTasks.clear();childMatch=childHouse=0;childVoicePending=false;childTypeSeeds.clear();childTypeSeeded=false;childSelectionCheckValid=false;}
 static bool childControlPending(){return childTasks.count!=0;}
 static bool childControlEnabled(bool* stable=nullptr){
  if(stable)*stable=true;
@@ -39,6 +39,18 @@ static childcontrol::Identity childControlIdentity(uint32_t house,uint32_t id){
  if(!parentID||worldByID(parentID)!=parent)return {};
  return {match,house,id,p,parent,parentID,manualVersions.get(id),child};
 }
+// Validate only the existing cohort against an admitted roster. Keep a
+// returning/docked child selected if its identity and lifetime still match;
+// it cannot receive a new order until it is active on the map.
+static void childRefreshSelection(uint32_t house){
+ childSelection.refresh([&](const childcontrol::Identity& previous){
+  auto current=childControlIdentity(house,previous.id);
+  if(!current.valid()||!current.sameSelection(previous))return childcontrol::Identity{};
+  int hp=0;uint8_t alive=0;
+  if(!readLiveWorld(current.pointer+0x6C,&hp,4)||!readLiveWorld(current.pointer+0x90,&alive,1))return previous;
+  return hp>0&&alive?current:childcontrol::Identity{};
+ });
+}
 static void childControlTick(uint32_t house,int frame,bool ready){
  using namespace childcontrol;
  bool stable=true;const bool enabled=childControlEnabled(&stable);if(!stable)return;
@@ -46,11 +58,16 @@ static void childControlTick(uint32_t house,int frame,bool ready){
     (childMatch&&(childMatch!=match||childHouse!=house))){
   resetChildControl();return;
  }
- if(!childTasks.count)return;
  if(!ready||!commandRosterReady()||!simulationReady())return;
+ const DWORD now=sampleClock(sh);
+ // Opportunistic: never request a full index solely to maintain selection.
+ if(childSelection.count&&(!childSelectionCheckValid||DWORD(now-childSelectionChecked)>=250)){
+  childSelectionChecked=now;childSelectionCheckValid=true;childRefreshSelection(house);
+ }
+ if(!childTasks.count)return;
  childTasks.service(frame,[&](int index,Lease& lease){
   Observation o{};o.sessionAllowed=true;o.network=eventdelivery::isMultiplayer(snap.session);o.available=true;
-  o.identity=childControlIdentity(house,lease.actor.id);o.eligible=o.identity.valid();
+  o.identity=childControlIdentity(house,lease.actor.id);o.eligible=o.identity.valid()&&live(o.identity.pointer);
   uint32_t target=0;
   if(o.eligible){
    const uint32_t p=o.identity.pointer;
@@ -58,7 +75,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
    const int mission=get<int>(p+0xAC),queued=get<int>(p+0xB4);
    if(lease.intent==Intent::Attack){
     target=worldByID(lease.target);
-    o.targetValid=target&&target==lease.targetPointer&&live(target)&&!own(target,house);
+    o.targetValid=target&&target==lease.targetPointer&&live(target)&&nativeEnemy(target,house);
     o.matching=(mission==1||queued==1)&&get<uint32_t>(p+0x2B4)==target;
    }else{
     const int x=int(lease.target%1000),y=int(lease.target/1000);
@@ -86,13 +103,13 @@ static bool childControlPointerOperation(int operation){
  return pointerinput::childSelectionOperation(operation)||operation==pointerinput::ChildOrder;
 }
 static int childPublishSelection(const childcontrol::Selection&next){
- childSelection=next;childMatch=match;childHouse=lastHouse;
+ childSelection=next;childMatch=match;childHouse=lastHouse;childSelectionCheckValid=false;
  for(int n=0;n<next.count;++n){sh->pointer.sourceTokens[n]=next.items[n].id;sh->pointer.sourceTokens[childcontrol::Capacity+n]=next.items[n].pointer;}
  return next.count;
 }
 static childcontrol::Selection childCurrentSelection(){
  childcontrol::Selection current;
- if(childMatch==match&&childHouse==lastHouse)for(int n=0;n<childSelection.count;++n){const auto&a=childSelection.items[n];auto v=childControlIdentity(lastHouse,a.id);if(v.valid()&&v.pointer==a.pointer&&v.parentId==a.parentId&&live(v.pointer))current.add(v);}
+ if(childMatch==match&&childHouse==lastHouse){childRefreshSelection(lastHouse);current=childSelection;}
  return current;
 }
 static int childSelectType(const pointerinput::Intent&i,DWORD now){
@@ -101,7 +118,7 @@ static int childSelectType(const pointerinput::Intent&i,DWORD now){
  const bool global=(i.bindings&pointerinput::ChildTypeGlobal)!=0;
  const uint32_t tactical=get<uint32_t>(0x887324);
  if(!global&&(!tactical||!nativeDependencyReady(0x6D2140)||i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4)))return -4;
- if(!global||!childTypeSeeded||DWORD(now-childTypeSeedAt)>500){
+ if(!global||!childTypeSeeded||DWORD(now-childTypeSeedAt)>keygesture::Window+150){
   childTypeSeeds.clear();const auto current=childCurrentSelection();
   for(int n=0;n<current.count;++n){const auto p=current.items[n].pointer;childTypeSeeds.add(typeOf(p,kind(p)));}
   childTypeSeedAt=now;childTypeSeeded=true;
@@ -169,7 +186,8 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
   const bool ownHit=hit&&own(hit,lastHouse),enemyHit=hit&&live(hit)&&nativeEnemy(hit,lastHouse);
   // Prefer the actual native object hit over an overlapping approximate air anchor.
   const bool childHit=next.count&&(!hit||hit==next.items[0].pointer);
-  const auto action=clickAction(childHit,ownHit,enemyHit,!hit,childMatch==match&&childHouse==lastHouse&&childSelection.count,(i.bindings&pointerinput::Shift)!=0);
+  const bool selected=childMatch==match&&childHouse==lastHouse&&childCurrentSelection().count;
+  const auto action=clickAction(childHit,ownHit,enemyHit,!hit,selected,(i.bindings&pointerinput::Shift)!=0);
   if(action==ClickAction::Move||action==ClickAction::Attack)return childRegisterOrder(frame,action==ClickAction::Attack);
   if(action==ClickAction::Ignore)return -4;
   if(action==ClickAction::Clear)next.clear();
@@ -201,9 +219,10 @@ static int childRegisterOrder(int frame,bool attack){
  const uint32_t target=attack?pointerTargetID:pointerCell;
  if(!target||(attack&&(!pointerTarget||!live(pointerTarget)||!nativeEnemy(pointerTarget,lastHouse))))return -4;
  int accepted=0;
+ childRefreshSelection(lastHouse);
  for(int n=0;n<childSelection.count;++n){
-  const auto a=childControlIdentity(lastHouse,childSelection.items[n].id);
-  if(!a.valid()||!a.same(childSelection.items[n]))continue;
+  const auto a=childSelection.items[n];
+  if(!live(a.pointer))continue;
   if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame))sh->pointer.sourceTokens[2+accepted++]=a.id;
  }
  if(!accepted)return -4;

@@ -37,9 +37,12 @@ int main(){
  l.clear();assert(l.begin(a,Intent::Move,1001,0,700));
  o.identity.parentId++;assert(l.observe(o,700)==Decision::Release);
  o.identity=a;o.sessionAllowed=false;assert(l.observe(o,701)==Decision::Release);
+ auto revised=a;revised.manual++;assert(a.sameSelection(revised)&&!a.same(revised));
  Selection selection;Tasks tasks;
  for(int i=0;i<Capacity;++i){auto b=a;b.id=uint32_t(i+1);b.pointer=uint32_t(0x10000+4*i);assert(selection.add(b));assert(!selection.add(b));assert(tasks.begin(b,Intent::Move,1001,0,800));}
  assert(selection.count==Capacity&&tasks.count==Capacity);
+ selection.refresh([](Identity v){v.manual++;return v;});assert(selection.count==Capacity&&selection.items[0].manual==a.manual+1);
+ Selection check;check.add(a);check.refresh([](Identity v){v.parentId++;return v;});assert(!check.count);
  Selection one;assert(one.add(selection.items[0]));selection.merge(one,true);assert(selection.count==Capacity-1);selection.merge(one,false);assert(selection.count==Capacity);selection.merge(one,false);assert(selection.count==Capacity);
  selection.clear();assert(!selection.count&&tasks.count==Capacity);
  unsigned seen[Capacity]{};
