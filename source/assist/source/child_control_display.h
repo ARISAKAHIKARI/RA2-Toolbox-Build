@@ -12,9 +12,9 @@ struct Bar {int x=0,y=0,w=0,h=0,sourceW=0,sourceH=0;std::shared_ptr<const std::v
  bool operator==(const Bar&b)const{return x==b.x&&y==b.y&&w==b.w&&h==b.h&&sourceW==b.sourceW&&sourceH==b.sourceH&&pixels==b.pixels;}
 };
 struct Drawing {
- std::vector<Bar> bars;std::vector<nf::Stroke> lines;std::vector<nf::Primitive> bands;
+ std::vector<Bar> bars;std::vector<nf::Stroke> lines;std::vector<nf::Primitive> bands;nf::Rect clip;
  bool empty()const{return bars.empty()&&lines.empty()&&bands.empty();}
- bool operator==(const Drawing&b)const{return bars==b.bars&&lines==b.lines&&bands==b.bands;}
+ bool operator==(const Drawing&b)const{return bars==b.bars&&lines==b.lines&&bands==b.bands&&clip.x==b.clip.x&&clip.y==b.clip.y&&clip.w==b.clip.w&&clip.h==b.clip.h;}
 };
 static std::vector<Ref> selected;
 static std::vector<Actor> actors;
@@ -137,6 +137,7 @@ static Drawing drawing(const nativeviewhost::Transform&transform){
  if(!art.prepare(pid,epoch))return out;
  auto rect=transform.active?transform.physical:nativeviewportprojection::Rect{nativeRect[0],nativeRect[1],nativeRect[2],nativeRect[3]};
  if(!nativeviewportprojection::valid(rect))return out;
+ out.clip={rect.x,rect.y,rect.w,rect.h};
  const auto logical=transform.active?transform.logical:rect;
  const double sx=double(rect.w)/logical.w,sy=double(rect.h)/logical.h;
  external::Projection projection{snap.cameraX,snap.cameraY,logical.w,logical.h,zscale};
@@ -170,7 +171,7 @@ template<class Include>static void bounds(const Drawing&d,Include include){
 }
 static void draw(Gdiplus::Graphics&g,const Drawing&d){
  if(d.empty())return;
- auto state=g.Save();g.SetSmoothingMode(Gdiplus::SmoothingModeNone);g.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+ auto state=g.Save();if(d.clip.valid())g.SetClip(Gdiplus::Rect(d.clip.x,d.clip.y,d.clip.w,d.clip.h),Gdiplus::CombineModeIntersect);g.SetSmoothingMode(Gdiplus::SmoothingModeNone);g.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
  for(const auto&l:d.lines){Gdiplus::Pen p(Gdiplus::Color(l.color),1.f);Gdiplus::SolidBrush b{Gdiplus::Color(l.color)};g.DrawLine(&p,l.x0,l.y0,l.x1,l.y1);g.FillRectangle(&b,l.x0-1,l.y0-1,3,3);g.FillRectangle(&b,l.x1-1,l.y1-1,3,3);}
  for(const auto&b:d.bars){
   // Raster dimensions are retained independently of viewport scaling.

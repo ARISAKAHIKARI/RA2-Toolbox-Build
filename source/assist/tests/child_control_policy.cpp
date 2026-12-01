@@ -29,4 +29,21 @@ int main(){
  l.clear();assert(l.begin(a,Intent::Move,1001,0,700));
  o.identity.parentId++;assert(l.observe(o,700)==Decision::Release);
  o.identity=a;o.sessionAllowed=false;assert(l.observe(o,701)==Decision::Release);
+ Selection selection;Tasks tasks;
+ for(int i=0;i<Capacity;++i){auto b=a;b.id=uint32_t(i+1);b.pointer=uint32_t(0x10000+4*i);assert(selection.add(b));assert(!selection.add(b));assert(tasks.begin(b,Intent::Move,1001,0,800));}
+ assert(selection.count==Capacity&&tasks.count==Capacity);
+ selection.clear();assert(!selection.count&&tasks.count==Capacity);
+ unsigned seen[Capacity]{};
+ auto visit=[&](int index,Lease&){++seen[index];return true;};
+ for(int frame=800;frame<808;++frame){
+  tasks.service(frame,visit);tasks.service(frame,visit);
+  assert(tasks.attempts==FrameAttempts);
+ }
+ for(unsigned n:seen)assert(n==1);
+ auto b=a;b.id=1;b.pointer=0x10000;
+ assert(tasks.begin(b,Intent::Attack,42,0x1234,808)&&tasks.count==Capacity);
+ assert(tasks.slots[0].intent==Intent::Attack);
+ tasks.release(0);assert(tasks.count==Capacity-1);tasks.release(0);assert(tasks.count==Capacity-1);
+ tasks.clear();assert(!tasks.count&&tasks.attemptFrame==-1);
 }
+

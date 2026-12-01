@@ -8,11 +8,13 @@ static uint32_t childMatch=0,childHouse=0;
 static bool childVoicePending=false;
 static void resetChildControl(){childSelection.clear();childTasks.clear();childMatch=childHouse=0;childVoicePending=false;}
 static bool childControlPending(){return childTasks.count!=0;}
-static bool childControlEnabled(){
+static bool childControlEnabled(bool* stable=nullptr){
+ if(stable)*stable=true;
  if(!sh||!sh->foreground||sh->stop||!readonly::commands(sh)||privateOutActive())return false;
  const long seq=sh->pointerPolicySeq;MemoryBarrier();
  const auto policy=sh->pointerPolicy;MemoryBarrier();
- return !(seq&1)&&seq==sh->pointerPolicySeq&&policy.match==match&&
+ if((seq&1)||seq!=sh->pointerPolicySeq){if(stable)*stable=false;return false;}
+ return policy.match==match&&
   policy.enabled&&(policy.bindings.enabled&pointerinput::ChildControlEnabled);
 }
 static childcontrol::Identity childControlIdentity(uint32_t house,uint32_t id){
@@ -38,7 +40,8 @@ static childcontrol::Identity childControlIdentity(uint32_t house,uint32_t id){
 }
 static void childControlTick(uint32_t house,int frame,bool ready){
  using namespace childcontrol;
- if(!childControlEnabled()||!eventdelivery::mayQueue(snap.session)||snap.chat||
+ bool stable=true;const bool enabled=childControlEnabled(&stable);if(!stable)return;
+ if(!enabled||!eventdelivery::mayQueue(snap.session)||snap.chat||
     (childMatch&&(childMatch!=match||childHouse!=house))){
   resetChildControl();return;
  }
