@@ -1780,7 +1780,21 @@ static void updateEnemyDisplay(const Snapshot&source){
  for(int i=0;i<f.count;++i){const auto&m=f.items[i];enemySample.label[i]={m.id,m.x,m.y,0,0,0,0,0,m.color,0};}
  enemyMotion.updatePublished(enemySample,f.frame,externalProjectionRevision,variant);
 }
+// A rejected visual projection must not replace a valid presentation.
+// This lease is display-only, never renews command or panel freshness.
+static DWORD externalGoodAt=0;static bool externalProjectionHeld=false;
+static bool holdExternalProjection(DWORD now){
+ if(!externalGoodAt||DWORD(now-externalGoodAt)>=500||!externalData||!externalWorldSource||!commandMatch()||
+    externalData->status!=1||externalData->renderStatus!=1||externalWorldSource->key.match!=commandMatch()||
+    externalWorldSource->key.pid!=externalReader.pid()||
+    ((uint64_t(externalWorldSource->key.connectionHigh)<<32)|externalWorldSource->key.connectionLow)!=externalReader.generation())return false;
+ const auto live=external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});
+ if(live.readable&&!live.visible())return false;
+ if(!externalProjectionHeld)critical(L"visual-projection hold: incomplete candidate; retaining verified same-match pixels");
+ externalProjectionHeld=true;externalSourceConfirmed=false;return true;
+}
 static void discardExternalWorld(){
+ externalGoodAt=0;externalProjectionHeld=false;
  externalData=nullptr;externalPublished={};externalWorldSource.reset();externalSourceConfirmed=false;externalSampler.reset();
  snap.readStatus=snap.renderStatus=0;snap.labels=snap.selected=snap.transports=snap.used=snap.capacity=snap.threatCount=snap.crateCount=0;
  motion.clear();statusMotion.clear();labelRasters.clear();clearEnemyDisplay();clearOwnedDisplay();clearPassengerDisplay();
@@ -1883,7 +1897,7 @@ static void sampleExternal(DWORD now){
   externalReader.setWorldDemand(displayDemand);
   external::WorldFrameScope worldScope(externalReader,commandMatch());
   if(!worldScope){
-   if(externalWorldSource){external::WorldFrameScope retained(externalReader,commandMatch(),externalWorldSource);if(!retained)discardExternalWorld();}
+   if(externalWorldSource){external::WorldFrameScope retained(externalReader,commandMatch(),externalWorldSource);if(!retained&&!holdExternalProjection(now))discardExternalWorld();}
    if(shared)wakeGame();return;
   }
   const auto source=externalReader.worldFrameToken();
@@ -1894,7 +1908,8 @@ static void sampleExternal(DWORD now){
   UIKey ui{flags(),statusOptions(),viewportTransform.generation,uint32_t(extra.enemySpecialMode),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers,unitPanelEnabled,viewportKnown};
   const bool sameUI=ui.flags==previousUI.flags&&ui.status==previousUI.status&&ui.viewport==previousUI.viewport&&ui.enemies==previousUI.enemies&&ui.specialOnly==previousUI.specialOnly&&ui.specialMode==previousUI.specialMode&&ui.owned==previousUI.owned&&ui.panel==previousUI.panel&&ui.viewportKnown==previousUI.viewportKnown;
   externalSampler.worldEpoch(source->key.match);
-  if(worldframe::sameObservation(externalWorldSource,source)&&sameUI){
+  if(!viewportKnown&&holdExternalProjection(now))return;
+  if(!externalProjectionHeld&&worldframe::sameObservation(externalWorldSource,source)&&sameUI){
    // The 100ms aircraft scan can precede the publication where play paused.
    // Fill that derived sample once from the already pinned immutable bytes;
    // its source tick stays unchanged and never renews command freshness.
@@ -1912,7 +1927,11 @@ static void sampleExternal(DWORD now){
    externalData=&externalPublished;externalSourceConfirmed=true;mergeExternal();return;
   }
   externalSampler.stopped(plannerState.stopped);const auto&candidate=externalSampler.sample(source->key.tick,flags(),extra.enemyMarkers,statusOptions(),source->key.serial,false,extra.enemySpecialOnly,extra.ownMarkers);
-  if(!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);return;}
+  if(!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);if(!holdExternalProjection(now))discardExternalWorld();return;}
+  if((candidate.status!=1||candidate.renderStatus!=1)&&holdExternalProjection(now)){
+   externalSampler.invalidateSample(&externalPublished);return;
+  }
+  externalProjectionHeld=false;externalGoodAt=candidate.status==1&&candidate.renderStatus==1?now:0;
   externalSampler.commitSample();
   if(++externalProjectionRevision==0)++externalProjectionRevision;
   externalPublished=candidate;externalData=&externalPublished;externalWorldSource=source;externalSourceConfirmed=true;previousUI=ui;
@@ -1968,6 +1987,7 @@ static void sampleExternal(DWORD now){
   }
  }
  else if(displayActive){
+  if(externalProjectionHeld){if(!holdExternalProjection(now))discardExternalWorld();return;}
   externalReader.begin();externalSampler.refreshCamera(displayNow);
   const auto&camera=externalSampler.state();
   // No new capture occurred. Do not copy MaxLabels/MaxTypes/etc. on a
@@ -2177,7 +2197,7 @@ static overlaydisplay::Context passiveDisplayContext(const RECT&client){
 static overlaydisplay::State passiveDisplayState(const external::display::State&state,const RECT&client){
  const bool eligible=(enabled&&foregroundGame()&&!snap.chat)||secondaryDisplayAvailable();
  passiveProbeContext=passiveDisplayContext(client);passiveProbeTick=GetTickCount();passiveProbeEligible=eligible;
- const auto result=informationDisplayLease.inspect(passiveProbeContext,eligible,state.readable,state.visible(),snap.renderStatus==1,passiveProbeTick);
+ const auto result=informationDisplayLease.inspect(passiveProbeContext,eligible,state.readable,state.visible(),snap.renderStatus==1&&!externalProjectionHeld,passiveProbeTick);
  passiveProbeReady=result==overlaydisplay::State::Ready;return result;
 }
 static overlaydisplay::State passiveDisplayState(){
@@ -2186,7 +2206,7 @@ static overlaydisplay::State passiveDisplayState(){
  if(!eligible){passiveProbeReady=false;informationDisplayLease.reset();return overlaydisplay::State::Hidden;}
  // Reservation hotkeys, queue lanes and hover/input checks share one good
  // display observation. Cache neither failed reads nor a HOLD deadline.
- if(passiveProbeReady&&snap.renderStatus==1&&passiveProbeEligible==eligible&&passiveProbeContext==passiveDisplayContext(client)&&uint32_t(GetTickCount()-passiveProbeTick)<8)return overlaydisplay::State::Ready;
+ if(passiveProbeReady&&snap.renderStatus==1&&!externalProjectionHeld&&passiveProbeEligible==eligible&&passiveProbeContext==passiveDisplayContext(client)&&uint32_t(GetTickCount()-passiveProbeTick)<8)return overlaydisplay::State::Ready;
  return passiveDisplayState(external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);}),client);
 }
 static bool constructionDisplayVisible(){

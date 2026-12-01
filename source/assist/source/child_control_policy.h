@@ -8,8 +8,9 @@ enum class Intent : uint8_t { Move, Attack };
 enum class Decision : uint8_t { Wait, Submit, Release };
 // Selection and orders are mutually exclusive on one native left release.
 enum class ClickAction { Ignore, Select, Clear, Move, Attack };
-// A native-selected child already receives an ordinary native left order.
-inline bool independentOrder(bool nativeFollow,bool nativeSelected){return !nativeFollow||!nativeSelected;}
+// Native selection only changes initial delivery, never task ownership.
+// Let the existing native click settle, then observe the actual mission.
+inline int nativeLeadFrames(bool nativeFollow,bool nativeSelected){return nativeFollow&&nativeSelected?2:0;}
 inline ClickAction clickAction(bool childHit,bool ownHit,bool enemyHit,bool ground,bool selected,bool shift){
  if(childHit)return ClickAction::Select;
  if(ownHit)return shift?ClickAction::Ignore:ClickAction::Clear;
@@ -40,13 +41,13 @@ struct Lease {
  static constexpr int RetryFrames=1, NetworkUnobservedRetryFrames=4, MaxDurationFrames=1200, MaxSends=256;
  Identity actor{};Intent intent=Intent::Move;
  uint32_t target=0,targetPointer=0;
- int startFrame=-1,lastCheck=-1,lastSend=-1,sends=0;
+ int startFrame=-1,lastCheck=-1,lastSend=-1,sends=0,initialLead=0;
  bool matchedSinceSend=false;
  bool active() const {return actor.valid();}
  void clear(){*this={};}
- bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame){
+ bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame,int lead=0){
   if(!a.valid()||!t||frame<0||(i==Intent::Attack&&!p))return false;
-  clear();actor=a;intent=i;target=t;targetPointer=p;startFrame=frame;return true;
+  clear();actor=a;intent=i;target=t;targetPointer=p;startFrame=frame;initialLead=lead;return true;
  }
  Decision observe(const Observation& o,int frame){
   if(!active())return Decision::Wait;
@@ -58,6 +59,7 @@ struct Lease {
   if(!o.eligible||!actor.same(o.identity)||!o.hasAmmo||!o.targetValid||o.arrived)
    return Decision::Release;
   if(o.matching){matchedSinceSend=true;return Decision::Wait;}
+  if(!matchedSinceSend&&lastSend<0&&frame-startFrame<initialLead)return Decision::Wait;
   const int wait=o.network&&!matchedSinceSend?NetworkUnobservedRetryFrames:RetryFrames;
   if(lastSend>=0&&frame-lastSend<wait)return Decision::Wait;
   return Decision::Submit;
@@ -80,13 +82,13 @@ struct Selection {
 struct Tasks {
  Lease slots[Capacity]{};int count=0,cursor=0,attemptFrame=-1,attempts=0;
  void clear(){if(count)for(auto&l:slots)l.clear();count=cursor=attempts=0;attemptFrame=-1;}
- bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame){
+ bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame,int lead=0){
   int free=-1;
   for(int n=0;n<Capacity;++n){
-   if(slots[n].active()&&slots[n].actor.id==a.id)return slots[n].begin(a,i,t,p,frame);
+   if(slots[n].active()&&slots[n].actor.id==a.id)return slots[n].begin(a,i,t,p,frame,lead);
    if(!slots[n].active()&&free<0)free=n;
   }
-  if(free<0||!slots[free].begin(a,i,t,p,frame))return false;
+  if(free<0||!slots[free].begin(a,i,t,p,frame,lead))return false;
   ++count;return true;
  }
  void release(int n){if(slots[n].active()){slots[n].clear();--count;}}

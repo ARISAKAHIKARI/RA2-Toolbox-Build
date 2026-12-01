@@ -2,7 +2,7 @@
 #include <cassert>
 using namespace assist::childcontrol;
 int main(){
- assert(independentOrder(true,false)&&!independentOrder(true,true)&&independentOrder(false,true));
+ assert(nativeLeadFrames(true,false)==0&&nativeLeadFrames(true,true)==2&&nativeLeadFrames(false,true)==0);
  assert(clickAction(true,false,false,false,true,false)==ClickAction::Select);
  assert(clickAction(false,true,false,false,true,false)==ClickAction::Clear);
  assert(clickAction(false,true,false,false,true,true)==ClickAction::Ignore);
@@ -13,7 +13,11 @@ int main(){
  assert(clickAction(false,false,false,false,true,false)==ClickAction::Ignore);
  Identity a{1,2,3,4,5,6,7,Kind::CarrierAircraft};
  Observation o{};o.identity=a;o.available=o.eligible=o.sessionAllowed=true;
- Lease l;assert(l.begin(a,Intent::Move,1001,0,100));
+ Lease l;
+ assert(l.begin(a,Intent::Move,1001,0,90,nativeLeadFrames(true,true)));
+ assert(l.observe(o,90)==Decision::Wait);o.matching=true;assert(l.observe(o,91)==Decision::Wait);
+ o.matching=false;assert(l.observe(o,92)==Decision::Submit);l.clear();
+ assert(l.begin(a,Intent::Move,1001,0,100));
  assert(l.observe(o,100)==Decision::Submit);l.submitted(100);
  assert(l.observe(o,100)==Decision::Wait);
  assert(l.observe(o,101)==Decision::Submit);l.submitted(101);

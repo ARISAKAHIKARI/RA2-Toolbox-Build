@@ -195,7 +195,7 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
  const bool click=r-l<=5&&b-t<=5;
  const bool ordinary=(i.bindings&pointerinput::ChildNativeClick)!=0;
  // No selection/order is derived from a build placement or an invalid hit.
- if(ordinary&&get<bool>(0x87F7E8+0x11B3))return -4;
+ if(ordinary){uint8_t tools[5]{};if(!readLiveWorld(0x87F7E8+0x11B0,tools,sizeof tools)||tools[0]||tools[1]||tools[2]||tools[3]||tools[4])return -4;}
  if(ordinary&&click&&!pointerLocation(i))return -4;
  const uint32_t hit=ordinary&&click?pointerTarget:0;
  Selection next;int best=INT32_MAX;
@@ -267,8 +267,8 @@ static int childRegisterOrder(int frame,bool attack,bool nativeFollow){
  for(int n=0;n<childSelection.count;++n){
   const auto a=childSelection.items[n];
   if(!live(a.pointer))continue;
-  if(!independentOrder(nativeFollow,get<bool>(a.pointer+0x83))){childTasks.releaseActor(a.id,a.pointer);continue;}
-  if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame))sh->pointer.sourceTokens[2+accepted++]=a.id;
+  const int lead=nativeLeadFrames(nativeFollow,get<bool>(a.pointer+0x83));
+  if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame,lead))sh->pointer.sourceTokens[2+accepted++]=a.id;
  }
  if(!accepted)return -4;
  sh->pointer.resolvedCell=attack?0:pointerCell;sh->pointer.resolvedTarget=attack?pointerTargetID:0;
