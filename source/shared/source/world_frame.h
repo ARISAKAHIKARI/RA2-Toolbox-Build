@@ -462,5 +462,5 @@ public:
 };
 using Token=std::shared_ptr<const Snapshot>;
 inline Token authoritative(const Token&token){return token&&token->controlSource?token->controlSource:token;}
-inline bool sameObservation(const Token&a,const Token&b){return a&&b&&(a->controlSource||b->controlSource?a==b:a->key.sameFrame(b->key)&&a->key.serial==b->key.serial);}
+inline bool sameObservation(const Token&a,const Token&b){return a&&b&&(a->controlSource||b->controlSource||displayGraphSource(a->key)||displayGraphSource(b->key)?a==b:a->key.sameFrame(b->key)&&a->key.serial==b->key.serial);}
 }

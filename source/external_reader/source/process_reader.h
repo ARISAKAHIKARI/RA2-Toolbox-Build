@@ -155,16 +155,22 @@ public:
   endWorldFrame();if(!canRead())return false;
   if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
   worldClient_->subscribe(uintptr_t(this),worldDemand_);
-  if(!frame)frame=worldClient_->acquire(match);else if(!worldClient_->accepts(frame))return false;
+  const bool display=worldframe::visualDemand(worldDemand_);
+  if(!frame){
+   if(display)frame=worldClient_->acquireDisplay(match,worldDemand_);
+   if(!frame)frame=worldClient_->acquire(match); // cold/failure compatibility
+  }else if(!worldClient_->accepts(frame))return false;
   // No command reader may promote a display-only zero-page marker to its
   // authoritative input, even if it arrived during same-frame hotkey demand.
   if(frame&&!worldframe::visualDemand(worldDemand_)&&
      (worldframe::boundaryOnlySource(worldframe::authoritative(frame)->key)||
       worldframe::displayGraphSource(worldframe::authoritative(frame)->key)))return false;
   if(worldframe::visualDemand(worldDemand_)){
-   // Display readers always use Host VisualCache, even when a Runtime command
-   // snapshot exists. This path is read-only and may lag behind game execution.
-   if(frame&&!frame->controlSource)frame=worldClient_->visual(frame,worldDemand_,[&](uint32_t at,void*out,size_t n){return readLiveClassified(at,out,n,RemoteReadSource::VisualCapture);});
+   // Prefer the independent, sealed Runtime display graph. Never extend
+   // it from a command snapshot or perform a second full Host capture.
+   if(frame&&worldframe::displayGraphSource(frame->key)){
+    if(!worldframe::displayGraphCovers(frame->key,worldDemand_))return false;
+   }else if(frame&&!frame->controlSource)frame=worldClient_->visual(frame,worldDemand_,[&](uint32_t at,void*out,size_t n){return readLiveClassified(at,out,n,RemoteReadSource::VisualCapture);});
   }else{
    frame=worldframe::authoritative(frame);
    // A producer scene boundary is never a command input.
@@ -186,7 +192,8 @@ public:
   if(worldClient_&&!worldDemands_.empty()){
    // The requested profile may have changed before the current scope ends.
    // Route dependencies by the immutable sample that actually supplied them.
-   if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisual(worldDemands_,!worldComplete_,worldFrame_);
+   if(worldFrame_&&worldframe::displayGraphSource(worldFrame_->key))worldClient_->requestDisplay(worldDemands_,worldFrame_);
+   else if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisual(worldDemands_,!worldComplete_,worldFrame_);
   else worldClient_->request(worldDemands_,!worldComplete_);
   }
   for(uint32_t page:worldDemands_){const uint32_t index=page>>12;worldDemandBits_[index>>6]=0;}

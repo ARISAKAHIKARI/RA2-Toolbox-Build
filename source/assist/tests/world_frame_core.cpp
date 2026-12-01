@@ -1343,7 +1343,27 @@ void hostBoundaryCommandGuard(){
  CHECK(reader.beginWorldFrame(7));
  CHECK(!reader.worldFrameToken()->controlSource);
  int hp=0;CHECK(reader.read(ActorA+0x6C,&hp,4)&&hp==100);
- reader.close();currentPid=GamePid;server.disconnect();
+ reader.endWorldFrame();reader.setWorldDemand(worldframe::Resources);
+ currentPid=GamePid;worldframe::Server displayWriter(worldframe::Server::Role::DisplayPublicationOnly);
+ CHECK(displayWriter.wanted(HostPid,clock));worldframe::Snapshot display;
+ auto dk=full->key;dk.serial=777;dk.tick=clock;dk.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
+ display.reset(dk);CHECK(display.prefetch(read,ActorA+0x6C,4)&&display.seal());
+ CHECK(displayWriter.publish(display));
+ currentPid=HostPid;const auto beforeDisplayRPM=rpmCalls;
+ CHECK(reader.beginWorldFrame(7)&&worldframe::displayGraphSource(reader.worldFrameToken()->key));
+ const auto displayToken=reader.worldFrameToken();
+ CHECK(reader.read(ActorA+0x6C,&hp,4)&&hp==100&&rpmCalls==beforeDisplayRPM);
+ constexpr uint32_t displayMiss=0xEC0000;CHECK(!reader.read(displayMiss,&hp,4));
+ const auto commandRevision=channel()->demandRevision;reader.endWorldFrame();
+ CHECK(channel()->demandRevision==commandRevision);
+ currentPid=GamePid;std::vector<uint32_t>pages;
+ CHECK(displayWriter.readDisplayRequests(dk,pages)&&std::find(pages.begin(),pages.end(),displayMiss)!=pages.end());
+ auto changed=dk;++changed.generationLow;CHECK(!displayWriter.readDisplayRequests(changed,pages)&&pages.empty());
+ currentPid=HostPid;reader.setWorldDemand(worldframe::Base);
+ CHECK(!reader.beginWorldFrame(7,displayToken));CHECK(reader.beginWorldFrame(7));
+ CHECK(!worldframe::displayGraphSource(reader.worldFrameToken()->key));
+ CHECK(rpmCalls==beforeDisplayRPM);
+ reader.close();currentPid=GamePid;displayWriter.disconnect();server.disconnect();
  currentPid=HostPid;gameMemory=nullptr;
  std::puts("PASS Host first-command guard: display-only source rejected, live fallbacks forbidden, full next publication accepted");
 }

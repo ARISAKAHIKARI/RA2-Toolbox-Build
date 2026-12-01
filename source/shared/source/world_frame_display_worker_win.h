@@ -24,7 +24,7 @@ class DisplayWorker {
   SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
   {
    Server writer(Server::Role::DisplayPublicationOnly);
-   std::unique_ptr<DisplayCapture> capture;
+   std::unique_ptr<DisplayCapture> capture;std::vector<uint32_t>requests;
    uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0;
    // Start at 40 Hz at most, with work duration naturally reducing the
    // rate. This clock does not follow monitor FPS or native command wakes.
@@ -43,12 +43,13 @@ class DisplayWorker {
     const uint32_t profile=owner&&writer.wanted(owner,now)?writer.displayDemandMask():0;
     if(!profile||!writer.observedBoundary(boundary,now)||!current()){
      waitMs=100;
-     if(uint32_t(now-idleAt)>1000){writer.disconnect();capture.reset();}
+     if(capture&&uint32_t(now-idleAt)>1000){writer.disconnect();capture.reset();requests.clear();}
      continue;
     }
     idleAt=now;waitMs=25;
     if(!capture)capture=std::make_unique<DisplayCapture>();
-    const auto*frame=capture->capture(boundary,profile,{},readLocal,[]{return GetTickCount();},current);
+    writer.readDisplayRequests(boundary,requests);
+    const auto*frame=capture->capture(boundary,profile,requests,readLocal,[]{return GetTickCount();},current);
     if(frame&&current()&&writer.observes(frame->key)&&
        uint32_t(GetTickCount()-frame->key.tick)<=150)
      writer.publish(*frame,[&]{return current()&&writer.observes(frame->key)&&writer.displayDemandMask();});
