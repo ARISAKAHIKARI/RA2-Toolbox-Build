@@ -99,6 +99,50 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   return true;
  });
 }
+// Visual query only: native point resolution does not need the world index.
+static long childCursorSeen=-1;
+static uint32_t childCursorSeenMatch=0;
+static bool childCursorPending(){
+ return sh&&sh->foreground&&!(sh->childCursorPointSeq&1)&&
+  (childCursorSeenMatch!=match||childCursorSeen!=sh->childCursorPointSeq);
+}
+static void childCursorPreview(uint32_t house,int frame,DWORD now){
+ if(!childCursorPending())return;
+ const long seq=sh->childCursorPointSeq;MemoryBarrier();const auto p=sh->childCursorPoint;MemoryBarrier();
+ if(seq!=sh->childCursorPointSeq)return;
+ childCursorSeen=seq;childCursorSeenMatch=match;int definition=-1;
+ nativeviewportprojection::Transform view{};uint8_t tools[5]{};
+ int nativeCount=-1;
+ if(childControlEnabled()&&nativeReady()&&simulationReady()&&!snap.chat&&p.match==match&&p.house==house&&
+    p.frame>=0&&frame>=p.frame&&DWORD(now-p.tick)<=100&&nativeViewTransform(view)&&p.generation==view.generation&&
+    readLiveWorld(0xA8ECB8+16,&nativeCount,4)&&nativeCount==0&&
+    readLiveWorld(0x87F7E8+0x11B0,tools,sizeof tools)&&!tools[0]&&!tools[1]&&!tools[2]&&!tools[3]&&!tools[4]){
+  pointerinput::Intent i{};i.x=p.x;i.y=p.y;i.width=p.width;i.height=p.height;i.cameraX=p.cameraX;i.cameraY=p.cameraY;
+  const auto oldCell=pointerCell,oldTarget=pointerTarget,oldID=pointerTargetID;const int oldZ=pointerGroundZ;
+  if(pointerLocation(i,nullptr,false)){
+   const uint32_t hit=pointerTarget;bool child=false,active=false;
+   if(hit&&own(hit,house)&&live(hit)){
+    const int k=kind(hit);const uint32_t t=typeOf(hit,k);char id[24]{};
+    if((k==0||k==1)&&t&&readLiveWorld(t+0x24,id,23)){
+     const uint32_t parent=get<uint32_t>(hit+(k==0?0x2D4:0x2DC));
+     // Only the exact native object hit is used for preview. The real click
+     // independently verifies the child and parent identities against the roster.
+     child=parent>=0x10000&&((k==0&&get<bool>(t+0xD54)&&(!strcmp(id,"HORNET")||!strcmp(id,"ASW")))||(k==1&&!strcmp(id,"SLAV")));
+    }
+   }
+   if(childMatch==match&&childHouse==house)for(int n=0;n<childSelection.count&&!active;++n){
+    const auto&a=childSelection.items[n];uint32_t uid=0,owner=0;int hp=0;uint8_t onMap=0,limbo=1,alive=0;
+    active=readLiveWorld(a.pointer+0x10,&uid,4)&&uid==a.id&&readLiveWorld(a.pointer+0x21C,&owner,4)&&owner==house&&
+     readLiveWorld(a.pointer+0x6C,&hp,4)&&hp>0&&readLiveWorld(a.pointer+0x74,&onMap,1)&&onMap&&
+     readLiveWorld(a.pointer+0x81,&limbo,1)&&!limbo&&readLiveWorld(a.pointer+0x90,&alive,1)&&alive;
+   }
+   if(child)definition=17;else if(active&&!hit)definition=18;else if(active&&hit&&nativeEnemy(hit,house))definition=20;
+  }
+  pointerCell=oldCell;pointerTarget=oldTarget;pointerTargetID=oldID;pointerGroundZ=oldZ;
+ }
+ InterlockedIncrement(&sh->childCursorHintSeq);sh->childCursorHintPoint=p;sh->childCursorHintDefinition=definition;
+ MemoryBarrier();InterlockedIncrement(&sh->childCursorHintSeq);
+}
 static bool childControlPointerOperation(int operation){
  return pointerinput::childSelectionOperation(operation)||operation==pointerinput::ChildOrder;
 }

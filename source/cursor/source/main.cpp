@@ -1165,6 +1165,7 @@ static void draw(){
  const bool mapPoint=cursorMapPoint(presentedPoint,presentation.output,mapGW,mapGH,presentation.mapped);
  if(hint.mode!=commandcursor::None&&mapPoint&&!nativeMenuHold&&!(shared&&shared->menuSuspend)&&
     (commandcursor::tool(hint.mode)?matchesCommandTool(hint,cursorID,frame,pos.x,pos.y):
+     commandcursor::child(hint.mode)?commandcursor::matchesChild(hint,cursorID,pos.x,pos.y)&&!(GetAsyncKeyState(VK_LBUTTON)&0x8000)&&!(GetAsyncKeyState(VK_RBUTTON)&0x8000)&&!(GetAsyncKeyState(VK_CONTROL)&0x8000)&&!(GetAsyncKeyState(VK_MENU)&0x8000)&&!(GetAsyncKeyState(VK_SHIFT)&0x8000):
      (commandcursor::ordinary(cursorID)||(hint.mode==commandcursor::Enter&&cursorID==25))&&gameinput::heldBinding(hint.binding)))commandMode=hint.mode;
  CursorDefinition d;
  int chx=0,chy=0;

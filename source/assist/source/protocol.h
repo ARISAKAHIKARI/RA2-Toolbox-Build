@@ -31,7 +31,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=121; // Independent aircraft planning display snapshot; both components must match
+constexpr uint32_t Magic=0x41533130, Version=122; // Child cursor read-only point and reply; both components must match
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {
@@ -330,6 +330,9 @@ struct Shared {
  volatile uint32_t unitPanelWanted=0;
  unitmodes::PanelState unitPanelState{}; // protected by Shared::seq
  alignas(8) volatile long airPreviewSeq=0;airevents::Preview airPreview{};
+ // Independent read-only child cursor preview; never authorizes a command.
+ volatile long childCursorPointSeq=0;offlinetools::Point childCursorPoint{};
+ volatile long childCursorHintSeq=0;offlinetools::Point childCursorHintPoint{};int childCursorHintDefinition=-1;
 };
 inline int remaining(int start,int duration,int frame){
  if(duration<=0)return 0; if(start==-1)return duration;
