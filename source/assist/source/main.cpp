@@ -2459,22 +2459,23 @@ static void paint(){
    }
   }
   if(panelStateReady){panelMagnetronReceipt=panelState.receipt;panelMagnetronMatch=panelState.match;}
+  unitpanelhost::panel.modePermissions(hookAdvanced,extra.magnetronGlobal,extra.magnetronDrop,extra.longRangeASW);
   unitpanelhost::panel.unitMode(panelStateReady&&panelState.stanceCount==selectionModel.selected?panelState.commonStance:selectionModel.commonMode,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
       shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
       shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
-   send(SetPanelStance,next,0,0,false,panelMagnetronReceipt);
+   if(unitmodes::stanceAllowed(next,hookAdvanced))send(SetPanelStance,next,0,0,false,panelMagnetronReceipt);
   });
   const int mode=panelStateReady&&panelState.magnetCount?panelState.commonMagnet:unitmodes::Hidden;
   unitpanelhost::panel.magnetronMode(mode,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
       shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
       shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
-   send(SetPanelMagnetron,next,0,0,false,panelMagnetronReceipt);
+   if(unitmodes::magnetronAllowed(next,extra.magnetronGlobal,extra.magnetronDrop))send(SetPanelMagnetron,next,0,0,false,panelMagnetronReceipt);
   });
   unitpanelhost::panel.aswMode(panelStateReady&&panelState.aswCount?panelState.commonASW:unitmodes::Hidden,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
-   send(SetPanelASW,next,0,0,false,panelMagnetronReceipt);
+   if(unitmodes::specialAllowed(next,extra.longRangeASW))send(SetPanelASW,next,0,0,false,panelMagnetronReceipt);
   });
   unitpanelhost::panel.refreshCameos(selectionModel,
    [](uint32_t at,void*out,size_t n){return externalReader.readLive(at,out,n);},

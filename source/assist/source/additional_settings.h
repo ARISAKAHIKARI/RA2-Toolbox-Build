@@ -28,6 +28,7 @@ struct AdditionalSettings {
  bool crcMapShadow=false;
  int privateOutMode=0; // 0 original, 1 private Hook, 2 private hardware breakpoints
  bool nativeMegaGateway=false; // Optional native observer; ordinary input uses the message path.
+ bool dolphinPierce=false; // Master permission; execution remains unimplemented.
  bool longRangeASW=false; // Explicit detected-submarine acquisition; off by default.
  bool nativeCombatQueries=false; // Explicit engine selector/range calls; raw observations are the default.
  bool techProductionCompatibility=false;

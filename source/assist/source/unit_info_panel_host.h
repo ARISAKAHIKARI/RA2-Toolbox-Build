@@ -60,6 +60,8 @@ class Panel {
  int aswMode_=unitmodes::Hidden;void(*aswChanged_)(int)=nullptr;
  int unitMode_=-1;void(*unitChanged_)(int)=nullptr;
  bool modeRoom_=false,modeReady_=false;
+ bool attackEnabled_=false,infiniteEnabled_=false,dropEnabled_=false,aswEnabled_=false;
+ bool buttonAllowed(int row,int mode)const{return row==0?unitmodes::stanceAllowed(mode,attackEnabled_):row==1?unitmodes::magnetronAllowed(mode,infiniteEnabled_,dropEnabled_):row==2?unitmodes::specialAllowed(mode,aswEnabled_):false;}
  bool showUnitModes()const{return modeRoom_&&unitChanged_&&panelmetrics::groundModes(model_);}
  bool showMagModes()const{return modeRoom_&&magnetronMode_>=unitmodes::Mixed&&magnetronChanged_;}
  bool showASWModes()const{return modeRoom_&&aswMode_>=unitmodes::Mixed&&aswChanged_;}
@@ -227,15 +229,15 @@ class Panel {
   };
   if(showUnitModes()){
    const wchar_t*labels[]={L"攻击",L"警戒",L"区域警戒",L"无害"};
-   for(int i=0;i<4;++i)modeButton(i,labels[i],unitMode_==i,false,modeReady_);
+   for(int i=0;i<4;++i)modeButton(i,labels[i],unitMode_==i&&buttonAllowed(0,i),false,modeReady_&&buttonAllowed(0,i));
    my+=panelmetrics::ModePitch;
   }
   if(showMagModes()){
    const wchar_t*labels[]={L"正常",L"无限吸",L"自动砸",L"组合"};
-   for(int i=0;i<4;++i)modeButton(i,labels[i],magnetronMode_==i,true,modeReady_);
+   for(int i=0;i<4;++i)modeButton(i,labels[i],magnetronMode_==i&&buttonAllowed(1,i),true,modeReady_&&buttonAllowed(1,i));
    my+=panelmetrics::ModePitch;
   }
-  if(showASWModes()){const wchar_t*labels[]={L"正常",L"远距反潜"};for(int i=0;i<2;++i)modeButton(i,labels[i],aswMode_==i,true,modeReady_);}
+  if(showASWModes()){const wchar_t*labels[]={L"正常",L"远距反潜"};for(int i=0;i<2;++i)modeButton(i,labels[i],aswMode_==i&&buttonAllowed(2,i),true,modeReady_&&buttonAllowed(2,i));}
  }
  void invalidate(){
   paintBuffer_.valid=false;
@@ -258,7 +260,7 @@ class Panel {
   const int modeTop=footer+(pages()>1?22:0);
   if(modeHeight()&&y>=modeTop){
    const auto hit=panelmetrics::modeHit(x,y,bx,modeTop,showUnitModes(),showMagModes(),showASWModes());
-   if(!right&&modeReady_){
+   if(!right&&modeReady_&&buttonAllowed(hit.row,hit.index)){
     if(hit.row==0&&hit.index>=0&&unitChanged_)unitChanged_(hit.index);
     else if(hit.row==1&&hit.index>=0&&magnetronChanged_)magnetronChanged_(hit.index);
     else if(hit.row==2&&hit.index>=0&&aswChanged_)aswChanged_(hit.index);
@@ -342,6 +344,7 @@ class Panel {
   return true;
  }
 public:
+ void modePermissions(bool attack,bool infinite,bool drop,bool asw){if(attackEnabled_!=attack||infiniteEnabled_!=infinite||dropEnabled_!=drop||aswEnabled_!=asw){attackEnabled_=attack;infiniteEnabled_=infinite;dropEnabled_=drop;aswEnabled_=asw;invalidate();}}
  void unitMode(int mode,void(*changed)(int)){
   const bool change=unitMode_!=mode||unitChanged_!=changed;unitMode_=mode;unitChanged_=changed;
   if(change)invalidate();

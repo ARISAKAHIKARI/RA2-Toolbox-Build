@@ -4,6 +4,17 @@
 using namespace external::unitpanel;
 namespace p=unitpanelhost::panelmetrics;
 int main(){
+ using namespace unitmodes;
+ for(int mask=0;mask<4;++mask){const bool inf=(mask&1)!=0,drop=(mask&2)!=0;
+  assert(magnetronAllowed(Normal,inf,drop));
+  assert(magnetronAllowed(Infinite,inf,drop)==inf);
+  assert(magnetronAllowed(Drop,inf,drop)==drop);
+  assert(magnetronAllowed(Combined,inf,drop)==(inf&&drop));
+  assert(gatedMagnetron(Combined,inf,drop)==(inf&&drop?Combined:Normal));
+ }
+ assert(!stanceAllowed(AttackStance,false)&&stanceAllowed(AttackStance,true)&&stanceAllowed(GuardStance,false));
+ assert(!specialAllowed(1,false)&&specialAllowed(1,true)&&specialAllowed(0,false));
+ assert(gatedSpecial(1,false,true)==0&&gatedSpecial(Mixed,true,true)==1&&gatedSpecial(0,true,true)==0);
  Model m;m.reset(100,20);
  auto*g=m.selectedType(0x40000,2);assert(g);m.single.id=11;
  assert(!p::expandable(m)&&!p::cargoVisible(m,false));

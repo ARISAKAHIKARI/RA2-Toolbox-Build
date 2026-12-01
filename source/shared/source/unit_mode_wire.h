@@ -22,8 +22,14 @@ struct Cohort {
 };
 enum Mode : int32_t { Hidden=-2,Mixed=-1,Normal=0,Infinite=1,Drop=2,Combined=3 };
 inline bool validMode(int mode){return mode>=Normal&&mode<=Combined;}
+// Master switches are mandatory at both panel hit-testing and Runtime admission.
+inline bool magnetronAllowed(int mode,bool infinite,bool drop){return mode==Normal||(mode==Infinite&&infinite)||(mode==Drop&&drop)||(mode==Combined&&infinite&&drop);}
+inline int gatedMagnetron(int mode,bool infinite,bool drop){return mode==Mixed?Mixed:magnetronAllowed(mode,infinite,drop)?mode:Normal;}
+inline bool specialAllowed(int mode,bool enabled){return mode==0||(mode==1&&enabled);}
+inline int gatedSpecial(int mode,bool enabled,bool defaultEnabled=false){return !enabled?0:mode==Mixed?int(defaultEnabled):mode==1?1:0;}
 enum Stance : int32_t { AttackStance=0,GuardStance=1,AreaGuardStance=2,HarmlessStance=3 };
 inline bool validStance(int stance){return stance>=AttackStance&&stance<=HarmlessStance;}
+inline bool stanceAllowed(int stance,bool attack){return validStance(stance)&&(stance!=AttackStance||attack);}
 inline int stanceMission(int stance){return stance==AreaGuardStance?11:stance==HarmlessStance?23:5;}
 inline int nativeStance(int mission,int queued){const int m=queued>=0?queued:mission;return m==5?int(GuardStance):m==11?int(AreaGuardStance):m==23?int(HarmlessStance):int(Mixed);}
 inline int mergeMode(int current,int next,int count){return !count?next:current==next?current:Mixed;}

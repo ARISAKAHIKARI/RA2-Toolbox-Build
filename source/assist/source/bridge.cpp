@@ -66,9 +66,10 @@ static Shared*sh;static HANDLE mapping;static bool checked,good,fault;static DWO
 static sessionepoch::Tracker sessionTracker;static Snapshot snap;
 static unitmodes::Overrides unitModeOverrides,unitStanceOverrides,unitASWOverrides;
 static bool nativeMagnetronPending();
-static uint32_t modeFlags(){return sh->flags|(unitModeOverrides.hasInfinite()?uint32_t(MagnetronInput|NativeOrders):0u)|
- ((unitStanceOverrides.size()||nativeMagnetronPending())?uint32_t(NativeOrders):0u)|(unitStanceOverrides.hasMode(unitmodes::AttackStance)?uint32_t(AdvancedInput):0u);}
-static bool modeDropDemand(){return sh->magnetronDrop||unitModeOverrides.hasDrop();}
+static bool enabledPanelMagnetron(){return (sh->magnetronGlobal&&unitModeOverrides.hasMode(unitmodes::Infinite))||(sh->magnetronDrop&&unitModeOverrides.hasMode(unitmodes::Drop))||(sh->magnetronGlobal&&sh->magnetronDrop&&unitModeOverrides.hasMode(unitmodes::Combined));}
+static uint32_t modeFlags(){return sh->flags|(enabledPanelMagnetron()?uint32_t(MagnetronInput|NativeOrders):0u)|
+ ((unitStanceOverrides.size()||nativeMagnetronPending())?uint32_t(NativeOrders):0u);}
+static bool modeDropDemand(){return sh->magnetronDrop!=0;}
 static unitmodes::PanelState captureUnitPanelState(DWORD now);
 static featurediag::Tracker runtimeDiag;
 static featurediag::Wire* runtimeDiagWire;
@@ -1730,19 +1731,19 @@ static unitmodes::PanelState captureUnitPanelState(DWORD now){
   if(!own(p,lastHouse)||!live(p)||!state.selection.add({p,m.id}))return {};
   if(kind(p)==1||kind(p)==2){
    const int saved=unitStanceOverrides.mode({p,m.id},lastHouse,match);
-   const int stance=unitmodes::validStance(saved)?saved:unitmodes::nativeStance(get<int>(p+0xAC),get<int>(p+0xB4));
+   const int stance=unitmodes::stanceAllowed(saved,(sh->flags&AdvancedInput)!=0)?saved:unitmodes::nativeStance(get<int>(p+0xAC),get<int>(p+0xB4));
    state.commonStance=unitmodes::mergeMode(state.commonStance,stance,state.stanceCount++);
   }
-  if(rawASWUnit(p)){const int saved=unitASWOverrides.mode({p,m.id},lastHouse,match);state.commonASW=unitmodes::mergeMode(state.commonASW,saved==unitmodes::Mixed?int(sh->longRangeASW!=0):saved,state.aswCount++);}
+  if(rawASWUnit(p)){const int saved=unitASWOverrides.mode({p,m.id},lastHouse,match);state.commonASW=unitmodes::mergeMode(state.commonASW,unitmodes::gatedSpecial(saved,sh->longRangeASW!=0,true),state.aswCount++);}
   if(!rawMagnetron(p)&&!rawMagnetron(p,featuretypes::MagnetronDrop))continue;
-  const int mode=unitmodes::displayMode(unitModeOverrides.mode({p,m.id},lastHouse,match),sh->magnetronGlobal!=0,sh->magnetronDrop!=0);
+  const int mode=unitmodes::displayMode(unitmodes::gatedMagnetron(unitModeOverrides.mode({p,m.id},lastHouse,match),sh->magnetronGlobal!=0,sh->magnetronDrop!=0),sh->magnetronGlobal!=0,sh->magnetronDrop!=0);
   state.commonMagnet=unitmodes::mergeMode(state.commonMagnet,mode,state.magnetCount++);
  }
  if(!state.magnetCount&&!state.stanceCount&&!state.aswCount)return state;
  state.match=match;state.tick=now;state.receipt=selectionReceipt.capture(members,count);return state;
 }
 static int setPanelMagnetron(uint32_t house,int mode){
- if(!unitmodes::validMode(mode)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
+ if(!unitmodes::magnetronAllowed(mode,sh->magnetronGlobal!=0,sh->magnetronDrop!=0)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
  commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
  const int count=readSelectionReceipt(members);if(count<=0||!selectionReceipt.matches(members,count))return CommandSelectionChanged;
  uint32_t eligible[commandsampling::SelectionReceipt::Capacity]{};unsigned used=0,missing=0;
@@ -1764,7 +1765,7 @@ static int setPanelMagnetron(uint32_t house,int mode){
  return int(used);
 }
 static int setPanelASW(uint32_t house,int mode){
- if((mode!=0&&mode!=1)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
+ if(!unitmodes::specialAllowed(mode,sh->longRangeASW!=0)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
  commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
  const int count=readSelectionReceipt(members);if(count<=0||!selectionReceipt.matches(members,count))return CommandSelectionChanged;
  unsigned eligible[commandsampling::SelectionReceipt::Capacity]{},used=0,missing=0;
@@ -1781,7 +1782,7 @@ static int setPanelASW(uint32_t house,int mode){
  ++inputSerial;planningFrame=-1;return int(used);
 }
 static int setPanelStance(uint32_t house,int stance){
- if(!unitmodes::validStance(stance)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
+ if(!unitmodes::stanceAllowed(stance,(sh->flags&AdvancedInput)!=0)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
  if(!eventdelivery::mayQueue(get<int>(0xA8B238)))return -40;
  commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
  const int count=readSelectionReceipt(members);if(count<=0||!selectionReceipt.matches(members,count))return CommandSelectionChanged;

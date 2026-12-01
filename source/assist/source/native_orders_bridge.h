@@ -34,10 +34,11 @@ static GlobalMagnetronPause globalMagnetronPauses[nativeorders::MaxOrders];stati
 static ObjectIndex globalMagnetronPauseIndex;
 static int unitMagnetronMode(uint32_t p){
  if(!unitModeOverrides.size())return unitmodes::Mixed;
- return unitModeOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match);
+ return unitmodes::gatedMagnetron(unitModeOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match),sh->magnetronGlobal!=0,sh->magnetronDrop!=0);
 }
 static int unitStanceMode(uint32_t p){
- return unitStanceOverrides.size()?unitStanceOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match):unitmodes::Mixed;
+ const int mode=unitStanceOverrides.size()?unitStanceOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match):unitmodes::Mixed;
+ return unitmodes::stanceAllowed(mode,(sh->flags&AdvancedInput)!=0)?mode:unitmodes::Mixed;
 }
 static bool effectiveGlobalMagnetron(uint32_t p){return unitStanceMode(p)!=unitmodes::HarmlessStance&&unitmodes::infiniteEnabled(unitMagnetronMode(p),sh->magnetronGlobal!=0);}
 static bool effectiveGlobalOrder(const NativeOrder&o){if(unitMagnetronMode(o.p)==unitmodes::Combined&&globalMagnetronPauseIndex.contains(o.p))return false;return o.mode==planner::MagnetronMove?effectiveGlobalMagnetron(o.p):
@@ -955,6 +956,7 @@ static void panelStanceTick(uint32_t house,int frame){
  for(;examined<budget;++examined){
   auto&e=unitStanceOverrides.at(panelStanceScan.index(total,examined));
   const uint32_t p=e.unit.pointer,id=e.unit.id;
+  if(!unitmodes::stanceAllowed(e.mode,(sh->flags&AdvancedInput)!=0))continue;
   if(e.match!=match||e.house!=house||worldByID(id)!=p||!own(p,house)||!live(p)||
      stickyOwns(p)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x2B0)||formationOwns(id))continue;
   const uint32_t revision=manualVersions.get(id);
@@ -1047,12 +1049,12 @@ static void nativeOrdersTick(uint32_t house,int frame){
  }else if(!sh->magnetronGlobal)globalVehicleScan.reset();
  // Explicit overrides do not demand a second world roster scan. Admit only
  // their own dense directory, with the same bounded rotating cursor.
- if(unitModeOverrides.hasInfinite()&&!snap.chat&&globalMagnetronPauseOverflow<0){
+ if(enabledPanelMagnetron()&&!snap.chat&&globalMagnetronPauseOverflow<0){
   const unsigned total=unitModeOverrides.size(),budget=panelMagnetronScan.budget(total);
   unsigned examined=0;
   for(;examined<budget;++examined){
    const auto&e=unitModeOverrides.at(panelMagnetronScan.index(total,examined));
-   if(unitmodes::infiniteEnabled(e.mode,false)){nativeMagnetronRotation(e.unit.pointer,house);enrollGlobalMagnetron(e.unit.pointer,house);}
+   if(unitmodes::magnetronAllowed(e.mode,sh->magnetronGlobal!=0,sh->magnetronDrop!=0)&&unitmodes::infiniteEnabled(e.mode,false)){nativeMagnetronRotation(e.unit.pointer,house);enrollGlobalMagnetron(e.unit.pointer,house);}
   }
   panelMagnetronScan.advance(total,examined);
  }else panelMagnetronScan.reset();

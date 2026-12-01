@@ -130,6 +130,7 @@ static bool autoSettingChanged(int id,int notification){
   uint32_t*fields[]={&extra.moOptions.range,&extra.moOptions.squad,&extra.moOptions.patrolSize,&extra.moOptions.nodeStep,&extra.moOptions.loopClose,&extra.moOptions.loopStep};
   *fields[id-9480]=uint32_t(value);changedSetting();syncAdditional();return true;}
  if(id==9486&&notification==BN_CLICKED){extra.moOptions.commit=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
+ if(id==9792&&notification==BN_CLICKED){extra.dolphinPierce=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==9791&&notification==BN_CLICKED){extra.longRangeASW=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
  if(id==9790&&notification==BN_CLICKED){extra.childControlExperiment=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;pointerMatches.clear();changedSetting();return true;}
  if(id==810&&notification==BN_CLICKED){extra.c4Test=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;pointerMatches.clear();changedSetting();return true;}

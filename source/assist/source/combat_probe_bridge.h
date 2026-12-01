@@ -46,11 +46,11 @@ static bool rawASWUnit(uint32_t p){
  if(kind(p)!=2)return false;const uint32_t t=typeOf(p,2);char id[24]{};
  return t&&read(t+0x24,id,23)&&!strcmp(id,"DEST");
 }
-static bool anyASWEnabled(){return sh&&(sh->longRangeASW||unitASWOverrides.hasMode(unitmodes::Infinite));}
+static bool anyASWEnabled(){return sh&&sh->longRangeASW!=0;}
 static bool explicitASWSource(uint32_t p,const planner::Actor&a){
  if(!anyASWEnabled()||!planner::spawnLauncher(a)||unitStanceMode(p)!=unitmodes::AttackStance||!rawASWUnit(p))return false;
  const int mode=unitASWOverrides.mode({p,get<uint32_t>(p+0x10)},lastHouse,match);
- return mode==unitmodes::Mixed?sh->longRangeASW!=0:mode==unitmodes::Infinite;
+ return unitmodes::gatedSpecial(mode,sh->longRangeASW!=0,true)==1;
 }
 static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false){
  planner::CombatProbe result{};result.target=get<uint32_t>(q+0x10);

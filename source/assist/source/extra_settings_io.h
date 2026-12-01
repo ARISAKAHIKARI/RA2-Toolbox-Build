@@ -84,6 +84,7 @@ static void loadAdditionalSettings(){
  extra.networkHousePreserve=value(L"Experimental",L"NetworkHousePreserve",0)!=0;
  extra.nativeSellCursor=value(L"Experimental",L"NativeSellCursor",0)!=0;
  extra.nativeMegaGateway=false;
+ extra.dolphinPierce=value(L"Experimental",L"DolphinPierce",0)!=0;
  extra.longRangeASW=value(L"Experimental",L"LongRangeASW",0)!=0;
  extra.nativeCombatQueries=value(L"Experimental",L"NativeCombatQueries",0)!=0;
  extra.controlCommandOwner=value(L"Experimental",L"ControlCommandOwner",0)!=0;
@@ -208,6 +209,7 @@ static bool saveAdditionalSettings(){
  write(L"Experimental",L"NetworkHousePreserve",extra.networkHousePreserve);write(L"Experimental",L"NativeSellCursor",extra.nativeSellCursor);
  write(L"Experimental",L"NativeMegaGateway",extra.nativeMegaGateway);
  write(L"Experimental",L"PrivateOutMode",extra.privateOutMode);
+ write(L"Experimental",L"DolphinPierce",extra.dolphinPierce);
  write(L"Experimental",L"LongRangeASW",extra.longRangeASW);
  write(L"Experimental",L"NativeCombatQueries",extra.nativeCombatQueries);
  write(L"Experimental",L"ControlCommandOwner",extra.controlCommandOwner);
