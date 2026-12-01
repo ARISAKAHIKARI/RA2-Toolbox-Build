@@ -1363,6 +1363,16 @@ void hostBoundaryCommandGuard(){
  CHECK(!reader.beginWorldFrame(7,displayToken));CHECK(reader.beginWorldFrame(7));
  CHECK(!worldframe::displayGraphSource(reader.worldFrameToken()->key));
  CHECK(rpmCalls==beforeDisplayRPM);
+ reader.endWorldFrame();
+ // No display reader reports another dependency. A surviving command
+ // subscriber still drives heartbeat maintenance and retires the old page.
+ clock+=351;
+ CHECK(reader.beginWorldFrame(7));
+ CHECK(!worldframe::displayGraphSource(reader.worldFrameToken()->key));
+ reader.endWorldFrame();
+ currentPid=GamePid;
+ CHECK(displayWriter.readDisplayRequests(dk,pages)&&pages.empty());
+ currentPid=HostPid;
  reader.close();currentPid=GamePid;displayWriter.disconnect();server.disconnect();
  currentPid=HostPid;gameMemory=nullptr;
  std::puts("PASS Host first-command guard: display-only source rejected, live fallbacks forbidden, full next publication accepted");
