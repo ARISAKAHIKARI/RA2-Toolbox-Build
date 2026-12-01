@@ -1348,6 +1348,22 @@ void hostBoundaryCommandGuard(){
  CHECK(displayWriter.wanted(HostPid,clock));worldframe::Snapshot display;
  auto dk=full->key;dk.serial=777;dk.tick=clock;dk.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
  display.reset(dk);CHECK(display.prefetch(read,ActorA+0x6C,4)&&display.seal());
+ displayWriter.announceDisplayCapture(dk,worldframe::Base|worldframe::Resources);
+ currentPid=HostPid;
+ const auto beforePendingRPM=rpmCalls;
+ auto client=worldframe::acquireClient(GamePid,reader.generation());
+ CHECK(client->displayCapturePending(7,worldframe::Resources));
+ CHECK(!client->displayCapturePending(7,worldframe::Visual));
+ CHECK(!client->displayCapturePending(8,worldframe::Resources));
+ CHECK(!reader.beginWorldFrame(7)&&rpmCalls==beforePendingRPM);
+ // Native readers remain independent of display producer progress.
+ reader.setWorldDemand(worldframe::Base);
+ CHECK(reader.beginWorldFrame(7)&&!worldframe::displayGraphSource(reader.worldFrameToken()->key));
+ reader.endWorldFrame();reader.setWorldDemand(worldframe::Resources);
+ clock+=151;CHECK(!client->displayCapturePending(7,worldframe::Resources));clock-=151;
+ currentPid=GamePid;displayWriter.clearDisplayCapture();
+ currentPid=HostPid;CHECK(!client->displayCapturePending(7,worldframe::Resources));
+ currentPid=GamePid;displayWriter.announceDisplayCapture(dk,worldframe::Base|worldframe::Resources);
  CHECK(displayWriter.publish(display));
  currentPid=HostPid;const auto beforeDisplayRPM=rpmCalls;
  CHECK(reader.beginWorldFrame(7)&&worldframe::displayGraphSource(reader.worldFrameToken()->key));
