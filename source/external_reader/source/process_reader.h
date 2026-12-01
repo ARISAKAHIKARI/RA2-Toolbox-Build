@@ -157,7 +157,11 @@ public:
   worldClient_->subscribe(uintptr_t(this),worldDemand_);
   const bool display=worldframe::visualDemand(worldDemand_);
   if(!frame){
-   if(display)frame=worldClient_->acquireDisplay(match,worldDemand_);
+   if(display){
+    frame=worldClient_->acquireDisplay(match,worldDemand_);
+    if(!frame&&worldClient_->displayCapturePending(match,worldDemand_))
+     return false; // nonblocking: retain last complete view, retry next observation
+   }
    if(!frame)frame=worldClient_->acquire(match); // cold/failure compatibility
   }else if(!worldClient_->accepts(frame))return false;
   // No command reader may promote a display-only zero-page marker to its
