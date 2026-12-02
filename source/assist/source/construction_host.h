@@ -530,7 +530,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
  return DefWindowProcW(w,msg,wp,lp);
 }
 static void service(){
- if(extra.constructionQueue&&geometryReady&&!constructionDisplayFresh())publishReservationPolicy({});
+ if(extra.constructionQueue&&geometryReady&&!constructionDisplayFresh())suspendPanelObservation();
  pumpPaint();
  // Observe every service tick, before the slower catalogue refresh. Native
  // unavailable tabs may ignore the key, but the reservation tab still follows.
@@ -656,7 +656,12 @@ static void service(){
  }
  int desired=std::max(8,layout.y(13));if(!panelFont||fontHeight!=desired){HFONT next=CreateFontW(-desired,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");if(next){if(panelFont)DeleteObject(panelFont);panelFont=next;fontHeight=desired;}}
  if(!window){WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpfnWndProc=proc;cls.lpszClassName=L"RA2ConstructionReserve110";cls.hCursor=LoadCursorW(nullptr,IDC_HAND);RegisterClassW(&cls);window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST|WS_EX_LAYERED,cls.lpszClassName,L"建筑预定",WS_POPUP,0,0,layout.width(),layout.height(),nullptr,nullptr,cls.hInstance,nullptr);if(window)SetLayeredWindowAttributes(window,0,construction::PanelOpacity,LWA_ALPHA);}
- if(window){geometryReady=panelObservationReady=true;panelObservedAt=now;requestPaint();pumpPaint();resizePanel();}
+ if(window){
+  // A valid geometry does not prove that the new choice catalogue exists.
+  // Keep the previous painted buffer, but do not authorize clicks on it.
+  if(choicesIncomplete||choicesTab!=activeTab||choicesMatch!=commandMatch()||choicesHouse!=house){suspendPanelObservation();return;}
+  geometryReady=panelObservationReady=true;panelObservedAt=now;requestPaint();pumpPaint();resizePanel();
+ }
 }
 static void destroy(){paintWorker.shutdown();if(window)DestroyWindow(window);window=nullptr;panelBuffer.clear();panelSpare.clear();if(panelFont)DeleteObject(panelFont);panelFont=nullptr;fontHeight=0;reset();}
 }
