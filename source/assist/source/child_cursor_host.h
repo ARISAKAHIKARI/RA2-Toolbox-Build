@@ -21,8 +21,10 @@ static bool serviceChildCursor(const uint8_t*keys){
  if(!p.match||!nativeviewportprojection::contains(view.physical,p.x,p.y))return false;
  static offlinetools::Point previous{};static uint32_t previousPid=0;static DWORD submitted=0;
  const DWORD now=p.tick;
- if(previousPid!=pid||!submitted||DWORD(now-submitted)>=32){
-  if(previousPid!=pid||!offlinetools::samePoint(previous,p)||DWORD(now-submitted)>=64){
+ // Motion updates at up to 125 Hz; a stationary cursor only refreshes
+ // its short-lived read-only hint at 32 ms. No extra world graph capture.
+ if(previousPid!=pid||!submitted||DWORD(now-submitted)>=8){
+  if(previousPid!=pid||!offlinetools::samePoint(previous,p)||DWORD(now-submitted)>=32){
    previous=p;previousPid=pid;submitted=now;
    InterlockedIncrement(&shared->childCursorPointSeq);shared->childCursorPoint=p;MemoryBarrier();InterlockedIncrement(&shared->childCursorPointSeq);
   }
