@@ -775,6 +775,29 @@ static void testIdleMagnetronAcquisition(){
  auto orders=planner.step(planningWorld,MagnetronInput,200,300,90);
  check(orders.size()==1&&orders[0].unit==20&&orders[0].target==21&&orders[0].mission==1,
        "idle magnetic task did not acquire its first enemy");
+ planner.accepted(orders[0],planningWorld.frame);
+ // Observe a real positive-height attachment, release, and then acquire the
+ // same sole enemy again without a new click or intent token.
+ int sourceIndex=-1,victimIndex=-1;
+ for(int i=0;i<planningWorld.count;++i){
+  if(planningWorld.actors[i].id==20)sourceIndex=i;
+  if(planningWorld.actors[i].id==21)victimIndex=i;
+ }
+ check(sourceIndex>=0&&victimIndex>=0,"magnetic actors missing from planner world");
+ auto&source=planningWorld.actors[sourceIndex];auto&enemy=planningWorld.actors[victimIndex];
+ source.mission=1;source.target=21;source.liftTarget=21;source.liftHeight=128;
+ enemy.flags|=planner::Manipulated;
+ ++planningWorld.frame;planningWorld.tick+=30;
+ orders=planner.step(planningWorld,MagnetronInput,200,300,90);
+ check(orders.size()==1&&orders[0].unit==20&&orders[0].mission==5,
+       "stationary magnetic task did not release its confirmed attachment");
+ planner.accepted(orders[0],planningWorld.frame);
+ source.mission=5;source.target=source.liftTarget=0;source.liftHeight=0;
+ enemy.flags&=~uint32_t(planner::Manipulated);
+ ++planningWorld.frame;planningWorld.tick+=30;
+ orders=planner.step(planningWorld,MagnetronInput,200,300,90);
+ check(orders.size()==1&&orders[0].unit==20&&orders[0].target==21&&orders[0].mission==1,
+       "stationary magnetic task lost the sole enemy after release");
  nativeCount=0;advancedObjects.clear();
  for(int mission:{1,2,29}){
   set<int>(magnet+0xB4,mission);
@@ -783,9 +806,26 @@ static void testIdleMagnetronAcquisition(){
  set<int>(magnet+0xAC,5);set<int>(magnet+0xB4,-1);set<uint32_t>(magnet+0x514,0x400000);
  check(!enrollGlobalMagnetron(magnet,lastHouse),"idle enrollment overrode a planned route");
  set<uint32_t>(magnet+0x514,0);set<uint32_t>(magnet+0x2B4,victim);
- check(!enrollGlobalMagnetron(magnet,lastHouse),"idle enrollment overrode a native target");
+ check(!enrollGlobalMagnetron(magnet,lastHouse),"idle enrollment overrode a native target outside pure infinite mode");
+ check(enrollGlobalMagnetron(magnet,lastHouse,true),"pure infinite failed to adopt a native Guard target");
+ nativeCount=0;advancedObjects.clear();
+ set<int>(magnet+0xAC,11);
+ check(enrollGlobalMagnetron(magnet,lastHouse,true),"pure infinite failed to adopt an Area Guard target");
+ nativeCount=0;advancedObjects.clear();
+ set<int>(magnet+0xAC,1);set<uint32_t>(magnet+0x2AC,victim);
+ set<uint32_t>(victim+0x2B0,magnet);
+ globalMagnetronPauseIndex.add(magnet,20,1);
+ check(!enrollGlobalMagnetron(magnet,lastHouse,true),"pending manual gesture was overridden");
+ set<int>(magnet+0xB4,2);
+ check(!enrollGlobalMagnetron(magnet,lastHouse,true,true),"attached unit overrode a queued move");
+ set<int>(magnet+0xB4,-1);
+ check(!enrollGlobalMagnetron(magnet,lastHouse,false,true),"non-infinite mode adopted a manual shot");
+ check(enrollGlobalMagnetron(magnet,lastHouse,true,true)&&nativeCount==1&&nativeOrders[0].progress.hold,
+       "confirmed fresh manual shot did not transfer to persistent infinite targeting");
+ globalMagnetronPauseIndex.clear();
+ nativeCount=0;advancedObjects.clear();
  runtimeDirectActions=false;
- std::puts("PASS idle magnetron enrollment, first automatic Attack and pending native command protection");
+ std::puts("PASS idle, Guard and Area Guard acquisition, manual attachment handoff, sustained magnetic rotation and pending native command protection");
 }
 static void testIdentitySampleFailure(){
  reset();const auto t=makeType(),carrier=object(t,2,20),passenger=object(t,1,21);
