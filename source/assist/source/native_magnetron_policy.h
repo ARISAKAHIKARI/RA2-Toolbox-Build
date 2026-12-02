@@ -8,6 +8,15 @@ inline bool passiveMagnetronMission(int mission){
 inline bool idleMagnetronMissions(int mission,int queued){
  return passiveMagnetronMission(mission)&&passiveMagnetronMission(queued);
 }
+// Guard/Area Guard may queue or enter Attack before the next toolbox tick.
+// Explicit persistent stance and absence of a manual pause establish that
+// this is an automatic acquisition, not a reason to abandon the task.
+inline bool magneticStanceAcquisition(int mission,int queued,bool explicitStance,bool paused){
+ if(paused)return false;
+ if(mission==5||mission==11)return idleMagnetronMissions(mission,queued)||(explicitStance&&queued==1);
+ return explicitStance&&mission==1&&(queued==-1||queued==1||queued==5||queued==11);
+}
+
 // YRpp Mission enumeration; Vera20k mega_mission.rs confirms that retained
 // AttackMove=29 normally executes as current Move or Attack, not current 29.
 // Only a verified committed loop is patrol evidence. A token pointer alone
