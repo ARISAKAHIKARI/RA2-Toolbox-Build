@@ -5,7 +5,7 @@ struct CombatProbeTargetSample {
 };
 struct CombatProbeBatch {
  CombatProbeTargetSample*targets;uint32_t epoch=1,sourceEpoch=0,sourcePointer=0,sourceType=0;int sourceKind=-1;
- planner::Actor source{};
+ planner::Actor source{};uint32_t weaponPointers[18]{};float veterancy=0.f;
  void invalidate(){++epoch;sourceEpoch=0;}
 };
 static int sampledCombatWeaponQuery(CombatProbeBatch&batch,int targetIndex,uint32_t p,uint32_t q,uint32_t*weapon,int*selected,int*close,int*airborne){
@@ -18,6 +18,7 @@ static int sampledCombatWeaponQuery(CombatProbeBatch&batch,int targetIndex,uint3
   batch.source={};rawCombatInfo(p,type,k,batch.source,true);
   batch.source.x=get<int>(p+0x9C);batch.source.y=get<int>(p+0xA0);
   batch.sourcePointer=p;batch.sourceType=type;batch.sourceKind=k;batch.sourceEpoch=batch.epoch;
+  std::fill_n(batch.weaponPointers,18,0u);batch.veterancy=get<float>(p+0x150);
  }
  auto&sample=batch.targets[targetIndex];
  if(sample.epoch!=batch.epoch||sample.pointer!=q||sample.type!=targetType||sample.kind!=tk){
@@ -28,7 +29,10 @@ static int sampledCombatWeaponQuery(CombatProbeBatch&batch,int targetIndex,uint3
  // target side. Compatibility below still consumes the original world Actor.
  planner::Actor target{};target.kind=sample.kind;target.armor=sample.armor;target.x=sample.x;target.y=sample.y;target.z=sample.z;target.flags=sample.flags;
  const auto choice=combatquery::choose(batch.source,target);if(choice.index<0)return 0;
- const auto ptr=rawWeapon(type,get<float>(p+0x150),choice.slot);if(ptr<0x10000)return 0;
+ if(choice.slot<0||choice.slot>=18)return 0;
+ auto&ptr=batch.weaponPointers[choice.slot];
+ if(ptr<0x10000)ptr=rawWeapon(type,batch.veterancy,choice.slot);
+ if(ptr<0x10000)return 0;
  *weapon=ptr;*selected=choice.slot;*close=choice.close;*airborne=(target.flags&planner::Airborne)!=0;return 1;
 }
 // Retail sensor oracle: Cell::SensorCountForHouse (4870D0) reads signed
