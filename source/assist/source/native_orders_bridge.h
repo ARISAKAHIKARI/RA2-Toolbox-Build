@@ -940,7 +940,7 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
  }
  if(!candidateOnly)publishUnloadCalculation();
 }
-static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool pureInfinite=false,bool freshManualBeam=false){
+static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool pureInfinite=false,bool freshManualBeam=false,bool explicitStance=false){
  if(!p||!own(p,house)||!live(p)||!effectiveGlobalMagnetron(p)||!rawMagnetron(p)||stickyOwns(p)||formationOwns(get<uint32_t>(p+0x10))||orderIndex(p)>=0)return false;
  const bool paused=globalMagnetronPauseIndex.contains(p);
  if(paused&&!freshManualBeam)return false;
@@ -954,7 +954,7 @@ static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool pureInfinite=fa
  // Combined/manual drop, pending moves and native routes remain independent.
  const bool passive=unitmodes::idleMagnetronMissions(mission,queued);
  const bool ownedBeam=victim&&worldObjects.contains(victim)&&kind(victim)==2&&nativeEnemy(victim,house)&&get<uint32_t>(victim+0x2B0)==p;
- const bool guardTarget=pureInfinite&&!paused&&(mission==5||mission==11)&&passive&&target&&worldObjects.contains(target)&&kind(target)==2&&nativeEnemy(target,house)&&(!victim||ownedBeam)&&(!destination||destination==target);
+ const bool guardTarget=(pureInfinite||explicitStance)&&unitmodes::magneticStanceAcquisition(mission,queued,explicitStance,paused)&&target&&worldObjects.contains(target)&&kind(target)==2&&nativeEnemy(target,house)&&(!victim||ownedBeam)&&(!destination||destination==target);
  const bool attachedAttack=pureInfinite&&ownedBeam&&(mission==1||passive)&&unitmodes::passiveMagnetronMission(queued)&&(!paused||freshManualBeam)&&(!target||target==victim)&&(!destination||destination==victim);
  if(!guardTarget&&!attachedAttack&&(!passive||paused||destination||target||victim))return false;
  const int x=get<int>(p+0x9C)/256,y=get<int>(p+0xA0)/256;
@@ -1001,6 +1001,15 @@ static void panelStanceTick(uint32_t house,int frame){
   const int mission=get<int>(p+0xAC),queued=get<int>(p+0xB4),desired=unitmodes::stanceMission(e.mode);
   if(mission==6||queued==6)continue;
   const bool idle=unitmodes::stanceIdle(mission,queued,get<uint32_t>(p+0x2B4)!=0,get<uint32_t>(p+0x5A4)!=0);
+  // Persistent Attack and Area Guard have their own admission route. Do
+  // not wait for a second global scan or a transient target-free Guard.
+  // Keep the original Area Guard mission on explicit stance transitions.
+  if((e.mode==unitmodes::AttackStance||e.mode==unitmodes::AreaGuardStance)&&
+     effectiveGlobalMagnetron(p)&&orderIndex(p)<0&&(!e.force||mission==desired||queued==desired)){
+   const int mode=unitMagnetronMode(p);
+   const bool pure=mode==unitmodes::Infinite||(mode==unitmodes::Mixed&&sh->magnetronGlobal&&!sh->magnetronDrop);
+   if(enrollGlobalMagnetron(p,house,pure,false,true)){e.force=e.waiting=false;continue;}
+  }
   if(e.waiting){
    if(mission==desired||queued==desired)e.waiting=false;
    else if(DWORD(now-e.queuedAt)<1000)continue;
