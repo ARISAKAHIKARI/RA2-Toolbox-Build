@@ -398,6 +398,8 @@ note(L"开启后普通左键单选、框选、移动或攻击，Shift 追加/切
 item(L"STATIC",L"硬件断点：总计 4 槽 · 等待主线程检查",20,605,9473,0,44);next(44);
 note(L"硬件断点总计 4 槽：科技全开、精确科技加强、玩家等级比较、控制全部、硬件黑幕显示、单机 FPS 各占 1 槽。实际占用未测定时可保存四槽内预设；启用时复核可用槽，槽位不足则不生效，关闭后释放。",65);
 toggle(9097,L"科技加强",extra.techEnhance);next();
+toggle(9768,L"实验：机场导弹生产与集结点（单机）",extra.airportMissileExperiment);next();
+note(L"需同时开启科技加强。仅尝试无畏级和雷鸣潜艇导弹的原生生产、机场集结点；保留原生工厂与生产许可，导弹完成后能否发射仍待实机确认。",65);
 label(L"加强实现",20,260);choices(combo(9470),{L"高危：规则数据（旧版）",L"实验性：精确科技等级（不改指令／规则）"},extra.techEnhanceImplementation);next();
 toggle(9472,L"按等级 1 比较玩家科技等级（额外占一槽）",extra.techEnhanceCompareLevel);next();
 item(L"STATIC",L"科技加强参数：关闭",20,605,9471,0,44);next(44);
