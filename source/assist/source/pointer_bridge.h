@@ -109,6 +109,7 @@ static void pointerTick(bool candidateEntry=false){
   if(pointerActive&&pointerSeen==request&&request!=b.ack)pointerFinish(-7);
  }
  if(request==b.ack)return;
+ if(childControlPointerOperation(b.intent.operation)){b.accepted=b.rejected=0;b.resolvedTarget=b.resolvedCell=0;pointerFeedback=0;}
  nativeviewportprojection::Transform viewport{};
  if(!nativeviewportprojection::sample(sh,viewport)||viewport.generation!=sh->pointerViewportGeneration){pointerFinish(-7);return;}
  const auto&i=b.intent;DWORD now=sampleClock(sh);int frame=get<int>(0xA8ED84);
