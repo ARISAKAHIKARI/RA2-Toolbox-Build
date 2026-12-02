@@ -479,7 +479,7 @@ static void requestPaint(){
  requestedAt=request->tick;requestedPaint=request;paintWorker.submit(*request);
 }
 static bool panelInputReady(){
- RECT client{};return paintReady&&paintedFrame&&requestedPaint&&choicesTab==activeTab&&
+ RECT client{};return constructionDisplayFresh()&&paintReady&&paintedFrame&&requestedPaint&&choicesTab==activeTab&&
   paintedFrame->request.activeTab==activeTab&&requestedPaint->activeTab==activeTab&&samePaintWorld(paintedFrame->request)&&
   paintedFrame->request.input==requestedPaint->input&&GetClientRect(window,&client)&&
   client.right-client.left==paintedFrame->request.width&&client.bottom-client.top==paintedFrame->request.height;
@@ -545,7 +545,9 @@ static void service(){
  if(refreshed&&uint32_t(now-refreshed)<(choicesIncomplete?32u:100u)&&!streaming)return;refreshed=now;
  if(!extra.constructionQueue){reset();return;}if(!displayReady()){hide();return;}
  if(!constructionDisplayFresh()||snap.renderStatus!=1){publishReservationPolicy({});return;}
- house=get<uint32_t>(0xA83D4C);if(house<0x10000){hide();return;}
+ uint32_t observedHouse=0;
+ if(!externalReader.readFresh(0xA83D4C,&observedHouse,4)||observedHouse<0x10000){publishReservationPolicy({});return;}
+ house=observedHouse;
  if(lastPID!=pid){reset();lastPID=pid;wchar_t image[32768]{};DWORD length=32768;if(externalReader.imagePath(image,&length))icons.open(image,std::filesystem::path(root)/L"cache"/L"icons");}
  bool buildingsReady=false;const auto production=observeProductionDisplay(buildingsReady);
  for(int tab=0;tab<4;++tab){auto&b=books[tab];
@@ -633,14 +635,15 @@ static void service(){
  // A hidden overlay closes only its click surface. The production FIFO above
  // continues to submit and acknowledge native orders while displays are off.
  if(!overlayvisibility::visible()){hide();return;}
- activeTab=selectedTab>=0?selectedTab:nativeTab;
- if(activeTab<0||activeTab>3){hide();return;}
+ const int observedTab=selectedTab>=0?selectedTab:nativeTab;
+ if(observedTab<0||observedTab>3){publishReservationPolicy({});return;}
+ activeTab=observedTab;
  bool context=current[0]||current[1];for(const auto&b:books)context=context||!b.items.empty();
- if(!context&&activeTab>=2){int visible=get<int>(0x87F7E8+0x1544+activeTab*3988+84,-1);context=visible>0&&visible<=75;}
+ if(!context&&activeTab>=2){int visible=-1;if(!externalReader.readFresh(0x87F7E8+0x1544+activeTab*3988+84,&visible,4)||visible<0||visible>75){publishReservationPolicy({});return;}context=visible>0;}
  if(!context){hide();return;}
 
  RECT client{};POINT origin{};int width=get<int>(0x8A00A4),height=get<int>(0x8A00A8);
- if(!GetClientRect(game,&client)||!ClientToScreen(game,&origin)||!layout.set(width,height,int(client.right-client.left),int(client.bottom-client.top),constructionScalePercent)){hide();return;}
+ if(!GetClientRect(game,&client)||!ClientToScreen(game,&origin)||!layout.set(width,height,int(client.right-client.left),int(client.bottom-client.top),constructionScalePercent)){publishReservationPolicy({});return;}
  refreshChoices(); // Keep the panel while the last reserved product is still in production.
  static int oldW=0,oldH=0,oldCW=0,oldCH=0,oldScale=0;
  if(width!=oldW||height!=oldH||layout.clientWidth!=oldCW||layout.clientHeight!=oldCH||oldScale!=constructionScalePercent){oldW=width;oldH=height;oldCW=layout.clientWidth;oldCH=layout.clientHeight;oldScale=constructionScalePercent;
