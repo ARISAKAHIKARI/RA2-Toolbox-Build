@@ -66,6 +66,11 @@ static childcontrol::Observation childObserveIdentity(uint32_t house,const child
       !readLiveWorld(p+0x81,&limbo,1)||!readLiveWorld(p+0x90,&alive,1)||
       !readLiveWorld(p,&vt,4)||!readLiveWorld(p+(slave?0x6C0:0x6C4),&type,4)||
       !readLiveWorld(p+(slave?0x2DC:0x2D4),&parent,4))o.available=false;
+   else if(uid==previous.id&&owner==house&&hp>0&&alive&&!parent){
+    // A spawned child can briefly detach while the parent changes its state.
+    // No event is authorized until the original relation is observable again.
+    o.available=false;
+   }
    else if(uid==previous.id&&owner==house&&hp>0&&alive&&
            vt==(slave?0x7EB058u:0x7E22A4u)&&parent==previous.parent&&
            parent>=0x10000&&type>=0x10000){
@@ -222,7 +227,8 @@ static ChildAdmission childOrderAdmission(const childcontrol::Observation&o,uint
  int ammo=0,maximum=0;
  if(!readLiveWorld(o.identity.pointer+0x2FC,&ammo,4)||!readLiveWorld(type+0x684,&maximum,4))
   return ChildAdmission::Unknown;
- return maximum<0||ammo>0?ChildAdmission::Allowed:ChildAdmission::Denied;
+ // Ammo affects delivery/rearm, not whether an explicit target can be kept.
+ return ChildAdmission::Allowed;
 }
 static bool childOrderEligible(const childcontrol::Observation&o,uint32_t type,bool attack){
  return childOrderAdmission(o,type,attack)==ChildAdmission::Allowed;
@@ -247,7 +253,11 @@ static bool childHasOrderActor(uint32_t house,bool attack){
 static uint32_t childVisibleCellTarget(uint32_t packed,uint32_t house,bool visualOnly=false);
 // Use the same visible, unambiguous native cell fallback for hover and click.
 static uint32_t childResolveHit(uint32_t house,bool allowRecovery,bool visualOnly=false){
- if(!pointerTarget&&allowRecovery&&childMatch==match&&childHouse==house&&childSelection.count){
+ if(allowRecovery&&childMatch==match&&childHouse==house&&childSelection.count&&
+    (!pointerTarget||kind(pointerTarget)<0||!live(pointerTarget))){
+  // Non-Techno native hits (terrain/overlay) are not attack targets. Resolve
+  // against the actual clicked cell instead, never against a weapon action.
+  pointerTarget=pointerTargetID=0;
   const auto recovered=childVisibleCellTarget(pointerCell,house,visualOnly);
   uint32_t id=0;
   if(recovered&&readLiveWorld(recovered+0x10,&id,4)&&id&&(visualOnly||worldObjects.byId(id)==recovered)){
@@ -335,18 +345,27 @@ static uint32_t childVisibleCellTarget(uint32_t packed,uint32_t house,bool visua
  if(!cell||!readLiveWorld(0xA8B230,&options,4)||options<0x10000||
     !readLiveWorld(options+1,&option,1)||!readLiveWorld(cell+0x12C,&shroud,1)||
     (shroud&0x18)!=0x10||((option&0x10)&&(!readLiveWorld(cell+0x140,&fog,1)||(fog&3)!=1)))return 0;
- uint32_t p=0,found=0;
- if(!readLiveWorld(cell+0xE4,&p,4))return 0;
- for(unsigned n=0;p&&n<64;++n){
-  if(p<0x10000||(!visualOnly&&!worldObjects.contains(p)))return 0;
-  uint32_t next=0;
-  if(!readLiveWorld(p+0x30,&next,4)||next==p)return 0;
-  if(live(p)&&kind(p)>0&&get<int>(p+0x220)==0&&get<bool>(p+0x41B)&&nativeEnemy(p,house)){
-   if(found&&found!=p)return 0;found=p;
+ uint32_t chains[2]{},found=0;
+ // CellClass FirstObject/AltObject: bridge and ground content must both
+ // be considered. Non-Techno content may precede a valid actor.
+ if(!readLiveWorld(cell+0xE4,chains,sizeof chains))return 0;
+ for(uint32_t p:chains){
+  unsigned n=0;
+  for(;p&&n<64;++n){
+   if(p<0x10000)return 0;
+   uint32_t next=0;
+   if(!readLiveWorld(p+0x30,&next,4)||next==p)return 0;
+   const int k=kind(p);
+   if(k>=0&&(visualOnly||worldObjects.contains(p))&&live(p)&&get<int>(p+0x220)==0&&nativeEnemy(p,house)){
+    // Cell visibility and uncloaked life are the visibility gates. The
+    // native actor selection/action flag is not an independent attack gate.
+    if(found&&found!=p)return 0;found=p;
+   }
+   p=next;
   }
-  p=next;
+  if(p)return 0;
  }
- return p?0:found;
+ return found;
 }
 static int childRegisterOrder(int frame,bool attack,bool nativeFollow=false);
 static int childControlBox(const pointerinput::Intent&i,int frame){
@@ -366,7 +385,7 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
  const bool ordinary=(i.bindings&pointerinput::ChildNativeClick)!=0;
  // No selection/order is derived from a build placement or an invalid hit.
  if(ordinary){uint8_t tools[5]{};if(!readLiveWorld(0x87F7E8+0x11B0,tools,sizeof tools)||tools[0]||tools[1]||tools[2]||tools[3]||tools[4])return -4;}
- if(ordinary&&click&&!pointerLocation(i))return -4;
+ if(ordinary&&click&&!pointerLocation(i,nullptr,false))return -4;
  const uint32_t hit=ordinary&&click?childResolveHit(lastHouse,!(i.bindings&pointerinput::Shift)):0;
  Selection next;int best=INT32_MAX;
  // Native Techno roster is scanned once per explicit box release, not per frame.
@@ -424,7 +443,7 @@ static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now)
  if(!commandRosterReady())return -4;
  if(i.operation==pointerinput::ChildType)return childSelectType(i,now);
  if(i.operation==pointerinput::ChildBox||i.operation==pointerinput::ChildPick)return childControlBox(i,frame);
- if(!pointerLocation(i)||childMatch!=match||childHouse!=lastHouse)return -4;
+ if(!pointerLocation(i,nullptr,false)||childMatch!=match||childHouse!=lastHouse)return -4;
  childResolveHit(lastHouse,true);
  if(pointerTarget&&(!live(pointerTarget)||!nativeEnemy(pointerTarget,lastHouse)))return -4;
  return childRegisterOrder(frame,pointerTarget!=0);
@@ -432,7 +451,7 @@ static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now)
 static int childRegisterOrder(int frame,bool attack,bool nativeFollow){
  using namespace childcontrol;
  const uint32_t target=attack?pointerTargetID:pointerCell;
- if(!target||(attack&&(!pointerTarget||!live(pointerTarget)||!nativeEnemy(pointerTarget,lastHouse))))return -4;
+ if(!target||(attack&&(!pointerTarget||!live(pointerTarget)||!nativeEnemy(pointerTarget,lastHouse)||worldObjects.byId(target)!=pointerTarget)))return -4;
  int accepted=0;
  childRefreshSelection(lastHouse);
  for(int n=0;n<childSelection.count;++n){
