@@ -106,6 +106,11 @@ int main(){using namespace assist;Memory m;Read read{&m};constexpr uint32_t hous
   assert(split.ownedMarkersCurrent()&&split.ownedMarkers().frame==112);
   sample(461,113);assert(!split.enemyMarkersCurrent()&&!split.enemyMarkers().tick&&!split.enemyMarkers().count);
   missing=0;sample(470,114);assert(split.enemyMarkersCurrent()&&split.enemyMarkers().frame==114&&split.enemyMarkers().count==1);
+  assert(split.specialEnemyMarkersCurrent()&&split.specialEnemyMarkers().count==1);
+  missing=spyType+0xC9A;sample(480,115);
+  assert(split.enemyMarkersCurrent()&&split.enemyMarkers().frame==115&&split.enemyMarkers().count==1);
+  assert(!split.specialEnemyMarkersCurrent()&&split.specialEnemyMarkers().frame==114&&split.specialEnemyMarkers().tick==470);
+  missing=0;sample(490,116);assert(split.specialEnemyMarkersCurrent()&&split.specialEnemyMarkers().frame==116);
  }
  std::cout<<"PASS independent switch matrix, shared roster, publication membership, both-channel rollback/rebase/menu/reset; special-only markers: cloak/Mirage/spy, real allegiance, allies/neutral/dead/transport/permanent-invisible exclusions, same-frame setting/publication changes\n";
 }
