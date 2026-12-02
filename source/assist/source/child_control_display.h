@@ -131,7 +131,7 @@ static void sample(DWORD now){
   std::array<uint8_t,0x6C8> raw{};
   if(!read(ref.pointer,raw.data(),raw.size())){
    if(!ref.failed){ref.failed=true;ref.failedAt=now;}
-   if(DWORD(now-ref.failedAt)<UnreadableRefExpiryMs){selected[retained++]=ref;keep(ref);}
+   selected[retained++]=ref;keep(ref); // unknown read: retain identity, not stale pixels
    continue;
   }
   ref.failed=false;ref.failedAt=0;
@@ -159,9 +159,10 @@ static void sample(DWORD now){
 }
 static Drawing drawing(const nativeviewhost::Transform&transform){
  Drawing out;
- if(!extra.childControlExperiment||!shared||!enabled||!foregroundGame()||snap.chat||!commandFresh(GetTickCount())){clear();return out;}
+ if(!extra.childControlExperiment||!shared||!enabled){clear();return out;}
  const uint32_t epoch=commandMatch();
- if(selectionMatch&&(selectionMatch!=epoch||selectionPid!=pid)){clear();return out;}
+ if(selectionMatch&&((epoch&&selectionMatch!=epoch)||selectionPid!=pid)){clear();return out;}
+ if(!foregroundGame()||snap.chat||!commandFresh(GetTickCount())||!epoch){endDrag();return out;}
  if(dragging){
   if(dragStart.match!=epoch||dragGeneration!=transform.generation||dragStart.inputSerial!=gameinput::pointerCancelSerial(hook)||!(GetAsyncKeyState(VK_XBUTTON1)&0x8000)){endDrag();}
   else {POINT cursor{};RECT client{};if(GetCursorPos(&cursor)&&ScreenToClient(game,&cursor)&&GetClientRect(game,&client)&&client.right>0&&client.bottom>0&&snap.width>0&&snap.height>0){
