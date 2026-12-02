@@ -1499,6 +1499,69 @@ static void consumePlanning(int channel){sharedPlanningBudget.consume(channel);}
 #include "dodge_bridge.h"
 #include "formation_bridge.h"
 #include "mo_orders_bridge.h"
+// Experiment: a single explicitly selected aircraft factory and a ground
+// click. Archive uses the same original constructor as PlanConnect, but its
+// receiver and the produced aircraft's exit behavior need real-game testing.
+static bool airportRallyCurrent(const intent::EventOrder&o){
+ if(!sh||sh->stop||fault||!readonly::commands(sh)||privateOutActive()||
+    !techenhancement::airportExperiment(sh->techEnhance,get<int>(0xA8B238))||
+    !simulationReady()||snap.chat||!sh->foreground||!commandRosterReady())return false;
+ const auto&box=sh->pointer;const auto&i=box.intent;
+ if(box.request==box.ack||i.operation!=pointerinput::FollowNative||
+    !(i.bindings&pointerinput::LeftClick)||(i.bindings&(pointerinput::Shift|pointerinput::NativeForced|pointerinput::RightClick))||
+    i.count!=1||i.match!=match||i.house!=lastHouse||i.inputSerial!=box.cancelSerial||
+    !pointerinput::clickFresh(i.operation,i.bindings,true,false,i.tick,sampleClock(sh),i.frame,get<int>(0xA8ED84)))return false;
+ if(o.domain!=vanilla::Domain::Waypoints||o.eventKind!=vanilla::EventType::Archive||
+    o.player!=get<int>(lastHouse+0x30)||uint32_t(o.a)!=i.sources[0].id||
+    o.tagA!=vanilla::TargetTag::Techno||o.tagB!=vanilla::TargetTag::Cell||
+    pointerTarget||!pointerCell||uint32_t(o.b)!=pointerCell||
+    box.resolvedCell!=pointerCell||box.resolvedTarget)return false;
+ const uint32_t p=worldByID(i.sources[0].id);
+ if(!p||p!=i.sources[0].pointer||kind(p)!=3||!own(p,lastHouse))return false;
+ const uint32_t t=typeOf(p,3);int factory=-1;
+ return t>=0x10000&&read(t+0xEB8,&factory,4)&&factory==3&&
+    readMapCell(int(pointerCell%1000),int(pointerCell/1000))!=0;
+}
+static int airportRallyClick(const pointerinput::Intent&i){
+ if(!sh||!techenhancement::airportExperiment(sh->techEnhance,get<int>(0xA8B238))||
+    i.operation!=pointerinput::FollowNative||!(i.bindings&pointerinput::LeftClick)||
+    (i.bindings&(pointerinput::Shift|pointerinput::NativeForced|pointerinput::RightClick))||
+    i.count!=1||pointerTarget||!pointerCell)return 0;
+ const uint32_t p=worldByID(i.sources[0].id);
+ if(!p||p!=i.sources[0].pointer||kind(p)!=3||!own(p,lastHouse))return 0;
+ int factory=-1;const uint32_t t=typeOf(p,3);
+ if(t<0x10000||!read(t+0xEB8,&factory,4)||factory!=3)return 0;
+ // Do not consume placement, sell, repair or planning gestures.
+ uint8_t tools[5]{};if(!read(0x87F7E8+0x11B0,tools,sizeof tools)||tools[0]||tools[1]||tools[2]||tools[3]||tools[4])return 0;
+ const uint32_t cell=readMapCell(int(pointerCell%1000),int(pointerCell/1000));
+ if(!cell)return -4;
+ uint32_t existing=0;if(read(p+0x218,&existing,4)&&existing==cell)return 1;
+ if(airportArchiveCheck||!nativeExecutableRange(0x4C6780,0x60))return -12;
+ intent::EventOrder o{};o.domain=vanilla::Domain::Waypoints;o.eventKind=vanilla::EventType::Archive;
+ o.player=get<int>(lastHouse+0x30);o.a=int32_t(i.sources[0].id);o.tagA=vanilla::TargetTag::Techno;
+ o.b=int32_t(pointerCell);o.tagB=vanilla::TargetTag::Cell;
+ sh->pointer.resolvedCell=pointerCell;sh->pointer.resolvedTarget=0;
+ bool accepted=false;
+ runtimeunwind::run([&](){airportArchiveCheck=&airportRallyCurrent;accepted=submitConstructed(o);},[&](){airportArchiveCheck=nullptr;});
+ return accepted?1:-6;
+}
+static void airportMissileCameos(uint32_t house,DWORD now){
+ if(!sh||sh->stop||fault||!catalogueReady||!techenhancement::airportExperiment(sh->techEnhance,get<int>(0xA8B238))||
+    !nativeDependenciesReady(0x4F7870,0x5F7900,0x6ABC60,0x6A6300))return;
+ static DWORD lastScan=0;static uint32_t lastEpoch=0;
+ if(lastEpoch==match&&DWORD(now-lastScan)<500)return;lastEpoch=match;lastScan=now;
+ for(int i=0;i<snap.typeCount;++i){
+  const auto&t=snap.types[i];if(t.kind!=3||!techenhancement::airportMissileID(t.id)||hasCameo(t.kind,t.index))continue;
+  const uint32_t type=typePointers[i];int level=-1;uint8_t spawned=0,missile=0;
+  if(type<0x10000||!read(type+0x634,&level,4)||!read(type+0xD54,&spawned,1)||!spawned||
+     !read(type+0xD68,&missile,1)||!missile||
+     !techEnhancementCatalogueIncludesInsignificant(type,0xA8B218,t.index,level))continue;
+  // Never substitute an artificial factory or skip CanBuild/owner/limit checks.
+  if(!reservationCanBuild(type,house)||!techFactory(type,house))continue;
+  const int tab=typeTab(i);if(tab<0||tab>3||get<int>(Tabs+tab*3988+84)>=75)continue;
+  if(call<bool>(0x6A6300,Sidebar,t.kind,t.index))sidebarRedraw(tab);
+ }
+}
 #include "air_path_events_bridge.h"
 #include "bomb_board_bridge.h"
 #include "../../external_reader/source/idle_aircraft.h"
@@ -2451,10 +2514,12 @@ static void tick(){
  // projection on either edge even if actual TechLevel is unchanged.
  static bool airportExperimentPreviously=false;
  const bool airportExperimentNow=techenhancement::airportExperiment(sh->techEnhance,sessionMode);
+ airportRallyPointer=airportExperimentNow?&airportRallyClick:nullptr;
  if(airportExperimentPreviously!=airportExperimentNow){
   airportExperimentPreviously=airportExperimentNow;requestTypeCatalogue();
   if(snap.techOpen)requestTechRefresh();
  }
+ if(airportExperimentNow)airportMissileCameos(house,now);
  const bool catalogueDue=newMatch||!worldFrameCatalogueProbeAt||DWORD(now-worldFrameCatalogueProbeAt)>=DWORD(catalogueReady?500:100);
  // Type metadata is acquired independently of the tactical graph. The game
  // thread applies its current production rules to the sealed observation.
