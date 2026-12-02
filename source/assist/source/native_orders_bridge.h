@@ -951,7 +951,6 @@ static bool registerHeldMagnetron(uint32_t p,uint32_t house){
  if(x<=0||x>=512||y<=0||y>=512||!manualVersions.trackable(id)||nativeCount>=nativeorders::MaxOrders)return false;
  auto&o=nativeOrders[nativeCount++];o={};o.p=p;o.id=id;o.token=manualVersions.get(id);o.mode=planner::MagnetronMove;o.cell=o.nearest=y*1000+x;o.gx=x*256+128;o.gy=y*256+128;o.global=true;o.progress.hold=true;
  advancedObjects.add(p,o.id,uint32_t(nativeCount));
- ++inputSerial;planningFrame=-1;
  return true;
 }
 static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool pureInfinite=false,bool freshManualBeam=false,bool explicitStance=false){
