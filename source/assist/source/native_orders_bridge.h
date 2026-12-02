@@ -248,7 +248,7 @@ static void finishUnloadFollowup(const UnloadPassenger&r,int frame){
 static void cancelUnloadPassenger(uint32_t p){for(int i=0;i<unloadCount;)
  if(unloadPassengers[i].p==p){finishUnloadFollowup(unloadPassengers[i],get<int>(0xA8ED84));unloadPassengers[i]=unloadPassengers[--unloadCount];}
  else ++i;}
-static void cancelNative(uint32_t p,bool manual=true){
+static void cancelNative(uint32_t p,bool manual=true,bool pauseMagnetron=true){
  nativebeam::forget(get<uint32_t>(p+0x10),p);
  // Existing input cancellation yields execution, but preserves the chosen
  // stance. Observe manual arrival before considering idle restoration.
@@ -263,7 +263,7 @@ static void cancelNative(uint32_t p,bool manual=true){
  if(queuedUnload.find(p,carrierID)<0||get<int>(p+0x114)>0)
   queuedUnload.cancel(p,carrierID);
  if(manual)releaseSticky(p);
- pauseGlobalMagnetron(p);
+ if(pauseMagnetron)pauseGlobalMagnetron(p);
  cancelBurst(get<uint32_t>(p+0x10));cancelDodge(get<uint32_t>(p+0x10));cancelOreJob(p);cancelLoadingJobs(p);int i=orderIndex(p);if(i>=0)removeOrder(i);for(i=0;i<unloadCount;)
  // Transport commands must not cancel the passengers' independent post-ejection jobs.
  if(unloadPassengers[i].p==p){finishUnloadFollowup(unloadPassengers[i],get<int>(0xA8ED84));unloadPassengers[i]=unloadPassengers[--unloadCount];}
@@ -940,16 +940,48 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
  }
  if(!candidateOnly)publishUnloadCalculation();
 }
-static bool enrollGlobalMagnetron(uint32_t p,uint32_t house){
- if(!p||!own(p,house)||!live(p)||!effectiveGlobalMagnetron(p)||!rawMagnetron(p)||stickyOwns(p)||formationOwns(get<uint32_t>(p+0x10))||globalMagnetronPauseIndex.contains(p)||orderIndex(p)>=0)return false;
- int mission=-1,queued=-1;
- if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4)||!unitmodes::idleMagnetronMissions(mission,queued))return false;
- if(nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x5A4)||get<uint32_t>(p+0x2B4)||get<uint32_t>(p+0x2AC)||get<uint32_t>(p+0x2B0))return false;
+static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool pureInfinite=false,bool freshManualBeam=false){
+ if(!p||!own(p,house)||!live(p)||!effectiveGlobalMagnetron(p)||!rawMagnetron(p)||stickyOwns(p)||formationOwns(get<uint32_t>(p+0x10))||orderIndex(p)>=0)return false;
+ const bool paused=globalMagnetronPauseIndex.contains(p);
+ if(paused&&!freshManualBeam)return false;
+ int mission=-1,queued=-1;uint32_t destination=0,target=0,victim=0;
+ if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4)||!read(p+0x5A4,&destination,4)||
+    !read(p+0x2B4,&target,4)||!read(p+0x2AC,&victim,4))return false;
+ if(nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x2B0))return false;
+ // Native Guard can acquire a target before this bounded scan visits it.
+ // Pure Infinite also adopts an observed, newly attached manual shot; this
+ // hands it to the same persistent planner BEFORE the one-shot IDLE release.
+ // Combined/manual drop, pending moves and native routes remain independent.
+ const bool passive=unitmodes::idleMagnetronMissions(mission,queued);
+ const bool ownedBeam=victim&&worldObjects.contains(victim)&&kind(victim)==2&&nativeEnemy(victim,house)&&get<uint32_t>(victim+0x2B0)==p;
+ const bool guardTarget=pureInfinite&&!paused&&(mission==5||mission==11)&&passive&&target&&worldObjects.contains(target)&&kind(target)==2&&nativeEnemy(target,house)&&(!victim||ownedBeam)&&(!destination||destination==target);
+ const bool attachedAttack=pureInfinite&&ownedBeam&&(mission==1||passive)&&unitmodes::passiveMagnetronMission(queued)&&(!paused||freshManualBeam)&&(!target||target==victim)&&(!destination||destination==victim);
+ if(!guardTarget&&!attachedAttack&&(!passive||paused||destination||target||victim))return false;
  const int x=get<int>(p+0x9C)/256,y=get<int>(p+0xA0)/256;
  const uint32_t id=get<uint32_t>(p+0x10);
  if(x<=0||x>=512||y<=0||y>=512||!manualVersions.trackable(id)||nativeCount>=nativeorders::MaxOrders)return false;
  auto&o=nativeOrders[nativeCount++];o={};o.p=p;o.id=id;o.token=manualVersions.get(id);o.mode=planner::MagnetronMove;o.cell=o.nearest=y*1000+x;o.gx=x*256+128;o.gy=y*256+128;o.global=true;o.progress.hold=true;
  advancedObjects.add(p,o.id,uint32_t(nativeCount));return true;
+}
+static void serviceGlobalMagnetron(uint32_t p,uint32_t house){
+ if(!p||!own(p,house)||!live(p)||!rawMagnetron(p))return;
+ const int mode=unitMagnetronMode(p);
+ const bool pure=mode==unitmodes::Infinite||(mode==unitmodes::Mixed&&sh->magnetronGlobal&&!sh->magnetronDrop);
+ bool fresh=false;
+ if(pure&&globalMagnetronPauseIndex.contains(p)){
+  const uint32_t slot=globalMagnetronPauseIndex.byId(get<uint32_t>(p+0x10));
+  const uint32_t victim=get<uint32_t>(p+0x2AC);
+  fresh=slot&&slot<=uint32_t(globalMagnetronPauseCount)&&globalMagnetronPauses[slot-1].pointer==p&&victim&&victim!=globalMagnetronPauses[slot-1].victim;
+ }
+ if(!enrollGlobalMagnetron(p,house,pure,fresh))nativeMagnetronRotation(p,house);
+}
+static void clearPanelMagnetronPause(uint32_t p){
+ if(!globalMagnetronPauseIndex.contains(p))return;
+ globalMagnetronPauseIndex.clear();
+ for(int i=0;i<globalMagnetronPauseCount;){
+  if(globalMagnetronPauses[i].pointer==p)globalMagnetronPauses[i]=globalMagnetronPauses[--globalMagnetronPauseCount];
+  else{const auto&e=globalMagnetronPauses[i];globalMagnetronPauseIndex.add(e.pointer,e.id,uint32_t(i+1));++i;}
+ }
 }
 static void panelStanceTick(uint32_t house,int frame){
  if(!unitStanceOverrides.size()){panelStanceScan.reset();return;}
@@ -1048,7 +1080,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
   unsigned examined=0;
   for(;examined<candidateBudget;++examined){
    const int n=int(globalVehicleScan.index(total,examined));const uint32_t p=globalVehicleCandidateAt(n);
-   nativeMagnetronRotation(p,house);enrollGlobalMagnetron(p,house);
+   serviceGlobalMagnetron(p,house);
   }
   globalVehicleScan.advance(total,examined);
  }else if(!sh->magnetronGlobal)globalVehicleScan.reset();
@@ -1059,7 +1091,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
   unsigned examined=0;
   for(;examined<budget;++examined){
    const auto&e=unitModeOverrides.at(panelMagnetronScan.index(total,examined));
-   if(unitmodes::magnetronAllowed(e.mode,sh->magnetronGlobal!=0,sh->magnetronDrop!=0)&&unitmodes::infiniteEnabled(e.mode,false)){nativeMagnetronRotation(e.unit.pointer,house);enrollGlobalMagnetron(e.unit.pointer,house);}
+   if(unitmodes::magnetronAllowed(e.mode,sh->magnetronGlobal!=0,sh->magnetronDrop!=0)&&unitmodes::infiniteEnabled(e.mode,false)){serviceGlobalMagnetron(e.unit.pointer,house);}
   }
   panelMagnetronScan.advance(total,examined);
  }else panelMagnetronScan.reset();
