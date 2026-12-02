@@ -1828,7 +1828,7 @@ static void mergeExternal(){
  }
  snap.threatCount=std::clamp(d.threatCount,0,MaxThreats);memcpy(snap.threats,d.threats,size_t(snap.threatCount)*sizeof(Threat));
  snap.crateCount=std::clamp(d.crateCount,0,MaxCrates);memcpy(snap.crates,d.crates,size_t(snap.crateCount)*sizeof(CrateMark));
- if(snap.readStatus==1){rememberLiveTypes();if(snap.renderStatus==1)motion.update(snap,d.frame);else motion.clear();if(labelRasters.size()>size_t(snap.labels+32)){std::unordered_set<uint32_t> live;for(int i=0;i<snap.labels;++i)live.insert(snap.label[i].id);for(auto i=labelRasters.begin();i!=labelRasters.end();)if(!live.count(i->first))i=labelRasters.erase(i);else ++i;}}else{motion.clear();labelRasters.clear();}
+ if(snap.readStatus==1){rememberLiveTypes();if(snap.renderStatus==1)motion.updatePublished(snap,d.frame,externalProjectionRevision,0);else motion.clear();if(labelRasters.size()>size_t(snap.labels+32)){std::unordered_set<uint32_t> live;for(int i=0;i<snap.labels;++i)live.insert(snap.label[i].id);for(auto i=labelRasters.begin();i!=labelRasters.end();)if(!live.count(i->first))i=labelRasters.erase(i);else ++i;}}else{motion.clear();labelRasters.clear();}
  updateEnemyDisplay(d);updateStatusDisplay(d);
 }
 #include "../../external_reader/source/attack_trace.h"
@@ -1873,7 +1873,7 @@ static void sampleExternal(DWORD now){
     externalSampler.sampledViewport()==viewportTransform&&
     externalSampler.refreshCameraPosition()){
   ++cameraDiagnostics.localRefresh;
-  externalPublished=externalSampler.state();externalPublished.sampledTick=externalWorldSource->key.tick;
+  externalPublished=externalSampler.state();externalPublished.sampledTick=externalWorldSource->visualTick?externalWorldSource->visualTick:externalWorldSource->key.tick;
   externalData=&externalPublished;mergeExternal();
  }
  if(captureDue){
@@ -1907,11 +1907,17 @@ static void sampleExternal(DWORD now){
   if(externalWorldSource&&(!externalWorldSource->key.sameWorld(source->key)||source->key.frame<externalWorldSource->key.frame))discardExternalWorld();
   // Selection is part of the immutable publication. A live fingerprint
   // cannot change an already bound sample or justify projecting it twice.
-  struct UIKey {uint32_t flags=0,status=0,viewport=0,specialMode=0;bool enemies=false,specialOnly=false,owned=false,panel=false,viewportKnown=false;};static UIKey previousUI;
+  struct UIKey {uint32_t flags=0,status=0,viewport=0,specialMode=0;bool enemies=false,specialOnly=false,owned=false,panel=false,viewportKnown=false;};static UIKey previousUI,failedUI;static std::weak_ptr<const worldframe::Snapshot> failedVisual;
   UIKey ui{flags(),statusOptions(),viewportTransform.generation,uint32_t(extra.enemySpecialMode),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers,unitPanelEnabled,viewportKnown};
-  const bool sameUI=ui.flags==previousUI.flags&&ui.status==previousUI.status&&ui.viewport==previousUI.viewport&&ui.enemies==previousUI.enemies&&ui.specialOnly==previousUI.specialOnly&&ui.specialMode==previousUI.specialMode&&ui.owned==previousUI.owned&&ui.panel==previousUI.panel&&ui.viewportKnown==previousUI.viewportKnown;
+  const auto equivalentUI=[](const UIKey&a,const UIKey&b){return a.flags==b.flags&&a.status==b.status&&a.viewport==b.viewport&&a.enemies==b.enemies&&a.specialOnly==b.specialOnly&&a.specialMode==b.specialMode&&a.owned==b.owned&&a.panel==b.panel&&a.viewportKnown==b.viewportKnown;};
+  const bool sameUI=equivalentUI(ui,previousUI);
   externalSampler.worldEpoch(source->key.match);
   if(!viewportKnown&&holdExternalProjection(now))return;
+  // Missing immutable bytes cannot be repaired by re-running the same
+  // projection. A repaired/new token or changed UI demand may try again.
+  if(failedVisual.lock()==source&&equivalentUI(ui,failedUI)){
+   if(!holdExternalProjection(now))discardExternalWorld();return;
+  }
   if(!externalProjectionHeld&&worldframe::sameObservation(externalWorldSource,source)&&sameUI){
    // The 100ms aircraft scan can precede the publication where play paused.
    // Fill that derived sample once from the already pinned immutable bytes;
@@ -1926,7 +1932,7 @@ static void sampleExternal(DWORD now){
    // The same sealed observation and UI key cannot change snapshot payload
    // except for the camera rebase. Aircraft completion is stored separately.
    if(!externalData||camera.cameraX!=externalPublished.cameraX||camera.cameraY!=externalPublished.cameraY){
-    externalPublished=camera;externalPublished.sampledTick=source->key.tick;
+    externalPublished=camera;externalPublished.sampledTick=source->visualTick?source->visualTick:source->key.tick;
    }
    externalData=&externalPublished;externalSourceConfirmed=true;mergeExternal();return;
   }
@@ -1939,6 +1945,7 @@ static void sampleExternal(DWORD now){
      (externalReader.readLive(0xA8ED84,&liveVisualFrame,4)&&liveVisualFrame>=candidate.frame&&
       (liveVisualFrame==candidate.frame||DWORD(GetTickCount()-visualTick)<=150));
   if(!worldScope.complete()||!visualAgeOk){
+    if(!worldScope.complete()&&(externalReader.worldMissingReads||externalReader.worldUnreadableReads)){failedVisual=source;failedUI=ui;}
     static DWORD reportAt=0;const DWORD reportNow=GetTickCount();
     if(!reportAt||DWORD(reportNow-reportAt)>=500){reportAt=reportNow;
      critical(L"visual-projection reject: scope="+std::to_wstring(worldScope.complete())+L" ageOk="+std::to_wstring(visualAgeOk)+L" sourceFrame="+std::to_wstring(source->key.frame)+L" visualFrame="+std::to_wstring(source->visualFrame)+L" candidateFrame="+std::to_wstring(candidate.frame)+L" liveFrame="+std::to_wstring(liveVisualFrame)+L" missing="+std::to_wstring(externalReader.worldMissingReads)+L" unreadable="+std::to_wstring(externalReader.worldUnreadableReads)+L" invalid="+std::to_wstring(externalReader.worldInvalidReads)+L" firstAddress="+std::to_wstring(externalReader.worldFirstMissingAddress)+L" lastAddress="+std::to_wstring(externalReader.worldLastMissingAddress));}
@@ -1947,7 +1954,7 @@ static void sampleExternal(DWORD now){
   if((candidate.status!=1||candidate.renderStatus!=1)&&holdExternalProjection(now)){
    externalSampler.invalidateSample(&externalPublished);return;
   }
-  externalProjectionHeld=false;externalGoodAt=candidate.status==1&&candidate.renderStatus==1?now:0;
+  failedVisual.reset();externalProjectionHeld=false;externalGoodAt=candidate.status==1&&candidate.renderStatus==1?now:0;
   externalSampler.commitSample();
   if(++externalProjectionRevision==0)++externalProjectionRevision;
   externalPublished=candidate;externalData=&externalPublished;externalWorldSource=source;externalSourceConfirmed=true;previousUI=ui;
