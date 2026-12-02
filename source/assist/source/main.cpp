@@ -1929,8 +1929,20 @@ static void sampleExternal(DWORD now){
    }
    externalData=&externalPublished;externalSourceConfirmed=true;mergeExternal();return;
   }
-  externalSampler.stopped(plannerState.stopped);const auto&candidate=externalSampler.sample(source->key.tick,flags(),extra.enemyMarkers,statusOptions(),source->key.serial,false,extra.enemySpecialOnly,extra.ownMarkers);
-  if(!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);if(!holdExternalProjection(now))discardExternalWorld();return;}
+  externalSampler.stopped(plannerState.stopped);const DWORD visualTick=source->visualTick?source->visualTick:source->key.tick;
+   const bool sealedVisual=source->controlSource||worldframe::displayGraphSource(source->key);
+   const auto&candidate=externalSampler.sample(visualTick,flags(),extra.enemyMarkers,statusOptions(),source->key.serial,false,extra.enemySpecialOnly,extra.ownMarkers,sealedVisual);
+   // A coherent visual graph may be older than the current game frame, but
+   // only use it within the existing visual freshness budget while advancing.
+   int liveVisualFrame=-1;const bool visualAgeOk=!sealedVisual||
+     (externalReader.readLive(0xA8ED84,&liveVisualFrame,4)&&liveVisualFrame>=candidate.frame&&
+      (liveVisualFrame==candidate.frame||DWORD(GetTickCount()-visualTick)<=150));
+  if(!worldScope.complete()||!visualAgeOk){
+    static DWORD reportAt=0;const DWORD reportNow=GetTickCount();
+    if(!reportAt||DWORD(reportNow-reportAt)>=500){reportAt=reportNow;
+     critical(L"visual-projection reject: scope="+std::to_wstring(worldScope.complete())+L" ageOk="+std::to_wstring(visualAgeOk)+L" sourceFrame="+std::to_wstring(source->key.frame)+L" visualFrame="+std::to_wstring(source->visualFrame)+L" candidateFrame="+std::to_wstring(candidate.frame)+L" liveFrame="+std::to_wstring(liveVisualFrame)+L" missing="+std::to_wstring(externalReader.worldMissingReads)+L" unreadable="+std::to_wstring(externalReader.worldUnreadableReads)+L" invalid="+std::to_wstring(externalReader.worldInvalidReads)+L" firstAddress="+std::to_wstring(externalReader.worldFirstMissingAddress)+L" lastAddress="+std::to_wstring(externalReader.worldLastMissingAddress));}
+    externalSampler.invalidateSample(&externalPublished);if(!holdExternalProjection(now))discardExternalWorld();return;
+   }
   if((candidate.status!=1||candidate.renderStatus!=1)&&holdExternalProjection(now)){
    externalSampler.invalidateSample(&externalPublished);return;
   }
