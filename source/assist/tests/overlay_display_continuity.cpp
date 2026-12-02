@@ -2,11 +2,13 @@
 #undef NDEBUG
 #endif
 #include "../source/native_badge_display.h"
+#include "../../external_reader/source/display_state.h"
 #include "../source/world_presentation.h"
 #include "../source/sidebar_presentation.h"
 #include "../../external_reader/source/passenger_bubbles.h"
 #include "../../shared/source/overlay_composition.h"
 #include "../../shared/source/overlay_visibility.h"
+#include "../../shared/source/overlay_display_lease.h"
 #include "../../suite/source/display_settings.h"
 #include <cassert>
 #include <cstdio>
@@ -37,6 +39,33 @@ void sidebarSetup(){
 }
 }
 int main(){
+ // A bounded display hold must not renew on missing observations and a
+ // confirmed hidden battlefield must retire pixels immediately.
+ {
+  overlaydisplay::ReadLease lease;overlaydisplay::Context c{1,2,3,800,600,800,600};
+  using S=overlaydisplay::State;
+  CHECK(lease.inspect(c,true,true,true,true,100,550)==S::Ready);
+  CHECK(lease.inspect(c,true,false,false,false,400,550)==S::Hold);
+  CHECK(lease.inspect(c,true,true,true,false,649,550)==S::Hold);
+  CHECK(lease.inspect(c,true,false,false,false,650,550)==S::Hidden);
+  CHECK(lease.inspect(c,true,true,true,true,700,550)==S::Ready);
+  CHECK(lease.inspect(c,true,true,false,false,701,550)==S::Hidden);
+  CHECK(lease.inspect(c,true,true,true,true,800,550)==S::Ready);
+  ++c.match;CHECK(lease.inspect(c,true,false,false,false,801,550)==S::Hidden);
+ }
+ // Live dialog admission coalesces adjacent values, but an unreadable
+ // intervening field cannot invalidate the original narrow read set.
+ put(0xA8E378,uint8_t(1));put(0xA8ED8C,int32_t(0));put(0xA8EDA0,int32_t(0));
+ unsigned calls=0;auto counted=[&](uint32_t at,void*out,size_t n){++calls;return read(at,out,n);};
+ CHECK(external::display::inspectLive(counted).visible()&&calls==2);
+ put(0xA8EDA0,int32_t(1));calls=0;
+ CHECK(!external::display::inspectLive(counted).visible()&&calls==2);
+ put(0xA8EDA0,int32_t(0));failure=0xA8ED90;failureSize=4;calls=0;
+ CHECK(external::display::inspectLive(counted).visible()&&calls==4);
+ failure=0xA8EDA0;calls=0;CHECK(!external::display::inspectLive(counted).readable&&calls==4);
+ failureSize=0;put(0xA8ED8C,int32_t(2));calls=0;
+ CHECK(!external::display::inspectLive(counted).visible()&&calls==2);
+ put(0xA8ED8C,int32_t(0));
  passengerSetup();external::Projection projection{0,0,640,480};
  auto good=external::passengers::sampleChecked(read,House,projection,true,false);
  CHECK(good.complete&&good.bubbles.size()==1&&good.bubbles[0].groups[0].count==1);
@@ -59,6 +88,28 @@ int main(){
  put(Passenger+0x11C,Carrier);put(0xA8EC78+8,0);
  broken=external::passengers::sampleChecked(read,House,projection,true,false);CHECK(!broken.complete);
  put(0xA8EC78+8,1);CHECK(!passengers.observe(8,false,{},250)); // different world
+
+ const uint32_t other=Passenger+0x1000,otherType=PassengerType+0x8000;
+ put(Carrier+0x114,2);put(Passenger+0x30,other);
+ put(other,0x7EB058u);put(other+0x6C,100);put(other+0x11C,Carrier);put(other+0x6C0,otherType);
+ const auto filtered=[&](bool persistent=false){return external::passengers::sampleChecked(read,House,projection,true,persistent,false,false,true);};
+ CHECK(filtered().complete&&filtered().bubbles.empty());
+ for(const uint32_t capability:{0xEAEu,0xEBEu,0xEC2u,0xEC3u}){
+  put(PassengerType+capability,uint8_t(1));const auto result=filtered();
+  CHECK(result.complete&&result.bubbles.size()==1&&result.bubbles[0].dangerous);
+  CHECK(result.bubbles[0].groups.size()==1&&result.bubbles[0].groups[0].type==PassengerType&&result.bubbles[0].groups[0].count==1);
+  put(PassengerType+capability,uint8_t(0));
+ }
+ const uint32_t weapon=0x410000,projectile=0x420000,warhead=0x430000;
+ put(PassengerType+0x898,weapon);put(weapon+0xB4,2048);put(weapon+0xA0,projectile);put(weapon+0xAC,warhead);
+ put(warhead+0x178,uint8_t(1));CHECK(filtered().bubbles.empty()); // psychic damage alone
+ put(weapon+0x144,uint8_t(1));CHECK(filtered().bubbles.empty()); // suicide alone
+ put(warhead+0x155,uint8_t(1));const auto psychic=filtered(true);
+ CHECK(psychic.complete&&psychic.bubbles.size()==1&&psychic.bubbles[0].groups.size()==1);
+ const auto unfiltered=external::passengers::sampleChecked(read,House,projection,true,false);
+ CHECK(unfiltered.complete&&unfiltered.bubbles.size()==1&&unfiltered.bubbles[0].groups.size()==2);
+ put(other+0x11C,0u);
+ CHECK(!filtered().complete); // hidden ordinary members still need a valid list
 
  sidebarSetup();using namespace assist::construction;
  NativeDisplay display;NativeDisplayKey key{1,2,House,800,600};
@@ -113,6 +164,22 @@ int main(){
  CHECK(!dispatcher.sample(1,context,0xC0,false,true,true,251));CHECK(dispatcher.sample(1,context,0xC0,true,true,true,252));
  context.window++;CHECK(!dispatcher.sample(1,context,0xC0,true,true,true,253));
  CHECK(!dispatcher.sample(1,context,0xC0,false,true,true,254));CHECK(dispatcher.sample(1,context,0xC0,true,true,true,255));
+ // Eligibility checks must perform zero game reads on idle polling or
+ // repeat, and an unsuccessful live edge must not toggle on a later poll.
+ overlayvisibility::Dispatcher deferred;unsigned probes=0;bool allowed=false;
+ auto probe=[&]{++probes;return allowed;};
+ CHECK(!deferred.sampleChecked(1,context,0xC0,false,true,true,300,probe));
+ CHECK(!deferred.sampleChecked(1,context,0xC0,false,true,true,301,probe)&&probes==0);
+ CHECK(!deferred.sampleChecked(1,context,0xC0,true,true,true,302,probe)&&probes==1);
+ allowed=true;CHECK(!deferred.sampleChecked(1,context,0xC0,true,true,true,303,probe)&&probes==1);
+ CHECK(!deferred.sampleChecked(1,context,0xC0,false,true,true,304,probe));
+ CHECK(deferred.sampleChecked(1,context,0xC0,true,true,true,305,probe)&&probes==2);
+ CHECK(!deferred.sampleChecked(2,context,0xC0,true,true,true,306,probe)&&probes==2);
+ CHECK(worldpresentation::mapOnlyScroll(true,true,false,false));
+ CHECK(!worldpresentation::mapOnlyScroll(false,true,false,false));
+ CHECK(worldpresentation::mapOnlyScroll(false,true,true,false));
+ CHECK(!worldpresentation::mapOnlyScroll(true,true,true,true));
+ CHECK(!worldpresentation::mapOnlyScroll(true,false,false,false));
  CHECK(suite::displaySpecs[suite::OverlayToggleKey].id==9420&&suite::displaySpecs[suite::OverlayToggleKey].control==suite::DisplayControl::Hotkey);
  CHECK(suite::validDisplayEdit(suite::OverlayToggleKey,0xC0)&&suite::validDisplayEdit(suite::OverlayToggleKey,0)&&!suite::validDisplayEdit(suite::OverlayToggleKey,65536));
  auto revision=overlayvisibility::revision.load();bool shown=overlayvisibility::visible();overlayvisibility::toggle();

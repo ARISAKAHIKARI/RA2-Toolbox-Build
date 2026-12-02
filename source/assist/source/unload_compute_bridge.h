@@ -6,17 +6,24 @@ static compute::FrameHistory<unloadcompute::Input> unloadFrames;static uint32_t 
 static bool unloadCalculationPending;
 static uint32_t unloadCalculationSerial;
 static void resetUnloadCalculation(){unloadCalculationPending=false;unloadFrames.clear();unloadApplied=sh?sh->unloadComputed:0;unloadExternalInput.count=0;}
-static unloadcompute::View unloadView(const UnloadPassenger&r,int frame,bool query=true){
+static unloadcompute::View unloadView(const UnloadPassenger&r,int frame,uint32_t now,bool query=true){
  unloadcompute::View v{};const uint32_t p=r.p,t=typeOf(p,1);
- v.frame=frame;v.mode=r.mode;v.landedFrame=r.landedFrame;
+ v.frame=frame;v.mode=r.mode;
  v.mission=get<int>(p+0xAC);v.queued=get<int>(p+0xB4);v.sequence=get<int>(p+0x6C4);
  v.x=get<int>(p+0x9C);v.y=get<int>(p+0xA0);
  v.deployer=get<bool>(t+0xEC8);v.engineer=get<bool>(t+0xEC3);v.spy=get<bool>(t+0xEBE);v.c4=get<bool>(t+0xEC2);
+ if(r.mode==0){
+  const uint32_t target=get<uint32_t>(p+0x2B4),destination=get<uint32_t>(p+0x5A4);
+  if(r.exitWait.idle(v.mission,v.queued,v.x,v.y,target,destination,r.carrier)){
+   v.mission=0;v.queued=-1;
+  }
+  v.options=r.viewOptions(v,target,destination,now);
+ }
  if(v.deployer&&query)v.ready=call<bool>(get<uint32_t>(get<uint32_t>(p)+0x314),p);
  return v;
 }
 static bool unloadSourceCurrent(const UnloadPassenger&r,const unloadcompute::Source&s,uint32_t house,int frame){
- if(r.job!=s.job||r.id!=s.id||r.p!=s.pointer||r.cancelled||frame-r.frame>900||
+ if(r.job!=s.job||r.id!=s.id||r.p!=s.pointer||r.cancelled||
     !worldObjects.contains(r.p)||manualVersions.get(r.id)!=s.token||
     !(sh->flags&(r.mode==0?SmartUnloadOrders:EjectAssist))||
     memcmp(static_cast<const unloadcompute::State*>(&r),&s.state,sizeof(s.state)))return false;
@@ -43,19 +50,24 @@ static bool unloadSourceCurrent(const UnloadPassenger&r,const unloadcompute::Sou
  if(!read(r.p+0x6C4,&sequence,sizeof sequence)||
     !read(native.type+0xEC2,&c4,sizeof c4))return false;
  unloadcompute::View current{};
- current.frame=s.view.frame;current.mode=r.mode;current.landedFrame=r.landedFrame;
+ current.frame=s.view.frame;current.mode=r.mode;
  current.mission=native.mission;current.queued=native.queued;current.sequence=sequence;
  current.x=native.x;current.y=native.y;
+ if(r.exitWait.idle(native.mission,native.queued,native.x,native.y,native.target,native.destination,r.carrier)){
+  current.mission=0;current.queued=-1;
+ }
  current.deployer=native.deployer;current.engineer=native.engineer;current.spy=native.spy;current.c4=c4;
+ current.options=r.viewOptions(current,native.target,native.destination,sampleClock(sh));
  if(current.deployer){
   uint32_t vt=0,method=0;
   if(!read(r.p,&vt,sizeof vt)||vt<0x10000||!read(vt+0x314,&method,sizeof method))return false;
   current.ready=call<bool>(method,r.p);
  }
  current.queryFailed=s.view.queryFailed;
- // Native Move may change a specialist's coordinates between capture and
- // admission; not mission, queued status, animation, identity or target.
- if(!current.deployer&&(current.engineer||current.spy)&&current.mission==2&&s.view.mission==2){
+ // The native exit can move the passenger between capture and admission.
+ // Mission, queued status, animation and each order's target are rechecked.
+ if((current.options&s.view.options&unloadcompute::ExitMotion)||
+    (!current.deployer&&(current.engineer||current.spy)&&current.mission==2&&s.view.mission==2)){
   current.x=s.view.x;current.y=s.view.y;
  }
  return !memcmp(&current,&s.view,sizeof current);
@@ -78,40 +90,54 @@ static unloadcompute::Target unloadSampleTargets[unloadcompute::MaxTargets];
 static int unloadSampleTargetCount,unloadSampleTargetFrame=-1;static uint32_t unloadSampleTargetMatch,unloadSampleTargetHouse;
 static bool collectUnloadTargets(uint32_t house,int frame){
  if(unloadSampleTargetFrame==frame&&unloadSampleTargetMatch==match&&unloadSampleTargetHouse==house)return true;
- SampleReadScope frameRead;if(!frameRead)return false;
  static unloadcompute::Target next[unloadcompute::MaxTargets];int count=0;
+ const auto collect=[&]()->bool{
  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
- for(int n=0;n<all.count&&count<unloadcompute::MaxTargets;++n){uint32_t p=item(all,n);
-  if(!p||!live(p)||get<uint32_t>(p+0x21C)==house)continue;
-  next[count++]={get<uint32_t>(p+0x10),p,get<int>(p+0x9C),get<int>(p+0xA0)};
+ const auto directory=nativeRosterView(all);
+ for(int n=0;n<all.count&&count<unloadcompute::MaxTargets;++n){
+  const uint32_t p=rosterPointer(directory,all,n);
+  const auto* actor=nativeRosterBasic(directory,n,BasicOwner);
+  if(actor){
+   if(actor->owner==house)continue;
+   actor=nativeRosterBasic(directory,n,BasicHealth|BasicMap|BasicLife);
+   if(!actor||!actor->live())continue;
+   actor=nativeRosterBasic(directory,n,BasicPosition);
+  }else if(!p||!live(p)||get<uint32_t>(p+0x21C)==house)continue;
+  next[count++]={get<uint32_t>(p+0x10),p,actor?actor->x:get<int>(p+0x9C),actor?actor->y:get<int>(p+0xA0)};
  }
- if(!frameRead.complete())return false;
+ return true;
+ };
+ if(runtimeDirectActions){if(!collect())return false;}
+ else {ObservationReadScope frameRead;if(!frameRead||!collect()||!frameRead.complete())return false;}
  memcpy(unloadSampleTargets,next,size_t(count)*sizeof(next[0]));unloadSampleTargetCount=count;
  unloadSampleTargetMatch=match;unloadSampleTargetHouse=house;unloadSampleTargetFrame=frame;return true;
 }
-static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger&r,uint32_t house,int frame){
+static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger&r,uint32_t house,int frame,bool deployerOnly=false){
  if(input.count<0||input.count>=unloadcompute::MaxSources)return false;
  unloadcompute::Source next{};static uint8_t actions[unloadcompute::MaxTargets],queries[unloadcompute::MaxTargets];
  memset(actions,0,sizeof actions);memset(queries,0,sizeof queries);bool targets=false;
- {
-  SampleReadScope frameRead;if(!frameRead)return false;
+ const auto collect=[&]()->bool{
+  if(runtimeDirectActions&&worldObjects.byId(r.id)!=r.p)return false;
   if(get<uint32_t>(r.p+0x10)!=r.id||kind(r.p)!=1)return false;
   next.job=r.job;next.id=r.id;next.pointer=r.p;next.type=typeOf(r.p,1);next.token=manualVersions.get(r.id);
-  next.state=static_cast<const unloadcompute::State&>(r);next.view=unloadView(r,frame,false);
+  next.state=static_cast<const unloadcompute::State&>(r);next.view=unloadView(r,frame,input.tick,false);
+  if(deployerOnly&&!next.view.deployer)return false;
   if(!next.view.deployer&&frame>=r.sentFrame){
    if(!collectUnloadTargets(house,frame))return false;targets=true;
    planner::Actor source{};rawCombatInfo(r.p,next.type,1,source,true);
    for(int n=0;n<unloadSampleTargetCount;++n){const uint32_t p=unloadSampleTargets[n].pointer;const auto&v=next.view;
-    if(!p||!live(p)||get<uint32_t>(p+0x11C)||get<int>(p+0x220))continue;
+    if(!p||(runtimeDirectActions&&worldObjects.byId(unloadSampleTargets[n].id)!=p)||!live(p)||get<uint32_t>(p+0x11C)||get<int>(p+0x220))continue;
     queries[n]=(v.engineer||v.spy||v.c4)&&kind(p)==3&&unloadBuildingCandidate(p,house,v.engineer!=0);
     if(v.engineer||v.spy||!nativeEnemy(p,house))continue;
     const int k=kind(p);const uint32_t type=typeOf(p,k);if(!type)continue;
     planner::Actor target{};rawCombatInfo(p,type,k,target,false);if(planner::compatibleTarget(source,target,false))actions[n]=2;
    }
   }
-  if(!frameRead.complete())return false;
- }
- // Only native queries live here. In particular, neither the deployer virtual
+  return true;
+ };
+ if(runtimeDirectActions){if(!collect())return false;}
+ else {ObservationReadScope frameRead;if(!frameRead||!collect()||!frameRead.complete())return false;}
+ // Native queries follow candidate discovery. In particular, neither the deployer virtual
  // call nor GuardedEnterAction may execute under the sealed read adapter.
  if(worldByID(next.id)!=next.pointer||manualVersions.get(next.id)!=next.token||kind(next.pointer)!=1||typeOf(next.pointer,1)!=next.type)return false;
  if(next.view.deployer)next.view.ready=call<bool>(get<uint32_t>(get<uint32_t>(r.p)+0x314),r.p);
@@ -158,10 +184,13 @@ static bool applyUnloadDecision(UnloadPassenger&r,const unloadcompute::Input&inp
     attack?0:decision.target,!attack&&decision.target?0x34:0,
     taskarbiter::Owner::Unload,proof,&ticket))return false;
  --budget;state=decision.accepted;
- if(decision.mission!=5){state.sentFrame=frame;if(decision.mission==16||decision.target)++snap.unloadIssued;}
+ if(decision.mission!=5)state.sentFrame=frame;
+ if(decision.mission==5||decision.mission==16||decision.target)++snap.unloadIssued;
+ if(decision.mission==16&&r.mode==0)r.followQueuedAt=sampleClock(sh);
  if(decision.follow){
   finishUnloadFollowup(r,frame);r.followTarget=decision.target;r.followTargetPointer=worldByID(decision.target);
-  r.followTicket=ticket;r.followQueuedAt=sampleClock(sh);r.followObserved=false;missionObserver.dismissTicket(match,ticket);
+  r.followMission=decision.mission;r.followTicket=ticket;r.followQueuedAt=sampleClock(sh);
+  r.followObserved=false;missionObserver.dismissTicket(match,ticket);
  }
  return decision.doneAfter!=0;
 }

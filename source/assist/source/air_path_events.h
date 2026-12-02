@@ -2,7 +2,11 @@
 #include <cstdint>
 namespace assist { namespace airevents {
 enum Status : int32_t { Idle=0, Recorded=1, Sending=2, Committed=3,
- Invalid=-4, Cancelled=-7, Full=-8, Partial=-16 };
+ WaitingGraph=4, Released=5, Invalid=-4, Cancelled=-7, Full=-8, Partial=-16 };
 struct Report {uint32_t match=0;int32_t status=0;uint32_t points=0,accepted=0,rejected=0;};
-constexpr unsigned MaxActors=1024,MaxPoints=64;
+constexpr unsigned MaxActors=1024,MaxPoints=64,NativePoints=16;
+// Presentation only; no pointer, event authority or second route scheduler.
+struct Point {int32_t x=0,y=0,z=0,kind=0;};
+struct Preview {uint32_t match=0,tick=0,count=0,active=0;int32_t loopStart=-1,startX=0,startY=0,startZ=0;Point points[NativePoints]{};};
+static_assert(sizeof(Preview)==288,"Aircraft preview wire ABI");
 }}

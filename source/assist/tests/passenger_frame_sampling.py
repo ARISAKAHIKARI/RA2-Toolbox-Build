@@ -40,8 +40,10 @@ production = production.replace(conversion, 'std::wstring line;for(uint16_t c:gr
 call = 'passengerView(now,transform,token,confirmed)' if 'const worldframe::Token&source' in production else 'passengerView(now,transform)'
 production += '\nstatic auto passengerSample(uint32_t now,const worldframe::Token&token,bool confirmed=true){nativeviewhost::Transform transform;auto result=' + call + ';CHECK(!externalReader.worldFrameActive());return result;}\n'
 main = (SRC / 'main.cpp').read_text()
-demand = re.search(r'const bool passengerOverlay=[^;]+;', main).group()
-demand += '\n' + re.search(r'externalReader\.setWorldDemand\([^;]+;', main).group()
+demand_start = main.index('const bool passengerOverlay=')
+demand_end_marker = 'externalReader.setWorldDemand(displayDemand);'
+demand_end = main.index(demand_end_marker, demand_start) + len(demand_end_marker)
+demand = main[demand_start:demand_end]
 fragments = {'windows.h': windows, 'host_platform.h': memory + '}\n' + platform,
              'passenger_production.h': production, 'passenger_demand.h': 'static void configureDemand(){' + demand + '}\n'}
 for name, text in fragments.items():
@@ -59,7 +61,7 @@ for i, cmd in enumerate([['g++', *flags, str(HERE / 'passenger_frame_sampling.cp
 paths = [a.host, SRC / 'main.cpp', SRC / 'passenger_motion.h', SRC / 'display_sample_lease.h', SRC / 'label_motion.h',
          SOURCE / 'external_reader/source/passenger_bubbles.h', SOURCE / 'external_reader/source/game_view.h',
          SOURCE / 'external_reader/source/process_reader.h', SOURCE / 'shared/source/world_frame.h',
-         SOURCE / 'shared/source/world_frame_capture.h', SOURCE / 'shared/source/world_frame_transport.h',
+         SOURCE / 'shared/source/world_frame_capture.h', SOURCE / 'shared/source/world_frame_catalogue.h', SOURCE / 'shared/source/world_frame_transport.h',
          HERE / 'world_frame_core.cpp', HERE / 'world_frame_core_test.py', HERE / 'passenger_frame_sampling.cpp', Path(__file__).resolve()]
 report = {'pass': all(r['exit_code'] == 0 for r in runs), 'scope': __doc__, 'runs': runs,
           'source_sha256': {str(f): hashlib.sha256(f.read_bytes()).hexdigest() for f in paths},

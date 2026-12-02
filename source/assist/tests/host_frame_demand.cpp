@@ -5,9 +5,9 @@
 using namespace assist;
 int main(){
  using namespace compute;
- // The stable 1.0.51 runtime-placement policy is fixed; this test must not
- // silently change that production default during an integration merge.
- static_assert(Fixed==Default,"stable fixed compute policy must be preserved");
+ // Every action-producing feature is now Runtime-owned; Host frame demand
+ // must stay quiet unless there is a pending completion or Host-only task.
+ static_assert(Fixed==All,"all action planners must remain Runtime-owned");
  static_assert((All&(1u<<BurstRefresh))!=0,"retired burst slot is ABI-retained");
  HostFrameDemand d{};
  // The old computeApplied != All shortcut produced unconditional native
@@ -27,6 +27,13 @@ int main(){
    case 2:d.dodge=true;break;case 3:d.missile=true;break;
    case 4:d.magnetronGlobal=true;break;case 5:d.magnetronDrop=true;break;
   }assert(needsFrameNotification(d));d.placement=All;assert(!needsFrameNotification(d));
+ }
+ // A stale Host serial cannot keep the native capture lane in graph mode.
+ for(auto lane:{MissileDefense,Dodge}){
+  assert(!hostResultDue(All,lane,true,true));
+  assert(hostResultDue(All&~(1u<<lane),lane,true,true));
+  assert(!hostResultDue(0,lane,false,true));
+  assert(!hostResultDue(0,lane,true,false));
  }
  // Pending completions must continue waking even when the user disabled the
  // feature or changed the requested placement. They are independent of the

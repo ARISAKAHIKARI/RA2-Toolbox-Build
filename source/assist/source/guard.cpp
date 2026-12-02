@@ -32,16 +32,44 @@ extern "C" int GuardedReadObjectIdentity(unsigned object,unsigned* id){
   __except(assistguard::noReportAccess(_exception_info())){result=0;}}
  __finally {SetLastError(saved);}return result;
 }
+// A bounded, checked local field read. Do not expose partially copied fields
+// to a caller on source failure; leave native exception policy unchanged.
+extern "C" void AssistCopyNativeFields(unsigned,void*,unsigned);
+extern "C" int GuardedReadNativeFields(unsigned address,void*out,unsigned bytes){
+ if(!out||!bytes||bytes>64||address<0x10000u||address>=0x80000000u-bytes)return 0;
+ const unsigned long saved=GetLastError();int result=0;unsigned char scratch[64];
+ __try {__try {
+  AssistCopyNativeFields(address,scratch,bytes);
+  for(unsigned i=0;i<bytes;++i)static_cast<unsigned char*>(out)[i]=scratch[i];
+  result=1;
+ }__except(assistguard::noReportAccess(_exception_info())){result=0;}}
+ __finally {SetLastError(saved);}return result;
+}
 // A failed native legality query rejects this batch before submission. SEH
 // bounds faults, not side effects of platform/MOD overrides. UI marks this risk.
+extern "C" void AssistInvalidateNativeRosterObservation();
 extern "C" int GuardedEnterAction(unsigned address,unsigned source,unsigned target,unsigned* action){
+ AssistInvalidateNativeRosterObservation();
  __try {*action=((unsigned(__thiscall*)(void*,void*,bool))address)((void*)source,(void*)target,true);return 1;}
+ __except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
+}
+// ObjectClass virtual MouseOverCell (+70) / MouseOverObject (+74).
+// Unlike the entry query, keep native force-attack / force-move modifiers.
+extern "C" int GuardedWaypointAction(unsigned address,unsigned source,unsigned target,int x,int y,unsigned* action){
+ AssistInvalidateNativeRosterObservation();
+ struct Cell {short x,y;} cell{short(x),short(y)};
+ __try {
+  if(target)*action=((unsigned(__thiscall*)(void*,void*,bool))address)((void*)source,(void*)target,false);
+  else *action=((unsigned(__thiscall*)(void*,const Cell*,bool,bool))address)((void*)source,&cell,false,false);
+  return 1;
+ }
  __except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
 }
 // YRpp virtual SelectWeapon (+2E4), GetWeapon (+3F8), IsCloseEnough (+3A8).
 // Explicit experimental compatibility path. Platform/MOD virtual-method side
 // effects are not verified; default callers use the raw query wrapper instead.
 extern "C" int GuardedCombatWeapon(unsigned source,unsigned target,unsigned* weapon,int* selected,int* close,int* airborne){
+ AssistInvalidateNativeRosterObservation();
  __try {
   auto table=*(unsigned**)source;
   // Only buildings have a meaningful powered-defense gate here.
@@ -55,7 +83,47 @@ extern "C" int GuardedCombatWeapon(unsigned source,unsigned target,unsigned* wea
   *selected=slot;*weapon=*info;return 1;
  }__except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0 ){return -1;}
 }
+// Retail cell target coordinates: CellClass vt+58 = 486890.
+ // The slot is verified at the caller; these boundaries never write a
+ // mission/target or perform FireAt. Query side effects remain a reason
+ // for keeping the feature unavailable until native validation is complete.
+extern "C" int GuardedSonicMuzzle(unsigned source,int* xyz){
+ struct Coord{int x,y,z;};
+ if(!xyz||source<0x10000u)return 0;
+ AssistInvalidateNativeRosterObservation();
+ __try{
+  const auto vt=*(unsigned**)source;
+  if(vt[0xB0/4]!=0x6F3AD0u)return 0;
+  Coord value{},base{};
+  auto*ret=((Coord*(__thiscall*)(void*,Coord*,int,Coord))vt[0xB0/4])((void*)source,&value,0,base);
+  if(ret!=&value)return 0;
+  xyz[0]=value.x;xyz[1]=value.y;xyz[2]=value.z;return 1;
+ }__except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
+}
+extern "C" int GuardedSonicCellCoords(unsigned cell,int* xyz){
+ struct Coord{int x,y,z;};
+ if(!xyz||cell<0x10000u)return 0;
+ AssistInvalidateNativeRosterObservation();
+ __try {
+  const auto vt=*(unsigned**)cell;
+  if(vt[0x58/4]!=0x486890u)return 0;
+  Coord value{};auto*ret=((Coord*(__thiscall*)(void*,Coord*))vt[0x58/4])((void*)cell,&value);
+  if(ret!=&value)return 0;
+  xyz[0]=value.x;xyz[1]=value.y;xyz[2]=value.z;return 1;
+ }__except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
+}
+extern "C" int GuardedSonicCellFireError(unsigned source,unsigned cell,int slot,int* code){
+ if(!code||source<0x10000u||cell<0x10000u||slot!=0)return 0;
+ AssistInvalidateNativeRosterObservation();
+ __try {
+  const auto vt=*(unsigned**)source;
+  if(vt[0x3C0/4]!=0x740FD0u||(*(unsigned**)cell)[0x58/4]!=0x486890u)return 0;
+  *code=((int(__thiscall*)(void*,void*,int,bool))vt[0x3C0/4])((void*)source,(void*)cell,slot,false);
+  return 1;
+ }__except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
+}
 extern "C" int GuardedObjectAir(unsigned object,int* airborne){
+ AssistInvalidateNativeRosterObservation();
  __try {*airborne=((bool(__thiscall*)(void*))(*(unsigned**)object)[0x54/4])((void*)object);return 1;}
  __except(_exception_code()==0xc0000005u?AssistExceptionFilter(_exception_info(),9):0){return 0;}
 }

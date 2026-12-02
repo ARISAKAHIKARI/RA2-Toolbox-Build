@@ -1,6 +1,11 @@
 #pragma once
 #include "protocol.h"
 namespace assist { namespace planner {
+// Range=-2 in rules is stored in leptons (-512). Only the spawn path
+// consumes this sentinel; ordinary weapons keep their previous admission.
+inline bool unlimitedSpawnRange(const Weapon&w){return (w.flags&SpawnerWeapon)&&w.range==-512&&w.minimum>=0;}
+inline bool validWeaponRange(const Weapon&w){return unlimitedSpawnRange(w)||(w.range>0&&w.range<65536&&w.minimum>=0&&w.minimum<=w.range);}
+inline bool spawnLauncher(const Actor&a){return (a.weapons[0].flags&SpawnerWeapon)||(a.weapons[1].flags&SpawnerWeapon);}
 inline bool magnetic(const Weapon& w){return (w.flags&(MagneticWeapon|LocomotorWeapon))==(MagneticWeapon|LocomotorWeapon);}
 inline bool magnetron(const Actor& a){for(const auto&w:a.weapons)if(magnetic(w)&&w.range>0)return true;return false;}
 inline int cooldown(const Actor&a,int frame){return remaining(a.rearmStart,a.rearmDuration,frame);}
@@ -8,7 +13,7 @@ inline bool magneticGroundTarget(const Actor& t){return t.kind==2&&!(t.flags&(Ai
 inline int weaponIndex(const Actor&s,const Actor&t){
  if(s.flags&FixedWeapon)return 0;
  if(s.flags&StagedWeapon)return (t.flags&Airborne)?1:0;
- const auto&p=s.weapons[0];const auto&q=s.weapons[1];if(q.range<=0)return 0;
+ const auto&p=s.weapons[0];const auto&q=s.weapons[1];if(!validWeaponRange(q))return 0;
  if((p.flags&LocomotorWeapon)&&t.kind==3)return 1;
  uint32_t bit=t.armor>=0&&t.armor<11?1u<<t.armor:0;
  uint32_t pm=p.selectMask?p.selectMask:p.armorMask,qm=q.selectMask?q.selectMask:q.armorMask;
@@ -19,7 +24,7 @@ inline int weaponIndex(const Actor&s,const Actor&t){
 inline bool compatibleTarget(const Actor&s,const Actor&t,bool mag){
  if(t.armor<0||t.armor>10||(t.flags&(Protected|Transported|Cloaked|Limbo|OffMap))||(s.flags&OutOfAmmo))return false;
  const auto&w=s.weapons[weaponIndex(s,t)];
- if(w.range<=0||w.range>=65536||w.minimum<0||w.minimum>w.range||!(w.armorMask&(1u<<t.armor))||(w.flags&HealingWeapon))return false;
+ if(!validWeaponRange(w)||!(w.armorMask&(1u<<t.armor))||(w.flags&HealingWeapon))return false;
  if((w.flags&EffectivenessKnown)&&!(w.effectiveness[t.armor]>0.02f))return false;
  if(mag&&(!magnetic(w)||!magneticGroundTarget(t)))return false;
  if(magnetic(w)&&!magneticGroundTarget(t))return false;
@@ -38,7 +43,9 @@ inline bool magneticAcquisition(const Actor&s,const Actor&t,int64_t distance,int
  return std::abs(z)<=1048576&&distance+z*z<=reach*reach;
 }
 inline bool canTarget(const Actor&s,const Actor&t,int64_t distance,bool mag,int acquisitionPadding=0){
- if(distance<0||distance>0xFFFFFFFFll||!compatibleTarget(s,t,mag))return false;const auto&w=s.weapons[weaponIndex(s,t)];
+ if(distance<0||!compatibleTarget(s,t,mag))return false;const auto&w=s.weapons[weaponIndex(s,t)];
+ if(unlimitedSpawnRange(w))return !mag;
+ if(distance>0xFFFFFFFFll)return false;
  int64_t dz=(s.flags&Airborne)?0:int64_t(s.z)-t.z;if(dz< -1048576||dz>1048576)return false;distance+=dz*dz;
  int64_t range=int64_t(w.range)+((t.flags&Airborne)?s.airRangeBonus:0)+acquisitionPadding;if(range<=0||range>=65536)return false;
  return distance<=int64_t(range)*range&&distance>=int64_t(w.minimum)*w.minimum;

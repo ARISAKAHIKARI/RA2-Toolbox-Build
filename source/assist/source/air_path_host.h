@@ -3,11 +3,16 @@
 namespace airway {
 struct Point {uint32_t cell=0;int z=0;};
 struct Job {uint32_t id=0,pointer=0,token=0,match=0;std::deque<Point> points;int stage=0,attempts=0,x=0,y=0,z=0,previousX=0,previousY=0;bool selected=false,observedMove=false,previousValid=false;DWORD sent=0,progress=0,firstIssued=0;int64_t nearest=INT64_MAX;};
-struct Line {int x,y,tx,ty;};
+struct Line {int x,y,tx,ty;int kind=0;};
 static std::vector<Job> jobs;static size_t cursor=0;static bool ended=false;static DWORD sampled=0;
 static bool native(){return airpathpolicy::native(snap.session,extra.nativeAirWaypoints&&!extra.airPathKey,extra.nativeAirNetwork);}
 static bool active(){return airpathpolicy::events(snap.session,extra.airWaypoints||(extra.nativeAirWaypoints&&extra.airPathKey),extra.nativeAirWaypoints&&!extra.airPathKey,extra.nativeAirNetwork);}
-template<class K>static bool held(const K&keys){return extra.airPathKey?pointerinput::matchesHold(keys,extra.airPathKey,pointerinput::Enhanced):nativekeyhost::current().held(nativekeys::Planning,keys);}
+template<class K>static bool held(const K&keys){
+ const auto bindings=nativekeyhost::current();
+ if(airpathpolicy::direct(snap.session,extra.nativeAirWaypoints&&!extra.airPathKey,extra.nativeAirNetwork))
+  return bindings.heldWithExtraModifiers(nativekeys::Planning,keys);
+ return extra.airPathKey?pointerinput::matchesHold(keys,extra.airPathKey,pointerinput::Enhanced):bindings.held(nativekeys::Planning,keys);
+}
 static bool held(){uint8_t keys[256]{};nativekeyhost::down(keys);return held(keys);}
 static void reset(){for(int n=0;n<commandQueue.size;)if(commandQueue.slots[n].command==AirPathMove)commandQueue.discard(n);else ++n;jobs.clear();cursor=0;ended=false;sampled=0;}
 template<class T>static T get(uint32_t at,T fallback={}){T v{};return externalReader.readFresh(at,&v,sizeof v)?v:fallback;}
@@ -57,14 +62,14 @@ static bool crossed(const Job&j,int gx,int gy){
 enum class AircraftState { Unknown,Retired,Current };
 static AircraftState currentAircraft(const Job&j,bool*selected=nullptr){
  if(j.match!=commandMatch())return AircraftState::Retired;
- uint32_t id=0,after=0,kind=0,owner=0,currentOwner=0;int hp=0;uint8_t retired=0,selection=0;
+ uint8_t actor[0x220]{};uint32_t id=0,after=0,kind=0,owner=0,currentOwner=0;int hp=0;uint8_t retired=0;
  auto read=[](uint32_t at,void*out,size_t size){return externalReader.readLive(at,out,size);};
- if(!read(j.pointer+0x10,&id,4)||!read(j.pointer,&kind,4)||!read(j.pointer+0x21C,&owner,4)||
-    !read(0xA83D4C,&currentOwner,4)||!read(j.pointer+0x6C,&hp,4)||!read(j.pointer+0x6CA,&retired,1))return AircraftState::Unknown;
+ if(!read(j.pointer,actor,sizeof actor)||!read(0xA83D4C,&currentOwner,4)||!read(j.pointer+0x6CA,&retired,1))return AircraftState::Unknown;
+ std::memcpy(&kind,actor,4);std::memcpy(&id,actor+0x10,4);
+ std::memcpy(&hp,actor+0x6C,4);std::memcpy(&owner,actor+0x21C,4);
  if(id!=j.id||kind!=0x7E22A4||currentOwner<0x10000||owner!=currentOwner||hp<=0||retired)return AircraftState::Retired;
- if(selected&&!read(j.pointer+0x83,&selection,1))return AircraftState::Unknown;
  if(!read(j.pointer+0x10,&after,4))return AircraftState::Unknown;if(after!=j.id)return AircraftState::Retired;
- if(selected)*selected=selection!=0;
+ if(selected)*selected=actor[0x83]!=0;
  return AircraftState::Current;
 }
 static void service(){
@@ -75,7 +80,9 @@ static void service(){
  struct Observation {uint32_t id,pointer,token;int x,y,z,mission,dx,dy;uint32_t destination;};
  std::vector<Observation> observations;size_t nextCursor=cursor;
  {
-  externalReader.setWorldDemand(worldframe::Base|worldframe::Combat);
+  // Position/arrival is a Host observation. AirPathMove still proves the
+  // current aircraft, manual order revision and destination in Runtime.
+  externalReader.setWorldDemand(worldframe::HostVisualBase|worldframe::HostVisualCombat);
   external::WorldFrameScope source(externalReader,commandMatch());if(!source)return;
   for(size_t n=0;n<std::min<size_t>(jobs.size(),16);++n){if(nextCursor>=jobs.size())nextCursor=0;const auto&j=jobs[nextCursor++];const uint32_t p=j.pointer;
    // A route accepted after this frame was sealed may refer to a new object
@@ -88,9 +95,9 @@ static void service(){
   if(!source.complete())return;
  }
  cursor=nextCursor;int sent=0;
- // Preserve the route worker's bounded continuation: arrival may pop a point
- // and submit the next one in this service call, reusing the same raw facts.
- for(size_t handled=0;handled<16&&!jobs.empty()&&!observations.empty();++handled){const auto&sample=observations[handled%observations.size()];auto found=std::find_if(jobs.begin(),jobs.end(),[&](const Job&j){return j.id==sample.id&&j.pointer==sample.pointer&&j.token==sample.token;});if(found==jobs.end())continue;auto&j=*found;
+ // Process each observed aircraft once; arrival can still submit its next
+ // point in this pass, with a fresh identity guard at enqueue.
+ for(const auto&sample:observations){auto found=std::find_if(jobs.begin(),jobs.end(),[&](const Job&j){return j.id==sample.id&&j.pointer==sample.pointer&&j.token==sample.token;});if(found==jobs.end())continue;auto&j=*found;
   // The route observation comes from one sealed world. Retirement and final
   // command identity checks below deliberately remain current live reads.
   bool selected=false;const auto state=currentAircraft(j,&selected);if(state==AircraftState::Unknown)continue;
@@ -106,11 +113,15 @@ static void service(){
   bool going=mission==2&&sample.destination>=0x10000&&sample.dx==int(goal.cell%1000)&&sample.dy==int(goal.cell/1000);
   if(j.stage==2){
    j.observedMove|=going;
-   if(distance<=256*256||(j.observedMove&&crossed(j,gx,gy))){j.points.pop_front();j.stage=0;j.attempts=0;j.firstIssued=j.progress=0;j.observedMove=false;j.previousValid=false;j.nearest=INT64_MAX;++paintRevision;continue;}
-   if(distance+32*32<j.nearest){j.nearest=distance;j.progress=now;}
-   if(uint32_t(now-j.progress)>5000||(!going&&uint32_t(now-j.sent)>(j.observedMove?250u:1500u))){
-    if(uint32_t(now-j.firstIssued)>30000&&uint32_t(now-j.progress)>5000){uint32_t id=j.id;cancel(id);notify(L"飞机未能到达路径点，已停止重复下令。");continue;}
-    j.stage=0;j.sent=now+150;
+   if(distance<=256*256||(j.observedMove&&crossed(j,gx,gy))){
+    j.points.pop_front();j.stage=0;j.attempts=0;j.firstIssued=j.progress=0;j.observedMove=false;j.previousValid=false;j.nearest=INT64_MAX;++paintRevision;
+    if(j.points.empty()){uint32_t id=j.id;cancel(id);continue;}
+   }else{
+    if(distance+32*32<j.nearest){j.nearest=distance;j.progress=now;}
+    if(uint32_t(now-j.progress)>5000||(!going&&uint32_t(now-j.sent)>(j.observedMove?250u:1500u))){
+     if(uint32_t(now-j.firstIssued)>30000&&uint32_t(now-j.progress)>5000){uint32_t id=j.id;cancel(id);notify(L"飞机未能到达路径点，已停止重复下令。");continue;}
+     j.stage=0;j.sent=now+150;
+    }
    }
   }
   j.previousX=j.x;j.previousY=j.y;j.previousValid=true;
@@ -118,7 +129,7 @@ static void service(){
   if(j.stage==0&&sent<4&&int32_t(now-j.sent)>=0){
    const auto finalState=currentAircraft(j);if(finalState==AircraftState::Unknown)continue;
    if(finalState==AircraftState::Retired){uint32_t id=j.id;cancel(id);continue;}
-   if(commandFresh(GetTickCount())&&!snap.chat&&queueCommand(AirPathMove,int(j.id),int(goal.cell),j.match,0,0,j.token)){j.stage=1;j.sent=now;if(!j.firstIssued)j.firstIssued=now;++j.attempts;++sent;}
+   if(commandFresh(GetTickCount())&&!snap.chat&&queueCommand(AirPathMove,int(j.id),int(j.points.front().cell),j.match,0,0,j.token)){j.stage=1;j.sent=now;if(!j.firstIssued)j.firstIssued=now;++j.attempts;++sent;}
   }
  }
 }

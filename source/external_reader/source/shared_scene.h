@@ -72,14 +72,14 @@ template<class Reader>class SharedSceneProvider {
  };
  struct Key {
   uint32_t pid=0,match=0,reveal=0,serial=0;uint8_t revealOptions=0;worldframe::Key source;bool managed=false;
-  PublicationContext world;uint64_t visual=0;
+  PublicationContext world;uint64_t visual=0;SceneObservationOrder order;
   bool sameWorld(const Key&o)const{return pid==o.pid&&match==o.match&&managed==o.managed&&(!managed||source.sameWorld(o.source))&&
    world.house==o.world.house&&world.cells==o.world.cells&&world.bounds==o.world.bounds&&world.rawWidth==o.world.rawWidth&&world.rawHeight==o.world.rawHeight;}
-  bool same(const Key&o)const{return sameWorld(o)&&reveal==o.reveal&&revealOptions==o.revealOptions&&serial==o.serial&&world.frame==o.world.frame&&visual==o.visual;}
+  bool same(const Key&o)const{return sameWorld(o)&&reveal==o.reveal&&revealOptions==o.revealOptions&&serial==o.serial&&world.frame==o.world.frame&&visual==o.visual&&order.sameDomain(o.order)&&(!order.display||order.tick==o.order.tick);}
  };
  struct Demand {uint32_t tick=0;uint8_t mask=0;bool present=false,real=false;};
  std::mutex producerMutex_;Reader*reader_=nullptr;Read read_{this};Sampler<Read>sampler_{read_};
- Key attempted_{};bool haveAttempt_=false;std::array<Demand,unsigned(SceneConsumer::Count)>demands_{};
+ Key attempted_{};bool haveAttempt_=false,attemptedReal_=false;std::array<Demand,unsigned(SceneConsumer::Count)>demands_{};
  SceneBank&bank_;
 public:
  struct Statistics {uint64_t attempts=0,captures=0,reused=0,deferred=0,failed=0;};
@@ -94,42 +94,55 @@ public:
   if constexpr(HasWorldFrame<Reader>::value)if(!token)return {};
   std::lock_guard<std::mutex>lock(producerMutex_);reader_=&reader;
   Key key;key.revealOptions=presentation::settings().get().profile.revealUnits;key.pid=pid;key.match=match;key.reveal=!!reveal;key.world=publicationContext(read_);
-  if(token){key.visual=token->visualSerial;key.serial=token->key.serial;key.source=token->key;key.managed=true;}
+  if(token){key.visual=token->visualSerial;key.serial=token->key.serial;key.source=token->key;key.managed=true;key.order=SceneObservationOrder(token);}
   if(!key.world.active||!completeFrame(reader)){++statistics_.failed;return {};}
   // A queued consumer can still hold an older token. Its completion time is
   // not a new observation or a genuine game rewind. Only a later serial may
   // reset the terrain owner to a smaller logic frame.
-  if(token&&haveAttempt_&&attempted_.sameWorld(key)&&(int32_t(key.serial-attempted_.serial)<0||(key.serial==attempted_.serial&&key.visual&&attempted_.visual&&key.visual<attempted_.visual))){++statistics_.deferred;return {};}
+  if(token&&haveAttempt_&&attempted_.sameWorld(key)&&key.order.olderThan(attempted_.order)){++statistics_.deferred;return {};}
   if(haveAttempt_&&(!attempted_.sameWorld(key)||key.world.frame<attempted_.world.frame)){
    sampler_.reset();demands_={};haveAttempt_=false;
   }
   auto&demand=demands_[unsigned(consumer)];demand={now,uint8_t(uint8_t(particles)|(uint8_t(lasers)<<1)),true,real};
   auto bank=bank_.get(pid,match,reveal,now,real,token);
   const bool matches=bank&&bank->revealOptions==key.revealOptions&&sameWorld(*bank,key.world)&&bank->frame==key.world.frame&&
-   (!token||(bank->sourceFrame&&bank->sourceFrame->key.sameFrame(token->key)&&bank->sourceFrame->key.serial==token->key.serial&&(!token->controlSource||bank->sourceFrame==token)));
+   (!token||worldframe::sameObservation(bank->sourceFrame,token));
   if(matches&&supportsEffects(*bank,particles,lasers)){
    ++statistics_.reused;return bank;
   }
-  // Presentation policy changes may decode the SAME sealed bytes again.
-  // Ordinary config/view changes may not silently
-  // add a second capture when a late consumer requests more effect coverage.
-  if(haveAttempt_&&attempted_.same(key)){++statistics_.deferred;return {};}
-  attempted_=key;haveAttempt_=true;++statistics_.attempts;
+  // Display presentation may reuse one *complete* immutable visual bank
+  // for 32 real milliseconds even when the game has advanced many logic
+  // frames. Never mislabel it as the new frame or use it for commands.
+  // All identities and geometry are verified again by the view publisher.
+  if(bank&&bank->markerScanValid&&bank->revealOptions==key.revealOptions&&
+     bank->sourceFrame&&(!token||bank->sourceFrame->key.sameWorld(token->key))&&
+     key.world.frame>bank->frame&&sameWorld(*bank,key.world)&&supportsEffects(*bank,particles,lasers)&&
+     uint32_t(now-bank->publishedTick)<33&&
+     uint32_t(now-(bank->observationTick?bank->observationTick:bank->tick))<=350){
+   ++statistics_.reused;return bank;
+  }
   uint8_t mask=0;bool full=false;
   for(const auto&item:demands_)if(item.present&&uint32_t(now-item.tick)<=500){mask|=item.mask;full|=item.real;}
+  // A 2D diagram can arrive first while the raw source is paused. Admit one
+  // upgrade to real terrain on those same sealed bytes so Watch can open.
+  // On a large map an admitted cold build can also finish its remaining
+  // chunks from that source. Failed reads discard pending terrain.
+  const bool continuing=token&&sampler_.preparingTerrain()&&!sampler_.hasTerrain()&&full==attemptedReal_;
+  if(haveAttempt_&&attempted_.same(key)&&(!full||attemptedReal_)&&!continuing){++statistics_.deferred;return {};}
+  if(haveAttempt_&&full!=attemptedReal_)sampler_.reset();
+  attempted_=key;haveAttempt_=true;attemptedReal_=full;++statistics_.attempts;
   // One canonical overview domain works for all cameras. The original Radar
   // backing remains in Geometry::source* for live world-identity guards.
-  if(sampler_.hasTerrain()){
-   auto old=sampler_.terrainFrame(now);
-   if(old.terrain&&bool(!old.terrain->art.empty())!=full)sampler_.reset();
-  }
   sampler_.wholeWorld(true);sampler_.effects(mask&1,mask&2);
   if(!sampler_.step(reveal,16384,full,true,false,true)||!completeFrame(reader)){
    sampler_.discardIncomplete();++statistics_.failed;return {};
   }
   if(!sampler_.hasTerrain()){++statistics_.deferred;return {};}
   auto frame=sampler_.snapshot(token?token->key.tick:now,key.world.frame,key.revealOptions);
-  frame.sourceFrame=token;
+  // Source observation is immutable: a repeated scene render must never
+  // renew the age of the underlying actor/terrain bytes.
+  frame.sourceFrame=token;frame.publishedTick=now;
+  frame.observationTick=token?(token->visualTick?token->visualTick:token->key.tick):now;
   frame.observedMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
   preparePoses(frame,read_);
   if(!frame.markerScanValid||!completeFrame(reader)||!sameWorld(frame,key.world)){

@@ -79,6 +79,45 @@ int main(){
  std::array<watch::Anchor,3>anchors{};anchors[0].located=true;anchors[0].target={Body,7};anchors[0].x=40*256;anchors[0].y=41*256;anchors[0].kind=2;
  assert(watchscene::sampledAnchors(frame,anchors)&&anchors[0].located&&anchors[0].x==frame.markers[0].x&&anchors[0].y==frame.markers[0].y);
  anchors[0].target.id=8;assert(watchscene::sampledAnchors(frame,anchors)&&!anchors[0].located);
+ // At high game FPS, a new logic frame can arrive in just 1-2 ms.
+ // A displayed complete world can be reused for <33 actual milliseconds
+ // (never as authoritative command input), then the new source is rendered.
+ radar::SceneBank fastBank;radar::SharedSceneProvider<Reader>fastProvider(fastBank);
+ Reader start(first);auto fastA=acquire(fastProvider,start,radar::SceneConsumer::Main,100);
+ assert(fastA&&fastA->frame==10&&fastA->publishedTick==100);
+ auto fastSource=token(88,21,111);Reader fastReader(fastSource);
+ auto fastB=acquire(fastProvider,fastReader,radar::SceneConsumer::Watch,111);
+ assert(fastB==fastA&&fastProvider.statistics().attempts==1);
+ {radar::FrameScope draw(fastReader,3,fastB->sourceFrame);int x=0;
+  assert(draw&&fastReader.read(Body+0x9C,&x,4)&&x==32*256);}
+ assert(fastReader.current==fastSource);
+ auto fastC=acquire(fastProvider,fastReader,radar::SceneConsumer::Watch,133);
+ assert(fastC&&fastC!=fastA&&fastC->frame==21);
+ assert(fastProvider.statistics().attempts==2);
+ // The source raw Runtime frame can predate the *completed* Host visual scan.
+ // Publication age uses the real scan completion, not that older game tick.
+ auto freshContext=radar::publicationContext([&](uint32_t p,void*out,size_t n){return fastReader.read(p,out,n);});
+ freshContext.frame=fastC->frame+20;
+ // Repainting a scene at t=133 cannot renew the original raw t=111 bytes.
+ assert(!radar::recentMarkers(*fastC,freshContext,470));
+ // A Host-derived visual observation legitimately captured at t=133 has
+ // its own acquisition timestamp, independent of the producer's old tick.
+ auto rescanned=*fastC;rescanned.observationTick=133;
+ assert(radar::recentMarkers(rescanned,freshContext,470));
+ assert(!radar::recentMarkers(rescanned,freshContext,484));
+ assert(radar::recoverableScene(rescanned,freshContext,470,fastC->frame,rescanned.revealOptions,false,false,fastSource));
+ assert(radar::recoverableScene(rescanned,freshContext,470,fastC->frame,rescanned.revealOptions,false,false,{}));
+ assert(!radar::recoverableScene(rescanned,freshContext,484,fastC->frame,rescanned.revealOptions,false,false,{}));
+ assert(!radar::recoverableScene(rescanned,freshContext,470,fastC->frame+1,rescanned.revealOptions,false,false,fastSource));
+ assert(!radar::recoverableScene(rescanned,freshContext,470,fastC->frame,rescanned.revealOptions^1,false,false,fastSource));
+ assert(!radar::recoverableScene(rescanned,freshContext,470,fastC->frame,rescanned.revealOptions,true,false,fastSource));
+ auto replacedWorld=std::make_shared<worldframe::Snapshot>();
+ auto newKey=fastSource->key;++newKey.generationLow;replacedWorld->reset(newKey);
+ assert(!radar::recoverableScene(rescanned,freshContext,470,fastC->frame,rescanned.revealOptions,false,false,replacedWorld));
+ auto standalone=*fastC;standalone.sourceFrame.reset();standalone.observationTick=0;standalone.tick=500;
+ assert(radar::recentMarkers(standalone,freshContext,850));
+ assert(!radar::recentMarkers(standalone,freshContext,851));
+ assert(fastReader.liveReads==0);
  // Pause retains the acquisition timestamp; only the exact confirmed token
  // bypasses the ordinary age bound. UI projection may run at a higher cadence.
  assert(acquire(provider,readers[0],radar::SceneConsumer::Main,5100)==frames[0]);
@@ -100,6 +139,15 @@ int main(){
  radar::SceneBank onlyBank;radar::SharedSceneProvider<Reader>only(onlyBank);Reader mini(first),watchReader(first);
  auto miniFrame=acquire(only,mini,radar::SceneConsumer::Minimap,100);assert(miniFrame&&acquire(only,watchReader,radar::SceneConsumer::Watch,100)==miniFrame);
  assert(only.statistics().captures==1&&only.statistics().attempts==1&&mini.liveReads+watchReader.liveReads==0);
+ // Opening Watch on a paused source should upgrade a 2D minimap once.
+ radar::SceneBank pausedBank;radar::SharedSceneProvider<Reader>paused(pausedBank);
+ Reader diagram(first),watchLater(first);
+ auto mapOnly=paused.acquire(diagram,1,3,1,100,radar::SceneConsumer::Minimap,false,false,false);
+ assert(mapOnly&&mapOnly->terrain->art.empty());
+ auto upgraded=acquire(paused,watchLater,radar::SceneConsumer::Watch,600);
+ assert(upgraded&&!upgraded->terrain->art.empty()&&upgraded->sourceFrame==first&&upgraded->observationTick==100);
+ assert(acquire(paused,watchLater,radar::SceneConsumer::Watch,601)==upgraded);
+ assert(paused.statistics().attempts==2&&paused.statistics().captures==2&&diagram.liveReads+watchLater.liveReads==0);
  // Missing dynamic input is deferred without RPM fallback or a same-frame
  // retry storm. A later complete raw publication is the recovery boundary.
  radar::SceneBank failedBank;radar::SharedSceneProvider<Reader>failed(failedBank);auto missing=token(4,12,5200,Body&~4095u);Reader incomplete(missing),again(missing);
@@ -111,8 +159,8 @@ int main(){
  // known failed object bytes remain mandatory even though both were observed.
  radar::SceneBank optionalBank;radar::SharedSceneProvider<Reader>optional(optionalBank);auto probeFailed=token(6,14,5240,0,0x703000);Reader optionalReader(probeFailed);
  assert(acquire(optional,optionalReader,radar::SceneConsumer::Watch,5240)&&optionalReader.complete);
- auto bodyFailed=token(7,15,5260,0,Body);Reader requiredReader(bodyFailed);assert(!acquire(optional,requiredReader,radar::SceneConsumer::Watch,5260)&&!requiredReader.complete);
- auto probeMissing=token(8,16,5280,0x703000);Reader missingProbe(probeMissing);assert(!acquire(optional,missingProbe,radar::SceneConsumer::Watch,5280)&&!missingProbe.complete);
+ auto bodyFailed=token(7,15,5273,0,Body);Reader requiredReader(bodyFailed);assert(!acquire(optional,requiredReader,radar::SceneConsumer::Watch,5273)&&!requiredReader.complete);
+ auto probeMissing=token(8,16,5290,0x703000);Reader missingProbe(probeMissing);assert(!acquire(optional,missingProbe,radar::SceneConsumer::Watch,5290)&&!missingProbe.complete);
  assert(optionalReader.liveReads+requiredReader.liveReads+missingProbe.liveReads==0);
  // Reusing a PID and the same heap addresses does not reuse the old scene
  // after either Runtime incarnation or Host connection identity changes.
@@ -120,7 +168,7 @@ int main(){
  assert(restarted->import(identity,first->counters,first->pages.data(),first->pages.size()));Reader restartedReader(restarted);
  auto restartedFrame=acquire(provider,restartedReader,radar::SceneConsumer::Watch,5300);assert(restartedFrame&&restartedFrame->sourceFrame==restarted&&restartedFrame!=frames[0]);
  Reader nested(first);nested.markWorldIncomplete();
- {radar::FrameScope inner(nested,3,next);assert(inner&&nested.current==next&&nested.complete&&nested.demand==(worldframe::Base|worldframe::Visual|worldframe::Passengers));}
+ {radar::FrameScope inner(nested,3,next);assert(inner&&nested.current==next&&nested.complete&&nested.demand==(worldframe::Base|worldframe::Visual|worldframe::HostVisualPassengers));}
  assert(nested.current==first&&!nested.complete&&nested.demand==worldframe::Base);
  {radar::FrameScope same(nested,3,first);assert(same&&nested.current==first&&!nested.complete);}
  assert(nested.current==first&&!nested.complete);
@@ -140,5 +188,57 @@ int main(){
  assert(!acquire(visualProvider,old,radar::SceneConsumer::Watch,6002));
  Reader parent(control);{radar::FrameScope child(parent,3,va,worldframe::Resources);assert(child);parent.markWorldIncomplete();}
  assert(parent.current==control&&parent.complete);
- std::puts("PASS sealed shared scene: three concurrent consumers, one capture, no live fallback, whole-world north edge, common body/camera anchor, main-disabled producer, paused timestamp, late coverage, old serial/rewind, missing-input recovery and strict/optional failures");
+
+ // Runtime display and Host fallback serials belong to different counters.
+ // Switching either way must accept a newer observation even on a paused
+ // game frame. A restarted display worker may reuse its first serial.
+ radar::SceneBank mixedBank;radar::SharedSceneProvider<Reader>mixed(mixedBank);
+ auto observation=[&](uint32_t serial,uint32_t tick,bool independent){
+  auto out=std::make_shared<worldframe::Snapshot>();auto k=control->key;
+  k.serial=serial;k.tick=tick;
+  if(independent)k.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Visual|worldframe::Base;
+  assert(out->import(k,control->counters,control->pages.data(),control->pages.size()));
+  if(independent){out->visualTick=tick;out->visualSerial=serial;}
+  return out;
+ };
+ auto fallback=observation(500,6100,false),display=observation(1,6101,true);
+ Reader fallbackReader(fallback),displayReader(display);
+ auto fallbackScene=acquire(mixed,fallbackReader,radar::SceneConsumer::Main,6100);assert(fallbackScene);
+ auto displayScene=acquire(mixed,displayReader,radar::SceneConsumer::Watch,6101);
+ assert(displayScene&&displayScene->sourceFrame==display&&displayScene!=fallbackScene);
+ assert(mixedBank.get(1,3,1,6101,true,display)==displayScene);
+ assert(!acquire(mixed,fallbackReader,radar::SceneConsumer::Main,6102));
+ auto displayLater=observation(1,6103,true);Reader displayLaterReader(displayLater);
+ auto laterScene=acquire(mixed,displayLaterReader,radar::SceneConsumer::Main,6103);
+ assert(laterScene&&laterScene->sourceFrame==displayLater&&laterScene!=displayScene);
+ auto fallbackLater=observation(501,6104,false);Reader fallbackLaterReader(fallbackLater);
+ auto recoveredScene=acquire(mixed,fallbackLaterReader,radar::SceneConsumer::Main,6104);
+ assert(recoveredScene&&recoveredScene->sourceFrame==fallbackLater);
+ assert(mixedBank.get(1,3,1,6104,true,fallbackLater)==recoveredScene);
+ assert(!acquire(mixed,displayLaterReader,radar::SceneConsumer::Watch,6105));
+ assert(mixed.statistics().captures==4);
+ 
+ // A paused cold start with more than one terrain chunk must finish even
+ // when the first minimap attempt was still building its diagram.
+ setup();memory.resize(0x1800000);
+ const mapbounds::Bounds large{160,160,0,0,160,160};
+ put(radar::Map+0xF4,std::array<int,6>{{160,160,0,0,160,160}});
+ unsigned placed=0;
+ for(int y=1;y<512&&placed<17000;++y)for(int x=1;x<512&&placed<17000;++x){
+  if(!large.legal(x,y))continue;
+  const uint32_t address=0xC00000+placed*0x180;
+  put(Cells+uint32_t(y*512+x)*4,address);
+  put(address+0x24,std::array<int16_t,2>{{int16_t(x),int16_t(y)}});
+  put(address+0x44,-1);put(address+0x48,-1);
+  ++placed;
+ }
+ assert(placed==17000);
+ auto big=token(30,22,6200);Reader bigDiagram(big),bigWatch(big);
+ radar::SceneBank bigBank;radar::SharedSceneProvider<Reader>bigProvider(bigBank);
+ assert(!bigProvider.acquire(bigDiagram,1,3,1,6200,radar::SceneConsumer::Minimap,false,false,false)&&bigDiagram.complete);
+ assert(!acquire(bigProvider,bigWatch,radar::SceneConsumer::Watch,6201)&&bigWatch.complete);
+ auto largeScene=acquire(bigProvider,bigWatch,radar::SceneConsumer::Watch,6202);
+ assert(largeScene&&largeScene->sourceFrame==big&&largeScene->observationTick==6200&&largeScene->terrain->art.size()==512*512);
+ assert(bigProvider.statistics().attempts==3&&bigProvider.statistics().captures==1&&bigDiagram.liveReads+bigWatch.liveReads==0);
+ std::puts("PASS sealed shared scene: concurrent consumers, no live fallback, common body/camera anchor, paused diagram upgrade and large-map completion, late effects, old serial/rewind, missing-input recovery and strict/optional failures");
 }

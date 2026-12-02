@@ -1,0 +1,48 @@
+#pragma once
+#include <cstdint>
+namespace unitmodes {
+// Same bounded selection contract on both peers. The full membership is
+// checked, not a hash or the selected type/count alone.
+constexpr int SelectionCapacity=64;
+struct Identity {uint32_t pointer=0,id=0;};
+inline bool equal(Identity a,Identity b){return a.pointer==b.pointer&&a.id==b.id;}
+struct Cohort {
+ int32_t count=0;Identity members[SelectionCapacity]{};
+ bool add(Identity x){
+  if(count<0)return false;
+  if(!x.pointer||!x.id||count>=SelectionCapacity){count=-1;return false;}
+  for(int i=0;i<count;++i)if(members[i].id==x.id||members[i].pointer==x.pointer){count=-1;return false;}
+  members[count++]=x;return true;
+ }
+ bool same(const Cohort& other)const{
+  if(count<0||count>SelectionCapacity||count!=other.count)return false;
+  for(int i=0;i<count;++i){bool found=false;for(int j=0;j<count;++j)if(equal(members[i],other.members[j])){found=true;break;}if(!found)return false;}
+  return true;
+ }
+};
+enum Mode : int32_t { Hidden=-2,Mixed=-1,Normal=0,Infinite=1,Drop=2,Combined=3 };
+inline bool validMode(int mode){return mode>=Normal&&mode<=Combined;}
+// Master switches are mandatory at both panel hit-testing and Runtime admission.
+inline bool magnetronAllowed(int mode,bool infinite,bool drop){return mode==Normal||(mode==Infinite&&infinite)||(mode==Drop&&drop)||(mode==Combined&&infinite&&drop);}
+inline int gatedMagnetron(int mode,bool infinite,bool drop){return mode==Mixed?Mixed:magnetronAllowed(mode,infinite,drop)?mode:Normal;}
+inline bool specialAllowed(int mode,bool enabled){return mode==0||(mode==1&&enabled);}
+inline int gatedSpecial(int mode,bool enabled,bool defaultEnabled=false){return !enabled?0:mode==Mixed?int(defaultEnabled):mode==1?1:0;}
+enum Stance : int32_t { AttackStance=0,GuardStance=1,AreaGuardStance=2,HarmlessStance=3 };
+inline bool validStance(int stance){return stance>=AttackStance&&stance<=HarmlessStance;}
+inline bool stanceAllowed(int stance,bool attack){return validStance(stance)&&(stance!=AttackStance||attack);}
+inline int stanceMission(int stance){return stance==AreaGuardStance?11:stance==HarmlessStance?23:5;}
+inline int nativeStance(int mission,int queued){const int m=queued>=0?queued:mission;return m==5?int(GuardStance):m==11?int(AreaGuardStance):m==23?int(HarmlessStance):int(Mixed);}
+inline int mergeMode(int current,int next,int count){return !count?next:current==next?current:Mixed;}
+struct PanelState {
+ uint32_t match=0,tick=0,receipt=0;
+ int32_t magnetCount=0,commonMagnet=Hidden,stanceCount=0,commonStance=Mixed;
+ Cohort selection{};
+ int32_t aswCount=0,commonASW=Hidden;
+ int32_t dolphinCount=0,commonDolphin=Hidden;
+};
+// A retained state can paint the same selection briefly. Callers still need
+// a fresh shared publication to use its receipt for input.
+inline bool panelCohortCurrent(const PanelState& state,uint32_t match,const Cohort& selection,uint32_t now,uint32_t limit){
+ return match&&state.match==match&&state.receipt&&state.tick&&now-state.tick<=limit&&state.selection.same(selection);
+}
+}

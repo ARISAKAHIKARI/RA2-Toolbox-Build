@@ -12,6 +12,7 @@ int main(){
  auto vec=[&](uint32_t p,uint32_t storage,const std::vector<uint32_t>&items){put(p+4,storage);put(p+8,int(items.size()));put(p+16,int(items.size()));memcpy(memory.data()+storage,items.data(),items.size()*4);};
  constexpr uint32_t infantry=0x10000,carrier=0x12000,nearby=0x14000,building=0x16000,cells=0x200000;
  auto make=[&](uint32_t p,uint32_t vt,uint32_t id,int x,int y){uint32_t type=0x800000+p;put(p,vt);put(p+0x10,id);put(p+0x6C,100);put(p+0x74,uint8_t(1));put(p+0x90,uint8_t(1));put(p+0x9C,x*256+128);put(p+0xA0,y*256+128);put(p+0x21C,0x180000u);put(p+(vt==0x7EB058?0x6C0:vt==0x7E3EBC?0x520:0x6C4),type);put(type+0xB0,1u);put(type+0xCA1,uint8_t(1));};
+ put(0xA83D4C,0x180000u); // The local observer owns the synthetic passenger and spatial hosts.
  make(infantry,0x7EB058,11,30,30);make(carrier,0x7F5C70,22,32,30);make(nearby,0x7F5C70,33,30,31);make(building,0x7E3EBC,44,35,35);
  vec(0xA8EC78,0x190000,{infantry,carrier,nearby,building});vec(0xA8EB40,0x195000,{building});
  put(external::radar::Map+0xF4,32);put(external::radar::Map+0xF8,64);put(external::radar::Map+0x104,32);put(external::radar::Map+0x108,64);

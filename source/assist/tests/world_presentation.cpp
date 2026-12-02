@@ -15,11 +15,24 @@ int main(){
  assert(worldpresentation::cameraFrameCurrent(1119,1000,10,20,11,20));
  assert(!worldpresentation::cameraFrameCurrent(1120,1000,10,20,11,20));
  assert(worldpresentation::cameraFrameCurrent(0x30,0xfffffff0u,0,0,1,1));
+ using overlaycomposition::Rect;
+ const Rect texture{30,30,80,60};
+ const worldpresentation::ScrollGeometry scroll{{10,20,120,95},1.25,1.5};
+ Rect area=texture,clip;
+ assert(worldpresentation::placeCameraFrame(area,clip,scroll,1050,1000,10,20,40,12));
+ assert((area==Rect{-8,42,80,60})&&clip==scroll.clip);
+ assert((overlaycomposition::intersection(area,clip)==Rect{10,42,62,60}));
+ area=texture;assert(!worldpresentation::placeCameraFrame(area,clip,scroll,1120,1000,10,20,40,12));
+ area=texture;assert(!worldpresentation::placeCameraFrame(area,clip,{},1000,1000,10,20,11,20));
+ area=texture;assert(!worldpresentation::placeCameraFrame(area,clip,scroll,1000,1000,10,20,300,20));
+ area=texture;assert(worldpresentation::placeCameraFrame(area,clip,{},1500,1000,10,20,10,20));
+ assert(area==texture&&clip.w==0);
 
  overlayui::Context context{101,7,3,3840,2160};overlayui::Recovery recovery;
  worldpresentation::ContextRevision revision;
  assert(!revision.changed(0,0,0,0,0));
- assert(!revision.changed(0,10,20,10,20)); // Legacy camera behavior is unchanged.
+ assert(revision.changed(0,10,20,10,20)); // Legacy also needs a current camera tag.
+ assert(!revision.changed(0,10,20,10,20));
  assert(revision.changed(1,10,20,10,20)); // Unified activation tags a new job.
  assert(!revision.changed(1,10,20,10,20));
  // A fixed toast/summary has unchanged pixels, but its old camera-bound
@@ -46,6 +59,6 @@ int main(){
  assert(!worldpresentation::recoveryDue(recovery,22501,context,true,false));
  assert(worldpresentation::recoveryDue(recovery,22502,context,false,true));
  assert(revision.changed(0,11,21,11,21));
- assert(!revision.changed(0,12,22,12,22));
+ assert(revision.changed(0,12,22,12,22));
  std::puts("PASS: static World content resubmits on unified camera/sample changes; 20s stable presentation avoids periodic rasterization; legacy focus/hidden/error recovery remains bounded");
 }

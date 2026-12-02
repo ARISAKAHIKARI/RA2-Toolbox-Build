@@ -16,17 +16,29 @@ namespace worldframe {
 constexpr uint32_t Version=1,PageSize=4096,MaxPages=16384,IndexSize=32768;
 enum Demand:uint32_t {
  Base=1,Combat=2,Passengers=4,Ore=8,Bullets=16,Visual=32,Resources=64,HostDisplayOnly=128,
- HostVisualPassengers=256,HostVisualCombat=512,HostVisualOre=1024
+ HostVisualPassengers=256,HostVisualCombat=512,HostVisualOre=1024,MonitorStats=2048,TypeCatalogue=4096,
+ HostVisualBase=8192 // Host-only base graph, without factory product/queue expansion.
 };
 // Explicit Host-only visual requirements never grant command authority.
 // Unknown or mixed native demand remains on the full authoritative path.
 inline bool visualDemand(uint32_t demand){
- constexpr uint32_t displayFlags=uint32_t(Base|Visual|Resources|HostVisualPassengers|HostVisualCombat|HostVisualOre);
- return (demand&uint32_t(Visual|Resources))!=0&&(demand&~displayFlags)==0;
+ constexpr uint32_t displayFlags=uint32_t(Base|Visual|Resources|HostVisualPassengers|HostVisualCombat|HostVisualOre|MonitorStats|HostVisualBase);
+ return (demand&uint32_t(Visual|Resources|MonitorStats|HostVisualBase))!=0&&(demand&~displayFlags)==0;
 }
 inline uint32_t runtimeDemand(uint32_t demand){
  return visualDemand(demand)?uint32_t(Base):
- ((demand&~uint32_t(Visual|Resources|HostDisplayOnly|HostVisualPassengers|HostVisualCombat|HostVisualOre))|uint32_t(Base));
+ ((demand&~uint32_t(Visual|Resources|HostDisplayOnly|HostVisualPassengers|HostVisualCombat|HostVisualOre|MonitorStats|HostVisualBase))|uint32_t(Base));
+}
+inline uint32_t canonicalHostDemand(uint32_t demand){
+ uint32_t capture=runtimeDemand(demand);
+ capture|=demand&MonitorStats;
+ if(visualDemand(demand)){
+  capture|=demand&uint32_t(Visual|Resources);
+  if(demand&HostVisualPassengers)capture|=Passengers;
+  if(demand&HostVisualCombat)capture|=Combat;
+  if(demand&HostVisualOre)capture|=Ore;
+ }
+ return capture;
 }
 struct Key {
  uint32_t pid=0,owner=0,match=0,serial=0,tick=0,demand=0;
@@ -43,7 +55,26 @@ struct RequestedSpan {uint32_t address=0,bytes=0,tick=0;};
 // actor/type graph pages. Source-revision values occupy the lower 31 bits.
 // A Host command reader may not treat this as a full command sample.
 constexpr uint32_t BoundaryOnlyKeyBit=0x80000000u;
+// World bytes copied by the GameRuntime background worker may have crossed
+// simulation frames. This marker authorizes Host *observation* only, never a
+// native EventClass. Runtime has a separate exact-frame admission check.
+constexpr uint32_t ObservationOnlyKeyBit=0x40000000u;
+constexpr uint32_t SceneKeyBit=0x20000000u;
+// Independent background display graphs encode their captured profile, not
+// the command page-request revision. They are never native command samples.
+constexpr uint32_t DisplayGraphKeyBit=0x10000000u;
+constexpr uint32_t DisplayCaptureProfile=Base|Combat|Passengers|Ore|Bullets|Visual|Resources|MonitorStats;
+constexpr uint32_t PublicationKeyFlags=BoundaryOnlyKeyBit|ObservationOnlyKeyBit|SceneKeyBit|DisplayGraphKeyBit;
 inline bool boundaryOnlySource(const Key&key){return (key.demand&BoundaryOnlyKeyBit)!=0;}
+inline bool observationOnlySource(const Key&key){return (key.demand&ObservationOnlyKeyBit)!=0;}
+inline bool displayGraphSource(const Key&key){return (key.demand&DisplayGraphKeyBit)!=0;}
+inline bool displayGraphCovers(const Key&key,uint32_t demand){
+ return displayGraphSource(key)&&observationOnlySource(key)&&visualDemand(demand)&&
+        !(canonicalHostDemand(demand)&~(key.demand&DisplayCaptureProfile));
+}
+inline bool canonicalDisplaySource(const Key&key,uint32_t demand){
+ return observationOnlySource(key)&&!boundaryOnlySource(key)&&(!(demand&Visual)||(key.demand&SceneKeyBit));
+}
 struct Counters {uint32_t calls=0,bytes=0,pageHits=0,pageAttempts=0,rangeAttempts=0,failedReads=0,rosterCaptures=0,overflows=0;};
 struct Page {
  uint32_t address=0,full=0;
@@ -106,27 +137,59 @@ class DemandLeases {
  std::array<Entry,MaxPages> entries_{};
  std::array<uint16_t,IndexSize> index_{};
  uint32_t count_=0,checkedAt_=0,checkAfter_=0;
+ // Adjacent field reads usually renew the same 4 KiB page at the same
+ // scope tick. Cache only successful renewals, never an admission failure.
+ uint32_t lastRetainedPage_=0,lastRetainedTick_=0;
+#ifdef WORLD_FRAME_LEASE_DIAGNOSTICS
+ uint64_t pruneVisits_=0; // Instrument only the regression fixture, never production.
+#endif
  void prune(uint32_t now){
   if(uint32_t(now-checkedAt_)<checkAfter_)return;
   uint32_t kept=0,next=Lifetime+1;
+#ifdef WORLD_FRAME_LEASE_DIAGNOSTICS
+  pruneVisits_+=count_;
+#endif
   for(uint32_t i=0;i<count_;++i){const auto entry=entries_[i];const uint32_t age=uint32_t(now-entry.tick);
    if(age<=Lifetime){entries_[kept++]=entry;next=std::min(next,Lifetime+1-age);}}
-  if(kept!=count_){count_=kept;index_.fill(0);
+  if(kept!=count_){count_=kept;lastRetainedPage_=0;index_.fill(0);
    for(uint32_t i=0;i<count_;++i){uint32_t slot=bucket(entries_[i].page);while(index_[slot])slot=(slot+1)&(IndexSize-1);index_[slot]=uint16_t(i+1);}}
   checkedAt_=now;checkAfter_=next;
  }
 public:
  static constexpr uint32_t Lifetime=1000;
- void clear(){count_=0;index_.fill(0);checkAfter_=0;}
+#ifdef WORLD_FRAME_LEASE_DIAGNOSTICS
+ uint64_t pruneVisits()const{return pruneVisits_;}
+#endif
+ void clear(){count_=0;index_.fill(0);checkAfter_=0;lastRetainedPage_=0;}
  size_t size()const{return count_;}
- bool retain(uint32_t page,uint32_t now){
-  if((page&(PageSize-1))||!range(page,PageSize))return false;
+ enum class RetainResult:uint8_t { Invalid,Existing,Added,Full };
+ RetainResult retainStatus(uint32_t page,uint32_t now){
+  if(page&&page==lastRetainedPage_&&now==lastRetainedTick_)return RetainResult::Existing;
+  if((page&(PageSize-1))||!range(page,PageSize))return RetainResult::Invalid;
   uint32_t slot=bucket(page);
-  while(index_[slot]){auto&entry=entries_[index_[slot]-1];if(entry.page==page){entry.tick=now;return true;}slot=(slot+1)&(IndexSize-1);}
-  if(count_==MaxPages){prune(now);if(count_==MaxPages)return false;slot=bucket(page);while(index_[slot])slot=(slot+1)&(IndexSize-1);}
-  entries_[count_]={page,now};index_[slot]=uint16_t(++count_);checkAfter_=0;return true;
+  while(index_[slot]){auto&entry=entries_[index_[slot]-1];if(entry.page==page){entry.tick=now;lastRetainedPage_=page;lastRetainedTick_=now;return RetainResult::Existing;}slot=(slot+1)&(IndexSize-1);}
+  if(count_==MaxPages){
+   // The earliest existing lease cannot have expired yet. Do not scan all
+   // 16K entries simply because an unknown page appeared at capacity.
+   if(uint32_t(now-checkedAt_)<checkAfter_)return RetainResult::Full;
+   prune(now);if(count_==MaxPages)return RetainResult::Full;
+   slot=bucket(page);while(index_[slot])slot=(slot+1)&(IndexSize-1);
+  }
+  const bool wasEmpty=count_==0;
+  entries_[count_]={page,now};index_[slot]=uint16_t(++count_);
+  lastRetainedPage_=page;lastRetainedTick_=now;
+  if(wasEmpty){checkedAt_=now;checkAfter_=Lifetime+1;}
+  return RetainResult::Added;
+ }
+ bool retain(uint32_t page,uint32_t now){
+  const auto result=retainStatus(page,now);
+  return result==RetainResult::Existing||result==RetainResult::Added;
  }
  void append(uint32_t now,std::vector<uint32_t>&out){prune(now);for(uint32_t i=0;i<count_;++i)out.push_back(entries_[i].page);}
+ template<class F> bool visit(uint32_t now,F visitor){
+  prune(now);for(uint32_t i=0;i<count_;++i)if(!visitor(entries_[i].page))return false;
+  return true;
+ }
 };
 inline bool bit(const std::array<uint64_t,64>&bits,size_t n){return (bits[n>>6]>>(n&63))&1u;}
 inline void mark(std::array<uint64_t,64>&bits,size_t at,size_t n){
@@ -135,15 +198,39 @@ inline void mark(std::array<uint64_t,64>&bits,size_t at,size_t n){
   bits[at>>6]|=mask;at+=count;n-=count;}
 }
 class Snapshot {
+ static constexpr size_t MaxVisualRepairPages=32;
  std::array<uint32_t,IndexSize> index_{};
- bool sealed_=false,overflow_=false;
+ std::shared_ptr<const Snapshot> visualBase_;
+ size_t addedVisualPages_=0;
+ bool sealed_=false,overflow_=false,indexFresh_=true;
  bool capacityFailure(){overflow_=true;++counters.overflows;return false;}
- Page* add(uint32_t address){
+ // Optionally report whether this page was already present, so capture
+ // does not need to probe the same bucket chain before inserting a miss.
+ Page* add(uint32_t address,bool* existing=nullptr){
+  if(existing)*existing=false;
+  // A zero-page Host boundary does not touch the 128-KiB lookup array.
+  // The first later full page reinitializes it before reading old indices.
+  if(!indexFresh_){index_.fill(0);indexFresh_=true;}
   uint32_t slot=bucket(address);
-  while(index_[slot]){auto&p=pages[index_[slot]-1];if(p.address==address)return &p;slot=(slot+1)&(IndexSize-1);}
+  while(index_[slot]){auto&p=pages[index_[slot]-1];if(p.address==address){if(existing)*existing=true;return &p;}slot=(slot+1)&(IndexSize-1);}
   if(overflow_)return nullptr;
   if(!pages.append()){capacityFailure();return nullptr;}
   auto&p=pages.back();p.address=address;index_[slot]=uint32_t(pages.size());return &p;
+ }
+ // Return the first byte with different observation state, or end.
+ // Skip uniform bitmap words without changing exact live-read boundaries.
+ static size_t observationRunEnd(const Page&p,size_t at,size_t end,bool known){
+  while(at<end){
+   const unsigned shift=unsigned(at&63);
+   const size_t span=std::min<size_t>(end-at,64-shift);
+   const uint64_t bits=p.valid[at>>6]|p.failed[at>>6];
+   uint64_t different=(known?~bits:bits)>>shift;
+   if(!different){at+=span;continue;}
+   size_t same=0;
+   while(same<span&&!(different&1u)){++same;different>>=1;}
+   return at+same;
+  }
+  return end;
  }
  static bool covered(const Page&p,size_t offset,size_t n){
   if(p.full)return true;
@@ -154,6 +241,7 @@ class Snapshot {
  }
 public:
  Key key{};Counters counters{};PageBuffer pages;
+ struct CatalogueObservation { uint64_t hash=0;bool attempted=false,complete=false,isolated=false; } catalogue;
  // Local provenance only; not part of Key/Page/Channel wire layouts. All
  // command consumers unwrap this owner and read only its authoritative bytes.
  std::shared_ptr<const Snapshot> controlSource;
@@ -162,23 +250,43 @@ public:
  Snapshot(const Snapshot&)=delete;Snapshot&operator=(const Snapshot&)=delete;
  // Transfer a completed worker-owned capture without allocating or copying any
  // page payloads. Both Snapshot owners must be exclusive and quiescent here.
- // The fixed 128 KiB lookup table is swapped, never rebuilt from game memory.
+ // The fixed lookup table travels with its pages. An invalid boundary
+ // index has no contents to preserve, so only transfer live indices.
  void swap(Snapshot&other)noexcept{
+  if(this==&other)return;
   using std::swap;
-  swap(index_,other.index_);swap(sealed_,other.sealed_);swap(overflow_,other.overflow_);
+  if(indexFresh_&&other.indexFresh_)swap(index_,other.index_);
+  else if(indexFresh_)other.index_=index_;
+  else if(other.indexFresh_)index_=other.index_;
+  swap(sealed_,other.sealed_);swap(overflow_,other.overflow_);
+  swap(indexFresh_,other.indexFresh_);
   swap(key,other.key);swap(counters,other.counters);pages.swap(other.pages);
+  swap(catalogue,other.catalogue);
   controlSource.swap(other.controlSource);
+  visualBase_.swap(other.visualBase_);
+  swap(addedVisualPages_,other.addedVisualPages_);
   swap(visualFrame,other.visualFrame);swap(visualTick,other.visualTick);
   swap(visualSerial,other.visualSerial);
  }
- void reset(const Key&next){controlSource.reset();visualFrame=-1;visualTick=0;visualSerial=0;key=next;counters={};pages.clear();index_.fill(0);sealed_=overflow_=false;}
+ void reset(const Key&next){controlSource.reset();visualBase_.reset();addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;key=next;counters={};catalogue={};pages.clear();index_.fill(0);indexFresh_=true;sealed_=overflow_=false;}
+ // No page buffer or key-index contents can become command authority on a
+ // HostDisplayOnly Key. Defer clearing the large lookup until the next page add.
+ void resetBoundary(const Key&next){
+  controlSource.reset();visualBase_.reset();addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;
+  key=next;counters={};catalogue={};pages.clear();indexFresh_=false;sealed_=overflow_=false;
+ }
  bool sealed()const{return sealed_;}bool overflow()const{return overflow_;}
  bool seal(){sealed_=true;return !overflow_;}
+ size_t pageCount()const{return visualBase_?visualBase_->pages.size()+addedVisualPages_:pages.size();}
  const Page*find(uint32_t address)const{
-  uint32_t slot=bucket(address);
-  for(uint32_t count=0;count<IndexSize;++count,slot=(slot+1)&(IndexSize-1)){
-   const uint32_t i=index_[slot];if(!i)return nullptr;if(pages[i-1].address==address)return &pages[i-1];}
-  return nullptr;
+  if(indexFresh_){
+   uint32_t slot=bucket(address);
+   for(uint32_t count=0;count<IndexSize;++count){
+    const uint32_t i=index_[slot];if(!i)break;
+    if(pages[i-1].address==address)return &pages[i-1];slot=(slot+1)&(IndexSize-1);
+   }
+  }
+  return visualBase_?visualBase_->find(address):nullptr;
  }
  bool read(uint32_t address,void*out,size_t n)const{
   if(!sealed_||!out||!range(address,n))return false;
@@ -203,7 +311,19 @@ public:
  bool observed(uint32_t address,size_t n)const{
   if(!sealed_||!range(address,n))return false;
   while(n){const size_t offset=address&(PageSize-1),count=std::min<size_t>(n,PageSize-offset);const auto*p=find(address&~(PageSize-1));
-   if(!p)return false;if(!p->full)for(size_t i=offset;i<offset+count;++i)if(!bit(p->valid,i)&&!bit(p->failed,i))return false;
+   if(!p)return false;
+   // Observation includes both successful and explicitly failed bytes.
+   // Check one bitmap word at a time rather than testing every byte.
+   if(!p->full){
+    size_t at=offset,remaining=count;
+    while(remaining){
+     const unsigned shift=unsigned(at&63);
+     const size_t span=std::min<size_t>(remaining,64-shift);
+     const uint64_t mask=span==64?~uint64_t(0):((uint64_t(1)<<span)-1)<<shift;
+     if(((p->valid[at>>6]|p->failed[at>>6])&mask)!=mask)return false;
+     at+=span;remaining-=span;
+    }
+   }
    address+=uint32_t(count);n-=count;}
   return true;
  }
@@ -211,22 +331,26 @@ public:
   if(sealed_||overflow_||!range(address,n))return false;
   auto*dest=static_cast<uint8_t*>(out);bool ok=true;
   while(n){const uint32_t base=address&~(PageSize-1);const size_t offset=address-base,count=std::min<size_t>(n,PageSize-offset);
-   Page*p=const_cast<Page*>(find(base));const bool existing=p!=nullptr;if(!p)p=add(base);if(!p)return false;
+   bool existing=false;Page*p=add(base,&existing);if(!p)return false;
    if(!existing){++counters.calls;++counters.pageAttempts;counters.bytes+=PageSize;
     if(live(base,p->bytes.data(),PageSize))p->full=1;else ++counters.failedReads;
    }
-   if(!p->full&&!covered(*p,offset,count)){
+   // Preserve the first coverage result; only recovery can change it.
+   bool complete=covered(*p,offset,count);
+   if(!complete){
     // A partly readable OS page is not an all-zero world object. Preserve
     // successful bytes and failed ranges separately; never reacquire overlap.
     size_t at=offset,end=offset+count;
-    while(at<end){if(bit(p->valid,at)||bit(p->failed,at)){++at;continue;}
-     size_t stop=at+1;while(stop<end&&!bit(p->valid,stop)&&!bit(p->failed,stop))++stop;
+    while(at<end){
+     at=observationRunEnd(*p,at,end,true);if(at==end)break;
+     const size_t stop=observationRunEnd(*p,at,end,false);
      ++counters.calls;++counters.rangeAttempts;counters.bytes+=uint32_t(stop-at);
      if(live(base+uint32_t(at),p->bytes.data()+at,stop-at))mark(p->valid,at,stop-at);
      else{mark(p->failed,at,stop-at);++counters.failedReads;}at=stop;
     }
+    complete=covered(*p,offset,count);
    }else if(existing)++counters.pageHits;
-   if(!covered(*p,offset,count))ok=false;
+   if(!complete)ok=false;
    else if(dest)std::memcpy(dest,p->bytes.data()+offset,count);
    if(dest)dest+=count;address+=uint32_t(count);n-=count;
   }return ok;
@@ -240,15 +364,30 @@ public:
  // Each 16-page batch uses at most 7 speculative calls, with no more than
  // 32 extra split calls across this invocation. Required fields still use
  // the original per-page and partial-range fallback.
- template<class Read>bool prefetchPages(Read&&live,const std::vector<uint32_t>&addresses,uint8_t*scratch,size_t scratchBytes,bool individualFallback=true){
+ template<class Read>bool prefetchPages(Read&&live,const std::vector<uint32_t>&addresses,uint8_t*scratch,size_t scratchBytes,bool individualFallback=true,size_t maxBatchPages=16){
   if(sealed_||overflow_)return false;
-  const size_t limit=std::min<size_t>(16,scratchBytes/PageSize);bool ok=true;
+  // Mandatory/unknown pages retain the 16-page default. An explicitly
+  // prefiltered actor warmup can batch 32 adjacent pages in one live read.
+  // Clamp to the caller's retained scratch and never read outside a run.
+  const size_t limit=std::min({size_t(32),maxBatchPages,scratchBytes/PageSize});bool ok=true;
+  // Optional warmup never reads individual pages. Without room for a
+  // contiguous pair, it has no work even for a large address list.
+  if(!individualFallback&&(!scratch||limit<2))return true;
   // Bound the TOTAL number of extra speculative RPM calls per invocation.
   // Thousands of inaccessible actors must not multiply the split cost.
   unsigned splitBudget=32;
   for(size_t first=0;first<addresses.size();){
    const uint32_t at=addresses[first];size_t end=first+1;
-   if(scratch&&limit>1&&!(at&(PageSize-1))&&range(at,PageSize)&&!find(at)){
+   const bool aligned=!(at&(PageSize-1))&&range(at,PageSize);
+   const auto*existing=aligned?find(at):nullptr;
+   // Graph discovery and earlier warmup often already cover required pages.
+   // Reuse the first index lookup, preserving capture()'s hit accounting.
+   // Partial, malformed and missing pages still follow the original path.
+   if(existing&&existing->full){
+    if(individualFallback)++counters.pageHits;
+    ++first;continue;
+   }
+   if(scratch&&limit>1&&aligned&&!existing){
     while(end<addresses.size()&&end-first<limit&&
       uint64_t(at)+(end-first)*PageSize==addresses[end]&&range(addresses[end],PageSize)&&!find(addresses[end]))++end;
    }
@@ -285,7 +424,11 @@ public:
  // The transport copies one producer publication. Reject malformed, duplicate
  // or unaligned page keys before exposing any bytes to another process.
  bool import(const Key&source,const Counters&stats,const Page*input,size_t count){
-  reset(source);if(count>MaxPages)return capacityFailure();if(!input&&count)return false;
+  // Importing a zero-page observation need not clear 128 KiB of lookup
+  // storage. find() rejects old indices until a subsequent full import
+  // or the first added page initializes them again.
+  if(!count){resetBoundary(source);counters=stats;return seal();}
+  reset(source);if(count>MaxPages)return capacityFailure();if(!input)return false;
   if(!pages.reserve(count))return capacityFailure();
   for(size_t i=0;i<count;++i){const auto&p=input[i];
    if((p.address&(PageSize-1))||!range(p.address,PageSize)||p.full>1||find(p.address)){reset(source);return false;}
@@ -299,8 +442,30 @@ public:
   if(!import(source->key,source->counters,source->pages.data(),source->pages.size()))return false;
   controlSource=source;sealed_=false;return true;
  }
+ // Keep one immutable base and at most 32 repaired pages. Repeated repairs
+ // copy the small overlay instead of growing a lookup chain or copying the world.
+ bool extendVisualCoverage(const std::shared_ptr<const Snapshot>&source){
+  if(!source||source.get()==this||source->visualBase_.get()==this||!source->controlSource||
+     !boundaryOnlySource(source->key)||!source->sealed()||source->overflow())return false;
+  const bool patched=bool(source->visualBase_);
+  if(!import(source->key,source->counters,source->pages.data(),patched?source->pages.size():0))return false;
+  visualBase_=patched?source->visualBase_:source;
+  addedVisualPages_=source->addedVisualPages_;controlSource=source->controlSource;sealed_=false;return true;
+ }
+ bool applyVisualPage(uint32_t base,const std::array<uint8_t,PageSize>&bytes){
+  if(sealed_||overflow_||!visualBase_||pages.size()==MaxVisualRepairPages||(base&(PageSize-1))||!range(base,PageSize))return false;
+  const Page*prior=find(base);
+  if(prior?prior->full:pageCount()>=MaxPages)return false;
+  // The newly readable page must agree with bytes already observed on a
+  // partial page. A change requires a fresh graph, even on a paused frame.
+  if(prior)for(size_t n=0;n<PageSize;++n)
+   if((prior->valid[n>>6]&(uint64_t(1)<<(n&63)))&&prior->bytes[n]!=bytes[n])return false;
+  Page*page=add(base);if(!page)return false;
+  if(!prior)++addedVisualPages_;
+  page->full=1;page->bytes=bytes;return true;
+ }
 };
 using Token=std::shared_ptr<const Snapshot>;
 inline Token authoritative(const Token&token){return token&&token->controlSource?token->controlSource:token;}
-inline bool sameObservation(const Token&a,const Token&b){return a&&b&&(a->controlSource||b->controlSource?a==b:a->key.sameFrame(b->key)&&a->key.serial==b->key.serial);}
+inline bool sameObservation(const Token&a,const Token&b){return a&&b&&(a->controlSource||b->controlSource||displayGraphSource(a->key)||displayGraphSource(b->key)?a==b:a->key.sameFrame(b->key)&&a->key.serial==b->key.serial);}
 }

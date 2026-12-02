@@ -1,4 +1,5 @@
 #include <utility>
+#include "ui_layout.h"
 #include "../../shared/source/key_gesture.h"
 // UI changes apply immediately. Only disk writes are debounced; runtime
 // revision changes must not wait for the profile file to be flushed.
@@ -23,9 +24,9 @@ static void syncSecondaryLayoutControls(){
 static bool autoSettingChanged(int id,int notification){
  if(!ready||updatingControls)return false;
  const bool edit=notification==EN_CHANGE,select=notification==CBN_SELCHANGE;
- if(id==9220&&notification==BN_CLICKED){extra.nativePip=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;if(extra.nativePip){extra.watchEnabled=false;ControlUpdate guard;SendDlgItemMessageW(ui,9060,BM_SETCHECK,BST_UNCHECKED,0);}registerKeys();changedSetting();syncAdditional();wakeGame();return true;}
- if(id==9221&&edit){const WORD next=WORD(SendMessageW(GetDlgItem(ui,id),HKM_GETHOTKEY,0,0));if(keyConflict(next,"",false)){ControlUpdate guard;SendDlgItemMessageW(ui,id,HKM_SETHOTKEY,extra.nativePipKey,0);notify(L"此快捷键已用于其他操作。");return true;}extra.nativePipKey=next;registerKeys();changedSetting();return true;}
- if(id==9222&&notification==BN_CLICKED){if(!extra.nativePip){notify(L"请先开启原生画中画。");return true;}requestNativePipPin();return true;}
+ if(id==uilayout::NativePipToggle&&notification==BN_CLICKED){extra.nativePip=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;if(extra.nativePip){extra.watchEnabled=false;ControlUpdate guard;SendDlgItemMessageW(ui,9060,BM_SETCHECK,BST_UNCHECKED,0);}registerKeys();changedSetting();syncAdditional();wakeGame();return true;}
+ if(id==uilayout::NativePipShortcut&&edit){const WORD next=WORD(SendMessageW(GetDlgItem(ui,id),HKM_GETHOTKEY,0,0));if(keyConflict(next,"",false)){ControlUpdate guard;SendDlgItemMessageW(ui,id,HKM_SETHOTKEY,extra.nativePipKey,0);notify(L"此快捷键已用于其他操作。");return true;}extra.nativePipKey=next;registerKeys();changedSetting();return true;}
+ if(id==uilayout::NativePipPin&&notification==BN_CLICKED){if(!extra.nativePip){notify(L"请先开启原生画中画。");return true;}requestNativePipPin();return true;}
 
  // These older editors intentionally allow their own shared-key patterns
  // (notably the three watch slots). Only reserve new automatic bindings here.
@@ -64,7 +65,18 @@ static bool autoSettingChanged(int id,int notification){
   SendMessageW(GetDlgItem(ui,861),BM_SETCHECK,BST_UNCHECKED,0);
   pointerMatches.clear();changedSetting();syncAdditional();notify(L"此功能暂不可用。");return true;
  }
- if((id==897||id==898||id==899||id==9533||id==9534)&&notification==BN_CLICKED){bool on=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;if(id==897)extra.passengerBubbles=on;else if(id==898)extra.dangerPassengers=on;else if(id==9533)extra.passengerOwn=on;else if(id==9534)extra.passengerAlways=on;else extra.magnetronDrop=on;changedSetting();syncAdditional();return true;}
+ if((id==897||id==898||id==899||id==9533||id==9534||id==9772)&&notification==BN_CLICKED){
+  const bool on=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;
+  switch(id){
+  case 897:extra.passengerBubbles=on;break;
+  case 898:extra.dangerPassengers=on;break;
+  case 9533:extra.passengerOwn=on;break;
+  case 9534:extra.passengerAlways=on;break;
+  case 9772:extra.passengerDangerOnly=on;break;
+  default:extra.magnetronDrop=on;break;
+  }
+  changedSetting();syncAdditional();return true;
+ }
  if(id==9065&&select){int next=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(next>=0&&next<=1){minimapMode=next;changedSetting();}return true;}
  if(id==850&&select){int next=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(next>=0&&next<=3){minimapPosition=next;changedSetting();}return true;}
  if((id==9100||id==9101)&&select){int next=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(next>=0&&next<=2){(id==9100?minimapAlignX:minimapAlignY)=next;changedSetting();}return true;}
@@ -92,6 +104,10 @@ static bool autoSettingChanged(int id,int notification){
   extra.mapVisibility=on;changedSetting();syncAdditional();return true;
  }
  if(id==9490&&notification==BN_CLICKED){extra.superweaponGrant=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
+ if((id==uilayout::OfflineWrenchToggle||id==uilayout::OfflineVehicleSellToggle)&&notification==BN_CLICKED){
+  (id==uilayout::OfflineWrenchToggle?extra.offlineWrench:extra.offlineVehicleSell)=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;
+  pointerMatches.clear();commandcursor::clear();changedSetting();syncAdditional();wakeGame();return true;
+ }
  if(id==9538&&notification==BN_CLICKED){extra.blockTriggerCamera=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();wakeGame();notify(extra.blockTriggerCamera?L"已请求屏蔽地图触发切屏，请查看硬件断点就绪状态。":L"已恢复地图触发视角移动。");return true;}
  if(id==9536&&notification==BN_CLICKED){extra.keepInputUnlocked=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();wakeGame();notify(extra.keepInputUnlocked?L"保持操作权限已开启：游戏触发输入锁时自动解除。":L"保持操作权限已关闭：后续输入锁由地图触发控制。");return true;}
  if(id==9530&&notification==BN_CLICKED){extra.bombBoardEnabled=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();wakeGame();return true;}
@@ -105,6 +121,7 @@ static bool autoSettingChanged(int id,int notification){
   if(conflict){ControlUpdate guard;SendMessageW(GetDlgItem(ui,id),HKM_SETHOTKEY,old,0);notify(L"快捷键冲突；已保留原按键，请换一个组合。");return true;}
   extra.placementEventKey=next;registerKeys();changedSetting();return true;
  }
+ if(id==9768&&notification==BN_CLICKED){extra.airportMissileExperiment=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();wakeGame();return true;}
  if(id==9097&&notification==BN_CLICKED){extra.techEnhance=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
  if(id==9753&&notification==BN_CLICKED){extra.techProductionCompatibility=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();wakeGame();notify(extra.techProductionCompatibility?L"已扩展本方许可的生产复查范围。":L"已恢复侧栏许可范围。");return true;}
  if(id==9472&&notification==BN_CLICKED){extra.techEnhanceCompareLevel=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
@@ -114,6 +131,9 @@ static bool autoSettingChanged(int id,int notification){
   uint32_t*fields[]={&extra.moOptions.range,&extra.moOptions.squad,&extra.moOptions.patrolSize,&extra.moOptions.nodeStep,&extra.moOptions.loopClose,&extra.moOptions.loopStep};
   *fields[id-9480]=uint32_t(value);changedSetting();syncAdditional();return true;}
  if(id==9486&&notification==BN_CLICKED){extra.moOptions.commit=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
+ if(id==9792&&notification==BN_CLICKED){extra.dolphinPierce=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
+ if(id==9791&&notification==BN_CLICKED){extra.longRangeASW=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
+ if(id==9790&&notification==BN_CLICKED){extra.childControlExperiment=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;pointerMatches.clear();changedSetting();return true;}
  if(id==810&&notification==BN_CLICKED){extra.c4Test=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;pointerMatches.clear();changedSetting();return true;}
  if(id==9180&&select){int mode=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(mode>=0&&mode<=1){extra.c4Mode=uint32_t(mode);infantryEntryResult.clear();pointerMatches.clear();changedSetting();}return true;}
  if(id>=9181&&id<=9183&&notification==BN_CLICKED){bool on=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;if(id==9181)extra.missileReserve=on;else if(id==9182)extra.lowDamageFilter=on;else extra.lowDamageNetwork=on;changedSetting();syncAdditional();return true;}
@@ -122,8 +142,8 @@ static bool autoSettingChanged(int id,int notification){
   if(id==9187)extra.networkHousePreserve=on;else extra.nativeSellCursor=on;
   pointerMatches.clear();changedSetting();syncAdditional();updatePlayerTestUI(true);return true;
  }
- if(id==9750&&notification==CBN_SELCHANGE){extra.privateOutMode=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));changedSetting();syncAdditional();return true;}
- if(id==9191&&notification==BN_CLICKED){extra.nativeMegaGateway=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
+ if(id==9750&&notification==CBN_SELCHANGE){extra.privateOutMode=0;SendMessageW(GetDlgItem(ui,id),CB_SETCURSEL,0,0);syncAdditional();return true;}
+ if(id==9191&&notification==BN_CLICKED){extra.nativeMegaGateway=false;SendMessageW(GetDlgItem(ui,id),BM_SETCHECK,BST_UNCHECKED,0);syncAdditional();return true;}
  if(id==9198&&notification==BN_CLICKED){extra.nativeCombatQueries=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
  if(id==9193&&notification==BN_CLICKED){extra.controlCommandOwner=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;pointerMatches.clear();changedSetting();syncAdditional();return true;}
  if(id==9250&&select){int mode=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(mode<0||mode>2)return true;
@@ -131,7 +151,13 @@ static bool autoSettingChanged(int id,int notification){
   notify(mode==0?L"已选择不改指令的控制实现；断点不足时会显示错误，不自动切回代码补丁。":mode==2?L"已选择 Master 基本指令修改；开启后直接修改三处游戏指令，不启用命令所属方或事件所属方保留。旧状态还原完成后生效，高危，仍有联机风险。":L"已选择原生判定 Hook；开启后会修改游戏代码，仍有联机风险。");return true;
  }
  if(id==9196&&notification==BN_CLICKED){extra.crcMapShadow=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
- if(id==9195&&select){int policy=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(policy>=0&&policy<=2){extra.aircraftAllocationPolicy=policy;pointerMatches.clear();changedSetting();syncAdditional();}return true;}
+ if((id==9794||id==9795)&&edit){BOOL valid=FALSE;const int value=int(GetDlgItemInt(ui,id,&valid,FALSE));
+   const int minimum=1,maximum=id==9794?64:500;
+   if(!valid||value<minimum||value>maximum){setStatus(L"飞机分配参数有效范围："+std::to_wstring(minimum)+L"–"+std::to_wstring(maximum));return true;}
+   int&setting=id==9794?extra.aircraftDamageRadiusCells:extra.aircraftDamageCoveragePercent;
+   if(setting!=value){setting=value;changedSetting();syncAdditional();}return true;
+  }
+  if(id==9195&&select){int policy=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(policy>=0&&policy<=2){extra.aircraftAllocationPolicy=policy;pointerMatches.clear();changedSetting();syncAdditional();}return true;}
  if(id==811&&edit){extra.c4Key=uint32_t(SendMessageW(GetDlgItem(ui,id),HKM_GETHOTKEY,0,0));changedSetting();return true;}
  if(id==812&&select){int selected=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(selected>=0&&selected<=5){extra.c4Mouse=selected==5?6:selected;changedSetting();}return true;}
  // Reject disabled material choices before any setting, hook or reveal action.
@@ -153,7 +179,7 @@ static bool autoSettingChanged(int id,int notification){
  if(id==885&&notification==BN_CLICKED){extra.dodgeEnabled=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
  if((id==9040||id==9041)&&select){int v=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(v>=0&&v<=1){(id==9040?extra.missileScope:extra.missileAllocation)=v;changedSetting();syncAdditional();}return true;}
  if(id==9042&&notification==BN_CLICKED){extra.magnetronGlobal=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
- if((id==9060||id==9061)&&notification==BN_CLICKED){(id==9060?extra.watchEnabled:extra.watchDanger)=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;if(id==9060&&extra.watchEnabled){extra.nativePip=false;ControlUpdate guard;SendDlgItemMessageW(ui,9220,BM_SETCHECK,BST_UNCHECKED,0);}registerKeys();changedSetting();return true;}
+ if((id==9060||id==9061)&&notification==BN_CLICKED){(id==9060?extra.watchEnabled:extra.watchDanger)=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;if(id==9060&&extra.watchEnabled){extra.nativePip=false;ControlUpdate guard;SendDlgItemMessageW(ui,uilayout::NativePipToggle,BM_SETCHECK,BST_UNCHECKED,0);}registerKeys();changedSetting();return true;}
  if(id==9095&&edit){extra.stickyKey=uint32_t(SendMessageW(GetDlgItem(ui,id),HKM_GETHOTKEY,0,0));registerKeys();changedSetting();return true;}
  if(id==9094&&notification==BN_CLICKED){send(StickyGuard);return true;}
  if(id>=9170&&id<9170+2*selectedmode::Count){int index=(id-9170)/2;
@@ -166,20 +192,25 @@ static bool autoSettingChanged(int id,int notification){
  if(((id>=9051&&id<=9055)||id==9057||id==9058)&&edit){uint32_t k=uint32_t(SendMessageW(GetDlgItem(ui,id),HKM_GETHOTKEY,0,0));if(id==9051)extra.formationHold=k;else extra.formationKeys[id>=9057?id-9053:id-9052]=k;changedSetting();syncAdditional();return true;}
  if(id==880&&notification==BN_CLICKED){extra.missileDefense=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
  if(id==804&&notification==BN_CLICKED){extra.antiTheft=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
- if(id==803&&select){int mode=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(mode>=0&&mode<=4){extra.airWaypoints=mode==1;extra.nativeAirWaypoints=mode>=2;extra.nativeAirNetwork=mode>=3?uint32_t(mode-2):0;airway::reset();pointerMatches.clear();changedSetting();syncAdditional();}return true;}
- if(id==894&&edit){extra.airPathKey=uint32_t(SendMessageW(GetDlgItem(ui,id),HKM_GETHOTKEY,0,0));airway::reset();pointerMatches.clear();changedSetting();syncAdditional();return true;}
+ if(id==803&&notification==BN_CLICKED){extra.nativeAirWaypoints=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;extra.airWaypoints=false;extra.nativeAirNetwork=0;extra.airPathKey=0;airway::reset();pointerMatches.clear();changedSetting();syncAdditional();return true;}
  if(id==802&&select){int priority=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(priority>=0&&priority<=1){advancedTargetPriority=priority;changedSetting();}return true;}
  if(id==799&&notification==BN_CLICKED){extra.constructionQueue=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
+ if(id==9796&&notification==BN_CLICKED){
+  extra.constructionShowNativeUnits=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;
+  changedSetting();return true;
+ }
  if(id>=9070&&id<=9075&&notification==BN_CLICKED){uint32_t bit=1u<<(id-9070);if(SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED)extra.productionReminderMask|=bit;else extra.productionReminderMask&=~bit;changedSetting();return true;}
  if(id==798&&notification==BN_CLICKED){extra.idleAircraft=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==795&&notification==BN_CLICKED){shiftClickEnabled=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==796&&select){int mode=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(mode>=0&&mode<=2){shiftClickMode=mode;changedSetting();}return true;}
- if(id==789&&edit){extra.sellKey=uint32_t(SendMessageW(GetDlgItem(ui,id),HKM_GETHOTKEY,0,0));ControlUpdate guard;SendMessageW(extraControls[SellPreset],CB_SETCURSEL,holdPreset(extra.sellKey),0);SendMessageW(extraControls[SellCustom],HKM_SETHOTKEY,extra.sellKey,0);changedSetting();return true;}
+ if(id==9797&&edit){extra.attackMoveKey=uint32_t(SendMessageW(GetDlgItem(ui,id),HKM_GETHOTKEY,0,0));pointerMatches.clear();changedSetting();return true;}
+ if(id==789&&edit){extra.sellVehicleKey=uint32_t(SendMessageW(GetDlgItem(ui,id),HKM_GETHOTKEY,0,0));pointerMatches.clear();changedSetting();return true;}
  if(id==788&&notification==BN_CLICKED){extra.overrideNative=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==786&&notification==BN_CLICKED){extra.allHotkeys=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;typeTap.clear();registerKeys();changedSetting();return true;}
  if((id==892||id==893)&&notification==BN_CLICKED){bool on=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;if(id==892)extra.parasiteMarker=on;else extra.crateBuffMarkers=on;changedSetting();return true;}
  if(id==9764&&select){int mode=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(mode>=0&&mode<=1){extra.enemySpecialMode=mode;changedSetting();}return true;}
  if(id==9763&&notification==BN_CLICKED){extra.enemySpecialOnly=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
+ if(id==9771&&notification==BN_CLICKED){extra.ownMarkers=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==785&&notification==BN_CLICKED){extra.enemyMarkers=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id>=9200&&id<9200+2*featuretypes::Count){int f=(id-9200)/2;
   if(!(id&1)&&notification==BN_CLICKED){featureTypes.filters[f].custom=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();}
@@ -232,6 +263,14 @@ static bool autoSettingChanged(int id,int notification){
   changedSetting();return true;
  }
  if(id==700&&select){int mode=int(SendMessageW(extraControls[LoadLogic],CB_GETCURSEL,0,0));if(mode>=0&&mode<=1){extra.loadMode=mode==1;changedSetting();}return true;}
+ if(id==uilayout::BoardingPickup&&notification==BN_CLICKED){
+  extra.loadPickupSelected=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;
+  changedSetting();return true;
+ }
+ if(id==uilayout::BoardingPickupVehiclesOnly&&notification==BN_CLICKED){
+  extra.loadPickupVehiclesOnly=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;
+  changedSetting();return true;
+ }
  if((id==703||id==706||id==708)&&select||(id==704||id==707||id==709)&&edit){
   // Validate only this binding, so a partially typed number elsewhere cannot
   // block a key change. Direct field edits retain their complete gesture and
@@ -253,7 +292,7 @@ static bool autoSettingChanged(int id,int notification){
   const auto raw=uint32_t(SendMessageW(extraControls[custom],HKM_GETHOTKEY,0,0));
   auto key=edit?raw:presetKey(int(SendMessageW(extraControls[preset],CB_GETCURSEL,0,0)),raw);
   if(edit)SendMessageW(extraControls[preset],CB_SETCURSEL,holdPreset(key),0);
-  (disk?extra.diskKey:extra.sellKey)=key;if(!disk)SendMessageW(GetDlgItem(ui,789),HKM_SETHOTKEY,key,0);SendMessageW(extraControls[custom],HKM_SETHOTKEY,key,0);changedSetting();return true;
+  (disk?extra.diskKey:extra.sellKey)=key;SendMessageW(extraControls[custom],HKM_SETHOTKEY,key,0);changedSetting();return true;
  }
  if(id>=729&&id<729+pointerinput::MouseCount&&select){
   const int slot=id-729;int key=int(SendMessageW(extraControls[MouseFirst+slot],CB_GETCURSEL,0,0));
@@ -279,10 +318,7 @@ static bool autoSettingChanged(int id,int notification){
   // Editing a binding configures the feature; only its explicit switch enables it.
   *target=next;typeTap.clear();registerKeys();changedSetting();return true;
  }
- if(id==724){WORD next=WORD(SendMessageW(widget,HKM_GETHOTKEY,0,0));uint32_t old=extra.variantKey;extra.variantKey=0;
-  bool conflict=keyConflict(next,"",false);extra.variantKey=old;
-  if(conflict){ControlUpdate guard;SendMessageW(widget,HKM_SETHOTKEY,old,0);notify(L"快捷键冲突；已保留原按键，请换一个组合。");return true;}
-  extra.variantKey=next;registerKeys();changedSetting();return true;}
+ if(id==724){ControlUpdate guard;SendMessageW(widget,HKM_SETHOTKEY,WORD(extra.variantKey),0);return true;} // Suspended: preserve saved key.
  if(id==411){ControlUpdate guard;
   std::string type=selectedSuperID();
   if(type.empty()){notify(L"进入对局并获得超武后即可绑定。");return true;}

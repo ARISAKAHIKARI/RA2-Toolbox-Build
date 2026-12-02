@@ -1,11 +1,12 @@
 #pragma once
 #include <cstdint>
+#include <cstddef>
 #include <mutex>
 // EXE-only presentation state shared by the Tactical and Cursor UI threads.
 // No game write, input interception, command submission or extra Runtime IPC.
 namespace commandcursor {
-enum Mode : uint32_t { None, Advanced, AirFirst, AirSecond, CS, Magnetron, Enter, Disk };
-struct Hint {uint32_t pid=0,match=0,tick=0,binding=0;Mode mode=None;};
+enum Mode : uint32_t { None, Advanced, AirFirst, AirSecond, CS, Magnetron, Enter, Disk, OfflineRepair, OfflineSell, ChildSelect, ChildMove, ChildAttack, ChildDenied };
+struct Hint {uint32_t pid=0,match=0,tick=0,binding=0;Mode mode=None;int screenX=0,screenY=0;};
 struct Bus {std::mutex mutex;Hint hint;};
 inline Bus& bus(){static Bus b;return b;}
 inline void publish(Hint h){auto&b=bus();std::lock_guard<std::mutex> lock(b.mutex);b.hint=h;}
@@ -15,7 +16,21 @@ inline Hint read(uint32_t pid,uint32_t now){auto&b=bus();std::lock_guard<std::mu
 // Only ordinary tactical cursors may be replaced. Scroll, sell, repair,
 // superweapon targets, waypoints and other native tools keep their own art.
 inline bool ordinary(int id){return id==0||(id>=17&&id<=21)||id==71;}
-inline int definition(Mode m){return m==Advanced||m==CS||m==Magnetron?71:m==Enter?25:20;}
+inline bool tool(Mode m){return m==OfflineRepair||m==OfflineSell;}
+inline int rejectedDefinition(Mode m){return m==OfflineRepair?35:m==OfflineSell?32:-1;}
+inline bool matchesTool(const Hint&h,int cursor,int x,int y){const int64_t dx=int64_t(x)-h.screenX,dy=int64_t(y)-h.screenY;return tool(h.mode)&&cursor==rejectedDefinition(h.mode)&&dx>=-2&&dx<=2&&dy>=-2&&dy<=2;}
+inline bool child(Mode m){return m==ChildSelect||m==ChildMove||m==ChildAttack||m==ChildDenied;}
+inline bool matchesChild(const Hint&h,int cursor,int x,int y){const int64_t dx=int64_t(x)-h.screenX,dy=int64_t(y)-h.screenY;return child(h.mode)&&ordinary(cursor)&&dx>=-2&&dx<=2&&dy>=-2&&dy<=2;}
+inline int definition(Mode m){return m==ChildSelect?17:m==ChildMove?18:m==ChildAttack?20:m==ChildDenied?19: m==OfflineRepair?33:m==OfflineSell?31:m==Advanced||m==CS||m==Magnetron?71:m==Enter?25:20;}
+// True only for adjacent frames (including the loop edge) of a validated
+// command-cursor animation. These edges may be prepared on demand even when
+// a user-edited groups.json omits the command cursor sequence.
+inline bool animationTransition(int first,int count,int from,int to,size_t frameCount){
+ if(first<0||count<2||size_t(first)>frameCount||size_t(count)>frameCount-size_t(first))return false;
+ const int current=from-first,next=to-first;
+ return current>=0&&current<count&&next>=0&&next<count&&
+        (next==current+1||(current==count-1&&next==0));
+}
 inline uint32_t recolor(uint32_t p,Mode m,int x,int y,int w,int h){
  unsigned a=p>>24,r=(p>>16)&255,g=(p>>8)&255,b=p&255;
  if(!a)return p;

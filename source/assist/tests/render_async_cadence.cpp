@@ -22,7 +22,9 @@ int main(){
  // event. A slow renderer cannot block the independent memory reader.
  renderer.invalidate();assert(!renderer.get());renderer.shutdown();sampler.shutdown();
  asyncwork::Recurring<int,int> lease([](const int&i){return std::make_shared<const int>(i);});
+ const auto ui=std::this_thread::get_id();std::atomic<int> retired{0};
  lease.submit(9,5,std::chrono::milliseconds(30));eventually([&]{return bool(lease.get());});
- eventually([&]{return !lease.get();});lease.shutdown();
+ eventually([&]{return !lease.get();});
+ lease.retire([&]{assert(std::this_thread::get_id()!=ui);++retired;});lease.submit(10,5);eventually([&]{return bool(lease.get());});assert(*lease.get()==10&&retired==1);lease.shutdown();
  std::puts("PASS independent sampling during blocked rendering, repeated unchanged-state draws, invalidation and lease expiry; scheduling contract, not Windows frequency measurement");
 }

@@ -35,14 +35,33 @@ template<class Read> Target manual(Read read){
  GameView<Read> g(read);for(auto p:g.vec(0xA8EC78))if(g.template get<uint8_t>(p+0x431)){Target t{p,g.template get<uint32_t>(p+0x10)};if(valid(g,t))return t;}
  for(auto p:g.vec(0xA8ECB8)){Target t{p,g.template get<uint32_t>(p+0x10)};if(valid(g,t))return t;}return {};
 }
-template<class Read> bool danger(Read read,GameView<Read>&g,Target t,uint32_t house){
- if(!valid(g,t)||!g.enemy(t.pointer,house)||(g.kind(t.pointer)!=0&&g.kind(t.pointer)!=2))return false;
- std::vector<passengers::Group> groups;bool dangerous=false;return passengers::contents(read,t.pointer,groups,dangerous)&&dangerous;
+template<class Read> bool chooseDanger(Read source,Target prior,Target&focus){
+ focus={};Target own;bool complete=true;
+ auto read=[&](uint32_t p,void*out,size_t n){const bool ok=source(p,out,n);complete&=ok;return ok;};
+ GameView<decltype(read)> g(read);
+ const uint32_t house=g.template get<uint32_t>(0xA83D4C);
+ if(house<0x10000)return false;
+ auto consider=[&](uint32_t p,uint32_t expectedID){
+  const int kind=g.kind(p);if(kind!=0&&kind!=2)return false;
+  const Target target{p,g.template get<uint32_t>(p+0x10)};
+  if((expectedID&&target.id!=expectedID)||!valid(g,target))return false;
+  const uint32_t owner=g.template get<uint32_t>(p+0x21C);
+  if(owner<0x10000||(owner!=house&&(g.neutral(owner)||g.allied(owner,house))))return false;
+  bool dangerous=false;
+  if(!passengers::containsDanger(g,p,dangerous)){complete=false;return false;}
+  if(!dangerous)return false;
+  if(owner!=house){focus=target;return true;}
+  if(!own)own=target;
+  return false;
+ };
+ if(prior&&consider(prior.pointer,prior.id))return complete;
+ std::vector<uint32_t> objects;if(!g.vecChecked(0xA8EC78,objects))return false;
+ for(uint32_t p:objects)if(consider(p,0))return complete;
+ focus=own;return complete;
 }
 template<class Read> Target choose(Read read,Target pinned,Target prior,bool automatic){
  GameView<Read> g(read);if(pinned)return valid(g,pinned)?pinned:Target{};if(!automatic)return {};
- uint32_t house=g.template get<uint32_t>(0xA83D4C);if(danger(read,g,prior,house))return prior;
- for(auto p:g.vec(0xA8EC78)){Target t{p,g.template get<uint32_t>(p+0x10)};if(danger(read,g,t,house))return t;}return {};
+ Target focus;return chooseDanger(read,prior,focus)?focus:Target{};
 }
 // Between simulation frames, re-read live actors at the overlay cadence while
 // reusing the unchanged terrain/object inventory. No independent millisecond

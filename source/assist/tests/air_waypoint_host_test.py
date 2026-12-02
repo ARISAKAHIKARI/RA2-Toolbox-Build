@@ -36,7 +36,9 @@ static bool queueCommand(int c,int arg,int arg2,uint32_t match,int,DWORD,uint32_
 static std::map<uint32_t,uint8_t> memory;
 template<class T>static void put(uint32_t at,T value){auto*p=reinterpret_cast<uint8_t*>(&value);for(size_t n=0;n<sizeof value;++n)memory[at+n]=p[n];}
 struct Reader:fixtureframe::SealedHostReader<Reader>{
- bool readLive(uint32_t at,void*out,size_t n){for(size_t j=0;j<n;++j){auto i=memory.find(at+j);if(i==memory.end())return false;static_cast<uint8_t*>(out)[j]=i->second;}return true;}
+ unsigned liveCalls=0;uint32_t demand=0;
+ void setWorldDemand(uint32_t flags){demand=flags;}
+ bool readLive(uint32_t at,void*out,size_t n){++liveCalls;for(size_t j=0;j<n;++j){auto i=memory.find(at+j);if(i==memory.end())return false;static_cast<uint8_t*>(out)[j]=i->second;}return true;}
  void capture(uint32_t epoch,int frame){
   auto next=std::make_shared<worldframe::Snapshot>();worldframe::Key key{};key.match=epoch;key.frame=frame;next->reset(key);
   auto read=[&](uint32_t at,void*out,size_t n){return readLive(at,out,n);};
@@ -44,10 +46,9 @@ struct Reader:fixtureframe::SealedHostReader<Reader>{
   assert(next->seal());available=std::move(next);
  }
 }externalReader;
-namespace nativekeys{constexpr int Planning=0;}
+#include "native_hotkeys.h"
 namespace nativekeyhost{
-struct Binding{bool held(int,const uint8_t*keys)const{return keys['Z']!=0;}};
-static Binding current(){return {};}
+static nativekeys::Bindings current(){nativekeys::Bindings bindings{};bindings.keys[nativekeys::Planning][0]='Z';return bindings;}
 static void down(uint8_t*keys){for(int i=0;i<256;++i)keys[i]=::held[i];}
 }
 namespace gameinput{struct PointerPress{int operation=0;uint8_t keys[256]{};};}
@@ -74,6 +75,7 @@ int main(){for(int mode:{3,4}){
  held['Z']=false;airway::service();assert(commandQueue.size==1);
  auto q=commandQueue.slots[0];assert(q.command==AirPathMove&&q.arg2==30020&&q.token==2);commandQueue.discard(0);
  airway::result(1,1,40,2);clockNow+=20;airway::service();assert(commandQueue.size==0); // accepted is not arrived
+ assert(externalReader.liveCalls==4&&worldframe::visualDemand(externalReader.demand));
  position(30020);airway::service();assert(commandQueue.size==1&&commandQueue.slots[0].arg2==30030);
  commandQueue.discard(0);airway::result(1,1,40,2);position(30030);airway::service();assert(airway::jobs.empty());
  initialize(mode);box.result=-4;unsigned n=diagnostics;airway::capture(input,box);assert(airway::jobs.empty()&&!lastNotice.empty()&&diagnostics==n+1);
@@ -104,6 +106,14 @@ int main(){for(int mode:{3,4}){
  for(int n=0;n<40&&!airway::jobs.empty();++n){airway::service();if(commandQueue.size){commandQueue.discard(0);airway::result(1,1,40,13);}clockNow+=1000;}
  assert(airway::jobs.empty());
 }
+ // Production migrated native event mode never falls back to the Host route.
+ for(int mode:{0,3,4,5}){
+  initialize(mode);extra.nativeAirWaypoints=true;extra.nativeAirNetwork=0;
+  uint8_t keys[256]{};keys['Z']=keys[17]=keys[16]=1;
+  assert(airway::held(keys)&&!airway::active());
+  capture(30020,1);assert(airway::jobs.empty()&&commandQueue.size==0);
+  keys['Z']=0;assert(!airway::held(keys));
+ }
  initialize(5);assert(!airway::native()&&airway::active());capture(30020,1);assert(airway::jobs.size()==1); // explicit compatibility mode in SP too
  initialize(5);extra.nativeAirWaypoints=true;extra.nativeAirNetwork=1;assert(airway::native()&&!airway::active());capture(30020,1);assert(airway::jobs.empty());
  for(int mode:{3,4})for(unsigned experiment:{1u,2u}){
@@ -123,7 +133,7 @@ int main(){for(int mode:{3,4}){
 # Each legacy service step represents a new simulated logic frame. The separate
 # host_tactical_frame_sampling fixture covers repeated same-frame observations.
 program=program.replace('airway::service();','fixtureService();')
-program+='\nstatic void fixtureService(){externalReader.capture(epoch,++snap.frame);airway::service();}\n'
+program+='\nstatic void fixtureService(){externalReader.capture(epoch,++snap.frame);externalReader.liveCalls=0;airway::service();}\n'
 with tempfile.TemporaryDirectory() as d:
  p = Path(d)/'air.cpp'; exe = Path(d)/'air'; p.write_text(program)
  subprocess.run(['g++', '-std=c++17', '-O2', '-I', str(r/'assist/source'), '-I', str(r/'assist/tests'), str(p), '-o', str(exe)], check=True)

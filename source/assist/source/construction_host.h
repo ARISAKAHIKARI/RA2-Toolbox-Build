@@ -9,11 +9,15 @@
 namespace buildreserve {
 struct Choice {int slot=0,index=0,tab=0;uint32_t type=0;bool future=false;};
 static construction::Book books[4];static std::vector<Choice> choices;static HWND window;
-static uint32_t current[4],currentID[4],lastPID=0,house,refreshed=0,nextToken=0;
+static uint32_t current[4],currentID[4],lastPID=0,house,refreshed=0,nextToken=0;static int choicesTab=-1;
+static uint32_t productionMatch=0,productionHouse=0;
+static uint32_t choicesMatch=0,choicesHouse=0;static bool choicesIncomplete=false;
+static int nativeSidebarCount[4]={-1,-1,-1,-1};
 static int activeTab=-1,selectedTab=-1,lastNativeTab=-1,scroll=0,hoverChoice=-1,hoverQueue=-1;static um::IconCache& icons=um::sharedIconCache();static construction::Layout layout;
 static construction::NativeFrame nativeFrame;static uint32_t nativeAt=0;
 static construction::NativeDisplay nativeDisplay;
-static HFONT panelFont;static int fontHeight=0;static bool geometryReady=false;
+static HFONT panelFont;static int fontHeight=0;static bool geometryReady=false,panelObservationReady=false;
+static uint32_t panelObservedAt=0;
 static construction::PanelBuffer panelBuffer,panelSpare;
 static construction::Layout paintedLayout;static bool paintReady=false;
 static void resetPaint();static void requestPaint();static void pumpPaint();static bool panelInputReady();
@@ -25,35 +29,59 @@ static uint32_t typeArray(int index){switch(absKind(index)){case 7:return 0xA83C
 static uint32_t typePointer(int index){uint32_t a=typeArray(index),v=get<uint32_t>(a+4);int count=get<int>(a+16,-1),i=typeIndex(index);return a&&v>=0x10000&&count>0&&count<=4096&&i<count?get<uint32_t>(v+i*4):0;}
 static uint32_t factoryOffset(int index,int tab){int kind=absKind(index);return kind==3?0x53AC:kind==16?0x53B0:kind==40?(get<uint8_t>(typePointer(index)+0xCCE)?0x53B8:0x53B4):(tab?0x53CC:0x53BC);}
 static constexpr uint32_t unitOffsets[]={0x53B0,0x53B4,0x53B8,0x53AC};
-struct UnitQueueBudget {uint32_t factory=0;int observed=0,pending=0,lastIssuedFrame=-1;};
-static UnitQueueBudget unitBudgets[4];static uint32_t unitBudgetMatch=0,unitBudgetHouse=0;
-static void resetUnitBudgets(){for(auto&lane:unitBudgets)lane={};unitBudgetMatch=unitBudgetHouse=0;}
+static int unitIssuedFrame[4]={-1,-1,-1,-1};static uint32_t unitBudgetMatch=0,unitBudgetHouse=0;
+static void resetUnitBudgets(){std::fill_n(unitIssuedFrame,4,-1);unitBudgetMatch=unitBudgetHouse=0;}
 static int unitLane(int index){uint32_t offset=factoryOffset(index,3);for(int i=0;i<4;++i)if(unitOffsets[i]==offset)return i;return -1;}
-static bool unitRoom(int lane){
+static bool readUnitProduction(int lane,uint32_t expected,construction::UnitProduction&out){
+ if(lane<0||lane>=4||expected<0x10000)return false;
+ const auto read=[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);};
+ const uint32_t slot=house+unitOffsets[lane];
+ uint32_t f=0;
+ if(!read(slot,&f,sizeof f))return false;
+ construction::UnitProduction observed{};
+ if(f){
+  uint32_t owner=0,product=0,items=0;
+  if(f<0x10000||!read(f+0x6C,&owner,4)||owner!=house||
+     !read(f+0x50,&observed.queued,4)||observed.queued<0||
+     !read(f+0x58,&product,4))return false;
+  if(observed.queued){
+   // Native DynamicVectorClass<TechnoTypeClass*> stores the reserved type, not
+   // an instantiated unit. Confirm the requested type, not another addition.
+   uint32_t entries[construction::UnitReservationCapacity]{};
+   if(observed.queued>construction::UnitReservationCapacity||
+      !read(f+0x44,&items,4)||items<0x10000||
+      !read(items,entries,size_t(observed.queued)*sizeof(uint32_t)))return false;
+   observed.matching=int(std::count(entries,entries+observed.queued,expected));
+  }
+  if(product&&(product<0x10000||!read(product+0x10,&observed.active,4)||!observed.active||
+     !read(product+(lane==0?0x6C0u:0x6C4u),&observed.activeType,4)||observed.activeType<0x10000))return false;
+  uint32_t afterProduct=0;int afterQueued=-1;
+  if(!read(f+0x58,&afterProduct,4)||afterProduct!=product||
+     !read(f+0x50,&afterQueued,4)||afterQueued!=observed.queued)return false;
+ }
+ uint32_t after=0;
+ if(!read(slot,&after,4)||after!=f)return false;
+ out=observed;return true;
+}
+static bool unitRoom(int lane,uint32_t expected,construction::UnitProduction&before){
  if(lane<0||lane>=4)return false;
  if(unitBudgetMatch!=commandMatch()||unitBudgetHouse!=house){resetUnitBudgets();unitBudgetMatch=commandMatch();unitBudgetHouse=house;}
- uint32_t f=0;if(!externalReader.readFresh(house+unitOffsets[lane],&f,4))return false;
- int occupancy=0;
- if(f){uint32_t owner=0,product=0,after=0;int queued=-1;
-  if(f<0x10000||!externalReader.readFresh(f+0x6C,&owner,4)||owner!=house||
-     !externalReader.readFresh(f+0x50,&queued,4)||queued<0||queued>100000||
-     !externalReader.readFresh(f+0x58,&product,4)||
-     !externalReader.readFresh(house+unitOffsets[lane],&after,4)||after!=f)return false;
-  occupancy=queued+(product?1:0);
- }
- auto&budget=unitBudgets[lane];uint32_t previousFactory=budget.factory;bool replaced=previousFactory!=f;
- if(replaced)budget.factory=f;
- // ACK means the original event was appended, not that the next engine
- // frame has already moved it into FactoryClass::QueuedObjects. Hold those
- // unobserved events against capacity until the native count catches up.
- if(!replaced||(!previousFactory&&f))budget.pending=std::max(0,budget.pending-std::max(0,occupancy-budget.observed));
- budget.observed=occupancy;
- int frame=get<int>(0xA8ED84,-1);
- return frame>=0&&frame!=budget.lastIssuedFrame&&occupancy+budget.pending<construction::UnitCapacity;
+ const int frame=get<int>(0xA8ED84,-1);
+ if(frame<0||frame==unitIssuedFrame[lane])return false;
+ return readUnitProduction(lane,expected,before)&&frame==get<int>(0xA8ED84,-1)&&before.occupancy()<construction::UnitCapacity;
 }
 static uint32_t factory(int tab){return get<uint32_t>(house+(tab?0x53CC:0x53BC));}
 static uint32_t product(int tab){uint32_t f=factory(tab);return f>=0x10000&&get<uint32_t>(f+0x6C)==house?get<uint32_t>(f+0x58):0;}
-static bool nativeCameo(int index,int tab){uint32_t strip=0x87F7E8+0x1544+tab*3988;int n=get<int>(strip+84,-1);if(n<0||n>75)return false;for(int i=0;i<n;++i)if(get<int>(strip+88+i*52)==typeIndex(index)&&get<int>(strip+92+i*52)==absKind(index))return true;return false;}
+static bool readNativeCameo(int index,int tab,bool&present){
+ const uint32_t strip=0x87F7E8+0x1544+tab*3988;
+ int count=-1,cameos[75*13]{};
+ if(!externalReader.readFresh(strip+84,&count,4)||count<0||count>75||
+    (count&&!externalReader.readFresh(strip+88,cameos,size_t(count)*52)))return false;
+ present=false;
+ for(int i=0;i<count;++i)if(cameos[i*13]==typeIndex(index)&&cameos[i*13+1]==absKind(index)){present=true;break;}
+ return true;
+}
+static bool nativeCameo(int index,int tab){bool present=false;return readNativeCameo(index,tab,present)&&present;}
 static bool factoryState(int tab,uint32_t&f,uint32_t&p){
  f=p=0;if(!externalReader.readFresh(house+(tab?0x53CC:0x53BC),&f,4))return false;if(!f)return true;
  if(f<0x10000)return false;uint32_t owner=0;
@@ -61,33 +89,61 @@ static bool factoryState(int tab,uint32_t&f,uint32_t&p){
  return externalReader.readFresh(f+0x6C,&owner,4)&&owner==house&&externalReader.readFresh(f+0x58,&p,4)&&
   externalReader.readFresh(house+(tab?0x53CC:0x53BC),&after,4)&&after==f&&externalReader.readFresh(f+0x58,&productAfter,4)&&productAfter==p;
 }
+static worldframe::Token observeProductionDisplay(bool&buildingsReady){
+ const uint32_t match=commandMatch();
+ if(productionMatch!=match||productionHouse!=house){
+  current[0]=current[1]=currentID[0]=currentID[1]=0;
+  productionMatch=match;productionHouse=house;
+ }
+ externalReader.setWorldDemand(worldframe::Resources);
+ external::WorldFrameScope source(externalReader,match);
+ if(!source||externalReader.worldFrameToken()->key.house!=house)return {};
+ const auto production=externalReader.worldFrameToken();
+ const auto read=[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);};
+ uint32_t products[2]{},identities[2]{};
+ for(int tab=0;tab<2;++tab){
+  uint32_t f=0,owner=0;
+  if(!read(house+(tab?0x53CC:0x53BC),&f,4))return production;
+  if(!f)continue;
+  if(f<0x10000||!read(f+0x6C,&owner,4)||owner!=house||!read(f+0x58,&products[tab],4))return production;
+  const uint32_t p=products[tab];
+  if(p&&(p<0x10000||!read(p+0x10,&identities[tab],4)||!identities[tab]))return production;
+ }
+ if(!source.complete())return production;
+ std::copy_n(products,2,current);
+ std::copy_n(identities,2,currentID);
+ buildingsReady=true;return production;
+}
 static void queueLog(int tab,const wchar_t*reason){const auto&b=books[tab];critical(L"Construction queue: "+std::wstring(reason)+L" tab="+std::to_wstring(tab)+L" match="+std::to_wstring(b.match)+L" parent="+std::to_wstring(b.id)+L" stage="+std::to_wstring(b.stage)+L" head="+std::to_wstring(b.head())+L" count="+std::to_wstring(b.items.size()));}
 static bool placed(uint32_t p){return !get<uint8_t>(p+0x81,1)&&get<uint8_t>(p+0x90)&&get<uint8_t>(p+0x74);}
-static void hide(){publishReservationPolicy({});geometryReady=false;nativeFrame={};nativeAt=0;nativeDisplay.clear();resetPaint();if(window)ShowWindow(window,SW_HIDE);}
+static void hide(){publishReservationPolicy({});geometryReady=panelObservationReady=false;panelObservedAt=0;nativeFrame={};nativeAt=0;nativeDisplay.clear();resetPaint();if(window)ShowWindow(window,SW_HIDE);}
+static void suspendPanelObservation(){
+ publishReservationPolicy({});panelObservationReady=false;
+ if(panelObservedAt&&uint32_t(GetTickCount()-panelObservedAt)>=550)hide();
+}
 static void cancel(int tab){auto&b=books[tab];for(int i=0;i<commandQueue.size;)if((commandQueue.slots[i].command==ProduceReserved||commandQueue.slots[i].command==ProduceDeferred)&&commandQueue.slots[i].token==b.token)commandQueue.discard(i);else ++i;b={};}
-static void reset(){for(int tab=0;tab<4;++tab){cancel(tab);current[tab]=currentID[tab]=0;}resetUnitBudgets();choices.clear();activeTab=selectedTab=lastNativeTab=-1;refreshed=0;hide();}
+static void reset(){for(int tab=0;tab<4;++tab){cancel(tab);current[tab]=currentID[tab]=0;}resetUnitBudgets();choices.clear();choicesTab=-1;choicesIncomplete=false;
+ for(auto&count:nativeSidebarCount)count=-1;
+ activeTab=selectedTab=lastNativeTab=-1;refreshed=0;hide();}
 static int typeSlot(int index){for(int i=0;i<snap.typeCount;++i)if(snap.types[i].kind==absKind(index)&&snap.types[i].index==typeIndex(index))return i;return -1;}
 // A requested full-technology whitelist also protects a reservation while the
 // Runtime is installing/restoring that mode. Only Runtime authorizes production.
-static construction::Technology technologyRequested(int index){
- const int slot=typeSlot(index);
+static construction::Technology technologyRequested(int index,int knownSlot=-1){
+ const int slot=knownSlot>=0?knownSlot:typeSlot(index);
  return {techMode&&slot>=0&&slot<snap.typeCount&&techAllowed(snap.types[slot]),
   extra.techEnhance&&extra.techEnhanceImplementation==1,extra.techEnhanceCompareLevel,typeIndex(index)};
 }
 static std::wstring nameOf(int index){int slot=typeSlot(index);return slot>=0?std::wstring((const wchar_t*)snap.types[slot].name):L"未知类型";}
 static void result(int status,int count,uint32_t id,uint32_t token){for(int tab=0;tab<4;++tab){auto&b=books[tab];if(b.id!=id||b.token!=token||!token||b.stage!=1)continue;
- if(status>0&&count>0&&tab>=2){if(b.unitLane>=0&&b.unitLane<4&&unitBudgetMatch==b.match&&unitBudgetHouse==b.house){
-   ++unitBudgets[b.unitLane].pending;unitBudgets[b.unitLane].lastIssuedFrame=get<int>(0xA8ED84,-1);
-  }
-  b.consume(0,0);if(b.items.empty())cancel(tab);else{b.streaming=true;b.retry=GetTickCount();}queueLog(tab,L"accepted-unit-production");}
- else if(status>0&&count>0){b.stage=2;b.sent=GetTickCount();queueLog(tab,L"accepted-awaiting-product");}
+ if(status>0&&count>0){b.stage=2;b.sent=GetTickCount();
+  queueLog(tab,tab>=2?L"accepted-awaiting-unit-factory":L"accepted-awaiting-product");}
  else if(status==-9){b.stage=0;b.streaming=false;b.retry=GetTickCount()+1000;if(b.attempts==1)queueLog(tab,L"waiting-native-prerequisite-or-factory");}
  else if((status==-6||status==-7||status==-3)&&b.attempts<3){b.stage=0;b.retry=GetTickCount()+250;}
  else{queueLog(tab,L"submission-rejected");cancel(tab);notify(L"预定未提交，已取消后续预定；原版生产不受影响。");}break;
 }}
 template<class C>static bool loadForecast(C&catalogue){
  std::vector<int> building;
- for(int tab=0;tab<2;++tab){uint32_t p=current[tab];if(p&&!placed(p)){int i=get<int>(get<uint32_t>(p+0x520)+0xDF8,-1);if(i>=0)building.push_back(i);}}
+ for(int tab=0;tab<2;++tab){uint32_t p=product(tab);if(p&&!placed(p)){int i=get<int>(get<uint32_t>(p+0x520)+0xDF8,-1);if(i>=0)building.push_back(i);}}
  if(!catalogue.load(house,building))return false;
  // FIFO prerequisites may cross building/defense tabs; only extend reachable
  // chains. Never count a blocked reservation as its own prerequisite.
@@ -98,27 +154,67 @@ template<class C>static bool loadForecast(C&catalogue){
  }return true;
 }
 static void collectChoices(){
- if(activeTab<0||activeTab>3){choices.clear();return;}
- externalReader.setWorldDemand(worldframe::Base);
+ if(choicesMatch!=commandMatch()||choicesHouse!=house||choicesTab!=activeTab){choices.clear();choicesTab=-1;}
+ choicesIncomplete=true;
+ if(activeTab<0||activeTab>3)return;
+ externalReader.setWorldDemand(worldframe::Resources);
  external::WorldFrameScope source(externalReader,commandMatch());if(!source)return;
+ if(externalReader.worldFrameToken()->key.house!=house)return;
+ auto read=[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);};
+ // Read the sidebar first so a forecast miss can still retire duplicate icons.
+ uint32_t strip=0x87F7E8+0x1544+activeTab*3988;int count=-1,cameos[75*13]{};
+ const bool nativeReady=read(strip+84,&count,4)&&count>=0&&count<=75&&(!count||read(strip+88,cameos,size_t(count)*52));
+ if(!nativeReady)return;
+ // Index native cameos once; repeated O(typeCount * 75) lookups made each
+ // forecast redraw more expensive than the sealed catalogue traversal.
+ // Fixed 75-slot array avoids heap work during 32ms incomplete-page retries.
+ std::array<uint64_t,75> nativeKeys{};
+ auto nativeKey=[](int kind,int index){return (uint64_t(uint32_t(kind))<<32)|uint32_t(index);};
+ for(int i=0;i<count;++i)nativeKeys[i]=nativeKey(cameos[i*13+1],cameos[i*13]);
+ std::sort(nativeKeys.begin(),nativeKeys.begin()+count);
+ auto nativeHere=[&](int kind,int index){
+  return std::binary_search(nativeKeys.begin(),nativeKeys.begin()+count,nativeKey(kind,index));
+ };
+ if(activeTab>=2&&!extra.constructionShowNativeUnits){
+  // Never suppress a user's queued reservation, even after its native cameo appears.
+  const auto&book=books[activeTab];
+  choices.erase(std::remove_if(choices.begin(),choices.end(),[&](const Choice&c){
+   return nativeHere(absKind(c.index),typeIndex(c.index))&&
+    std::find(book.items.begin(),book.items.end(),c.index)==book.items.end();
+  }),choices.end());
+ }
  auto previous=std::move(choices);choices.clear();
- auto read=[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);};construction::Catalogue<decltype(read)> catalogue(read);
- auto uiRead=[](uint32_t at,void*out,size_t n){return externalReader.readLive(at,out,n);};
- bool previewReady=loadForecast(catalogue);auto&b=books[activeTab];
- uint32_t strip=0x87F7E8+0x1544+activeTab*3988;int count=-1,after=-1,cameos[75*13]{};
- bool nativeReady=uiRead(strip+84,&count,4)&&count>=0&&count<=75&&(!count||uiRead(strip+88,cameos,size_t(count)*52))&&uiRead(strip+84,&after,4)&&after==count;
- if(!nativeReady){choices=std::move(previous);return;}
- auto nativeHere=[&](int kind,int index){for(int i=0;i<count;++i)if(cameos[i*13]==index&&cameos[i*13+1]==kind)return true;return false;};
+ construction::Catalogue<decltype(read)> catalogue(read,true);
+ bool forecastAttempted=false,previewReady=false;auto&b=books[activeTab];
+ const bool busyBuilding=activeTab<2&&product(activeTab)&&get<int>(factory(activeTab)+0x24)==54;
  for(int slot=0;slot<snap.typeCount;++slot){const auto&t=snap.types[slot];
   if((activeTab<2&&t.kind!=7)||(activeTab==2&&t.kind!=16)||(activeTab==3&&t.kind!=3&&t.kind!=40))continue;
   int index=encode(t.kind,t.index);uint32_t type=typePointer(index);if(type<0x10000)continue;
   int tab=t.kind==7?(get<int>(type+0xE08,-1)==5?1:0):t.kind==16?2:(t.kind==40||t.kind==3)?3:-1;
-  if(tab!=activeTab)continue;bool native=nativeHere(t.kind,t.index);
-  bool queued=std::find(b.items.begin(),b.items.end(),index)!=b.items.end();
-  bool future=previewReady&&catalogue.possible(type,t.kind,t.naval!=0,true,technologyRequested(index))&&!catalogue.possible(type,t.kind,t.naval!=0,false,technologyRequested(index));
-  if(queued||(!native&&future)||(native&&(tab>=2||(current[tab]&&get<int>(factory(tab)+0x24)==54))))choices.push_back({slot,index,tab,type,!native});
+  if(tab!=activeTab)continue;
+  const bool native=nativeHere(t.kind,t.index);
+  const bool queued=std::find(b.items.begin(),b.items.end(),index)!=b.items.end();
+  bool future=false;
+  if(!native&&!queued){
+   if(!forecastAttempted){previewReady=loadForecast(catalogue);forecastAttempted=true;}
+   const auto tech=technologyRequested(index,slot);
+   future=previewReady&&catalogue.possible(type,t.kind,t.naval!=0,true,tech)&&
+    !catalogue.possible(type,t.kind,t.naval!=0,false,tech);
+  }
+  if(construction::showReservationChoice(tab,native,queued,future,busyBuilding,extra.constructionShowNativeUnits))
+   choices.push_back({slot,index,tab,type,!native});
  }
- if(!source.complete())choices=std::move(previous);
+ if(!source.complete()||(forecastAttempted&&!previewReady)){choices=std::move(previous);return;}
+ // Preserve the engine's Cameo order, not the type catalogue order. Future
+ // choices have no native rank yet; keep their stable catalogue order after
+ // the known native entries. Never reorder the actual reservation FIFO.
+ auto nativeRank=[&](const Choice&c){
+  for(int i=0;i<count;++i)
+   if(cameos[i*13]==typeIndex(c.index)&&cameos[i*13+1]==absKind(c.index))return i;
+  return count;
+ };
+ std::stable_sort(choices.begin(),choices.end(),[&](const Choice&a,const Choice&b){return nativeRank(a)<nativeRank(b);});
+ choicesTab=activeTab;choicesMatch=commandMatch();choicesHouse=house;choicesIncomplete=false;
 }
 static void resizePanel(){
  if(!window||!geometryReady||!paintReady)return;POINT origin{};RECT previous{};
@@ -167,16 +263,21 @@ static bool readNative(){nativeAt=GetTickCount();return construction::readNative
 // be recalled; retain that head until its product is observed, clear the tail.
 static void removeItem(int tab,int item,bool all=false){
  if(!usable()||tab<0||tab>3)return;auto&b=books[tab];if(b.items.empty()||item<0||item>=int(b.items.size()))return;
- const size_t before=b.items.size();bool locked=false;if(b.stage){locked=true;for(int i=0;i<commandQueue.size;++i)if((commandQueue.slots[i].command==ProduceReserved||commandQueue.slots[i].command==ProduceDeferred)&&commandQueue.slots[i].token==b.token)locked=false;}
+ const size_t before=b.items.size();bool locked=false;if(b.stage&&!b.confirmationWarned){locked=true;for(int i=0;i<commandQueue.size;++i)if((commandQueue.slots[i].command==ProduceReserved||commandQueue.slots[i].command==ProduceDeferred)&&commandQueue.slots[i].token==b.token)locked=false;}
  if(all){if(locked)b.items.resize(1);else cancel(tab);}
  else if(item==0&&locked){notify(L"这一项已进入原版提交，待生产确认后可在原生侧栏取消。");return;}
- else if(item==0&&b.stage){for(int i=0;i<commandQueue.size;)if((commandQueue.slots[i].command==ProduceReserved||commandQueue.slots[i].command==ProduceDeferred)&&commandQueue.slots[i].token==b.token)commandQueue.discard(i);else ++i;b.stage=b.attempts=0;b.unitLane=-1;b.token=b.sent=b.retry=0;b.items.erase(b.items.begin());if(b.items.empty())cancel(tab);}
+ else if(item==0&&b.stage){for(int i=0;i<commandQueue.size;)if((commandQueue.slots[i].command==ProduceReserved||commandQueue.slots[i].command==ProduceDeferred)&&commandQueue.slots[i].token==b.token)commandQueue.discard(i);else ++i;b.consume(b.source,b.id);if(b.items.empty())cancel(tab);}
  else{b.items.erase(b.items.begin()+item);if(b.items.empty())cancel(tab);}
  if(b.items.size()<before)requestReservationSound();
  queueLog(tab,all?L"user-cleared-reservations":L"user-canceled-reservation");refreshChoices();requestPaint();
 
 }
-static void removeTop(bool all=false){if(activeTab>=0&&activeTab<4)removeItem(activeTab,int(books[activeTab].items.size())-1,all);}
+static void removeVisibleRow(int tab,int row,bool all=false){
+ if(tab<0||tab>=4||row<0||row>=construction::VisibleCapacity)return;
+ const auto&b=books[tab];const int index=b.visibleStart()+row;
+ if(index>=int(b.items.size()))return;
+ removeItem(tab,index,all);
+}
 static bool nativePointer(const gameinput::PointerPress&e){
  if(!usable()||e.match!=commandMatch()||uint32_t(GetTickCount()-e.tick)>100)return false;
  RECT client{};if(!GetClientRect(game,&client)||client.right!=e.width||client.bottom!=e.height||e.width<1||e.height<1||!readNative())return false;
@@ -204,19 +305,64 @@ static std::vector<construction::NativeBadge> nativeBadges(){
   if(mask)out.push_back({c.x,c.y+c.h-16,c.w,16,mask});}
  return out;
 }
+static void validatePendingForecast(uint32_t now){
+ if(!usable())return;
+ std::array<bool,4> pending{},possible{},needsForecast{};
+ for(int tab=0;tab<4;++tab){
+  auto&b=books[tab];if(b.items.empty()||b.stage||b.source)continue;
+  pending[tab]=true;
+ }
+ if(std::none_of(pending.begin(),pending.end(),[](bool item){return item;}))return;
+ externalReader.setWorldDemand(worldframe::Resources);
+ external::WorldFrameScope source(externalReader,commandMatch());if(!source)return;
+ if(externalReader.worldFrameToken()->key.house!=house)return;
+ const uint32_t observedAt=externalReader.worldFrameToken()->key.tick;
+ if(uint32_t(now-observedAt)>500)return;
+ auto read=[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);};
+ for(int tab=0;tab<4;++tab)if(pending[tab]){
+  if(!readNativeCameo(books[tab].head(),tab,possible[tab]))return;
+  needsForecast[tab]=!possible[tab];
+ }
+ if(!source.complete())return;
+ for(int tab=0;tab<4;++tab)if(possible[tab])books[tab].missing=0;
+ if(std::none_of(needsForecast.begin(),needsForecast.end(),[](bool item){return item;}))return;
+ construction::Catalogue<decltype(read)> forecast(read,true);
+ if(!loadForecast(forecast))return;
+ for(int tab=0;tab<4;++tab)if(needsForecast[tab]){
+  const int head=books[tab].head(),slot=typeSlot(head);const uint32_t type=typePointer(head);
+  possible[tab]=slot>=0&&type>=0x10000&&
+   forecast.possible(type,absKind(head),get<uint8_t>(type+0xCCE)!=0,true,technologyRequested(head,slot));
+ }
+ if(!source.complete())return;
+ for(int tab=0;tab<4;++tab)if(needsForecast[tab]){
+  auto&b=books[tab];
+  if(possible[tab])b.missing=0;
+  else if(!b.missing)b.missing=observedAt;
+  else if(int32_t(observedAt-b.missing)>=500){queueLog(tab,L"future-prerequisite-canceled");cancel(tab);notify(L"前置科技已取消或失效，对应预定已取消。");}
+ }
+}
 static external::ReadSession paintReader;static external::cameraassets::Context<external::ReadSession> paintAssets(paintReader);
 static bool loadPanelAsset(const char*n,std::vector<uint8_t>&b){return paintAssets.cameo(n,b);}
-struct PaintRequest {uint32_t pid,match,tick,house;int activeTab,scroll,hoverChoice,hoverQueue,width,height;construction::Layout layout;construction::Book book;std::vector<Choice> choices;std::map<int,assist::Type> types;std::map<int,uint32_t> pointers;LOGFONTW font{};std::vector<uint8_t> visual,input;worldframe::Token sourceFrame;};
+struct PaintRequest {uint32_t pid,match,tick,house;int activeTab,scroll,hoverChoice,hoverQueue,width,height;construction::Layout layout;construction::Book book;std::vector<Choice> choices;std::map<int,assist::Type> types;std::map<int,uint32_t> pointers;LOGFONTW font{};std::vector<uint8_t> visual,input;};
 struct Painted {PaintRequest request;std::vector<uint32_t> pixels;bool incomplete=false;};
 struct PanelPainter {
  const PaintRequest&request;construction::Layout layout;external::ReadSession&externalReader;external::cameraassets::Context<external::ReadSession>&assets;bool&incomplete;
 RECT rect(int x,int y,int r,int bottom){return {layout.x(x),layout.pointY(y),layout.x(r),layout.pointY(bottom)};}
 void paintIcon(HDC dc,int index,int x,int y,bool gray){
  auto found=request.types.find(index);if(found==request.types.end())return;const auto&t=found->second;
- uint32_t ptr=request.pointers.at(index);
- um::Type type{};type.category=t.kind==7?3:t.kind==16?1:t.kind==40?2:0;memcpy(type.id,t.id,24);type.id[23]=0;if(ptr>=0x10000)externalReader.readLive(ptr+1750,type.cameo,24);type.cameo[24]=0;type.ptr=ptr;assets.resolveCameo(type);
- static thread_local um::Snapshot palette{};palette.paletteReady=0;bool ready=icons.restore(type,palette);
- if(!ready&&ptr>=0x10000){static thread_local uint8_t buffer[32+256*1024];auto read=[&](uint32_t at,void*out,size_t size){return externalReader.readLive(at,out,size);};auto resolve=[](uint32_t){return 0u;};if(um::readCameo(read,resolve,type,buffer,sizeof buffer,loadPanelAsset)&&um::readCameoPalette(read,palette,loadPanelAsset)){ready=true;icons.remember(type,palette);}}
+ const auto choice=std::find_if(request.choices.begin(),request.choices.end(),[&](const Choice&c){return c.index==index;});
+ const bool forecast=choice==request.choices.end()||choice->future;
+ um::Type type{};
+ type.category=t.kind==16?0:t.kind==40?1:t.kind==3?2:3;
+ type.ptr=request.pointers.at(index);
+ memcpy(type.id,t.id,sizeof type.id);type.id[sizeof type.id-1]=0;
+ auto read=[&](uint32_t at,void*out,size_t size){return externalReader.readLive(at,out,size);};
+ if(type.ptr>=0x10000&&!read(type.ptr+1750,type.cameo,24))type.cameo[0]=0;
+ static thread_local um::Snapshot palette{};
+ static thread_local uint8_t buffer[32+256*1024];
+ palette.paletteReady=0;
+ const bool ready=um::readCameoWithMetadata(read,[&](um::Type& candidate){assets.resolveCameo(candidate,forecast);},
+  icons,type,palette,buffer,sizeof buffer,loadPanelAsset);
  RECT icon=rect(x,y,x+60,y+48);
  if(ready){uint32_t pixels[60*48];for(int i=0;i<60*48;++i){uint32_t color=palette.palette[type.icon[i]];if(gray){unsigned value=(((color>>16)&255)*3+((color>>8)&255)*6+(color&255))/10;color=(value<<16)|(value<<8)|value;}pixels[i]=color&0xFFFFFF;}
   BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=60;info.bmiHeader.biHeight=-48;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
@@ -232,8 +378,11 @@ void panelBox(HDC dc,RECT r,COLORREF fill,COLORREF edge,int radius=4){
 };
 static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest&request)->std::shared_ptr<const Painted>{
  if(!paintReader.open(request.pid))return {};paintReader.begin();paintAssets.identity(request.pid,request.match);
- if(!request.sourceFrame)return {};paintReader.setWorldDemand(worldframe::Resources);
- external::WorldFrameScope source(paintReader,request.match,request.sourceFrame);if(!source)return {};
+ // This worker paints only immutable Host-selected choices, names and icon
+ // assets. It never authorizes production. A missing WorldFrame must not
+ // block painting newly available technology or a changed reservation FIFO.
+ uint32_t observedHouse=0;
+ if(!paintReader.readLive(0xA83D4C,&observedHouse,4)||observedHouse!=request.house)return {};
  int width=request.width,height=request.height;if(width<1||height<1||uint64_t(width)*height>4*1024*1024)return {};
  auto out=std::make_shared<Painted>();out->request=request;out->pixels.resize(size_t(width)*height);
  BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
@@ -279,7 +428,10 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
    if((activeTab>=2||occurrences>construction::VisibleCapacity)&&occurrences)numbers=L"×"+std::to_wstring(occurrences);
    if(!numbers.empty()){RECT badge=painter.rect(x,y+30,x+60,y+48);HBRUSH tag=CreateSolidBrush(RGB(77,88,55));FillRect(dc,&badge,tag);DeleteObject(tag);SetTextColor(dc,RGB(228,238,185));DrawTextW(dc,numbers.c_str(),-1,&badge,DT_CENTER|DT_VCENTER|DT_SINGLELINE);}
   }SelectObject(dc,previous);const bool ready=GdiFlush()!=FALSE;
- if(ready)memcpy(out->pixels.data(),bits,out->pixels.size()*4);SelectObject(dc,old);DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);return ready&&source.complete()?out:std::shared_ptr<const Painted>{};
+ if(ready)memcpy(out->pixels.data(),bits,out->pixels.size()*4);SelectObject(dc,old);DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);
+ uint32_t finishedHouse=0;
+ return ready&&paintReader.readLive(0xA83D4C,&finishedHouse,4)&&finishedHouse==request.house?
+  out:std::shared_ptr<const Painted>{};
 });
 // A complete frame and its matching geometry are promoted together. Pending
 // worker results never clear the visible HWND, and no active hit test can use
@@ -295,7 +447,10 @@ static void resetPaint(){
 static PaintRequest capturePaint(){
  PaintRequest request{pid,commandMatch(),GetTickCount(),house,activeTab,scroll,hoverChoice,hoverQueue,layout.width(),layout.height(),layout,books[activeTab],choices,{},{},{},{},{}};
  GetObjectW(panelFont?panelFont:font,sizeof request.font,&request.font);
- auto add=[&](int index){int slot=typeSlot(index);if(slot>=0){request.types[index]=snap.types[slot];request.pointers[index]=typePointer(index);}};
+ auto add=[&](int index){int slot=typeSlot(index);if(slot>=0){
+  const auto choice=std::find_if(choices.begin(),choices.end(),[&](const Choice&c){return c.index==index;});
+  request.types[index]=snap.types[slot];request.pointers[index]=choice!=choices.end()?choice->type:0;
+ }};
  for(int i=request.book.visibleStart();i<int(request.book.items.size());++i)add(request.book.items[i]);
  for(int n=scroll;n<int(choices.size())&&n<scroll+layout.rows*2;++n)add(choices[n].index);
  auto bytes=[&](const void*at,size_t n){const auto*b=static_cast<const uint8_t*>(at);request.input.insert(request.input.end(),b,b+n);};
@@ -310,10 +465,16 @@ static PaintRequest capturePaint(){
 }
 static void requestPaint(){
  if(!geometryReady||!window||activeTab<0||activeTab>3||!constructionDisplayFresh())return;
- std::shared_ptr<PaintRequest> request;
- {externalReader.setWorldDemand(worldframe::Base);external::WorldFrameScope source(externalReader,commandMatch());if(!source)return;
-  request=std::make_shared<PaintRequest>(capturePaint());request->sourceFrame=externalReader.worldFrameToken();if(!source.complete())return;}
  if((paintedFrame&&!samePaintWorld(paintedFrame->request))||(requestedPaint&&!samePaintWorld(*requestedPaint))){resetPaint();ShowWindow(window,SW_HIDE);}
+ if(choicesTab!=activeTab||choicesMatch!=commandMatch()||choicesHouse!=house)return;
+ // Read-only panel composition can proceed from the already verified Host
+ // choices even while an unrelated command snapshot is being rebuilt.
+ // Verify the live house on both sides; the UI publication also checks match.
+ uint32_t owner=0,ownerAfter=0;
+ if(!externalReader.readLive(0xA83D4C,&owner,4)||owner!=house)return;
+ auto request=std::make_shared<PaintRequest>(capturePaint());
+ if(!externalReader.readLive(0xA83D4C,&ownerAfter,4)||ownerAfter!=owner||
+    request->pid!=pid||request->match!=commandMatch()||request->house!=house)return;
  if(requestedPaint&&samePaintWorld(*requestedPaint)&&requestedPaint->visual==request->visual){
   // Failed/missing icons retry without making the ordinary stable panel a
   // permanent 10Hz raster job. A failed worker gets the same bounded retry.
@@ -323,7 +484,8 @@ static void requestPaint(){
  requestedAt=request->tick;requestedPaint=request;paintWorker.submit(*request);
 }
 static bool panelInputReady(){
- RECT client{};return paintReady&&paintedFrame&&requestedPaint&&samePaintWorld(paintedFrame->request)&&
+ RECT client{};return panelObservationReady&&constructionDisplayFresh()&&paintReady&&paintedFrame&&requestedPaint&&choicesTab==activeTab&&
+  paintedFrame->request.activeTab==activeTab&&requestedPaint->activeTab==activeTab&&samePaintWorld(paintedFrame->request)&&
   paintedFrame->request.input==requestedPaint->input&&GetClientRect(window,&client)&&
   client.right-client.left==paintedFrame->request.width&&client.bottom-client.top==paintedFrame->request.height;
 }
@@ -331,7 +493,7 @@ static void pumpPaint(){
  if(!geometryReady||!window||!requestedPaint||!constructionDisplayFresh())return;
  if(paintRetryAt&&int32_t(GetTickCount()-paintRetryAt)>=0){paintRetryAt=0;InvalidateRect(window,nullptr,FALSE);}
  auto completed=paintWorker.get();
- if(!completed||completed==paintedFrame||!samePaintWorld(completed->request)||completed->request.input!=requestedPaint->input||
+ if(!completed||completed==paintedFrame||completed->request.activeTab!=activeTab||!samePaintWorld(completed->request)||completed->request.input!=requestedPaint->input||
     completed->request.width<1||completed->request.height<1||completed->pixels.size()!=size_t(completed->request.width)*completed->request.height)return;
  HDC target=GetDC(window);if(!target)return;
  HDC next=panelSpare.acquire(target,completed->request.width,completed->request.height);
@@ -351,10 +513,14 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
  }
  if(msg==WM_MOUSELEAVE){hoverChoice=hoverQueue=-1;requestPaint();return 0;}
  if(msg==WM_MOUSEWHEEL){if(!geometryReady||!panelInputReady())return 0;int delta=short(HIWORD(wp)),maximum=std::max(0,(int(choices.size())+1)/2-layout.rows)*2;scroll=std::clamp(scroll+(delta<0?2:-2),0,maximum);requestPaint();return 0;}
- if(msg==WM_LBUTTONUP||msg==WM_RBUTTONUP){if(!geometryReady||!panelInputReady()||!usable())return 0;int x=short(LOWORD(lp)),y=short(HIWORD(lp));
-  if(msg==WM_LBUTTONUP&&y>=0&&y<layout.pointY(24)&&x>=0&&x<layout.width()){
-   selectedTab=std::min(3,int(int64_t(x)*4/layout.width()));activeTab=selectedTab;scroll=0;refreshChoices();requestPaint();return 0;}
-  if(msg==WM_RBUTTONUP){if(activeTab<0||activeTab>3)return 0;bool all=(wp&MK_SHIFT)!=0;int slot=layout.queueAt(x,y,int(books[activeTab].items.size()));if(slot>=0)removeTop(all);else{int n=layout.choiceAt(x,y,scroll,int(choices.size()));if(n>=0){auto&items=books[activeTab].items;for(int i=int(items.size())-1;i>=0;--i)if(items[i]==choices[n].index){removeItem(activeTab,i,all);break;}}}}
+ if(msg==WM_LBUTTONUP||msg==WM_RBUTTONUP){if(!geometryReady||!panelObservationReady||!usable())return 0;int x=short(LOWORD(lp)),y=short(HIWORD(lp));
+  if(msg==WM_LBUTTONUP&&paintReady&&paintedFrame&&samePaintWorld(paintedFrame->request)&&
+     y>=0&&y<paintedLayout.pointY(24)&&x>=0&&x<paintedLayout.width()){
+   selectedTab=std::min(3,int(int64_t(x)*4/paintedLayout.width()));activeTab=selectedTab;scroll=0;hoverChoice=hoverQueue=-1;
+   refreshed=0;publishReservationPolicy({});return 0;
+  }
+  if(!panelInputReady())return 0;
+  if(msg==WM_RBUTTONUP){if(activeTab<0||activeTab>3)return 0;bool all=(wp&MK_SHIFT)!=0;int slot=paintedLayout.queueAt(x,y,int(paintedFrame->request.book.items.size()));if(slot>=0){const auto&shown=paintedFrame->request.book;const auto&live=books[activeTab];if(shown.items==live.items&&shown.stage==live.stage&&shown.token==live.token)removeVisibleRow(activeTab,slot,all);}else{int n=layout.choiceAt(x,y,scroll,int(choices.size()));if(n>=0){auto&items=books[activeTab].items;for(int i=int(items.size())-1;i>=0;--i)if(items[i]==choices[n].index){removeItem(activeTab,i,all);break;}}}}
   else reserve(layout.choiceAt(x,y,scroll,int(choices.size())));return 0;
  }
  if(msg==WM_PAINT){PAINTSTRUCT ps{};HDC target=BeginPaint(w,&ps);
@@ -364,90 +530,125 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
  return DefWindowProcW(w,msg,wp,lp);
 }
 static void service(){
- if(extra.constructionQueue&&geometryReady&&!constructionDisplayFresh())publishReservationPolicy({});
+ if(extra.constructionQueue&&geometryReady&&!constructionDisplayFresh())suspendPanelObservation();
  pumpPaint();
  // Observe every service tick, before the slower catalogue refresh. Native
  // unavailable tabs may ignore the key, but the reservation tab still follows.
  static bool previous[4]{};uint8_t keys[256]{};nativekeyhost::down(keys);int requested=-1;
  const auto&bindings=nativekeyhost::current();
  for(int tab=0;tab<4;++tab){bool down=bindings.held(nativekeys::Command(tab),keys);if(extra.constructionQueue&&usable()&&down&&!previous[tab])requested=tab;previous[tab]=down;}
- if(requested>=0){selectedTab=requested;activeTab=requested;lastNativeTab=get<int>(0x87F7E8+0x539C,-1);scroll=0;refreshed=0;}
+ const int nativeTab=displayReady()?get<int>(0x87F7E8+0x539C,-1):-1;
+ if(nativeTab>=0&&nativeTab<4&&nativeTab!=lastNativeTab){lastNativeTab=nativeTab;selectedTab=-1;refreshed=0;}
+ if(requested>=0){selectedTab=requested;activeTab=requested;scroll=0;refreshed=0;}
+ const int watchTab=selectedTab>=0?selectedTab:nativeTab;
+ if(geometryReady&&watchTab>=0&&watchTab<4){
+  const int count=get<int>(0x87F7E8+0x1544+watchTab*3988+84,-1);
+  if(count>=0&&count<=75&&nativeSidebarCount[watchTab]!=count){nativeSidebarCount[watchTab]=count;refreshed=0;}
+ }
  consumeNativeClick();uint32_t now=GetTickCount();bool streaming=false;
- for(int tab=2;tab<4;++tab){const auto&b=books[tab];if(b.streaming&&!b.items.empty()&&!b.stage&&int32_t(now-b.retry)>=0)streaming=true;}
- if(refreshed&&uint32_t(now-refreshed)<100&&!streaming)return;refreshed=now;
+ for(int tab=2;tab<4;++tab){const auto&b=books[tab];if(!b.items.empty()&&((b.streaming&&!b.stage&&int32_t(now-b.retry)>=0)||(b.stage==2&&!b.confirmationWarned)))streaming=true;}
+ if(refreshed&&uint32_t(now-refreshed)<(choicesIncomplete?32u:100u)&&!streaming)return;refreshed=now;
  if(!extra.constructionQueue){reset();return;}if(!displayReady()){hide();return;}
- if(!constructionDisplayFresh()||snap.renderStatus!=1){publishReservationPolicy({});return;}
- house=get<uint32_t>(0xA83D4C);if(house<0x10000){hide();return;}
+ if(!constructionDisplayFresh()||snap.renderStatus!=1){suspendPanelObservation();return;}
+ uint32_t observedHouse=0;
+ if(!externalReader.readFresh(0xA83D4C,&observedHouse,4)||observedHouse<0x10000){suspendPanelObservation();return;}
+ house=observedHouse;
  if(lastPID!=pid){reset();lastPID=pid;wchar_t image[32768]{};DWORD length=32768;if(externalReader.imagePath(image,&length))icons.open(image,std::filesystem::path(root)/L"cache"/L"icons");}
+ bool buildingsReady=false;const auto production=observeProductionDisplay(buildingsReady);
  for(int tab=0;tab<4;++tab){auto&b=books[tab];
   if(!b.items.empty()&&(b.match!=commandMatch()||b.house!=house)){queueLog(tab,L"match-or-owner-changed");cancel(tab);}
-  uint32_t f=0,p=0;
-  if(tab<2){if(!factoryState(tab,f,p))continue;}
-  else if(!b.items.empty()){f=get<uint32_t>(house+factoryOffset(b.head(),tab));if(f>=0x10000&&get<uint32_t>(f+0x6C)==house)p=get<uint32_t>(f+0x58);}
-
-  uint32_t identity=0;if(p&&!externalReader.readFresh(p+0x10,&identity,4))continue;
-  current[tab]=p;currentID[tab]=identity;
   // Display follows read-only state. Command suspension closes input policy
   // and freezes submission/timeout handling without hiding the existing FIFO.
   if(b.items.empty()||!usable())continue;
-  if(tab<2&&current[tab]&&currentID[tab]!=b.id){int made=get<int>(get<uint32_t>(current[tab]+0x520)+0xDF8,-1);
-   if(b.stage==2&&made==b.head()){b.consume(current[tab],currentID[tab]);if(b.items.empty())cancel(tab);continue;}
+  if(tab>=2&&b.stage==2){
+   if(production&&int32_t(production->key.tick-b.sent)>=0){
+    construction::UnitProduction currentUnit{};
+    external::WorldFrameScope sample(externalReader,b.match,production);
+    if(sample&&readUnitProduction(b.unitLane,b.unitType,currentUnit)&&sample.complete()&&
+       currentUnit.confirms(b.unitType,b.unitBefore)){
+     queueLog(tab,L"observed-unit-production");
+     b.consume(0,0);if(b.items.empty())cancel(tab);else{b.streaming=true;b.retry=now;}
+     continue;
+    }
+   }
+   if(!b.confirmationWarned&&uint32_t(now-b.sent)>5000){
+    b.confirmationWarned=true;b.streaming=false;queueLog(tab,L"unit-factory-unconfirmed");
+    notify(L"原生工厂尚未确认本项预定。已保留队首并暂停后续提交，可右键移除此项。");
+   }
+   continue;
+  }
+  if(!production||(tab<2&&!buildingsReady))continue;
+  const uint32_t sampleTick=production->key.tick;
+  const int sampleFrame=production->key.frame;
+  const uint32_t p=current[tab],identity=currentID[tab];
+  if(b.stage&&int32_t(sampleTick-b.sent)<0)continue;
+  if(tab<2&&p&&identity!=b.id){
+   if(b.stage==2){
+    external::WorldFrameScope sample(externalReader,b.match,production);
+    if(!sample)continue;
+    const uint32_t type=get<uint32_t>(p+0x520);
+    const int made=type?get<int>(type+0xDF8,-1):-1;
+    if(!sample.complete()||made<0)continue;
+    if(made==b.head()){b.consume(p,identity);if(b.items.empty())cancel(tab);continue;}
+   }
    if(b.stage!=1&&b.source){queueLog(tab,L"native-product-replaced");cancel(tab);notify(L"原生新生产已接管，后续预定已取消。");continue;}
   }
   if(b.stage==2){if(uint32_t(now-b.sent)>5000){queueLog(tab,L"acceptance-observation-timeout");cancel(tab);notify(L"预定已提交但尚未观察到生产，已停止跟踪，避免重复下单。");}continue;}
   if(b.stage==1){if(uint32_t(now-b.sent)>15000){queueLog(tab,L"submission-timeout");cancel(tab);notify(L"预定请求等待超时，已取消后续预定。");}continue;}
   if(!b.source){
    if(int32_t(now-b.retry)<0)continue;
+   if(tab<2){
+    if(!b.afterPlacement(sampleFrame,!p))continue;
+    uint32_t factory=0,liveProduct=0;
+    if(!factoryState(tab,factory,liveProduct)||liveProduct)continue;
+   }
    if(!nativeCameo(b.head(),tab)){b.streaming=false;continue;}
-   if(tab<2){if(current[tab]||!b.afterPlacement(get<int>(0xA8ED84,-1),true))continue;}
-   else{b.unitLane=unitLane(b.head());if(!unitRoom(b.unitLane)){
-    if(b.unitLane<0||unitBudgets[b.unitLane].observed+unitBudgets[b.unitLane].pending>=construction::UnitCapacity)b.streaming=false;
-    continue;
-   }}
+   if(tab>=2){
+    b.unitLane=unitLane(b.head());b.unitType=typePointer(b.head());
+    if(!unitRoom(b.unitLane,b.unitType,b.unitBefore)){b.streaming=false;continue;}
+   }
    int slot=typeSlot(b.head());if(slot<0){cancel(tab);continue;}
    if(!b.token){if(!++nextToken)++nextToken;b.token=nextToken;}
    if(queueCommand(ProduceDeferred,slot,0,b.match,0,0,b.token)){
     b.stage=1;b.sent=now;++b.attempts;
-    if(tab>=2)unitBudgets[b.unitLane].lastIssuedFrame=get<int>(0xA8ED84,-1);
+    if(tab>=2)unitIssuedFrame[b.unitLane]=get<int>(0xA8ED84,-1);
    }continue;
   }
-  uint8_t state[0x220]{};if(!externalReader.readFresh(b.source,state,sizeof state))continue;
+  uint8_t state[0x220]{};
+  {
+   external::WorldFrameScope sample(externalReader,b.match,production);
+   if(!sample||!externalReader.readFresh(b.source,state,sizeof state)||!sample.complete())continue;
+  }
   uint32_t sourceID=0,owner=0;int health=0;memcpy(&sourceID,state+0x10,4);memcpy(&owner,state+0x21C,4);memcpy(&health,state+0x6C,4);
   if(sourceID!=b.id||owner!=house){queueLog(tab,L"parent-identity-changed");cancel(tab);continue;}
   // Factory products are in limbo, not live map objects. Do not cancel a
   // future prerequisite reservation because IsAlive/Health is not yet live.
-  const bool inFactory=current[tab]==b.source&&currentID[tab]==b.id;
+  const bool inFactory=p==b.source&&identity==b.id;
   const bool onMap=!state[0x81]&&state[0x90]&&state[0x74]&&health>0;
   // A paused/completed product stays in its factory. Cancellation removes it.
   // Allow a short placement transition; never replay the canceled chain.
-  if(!inFactory&&!onMap){if(!b.missing)b.missing=now;else if(uint32_t(now-b.missing)>=250){queueLog(tab,L"parent-canceled-or-lost");cancel(tab);notify(L"当前建筑已取消，后续预定已自动取消。");}continue;}b.missing=0;
-  if(!b.afterPlacement(get<int>(0xA8ED84,-1),onMap&&!current[tab]))continue;
+  if(!inFactory&&!onMap){if(!b.missing)b.missing=sampleTick;else if(uint32_t(sampleTick-b.missing)>=250){queueLog(tab,L"parent-canceled-or-lost");cancel(tab);notify(L"当前建筑已取消，后续预定已自动取消。");}continue;}b.missing=0;
+  if(!b.afterPlacement(sampleFrame,onMap&&!p))continue;
   if(int32_t(now-b.retry)<0||!nativeCameo(b.head(),tab))continue;
+  uint32_t factory=0,liveProduct=0;
+  if(!factoryState(tab,factory,liveProduct)||liveProduct)continue;
   int slot=typeSlot(b.head());if(slot<0){queueLog(tab,L"type-removed");cancel(tab);continue;}
   if(!b.token){if(!++nextToken)++nextToken;b.token=nextToken;}
   if(queueCommand(ProduceReserved,slot,int(b.id),b.match,0,0,b.token)){b.stage=1;b.sent=now;b.attempts=std::min(b.attempts+1,1000000);queueLog(tab,L"submitted-after-parent-placement");}
  }
- auto read=[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);};construction::Catalogue<decltype(read)> forecast(read);
- if(usable()&&loadForecast(forecast))for(int tab=0;tab<4;++tab){auto&b=books[tab];if(b.items.empty()||b.stage||b.source)continue;
-  // A native cameo can carry permissions our read-only forecast cannot model
-  // (including a pending technology-mode handoff). Do not cancel such a FIFO
-  // from the preview; Runtime still checks current CanBuild and its factory.
-  int slot=typeSlot(b.head());if(slot<0||(!nativeCameo(b.head(),tab)&&!forecast.possible(typePointer(b.head()),absKind(b.head()),get<uint8_t>(typePointer(b.head())+0xCCE)!=0,true,technologyRequested(b.head())))){
-   if(!b.missing)b.missing=now;else if(uint32_t(now-b.missing)>=500){queueLog(tab,L"future-prerequisite-canceled");cancel(tab);notify(L"前置科技已取消或失效，对应预定已取消。");}
-  }else b.missing=0;
- }
+ validatePendingForecast(now);
  // A hidden overlay closes only its click surface. The production FIFO above
  // continues to submit and acknowledge native orders while displays are off.
  if(!overlayvisibility::visible()){hide();return;}
- int nativeTab=get<int>(0x87F7E8+0x539C,-1);if(nativeTab!=lastNativeTab){lastNativeTab=nativeTab;selectedTab=-1;}
- activeTab=selectedTab>=0?selectedTab:nativeTab;
- if(activeTab<0||activeTab>3){hide();return;}
+ const int observedTab=selectedTab>=0?selectedTab:nativeTab;
+ if(observedTab<0||observedTab>3){suspendPanelObservation();return;}
+ activeTab=observedTab;
  bool context=current[0]||current[1];for(const auto&b:books)context=context||!b.items.empty();
- if(!context&&activeTab>=2){int visible=get<int>(0x87F7E8+0x1544+activeTab*3988+84,-1);context=visible>0&&visible<=75;}
- if(!context){hide();return;}
+ if(!context&&activeTab>=2){int visible=-1;if(!externalReader.readFresh(0x87F7E8+0x1544+activeTab*3988+84,&visible,4)||visible<0||visible>75){suspendPanelObservation();return;}context=visible>0;}
+ if(!context){if(!buildingsReady){suspendPanelObservation();return;}hide();return;}
 
  RECT client{};POINT origin{};int width=get<int>(0x8A00A4),height=get<int>(0x8A00A8);
- if(!GetClientRect(game,&client)||!ClientToScreen(game,&origin)||!layout.set(width,height,int(client.right-client.left),int(client.bottom-client.top),constructionScalePercent)){hide();return;}
+ if(!GetClientRect(game,&client)||!ClientToScreen(game,&origin)||!layout.set(width,height,int(client.right-client.left),int(client.bottom-client.top),constructionScalePercent)){suspendPanelObservation();return;}
  refreshChoices(); // Keep the panel while the last reserved product is still in production.
  static int oldW=0,oldH=0,oldCW=0,oldCH=0,oldScale=0;
  if(width!=oldW||height!=oldH||layout.clientWidth!=oldCW||layout.clientHeight!=oldCH||oldScale!=constructionScalePercent){oldW=width;oldH=height;oldCW=layout.clientWidth;oldCH=layout.clientHeight;oldScale=constructionScalePercent;
@@ -455,7 +656,12 @@ static void service(){
  }
  int desired=std::max(8,layout.y(13));if(!panelFont||fontHeight!=desired){HFONT next=CreateFontW(-desired,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");if(next){if(panelFont)DeleteObject(panelFont);panelFont=next;fontHeight=desired;}}
  if(!window){WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpfnWndProc=proc;cls.lpszClassName=L"RA2ConstructionReserve110";cls.hCursor=LoadCursorW(nullptr,IDC_HAND);RegisterClassW(&cls);window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST|WS_EX_LAYERED,cls.lpszClassName,L"建筑预定",WS_POPUP,0,0,layout.width(),layout.height(),nullptr,nullptr,cls.hInstance,nullptr);if(window)SetLayeredWindowAttributes(window,0,construction::PanelOpacity,LWA_ALPHA);}
- if(window){geometryReady=true;requestPaint();pumpPaint();resizePanel();}
+ if(window){
+  // A valid geometry does not prove that the new choice catalogue exists.
+  // Keep the previous painted buffer, but do not authorize clicks on it.
+  if(choicesIncomplete||choicesTab!=activeTab||choicesMatch!=commandMatch()||choicesHouse!=house){suspendPanelObservation();return;}
+  geometryReady=panelObservationReady=true;panelObservedAt=now;requestPaint();pumpPaint();resizePanel();
+ }
 }
 static void destroy(){paintWorker.shutdown();if(window)DestroyWindow(window);window=nullptr;panelBuffer.clear();panelSpare.clear();if(panelFont)DeleteObject(panelFont);panelFont=nullptr;fontHeight=0;reset();}
 }

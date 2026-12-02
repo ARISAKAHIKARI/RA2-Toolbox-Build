@@ -1,0 +1,106 @@
+name: P0 closeout matched Update package
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/p0-closeout-update.yml'
+      - 'source/assist/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: p0-update-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Run focused Runtime data-structure regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p checks
+          for fixture in object_index receipt_events autoload_reservation_state; do
+            g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "checks/$fixture"
+            "checks/$fixture" | tee "checks/$fixture.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p0-regression-evidence
+          path: checks/*.log
+  update:
+    needs: regression
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Zig 0.13 and image dependency
+        shell: pwsh
+        run: |
+          $ProgressPreference='SilentlyContinue'
+          Invoke-WebRequest 'https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip' -OutFile zig.zip
+          Expand-Archive zig.zip zig
+          Add-Content $env:GITHUB_ENV "ZIG_EXE=$((Resolve-Path 'zig/zig-windows-x86_64-0.13.0/zig.exe').Path)"
+          python -m pip install Pillow==11.3.0
+      - name: Build and verify the matched x64 Host and x86 Runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ZIG="$(cygpath -u "$ZIG_EXE")"
+          export RA2_CONSOLE_UI=webview2
+          export RA2_OUTPUT_DIR="$PWD/p0-build"
+          mkdir -p checks
+          bash source/build-zig-x64.sh > checks/build.log 2>&1 || { tail -120 checks/build.log; exit 1; }
+          python source/tools/verify_windows_outputs.py --root p0-build --host-arch x64 --webview2 | tee checks/pe.log
+      - name: Package only the matched application files with source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib,json,subprocess,sys,zipfile
+          sys.path.insert(0, 'source/tools')
+          from verify_windows_outputs import read_release_version
+          version,label=read_release_version()
+          if version!=label: raise SystemExit('Update numeric and display versions differ')
+          from pathlib import Path
+          root=Path('p0-build'); dest=Path('dist'); dest.mkdir(exist_ok=True)
+          commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          names=['RA2Toolbox.exe','GameRuntime.dll','GameRuntimeHost32.exe','WebView2Loader.dll','licenses/WebView2/LICENSE.txt','licenses/WebView2/NOTICE.txt']
+          files={name:(root/name).read_bytes() for name in names}
+          identity={'version':version,'commit':commit,'target':'x64 host, x86 runtime and broker','focused_regression_passed':True,'windows_output_verification_passed':True,'full_ci_passed':False,'game_tested':False,'files':{n:{'sha256':hashlib.sha256(b).hexdigest(),'bytes':len(b)} for n,b in files.items()}}
+          meta=json.dumps(identity,indent=2).encode('utf-8')+b'\n'
+          path=dest/f'RA2Toolbox-{version}-{commit[:7]}-x64-Update.zip'
+          with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+              for name,data in files.items(): z.writestr(name,data)
+              z.writestr('UPDATE_BUILD_IDENTITY.json',meta)
+          with zipfile.ZipFile(path) as z:
+              assert z.testzip() is None
+              assert set(z.namelist())==set(names+['UPDATE_BUILD_IDENTITY.json'])
+          (dest/'SHA256.txt').write_text(hashlib.sha256(path.read_bytes()).hexdigest()+'  '+path.name+'\n',encoding='utf-8')
+          print(path,commit)
+          import os
+          with open(os.environ['GITHUB_ENV'],'a',encoding='utf-8') as env:
+              env.write(f'UPDATE_ARTIFACT=RA2Toolbox-{version}-{commit[:7]}-P0-x64-Update\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.UPDATE_ARTIFACT }}
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p0-windows-build-evidence
+          path: checks/

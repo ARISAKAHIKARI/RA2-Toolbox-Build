@@ -1,0 +1,92 @@
+name: Package current Update (paired x64 Host / x86 Runtime)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/package-pr74-crossframe-update.yml'
+      - 'source/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: package-pr77-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  paired-windows-update:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve Update identity from checked-out source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, sys, subprocess
+          sys.path.insert(0, 'source/tools')
+          from verify_windows_outputs import read_release_version
+          version, label = read_release_version()
+          if version != label:
+              raise SystemExit('Update numeric and display versions differ')
+          commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          name = f'RA2Toolbox-{version}-{commit[:7]}-x64-Update'
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              for key, value in [('UPDATE_VERSION', version), ('UPDATE_COMMIT', commit),
+                                 ('UPDATE_ARTIFACT', name), ('UPDATE_FILENAME', name + '.zip')]:
+                  env.write(f'{key}={value}\n')
+          print(f'Packaging {version} from {commit}')
+          PY
+      - name: Install pinned cross compiler
+        shell: pwsh
+        run: |
+          $ProgressPreference='SilentlyContinue'
+          Invoke-WebRequest 'https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip' -OutFile zig.zip
+          Expand-Archive zig.zip zig
+          Add-Content $env:GITHUB_ENV "ZIG_EXE=$((Resolve-Path 'zig/zig-windows-x86_64-0.13.0/zig.exe').Path)"
+          python -m pip install Pillow==11.3.0
+      - name: Verify restored native selection and UI entries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python source/assist/tests/async_command_no_live_roster.py
+          python source/assist/tests/ui_recovery_contract.py
+          python source/assist/tests/variant_selection_entry_test.py
+          python source/assist/tests/high_fps_gesture_contract.py
+          python source/assist/tests/unit_info_panel_host_contract.py
+          python source/assist/tests/control_no_feature_hook_contract.py
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG source/assist/tests/unit_info_panel_layout.cpp -o /tmp/unitpanel-layout
+          /tmp/unitpanel-layout
+      - name: Compile x64 Host and matched x86 Runtime and Broker
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p checks
+          export ZIG="$(cygpath -u "$ZIG_EXE")"
+          export RA2_CONSOLE_UI=webview2
+          export RA2_OUTPUT_DIR="$PWD/update-candidate"
+          bash source/build-zig-x64.sh > checks/compile.log 2>&1 || { tail -120 checks/compile.log; exit 1; }
+          python source/tools/verify_windows_outputs.py --root update-candidate --host-arch x64 --webview2 | tee checks/pe.log
+      - name: Package and verify candidate ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          python source/tools/package_automation_no_deadlines.py --root update-candidate --sha "$UPDATE_COMMIT" \
+            --output-name "$UPDATE_FILENAME" \
+            --label "$UPDATE_VERSION" | tee checks/package.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.UPDATE_ARTIFACT }}
+          retention-days: 30
+          if-no-files-found: error
+          path: update-candidate/${{ env.UPDATE_FILENAME }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ env.UPDATE_ARTIFACT }}-Compile-Evidence
+          path: checks/

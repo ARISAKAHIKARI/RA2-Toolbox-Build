@@ -62,3 +62,6 @@ with tempfile.TemporaryDirectory(prefix="ra2_world_frame_") as tmp:
         "-I" + str(directory), str(root / "world_frame_core.cpp"), "-o", str(binary),
     ], check=True)
     subprocess.run([str(binary)], check=True)
+    # Display now uses Host VisualCache over a zero-page Runtime boundary.
+    # hostVisual() and world_frame_display_split.cpp exercise that read-only lane;
+    # product ProcessReader wiring is covered by display_capture_runtime_wiring.py.

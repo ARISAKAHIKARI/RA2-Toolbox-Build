@@ -13,6 +13,8 @@ begin=source.index(' else if(c==ProduceReserved){')
 end=source.index(' else if(c==Produce||c==CancelTechProduction)',begin)
 branch=source[begin:end].replace(' else if(c==ProduceReserved)', ' if(c==ProduceReserved)',1)
 helper=(root/'assist/source/sidebar.h').read_text();a=helper.index('static bool reservationCanBuild(');b=helper.index('\n}',a)+2;helper=helper[a:b]
+awaiting_sample=next(line for line in (root/'assist/source/protocol.h').read_text().splitlines()
+                     if line.startswith('constexpr int CommandAwaitingSample='))
 body=r'''
 #include <cassert>
 #include <cstdint>
@@ -33,6 +35,7 @@ static bool nativeDependenciesReady(uint32_t build,uint32_t factory,uint32_t eve
 static bool nativeDependencyReady(uint32_t address){assert(address==0x4F7870);return dependencies;}
 static bool techEnhancementReservationCanBuild(uint32_t,uint32_t){return false;} // Enhancement is covered by construction_host_test.py.
 static constexpr int ProduceDeferred=1,ProduceReserved=2;
+'''+awaiting_sample+r'''
 template<class T>T get(uint32_t address){auto i=mem.find(address);return i==mem.end()?T{}:T(i->second);}
 template<class T>T call(uint32_t,uint32_t,void*,bool limited,bool){return T(limited?nativeLimit:canBuild);}
 static bool techGate(uint32_t,uint32_t){return false;}
@@ -43,17 +46,20 @@ static bool hasCameo(int,int){return cameo;}
 static bool techFactory(uint32_t,uint32_t){return factoryFound;}
 static bool nativeProduceEvent(uint32_t,const Type&,bool){++events;return append;}
 static void watchReservedSidebar(uint32_t,int,int,uint32_t,int){}
-static uint32_t worldByID(uint32_t){return 0x800000;}
+static uint32_t origin=0x800000;
+static uint32_t worldByID(uint32_t){return origin;}
 static bool own(uint32_t,uint32_t){return true;}
 static int kind(uint32_t){return 3;}
 static int now=10;
-static int run(int category,uint32_t offset,int waiting,uint32_t product=0x700000,bool naval=false,bool owner=true,int command=ProduceDeferred){
+static int run(int category,uint32_t offset,int waiting,uint32_t product=0x700000,bool naval=false,bool owner=true,int command=ProduceDeferred,bool candidateOnly=false){
  c=command;
  snap.types[0]={category,0,int(naval)};mem[house+offset]=0x710000;
  mem[0x710000+0x6C]=owner?house:house+4;mem[0x710000+0x50]=waiting;mem[0x710000+0x58]=product;
  mem[0x800000+0x90]=1;result=n=0;
+ const auto dispatch=[&]{
 '''+branch+r'''
- return result;
+ };
+ dispatch();return result;
 }
 int main(){
  sh->flags=ReserveConstruction;
@@ -76,6 +82,10 @@ int main(){
  assert(run(7,0x53BC,0,0,false,true,ProduceReserved)==0&&n==1);
  nativeLimit=0;assert(run(16,0x53B0,0)==-9);nativeLimit=1;
  fullPermission=false;assert(run(16,0x53B0,0)==-9);canBuild=1;
+ const int before=events;origin=0;
+ assert(run(7,0x53BC,0,0,false,true,ProduceReserved,true)==CommandAwaitingSample&&n==0&&events==before);
+ assert(run(16,0x53B0,0,0,false,true,ProduceDeferred,true)==0&&n==1&&events==before+1);
+ assert(run(7,0x53BC,0,0,false,true,ProduceReserved)==-4&&n==0);origin=0x800000;
  sh->flags=0;assert(run(16,0x53B0,0)==-4);
  std::cout<<"PASS: shipped ProduceDeferred branch accepts busy native unit factories; buildings still require empty factory; native eligibility gates remain\n";
 }

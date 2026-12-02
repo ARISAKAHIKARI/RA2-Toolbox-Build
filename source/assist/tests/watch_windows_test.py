@@ -8,15 +8,22 @@ prefix=(root/'assist/tests/watch_host.cpp').read_text().split('int main(){',1)[0
 prefix=prefix.replace('int mapStrategy=0;', 'int mapStrategy=0,watchSecondaryX=10000,watchSecondaryY=0;')
 prefix=prefix.replace('static bool foregroundGame(){return true;}','static bool focused=true;static bool foregroundGame(){return focused;}')
 prefix=prefix.replace('struct Graphics {','struct Graphics {Graphics(void* =nullptr){}void ScaleTransform(float,float){}')
-prefix=prefix.replace('static struct {bool read(uint32_t p,void*out,size_t n){','static struct {bool readFresh(uint32_t p,void*out,size_t n){return read(p,out,n);}bool read(uint32_t p,void*out,size_t n){')
 prefix=prefix.replace('static uint32_t blockedAddress=0,', 'static uint32_t displayGateReads=0;static uint32_t blockedAddress=0,')
 prefix=prefix.replace('bool readFresh(uint32_t p,void*out,size_t n){if(p==0xA8EB44', 'bool readFresh(uint32_t p,void*out,size_t n){if(p==0xA8E378)++displayGateReads;if(p==0xA8EB44')
+prefix=prefix.replace('}}externalReader;', '}' + r'''
+ bool readLive(uint32_t p,void*out,size_t n){return readFresh(p,out,n);}
+ bool worldFrameComplete()const{return true;}
+}externalReader;''',1)
 prefix+=r'''
 // Execute the production async host as well as the window handlers. Only the
 // external memory/assets and Win32/GDI boundaries are replaced here.
 #include <mutex>
 #include <condition_variable>
 #include <chrono>
+#include "../../external_reader/source/shared_scene.h"
+#include "../source/watch_presentation.h"
+static struct {int status=1;uint32_t match=1,sampledTick=1000;} worldObservation;
+static const auto* externalData=&worldObservation;
 namespace watchtest {
 static std::mutex gate;static std::condition_variable changed;static bool held=false,entered=false;
 static bool freshHeld=false,freshEntered=false;
@@ -32,16 +39,18 @@ static void fresh(){std::unique_lock<std::mutex> lock(gate);if(freshHeld){freshE
 namespace external {
 struct ReadSession {
  std::array<int32_t,6> bounds{};bool haveBounds=false;
+ uint32_t worldMissingReads=0,worldUnreadableReads=0,worldInvalidReads=0,worldFirstMissingAddress=0,worldLastMissingAddress=0;
  bool open(uint32_t){watchtest::open();return true;}void close(){}void begin(){haveBounds=false;}
  bool read(uint32_t p,void*out,size_t n){
   if(p==mapbounds::Map+0xF4&&n==sizeof bounds){if(!haveBounds){if(!externalReader.read(p,bounds.data(),n))return false;haveBounds=true;}memcpy(out,bounds.data(),n);return true;}
   return externalReader.read(p,out,n);
  }
  bool readFresh(uint32_t p,void*out,size_t n){if(p==mapbounds::Map+0xF4&&n==sizeof bounds)watchtest::fresh();return externalReader.readFresh(p,out,n);}
+ bool readLive(uint32_t p,void*out,size_t n){return readFresh(p,out,n);}
 };
 struct SharedReadView {ReadSession*reader;bool operator()(uint32_t p,void*out,size_t n)const{return reader->read(p,out,n);}};
 namespace cameraassets {template<class Reader>struct Context:Backend {
- explicit Context(Reader&){}struct Files{size_t count(){return 1;}}files;
+ explicit Context(Reader&){}void retire(){}struct Files{size_t count(){return 1;}}files;
  std::string text(uint32_t p,int n){return gameassets::text(p,n);}
 };}
 }
@@ -52,9 +61,28 @@ namespace watchtest {
 // renderer and source freshness have their own production fixture.
 template<class Reader,class Assets>struct Renderer:watchengine::Renderer<Reader,Assets>{
  using Base=watchengine::Renderer<Reader,Assets>;using Base::Base;
+ struct View {external::watch::Frame frame;external::watch::Box box;bool shown=false;std::shared_ptr<const external::radar::Scene> scene;};
+ std::array<View,3> views;
+ struct Timings {
+  static constexpr size_t FailureCount=10;
+  double sample=0,prepare=0;bool prepared=false,prepareComplete=false;
+  std::array<bool,3> attempted{},drawComplete{},reused{};std::array<double,3> draw{};unsigned failure=0;
+ } timings;
+ std::array<std::array<int,2>,3> outputSizes{};
  bool sharedSource=false,gpuAttempted=false,gpuUsed=false;uint32_t sourceTick=0;
  void features(const external::presentation::Profile&){}
- bool update(uint32_t now){sourceTick=now;Base::update(now);return true;}
+ bool update(uint32_t now){
+  sourceTick=now;Base::update(now);
+  for(int i=0;i<3;++i){
+   const auto&sample=Base::views[i];auto&view=views[i];view={};view.box=sample.box;
+   if(!sample.shown||!sample.frame.focus)continue;
+   auto scene=std::make_shared<external::radar::Scene>();
+   scene->width=Base::Width;scene->height=Base::Height;
+   scene->pixels.assign(size_t(scene->width)*scene->height,0xff000000);
+   view.frame=sample.frame;view.shown=true;view.scene=std::move(scene);
+  }
+  return true;
+ }
 };}
 @WATCH_HOST@
 '''
@@ -67,6 +95,7 @@ using HWND=void*;using HDC=void*;using HBITMAP=void*;using HGDIOBJ=void*;using L
 constexpr int FALSE=0,TRUE=1,SW_HIDE=0,GWLP_USERDATA=1,HTCLIENT=1,MA_NOACTIVATE=3,SRCCOPY=1;
 constexpr UINT WM_NCCREATE=0x81,WM_NCHITTEST=0x84,WM_MOUSEACTIVATE=0x21,WM_SETCURSOR=0x20,WM_LBUTTONDOWN=0x201,WM_RBUTTONDOWN=0x204,WM_LBUTTONUP=0x202,WM_RBUTTONUP=0x205,WM_LBUTTONDBLCLK=0x203,WM_RBUTTONDBLCLK=0x206,WM_MOUSEMOVE=0x200,WM_ERASEBKGND=0x14,WM_PAINT=0xf,WM_CAPTURECHANGED=0x215,WM_CANCELMODE=0x1f;
 constexpr int MK_SHIFT=4,MK_LBUTTON=1,WS_EX_TOOLWINDOW=1,WS_EX_NOACTIVATE=2,WS_EX_TOPMOST=4,WS_EX_LAYERED=8,WS_POPUP=1,LWA_ALPHA=2,SWP_NOACTIVATE=1,SWP_SHOWWINDOW=2,SWP_NOSIZE=4,SWP_NOZORDER=8;
+constexpr int GWL_EXSTYLE=2,WS_EX_NOREDIRECTIONBITMAP=16;
 #define HWND_TOPMOST reinterpret_cast<HWND>(1)
 #define HGDI_ERROR reinterpret_cast<HGDIOBJ>(-1)
 
@@ -97,21 +126,41 @@ static int synchronousPaints=0;static void UpdateWindow(HWND w){++synchronousPai
 using HMONITOR=void*;
 static RECT secondWork{-1920,-100,0,940};
 namespace secondarydisplay {struct Target{HMONITOR monitor=nullptr;RECT work{};bool available()const{return monitor&&work.right>work.left&&work.bottom>work.top;}};struct Monitor{void invalidate(){}Target get(HWND,HWND,DWORD){return secondAvailable?Target{reinterpret_cast<void*>(2),secondWork}:Target{};}};}
-#include "../source/watch_windows.h"
+namespace gpupresent {
+ struct Compositor {void reset(){}bool presentFrame(HWND,const std::shared_ptr<const Frame>&,int,int,uint32_t){assert(false);return false;}std::string reason()const{return {};}};
+}
+namespace watchpanel {
+ struct Buffer {
+  watchpresentation::Metric stages,copies;watchpresentation::Gate gate;
+  void clear(){gate.invalidate();}
+  bool needs(const watchpresentation::Visual&v)const{return gate.needs(v);}
+  bool stage(HDC,const std::shared_ptr<const std::vector<uint32_t>>&pixels,const watchpresentation::Visual&v){
+   if(!pixels||pixels->size()!=size_t(v.sourceWidth)*v.sourceHeight)return false;
+   if(needs(v)){gate.committed(v);drawnSources.emplace_back(v.sourceWidth,v.sourceHeight);++draws;}
+   return true;
+  }
+  bool present(HDC,int,int){return true;}
+ };
+}
+@WATCH_WINDOWS@
 int main(){
  battlefield(true);auto put=[](uint32_t p,auto v){memcpy(memory.data()+p,&v,sizeof v);};
  uint32_t p=0x10000;put(p,0x7F5C70u);put(p+0x10,42u);put(p+0x6C,100);put(p+0x74,uint8_t(1));put(p+0x90,uint8_t(1));put(p+0x9C,40*256);put(p+0xA0,30*256);put(p+0xA4,208);put(0xB0CD48,.144337567);
- for(int i=0;i<3;++i){watchhost::tracks[i].target={p,42};watchhost::views[i].shown=true;watchhost::views[i].frame.focus={p,42};}watchhost::arrange();
+ auto setPixels=[](watchhost::View&v){
+  v.pixelWidth=640;v.pixelHeight=512;v.pixels=std::make_shared<const std::vector<uint32_t>>(640*512,0xffabcdef);
+ };
+ for(int i=0;i<3;++i){watchhost::tracks[i].target={p,42};watchhost::views[i].shown=true;watchhost::views[i].frame.focus={p,42};setPixels(watchhost::views[i]);}watchhost::arrange();
  RECT client{0,0,1600,1200};POINT origin{100,200};int beforeGate=displayGateReads;watchwindows::update(origin,client,true);assert(displayGateReads==beforeGate&&"the verified display cycle must not read the same gate per watch window");assert(win.size()==3&&synchronousPaints==3);for(auto w:watchwindows::windows){assert(win[w].visible&&win[w].raises==1&&win[w].invalidations==1);}
- watchhost::views[0].pixels=std::make_shared<std::vector<uint32_t>>(640*512,0xffabcdef);drawnSources.clear();watchwindows::proc(watchwindows::windows[0],WM_PAINT,0,0);assert(drawnSources.size()==1&&drawnSources[0]==std::make_pair(640,512)&&presentedInterpolation==InterpolationModeNearestNeighbor&&presentedPixelOffset==PixelOffsetModeHalf);
+ setPixels(watchhost::views[0]);drawnSources.clear();watchwindows::proc(watchwindows::windows[0],WM_PAINT,0,0);assert(drawnSources.size()==1&&drawnSources[0]==std::make_pair(640,512));
  battlefield(false);beforeGate=displayGateReads;int beforeDraws=draws;watchwindows::proc(watchwindows::windows[0],WM_PAINT,0,0);assert(displayGateReads>beforeGate&&draws==beforeDraws&&"an unrelated paint must still check the live menu state");battlefield(true);
+ clockValue+=250;watchwindows::update(origin,client,true); // Allow the hidden-window recovery interval.
  Graphics clipping;watchwindows::occlude(clipping);assert(excluded.size()==3);for(int i=0;i<3;++i){auto b=watchhost::views[i].box;assert(excluded[i].x==b.x-1&&excluded[i].y==b.y-1&&excluded[i].w==b.w+2&&excluded[i].h==b.h+2);}
- int paints=synchronousPaints;beforeGate=displayGateReads;for(int n=0;n<100;++n){for(auto&v:watchhost::views)++v.revision;watchwindows::update(origin,client,true);}assert(synchronousPaints==paints+300&&displayGateReads==beforeGate&&"verified repaint must not reread the tactical gate for each window");
+ int paints=synchronousPaints;beforeGate=displayGateReads;for(int n=0;n<100;++n){for(auto&v:watchhost::views)setPixels(v);watchwindows::update(origin,client,true);}assert(synchronousPaints==paints+300&&displayGateReads==beforeGate&&"verified repaint must not reread the tactical gate for each window");
  HWND middle=watchwindows::windows[1];auto box=watchhost::views[1].box;assert(win[middle].rect.left==100+box.x*2&&win[middle].rect.top==200+box.y*2);
  assert(watchwindows::proc(middle,WM_MOUSEACTIVATE,0,0)==MA_NOACTIVATE);watchwindows::proc(middle,WM_LBUTTONDOWN,0,0);assert(wakes==1&&shared->cameraSeq==2&&shared->cameraMatch==1&&shared->cameraTargetX==300&&shared->cameraTargetY==1020);
  watchwindows::proc(middle,WM_LBUTTONUP,0,0);assert(wakes==1);watchwindows::proc(middle,WM_RBUTTONDOWN,0,0);assert(watchhost::tracks[1]);
  for(int scenario=0;scenario<4;++scenario){battlefield(scenario!=0);focused=scenario!=1;fresh=scenario!=2;snap.chat=scenario==3;watchwindows::proc(middle,WM_LBUTTONDOWN,0,0);assert(wakes==1);}battlefield(true);focused=fresh=true;snap.chat=0;
- clockValue+=999;watchwindows::update(origin,client,true);assert(win[middle].raises==1);++clockValue;watchwindows::update(origin,client,true);assert(win[middle].raises==2&&win[middle].invalidations==102);
+ clockValue+=749;watchwindows::update(origin,client,true);assert(win[middle].raises==1);++clockValue;watchwindows::update(origin,client,true);assert(win[middle].raises==2&&win[middle].invalidations==102);
  battlefield(false);watchwindows::update(origin,client,false);for(auto w:watchwindows::windows)assert(!win[w].visible);clockValue+=2000;watchwindows::update(origin,client,false);assert(win[middle].raises==2);battlefield(true);watchwindows::update(origin,client,true);assert(win[middle].visible&&win[middle].raises==3);
  watchwindows::proc(middle,WM_RBUTTONDOWN,MK_SHIFT,0);assert(!watchhost::tracks[1]&&!watchhost::views[1].shown&&!win[middle].visible&&watchhost::tracks[0]&&watchhost::tracks[2]);clockValue+=1000;watchwindows::update(origin,client,true);assert(!win[middle].visible);
  // A garrison already found beyond the bounded discovery batch must remain
@@ -122,7 +171,8 @@ int main(){
  put(0xA8EB40+4,buildingItems);put(0xA8EB40+8,100);put(0xA8EB40+16,100);
  for(int i=0;i<100;++i){uint32_t building=0x300000+i*0x800;put(buildingItems+i*4,building);put(building,0x7E3EBCu);put(building+0x10,uint32_t(i+100));put(building+0x6C,100);put(building+0x74,uint8_t(1));put(building+0x90,uint8_t(1));if(i==70)host=building;}
  put(host+0x9C,45*256);put(host+0xA0,35*256);put(host+0x688,occupantItems);put(host+0x68C,1);put(host+0x694,1);put(occupantItems,p);
- auto&garrison=watchhost::tracks[0];garrison.spatial={host,170};garrison.located=true;garrison.spatialKind=3;
+ put(0xA83D4C,0x180000u);put(host+0x21C,0x180000u);
+ auto&garrison=watchhost::tracks[0];garrison.spatial={host,170};garrison.garrison={host,170};garrison.located=true;garrison.spatialKind=3;
  int beforeGarrisonWakes=wakes;watchwindows::proc(watchwindows::windows[0],WM_LBUTTONDOWN,0,0);
  assert(wakes==beforeGarrisonWakes+1&&shared->cameraTargetX==300&&shared->cameraTargetY==1200);
  // Navigation's fresh lifecycle decision must be committed even though no
@@ -178,9 +228,11 @@ int main(){
  std::cout<<"PASS production window handlers: one-click native-camera mailbox, independent Shift-right-close, no activation, physical scaling, one-second reassertion, menu/focus/chat gating and destroy\n";
 }
 '''
+shim=shim.replace('@WATCH_WINDOWS@',(root/'assist/source/watch_windows.h').read_text()
+ .replace('#include "watch_panel.h"','').replace('#include "../../shared/source/secondary_display.h"',''))
 if __name__=='__main__':
  with tempfile.TemporaryDirectory() as tmp:
   cpp=Path(tmp)/'watch.cpp';exe=Path(tmp)/'watch';cpp.write_text(prefix+shim)
-  subprocess.run(['g++','-std=c++17','-O1','-pthread','-I'+str(root/'assist/tests'),str(cpp),str(root/'third_party/xbrz/xbrz.cpp'),'-o',str(exe)],check=True)
+  subprocess.run(['g++','-std=c++17','-O1','-pthread','-I'+str(root/'assist/tests'),'-I'+str(root/'assist/source'),str(cpp),str(root/'third_party/xbrz/xbrz.cpp'),'-o',str(exe)],check=True)
   subprocess.run([str(exe)],check=True)
 

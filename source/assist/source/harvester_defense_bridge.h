@@ -33,8 +33,6 @@ static bool minerDefenseRefineryIncomplete=false;
 static OreHarvestWorld minerDefenseWorld;
 static planner::ActorLookup minerDefenseActors;
 static planner::EnemyGrid minerDefenseEnemies;
-static ObjectIndex minerDefenseUnitRoster;
-static bool minerDefenseRosterAttempted=false,minerDefenseRosterComplete=false;
 static int minerDefenseFrame=-1,minerDefenseCursor=0;
 static uint32_t minerDefenseInput=0,minerDefenseActiveCursor=0;
 static long minerDefenseConfigRevision=-1;
@@ -80,7 +78,7 @@ static void minerDefenseForget(uint32_t id){
   if(passive){
    // A native input can first be noticed by transition checks, without a
    // revision-changing hook. Reserve its zero-token slot against collisions.
-   if(!manualVersions.ids[slot]){manualVersions.ids[slot]=id;++manualVersions.used;}
+   if(!manualVersions.ids[slot])manualVersions.reserve(id); // zero-token protection must join the occupied-slot index
    auto&hold=minerDefenseManual[slot];hold={};hold.id=id;hold.pointer=p;hold.type=type;hold.typeID=typeID;
    hold.actorKind=k;hold.token=manualVersions.get(id);hold.frame=get<int>(0xA8ED84);
    if(old!=minerDefenseJobs.end()){
@@ -99,7 +97,6 @@ static void minerDefenseReset(){
  minerDefenseLinkedRefinery.clear();minerDefenseRefineryCount=0;minerDefenseRefineryIncomplete=false;
  for(auto&hold:minerDefenseManual)hold={};minerDefenseSelector={};minerDefenseSelectorKnown=false;minerDefenseWasEnabled=false;
  minerDefenseActors.clear();minerDefenseEnemies.clear();if(sh)sh->minerDefenseActive=sh->minerDefenseAttacks=sh->minerDefenseResumes=0;
- minerDefenseRosterAttempted=minerDefenseRosterComplete=false;
 }
 static int minerDefenseState(const MinerDefenseIdentity&j,uint32_t house,OreHarvestState&out){
  if(j.actorKind==2&&j.harvester){
@@ -138,9 +135,9 @@ static bool minerDefenseRefinery(OreHarvestJob&j,uint32_t refinery,uint32_t hous
 // scan Building::Array separately for every miner or assume a miner-side link.
 static bool minerDefenseIndexRefineries(){
  if(planningWorld.match!=match||planningWorld.frame!=snap.frame){minerDefenseRefineryIncomplete=true;return false;}
- SampleReadScope frameRead;if(!frameRead){minerDefenseRefineryIncomplete=true;return false;}
  std::unordered_map<uint32_t,uint32_t> nextLinks;static uint32_t nextRefineries[planner::MaxRefineries];int count=0;
  bool incomplete=planningWorld.count>=planner::MaxActors;int linksBudget=4096;
+ const auto collect=[&](){
  for(int n=0;n<planningWorld.count;++n){const auto&a=planningWorld.actors[n];
   if(a.kind!=3||!(a.flags&planner::Own)||(a.flags&(planner::Limbo|planner::OffMap)))continue;
   if(count>=planner::MaxRefineries){incomplete=true;continue;}
@@ -158,7 +155,9 @@ static bool minerDefenseIndexRefineries(){
    if(old==nextLinks.end()||a.id<old->second)nextLinks[id]=a.id;
   }
  }
- if(!frameRead.complete()){minerDefenseRefineryIncomplete=true;return false;}
+ };
+ if(runtimeDirectActions)collect();
+ else {SampleReadScope frameRead;if(!frameRead){minerDefenseRefineryIncomplete=true;return false;}collect();if(!frameRead.complete()){minerDefenseRefineryIncomplete=true;return false;}}
  minerDefenseLinkedRefinery.swap(nextLinks);memcpy(minerDefenseRefineries,nextRefineries,size_t(count)*sizeof(nextRefineries[0]));
  minerDefenseRefineryCount=count;minerDefenseRefineryIncomplete=incomplete;return true;
 }
@@ -332,27 +331,14 @@ static bool minerDefenseRestored(const MinerDefenseJob&j,const OreHarvestState&s
 static void minerDefenseBeginRestore(MinerDefenseJob&j,int frame,DWORD now){
  if(j.restoring)return;j.restoring=true;j.retries=0;j.restoreStartedFrame=frame;j.restoreStartedAt=now;
 }
-// A destroyed Unit can already be freed before the next worker sample. Only
-// a complete native roster proves retirement; a missing worldByID entry can
-// also be a failed read. Cache one bounded scan for this worker invocation.
+// Only the complete, exact-frame worker roster can prove that the victim
+// left the world. A missing or stale sample keeps the recovery pending.
 static int minerDefenseVictimRetired(const MinerDefenseJob&j){
- if(!minerDefenseRosterAttempted){
-  minerDefenseRosterAttempted=true;minerDefenseRosterComplete=false;
-  OreHarvestWorld before{},after{};Vec units{},again{};static uint32_t pointers[16384];
-  if(!oreHarvestContext(minerDefenseWorld.house,minerDefenseWorld.frame,before)||!oreHarvestSameWorld(before,minerDefenseWorld)||
-     !read(0x8B4108,&units,sizeof units)||units.count<0||units.count>16384||units.capacity<units.count||
-     (units.count&&(units.items<0x10000||!read(units.items,pointers,size_t(units.count)*4))))return 0;
-  minerDefenseUnitRoster.clear();
-  for(int n=0;n<units.count;++n){uint32_t vt=0,id=0;const uint32_t p=pointers[n];
-   if(!oreHarvestRead(p,vt)||vt!=0x7F5C70u||!oreHarvestRead(p+0x10,id)||!id||minerDefenseUnitRoster.byId(id))return 0;
-   minerDefenseUnitRoster.add(p,id);
-  }
-  if(!read(0x8B4108,&again,sizeof again)||again.vt!=units.vt||again.items!=units.items||again.count!=units.count||again.capacity!=units.capacity||
-     !oreHarvestContext(before.house,before.frame,after)||!oreHarvestSameWorld(before,after))return 0;
-  minerDefenseRosterComplete=true;
- }
- if(!minerDefenseRosterComplete||(j.identity.actorKind==2&&minerDefenseUnitRoster.byId(j.identity.id)!=j.identity.pointer))return 0;
- return minerDefenseUnitRoster.byId(j.target)?-1:1;
+ if(!commandRosterReady()||snap.frame!=minerDefenseWorld.frame||lastHouse!=minerDefenseWorld.house)return 0;
+ // The current dispatcher index is authoritative for membership in either
+ // mode; a disabled worker does not own a CommandRoster allocation.
+ if(worldObjects.byId(j.identity.id)!=j.identity.pointer)return 0;
+ return worldObjects.byId(j.target)?-1:1;
 }
 // 1 proves captured death or retirement, 0 is uncertain, -1 is still present
 // without death evidence. Cloak, Limbo or off-map status alone is insufficient.
@@ -495,7 +481,6 @@ static bool minerDefenseTick(uint32_t house,int frame,DWORD now){
  }
  if(minerDefenseFrame==frame&&minerDefenseInput==inputSerial&&minerDefenseConfigRevision==featureConfigRevision)return false;
  if(!freshness::valid(planningWorld.match,match,planningWorld.tick,planningWorld.frame,now,frame,freshness::Tactical))return false;
- minerDefenseRosterAttempted=false;
  minerDefenseActors.clear();minerDefenseEnemies.clear();
  for(int n=0;n<planningWorld.count;++n){const auto&a=planningWorld.actors[n];minerDefenseActors.add(a);if(minerdefense::threat(a))minerDefenseEnemies.add(n,a);}
  // Do not use previous refinery/radio cache if the current capture failed.
@@ -562,11 +547,14 @@ static bool minerDefenseTick(uint32_t house,int frame,DWORD now){
   for(;visited<planningWorld.count&&checked<128&&issued<6&&minerDefenseJobs.size()<MinerDefenseCapacity;++visited){const int n=(minerDefenseCursor+visited)%planningWorld.count;auto&a=planningWorld.actors[n];
    if(!(a.flags&planner::Own)||minerDefenseJobs.count(a.id)||!manualVersions.trackable(a.id))continue;
    auto candidateSource=a;
-   {SampleReadScope frameRead;if(!frameRead)continue;
+   const auto classify=[&]()->bool{
     const bool configured=minerDefenseType(a.type,a.kind),harvester=a.kind==2&&minerDefenseMiner(a.type);
-    if(!frameRead.complete()||!configured)continue;
+    if(!configured)return false;
     if(harvester)candidateSource.flags|=planner::Harvester;else candidateSource.flags&=~(planner::Harvester|planner::OrePaused);
-   }
+    return true;
+   };
+   if(runtimeDirectActions){if(!classify())continue;}
+   else {SampleReadScope frameRead;if(!frameRead||!classify()||!frameRead.complete())continue;}
    if(!minerdefense::source(candidateSource))continue;++checked;
    const unsigned manualSlot=manualVersions.slot(a.id);
    if(manualSlot<ManualVersions::Size&&minerDefenseManual[manualSlot].id==a.id){

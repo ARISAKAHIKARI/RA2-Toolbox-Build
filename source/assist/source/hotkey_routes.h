@@ -85,6 +85,22 @@ struct Registry {
  void cancel(uint32_t now,bool preserveContext=false){const bool active=contextActive;cancel();contextActive=preserveContext&&active;for(auto&g:groups){g.fenceTick=now;g.fenceTimed=true;}}
  template<class Keys> void synchronize(const Keys&keys,uint32_t match){cancel();synchronized=true;for(auto&g:groups){g.match=match;g.suppressed=keys[g.key&255]!=0;}}
  template<class Keys> void synchronize(const Keys&keys,uint32_t match,uint32_t now){synchronize(keys,match);lastSampleTick=now;sampleTimed=true;observeContext(true,match,now);for(auto&g:groups){g.fenceTick=now;g.fenceTimed=true;}}
+ template<class Keys> void synchronizeWhileOwned(const Keys&keys,uint32_t match,uint32_t now){
+  const bool sameContext=contextActive&&contextMatch==match;
+  const uint32_t priorFence=contextFence;
+  synchronize(keys,match,now);
+  if(sameContext)contextFence=priorFence;
+ }
+ template<class Read> void readKeys(uint8_t (&keys)[256],Read read)const{
+  if(groups.empty())return;
+  // Bindings only depend on their main key and these prefix keys.
+  uint8_t sampled[256]{};
+  for(unsigned vk:{16u,17u,18u,91u,92u}){keys[vk]=read(vk);sampled[vk]=1;}
+  for(const auto&g:groups){
+   const unsigned vk=g.key&255;
+   if(!sampled[vk]){keys[vk]=read(vk);sampled[vk]=1;}
+  }
+ }
  // Every command key has a physical-edge fallback. OS notifications retain
  // short presses between samples; message() and this sampler share one edge
  // watermark, so neither notification order can produce duplicate commands.

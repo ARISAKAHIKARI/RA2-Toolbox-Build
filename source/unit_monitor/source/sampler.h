@@ -7,6 +7,7 @@
 #include "type_index.h"
 #include "../../external_reader/source/catalogue_stamp.h"
 #include "../../external_reader/source/layout_probe.h"
+#include <array>
 
 // Layout: YR 1.001 / YRpp; audited against supplied gamemd-spawn(1).exe.
 // Read is a bounded, fault-tolerant memory reader, Resolve optionally resolves an SHP cache reference.
@@ -21,10 +22,12 @@ struct PtrList {
 inline bool sameAscii(const char* a,const char* b){for(;*a&&*b;a++,b++){char x=*a,y=*b;if(x>='A'&&x<='Z')x+=32;if(y>='A'&&y<='Z')y+=32;if(x!=y)return false;}return *a==*b;}
 
 template<class Read,class Resolve> class Sampler {
+ using ArtRead=bool(*)(uint32_t,void*,size_t);
  TypeIndex typeIndex_;
- Read read; Resolve resolve;AssetLoad files=nullptr;CameoResolve resolveCameo=nullptr; IconCache* cache=nullptr; Snapshot state{};external::layout::Result probe_{}; roundstate::Stamp previous{}; bool haveRound=false; int iconCursor=0; uint32_t ticks=0,matchSerial=0,catalogueAt=0;uint64_t catalogueHash=0;bool catalogueReady=false; bool prevBuildings=true; uint8_t iconBuffer[32+256*1024]{}; int ownedBuffer[4096]{};
+ external::catalogue::Dependencies cataloguePages_;
+ Read read; Resolve resolve;AssetLoad files=nullptr;CameoResolve resolveCameo=nullptr;ArtRead art=nullptr; IconCache* cache=nullptr; Snapshot state{};external::layout::Result probe_{}; roundstate::Stamp previous{}; bool haveRound=false; int iconCursor=0; uint32_t ticks=0,matchSerial=0,catalogueAt=0;uint64_t catalogueHash=0;bool catalogueReady=false; bool prevBuildings=true; uint32_t sidebarAt=0;bool sidebarKnown=false; uint8_t iconBuffer[32+256*1024]{}; int ownedBuffer[4096]{};
  const Snapshot& invalidate(uint32_t tick,bool forgetRound=false){
-  memset(&state,0,sizeof state);typeIndex_.clear();state.tick=tick;state.match=matchSerial;if(forgetRound)haveRound=false;catalogueReady=false;catalogueHash=0;iconCursor=0;return state;
+  memset(&state,0,sizeof state);typeIndex_.clear();state.tick=tick;state.match=matchSerial;if(forgetRound)haveRound=false;catalogueReady=false;catalogueHash=0;iconCursor=0;sidebarKnown=false;sidebarAt=0;return state;
  }
  template<class T>T get(uint32_t a,T def={}) {T v{};return read(a,&v,sizeof(v))?v:def;}
  bool bytes(uint32_t a,void* p,size_t n){return read(a,p,n);}
@@ -34,8 +37,14 @@ template<class Read,class Resolve> class Sampler {
   PtrList r;r.n=n;if(n&&!bytes(p,r.data(),n*4)){state.readErrors++;return {};}return r;
  }
  int find(uint32_t p){return typeIndex_.find(p);}
- bool loadIcon(Type&t){return readCameo(read,resolve,t,iconBuffer,sizeof iconBuffer,files);}
- void palette(){state.paletteReady=0;readCameoPalette(read,state,files);}
+ auto artReader(){return [this](uint32_t at,void*out,size_t n){return art?art(at,out,n):read(at,out,n);};}
+ bool loadIcon(Type&t){
+  if(readCameoFile(t,files))return true;
+  if(resolveCameo){Type alternate=t;alternate.cameo[0]=0;resolveCameo(alternate,state.match);
+   if(alternate.cameo[0]&&strcmp(alternate.cameo,t.cameo)&&readCameoFile(alternate,files)){t=alternate;return true;}}
+  return readCameo(artReader(),resolve,t,iconBuffer,sizeof iconBuffer,nullptr);
+ }
+ void palette(){state.paletteReady=0;readCameoPalette(artReader(),state,files);}
  bool types(bool buildings) {
   // Artwork survives a match. Rebuilding Type pointers must not start a new
   // disk scan or abandon the previous match's pending icon writes.
@@ -53,7 +62,12 @@ template<class Read,class Resolve> class Sampler {
     char cameo[25]={};Type pending{};int level=0;uint32_t owners=0;uint8_t insignificant=0,spawned=0;
     if(!required(p+1750,cameo,24)||!required(p+36,pending.id,23)||!required(p+1588,&level,4)||
        !required(p+1740,&owners,4)||!required(p+562,&insignificant,1)||!required(p+3412,&spawned,1))return false;
-    pending.ptr=p;pending.category=c;pending.index=int(ix);pending.id[23]=0;memcpy(pending.cameo,cameo,sizeof cameo);if(resolveCameo)resolveCameo(pending,state.match);
+    pending.ptr=p;pending.category=c;pending.index=int(ix);pending.id[23]=0;memcpy(pending.cameo,cameo,sizeof cameo);if(resolveCameo){
+     resolveCameo(pending,state.match);
+     // Keep a nonempty original name if resolution is temporarily unavailable.
+     // Explicit None still participates in the existing exclusion below.
+     if(!pending.cameo[0]&&cameo[0])memcpy(pending.cameo,cameo,sizeof cameo);
+    }
     bool has=pending.cameo[0]&&!sameAscii(pending.cameo,"none")&&!sameAscii(pending.cameo,"<none>");
     if(!buildable(level,owners,insignificant!=0,spawned!=0,has))continue;
     if(state.typeCount==MaxTypes){state.truncated++;continue;}
@@ -61,6 +75,40 @@ template<class Read,class Resolve> class Sampler {
    }
   }
   typeIndex_.rebuild(state);return true;
+ }
+ // Presentation-only order: the local sidebar contains the game's actual
+ // Cameo sequence. Its live reads are deliberately outside the sealed world
+ // read path, so an unavailable sidebar never invalidates unit statistics.
+ void orderSidebar(uint32_t tick,bool reload){
+  if(!art||(!reload&&sidebarKnown&&uint32_t(tick-sidebarAt)<500))return;
+  if(!reload&&sidebarAt&&uint32_t(tick-sidebarAt)<500)return;
+  sidebarAt=tick;
+  std::array<std::array<int,4096>,4> ranks;
+  for(auto&category:ranks)category.fill(300);
+  for(int tab=0;tab<4;++tab){
+   const uint32_t strip=0x87F7E8+0x1544+uint32_t(tab)*3988;
+   int count=-1,entries[75*13]{};
+   if(!art(strip+84,&count,4)||count<0||count>75||
+      (count&&!art(strip+88,entries,size_t(count)*52)))return;
+   for(int i=0;i<count;++i){
+    const int index=entries[i*13],kind=entries[i*13+1];
+    const int cat=kind==16?0:kind==40?1:kind==3?2:kind==7?3:-1;
+    if(cat>=0&&index>=0&&index<4096)ranks[cat][index]=std::min(ranks[cat][index],tab*75+i);
+   }
+  }
+  sidebarKnown=true;
+  auto less=[&](const Type&a,const Type&b){
+   const auto group=[](int category){return category==0?0:category==3?2:1;};
+   if(group(a.category)!=group(b.category))return group(a.category)<group(b.category);
+   const int ar=a.index>=0&&a.index<4096?ranks[a.category][a.index]:300;
+   const int br=b.index>=0&&b.index<4096?ranks[b.category][b.index]:300;
+   if(ar!=br)return ar<br;
+   return a.category==b.category?a.index<b.index:a.category<b.category;
+  };
+  if(!std::is_sorted(state.types,state.types+state.typeCount,less)){
+   std::sort(state.types,state.types+state.typeCount,less);
+   typeIndex_.rebuild(state);
+  }
  }
  void owned(Player& player,uint32_t house){
   // CountOwnedNow: real ownership (including passengers/garrison), not
@@ -80,27 +128,30 @@ template<class Read,class Resolve> class Sampler {
   }
  }
 public:
- Sampler(Read r,Resolve s,IconCache* c=nullptr,AssetLoad f=nullptr,CameoResolve cr=nullptr):read(r),resolve(s),files(f),resolveCameo(cr),cache(c){}
+ Sampler(Read r,Resolve s,IconCache* c=nullptr,AssetLoad f=nullptr,CameoResolve cr=nullptr,ArtRead ar=nullptr):
+  read(r),resolve(s),files(f),resolveCameo(cr),art(ar),cache(c){}
  external::layout::Result probe()const{return probe_;}
- void reset(){probe_={};invalidate(0,true);}
+ void reset(){probe_={};cataloguePages_.clear();invalidate(0,true);}
  const Snapshot& sample(uint32_t tick,bool buildings){
   roundstate::Stamp start{},end{};
   if(!roundstate::capture(read,start,probe_))return invalidate(tick,probe_.stage==external::layout::Stage::WaitingForMatch);
   const bool newRound=!haveRound||!start.follows(previous);
-  if(newRound){memset(&state,0,sizeof state);if(++matchSerial==0)++matchSerial;}
+  if(newRound){memset(&state,0,sizeof state);sidebarKnown=false;sidebarAt=0;if(++matchSerial==0)++matchSerial;}
+  cataloguePages_.maintain(read);
   state.tick=tick;state.readErrors=0;state.playerCount=0;state.status=1;
   uint32_t local=start.local,observer=get<uint32_t>(0xAC1198);
   state.match=matchSerial;state.frame=start.frame;state.chatActive=get<uint8_t>(0xA8BC60+25)!=0;
   bool reload=newRound||prevBuildings!=buildings||!state.typeCount;
   if(reload||!catalogueReady||uint32_t(tick-catalogueAt)>=500){
    external::catalogue::Stamp stamp;catalogueAt=tick;
-   if(external::catalogue::capture(read,stamp)){reload=reload||!catalogueReady||catalogueHash!=stamp.hash;catalogueHash=stamp.hash;catalogueReady=true;}
+   if(cataloguePages_.capture(read,stamp)){reload=reload||!catalogueReady||catalogueHash!=stamp.hash;catalogueHash=stamp.hash;catalogueReady=true;}
    else catalogueReady=false;
   }
   // A successful metadata stamp does not certify the later table reads.
   // Reject a partial rebuild and retire its stamp so unchanged metadata can
   // recover on the next sample instead of preserving a missing/wrong type.
   if(reload){if(!types(buildings))return invalidate(tick);prevBuildings=buildings;}
+  orderSidebar(tick,reload);
   palette();
   // All lobby nodes, not just the single local Observer pointer: multiplayer supports multiple spectators.
   PtrList spectators;
@@ -159,7 +210,25 @@ public:
    if(used&&missing)state.missingIcons++;
    if(budget>0&&attempts<MaxAttempts&&(!t.iconRetry||int32_t(tick-t.iconRetry)>=0)){
     ++attempts;t.iconRetry=tick+500;
-    if(loadIcon(t)){
+    // Names resolved during initial catalogue construction may have been
+    // incomplete while archives or live Art INI were still being loaded.
+    // Re-resolve from the original native name, not a previously erased
+    // or incorrectly normalized name. Keep the attempt budget unchanged.
+    if(resolveCameo&&art&&used){
+     char original[25]{};
+     if(art(t.ptr+1750,original,24)){
+      Type candidate=t;memset(candidate.cameo,0,sizeof candidate.cameo);
+      memcpy(candidate.cameo,original,sizeof original);
+      resolveCameo(candidate,state.match);
+      if(candidate.cameo[0]&&!sameAscii(candidate.cameo,"none")&&!sameAscii(candidate.cameo,"<none>")){
+       if(strcmp(candidate.cameo,t.cameo)){
+        memcpy(t.cameo,candidate.cameo,sizeof t.cameo);
+        t.iconReady=0;t.iconCached=0;if(cache)cache->restore(t,state);
+       }
+      }
+     }
+    }
+    if(t.iconReady==1||loadIcon(t)){
      --budget;if(used&&missing)state.missingIcons--;
      if(cache)t.iconCached=cache->remember(t,state);
     }

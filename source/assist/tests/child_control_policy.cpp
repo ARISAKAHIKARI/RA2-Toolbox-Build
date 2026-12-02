@@ -1,0 +1,227 @@
+#include "../source/child_control_policy.h"
+#include <cassert>
+using namespace assist::childcontrol;
+int main(){
+ assert(nativeLeadFrames(true,false)==0&&nativeLeadFrames(true,true)==2&&nativeLeadFrames(false,true)==0);
+ assert(coherentGesture(false,100,100,104,95));
+ assert(!coherentGesture(false,100,100,110,100));
+ assert(coherentGesture(true,100,100,110,100));
+ assert(stablePursuitCell(1001,1002,10,11)==1001);
+ assert(stablePursuitCell(1001,1002,10,14)==1002);
+ assert(stablePursuitCell(1001,0,10,11)==0);
+ assert(stablePursuitCell(0,1002,10,11)==1002);
+ assert(clickAction(true,false,false,false,true,false)==ClickAction::Select);
+ assert(clickAction(false,true,false,false,true,false)==ClickAction::Clear);
+ assert(clickAction(false,true,false,false,true,true)==ClickAction::Ignore);
+ assert(clickAction(false,false,true,false,true,false)==ClickAction::Attack);
+ assert(clickAction(false,false,false,true,true,false)==ClickAction::Move);
+ assert(clickAction(false,false,false,true,false,false)==ClickAction::Ignore);
+ assert(clickAction(false,false,false,true,true,true)==ClickAction::Ignore);
+ assert(clickAction(false,false,false,false,true,false)==ClickAction::Ignore);
+ // The visual hint must derive from the same admission decision as the click.
+ assert(cursorDefinition(clickAction(true,true,false,false,false,false))==17);
+ assert(cursorDefinition(clickAction(false,false,false,true,true,false))==18);
+ assert(cursorDefinition(clickAction(false,false,true,false,true,false))==20);
+ assert(cursorDefinition(clickAction(false,false,true,false,false,false))==-1);
+ assert(cursorDefinition(clickAction(false,true,false,false,true,false))==-1);
+ assert(cursorDefinition(clickAction(false,false,false,true,true,true))==-1);
+ // A confirmed rejection uses stock NoMove; absent selection, unknown
+ // observations and friendly selection surfaces must leave native art alone.
+ assert(cursorDefinition(ClickAction::Ignore,true,true,true)==19);
+ assert(cursorDefinition(ClickAction::Ignore,true,true,false)==-1);
+ assert(cursorDefinition(ClickAction::Ignore,false,true,true)==-1);
+ assert(cursorDefinition(ClickAction::Clear,true,false,true)==-1);
+ assert(cursorDefinition(ClickAction::Attack,true,true,false)==20);
+ Identity a{1,2,3,4,5,6,7,Kind::CarrierAircraft};
+ Observation o{};o.identity=a;o.available=o.eligible=o.sessionAllowed=true;
+ // A parent may leave a conflicting queued order while the current mission
+ // still points to the requested target. A queue entry is not execution.
+ assert(missionMatches(1,-1,1,true)&&missionMatches(1,1,1,true));
+ assert(!missionMatches(2,1,1,true)&&missionPending(2,1,1,true));
+ assert(!missionMatches(1,2,1,true)&&!missionPending(1,2,1,true));
+ assert(!missionMatches(2,-1,2,false));
+ {
+  Lease retry;Observation v=o;
+  assert(retry.begin(a,Intent::Attack,42,0x1234,10));
+  assert(retry.observe(v,10)==Decision::Submit);retry.submitted(10);
+  v.pending=true;
+  assert(retry.observe(v,11)==Decision::Wait&&!retry.everMatched);
+  assert(retry.observe(v,12)==Decision::Submit);retry.submitted(12);
+  assert(retry.observe(v,13)==Decision::Wait);
+  assert(retry.observe(v,14)==Decision::Submit);retry.submitted(14);
+  v.pending=false;v.matching=true;
+  assert(retry.observe(v,15)==Decision::Wait&&retry.everMatched);
+  v.matching=false;assert(retry.observe(v,16)==Decision::Submit);
+  v.available=false;assert(retry.observe(v,17)==Decision::Wait);
+  v.available=true;v.eligible=false;v.temporarilyInactive=true;
+  assert(retry.observe(v,17)==Decision::Wait);
+  v.eligible=true;v.temporarilyInactive=false;
+  assert(retry.observe(v,18)==Decision::Submit);
+  v.identity.manual++;assert(retry.observe(v,19)==Decision::Release&&retry.reason==ReleaseReason::Manual);
+ }
+ // A conflicting queued parent order does not prove the current Attack
+ // has stopped. Never restart its firing animation while it still executes.
+ {
+  Lease firing;Observation v=o;v.network=true;
+  assert(firing.begin(a,Intent::Attack,42,0x1234,20));
+  assert(firing.observe(v,20)==Decision::Submit);firing.submitted(20);
+  v.executingAttack=true;v.matching=false;v.pending=false;
+  assert(firing.observe(v,21)==Decision::Wait&&firing.everMatched);
+  assert(firing.observe(v,22)==Decision::Wait&&firing.sends==1);
+  v.executingAttack=false;
+  assert(firing.observe(v,23)==Decision::Submit);
+ }
+ // A toolbar-only selection cannot have issued a native click. Even an
+ // identical parent-assigned mission must not suppress the explicit order.
+ {
+  Lease independent;Observation v=o;v.matching=true;
+  assert(independent.begin(a,Intent::Attack,42,0x1234,30,nativeLeadFrames(true,false)));
+  assert(independent.observe(v,30)==Decision::Submit&&!independent.everMatched);
+  independent.submitted(30);
+  assert(independent.observe(v,31)==Decision::Wait&&independent.everMatched);
+  v.matching=false;v.pending=true;
+  assert(independent.begin(a,Intent::Move,1001,0,40,nativeLeadFrames(true,false)));
+  assert(independent.observe(v,40)==Decision::Submit&&!independent.everMatched);
+  independent.submitted(40);
+  assert(independent.observe(v,41)==Decision::Wait&&!independent.everMatched);
+  assert(independent.observe(v,44)==Decision::Submit);
+ }
+ Lease l;
+ assert(l.begin(a,Intent::Move,1001,0,90,nativeLeadFrames(true,true)));
+ assert(l.observe(o,90)==Decision::Wait);o.matching=true;assert(l.observe(o,91)==Decision::Wait);
+ o.matching=false;assert(l.observe(o,92)==Decision::Submit);l.clear();
+ assert(l.begin(a,Intent::Move,1001,0,100));
+ assert(l.observe(o,100)==Decision::Submit);l.submitted(100);
+ assert(l.observe(o,100)==Decision::Wait);
+ assert(l.observe(o,101)==Decision::Submit);l.submitted(101);
+ o.matching=true;assert(l.observe(o,102)==Decision::Wait);
+ o.matching=false;assert(l.observe(o,103)==Decision::Submit);
+ l.clear();o.network=true;assert(l.begin(a,Intent::Attack,42,0x1234,200));
+ assert(l.observe(o,200)==Decision::Submit);l.submitted(200);
+ assert(l.observe(o,201)==Decision::Wait);
+ assert(l.observe(o,202)==Decision::Submit);l.submitted(202);
+ assert(l.observe(o,203)==Decision::Wait);
+ assert(l.observe(o,204)==Decision::Submit);l.submitted(204);
+ o.matching=true;assert(l.observe(o,205)==Decision::Wait);
+ o.matching=false;assert(l.observe(o,206)==Decision::Submit);l.submitted(206);
+ o.available=false;assert(l.observe(o,210)==Decision::Wait);
+ o.available=true;assert(l.observe(o,210)==Decision::Submit);
+ o.hasAmmo=false;assert(l.observe(o,211)==Decision::Wait&&l.active());o.hasAmmo=true;
+ assert(l.observe(o,212)==Decision::Submit);
+ // The original attack target survives Move -> Attack, repeated parent
+ // overwrites, and natural rearm. No second click or new lease is needed.
+ {
+  Lease chase;Observation v=o;v.network=true;v.pursuitCell=1001;
+  assert(chase.begin(a,Intent::Attack,42,0x1234,220));
+  assert(chase.observe(v,220)==Decision::Submit&&chase.pursuitCell==1001&&chase.target==42);
+  chase.submitted(220);v.matching=true;
+  assert(chase.observe(v,221)==Decision::Wait);
+  v.pursuitCell=0;v.matching=false;
+  assert(chase.observe(v,222)==Decision::Submit&&!chase.pursuitCell&&chase.target==42);
+  chase.submitted(222);v.matching=true;
+  assert(chase.observe(v,223)==Decision::Wait);
+  v.matching=false;
+  assert(chase.observe(v,224)==Decision::Submit);
+  chase.submitted(224);v.hasAmmo=false;
+  assert(chase.observe(v,225)==Decision::Wait&&chase.active());
+  v.hasAmmo=true;
+  assert(chase.observe(v,226)==Decision::Submit&&chase.target==42);
+  v.targetValid=false;
+  assert(chase.observe(v,227)==Decision::Release&&chase.reason==ReleaseReason::Target);
+ }
+ // A long, continuously observed rearm survives the old attack deadline;
+ // a new target order can also wait while the same aircraft is docked.
+ {
+  Lease rearm;Observation v{};v.identity=a;v.available=v.eligible=v.sessionAllowed=true;
+  assert(rearm.begin(a,Intent::Attack,42,0x1234,100));
+  assert(rearm.observe(v,100)==Decision::Submit);rearm.submitted(100);
+  v.hasAmmo=false;
+  for(int f=101;f<1500;++f)assert(rearm.observe(v,f)==Decision::Wait);
+  v.eligible=false;v.temporarilyInactive=true;
+  for(int f=1500;f<2000;++f)assert(rearm.observe(v,f)==Decision::Wait);
+  v.eligible=true;v.temporarilyInactive=false;v.hasAmmo=true;
+  assert(rearm.observe(v,2000)==Decision::Submit&&rearm.target==42);rearm.submitted(2000);
+  v.hasAmmo=false;
+  for(int f=2001;f<2001+Lease::MaxRearmFrames;++f)assert(rearm.observe(v,f)==Decision::Wait);
+  assert(rearm.observe(v,2001+Lease::MaxRearmFrames)==Decision::Release);
+  Lease docked;v.eligible=false;v.temporarilyInactive=true;
+  assert(docked.begin(a,Intent::Attack,43,0x2345,10000));
+  assert(docked.observe(v,10000)==Decision::Wait);
+  v.identity.manual++;assert(docked.observe(v,10001)==Decision::Release&&docked.reason==ReleaseReason::Manual);
+ }
+ // Target absence is distinct from actor rearm. Unknown never sends;
+ // positively observed destruction retires even a docked aircraft's task.
+ {
+  Lease task;Observation v{};v.identity=a;v.available=v.eligible=v.sessionAllowed=true;
+  assert(task.begin(a,Intent::Attack,42,0x1234,100));
+  assert(task.observe(v,100)==Decision::Submit);task.submitted(100);
+  v.targetAvailable=false;
+  assert(task.observe(v,101)==Decision::Wait&&task.lastProgressFrame==100);
+  v.hasAmmo=false;assert(task.observe(v,102)==Decision::Wait&&task.lastProgressFrame==102);
+  v.hasAmmo=true;assert(task.observe(v,103)==Decision::Wait);
+  v.targetAvailable=true;assert(task.observe(v,104)==Decision::Submit);task.submitted(104);
+  v.temporarilyInactive=true;v.eligible=false;v.targetValid=false;
+  assert(task.observe(v,105)==Decision::Release&&task.reason==ReleaseReason::Target);
+ }
+ // A verified attack remains valid across repeated successful sorties and
+ // past both original cumulative limits; an unobserved retry storm still ends.
+ {
+  Lease sustained;Observation v{};v.identity=a;v.available=v.eligible=v.sessionAllowed=true;
+  assert(sustained.begin(a,Intent::Attack,42,0x1234,3000));
+  for(int f=3000;f<6000;++f){
+   v.matching=(f%2)!=0;
+   const auto decision=sustained.observe(v,f);
+   if(v.matching)assert(decision==Decision::Wait);
+   else {assert(decision==Decision::Submit);sustained.submitted(f);}
+  }
+  assert(sustained.active()&&sustained.sends>Lease::MaxSends&&sustained.lastProgressFrame==5999);
+  v.matching=false;
+  for(int f=6000;f<6000+Lease::MaxSends;++f){assert(sustained.observe(v,f)==Decision::Submit);sustained.submitted(f);}
+  assert(sustained.observe(v,6000+Lease::MaxSends)==Decision::Release&&sustained.reason==ReleaseReason::SendLimit);
+  Lease missing;assert(missing.begin(a,Intent::Attack,42,0x1234,7000));
+  assert(missing.observe(v,7000)==Decision::Submit);missing.submitted(7000);
+  v.matching=true;assert(missing.observe(v,7100)==Decision::Wait);
+  v.available=false;assert(missing.observe(v,7100+Lease::MaxDurationFrames-1)==Decision::Wait);
+  assert(missing.observe(v,7100+Lease::MaxDurationFrames)==Decision::Release&&missing.reason==ReleaseReason::Deadline);
+ }
+ l.clear();o.network=false;assert(l.begin(a,Intent::Move,1001,0,290));
+ o.hasAmmo=false;assert(l.observe(o,290)==Decision::Submit);o.hasAmmo=true;l.clear();
+ assert(l.begin(a,Intent::Move,1001,0,300));
+ for(int frame=300;frame<300+Lease::MaxSends;++frame){
+  assert(l.observe(o,frame)==Decision::Submit);l.submitted(frame);
+ }
+ assert(l.observe(o,300+Lease::MaxSends)==Decision::Release);
+ l.clear();assert(l.begin(a,Intent::Move,1001,0,600));
+ assert(l.observe(o,600+Lease::MaxDurationFrames)==Decision::Release);
+ l.clear();assert(l.begin(a,Intent::Move,1001,0,700));
+ o.identity.parentId++;assert(l.observe(o,700)==Decision::Release);
+ o.identity=a;o.sessionAllowed=false;assert(l.observe(o,701)==Decision::Release);
+ auto revised=a;revised.manual++;assert(a.sameSelection(revised)&&!a.same(revised));
+ Selection selection;Tasks tasks;
+ for(int i=0;i<Capacity;++i){auto b=a;b.id=uint32_t(i+1);b.pointer=uint32_t(0x10000+4*i);assert(selection.add(b));assert(!selection.add(b));assert(tasks.begin(b,Intent::Move,1001,0,800));}
+ assert(selection.count==Capacity&&tasks.count==Capacity);
+ selection.refresh([](Identity v){v.manual++;return v;});assert(selection.count==Capacity&&selection.items[0].manual==a.manual+1);
+ Selection check;check.add(a);check.refresh([](Identity v){v.parentId++;return v;});assert(!check.count);
+ Selection one;assert(one.add(selection.items[0]));selection.merge(one,true);assert(selection.count==Capacity-1);selection.merge(one,false);assert(selection.count==Capacity);selection.merge(one,false);assert(selection.count==Capacity);
+ selection.clear();assert(!selection.count&&tasks.count==Capacity);
+ unsigned seen[Capacity]{};
+ auto visit=[&](int index,Lease&){++seen[index];return true;};
+ for(int frame=800;frame<808;++frame){
+  tasks.service(frame,visit);tasks.service(frame,visit);
+  assert(tasks.attempts==FrameAttempts);
+ }
+ for(unsigned n:seen)assert(n==1);
+ auto b=a;b.id=1;b.pointer=0x10000;
+ assert(tasks.begin(b,Intent::Attack,42,0x1234,808)&&tasks.count==Capacity);
+ assert(tasks.slots[0].intent==Intent::Attack);
+ tasks.release(0);assert(tasks.count==Capacity-1);tasks.release(0);assert(tasks.count==Capacity-1);
+ tasks.clear();assert(!tasks.count&&tasks.attemptFrame==-1);
+ // Runtime may wake several times within one logic frame. No-send work
+ // must not repeatedly read the same cohort before the frame advances.
+ assert(tasks.begin(a,Intent::Attack,42,0x1234,900));
+ int observed=0;auto idleVisit=[&](int,Lease&){++observed;return false;};
+ for(int n=0;n<10;++n)tasks.service(900,idleVisit);
+ assert(observed==1&&tasks.visited==Capacity);
+ tasks.service(901,idleVisit);assert(observed==2);
+}
+

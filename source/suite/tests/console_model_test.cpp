@@ -116,6 +116,11 @@ void parser() {
     CHECK(parseMessage(action("press"), retained, &error));
     CHECK(error.empty());
 
+    const auto reconnect = parseMessage("{\"kind\":\"reconnect\",\"protocol\":1}");
+    CHECK(reconnect.ok && reconnect.message.kind == MessageKind::Reconnect);
+    CHECK(!parseMessage("{\"kind\":\"reconnect\",\"protocol\":1,\"module\":0}"));
+    CHECK(!parseMessage("{\"kind\":\"reconnect\",\"protocol\":1,\"value\":true}"));
+
     const auto retry = parseMessage("{\"kind\":\"config-retry\",\"protocol\":1,\"seq\":21}");
     CHECK(retry.ok && retry.message.kind == MessageKind::ConfigRetry && retry.message.shell.seq == 21);
     CHECK(!parseMessage("{\"kind\":\"config-retry\",\"protocol\":1}"));
@@ -131,11 +136,21 @@ void parser() {
     CHECK(navigate.message.shell.module == 2 && navigate.message.shell.category == 4);
     CHECK(navigate.message.shell.width == 1200 && navigate.message.shell.height == 700);
     CHECK(parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":0,\"category\":0}").ok);
-    CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":0,\"category\":5}"));
-    CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":1,\"category\":5}"));
-    const auto debug = parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":2,\"category\":5}");
-    CHECK(debug.ok && debug.message.shell.category == 5 && debug.message.shell.module == 2);
-    CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":2,\"category\":6}"));
+    CHECK(parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":0,\"category\":0,\"pageIndex\":1}").message.shell.pageIndex == 1);
+    CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":0,\"category\":0,\"pageIndex\":2}"));
+    CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":2,\"category\":2,\"pageIndex\":3}"));
+    CHECK(parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":2,\"category\":4,\"pageIndex\":6}"));
+    CHECK(parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":2,\"category\":4,\"pageIndex\":7}"));
+    CHECK(parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":2,\"category\":7,\"pageIndex\":10}"));
+    CHECK(parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":2,\"category\":5,\"pageIndex\":8}"));
+    CHECK(parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":2,\"category\":6,\"pageIndex\":9}"));
+    CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":2,\"category\":4,\"pageIndex\":8}"));
+    CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":1,\"category\":1,\"pageIndex\":2}"));
+    CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":0,\"category\":7}"));
+    CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":1,\"category\":1}"));
+    const auto debug = parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":2,\"category\":7}");
+    CHECK(debug.ok && debug.message.shell.category == 7 && debug.message.shell.module == 2);
+    CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":2,\"category\":8}"));
     CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":0,\"category\":0,\"width\":0}"));
     CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":0,\"category\":0,\"height\":16385}"));
     CHECK(!parseMessage("{\"kind\":\"navigate\",\"protocol\":1,\"module\":0}"));
@@ -213,7 +228,7 @@ void serialization() {
 }
 void debugSerialization() {
     auto snapshot = fixture(2);
-    snapshot.page = "tactical/5";
+    snapshot.page = "tactical/7";
     auto& c = snapshot.controls[0];
     c.id = 9021; c.type = "toggle"; c.checked = true;
     CHECK(encodeSnapshot(snapshot).find("\"debug\"") == std::string::npos);

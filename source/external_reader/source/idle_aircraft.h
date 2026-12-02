@@ -16,7 +16,13 @@ struct Sample {
 template<class Read> struct Inspect {
  Read read;
  template<class T>T get(uint32_t a,T fallback={}){T value{};return read(a,&value,sizeof value)?value:fallback;}
- bool valid(uint32_t p,uint32_t house){return p>=0x10000&&get<uint32_t>(p+0x10)!=0&&get<uint32_t>(p)==0x7E22A4&&get<uint32_t>(p+0x21C)==house&&get<int>(p+0x6C)>0&&get<uint8_t>(p+0x74)&&!get<uint8_t>(p+0x81)&&!get<uint32_t>(p+0x11C)&&!get<uint8_t>(p+0x6CA);}
+ bool valid(uint32_t p,uint32_t house){
+  if(!(p>=0x10000&&get<uint32_t>(p+0x10)!=0&&get<uint32_t>(p)==0x7E22A4&&get<uint32_t>(p+0x21C)==house&&get<int>(p+0x6C)>0&&get<uint8_t>(p+0x74)&&!get<uint8_t>(p+0x81)&&!get<uint32_t>(p+0x11C)&&!get<uint8_t>(p+0x6CA)))return false;
+  // The production catalogue can contain spawned types. The idle-aircraft
+  // cohort and its live click recheck must independently exclude them.
+  uint32_t type=0;uint8_t spawned=0;
+  return read(p+0x6C4,&type,4)&&type>=0x10000&&read(type+0xD54,&spawned,1)&&!spawned;
+ }
  bool airport(uint32_t p,uint32_t type,uint32_t house){
   if(p<0x10000||get<uint32_t>(p)!=0x7E3EBC||get<uint32_t>(p+0x21C)!=house||get<int>(p+0x6C)<=0)return false;
   uint32_t building=get<uint32_t>(p+0x520),items=get<uint32_t>(type+0x3EC);int count=get<int>(type+0x3F8,-1),capacity=get<int>(type+0x3F0,-1);

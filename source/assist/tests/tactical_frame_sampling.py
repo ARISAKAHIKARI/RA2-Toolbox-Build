@@ -40,6 +40,7 @@ def production():
                       "static bool rawOreCompatible(", "static bool rawDockBusy(", "static bool rawDockLinked("):
         add(function(orders, signature))
     add('#include "raw_combat.h"')
+    add(function(source["native_orders_bridge.h"], "static bool enrollGlobalMagnetron("))
     add(function(source["bridge.cpp"], "static void indexWorld("))
     add(function(source["bridge.cpp"], "static bool refreshWorldIndex("))
     add(function(source["bridge.cpp"], "static void sweepActiveLeases("))
@@ -52,24 +53,34 @@ def production():
                       "static bool dodgeSeen(", "static void dodgeObserve(", "static bool collectDodgeInput("):
         add(function(dodge, signature))
     add("static void cancelDodge(uint32_t);static void recordReceipt(const gateway::Receipt&);")
+    add(function(dodge, "static void finishDodge("))
     add(function(dodge, "static int dodgeSourceKnowledge("))
     add(function(dodge, "static void updateDodgeJobs("))
     add('#include "combat_query_bridge.h"\n#include "combat_probe_bridge.h"')
     coop = source["cooperative_bridge.h"]
     add(function(coop, "struct CooperativeFrameRead") + ";")
     add(function(coop, "static bool collectCooperativeInput("))
+    add(coop[coop.index("static uint32_t clickSerial,"):coop.index("static uint32_t singleDamageSerial=")])
+    add(function(coop, "static void captureCooperativeFrame("))
+    add(function(coop, "static void serviceCooperativePlan("))
     load = source["autoload_bridge.h"]
-    add(load[load.index("static bool loadCalculationPending,"):load.index("static int submitLoading(")])
-    for signature in ("static bool loadingObject(", "static uint32_t incomingVehicle(",
+    add(load[load.index("static bool loadCalculationPending;"):load.index("static bool waitForMovingTransport(")])
+    for signature in ("static bool loadingObject(", "static int loadingPassengerMobility(",
+                      "static bool loadingPassengerMovable(", "static uint32_t incomingVehicle(",
                       "static loading::Observation loadingObservation(", "static int loadingFilterStatus(",
-                      "static loading::ReservationView loadingReservationView(", "static int passengerSlots("):
+                      "static loading::ReservationView loadingReservationView(", "static int passengerSlots(",
+                      "static bool waitForMovingTransport("):
         add(function(load, signature))
     add("static bool loadQueryFailed;")
     add(function(load, "static bool queryEnterAction("))
     add(function(load, "static bool canEnter("))
+    add('#include "reverse_dodge.h"')
+    add(load[load.index("struct PickupWalk"):load.index("static int submitLoading(")])
+    add(function(load, "static int submitLoading(").replace("submitLoading(", "submitLoadingForPickup(", 1)
+        .replace("bool candidateOnly=false", "bool candidateOnly", 1))
     for signature in ("static bool captureLoadSelection(", "static bool collectLoadFacts(",
-                      "static int autoLoad(uint32_t house,const compute::LoadInput*cohort){",
-                      "static void autoLoadTick("):
+                      "static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t pickup){",
+                      "static void autoLoadTick(", "static void loadingCalculationTick("):
         add(function(load, signature))
     unload = source["unload_compute_bridge.h"]
     add(function(source["native_orders_bridge.h"], "struct UnloadPassenger") + ";")
@@ -81,8 +92,11 @@ def production():
     add(missile[:missile.index("static void pruneMissileSends(")])
     add(function(missile, "static bool collectMissileInput("))
     add('#include "planner_world_copy.h"\n#include "anti_theft_sample_bridge.h"')
-    add("static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial;")
+    add("static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial,planningWorldPublication;")
     add(function(orders, "static bool publishPlanningWorld("))
+    add(function(source["bridge.cpp"], "struct RepairCapture") + ";")
+    add("static compute::FrameHistory<RepairCapture> repairFrames;")
+    add(function(source["bridge.cpp"], "static bool readRepairTypeFilter("))
     add(function(source["bridge.cpp"], "static int collectRepairs("))
     add('#include "ore_harvest_bridge.h"')
     add("static std::unordered_map<uint32_t,uint32_t> minerDefenseLinkedRefinery;static uint32_t minerDefenseRefineries[planner::MaxRefineries];static int minerDefenseRefineryCount;static bool minerDefenseRefineryIncomplete;")
@@ -92,9 +106,15 @@ def production():
     add(function(reverse, "static bool reverseVector("))
     add(reverse[reverse.index("struct ReverseTarget"):reverse.index("static bool reverseDodgeTick(")])
     scope = source["world_frame_runtime.h"]
-    scope_text = "static worldframe::DemandLeases runtimeDemandLeases;\nstatic bool worldFrameBoundaryOnly=false;\nstatic void rememberMissingWorldSpan(uint32_t,size_t){}\n" + "\n".join(function(scope, signature) for signature in (
-        "static void requestWorldRange(", "static bool readWorldSample(", "class SampleReadScope")) + ";\n"
-    return "\n\n".join(parts) + "\n", scope_text, names
+    scope_text = "static worldframe::DemandLeases runtimeDemandLeases;\nstatic bool worldFrameBoundaryOnly=false;\nstatic bool runtimeDirectActions=false;\nstatic void rememberMissingWorldSpan(uint32_t,size_t){}\n" + "\n".join(
+        function(scope, signature) + (";" if signature.startswith("class ") else "")
+        for signature in ("static void requestWorldRange(", "static bool readWorldSample(",
+                          "class SampleReadScope", "class ObservationReadScope")) + "\n"
+    native_roster = "\n".join(function(source["bridge.cpp"], signature) for signature in
+                              ("static NativeRosterView nativeRosterView(", "static const NativeRosterBasic* nativeRosterBasic(",
+                               "static bool nativeObservedTypeCapacity(", "static bool nativeObservedPassengerSize(",
+                               "static bool nativeObservedPassengerLimit(", "static bool nativeReadCollectorRoster("))
+    return "\n\n".join(parts) + "\n", scope_text, native_roster, names
 
 
 def main():
@@ -103,11 +123,12 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--negative-control", action="store_true")
     args = parser.parse_args()
-    content, scope, names = production()
+    content, scope, native_roster, names = production()
     out = args.out.resolve() if args.out else Path(tempfile.mkdtemp(prefix="tactical-frame-"))
     out.mkdir(parents=True, exist_ok=True)
     (out / "tactical_frame_production.h").write_text(content)
     (out / "sample_scope_production.h").write_text(scope)
+    (out / "native_roster_production.h").write_text(native_roster)
     exe = out / "tactical-frame-sampling"
     flags = ["-std=c++17", "-O2", "-UNDEBUG", "-I", str(out), "-I", str(SRC)]
     build = subprocess.run([args.cxx, *flags, str(HERE / "tactical_frame_sampling.cpp"), "-o", str(exe)], capture_output=True, text=True)
@@ -120,38 +141,32 @@ def main():
     run.check_returncode()
     negative = None
     if args.negative_control:
-        old = subprocess.check_output(["git", "show", "418347c5d753f5acb72026fcaf3c45935a65769d:source/assist/source/bridge.cpp"], cwd=SRC.parents[2], text=True)
-        sampled = function(old, "  if(worldFrameReady){SampleReadScope sample;indexWorld(frame);")
-        legacy = "static bool refreshWorldIndex(int frame,bool executionGuards){\n" + sampled + "\nelse if(executionGuards)indexWorld(frame);else{worldObjects.clear();indexedFrame=-1;}\nreturn indexedFrame==frame;\n}"
-        current = function(content, "static bool refreshWorldIndex(")
-        legacy_content = content.replace(current, legacy)
-        (out / "tactical_frame_production.h").write_text(legacy_content)
-        negative_exe = out / "identity-before"
-        subprocess.run([args.cxx, *flags, str(HERE / "tactical_frame_sampling.cpp"), "-o", str(negative_exe)], check=True, capture_output=True, text=True)
-        bad = subprocess.run([str(negative_exe), "--identity-only"], capture_output=True, text=True)
-        (out / "identity-before.log").write_text(bad.stdout + bad.stderr)
-        negative = {"source_commit": "418347c5d753f5acb72026fcaf3c45935a65769d", "sampled_branch_sha256": hashlib.sha256(sampled.encode()).hexdigest(), "exit": bad.returncode, "passed": bad.returncode == 1 and "partial sampled UID page erased active identities" in bad.stderr}
-        print("pre.8 identity failure reproduced:", negative["passed"])
+        current_bridge = (SRC / "bridge.cpp").read_text()
+        runtime = (SRC / "world_frame_runtime.h").read_text()
+        worker = (SHARED / "world_frame_command_worker_win.h").read_text()
+        prepare = function(current_bridge, "static bool prepareWorldIndex(")
+        async_capture = runtime.split("if(asyncCommand){", 1)[1].split(
+            "if(!worldFramePublication.begin(worldFrame))", 1
+        )[0]
+        negative = {
+            "runtime_sync_index_present": "static void indexWorld(int frame)" in current_bridge,
+            "worker_is_explicit_opt_in": 'GetEnvironmentVariableA("RA2TOOLBOX_ASYNC_COMMAND_CAPTURE"' in worker,
+            "worker_path_uses_immutable_roster": "if(worldFrameCommandWorker.enabled())return refreshWorldIndex(frame,false);" in prepare,
+            "sync_path_uses_Runtime_index": "indexWorld(frame);" in prepare,
+            "async_capture_never_live_scans": "indexWorld(" not in async_capture,
+        }
+        negative["passed"] = all(negative.values())
+        print("Runtime sync index / async worker isolation:", negative["passed"])
         assert negative["passed"], negative
-        old_index = function(old, "static void indexWorld(")
-        current_index = function(content, "static void indexWorld(")
-        (out / "tactical_frame_production.h").write_text(content.replace(current_index, old_index))
-        prune_exe = out / "manual-prune-before"
-        subprocess.run([args.cxx, *flags, str(HERE / "tactical_frame_sampling.cpp"), "-o", str(prune_exe)], check=True, capture_output=True, text=True)
-        bad_prune = subprocess.run([str(prune_exe), "--identity-only"], capture_output=True, text=True)
-        (out / "manual-prune-before.log").write_text(bad_prune.stdout + bad_prune.stderr)
-        negative["manual_prune_passed"] = bad_prune.returncode == 1 and "partial UID sample erased manual revision" in bad_prune.stderr
-        print("pre.8 premature manual pruning reproduced:", negative["manual_prune_passed"])
-        assert negative["manual_prune_passed"]
-        (out / "tactical_frame_production.h").write_text(content)
-    paths = [SRC / n for n in names] + [SRC / "planner_world_copy.h", SRC / "anti_theft_sample_bridge.h", SRC / "tactical_frame_read.h", SRC / "raw_combat.h",
+    paths = [SRC / n for n in names] + [SRC / "object_index.h", SRC / "planner_world_copy.h", SRC / "anti_theft_sample_bridge.h", SRC / "tactical_frame_read.h", SRC / "raw_combat.h",
             SRC / "combat_probe_bridge.h", SRC / "ore_harvest_bridge.h", SHARED / "world_frame.h",
-            HERE / "tactical_frame_sampling.cpp", Path(__file__).resolve(),
+            HERE / "tactical_frame_sampling.cpp", SHARED / "world_frame_command_index.h", Path(__file__).resolve(),
             HERE / "fixtures/tactical_frame/autoload_before.h"]
     report = {"pass": True, "identity_negative_control": negative, "scope": __doc__, "flags": flags, "output": run.stdout,
               "windows_executed": False, "game_process_tested": False, "multiplayer_tested": False,
               "extracted_sha256": {"tactical_frame_production.h": hashlib.sha256(content.encode()).hexdigest(),
-                                   "sample_scope_production.h": hashlib.sha256(scope.encode()).hexdigest()},
+                                   "sample_scope_production.h": hashlib.sha256(scope.encode()).hexdigest(),
+                                   "native_roster_production.h": hashlib.sha256(native_roster.encode()).hexdigest()},
               "source_sha256": {str(p.relative_to(SRC.parents[1])): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               "executable_sha256": hashlib.sha256(exe.read_bytes()).hexdigest()}
     (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")

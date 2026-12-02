@@ -18,7 +18,7 @@ constexpr unsigned WM_SETCURSOR=32,WM_MOUSEMOVE=512,HTCLIENT=1,SMTO_ABORTIFHUNG=
 #define MAKELPARAM(a,b) (LPARAM(uint32_t(a)|(uint32_t(b)<<16)))
 bool SendMessageTimeoutW(HWND,UINT,WPARAM,LPARAM,UINT,UINT,DWORD_PTR*);
 #define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
-constexpr int VK_LBUTTON=1,VK_MBUTTON=4,VK_XBUTTON1=5,VK_XBUTTON2=6,VK_RBUTTON=2,VK_CONTROL=17;
+constexpr int VK_LBUTTON=1,VK_MBUTTON=4,VK_XBUTTON1=5,VK_XBUTTON2=6,VK_RBUTTON=2,VK_SHIFT=16,VK_CONTROL=17,VK_MENU=18;
 struct LARGE_INTEGER{int64_t QuadPart;};bool QueryPerformanceCounter(LARGE_INTEGER*);bool QueryPerformanceFrequency(LARGE_INTEGER*);
 constexpr unsigned TIMERR_NOERROR=0;unsigned timeBeginPeriod(unsigned);unsigned timeEndPeriod(unsigned);bool ChangeTimerQueueTimer(HANDLE,HANDLE,DWORD,DWORD);
 struct POINT{LONG x,y;};struct RECT{LONG left,top,right,bottom;};
@@ -62,14 +62,14 @@ static std::unordered_set<uintptr_t> exitedProcesses;static bool waitFailed=fals
 static uint64_t preciseOverride=0;static int timerBalance=0,timerPeriod=4;
 bool QueryPerformanceCounter(LARGE_INTEGER*p){p->QuadPart=preciseOverride?preciseOverride:uint64_t(clockMs)*1000;return true;}bool QueryPerformanceFrequency(LARGE_INTEGER*p){p->QuadPart=1000000;return true;}
 unsigned timeBeginPeriod(unsigned p){assert(p==1);++timerBalance;return 0;}unsigned timeEndPeriod(unsigned p){assert(p==1);--timerBalance;return 0;}bool ChangeTimerQueueTimer(HANDLE,HANDLE,DWORD due,DWORD period){assert(due==period);timerPeriod=due;return true;}
-static POINT cursorPoint{100,100};static bool keyDown[256]{};static uint32_t nativeHwnd=42;static bool readable=true;
+static POINT cursorPoint{100,100};static bool keyDown[256]{};static uint32_t nativeHwnd=42;static bool readable=true,minimized=false;
 HANDLE OpenProcess(DWORD access,bool,DWORD pid){if(denyProcessWait&&access==SYNCHRONIZE){error=ERROR_ACCESS_DENIED;return nullptr;}return (HANDLE)(uintptr_t)pid;}
 bool GetExitCodeProcess(HANDLE,DWORD*p){*p=STILL_ACTIVE;return true;}
 bool QueryFullProcessImageNameW(HANDLE,DWORD,wchar_t*,DWORD*){return false;}
 bool ReadProcessMemory(HANDLE,const void*at,void*out,size_t n,SIZE_T*got){assert(uintptr_t(at)==assist::messagequery::YrppGameHwndAddr&&n==4);*got=readable?4:0;if(readable)memcpy(out,&nativeHwnd,4);return readable;}
 SIZE_T VirtualQueryEx(HANDLE,const void*,MEMORY_BASIC_INFORMATION*,size_t){return 0;}
 
-short GetAsyncKeyState(int k){return keyDown[k]?short(0x8000):0;}bool IsIconic(HWND){return false;}
+short GetAsyncKeyState(int k){return keyDown[k]?short(0x8000):0;}bool IsIconic(HWND){return minimized;}
 bool GetCursorPos(POINT*p){*p=cursorPoint;return true;}bool ScreenToClient(HWND,POINT*){return true;}bool GetClientRect(HWND,RECT*p){*p={0,0,800,600};return true;}
 static runtime::Control block{};static int cursorRefreshes=0;static bool refreshSucceeds=true;
 bool SendMessageTimeoutW(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT flags,UINT timeout,DWORD_PTR*){
@@ -125,6 +125,27 @@ int main(){
  preciseOverride=uint64_t(clockMs)*1000+1000;block.wakePending=0;block.ready=0;pulse(nullptr,0);assert(block.ready==runtime::Tactical); // coarse GetTickCount unchanged
  preciseOverride=0;
  setFastTactical(a,false);assert(timerBalance==0&&timerPeriod==4);block.wakePending=0;block.ready=0;clockMs+=4;pulse(nullptr,0);assert(block.ready==2);
+ samplingcadence::LocalRate rate;
+ assert(!rate.update(true,1,0,1000));
+ assert(!rate.update(true,1,15,1250)); // 60 FPS
+ assert(rate.update(true,1,215,1500)); // 800 FPS
+ assert(rate.update(true,1,245,1750)); // 120 FPS holds the faster cadence
+ assert(!rate.update(true,1,269,2000)); // 96 FPS restores the normal cadence
+ assert(rate.update(true,1,469,2250));
+ assert(!rate.update(true,2,0,2251)); // new match cannot inherit turbo
+ assert(rate.update(true,2,200,2501));
+ assert(!rate.update(false,2,200,2502)); // inactive/remote immediately drops it
+ setFrameSampling(a,true,false,true);assert(timerBalance==1&&timerPeriod==2);
+ block.wakePending=0;block.ready=0;clockMs+=16;pulse(nullptr,0);assert(block.ready==3);
+ block.wakePending=0;block.ready=0;clockMs+=2;pulse(nullptr,0);assert(block.ready==runtime::Tactical);
+ minimized=true;block.wakePending=0;block.ready=0;++clockMs;pulse(nullptr,0);
+ assert(timerBalance==0&&timerPeriod==16&&block.ready==3);
+ block.wakePending=0;block.ready=0;clockMs+=4;pulse(nullptr,0);assert(block.ready==0&&block.heartbeat==clockMs);
+ clockMs+=12;pulse(nullptr,0);assert(block.ready==runtime::Tactical);
+ block.wakePending=0;block.ready=0;wake(c);assert(block.ready==runtime::Cursor); // explicit wake remains immediate
+ minimized=false;block.wakePending=0;block.ready=0;++clockMs;pulse(nullptr,0);
+ assert(timerBalance==1&&timerPeriod==2&&block.ready==3);
+ setFrameSampling(a,false);assert(timerBalance==0&&timerPeriod==4);
  keyDown[VK_MBUTTON]=true;pulse(nullptr,0);assert(takePointer(a,press,dropped)&&press.operation==1&&press.serial==pointerCancelSerial(a));
  pulse(nullptr,0);assert(!takePointer(a,press,dropped)); // held button never repeats
  keyDown[VK_MBUTTON]=false;pulse(nullptr,0);

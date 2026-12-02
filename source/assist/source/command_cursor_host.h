@@ -6,8 +6,10 @@ static void serviceCommandCursorHint(){
  if(!enabled||!shared||!commandFresh(GetTickCount())||!foregroundGame()||incoming.chat){clear();return;}
  if(formationInputOwns()||runtimeMiddleOwnsNow()){clear();return;}
  auto freshRead=[](uint32_t at,void*p,size_t n){return external::radar::liveRead(externalReader,at,p,n);};
- if(!external::display::inspect(freshRead).visible()){clear();return;}
+ if(!external::display::inspectLive(freshRead).visible()){clear();return;}
+ if(serviceOfflineToolCursor())return;
  uint8_t keys[256]{};gameinput::keySnapshot(hook,keys);
+ if(serviceChildCursor(keys))return;
  const uint32_t featureFlags=flags();uint32_t allowed=0;
  if(featureFlags&AdvancedInput)allowed|=pointerinput::Advanced;
  if(featureFlags&MagnetronInput)allowed|=pointerinput::Magnetron;
@@ -45,6 +47,7 @@ static void serviceCommandCursorHint(){
  if(house<0x10000||frame<0)return;
  if(!input(0x87F7E8+0x11B0,tools,sizeof tools)||tools[0]||tools[1]||tools[2]||tools[3]||tools[4]){clear();return;}
  uint32_t eligible=0,enterTarget=0;
+ external::EntryCapacity enterCapacity{};
  if(allowed&pointerinput::Enter)for(uint32_t q:view.vec(0xA8EC78)){
   if(!view.live(q))continue;
   uint32_t qt=view.type(q,view.kind(q));char id[24]{};
@@ -53,7 +56,7 @@ static void serviceCommandCursorHint(){
   // Hover is an input fact. Only actual capacity candidates need this small
   // live flag/identity check; no world object is reacquired for the hint.
   uint8_t hovered=0;uint32_t identity=0;if(!input(q+0x431,&hovered,1))return;
-  if(hovered&&input(q+0x10,&identity,4)&&identity==view.template get<uint32_t>(q+0x10)){enterTarget=q;break;}
+  if(hovered&&input(q+0x10,&identity,4)&&identity==view.template get<uint32_t>(q+0x10)){enterTarget=q;enterCapacity=capacity;break;}
  }
 
  std::vector<uint32_t>selected,selectedAfter;if(!uiView.vecChecked(0xA8ECB8,selected,pointerinput::MaxSources))return;
@@ -74,7 +77,8 @@ static void serviceCommandCursorHint(){
   if(armed&&accepts(featuretypes::AdvancedAttack))eligible|=pointerinput::Advanced;
   if(armed)eligible|=pointerinput::CS;
   if(armed&&accepts(featuretypes::Magnetron)&&((combat.weapons[0].flags|combat.weapons[1].flags)&planner::LocomotorWeapon))eligible|=pointerinput::Magnetron;
-  if(enterTarget&&accepts(featuretypes::EnterSource)&&view.entryCompatible(p,enterTarget,house)){auto c=view.capacity(enterTarget);if(view.entrySlots(p,enterTarget)<=c.maximum-c.used)eligible|=pointerinput::Enter;}
+  if(enterTarget&&accepts(featuretypes::EnterSource)&&view.entryCompatible(p,enterTarget,house,&enterCapacity)&&
+     view.entrySlots(p,enterCapacity)<=enterCapacity.maximum-enterCapacity.used)eligible|=pointerinput::Enter;
   if(k==2&&accepts(featuretypes::Disk)&&oreconfig::equal(id,"DISK"))eligible|=256;
   if((eligible&allowed)==allowed)break;
  }

@@ -8,6 +8,10 @@ int main(){
  assert(registry.add(10,0x641,false,install));assert(!registry.add(11,0xe41,false,install));assert(registrations==1);
  assert(registry.add(11,0xe41,true,install));assert(registry.add(12,0x641,true,install));assert(registry.add(11,0x641,true,install));
  assert(registry.find(10)->actions==std::vector<int>({10,11,12}));assert(!registry.find(11));assert(registrations==1);
+ uint8_t sampled[256]{};std::vector<unsigned> polled;
+ registry.readKeys(sampled,[&](unsigned key){polled.push_back(key);return key==17||key=='A';});
+ assert(polled==std::vector<unsigned>({16,17,18,91,92,'A'}));
+ assert(sampled[17]&&sampled['A']&&!sampled['Z']);
  assert(!registry.add(13,999,true,install));assert(!registry.find(13));
  hotkeyroute::Pending queue;assert(queue.add(*registry.find(10),100,8));hotkeyroute::Action a;
  for(int id:{10,11,12}){assert(queue.pop(101,8,a));assert(a.id==id&&a.tick==100&&a.match==8);}assert(!queue.pop(101,8,a));

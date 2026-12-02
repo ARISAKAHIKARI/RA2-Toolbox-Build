@@ -1,9 +1,13 @@
 // Executes the production capture, immutable read-set and (with the driver)
 // Runtime/Host transport. Only operating-system calls and game bytes are fake.
+#if !defined(WORLD_FRAME_TEST_VISUAL_CACHE) && !defined(WORLD_FRAME_PRODUCT_DISPLAY_FIXTURE)
+#define WORLD_FRAME_TEST_VISUAL_CACHE
+#endif
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
 #include "../../shared/source/world_frame_capture.h"
+#include "../../shared/source/world_frame_catalogue.h"
 #include "../../shared/source/world_frame_command_index.h"
 #include "../../shared/source/world_frame_command_policy.h"
 #include "../../shared/source/world_frame_visual.h"
@@ -66,20 +70,86 @@ constexpr uint32_t Scenario=0x100000,House=0x120000,Cells=0x140000;
 constexpr uint32_t ActorA=0x200100,ActorB=0x201100,Passenger=0x210100,Type=0x300100;
 constexpr uint32_t Weapon=0x400100,Warhead=0x410100,Projectile=0x420100,Temporal=0x430100,Radio=0x450100;
 constexpr uint32_t Bullet=0x500100,BulletType=0x510100;
-constexpr uint32_t TechnoList=0x600000,BuildingList=0x601000,UnitList=0x602000,HouseList=0x603000,BulletList=0x604000;
+constexpr uint32_t TechnoList=0x600000,BuildingList=0x601000,UnitList=0x602000,HouseList=0x603000,BulletList=0x604000,InfantryList=0x605000,InactiveInfantry=0x211100;
 constexpr uint32_t HostPid=900,GamePid=1000;
 worldframe::Key key(int frame=50){worldframe::Key k;k.pid=GamePid;k.owner=HostPid;k.match=7;k.serial=1;k.tick=100;k.scenario=Scenario;k.cells=Cells;k.house=House;k.cellCount=4;k.frame=frame;k.session=0;return k;}
 void setup(Memory&m){
  m.put(0xA8B230,Scenario);m.put(0xA8B238,int(0));m.put(0x87F924,Cells);m.put(0x87F928,int(4));m.put(0xA8ED84,int(50));m.put(0xA8E9A0,uint8_t(1));m.put(0xA83D4C,House);
  m.vector(0xA8EC78,TechnoList,{ActorA,ActorB,ActorA});m.vector(0xA8EB40,BuildingList,{ActorB});m.vector(0x8B4108,UnitList,{ActorA});m.vector(0xA80228,HouseList,{House});m.vector(0xA8ED40,BulletList,{Bullet});
  for(uint32_t p:{ActorA,ActorB,Passenger}){m.put(p,0x7F5C70u);m.put(p+0x6C4,Type);m.put(p+0x21C,House);m.put(p+0x10,p+5);m.put(p+0x6C,100);}
+ m.vector(0xA83DE8,InfantryList,{InactiveInfantry});
+ m.put(InactiveInfantry,0x7EB058u);m.put(InactiveInfantry+0x10,43u);
+ m.put(InactiveInfantry+0x6C0,Type);m.put(InactiveInfantry+0x11C,ActorA);
  m.put(ActorA+0x30,Passenger);m.put(Passenger+0x118,ActorA);m.put(ActorA+0x218,ActorB);m.put(ActorA+0x274,Temporal);m.put(Temporal+0x44,Temporal);
  m.put(ActorA+0xE4,Radio);m.put(ActorA+0xE8,2);m.put(Radio,ActorB);m.put(Radio+4,Passenger);
  m.put(Type+0x60,0x700100u);m.put(Type+0x898,Weapon);m.put(Type+0xA94,Weapon);m.put(Weapon+0xA0,Warhead);m.put(Weapon+0xAC,Projectile);
  m.put(Bullet+0xAC,BulletType);m.put(Bullet+0xB0,ActorA);m.put(Bullet+0x10C,ActorB);
 }
 
+void isolatedCatalogue(){
+ Memory m;setup(m);Read live{&m};
+ static constexpr uint32_t list=0x680000,names=0x710FFCu;
+ const auto&tables=external::catalogue::TypeTables;
+ for(uint32_t table:tables)m.vector(table,list,{});
+ m.vector(tables[2],list,{Type});
+ m.put(Type,0x7F6218u);m.put(Type+0x24,"FIRST");m.put(Type+0x60,names);
+ m.put(Type+0x610,500);m.put(Type+0x634,2);m.put(Type+0x6CC,3u);
+ m.put(names,uint16_t('A'));m.put(names+2,uint16_t('B'));m.put(names+4,uint16_t(0));
+ worldframe::CatalogueMailbox mailbox;worldframe::Snapshot result;
+ uint32_t now=100;auto current=key();
+ const auto work=[&]{mailbox.work(live,[&]{return now;});};
+ CHECK(mailbox.request(current));m.put(0xA8ED84,51);now=105;work();
+ current.frame=51;current.tick=now;
+ CHECK(mailbox.take(current,result)&&result.catalogue.complete&&result.catalogue.isolated);
+ CHECK(!mailbox.take(current,result)&&result.key.frame==51&&result.key.tick==105);
+ uint32_t cost=0;CHECK(result.read(Type+0x610,&cost,4)&&cost==500);
+ CHECK(m.requests(TechnoList,4096)==0&&m.requests(BuildingList,4096)==0&&m.requests(ActorA&~4095u,4096)==0);
+ const auto original=result.catalogue.hash;
+ m.put(Type+0x610,725);CHECK(mailbox.request(current));work();
+ CHECK(mailbox.take(current,result)&&result.catalogue.hash!=original&&result.read(Type+0x610,&cost,4)&&cost==725);
+ const auto costChanged=result.catalogue.hash;
+ m.denied.push_back({names+4,2});CHECK(mailbox.request(current));work();
+ CHECK(mailbox.take(current,result)&&result.catalogue.hash!=costChanged);
+ uint16_t unit=0;CHECK(result.read(names,&unit,2)&&unit=='A');
+ CHECK(!result.read(names+4,&unit,2));m.denied.pop_back();
+ m.denied.push_back({Type+0xCCE,1});CHECK(mailbox.request(current));work();
+ CHECK(!mailbox.take(current,result));m.denied.pop_back();
+ CHECK(mailbox.request(current));work();CHECK(mailbox.take(current,result)&&result.catalogue.hash==costChanged);
+ // A changed pointer list with the same vector header cannot publish.
+ m.beforeRead=[&](uint32_t at,size_t n){if(at==list&&n==4)m.put(list,Weapon);};
+ CHECK(mailbox.request(current));work();CHECK(!mailbox.take(current,result));
+ m.beforeRead={};m.put(list,Type);
+ CHECK(mailbox.request(current));mailbox.invalidate();work();CHECK(!mailbox.take(current,result));
+ CHECK(mailbox.request(current));work();mailbox.invalidate();CHECK(!mailbox.take(current,result));
+ CHECK(mailbox.request(current));work();auto oldWorld=current;++oldWorld.house;CHECK(!mailbox.take(oldWorld,result));
+ CHECK(mailbox.request(current));work();auto expired=current;expired.tick+=501;CHECK(!mailbox.take(expired,result));
+ m.put(0xA83D4C,House+4096);CHECK(mailbox.request(current));work();CHECK(!mailbox.take(current,result));
+}
+
 void hostVisual(){
+ // Metadata loading may fail across many high-refresh callbacks. Only one
+ // attempt per 100 ms, including tick zero and rollover; reset permits an
+ // immediate explicit refresh without altering successful catalogue age.
+ {external::catalogue::ProbeRetryGate gate;CHECK(gate.begin(0));
+  for(uint32_t i=0;i<100;++i)CHECK(!gate.begin(i));
+  CHECK(gate.begin(100));CHECK(!gate.begin(101));gate.reset();CHECK(gate.begin(101));
+  gate.reset();CHECK(gate.begin(0xFFFFFFF0u));CHECK(!gate.begin(20));CHECK(gate.begin(84));
+ }
+ // At capacity, one expired lease is replaced by a new page. Total count
+ // remains MaxPages, but the previous graph no longer covers the demand.
+ {
+  worldframe::VisualCache cache;std::vector<uint32_t>pages;
+  for(uint32_t i=0;i<worldframe::MaxPages;++i)pages.push_back(0x10000000u+i*worldframe::PageSize);
+  CHECK(cache.request(pages,100,false));
+  CHECK(!cache.request({pages.front()},101,false));
+  std::vector<uint32_t>keep(pages.begin()+1,pages.end());
+  CHECK(!cache.request(keep,1101,false));
+  const uint32_t replacement=pages.back()+worldframe::PageSize;
+  CHECK(!cache.request({replacement},1101,false));
+  CHECK(cache.request({replacement},1102,false));
+  CHECK(!cache.request({replacement},1103,false));
+  CHECK(cache.request({},1103,true));
+ }
  Memory m;setup(m);Read live{&m};auto raw=std::make_shared<worldframe::Snapshot>();raw->reset(key());
  worldframe::CaptureGraph<Read>graph(*raw,live);CHECK(graph.capture(worldframe::Base,{}));CHECK(raw->seal());
  const auto rawBytes=raw->counters.bytes,rawCalls=raw->counters.calls;const size_t rawPages=raw->pages.size();
@@ -92,6 +162,13 @@ void hostVisual(){
  CHECK(raw->counters.bytes==rawBytes&&raw->counters.calls==rawCalls&&raw->pages.size()==rawPages);
  CHECK(visual->counters.bytes>=rawBytes+512*4096&&visual->pages.size()>=rawPages+512);
  const auto calls=m.calls.size();CHECK(cache.acquire(raw,worldframe::Resources,101,live)==visual&&m.calls.size()==calls);
+ // A first reader's dependency report for a fully covered graph page must
+ // renew the lease, not invalidate the immutable observation.
+ const uint32_t actorPage=ActorA&~4095u;
+ CHECK(visual->find(actorPage)&&visual->find(actorPage)->full);
+ CHECK(!cache.request({actorPage},101,false,visual));
+ CHECK(cache.acquire(raw,worldframe::Resources,101,live)==visual&&m.calls.size()==calls);
+ CHECK(cache.statistics.captures==1&&cache.statistics.buildInitial==1&&cache.statistics.coveredLeases==1);
  CHECK(worldframe::authoritative(visual)==raw&&!worldframe::sameObservation(raw,visual));
  CHECK(worldframe::visualDemand(worldframe::Resources|worldframe::Visual));
  CHECK(!worldframe::visualDemand(worldframe::Resources|worldframe::Combat));
@@ -106,16 +183,232 @@ void hostVisual(){
  CHECK(!cache.acquire(raw,worldframe::Resources,102,live));auto extended=cache.acquire(raw,worldframe::Resources,116,live);
  CHECK(extended&&extended!=visual&&extended->visualSerial>visual->visualSerial&&extended->read(extra,&value,4)&&value==456);
  CHECK(!visual->read(extra,&value,4)&&raw->key.tick==100&&extended->key.tick==100);
+ // An old consumer reports the same missing page after it was repaired.
+ // No new full graph capture is warranted; a current report still retries.
+ const auto repairedCalls=m.calls.size();
+ const std::vector<uint32_t> actualMissing{extra&~4095u};
+ CHECK(!cache.request({actorPage,extra&~4095u},117,true,visual,&actualMissing));
+ CHECK(cache.acquire(raw,worldframe::Resources,117,live)==extended);
+ CHECK(m.calls.size()==repairedCalls);
+ CHECK(cache.statistics.buildRevision==1&&cache.statistics.buildSameSource==1&&cache.statistics.repairedReports==1);
+ CHECK(cache.request({extra&~4095u},117,true,extended));
  CHECK(!cache.acquire(extended,worldframe::Visual,133,live));
  // Independent world/frame guards, including a mutation during collection.
  cache.request({0xE01000},133,true);bool changed=false;
  m.beforeRead=[&](uint32_t p,size_t n){if(!changed&&p<=0xE01000&&uint64_t(p)+n>0xE01000){changed=true;m.put(0xA8ED84,52);}};
- CHECK(!cache.acquire(raw,worldframe::Resources,133,live)&&changed);m.beforeRead={};
+ // Host display-only data may span logic ticks when the immutable world
+ // identity stays fixed; the control source remains unchanged and cannot
+ // authorize commands from the later visual timestamp.
+ auto crossed=cache.acquire(raw,worldframe::Resources,133,live);
+ CHECK(crossed&&changed&&crossed->visualFrame==52&&worldframe::authoritative(crossed)==raw);
+ CHECK(raw->key.frame==50&&crossed->key.frame==50);m.beforeRead={};
  for(auto bad:std::vector<std::pair<uint32_t,uint32_t>>{{0xA8B230,Scenario+4096},{0xA83D4C,House+4096},{0x87F924,Cells+4096},{0xA8ED84,49},{0x87F7E8+0x1240,1},{0xA8B238,3}}){
   const auto old=*reinterpret_cast<uint32_t*>(m.bytes.data()+bad.first);m.put(bad.first,bad.second);cache.request({},150,true);CHECK(!cache.acquire(raw,worldframe::Resources,150,live));m.put(bad.first,old);
   // Retry a different immutable token so the per-source attempt throttle does not hide a guard failure.
   auto replacement=std::make_shared<worldframe::Snapshot>();CHECK(replacement->import(raw->key,raw->counters,raw->pages.data(),raw->pages.size()));raw=replacement;
  }
+ auto boundary=[](int frame,uint32_t tick){
+  auto source=std::make_shared<worldframe::Snapshot>();auto k=key(frame);k.tick=tick;k.serial=uint32_t(frame);k.demand=worldframe::BoundaryOnlyKeyBit;
+  source->reset(k);CHECK(source->seal());return source;
+ };
+ // One inaccessible dependency out of 257 stays isolated in a paused
+ // display observation. Confirm the remote read set as well as identity.
+ {
+  Memory graphics;setup(graphics);Read reader{&graphics};
+  worldframe::VisualCache recovery;
+  constexpr uint32_t firstPage=0xC00000;
+  std::vector<uint32_t> dependencies;
+  for(uint32_t i=0;i<257;++i){
+   const uint32_t page=firstPage+i*worldframe::PageSize;
+   dependencies.push_back(page);graphics.put(page,i+100u);
+  }
+  const uint32_t missing=dependencies.back();
+  graphics.partialPages.insert(missing);
+  const auto paused=boundary(50,100);
+  CHECK(recovery.request(dependencies,100,false));
+  const auto original=recovery.acquire(paused,worldframe::Resources,100,reader);
+  CHECK(original&&original->visualFrame==50&&original->visualTick==100);
+  CHECK(!original->read(missing,&value,4)&&original->read(firstPage,&value,4)&&value==100);
+  const std::vector<uint32_t> actualMissing{missing};
+   CHECK(recovery.request(dependencies,101,true,original,&actualMissing));
+  CHECK(!recovery.acquire(paused,worldframe::Resources,101,reader));
+  graphics.calls.clear();
+  CHECK(!recovery.acquire(paused,worldframe::Resources,116,reader));
+  CHECK(graphics.requests(missing,worldframe::PageSize)==1&&graphics.calls.size()==17);
+  CHECK(recovery.statistics.captures==1&&recovery.statistics.repairAttempts==1&&recovery.statistics.repairedPages==0);
+
+  graphics.partialPages.clear();graphics.calls.clear();
+  const auto repaired=recovery.acquire(paused,worldframe::Resources,132,reader);
+  CHECK(repaired&&repaired!=original&&repaired->read(missing,&value,4)&&value==356);
+  CHECK(!original->read(missing,&value,4)&&repaired->visualFrame==original->visualFrame&&repaired->visualTick==original->visualTick);
+  CHECK(repaired->visualSerial>original->visualSerial&&worldframe::authoritative(repaired)==paused);
+  CHECK(repaired->pages.size()==1&&repaired->find(firstPage)==original->find(firstPage));
+  CHECK(repaired->pageCount()==original->pageCount()+(original->find(missing)?0:1));
+  CHECK(graphics.requests(missing,worldframe::PageSize)==1&&graphics.calls.size()==17);
+  CHECK(recovery.statistics.captures==1&&recovery.statistics.repairedPages==1);
+  CHECK(recovery.acquire(paused,worldframe::Resources,133,reader)==repaired);
+
+  const uint32_t newPage=missing+worldframe::PageSize;
+  CHECK(recovery.request({newPage},133,true,repaired));
+  graphics.beforeRead=[&](uint32_t address,size_t){if(address==newPage)graphics.put(0xA8ED84,51);};
+  CHECK(!recovery.acquire(paused,worldframe::Resources,148,reader));
+  CHECK(!repaired->read(newPage,&value,4)&&recovery.statistics.repairedPages==1);
+  graphics.beforeRead={};
+  const auto advanced=recovery.acquire(boundary(51,149),worldframe::Resources,149,reader);
+  CHECK(advanced&&advanced->visualFrame==51&&advanced->read(newPage,&value,4));
+  CHECK(recovery.statistics.captures==2&&recovery.statistics.repairedPages==1);
+  std::puts("PASS display dependency recovery: 256 complete pages shared, one missing page copied, and moving frames recapture");
+ }
+ // A new boundary in the same logic frame can complete dependencies
+ // without a graph rebuild. When the game advances, use the normal cadence.
+ {
+  Memory graphics;setup(graphics);Read liveGraphics{&graphics};
+  worldframe::VisualCache recovery;
+  constexpr uint32_t first=0xC12000,second=0xC13000,third=0xC14000;
+  graphics.put(first,123u);graphics.put(second,124u);graphics.put(third,125u);
+  const auto start=boundary(50,300);
+  auto original=recovery.acquire(start,worldframe::Resources,300,liveGraphics);
+  CHECK(original&&!original->find(first)&&recovery.request({first},301,true,original));
+  graphics.calls.clear();
+  auto repaired=recovery.acquire(boundary(50,301),worldframe::Resources,301,liveGraphics);
+  CHECK(repaired&&repaired->read(first,&value,4)&&value==123&&repaired->visualTick==300);
+  CHECK(worldframe::authoritative(repaired)==start&&recovery.statistics.captures==1&&graphics.calls.size()==17);
+  CHECK(recovery.request({second},302,true,repaired));
+  auto extended=recovery.acquire(boundary(50,302),worldframe::Resources,302,liveGraphics);
+  CHECK(extended&&extended->pages.size()==2&&extended->read(first,&value,4)&&value==123);
+  CHECK(!repaired->find(second)&&extended->read(second,&value,4)&&value==124);
+  CHECK(extended->find(ActorA&~4095u)==original->find(ActorA&~4095u));
+  CHECK(recovery.request({third},303,true,extended));
+  graphics.put(0xA8ED84,51);graphics.put(ActorA+0x6C,73);
+  const auto moving=boundary(51,303);graphics.calls.clear();
+  CHECK(recovery.acquire(moving,worldframe::Resources,303,liveGraphics)==extended);
+  CHECK(recovery.statistics.deferredRepairs==1&&recovery.statistics.captures==1);
+  CHECK(graphics.requests(third,worldframe::PageSize)==0&&!extended->find(third));
+  CHECK(extended->read(ActorA+0x6C,&value,4)&&value==100);
+  auto refreshed=recovery.acquire(moving,worldframe::Resources,320,liveGraphics);
+  CHECK(refreshed&&refreshed->visualFrame==51&&refreshed->visualTick==320);
+  CHECK(refreshed->read(third,&value,4)&&value==125&&refreshed->read(ActorA+0x6C,&value,4)&&value==73);
+  CHECK(recovery.statistics.captures==2&&recovery.statistics.repairedPages==2);
+  std::puts("PASS display recovery: same-frame boundary repair, unmodified base bytes, and moving misses folded into the next paced capture");
+ }
+ // Exact duplicate reports coalesce; partial repairs keep unresolved pages.
+ {
+  Memory graphics;setup(graphics);Read reader{&graphics};
+  worldframe::VisualCache cache;
+  constexpr uint32_t a=0xC15000,b=0xC16000;
+  graphics.put(a,123u);graphics.put(b,456u);
+  auto first=cache.acquire(boundary(50,400),worldframe::Resources,400,reader);
+  CHECK(first&&!first->find(a)&&!first->find(b));
+  const std::vector<uint32_t> missing{a,b};
+  CHECK(cache.request(missing,401,true,first,&missing));
+  CHECK(!cache.request(missing,402,true,first,&missing));
+  graphics.partialPages.insert(b);
+  auto partial=cache.acquire(boundary(50,416),worldframe::Resources,416,reader);
+  CHECK(partial&&partial->read(a,&value,4)&&value==123&&!partial->read(b,&value,4));
+  CHECK(cache.statistics.captures==1&&cache.statistics.repairedPages==1);
+  CHECK(!cache.request(missing,417,true,first,&missing));
+  graphics.partialPages.clear();
+  auto repaired=cache.acquire(boundary(50,432),worldframe::Resources,432,reader);
+  CHECK(repaired&&repaired->read(a,&value,4)&&value==123&&repaired->read(b,&value,4)&&value==456);
+  CHECK(cache.statistics.captures==1&&cache.statistics.repairedPages==2);
+ }
+ // A failed graph must not be retried on every new display boundary.
+ {
+  worldframe::VisualCache retry;
+  m.put(0xA8ED84,52);
+  m.denied.push_back({0xA8EC78,24});
+  CHECK(!retry.acquire(boundary(52,200),worldframe::Resources,200,live));
+  CHECK(retry.statistics.buildInitial==1&&retry.statistics.failed==1);
+  for(int frame=53;frame<=55;++frame){
+   m.put(0xA8ED84,frame);
+   CHECK(!retry.acquire(boundary(frame,200+uint32_t(frame-52)),worldframe::Resources,200+uint32_t(frame-52),live));
+  }
+  CHECK(retry.statistics.buildInitial==1&&retry.statistics.deferredFailedBuilds==3);
+  // New explicit dependency revision is not throttled by the old attempt.
+  CHECK(retry.request({0xE80000},204,true));
+  m.put(0xA8ED84,56);
+  CHECK(!retry.acquire(boundary(56,204),worldframe::Resources,204,live));
+  CHECK(retry.statistics.buildInitial==2&&retry.statistics.failed==2);
+  m.denied.pop_back();
+  m.put(0xA8ED84,57);
+  CHECK(!retry.acquire(boundary(57,219),worldframe::Resources,219,live));
+  CHECK(retry.statistics.buildInitial==2);
+  m.put(0xA8ED84,58);
+  auto recovered=retry.acquire(boundary(58,220),worldframe::Resources,220,live);
+  CHECK(recovered&&retry.statistics.buildInitial==3&&retry.statistics.captures==1);
+  // Multiple readers of the same pinned display token report an existing
+  // missing page after a failed graph. They must not bypass backoff.
+  const uint32_t missing=0xE90000;
+  CHECK(retry.request({missing},221,true,recovered));
+  m.denied.push_back({0xA8EC78,24});
+  m.put(0xA8ED84,59);
+  CHECK(!retry.acquire(boundary(59,236),worldframe::Resources,236,live));
+  const auto failed=retry.statistics.failed;
+  const auto deferred=retry.statistics.deferredFailedBuilds;
+  for(int frame=60;frame<63;++frame){
+   const uint32_t tick=237+uint32_t(frame-60);
+   CHECK(retry.request({missing},tick,true,recovered));
+   m.put(0xA8ED84,frame);
+   CHECK(!retry.acquire(boundary(frame,tick),worldframe::Resources,tick,live));
+  }
+  CHECK(retry.statistics.failed==failed&&retry.statistics.deferredFailedBuilds==deferred+3);
+  // A new page followed by another duplicate report must still invalidate
+  // the old attempt, even before the retry window expires.
+  CHECK(retry.request({missing+4096},240,true,recovered));
+  CHECK(retry.request({missing},240,true,recovered));
+  m.put(0xA8ED84,63);
+  CHECK(!retry.acquire(boundary(63,240),worldframe::Resources,240,live));
+  CHECK(retry.statistics.failed==failed+1);
+  m.denied.pop_back();
+  m.put(0xA8ED84,64);
+  CHECK(retry.acquire(boundary(64,256),worldframe::Resources,256,live));
+ }
+ // A newly required page must bypass the failed-build delay even if the
+ // control token never changes, for example while the game is paused.
+ {
+  worldframe::VisualCache retry;auto paused=boundary(64,270);
+  m.denied.push_back({0xA8EC78,24});
+  CHECK(!retry.acquire(paused,worldframe::Base,270,live));m.denied.pop_back();
+  CHECK(!retry.acquire(paused,worldframe::Base,271,live));
+  CHECK(retry.request({0xE90000},272,false));
+  CHECK(retry.acquire(paused,worldframe::Base,272,live)&&retry.statistics.captures==1);
+ }
+ worldframe::VisualCache fast;
+ m.put(0xA8ED84,52);auto first=boundary(52,200);
+ auto original=fast.acquire(first,worldframe::Resources,200,live);CHECK(original);
+ m.put(0xA8ED84,60);auto next=boundary(60,208);
+ CHECK(fast.acquire(next,worldframe::Resources,208,live)==original&&fast.statistics.captures==1);
+ const auto repeatedBoundaryReads=m.calls.size();
+ CHECK(fast.acquire(next,worldframe::Resources,209,live)==original);
+ CHECK(m.calls.size()==repeatedBoundaryReads&&fast.statistics.captures==1);
+ CHECK(original->controlSource==first&&original->visualTick==200);
+ CHECK(worldframe::visualReuseWindow(256)==10&&worldframe::visualReuseWindow(257)==16);
+ CHECK(original->pages.size()<=256);
+ auto refreshed=fast.acquire(next,worldframe::Resources,210,live);CHECK(refreshed&&refreshed!=original&&refreshed->controlSource==next);
+ CHECK(fast.acquire(next,worldframe::Resources,216,live)==refreshed);
+ CHECK(original->visualTick==200&&refreshed->visualTick==210);
+ const auto guardsBefore=m.calls.size();
+ auto stamp=worldframe::visualStamp(live,*next);
+ CHECK(stamp.valid&&m.calls.size()==guardsBefore+8);
+ m.denied.push_back({0x87F7E8+0x140,4});
+ CHECK(!worldframe::visualStamp(live,*next).valid);m.denied.pop_back();
+ m.put(0xA8ED84,61);m.put(0x87F7E8+0x1240,64);
+ auto resized=boundary(61,217);auto resizedCapture=fast.acquire(resized,worldframe::Resources,217,live);
+ CHECK(resizedCapture&&resizedCapture->controlSource==resized&&fast.statistics.captures==3);
+ m.put(0xA8ED84,59);auto rewound=boundary(59,218);
+ auto rewindCapture=fast.acquire(rewound,worldframe::Resources,218,live);
+ CHECK(rewindCapture&&rewindCapture->controlSource==rewound&&fast.statistics.captures==4);
+ // A consumer of the previous match may release its pinned snapshot after
+ // the new match has already built a display graph.
+ auto changedWorld=std::make_shared<worldframe::Snapshot>();auto changedKey=rewound->key;
+ ++changedKey.match;++changedKey.serial;changedWorld->reset(changedKey);CHECK(changedWorld->seal());
+ auto freshWorld=fast.acquire(changedWorld,worldframe::Resources,234,live);
+ CHECK(freshWorld&&freshWorld->controlSource==changedWorld);
+ const auto worldCalls=m.calls.size();const auto worldCaptures=fast.statistics.captures;
+ CHECK(!fast.request({0xE80000},235,true,rewindCapture));
+ CHECK(fast.acquire(changedWorld,worldframe::Resources,235,live)==freshWorld);
+ CHECK(m.calls.size()==worldCalls&&fast.statistics.captures==worldCaptures&&fast.statistics.retiredReports==1);
+ CHECK(fast.request({0xE80000},235,true,freshWorld));
  std::printf("PASS Host visual isolation: control %u reads/%u bytes/%zu pages; 512 display pages stay external; frozen control, shared reuse, pause recovery, provenance and independent frame/world rejection\n",rawCalls,rawBytes,rawPages);
 }
 
@@ -145,6 +438,40 @@ void overlap(){
  std::vector<worldframe::Page>pages(s.pages.data(),s.pages.data()+s.pages.size());pages[1].address=pages[0].address;CHECK(!imported.import(s.key,{},pages.data(),pages.size()));CHECK(!imported.sealed());
  pages.assign(s.pages.data(),s.pages.data()+s.pages.size());pages[0].address++;CHECK(!imported.import(s.key,{},pages.data(),pages.size()));pages.assign(s.pages.data(),s.pages.data()+s.pages.size());pages[0].full=2;CHECK(!imported.import(s.key,{},pages.data(),pages.size()));
  CHECK(!imported.import(s.key,{},nullptr,1));CHECK(!imported.import(s.key,{},s.pages.data(),size_t(worldframe::MaxPages)+1));CHECK(imported.import(s.key,{},nullptr,0));CHECK(!imported.read(0x10000,out.data(),4));
+ // Reuse one snapshot across full -> empty -> full imports. A zero-page
+ // boundary must hide old indices and preserve the empty read-set semantics.
+ CHECK(imported.import(s.key,s.counters,s.pages.data(),s.pages.size()));
+ auto emptyKey=s.key;emptyKey.demand|=worldframe::BoundaryOnlyKeyBit;
+ CHECK(imported.import(emptyKey,{},nullptr,0));
+ CHECK(imported.sealed()&&imported.pages.size()==0&&!imported.find(0x10000));
+ CHECK(!imported.observed(0x10FF8,24));
+ CHECK(imported.import(s.key,s.counters,s.pages.data(),s.pages.size()));
+ CHECK(imported.read(0x10FF8,out.data(),24));
+ // Swap full and zero-page snapshots in both directions. The valid
+ // lookup must follow its page buffer, never expose old boundary bytes.
+ worldframe::Snapshot boundary;
+ emptyKey.frame=51;CHECK(boundary.import(emptyKey,{},nullptr,0));
+ imported.swap(boundary);
+ CHECK(imported.key.frame==51&&imported.pages.size()==0&&!imported.find(0x10000));
+ CHECK(boundary.read(0x10FF8,out.data(),24)&&boundary.key.frame==s.key.frame);
+ imported.swap(boundary);
+ CHECK(imported.read(0x10FF8,out.data(),24)&&!boundary.find(0x10000));
+ // Both invalid indices can be skipped, but identities still move.
+ worldframe::Snapshot empty2;emptyKey.frame=52;
+ CHECK(empty2.import(emptyKey,{},nullptr,0));
+ boundary.swap(empty2);
+ CHECK(boundary.key.frame==52&&empty2.key.frame==51);
+ CHECK(!boundary.find(0x10000)&&!empty2.find(0x10000));
+ // Two valid lookup tables with different page order/content must swap.
+ const auto*last=s.pages.data()+s.pages.size()-1;
+ CHECK(boundary.import(key(53),{},last,1));
+ const uint32_t address=last->address;
+ imported.swap(boundary);
+ CHECK(imported.key.frame==53&&imported.pages.size()==1&&imported.find(address));
+ CHECK(boundary.read(0x10FF8,out.data(),24));
+ CHECK(!imported.read(0x10FF8,out.data(),24));
+ imported.swap(imported);
+ CHECK(imported.key.frame==53&&imported.find(address)&&imported.sealed());
 }
 void partial(){
  Memory m;for(uint32_t i=0x20000;i<0x21000;++i)m.bytes[i]=uint8_t(i);m.partialPages.insert(0x20000);m.denied.push_back({0x20020,8});
@@ -152,8 +479,62 @@ void partial(){
  CHECK(s.capture(read,0x20010,out.data(),8));CHECK(m.calls.size()==2&&m.calls[0].bytes==4096&&!m.calls[0].success&&m.calls[1].bytes==8);
  CHECK(s.capture(read,0x20014,out.data(),12));CHECK(m.calls.size()==3&&m.calls.back().address==0x20018&&m.calls.back().bytes==8);
  CHECK(!s.capture(read,0x20020,out.data(),8));const auto attempted=m.calls.size();CHECK(!s.capture(read,0x20022,out.data(),3));CHECK(m.calls.size()==attempted);
+ // Reuse already covered partial bytes, without a live read or a second
+ // recovery attempt. Confirmed failed bytes must not be treated as hits.
+ const auto hits=s.counters.pageHits;
+ CHECK(s.capture(read,0x20010,out.data(),16));
+ CHECK(s.counters.pageHits==hits+1&&m.calls.size()==attempted);
+ CHECK(!s.capture(read,0x2001C,out.data(),8));
+ CHECK(s.counters.pageHits==hits+1&&m.calls.size()==attempted);
  CHECK(s.counters.pageAttempts==1&&s.counters.rangeAttempts==3&&s.counters.failedReads==2);m.uniqueSuccessfulBytes();CHECK(s.seal());
  CHECK(s.read(0x20010,out.data(),16));for(unsigned i=0;i<16;++i)CHECK(out[i]==uint8_t(0x10+i));CHECK(!s.read(0x20020,out.data(),8));CHECK(s.observed(0x20020,8));CHECK(!s.observed(0x20030,4));CHECK(!s.read(0x20030,out.data(),4));
+ // Compare bitmap-word observation with a byte-by-byte oracle on two
+ // partial pages, including full words, a single unknown byte and a
+ // valid/failed transition across the page boundary.
+ worldframe::Page pages[2]{};
+ constexpr uint32_t start=0x30000;
+ pages[0].address=start;pages[1].address=start+worldframe::PageSize;
+ worldframe::mark(pages[0].valid,0,64);
+ worldframe::mark(pages[0].failed,64,64);
+ worldframe::mark(pages[0].valid,128,191);
+ worldframe::mark(pages[0].failed,320,worldframe::PageSize-320);
+ worldframe::mark(pages[1].valid,0,64);
+ worldframe::mark(pages[1].failed,64,64);
+ worldframe::Snapshot words;CHECK(words.import(key(),{},pages,2));
+ for(size_t at:{size_t(0),size_t(1),size_t(63),size_t(64),size_t(65),
+                size_t(127),size_t(128),size_t(318),size_t(319),size_t(320),
+                size_t(4095),size_t(4096),size_t(4159),size_t(4160),size_t(4223),size_t(4224)})
+  for(size_t len:{size_t(1),size_t(2),size_t(63),size_t(64),size_t(65),size_t(127),
+                  size_t(128),size_t(129),size_t(4096),size_t(4097)}){
+   bool expected=true;
+   for(size_t pos=at;pos<at+len;++pos){
+    if(pos>=2*worldframe::PageSize){expected=false;break;}
+    const auto&pg=pages[pos/worldframe::PageSize];const size_t offset=pos%worldframe::PageSize;
+    if(!worldframe::bit(pg.valid,offset)&&!worldframe::bit(pg.failed,offset)){expected=false;break;}
+   }
+   CHECK(words.observed(start+uint32_t(at),len)==expected);
+  }
+ CHECK(words.observed(start+64,64)); // failed is observed, never readable
+ CHECK(!words.read(start+64,out.data(),out.size()));
+ // Recovery must skip known runs without widening live reads across any
+ // successful or failed byte, including multiple complete bitmap words.
+ Memory mixed(0x50000);constexpr uint32_t mixedBase=0x40000;
+ mixed.partialPages.insert(mixedBase);mixed.denied.push_back({mixedBase+256,64});
+ worldframe::Snapshot recovery;recovery.reset(key());Read mixedRead{&mixed};
+ CHECK(recovery.prefetch(mixedRead,mixedBase+64,128));
+ CHECK(!recovery.prefetch(mixedRead,mixedBase+256,64));
+ CHECK(recovery.prefetch(mixedRead,mixedBase+512,64));
+ const auto prior=mixed.calls.size();
+ CHECK(!recovery.prefetch(mixedRead,mixedBase+32,568));
+ CHECK(mixed.calls.size()==prior+4);
+ const std::array<std::pair<uint32_t,size_t>,4> expectedRuns{{{32,32},{192,64},{320,192},{576,24}}};
+ for(size_t i=0;i<expectedRuns.size();++i){
+  CHECK(mixed.calls[prior+i].address==mixedBase+expectedRuns[i].first);
+  CHECK(mixed.calls[prior+i].bytes==expectedRuns[i].second&&mixed.calls[prior+i].success);
+ }
+ mixed.uniqueSuccessfulBytes();CHECK(recovery.seal());
+ CHECK(recovery.observed(mixedBase+32,568));
+ CHECK(!recovery.read(mixedBase+256,out.data(),out.size()));
 }
 struct GraphStats{uint32_t calls,bytes,rosters;};
 GraphStats graph(uint32_t demand){
@@ -164,12 +545,101 @@ GraphStats graph(uint32_t demand){
  CHECK(bool(s.find(Bullet&~4095u))==bool(demand&(worldframe::Bullets|worldframe::Visual)));
  CHECK(bool(s.find(Temporal&~4095u))==bool(demand&(worldframe::Combat|worldframe::Visual)));
  CHECK(bool(s.find(Passenger&~4095u))==bool(demand&(worldframe::Combat|worldframe::Passengers|worldframe::Ore|worldframe::Visual)));
+ uint32_t infantry=0,uid=0;
+ if(demand&worldframe::Passengers){
+  CHECK(s.read(InfantryList,&infantry,4)&&infantry==InactiveInfantry);
+  CHECK(s.read(infantry+0x10,&uid,4)&&uid==43);
+ }else CHECK(!s.read(InfantryList,&infantry,4));
  if(demand==worldframe::Base)CHECK(s.counters.rosterCaptures==3);
  return {s.counters.calls,s.counters.bytes,s.counters.rosterCaptures};
 }
 void graphs(){
  const auto base=graph(worldframe::Base),combat=graph(worldframe::Combat),passengers=graph(worldframe::Passengers),ore=graph(worldframe::Ore),visual=graph(worldframe::Visual);
  CHECK(base.calls<combat.calls&&base.calls<visual.calls&&passengers.calls<combat.calls&&base.rosters<ore.rosters);
+ {Memory m;setup(m);constexpr uint32_t factory=0x606100,product=0x212100,type=0x302100;
+  constexpr uint32_t unitFactory=0x608100,unitProduct=0x214100,unitQueue=0x72C100;
+  m.put(House+0x53BC,factory);m.put(factory+0x6C,House);m.put(factory+0x58,product);
+  m.put(product+0x10,61u);m.put(product+0x520,type);m.put(type+0xDF8,11);
+  m.put(House+0x53B0,unitFactory);m.put(unitFactory+0x6C,House);m.put(unitFactory+0x58,unitProduct);
+  m.vector(unitFactory+0x40,unitQueue,{type});m.put(unitProduct+0x10,62u);m.put(unitProduct+0x6C0,type);
+  worldframe::Snapshot s;s.reset(key());worldframe::CaptureGraph<Read>g(s,Read{&m});
+  CHECK(g.capture(worldframe::Resources,{}));CHECK(s.seal());
+  m.put(unitQueue,0u);m.put(unitProduct+0x6C0,0u);
+  uint32_t uid=0,unitType=0;int index=-1;
+  CHECK(s.read(product+0x10,&uid,4)&&uid==61);
+  CHECK(s.read(type+0xDF8,&index,4)&&index==11);
+  CHECK(s.read(unitProduct+0x10,&uid,4)&&uid==62);
+  CHECK(s.read(unitProduct+0x6C0,&unitType,4)&&unitType==type);
+  CHECK(s.read(unitQueue,&unitType,4)&&unitType==type);
+  // The real passive Host acquisition must preserve the Resources profile.
+  // Verify the own factory products and queue without demand-page retries.
+  m.put(unitQueue,type);m.put(unitProduct+0x6C0,type);
+  auto boundary=std::make_shared<worldframe::Snapshot>();auto k=key();
+  k.demand=worldframe::BoundaryOnlyKeyBit;boundary->reset(k);CHECK(boundary->seal());
+  worldframe::VisualCache cache;Read live{&m};
+  // The lightweight Host profile retains normal factory summary fields,
+  // while full reservation/product data is requested only by its consumer.
+  CHECK(worldframe::visualDemand(worldframe::HostVisualBase));
+  CHECK(worldframe::runtimeDemand(worldframe::HostVisualBase)==worldframe::Base);
+  CHECK(worldframe::canonicalHostDemand(worldframe::HostVisualBase)==worldframe::Base);
+  CHECK(!worldframe::visualDemand(worldframe::HostVisualBase|worldframe::Combat));
+  CHECK(worldframe::visualDemand(worldframe::HostVisualBase|worldframe::HostVisualPassengers));
+  worldframe::VisualCache leanCache;
+  auto lean=leanCache.acquire(boundary,worldframe::HostVisualBase,200,live);
+  CHECK(lean&&lean->controlSource==boundary);
+  uint32_t factoryProduct=0;
+  CHECK(lean->read(factory+0x58,&factoryProduct,4)&&factoryProduct==product);
+  CHECK(!lean->read(unitQueue,&unitType,4));
+  CHECK(!lean->read(product+0x10,&uid,4));
+  const auto leanCalls=m.calls.size();
+  CHECK(leanCache.acquire(boundary,worldframe::HostVisualBase,201,live)==lean&&m.calls.size()==leanCalls);
+  auto observed=cache.acquire(boundary,worldframe::Resources,200,live);
+  CHECK(observed&&observed->controlSource==boundary);
+  CHECK(lean->pages.size()<observed->pages.size());
+  CHECK(observed->read(product+0x10,&uid,4)&&uid==61);
+  CHECK(observed->read(unitQueue,&unitType,4)&&unitType==type);
+  CHECK(observed->read(unitProduct+0x6C0,&unitType,4)&&unitType==type);
+  const auto calls=m.calls.size();
+  CHECK(cache.acquire(boundary,worldframe::Resources,201,live)==observed);
+  CHECK(m.calls.size()==calls&&cache.statistics.captures==1);
+ }
+ {Memory m;setup(m);
+  constexpr uint32_t type=0x721100,counts=0x725100,factory=0x727100,product=0x729100,queue=0x72C100;
+  m.vector(0xA8E348,0x720100,{type});
+  m.vector(0xA83E30,0x726100,{factory});
+  m.vector(factory+64,queue,{type});
+  m.put(House+0x5528+4,counts);m.put(House+0x5528+8,1);m.put(counts,7);
+  m.put(House+90154,char16_t(u'陈'));m.put(factory+88,product);m.put(product+0x6C0,type);
+  m.put(type+0x634,3);
+  const auto demand=worldframe::canonicalHostDemand(worldframe::Base|worldframe::MonitorStats);
+  CHECK(demand==(worldframe::Base|worldframe::MonitorStats));
+  CHECK(worldframe::visualDemand(demand)&&worldframe::runtimeDemand(demand)==worldframe::Base);
+  std::vector<uint32_t> noRequests;
+  worldframe::Snapshot s;s.reset(key());worldframe::CaptureGraph<Read>g(s,Read{&m});
+  CHECK(g.capture(demand,noRequests)&&s.seal());
+  m.put(counts,99);m.put(queue,0u);
+  int owned=0,level=0;uint32_t queued=0,activeType=0;char16_t houseName=0;
+  CHECK(s.read(counts,&owned,4)&&owned==7);
+  CHECK(s.read(queue,&queued,4)&&queued==type);
+  CHECK(s.read(product+0x6C0,&activeType,4)&&activeType==type);
+  CHECK(s.read(type+0x634,&level,4)&&level==3);
+  CHECK(s.read(House+90154,&houseName,2)&&houseName==u'陈');
+  worldframe::Snapshot baseOnly;baseOnly.reset(key());
+  worldframe::CaptureGraph<Read>ordinary(baseOnly,Read{&m});
+  CHECK(ordinary.capture(worldframe::Base,noRequests)&&baseOnly.seal());
+  CHECK(!baseOnly.read(counts,&owned,4)&&!baseOnly.read(queue,&queued,4));
+  // Exercise the actual Host visual path, not just CaptureGraph directly.
+  auto boundary=std::make_shared<worldframe::Snapshot>();auto k=key();
+  k.demand=worldframe::BoundaryOnlyKeyBit;boundary->reset(k);CHECK(boundary->seal());
+  worldframe::VisualCache cache;Read live{&m};
+  auto observed=cache.acquire(boundary,worldframe::MonitorStats,200,live);
+  CHECK(observed&&observed->controlSource==boundary);
+  CHECK(observed->read(counts,&owned,4)&&owned==99);
+  CHECK(observed->read(queue,&queued,4)&&queued==0);
+  const auto calls=m.calls.size();
+  CHECK(cache.acquire(boundary,worldframe::MonitorStats,201,live)==observed);
+  CHECK(m.calls.size()==calls&&cache.statistics.captures==1);
+ }
  std::printf("GRAPH Base %u reads/%u bytes/%u rosters; Combat %u/%u/%u; Passengers %u/%u/%u; Ore %u/%u/%u; Visual %u/%u/%u\n",base.calls,base.bytes,base.rosters,combat.calls,combat.bytes,combat.rosters,passengers.calls,passengers.bytes,passengers.rosters,ore.calls,ore.bytes,ore.rosters,visual.calls,visual.bytes,visual.rosters);
  for(int bad:{-1,16385}){Memory m;setup(m);m.put(0xA8EC78+16,bad);worldframe::Snapshot s;s.reset(key());worldframe::CaptureGraph<Read>g(s,Read{&m});CHECK(!g.capture(worldframe::Base,{}));}
  {Memory m;setup(m);m.put(0xA8EC78+8,2);worldframe::Snapshot s;s.reset(key());worldframe::CaptureGraph<Read>g(s,Read{&m});CHECK(!g.capture(worldframe::Base,{}));}
@@ -249,7 +719,111 @@ void speculativeBatchFaultIsolation(){
  required.uniqueSuccessfulBytes();
  std::puts("PASS bounded speculative split: 12/16 pages salvaged, no duplicate bytes, 7-call worst-case cap");
 }
+void contiguousWarmBatch32(){
+ // Physical 64-page span: the exact same 256KiB of game bytes can be
+ // acquired with two 128KiB RPM calls instead of four 64KiB RPM calls.
+ // This is a deterministic *call count*, not a wall-time FPS claim.
+ constexpr uint32_t base=0x900000;
+ std::vector<uint32_t>addresses;addresses.reserve(64);
+ Memory small,large;
+ for(uint32_t i=0;i<64;++i){
+  const uint32_t page=base+i*worldframe::PageSize;
+  addresses.push_back(page);
+  small.put(page+0x28,0xF00D0000u+i);
+  large.put(page+0x28,0xF00D0000u+i);
+ }
+ std::array<uint8_t,16*worldframe::PageSize>smallScratch{};
+ std::array<uint8_t,32*worldframe::PageSize>largeScratch{};
+ worldframe::Snapshot traditional;traditional.reset(key());
+ worldframe::Snapshot batched;batched.reset(key());
+ CHECK(traditional.prefetchPages(Read{&small},addresses,smallScratch.data(),
+                                 smallScratch.size(),false));
+ CHECK(batched.prefetchPages(Read{&large},addresses,largeScratch.data(),
+                             largeScratch.size(),false,32));
+ CHECK(small.calls.size()==4&&large.calls.size()==2);
+ CHECK(traditional.counters.bytes==64*worldframe::PageSize);
+ CHECK(batched.counters.bytes==traditional.counters.bytes);
+ CHECK(traditional.pages.size()==64&&batched.pages.size()==64);
+ // Required-page prefetch can overlap a fully warmed graph. Preserve the
+ // existing hit counters while avoiding another capture() lookup.
+ const auto hits=batched.counters.pageHits;
+ CHECK(batched.prefetchPages(Read{&large},addresses,largeScratch.data(),largeScratch.size(),true,32));
+ CHECK(large.calls.size()==2&&batched.counters.pageHits==hits+64&&batched.pages.size()==64);
+ // A speculative repeat must not increase required-page hit accounting.
+ CHECK(batched.prefetchPages(Read{&large},addresses,largeScratch.data(),largeScratch.size(),false,32));
+ CHECK(large.calls.size()==2&&batched.counters.pageHits==hits+64);
+ // Unaligned input spans two pages; never mistake it for a full-page hit.
+ std::vector<uint32_t>unaligned{addresses[0]+1};
+ CHECK(batched.prefetchPages(Read{&large},unaligned,largeScratch.data(),largeScratch.size(),true,32));
+ CHECK(large.calls.size()==2&&batched.counters.pageHits==hits+66);
+ CHECK(traditional.seal()&&batched.seal());
+ for(uint32_t i=0;i<64;++i){
+  uint32_t a=0,b=0;
+  CHECK(traditional.read(addresses[i]+0x28,&a,4));
+  CHECK(batched.read(addresses[i]+0x28,&b,4));
+  CHECK(a==0xF00D0000u+i&&a==b);
+ }
+ small.uniqueSuccessfulBytes();large.uniqueSuccessfulBytes();
+ // Never speculate across disjoint addresses or invent a readable page.
+ Memory sparse;
+ std::vector<uint32_t>gapped;
+ for(uint32_t i=0;i<32;++i)gapped.push_back(base+i*2*worldframe::PageSize);
+ worldframe::Snapshot skipped;skipped.reset(key());
+ CHECK(skipped.prefetchPages(Read{&sparse},gapped,largeScratch.data(),
+                             largeScratch.size(),false,32));
+ CHECK(sparse.calls.empty()&&skipped.pages.size()==0&&skipped.seal());
+ // Optional warmup cannot do useful work without a two-page buffer.
+ worldframe::Snapshot noBatch;noBatch.reset(key());
+ CHECK(noBatch.prefetchPages(Read{&sparse},addresses,nullptr,0,false,32));
+ CHECK(noBatch.prefetchPages(Read{&sparse},addresses,smallScratch.data(),worldframe::PageSize,false,32));
+ CHECK(noBatch.prefetchPages(Read{&sparse},addresses,smallScratch.data(),smallScratch.size(),false,1));
+ CHECK(sparse.calls.empty()&&noBatch.pages.size()==0&&noBatch.counters.pageHits==0);
+ // Mandatory reads are not suppressed even with no scratch.
+ CHECK(noBatch.prefetchPages(Read{&large},std::vector<uint32_t>{addresses[0]},nullptr,0,true,32));
+ CHECK(noBatch.pages.size()==1&&noBatch.counters.calls==1);
+ CHECK(noBatch.seal());
+ // Fault isolation is still bounded even when using the wider buffer.
+ Memory fault;
+ for(uint32_t i=0;i<32;++i)fault.put(addresses[i]+0x28,0xAB000000u+i);
+ fault.partialPages.insert(addresses[17]);
+ worldframe::Snapshot candidate;candidate.reset(key());
+ CHECK(candidate.prefetchPages(Read{&fault},addresses,largeScratch.data(),
+                               largeScratch.size(),false,32));
+ // The 32-page affected run salvages the valid left 16 and right 8.
+ // The untouched second 32-page run is copied in one OS read.
+ CHECK(candidate.pages.size()==56&&candidate.counters.failedReads==3);
+ CHECK(candidate.seal());
+ uint32_t sample=0;
+ CHECK(candidate.read(addresses[1]+0x28,&sample,4)&&sample==0xAB000001u);
+ CHECK(!candidate.read(addresses[17]+0x28,&sample,4));
+ CHECK(candidate.read(addresses[33]+0x28,&sample,4));
+ std::printf("PASS contiguous warmup: 64 pages, 16-page=4 RPM calls, 32-page=2 calls, exact bytes and fault isolation retained\\n");
+}
 void capacity(){
+ // Distinct pages sharing a bucket must be inserted once, retain their
+ // own payloads and count repeated capture as hits, including after reset.
+ {
+  worldframe::Snapshot collisions;collisions.resetBoundary(key());
+  constexpr uint32_t first=0x10000,step=worldframe::IndexSize*worldframe::PageSize;
+  size_t reads=0;
+  auto live=[&](uint32_t p,void*out,size_t n){
+   ++reads;std::memset(out,int((p-first)/step)+1,n);return true;
+  };
+  for(uint32_t i=0;i<8;++i){
+   const uint32_t page=first+i*step;
+   CHECK(worldframe::bucket(page)==worldframe::bucket(first));
+   uint8_t byte=0;CHECK(collisions.capture(live,page,&byte,1)&&byte==i+1);
+  }
+  CHECK(reads==8&&collisions.pages.size()==8);
+  for(uint32_t i=8;i>0;--i){
+   uint8_t byte=0;CHECK(collisions.capture(live,first+(i-1)*step,&byte,1)&&byte==i);
+  }
+  CHECK(reads==8&&collisions.counters.pageHits==8&&collisions.seal());
+  collisions.resetBoundary(key());
+  uint8_t byte=0;CHECK(collisions.capture(live,first+7*step,&byte,1)&&byte==8);
+  CHECK(reads==9&&collisions.pages.size()==1&&collisions.counters.pageHits==0);
+  CHECK(collisions.seal()&&!collisions.read(first,&byte,1));
+ }
  worldframe::Snapshot s;s.reset(key());size_t calls=0;
  auto live=[&](uint32_t p,void*out,size_t n){++calls;std::memset(out,int(p>>12)&255,n);return true;};
  constexpr uint32_t begin=0x10000000,half=32u*1024u*1024u;
@@ -272,6 +846,19 @@ struct AllocationSpy {
  worldframe::PageAllocator allocator(){return {allocate,release,this};}
 };
 void nothrowPages(){
+ // The generic capture membership table must reuse a lookup without
+ // changing duplicate, growth, reset or allocation-failure semantics.
+ {AllocationSpy spy;{
+  worldframe::CaptureSet set(spy.allocator());
+  for(uint32_t i=0;i<1024;++i){CHECK(set.insert(i*4096+0x10000).second);CHECK(!set.insert(i*4096+0x10000).second);}
+  for(uint32_t i=0;i<1024;++i)CHECK(set.count(i*4096+0x10000));
+  const auto allocations=spy.calls;set.clear();
+  for(uint32_t i=0;i<1024;++i){CHECK(!set.count(i*4096+0x10000));CHECK(set.insert(i*4096+0x10000).second);}
+  CHECK(spy.calls==allocations&&set.valid());
+  set.clear();spy.failAt=spy.calls+1;
+  for(uint32_t i=0;i<1024;++i)CHECK(set.insert(i*4096+0x10000).second);
+  CHECK(!set.insert(0x700000).second&&!set.valid());set.clear();CHECK(set.valid()&&set.insert(0x700000).second);
+ }CHECK(spy.liveBytes==0);}
  AllocationSpy rejected;size_t liveReads=0;auto read=[&](uint32_t p,void*out,size_t n){++liveReads;std::memset(out,int(p>>12)&255,n);return true;};
  {
   worldframe::Snapshot sample(rejected.allocator());CHECK(rejected.calls==0&&!sample.pages.data()&&sample.pages.capacity()==0);sample.reset(key());rejected.failAt=1;
@@ -385,6 +972,21 @@ void transport(){
  currentPid=GamePid;worldframe::Server server;CHECK(server.wanted(HostPid,clock));auto first=publication(1,50,0x11112222);server.observe(first->key);server.publish(*first);
  currentPid=HostPid;const auto beforeRpm=rpmCalls;auto a=client->acquire(7);CHECK(a&&a->key.sameFrame(first->key));CHECK(client->acquire(7)==a);CHECK(!client->acquire(8));uint32_t value=0;CHECK(a->read(0x10000,&value,4)&&value==0x11112222);
  clock=105;client->request({0x13000,0x14000,0x13000,0xFFFF,0x15001});currentPid=GamePid;const auto&requests=server.requests();CHECK(requests.size()==2);CHECK(std::find(requests.begin(),requests.end(),0x13000)!=requests.end());CHECK(std::find(requests.begin(),requests.end(),0x14000)!=requests.end());
+ // Equal-size request revisions recycle the two staging buffers without
+ // reallocating. Torn or malformed descriptors retain the accepted bytes.
+ {auto*ch=channel();const auto savedRevision=ch->demandRevision;
+  const auto savedPage=ch->demands[0];const auto*firstBuffer=requests.data();
+  ++ch->demandRevision;CHECK(server.requests().size()==2);
+  const auto*secondBuffer=requests.data();CHECK(secondBuffer!=firstBuffer);
+  ++ch->demandRevision;CHECK(server.requests().data()==firstBuffer);
+  const auto acceptedRevision=server.demandRevision();
+  ++ch->demandSeq;++ch->demandRevision;ch->demands[0]=0x15001;
+  CHECK(server.requests().data()==firstBuffer&&server.demandRevision()==acceptedRevision);
+  ++ch->demandSeq;
+  CHECK(server.requests().data()==firstBuffer&&server.demandRevision()==acceptedRevision&&requests[0]==savedPage);
+  ch->demands[0]=savedPage;ch->demandRevision=savedRevision;
+  CHECK(server.requests().data()==secondBuffer&&server.demandRevision()==savedRevision);
+ }
  auto second=publication(2,51,0x33334444);server.observe(second->key);server.publish(*second);currentPid=HostPid;auto b=client->acquire(7);CHECK(b&&b!=a&&client->acquire(7)==b);CHECK(b->read(0x10000,&value,4)&&value==0x33334444);CHECK(a->read(0x10000,&value,4)&&value==0x11112222);CHECK(rpmCalls==beforeRpm);
  auto*c=channel();CHECK(c);auto&slot=c->slots[c->active];++slot.seq;CHECK(client->acquire(7)==b);++slot.seq;const auto count=slot.count;slot.count=worldframe::MaxPages+1;CHECK(!client->acquire(7));slot.count=count;CHECK(client->acquire(7)==b);
  // An actual independent producer observation can keep a paused frame usable;
@@ -465,11 +1067,16 @@ void mappingInterleavings(){
 void hostReads(){
  currentPid=HostPid;clock=1000;Memory memory;gameMemory=&memory;auto first=publication(10,60,0x55556666),second=publication(11,61,0x77778888);external::ProcessReader reader;CHECK(reader.open(GamePid));
  auto client=worldframe::acquireClient(GamePid,reader.generation());CHECK(!client->acquire(7));currentPid=GamePid;worldframe::Server server;CHECK(server.wanted(HostPid,clock));first->key.connectionLow=second->key.connectionLow=uint32_t(reader.generation());server.observe(second->key);server.publish(*second);currentPid=HostPid;CHECK(reader.beginWorldFrame(7,first));
- const auto before=rpmCalls;uint32_t value=0;CHECK(reader.read(0x10000,&value,4)&&value==0x55556666);CHECK(reader.readFresh(0x10000,&value,4)&&value==0x55556666);CHECK(reader.worldFrameComplete());
+ const auto before=rpmCalls;uint32_t value=0;const auto cacheBefore=reader.totalSealedPageCacheHits;
+ CHECK(reader.read(0x10000,&value,4)&&value==0x55556666);CHECK(reader.totalSealedPageCacheHits==cacheBefore);
+ CHECK(reader.readFresh(0x10000,&value,4)&&value==0x55556666);CHECK(reader.totalSealedPageCacheHits==cacheBefore+1);
+ for(unsigned n=0;n<64;++n)CHECK(reader.readOptional(0x10000,&value,4)&&value==0x55556666);
+ CHECK(reader.totalSealedPageCacheHits==cacheBefore+65&&reader.worldFrameComplete());
  CHECK(!reader.read(0x13000,&value,4));CHECK(!reader.worldFrameComplete());CHECK(rpmCalls==before);
  // Restoring a suspended read domain must retain its earlier failure.
- {external::WorldFrameScope nested(reader,7,second);CHECK(nested&&nested.complete());CHECK(reader.read(0x10000,&value,4)&&value==0x77778888);}
+ {external::WorldFrameScope nested(reader,7,second);CHECK(nested&&nested.complete());const auto hits=reader.totalSealedPageCacheHits;CHECK(reader.read(0x10000,&value,4)&&value==0x77778888);CHECK(reader.totalSealedPageCacheHits==hits);CHECK(reader.read(0x10000,&value,4)&&value==0x77778888&&reader.totalSealedPageCacheHits==hits+1);}
  CHECK(reader.worldFrameToken()==first);CHECK(!reader.worldFrameComplete());
+ {const auto hits=reader.totalSealedPageCacheHits;CHECK(reader.read(0x10000,&value,4)&&value==0x55556666&&reader.totalSealedPageCacheHits==hits);}
  // Nested consumers of the same immutable token contribute to one aggregate
  // completeness result. Another token has its own independent read domain.
  CHECK(reader.beginWorldFrame(7,first));
@@ -487,7 +1094,18 @@ void hostReads(){
  CHECK(reader.beginWorldFrame(7,first));CHECK(!reader.read(0xFFFF,&value,4));CHECK(!reader.worldFrameComplete());CHECK(rpmCalls==before);
  CHECK(reader.worldMissingReads>0&&reader.worldUnreadableReads>0&&reader.worldInvalidReads>0);
  CHECK(reader.worldFirstMissingAddress==0x13000&&reader.worldLastMissingAddress==0x13000);
+ // A cached full page cannot satisfy an absent second page or certify it.
+ CHECK(reader.beginWorldFrame(7,first));CHECK(reader.read(0x10000,&value,4));value=0xABCDEF01;
+ const auto hits=reader.totalSealedPageCacheHits;CHECK(!reader.read(0x10FFE,&value,4)&&value==0xABCDEF01&&!reader.worldFrameComplete());
+ CHECK(reader.totalSealedPageCacheHits==hits&&rpmCalls==before);
+ CHECK(reader.beginWorldFrame(7,first));
+ CHECK(reader.sealedPage(0x10000)==first->find(0x10000));
+ CHECK(!reader.sealedPage(0x10001)&&!reader.sealedPage(0x12000)&&!reader.sealedPage(0x13000));
+ CHECK(reader.worldFrameComplete()&&rpmCalls==before);
+ {external::WorldFrameScope nested(reader,7,second);CHECK(nested&&reader.sealedPage(0x10000)==second->find(0x10000));}
+ CHECK(reader.sealedPage(0x10000)==first->find(0x10000));
  reader.endWorldFrame();CHECK(reader.worldMissingReads>0);reader.begin();CHECK(!reader.worldMissingReads&&!reader.worldUnreadableReads&&!reader.worldInvalidReads&&!reader.worldFirstMissingAddress);
+ CHECK(!reader.sealedPage(0x10000));
  CHECK(reader.readLive(0x10000,&value,4));CHECK(rpmCalls==before+1);
  const auto oldConnection=reader.connectionIdentity();process->alive=false;process=std::make_shared<ProcessRecord>(ProcessRecord{GamePid,12346,true});external::ProcessReader reused;CHECK(reused.open(GamePid));CHECK(reused.generation()!=oldConnection->generation);CHECK(!reused.beginWorldFrame(7,first));reused.close();reader.close();gameMemory=nullptr;
 }
@@ -499,8 +1117,11 @@ void hostIsolation(){
  Read live{&m};worldframe::CaptureGraph<Read>graph(*raw,live);CHECK(graph.capture(worldframe::Base,{}));CHECK(raw->seal());server.observe(raw->key);server.publish(*raw);
  currentPid=HostPid;CHECK(reader.beginWorldFrame(7));auto derived=reader.worldFrameToken();CHECK(derived&&derived->controlSource);
   CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
- constexpr uint32_t extra=0x760100;m.put(extra,0x12345678u);uint32_t value=0;const auto before=rpmCalls;CHECK(!reader.read(extra,&value,4)&&rpmCalls==before&&!reader.worldFrameComplete());reader.endWorldFrame();
- CHECK(server.requests().empty());clock+=16;CHECK(reader.beginWorldFrame(7));derived=reader.worldFrameToken();CHECK(reader.read(extra,&value,4)&&value==0x12345678u);reader.endWorldFrame();CHECK(server.requests().empty());
+ constexpr uint32_t extra=0x760100;m.put(extra,0x12345678u);uint32_t value=0;const auto before=rpmCalls;CHECK(!reader.read(extra,&value,4)&&rpmCalls==before&&!reader.worldFrameComplete());
+ // Changing the next requested profile must not send this display miss
+ // into the producer's dependency queue.
+ reader.setWorldDemand(worldframe::Base);reader.endWorldFrame();
+ CHECK(server.requests().empty());reader.setWorldDemand(worldframe::Resources);clock+=16;CHECK(reader.beginWorldFrame(7));derived=reader.worldFrameToken();CHECK(reader.read(extra,&value,4)&&value==0x12345678u);reader.endWorldFrame();CHECK(server.requests().empty());
  // A command scope unwraps the frozen authoritative source. It cannot read
  // an additional display page, nor can it fall back to live memory.
  reader.setWorldDemand(worldframe::Base);CHECK(reader.beginWorldFrame(7,derived));
@@ -517,8 +1138,18 @@ void hostIsolation(){
  auto next=std::make_shared<worldframe::Snapshot>();auto nextKey=raw->key;++nextKey.serial;++nextKey.frame;CHECK(next->import(nextKey,raw->counters,raw->pages.data(),raw->pages.size()));
  currentPid=GamePid;server.observe(nextKey);server.publish(*next);currentPid=HostPid;
  auto consumer=std::async(std::launch::async,[&]{return client->acquire(7);});const bool independent=consumer.wait_for(std::chrono::seconds(2))==std::future_status::ready;
+ // A slow capture must not block the Host diagnostics logger either.
+ auto diagnostic=std::async(std::launch::async,[&]{
+  worldframe::VisualCache::Statistics counters{};
+  return client->tryVisualStatistics(counters);
+ });
+ const bool diagnosticIndependent=diagnostic.wait_for(std::chrono::seconds(2))==std::future_status::ready;
  {std::lock_guard<std::mutex>lock(mutex);release=true;}cv.notify_all();auto observed=consumer.get();auto display=work.get();
  CHECK(independent&&observed&&observed->key.serial==nextKey.serial&&display);
+ CHECK(diagnosticIndependent&&!diagnostic.get());
+ worldframe::VisualCache::Statistics counters{};
+ CHECK(client->tryVisualStatistics(counters)&&counters.captures>0);
+ CHECK(counters.buildInitial+counters.buildRevision+counters.buildProfile+counters.buildRefresh>=counters.captures);
  reader.close();client.reset();currentPid=GamePid;server.disconnect();currentPid=HostPid;gameMemory=nullptr;CHECK(mappedBytes==0);
  std::puts("PASS Host transport isolation: visual requests remain local, command scopes unwrap authoritative bytes, derived wire publication rejected; a blocked display reader does not block producer publication or control acquisition");
 }
@@ -526,6 +1157,22 @@ void hostIsolation(){
 void runtime(){
  using namespace assist;currentPid=GamePid;clock=2000;retireWorldFrame();Memory memory;setup(memory);Read read{&memory};auto before=worldlife::capture(read);CHECK(before.valid());snap.frame=before.frame;
  CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));CHECK(worldFrameReady&&worldFrame.key.frame==50);const auto firstSerial=worldFrame.key.serial;const auto firstCalls=memory.calls.size();
+ // The native UID index may borrow ONLY the Techno pointer roster sealed by
+ // this exact acquisition. This reuse does not perform another page read.
+ auto*roster=worldFrameCaptureScratch.capturedTechnoRoster(worldFrame.key,TechnoList,3);
+ CHECK(roster&&roster[0]==ActorA&&roster[1]==ActorB&&roster[2]==ActorA);
+ CHECK(worldFrameCaptureScratch.technoCount==3&&worldFrameCaptureScratch.technoItems==TechnoList);
+ CHECK(memory.calls.size()==firstCalls);
+ auto stale=worldFrame.key;++stale.serial;
+ CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(stale,TechnoList,3));
+ stale=worldFrame.key;++stale.frame;
+ CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(stale,TechnoList,3));
+ stale=worldFrame.key;++stale.match;
+ CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(stale,TechnoList,3));
+ stale=worldFrame.key;++stale.house;
+ CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(stale,TechnoList,3));
+ CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(worldFrame.key,TechnoList+4,3));
+ CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(worldFrame.key,TechnoList,2));
  memory.put(ActorA+0x6C,25);CHECK(captureWorldFrame(read,before,House,clock,worldframe::Combat));CHECK(memory.calls.size()==firstCalls&&worldFrame.key.serial==firstSerial);
  {SampleReadScope scope;int hp=0;CHECK(scope&&readWorldSample(ActorA+0x6C,&hp,4)&&hp==100&&scope.complete());}
  constexpr uint32_t extra=0x760100;memory.put(extra,0x12345678u);
@@ -543,26 +1190,70 @@ void runtime(){
  };
  rejectChange(0xA8ED84,51);rejectChange(0xA8B230,Scenario+0x10000);rejectChange(0x87F924,Cells+0x10000);rejectChange(0xA83D4C,House+0x10000);
  retireWorldFrame();CHECK(!worldFrameReady&&runtimeWorldDemands.empty());{SampleReadScope retired;CHECK(!retired&&!retired.complete());}
-  // Display-only captured a small scene boundary. The first Ctrl+D or
+  // Display-only captured a zero-page Key boundary (no CaptureGraph). The
+  // first Ctrl+D or
   // native read arriving in this SAME frame must upgrade it atomically to a
   // new full graph; merely re-exporting the sealed boundary would lose input.
   setup(memory);before=worldlife::capture(read);snap.frame=before.frame;
+  // A migrated native task may use a zero-page boundary even without a
+  // Host subscription. No transport or strict sampled-read authority appears.
+  worldFrameServer.disconnect();
+  CHECK(!worldFrameServer.wanted(sh->owner,clock));
+  const auto noHostCreates=dataCreates;
   CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base|worldframe::HostDisplayOnly,true));
+  CHECK(worldFrameReady&&worldFrameBoundaryOnly&&worldFrame.pages.size()==0&&worldFrame.counters.calls==0);
+  CHECK(!worldFrameServer.hasPublication()&&dataCreates==noHostCreates);
+  {SampleReadScope blocked;CHECK(!blocked&&!blocked.complete());}
+  retireWorldFrame();
+  // A command dependency requested before the display pulse must survive the
+  // zero-page marker and be included in the later full capture.
+  requestWorldRange(ActorA+0x6C,4);
+  CHECK(runtimeWorldDemands.size()==1);
+  CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base|worldframe::HostDisplayOnly,true));
+  CHECK(runtimeWorldDemands.size()==1);
   CHECK(worldFrameBoundaryOnly&&worldFrameReady&&worldframe::boundaryOnlySource(worldFrame.key));
+  CHECK(worldFrame.pages.size()==0&&worldFrame.counters.calls==0&&worldFrame.counters.bytes==0);
+  // The previous complete frame may have left tens of thousands of hash
+  // indices; resetBoundary never exposes them as new observations.
+  CHECK(!worldFrame.find(ActorA&~4095u));
   // Display-only boundaries cannot admit a native command, even if a
   // particular required scalar happens to be present.
   {SampleReadScope blocked;CHECK(!blocked&&!blocked.complete());}
   int hp=0;CHECK(!worldFrame.read(ActorA+0x6C,&hp,sizeof hp));
   const auto shallowSerial=worldFrame.key.serial;
+  // Direct Snapshot misuse/reuse is also fail-closed: a prior complete page
+  // remains invisible after O(1) reset, and a subsequent real page lazily
+  // clears the stale index before admission.
+  {
+   worldframe::Snapshot reused;
+   reused.reset(worldFrame.key);
+   uint32_t firstID=0,newID=0;
+   CHECK(reused.capture(read,ActorA+0x10,&firstID,4)&&firstID==ActorA+5);
+   reused.resetBoundary(worldFrame.key);
+   CHECK(reused.pages.size()==0&&!reused.find(ActorA&~4095u));
+   CHECK(reused.capture(read,ActorA+0x10,&newID,4)&&newID==firstID);
+   CHECK(reused.seal()&&reused.read(ActorA+0x10,&newID,4)&&newID==firstID);
+  }
   CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));
   CHECK(worldFrameReady&&!worldFrameBoundaryOnly&&!worldframe::boundaryOnlySource(worldFrame.key)&&worldFrame.key.serial>shallowSerial);
   {SampleReadScope upgraded;CHECK(upgraded&&upgraded.complete());}
   CHECK(worldFrame.read(ActorA+0x6C,&hp,sizeof hp)&&hp==100);
+  CHECK(runtimeWorldDemands.empty()); // Full command source consumed it.
   // A second command read in the same logic frame is still exactly one
   // complete acquisition. No stale previous visual bytes are borrowed.
   const auto upgradeReads=memory.calls.size();
   CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));
   CHECK(memory.calls.size()==upgradeReads);
+  // Even a zero-page display Key cannot be published if the world/House
+  // changes during its TWO independent live checks.
+  retireWorldFrame();setup(memory);before=worldlife::capture(read);
+  snap.frame=before.frame;bool changed=false;
+  memory.beforeRead=[&](uint32_t at,size_t){
+   if(!changed&&at==0xA8ED84){changed=true;memory.put(0xA83D4C,House+0x10000);}
+  };
+  CHECK(!captureWorldFrame(read,before,House,clock,worldframe::Base|worldframe::HostDisplayOnly,true));
+  CHECK(changed&&!worldFrameReady&&!worldFrameBoundaryOnly);
+  memory.beforeRead={};
   retireWorldFrame();
 }
 void displayLeaseTransition(){
@@ -572,7 +1263,7 @@ void displayLeaseTransition(){
  currentPid=HostPid;clock=1400;
  auto subscriber=worldframe::acquireClient(GamePid,71234);
  CHECK(!subscriber->acquire(7));
- subscriber->subscribe(79,worldframe::Resources);
+ subscriber->subscribe(79,worldframe::HostVisualBase);
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
  subscriber->subscribe(79,worldframe::Base);
  CHECK(channel()->demandMask==worldframe::Base);
@@ -594,6 +1285,26 @@ void displayLeaseTransition(){
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
  subscriber->subscribe(79,worldframe::Resources|worldframe::Ore);
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::Ore));
+ // A polling connection can remain alive after all reader leases expire.
+ // No active subscription means a passive producer has no graph demand.
+ clock+=252;CHECK(!subscriber->acquire(7));
+ CHECK(channel()->demandMask==0);
+ currentPid=GamePid;{worldframe::Server passive;CHECK(passive.wanted(HostPid,clock));CHECK(passive.demandMask()==0);}
+ currentPid=HostPid;subscriber->subscribe(79,worldframe::HostVisualBase);
+ CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
+ // Display profiles have independent expiry even with a continuous Base
+ // or command subscription. They are never added to native command demand.
+ subscriber->subscribe(80,worldframe::Visual|worldframe::HostVisualCombat);
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat));
+ subscriber->subscribe(81,worldframe::Passengers);
+ CHECK(channel()->demandMask==(worldframe::Base|worldframe::Passengers));
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat));
+ clock+=200;subscriber->subscribe(80,worldframe::Resources);
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::Resources));
+ clock+=51;subscriber->subscribe(80,worldframe::Resources);
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Resources));
+ CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
+ clock+=251;CHECK(!subscriber->acquire(7));CHECK(channel()->displayDemandMask==0);
  subscriber.reset();clock=2400;
 }
 void hostBoundaryCommandGuard(){
@@ -608,9 +1319,26 @@ void hostBoundaryCommandGuard(){
  k.connectionLow=uint32_t(reader.generation());k.connectionHigh=uint32_t(reader.generation()>>32);
  k.demand=worldframe::BoundaryOnlyKeyBit;
  shallow->reset(k);Read read{&memory};
- worldframe::CaptureGraph<Read> boundary(*shallow,read);
- CHECK(boundary.capture(worldframe::Base|worldframe::HostDisplayOnly,{}));
- CHECK(shallow->seal());server.observe(shallow->key);CHECK(server.publish(*shallow));
+ // The real Runtime publishes ZERO source pages, not a second miniature
+ // CaptureGraph. Host VisualCache must still decode its independent view.
+ CHECK(shallow->seal()&&shallow->pages.size()==0&&shallow->counters.calls==0);
+ server.observe(shallow->key);CHECK(server.publish(*shallow));
+ // Repeated passive wakeups neither rewrite the observation sequence nor
+ // retag its actual timestamp. A periodic heartbeat and changed frame do.
+ auto* observation=channel();CHECK(observation);
+ const auto firstSeq=observation->observationSeq;
+ const auto firstTick=observation->observedTick;
+ ++clock;server.observe(shallow->key,true);
+ CHECK(observation->observationSeq==firstSeq&&observation->observedTick==firstTick);
+ clock+=15;server.observe(shallow->key,true);
+ CHECK(observation->observationSeq==firstSeq+2&&observation->observedTick==clock);
+ auto changedBoundary=shallow->key;++changedBoundary.frame;
+ server.observe(changedBoundary,true);
+ CHECK(observation->observationSeq==firstSeq+4&&observation->observed.frame==changedBoundary.frame);
+ server.observe(shallow->key,true);
+ CHECK(observation->observationSeq==firstSeq+6&&observation->observed.frame==shallow->key.frame);
+ server.observe(shallow->key); // non-display observation is never throttled
+ CHECK(observation->observationSeq==firstSeq+8);
  currentPid=HostPid;CHECK(reader.beginWorldFrame(7));
  CHECK(reader.worldFrameToken()->controlSource);
  reader.endWorldFrame();reader.setWorldDemand(worldframe::Base);
@@ -638,19 +1366,126 @@ void hostBoundaryCommandGuard(){
  CHECK(reader.beginWorldFrame(7));
  CHECK(!reader.worldFrameToken()->controlSource);
  int hp=0;CHECK(reader.read(ActorA+0x6C,&hp,4)&&hp==100);
- reader.close();currentPid=GamePid;server.disconnect();
+ reader.endWorldFrame();reader.setWorldDemand(worldframe::Resources);
+ currentPid=GamePid;worldframe::Server displayWriter(worldframe::Server::Role::DisplayPublicationOnly);
+ CHECK(displayWriter.wanted(HostPid,clock));worldframe::Snapshot display;
+ auto dk=full->key;dk.serial=777;dk.tick=clock;dk.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
+ display.reset(dk);CHECK(display.prefetch(read,ActorA+0x6C,4)&&display.seal());
+ displayWriter.announceDisplayCapture(dk,worldframe::Base|worldframe::Resources);
+ currentPid=HostPid;
+ const auto beforePendingRPM=rpmCalls;
+ auto client=worldframe::acquireClient(GamePid,reader.generation());
+ CHECK(client->displayCapturePending(7,worldframe::Resources));
+ CHECK(!client->displayCapturePending(7,worldframe::Visual));
+ CHECK(!client->displayCapturePending(8,worldframe::Resources));
+ CHECK(!reader.beginWorldFrame(7)&&rpmCalls==beforePendingRPM);
+ // Native readers remain independent of display producer progress.
+ reader.setWorldDemand(worldframe::Base);
+ CHECK(reader.beginWorldFrame(7)&&!worldframe::displayGraphSource(reader.worldFrameToken()->key));
+ reader.endWorldFrame();reader.setWorldDemand(worldframe::Resources);
+ clock+=151;CHECK(!client->displayCapturePending(7,worldframe::Resources));clock-=151;
+ currentPid=GamePid;displayWriter.clearDisplayCapture();
+ currentPid=HostPid;CHECK(!client->displayCapturePending(7,worldframe::Resources));
+ currentPid=GamePid;displayWriter.announceDisplayCapture(dk,worldframe::Base|worldframe::Resources);
+ CHECK(displayWriter.publish(display));
+ currentPid=HostPid;const auto beforeDisplayRPM=rpmCalls;
+ CHECK(reader.beginWorldFrame(7)&&worldframe::displayGraphSource(reader.worldFrameToken()->key));
+ const auto displayToken=reader.worldFrameToken();
+ CHECK(reader.read(ActorA+0x6C,&hp,4)&&hp==100&&rpmCalls==beforeDisplayRPM);
+ constexpr uint32_t displayMiss=0xEC0000;CHECK(!reader.read(displayMiss,&hp,4));
+ const auto commandRevision=channel()->demandRevision;reader.endWorldFrame();
+ CHECK(channel()->demandRevision==commandRevision);
+ currentPid=GamePid;std::vector<uint32_t>pages;
+ worldframe::Server::DisplayRequestCursor cursor;
+ CHECK(displayWriter.readDisplayRequests(dk,pages,&cursor)&&std::find(pages.begin(),pages.end(),displayMiss)!=pages.end());
+ CHECK(cursor.valid);const auto acceptedSequence=cursor.seq;
+ CHECK(displayWriter.readDisplayRequests(dk,pages,&cursor)&&cursor.seq==acceptedSequence&&cursor.valid);
+ auto changed=dk;++changed.generationLow;
+ CHECK(!displayWriter.readDisplayRequests(changed,pages,&cursor)&&pages.empty()&&!cursor.valid);
+ CHECK(displayWriter.readDisplayRequests(dk,pages,&cursor)&&cursor.valid&&cursor.seq==acceptedSequence);
+ currentPid=HostPid;reader.setWorldDemand(worldframe::Base);
+ CHECK(!reader.beginWorldFrame(7,displayToken));CHECK(reader.beginWorldFrame(7));
+ CHECK(!worldframe::displayGraphSource(reader.worldFrameToken()->key));
+ CHECK(rpmCalls==beforeDisplayRPM);
+ reader.endWorldFrame();
+ // No display reader reports another dependency. A surviving command
+ // subscriber still drives heartbeat maintenance and retires the old page.
+ clock+=351;
+ CHECK(reader.beginWorldFrame(7));
+ CHECK(!worldframe::displayGraphSource(reader.worldFrameToken()->key));
+ reader.endWorldFrame();
+ currentPid=GamePid;
+ CHECK(displayWriter.readDisplayRequests(dk,pages,&cursor)&&pages.empty()&&cursor.valid&&cursor.seq!=acceptedSequence);
+ currentPid=HostPid;
+ reader.close();currentPid=GamePid;displayWriter.disconnect();server.disconnect();
  currentPid=HostPid;gameMemory=nullptr;
  std::puts("PASS Host first-command guard: display-only source rejected, live fallbacks forbidden, full next publication accepted");
 }
 void platform(){transport();mappingBudgets();mappingFailures();mappingInterleavings();runtime();hostReads();hostIsolation();displayLeaseTransition();hostBoundaryCommandGuard();std::puts("PASS production transport/ProcessReader/Runtime: pinned publication, independent pause observation, required/optional failures, no live fallback, sustained demand, same-frame single capture, independent world/frame/House rejection");}
+#ifdef WORLD_FRAME_PRODUCT_DISPLAY_FIXTURE
+void canonicalDisplayTransport(){
+ currentPid=HostPid;clock=3000;Memory memory;setup(memory);gameMemory=&memory;
+ external::ProcessReader reader;CHECK(reader.open(GamePid));
+ const uint32_t sceneDemand=worldframe::Visual|worldframe::HostVisualPassengers;
+ reader.setWorldDemand(sceneDemand);CHECK(!reader.beginWorldFrame(7));
+ CHECK(channel()->demandMask==(worldframe::Base|worldframe::Visual|worldframe::Passengers));
+ currentPid=GamePid;worldframe::Server server;CHECK(server.wanted(HostPid,clock));
+ auto k=key();k.tick=clock;k.generationLow=777;
+ k.connectionLow=uint32_t(reader.generation());k.connectionHigh=uint32_t(reader.generation()>>32);
+ Read producer{&memory};
+ auto publish=[&](uint32_t flags){
+  currentPid=GamePid;k.demand=flags;++k.serial;
+  worldframe::Snapshot sample;sample.reset(k);
+  CHECK(sample.prefetch(producer,ActorA+0x6C,4));CHECK(sample.seal());
+  server.observe(k);CHECK(server.publish(sample));currentPid=HostPid;
+ };
+ const auto oldReads=rpmCalls;
+ publish(worldframe::BoundaryOnlyKeyBit);CHECK(!reader.beginWorldFrame(7));
+ publish(worldframe::ObservationOnlyKeyBit);CHECK(!reader.beginWorldFrame(7));
+ reader.setWorldDemand(worldframe::MonitorStats);CHECK(reader.beginWorldFrame(7));
+ CHECK((channel()->demandMask&worldframe::MonitorStats)!=0&&rpmCalls==oldReads);
+ reader.setWorldDemand(worldframe::Resources);CHECK(reader.beginWorldFrame(7));
+ publish(worldframe::ObservationOnlyKeyBit|worldframe::SceneKeyBit);
+ reader.setWorldDemand(sceneDemand);CHECK(reader.beginWorldFrame(7));
+ int hp=0;CHECK(reader.read(ActorA+0x6C,&hp,4)&&hp==100);
+ constexpr uint32_t missing=0xED0000;
+ CHECK(!reader.read(missing,&hp,4)&&!reader.worldFrameComplete()&&rpmCalls==oldReads);
+ reader.endWorldFrame();currentPid=GamePid;
+ CHECK(server.hasPublication()&&server.requestedRevision()!=server.demandRevision());
+ const auto&requests=server.requests();
+ CHECK(std::find(requests.begin(),requests.end(),missing)!=requests.end());
+ CHECK(server.requestedRevision()==server.demandRevision());
+ server.retire();CHECK(!server.hasPublication());
+ server.disconnect();currentPid=HostPid;reader.close();gameMemory=nullptr;
+ std::puts("PASS canonical display: one Runtime source, explicit scene coverage, missing pages routed to Runtime, zero Host RPM");
+}
+#endif
 }
 #endif
 
 #ifndef WORLD_FRAME_FIXTURE_ONLY
 int main(){
- fixture::hostVisual();fixture::overlap();fixture::partial();fixture::graphs();fixture::speculativeBatchFaultIsolation();fixture::capacity();fixture::nothrowPages();
+ // Repeated successful renewals must not create another lease, hide a
+ // newly admitted dependency, or survive a clear/prune of its backing entry.
+ {
+  worldframe::DemandLeases leases;
+  using Result=worldframe::DemandLeases::RetainResult;
+  CHECK(leases.retainStatus(0x10000,100)==Result::Added);
+  for(int i=0;i<1024;++i)CHECK(leases.retainStatus(0x10000,100)==Result::Existing);
+  CHECK(leases.size()==1);
+  CHECK(leases.retainStatus(0x11000,101)==Result::Added);
+  CHECK(leases.retainStatus(0x10000,102)==Result::Existing);
+  std::vector<uint32_t> pages;leases.append(1103,pages);CHECK(pages.empty());
+  CHECK(leases.retainStatus(0x10000,1103)==Result::Added);
+  leases.clear();CHECK(leases.retainStatus(0x10000,1103)==Result::Added);
+ }
+ fixture::isolatedCatalogue();fixture::hostVisual();fixture::overlap();fixture::partial();fixture::graphs();fixture::speculativeBatchFaultIsolation();fixture::contiguousWarmBatch32();fixture::capacity();fixture::nothrowPages();
 #ifdef WORLD_FRAME_PLATFORM_FIXTURE
+#ifdef WORLD_FRAME_PRODUCT_DISPLAY_FIXTURE
+ fixture::canonicalDisplayTransport();
+#else
  fixture::platform();
+#endif
 #endif
  std::printf("PASS production world frame core: %zu checks; overlap/immutable/failed/missing/roster/demand/queue/page-capacity\n",fixture::checks);
 }

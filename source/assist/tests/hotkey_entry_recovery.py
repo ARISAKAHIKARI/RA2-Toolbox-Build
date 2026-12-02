@@ -50,6 +50,7 @@ static void check(bool okay,const char*reason){++checks;if(!okay){++failures;std
 static void resetCase(const char*name){
  ++cases;caseName=name;now+=5000;lastData=messageAt=now;++pid;++settingsRevision;
  storage=std::make_unique<Shared>();shared=storage.get();incoming={};incoming.status=incoming.bridgeStatus=incoming.commandStatus=1;incoming.match=8;
+ ack=0;
  snap=incoming;snap.renderStatus=snap.readStatus=1;
  enabled=focused=ready=controlEnabled=true;hasSelection=keysRegistered=false;registeredHotkeyMode=0;
  formationOwns=middleOwns=false;osInstallOkay=true;hookSmartUnload=hookAutoCS=buildAnywhereMode=false;
@@ -130,12 +131,16 @@ static void busyCases(){
  extra.watchEnabled=true;extra.watchKeys[0]='R'|0x200;registerKeys();shared->request=1;message(1000,'R');
  check(automaticCalls==1&&watchCalls==1&&commands.empty(),"fanout local actions must execute while game action remains queued");
  release('R');advance(10);serviceHotkeyBatch();check(automaticCalls==1&&watchCalls==1,"same fanout must not repeat completed local actions");
- shared->ack=shared->request;advance(10);serviceHotkeyBatch();check(commands.size()==1&&commands[0]==AutoBoard,"fanout game action must proceed once its mailbox frees");
+ shared->ack=shared->request;advance(10);serviceHotkeyBatch();
+ check(commands.empty()&&hotkeyPending.count==1,"Runtime ACK must wait for the Host to consume its result");
+ ack=shared->ack;serviceHotkeyBatch();
+ check(commands.size()==1&&commands[0]==AutoBoard,"fanout game action must proceed once its mailbox frees");
  check(automaticCalls==1&&watchCalls==1,"game completion must not replay local actions");report(before);
 
  resetCase("busy_game_command_remains_serial");before=failures;hotkeys[11]='F'|0x200;registerKeys();shared->request=1;message(1011,'F');
  check(commands.empty()&&hotkeyPending.count==1,"game action must wait for command ACK");
- shared->ack=shared->request;advance(1);serviceHotkeyBatch();check(commands.size()==1&&commands[0]==AutoBoard,"queued game action recovers after ACK");report(before);
+ shared->ack=shared->request;ack=shared->ack;advance(1);serviceHotkeyBatch();
+ check(commands.size()==1&&commands[0]==AutoBoard,"queued game action recovers after Host consumes the ACK");report(before);
 }
 static void recoveryCases(){
  for(int gate=0;gate<4;++gate){

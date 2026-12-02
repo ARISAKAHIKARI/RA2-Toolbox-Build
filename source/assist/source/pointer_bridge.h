@@ -4,6 +4,8 @@
 #include "../../shared/source/native_viewport_projection.h"
 #include "disabled_feature_policy.h"
 static uint32_t pointerFeedback=0;
+// Optional experimental handler; the Runtime owns its implementation.
+static int (*airportRallyPointer)(const pointerinput::Intent&)=nullptr;
 static uint32_t pointerSeen,pointerCancelSeen,pointerTarget,pointerTargetID,pointerCell;
 static int pointerGroundZ;static int pointerAt;static bool pointerActive;
 static uint32_t pointerTokens[pointerinput::MaxSources];
@@ -17,11 +19,16 @@ static void resetPointerInput(){
 static void pointerFinish(int result){
  auto&b=sh->pointer;
  if(result>0&&b.accepted>0&&pointerFeedback&&b.intent.operation!=pointerinput::FollowNative&&!(b.intent.bindings&pointerinput::BatchNext))inputFeedback(pointerFeedback,pointerTarget,b.intent.operation==pointerinput::C4Test||(b.intent.bindings&pointerinput::Enter)!=0);
- pointerFeedback=0;pointerActive=false;if(result==-7)pointerBatchValid=false;b.result=result;b.rejected=b.intent.count-b.accepted;
+ pointerFeedback=0;pointerActive=false;if(result==-7)pointerBatchValid=false;
+ if(result<0&&sh->cooperativeRequest.pointerRequest==b.request){
+  InterlockedIncrement(&sh->cooperativeSeq);memset(&sh->cooperativeRequest,0,sizeof sh->cooperativeRequest);
+  MemoryBarrier();InterlockedIncrement(&sh->cooperativeSeq);sh->cooperativeFrameWanted=0;
+ }
+ b.result=result;b.rejected=b.intent.count-b.accepted;
  if(b.intent.operation==pointerinput::Sell)b.rejected=b.accepted?0:1;
  if(b.rejected<0)b.rejected=0;MemoryBarrier();b.ack=b.request;notifyHost();
 }
-static bool pointerLocation(const pointerinput::Intent&i){
+static bool pointerLocation(const pointerinput::Intent&i,bool* missingCandidate=nullptr,bool requireRoster=true){
  if(i.operation==pointerinput::AirWaypoint&&!nativeDependencyReady(0x578080))return false;
  if(nativeSidebarUIHit(i.x,i.y))return false;
  uint32_t tactical=get<uint32_t>(0x887324);if(tactical<0x10000)return false;
@@ -43,7 +50,10 @@ static bool pointerLocation(const pointerinput::Intent&i){
  // YRpp DisplayClass::ProcessClickCoords: thiscall, six pointer arguments.
  if(!nativeViewQuery(&point,&cell,&coord,&object,&a,&b)||!nativeViewTransformUnchanged(view))return false;
  if(cell.x<=0||cell.y<=0||cell.x>=512||cell.y>=512||!readMapCell(cell.x,cell.y))return false;
- if(object&&!worldObjects.contains(object))return false;
+ if(object&&requireRoster&&!worldObjects.contains(object)){
+  if(missingCandidate)*missingCandidate=true;
+  return false;
+ }
  // Forced entry may click a building footprint covered by another object.
  // Resolve the building from the same cell content chain used by boarding.
  if(i.operation==pointerinput::C4Test&&(!object||kind(object)!=3)){
@@ -64,8 +74,11 @@ static bool pointerLocation(const pointerinput::Intent&i){
  if(!nativeViewTransformUnchanged(view)||get<uint32_t>(0x887324)!=tactical||
     i.width!=get<int>(0x8A00A4)||i.height!=get<int>(0x8A00A8)||
     i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4))return false;
- pointerGroundZ=coord.z;pointerCell=uint32_t(cell.y*1000+cell.x);pointerTarget=object;pointerTargetID=object?get<uint32_t>(object+0x10):0;return true;
+ uint32_t resolvedID=0;
+ if(object){if(requireRoster)resolvedID=get<uint32_t>(object+0x10);else if(!readLiveWorld(object+0x10,&resolvedID,4)||!resolvedID)return false;}
+ pointerGroundZ=coord.z;pointerCell=uint32_t(cell.y*1000+cell.x);pointerTarget=object;pointerTargetID=resolvedID;return true;
 }
+#include "child_control_bridge.h"
 static bool pointerEntryOrder(uint32_t p,int mission,uint32_t cell,bool planning){
  if(!featureavailability::InfantryForcedEntry)return false;
  // Explicit user experiment: serialize a cell-destination order without normal
@@ -81,8 +94,12 @@ static bool pointerEntryOrder(uint32_t p,int mission,uint32_t cell,bool planning
  recordReceipt(receipt);actorLeaseArbiter.record(match,frame,id,p,manualVersions.get(id),taskarbiter::Owner::Generic,receipt.serial);
  return true;
 }
-static void pointerTick(){
+#include "offline_tool_runtime.h"
+static void pointerTick(bool candidateEntry=false){
  auto&b=sh->pointer;uint32_t request=b.request;MemoryBarrier();
+ if(candidateEntry&&(!(sh->flags&AdvancedEnter)||!candidateEntryCohortReady()||
+    !pointerinput::entryClick(b.intent.operation,b.intent.bindings)||
+    b.intent.count<1||b.intent.count>entrycohort::MaxMembers))return;
  // Refuse retired input before coordinate queries, cancellation of existing
  // jobs, or native event construction, including queued/stale host requests.
  if(request!=b.ack&&!featuregate::pointer(b.intent.operation)){
@@ -92,9 +109,21 @@ static void pointerTick(){
   if(pointerActive&&pointerSeen==request&&request!=b.ack)pointerFinish(-7);
  }
  if(request==b.ack)return;
+ if(childControlPointerOperation(b.intent.operation)){b.accepted=b.rejected=0;b.resolvedTarget=b.resolvedCell=0;pointerFeedback=0;}
  nativeviewportprojection::Transform viewport{};
  if(!nativeviewportprojection::sample(sh,viewport)||viewport.generation!=sh->pointerViewportGeneration){pointerFinish(-7);return;}
  const auto&i=b.intent;DWORD now=sampleClock(sh);int frame=get<int>(0xA8ED84);
+ const bool local=eventdelivery::isSingleplayer(snap.session);
+ if(childControlPointerOperation(i.operation)){
+  b.accepted=b.rejected=0;b.resolvedTarget=b.resolvedCell=0;pointerFeedback=0;pointerBatchValid=false;
+  const int result=childControlPointer(i,frame,now);b.accepted=result<0?0:result;pointerFinish(result<0?result:1);return;
+ }
+ if(i.operation==pointerinput::OfflineRepair||i.operation==pointerinput::OfflineSell){
+  b.accepted=b.rejected=0;pointerFeedback=0;
+  // Let the original click complete a simulation turn before a supplemental event.
+  if(frame==i.frame&&DWORD(now-i.tick)<=150)return;
+  offlineToolClick(i,now,frame);return;
+ }
  // Reject this feature before cancelling prior work or clearing selection.
  if((i.operation==pointerinput::PlayerSelect&&(!nativeDependencyReady(0x6FBFA0)||(!(i.bindings&pointerinput::Shift)&&!nativeDependencyReady(0x48DC90))))||
     (i.operation==pointerinput::AirWaypoint&&!nativeDependencyReady(0x578080))){b.accepted=0;pointerFinish(-12);return;}
@@ -102,20 +131,32 @@ static void pointerTick(){
   const bool next=(i.bindings&pointerinput::BatchNext)!=0,start=(i.bindings&pointerinput::BatchStart)!=0;
   const bool continuation=next&&!start&&pointerBatchValid&&request==pointerBatchRequest+1&&pointerinput::sameCapture(i,pointerBatchCapture);
   if(!nativeReady()||i.inputSerial!=b.cancelSerial||i.match!=match||i.house!=lastHouse||
-     (next&&!continuation)||(next&&start)||DWORD(now-i.tick)>((continuation||i.operation==pointerinput::C4Test)?1500u:150u)||frame<i.frame||frame-i.frame>((continuation||i.operation==pointerinput::C4Test)?90:8)||
+     (next&&!continuation)||(next&&start)||!pointerinput::clickFresh(i.operation,i.bindings,local,continuation||i.operation==pointerinput::C4Test,i.tick,now,i.frame,frame)||
      i.count<0||i.count>pointerinput::MaxSources||i.operation<1||i.operation>9){pointerFinish(-7);return;}
   if(!continuation)pointerBatchValid=false;
   if(cooperativeSingleInput(i.bindings)&&(i.bindings&pointerinput::Shift)){pointerFinish(-4);return;}
   if(i.operation!=pointerinput::Cancel){
    bool shiftUnsupported=(i.bindings&pointerinput::Shift)&&(i.operation==pointerinput::FollowNative||(i.bindings&pointerinput::RightClick)||!(i.bindings&(pointerinput::Advanced|pointerinput::Magnetron|pointerinput::CS|pointerinput::Enter|pointerinput::AirFirst|pointerinput::AirSecond)));
    uint32_t tactical=get<uint32_t>(0x887324);
-   bool location=continuation?(tactical>=0x10000&&i.width==get<int>(0x8A00A4)&&i.height==get<int>(0x8A00A8)&&i.cameraX==get<int>(tactical+0xB0)&&i.cameraY==get<int>(tactical+0xB4)):pointerLocation(i);
+   bool missingCandidate=false;
+   bool location=continuation?(tactical>=0x10000&&i.width==get<int>(0x8A00A4)&&i.height==get<int>(0x8A00A8)&&i.cameraX==get<int>(tactical+0xB0)&&i.cameraY==get<int>(tactical+0xB4)):pointerLocation(i,candidateEntry?&missingCandidate:nullptr);
+   if(missingCandidate){pointerActive=false;return;}
    // Z sets DisplayClass::PlanningMode. AirWaypoint only records a validated
    // point for the host; rejecting it here would reject its own activation key.
    // Forced entry appends only while Z is held; native Z release owns commit.
    // Other orders keep the exclusion; never change native PlanningMode here.
    const bool nativePlanningBlocked=get<bool>(0x87F7E8+0x11B3)&&i.operation!=pointerinput::AirWaypoint&&i.operation!=pointerinput::C4Test;
    if((shiftUnsupported&&i.operation!=pointerinput::PlayerSelect&&i.operation!=pointerinput::PlayerOrder&&i.operation!=pointerinput::C4Test)||nativePlanningBlocked||!location){pointerFinish(-4);return;}
+  }
+  if(candidateEntry){
+   if(!pointerTarget){pointerFinish(-4);return;}
+   for(int n=0;n<i.count;++n){
+    if(worldByID(i.sources[n].id)!=i.sources[n].pointer){pointerActive=false;return;}
+   }
+  }
+  if(!continuation&&airportRallyPointer){
+   const int airportResult=airportRallyPointer(i);
+   if(airportResult){b.accepted=airportResult>0?airportResult:0;pointerFinish(airportResult>0?1:airportResult);return;}
   }
   if(start){pointerBatchCapture=i;pointerBatchValid=true;memset(pointerBatchTickets,0,sizeof pointerBatchTickets);memset(pointerBatchFollow,0,sizeof pointerBatchFollow);}
   if(start||continuation)pointerBatchRequest=request;
@@ -126,8 +167,17 @@ static void pointerTick(){
      if(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::LeftClick)&&pointerTarget&&own(pointerTarget,lastHouse)&&!(i.bindings&pointerinput::NativeForced)){
       unsigned action=0;if(!GuardedEnterAction(get<uint32_t>(get<uint32_t>(p)+0x74),p,pointerTarget,&action)||action==0||action==2||action==7||action==8||action==30||action==31||action==32){pointerTokens[n]=manualVersions.get(i.sources[n].id);continue;}
      }
-     if(!cooperativeSingleInput(i.bindings))cancelNative(p,i.operation!=pointerinput::C4Test&&!(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::RightClick)));
-     if(i.operation==pointerinput::FollowNative)observeNativeOreIntent(p,pointerTarget,pointerCell,i.bindings);
+     // A native right release merely deselects. Do not invalidate a child lease.
+     // The ChildBox route owns plain child left-click replacement after this ACK.
+     const bool childObserver=i.operation==pointerinput::FollowNative&&childControlEnabled()&&
+      childControlIdentity(lastHouse,i.sources[n].id).valid()&&
+      ((i.bindings&pointerinput::RightClick)||((i.bindings&pointerinput::LeftClick)&&
+       !(i.bindings&(pointerinput::NativeForced|pointerinput::Shift))&&childSelectionHas(i.sources[n].id,p)));
+     if(!cooperativeSingleInput(i.bindings)&&!childObserver)cancelNative(p,i.operation!=pointerinput::C4Test&&!(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::RightClick)));
+     if(i.operation==pointerinput::FollowNative&&!childObserver){
+      observeNativeOreIntent(p,pointerTarget,pointerCell,i.bindings);
+      if((i.bindings&pointerinput::LeftClick)&&!(i.bindings&pointerinput::Shift)&&pointerTarget&&continueManualInfiniteAttack(p,pointerTarget,lastHouse))planningFrame=-1;
+     }
     }pointerTokens[n]=manualVersions.get(i.sources[n].id);}
    else if(pointerBatchTickets[n]){actorLeaseArbiter.release(match,i.sources[n].id,pointerBatchTickets[n]);pointerBatchTickets[n]=0;}
   }
@@ -136,7 +186,7 @@ static void pointerTick(){
   // both object and ground orders; never convert this observer into AttackMove.
   if(i.operation==pointerinput::FollowNative&&(pointerTarget||(i.bindings&pointerinput::LeftClick))){pointerFinish(1);return;}
  }
- if(!nativeReady()||i.inputSerial!=b.cancelSerial||i.match!=match||i.house!=lastHouse||DWORD(now-i.tick)>1500||frame<i.frame||frame-i.frame>90){pointerFinish(-7);return;}
+ if(!nativeReady()||i.inputSerial!=b.cancelSerial||i.match!=match||i.house!=lastHouse||!pointerinput::clickFresh(i.operation,i.bindings,local,true,i.tick,now,i.frame,frame)){pointerFinish(-7);return;}
  // A configured right click is observed on release and never swallowed.
  // Give the original input at least one simulation turn before appending.
  if((i.bindings&(pointerinput::RightClick|pointerinput::LeftClick))&&frame==i.frame)return;
@@ -195,9 +245,10 @@ static void pointerTick(){
    }else ++remaining;
    continue;
   }
+  if(candidateEntry&&!pointerTarget){pointerDone[n]=1;continue;}
   if(pointerTarget){
    if(submitted>=limit||outgoingRoom()<=0){++remaining;continue;}
-   uint32_t before=snap.queuedEvents;int result=cooperativeInput(p,pointerTarget,i.bindings);bool nativeObserved=false;
+   uint32_t before=snap.queuedEvents;int result=cooperativeInput(p,pointerTarget,i.bindings,candidateEntry);bool nativeObserved=false;
    // Object clicks are not limited to transport/aircraft cooperative actions.
    // Native LEFT object clicks are retained by the message filter; observe
    // their Attack instead of duplicating it. Other explicit bindings submit
@@ -205,7 +256,7 @@ static void pointerTick(){
    bool mag=(i.bindings&pointerinput::Magnetron)&&(sh->flags&MagnetronInput)&&rawMagnetron(p);
    bool advanced=(i.bindings&pointerinput::Advanced)&&(sh->flags&AdvancedInput)&&featureObjectAllowed(featuretypes::AdvancedAttack,p);
    bool cs=i.operation==pointerinput::AttackMove||((i.bindings&pointerinput::CS)&&csAllowedFor(p,true));
-   if(!singleCooperative&&!result&&!(i.bindings&pointerinput::Shift)&&(mag||advanced||cs)&&(kind(p)==1||kind(p)==2)&&nativeEnemy(pointerTarget,lastHouse)&&rawArmed(p)){
+   if(!candidateEntry&&!singleCooperative&&!result&&!(i.bindings&pointerinput::Shift)&&(mag||advanced||cs)&&(kind(p)==1||kind(p)==2)&&nativeEnemy(pointerTarget,lastHouse)&&rawArmed(p)){
     if((i.bindings&pointerinput::LeftClick)&&!suppressed){
      if(get<uint32_t>(p+0x2B4)!=pointerTarget||(get<int>(p+0xAC)!=1&&get<int>(p+0xB4)!=1)){++remaining;continue;}
      result=1;nativeObserved=true;

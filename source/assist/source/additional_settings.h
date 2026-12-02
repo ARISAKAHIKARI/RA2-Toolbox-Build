@@ -13,6 +13,7 @@ struct AdditionalSettings {
  debugentries::Config debugPolicy; // Stable per-entry opt-ins; no entry skips by default.
  int singlePlayerFPS=0; // 0 native; independent of renderer refresh
  bool keepInputUnlocked=false,blockTriggerCamera=false;
+ bool offlineWrench=false,offlineVehicleSell=false;
  bool bombBoardEnabled=false;int bombBoardRangeCells=8;
  bool minerDefenseEnabled=false;int minerDefenseRangeCells=1; // Independent of automatic ore return.
  uint32_t overlayKey=0xC0; // ` / · on the standard keyboard; presentation only.
@@ -27,9 +28,11 @@ struct AdditionalSettings {
  bool crcMapShadow=false;
  int privateOutMode=0; // 0 original, 1 private Hook, 2 private hardware breakpoints
  bool nativeMegaGateway=false; // Optional native observer; ordinary input uses the message path.
+ bool dolphinPierce=false; // Master permission; execution remains unimplemented.
+ bool longRangeASW=false; // Explicit detected-submarine acquisition; off by default.
  bool nativeCombatQueries=false; // Explicit engine selector/range calls; raw observations are the default.
  bool techProductionCompatibility=false;
- bool techEnhance=false,techEnhanceCompareLevel=false;int techEnhanceImplementation=0;int placementImplementation=0;
+ bool techEnhance=false,techEnhanceCompareLevel=false,airportMissileExperiment=false;int techEnhanceImplementation=0;int placementImplementation=0;
  uint32_t placementEventKey='G'|(6<<8); // Explicit one-shot completed-building placement.
  bool viewZoomEnabled=false;int viewZoomPercent=100;uint32_t sidebarMode=0;bool sidebarEnabled=false,smallMapClamp=false;
  uint32_t moFeatures=0;bool superweaponPanel=false;
@@ -41,27 +44,32 @@ struct AdditionalSettings {
 #ifndef RA2_UNIFIED
  int scrollRefreshHz=120; // standalone assist only
 #endif
+ bool childControlExperiment=false; // Explicit side-button experiment, disabled by default.
  bool c4Test=false;uint32_t c4Key='C'|(4<<8),c4Mouse=1,c4Mode=0;
  uint32_t renderReveal=0;int mapStrategy=0;bool manualReveal=false,experimentalReveal=false,antiTheft=false,nativeAirWaypoints=false;
  int enemySpecialMode=0; // 0=markers, 1=opaque additive units; only when special-only is enabled.
- bool enemyMarkers=false,enemySpecialOnly=false,idleAircraft=false,constructionQueue=false,airWaypoints=false;
+ bool enemyMarkers=false,ownMarkers=false,enemySpecialOnly=false,idleAircraft=false,constructionQueue=false,airWaypoints=false;
+ bool constructionShowNativeUnits=false; // Optional mass queue for units already in native sidebar.
  uint32_t productionReminderMask=0; // buildings, defenses, infantry, vehicles, ships, aircraft
  uint32_t airPathKey=0;
  uint32_t nativeAirNetwork=0; // 0=native events, 1=UI gate experiment, 2=full native experiment
  bool parasiteMarker=false,crateBuffMarkers=false;
  bool nativePip=false;uint32_t nativePipKey=0;
- bool watchEnabled=false,watchSecondary=false,watchDanger=false;int watchSecondaryX=10000,watchSecondaryY=0;uint32_t watchKeys[3]={'W'|(6<<8),'W'|(6<<8),'W'|(6<<8)};
- bool passengerBubbles=false,dangerPassengers=false,passengerOwn=false,passengerAlways=false,magnetronDrop=false;
+ bool watchEnabled=false,watchSecondary=false,watchDanger=false;int watchSecondaryX=10000,watchSecondaryY=0;
+ uint32_t watchKeys[3]={0x377,0x377,0x377}; // Ctrl+Shift+F8
+ bool passengerBubbles=false,dangerPassengers=false,passengerOwn=false,passengerAlways=false,passengerDangerOnly=false,magnetronDrop=false;
  bool dodgeEnabled=false;int dodgeMode=0;
  bool burstEnabled=false,burstHoldEnabled=false;uint32_t burstKey=0; // Reserved for configuration compatibility.
  bool missileDefense=false;int missileScanHz=10,missileScope=0,missileAllocation=0;bool magnetronGlobal=false;
  bool missileReserve=true,lowDamageFilter=false,lowDamageNetwork=false;
  bool allHotkeys=false,overrideNative=false;
- int loadMode=0,loadRadius=30;
+ int loadMode=0,loadRadius=30;bool loadPickupSelected=false,loadPickupVehiclesOnly=false;
  uint32_t mouseButtons[pointerinput::MouseCount]={1,1,1,1,1,1,1,2,3,3}; // 0=off, 1=middle, 2/3=side, 4=right
  bool enter=false,air=false,disk=false,sellDrained=false,sellVehicles=false,sellEnemy=false,frozen=false;
- int aircraftAllocationPolicy=0; // 0=quotas, 1=5-cell vehicle coverage, 2=single target + deselect sent
- uint32_t diskKey=17,sellKey=17;
+ int aircraftAllocationPolicy=0; // 0=quotas, 1=variable-radius vehicle coverage, 2=single target + deselect sent
+ int aircraftDamageRadiusCells=cooperative::DefaultDamageRadiusCells;
+ int aircraftDamageCoveragePercent=cooperative::DefaultDamagePercent;
+ uint32_t diskKey=17,sellKey=17,sellVehicleKey=17,attackMoveKey=0;
  uint32_t enterKey=18,airKey1=17,airKey2=0,variantKey='T'|(2<<8);
  cooperative::Quota defaults{};
  uint32_t controlRequest()const{return !controlAll?controlmode::Off:controlImplementation==1?controlmode::Native:controlImplementation==2?controlmode::Master:controlmode::Parameters;}

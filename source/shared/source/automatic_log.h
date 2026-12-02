@@ -22,13 +22,13 @@ inline void initialize(const std::wstring& root){
   base+=L"\\logs";CreateDirectoryW(base.c_str(),nullptr);s.fallback=base+L"\\Runtime.log";
  }
 }
-inline bool append(const std::wstring& path,const std::string& data){
+inline bool append(const std::wstring& path,const std::string& data,LONGLONG limit=Limit){
  if(path.empty())return false;
  HANDLE f=CreateFileW(path.c_str(),FILE_APPEND_DATA|FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
  if(f==INVALID_HANDLE_VALUE)return false;
  LARGE_INTEGER size{};
  if(!GetFileSizeEx(f,&size)){CloseHandle(f);return false;}
- if(size.QuadPart+LONGLONG(data.size())>Limit){
+ if(size.QuadPart+LONGLONG(data.size())>limit){
   CloseHandle(f);const auto first=path+L".1",second=path+L".2";
   // Never continue appending to an oversized file when rotation is blocked.
   if(GetFileAttributesW(first.c_str())!=INVALID_FILE_ATTRIBUTES&&

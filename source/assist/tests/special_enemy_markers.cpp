@@ -12,6 +12,17 @@ struct SealedRead {
  bool operator()(uint32_t at,void*out,size_t n)const{bool ok=source->read(at,out,n);if(!ok)*complete=false;return ok;}
  bool live(uint32_t at,void*out,size_t n)const{return memory->read(at,out,n);}
 };
+struct IsolatedRead {
+ Memory*memory;uint32_t*missing;bool*complete;
+ bool operator()(uint32_t a,void*out,size_t n)const{
+  const bool ok=(!*missing||a!=*missing)&&memory->read(a,out,n);
+  if(!ok)*complete=false;return ok;
+ }
+ bool live(uint32_t a,void*out,size_t n)const{return memory->read(a,out,n);}
+ template<class Work>bool isolatedVisual(Work work)const{
+  bool prior=*complete;*complete=true;bool ok=work()&&*complete;*complete=prior;return ok;
+ }
+};
 int main(){using namespace assist;Memory m;Read read{&m};constexpr uint32_t house=0x400000,tactical=0x450000,type=0x300000,unit=0x200000,temporal=0x500000;
  m.put<uint8_t>(0xA8E9A0,1);m.put<uint8_t>(0xA8E378,1);m.put<int>(0xA8ED84,100);m.put(0xA83D4C,house);m.put(0x887324,tactical);m.put<int>(0x8A00A4,1920);m.put<int>(0x8A00A8,1080);m.put<int>(tactical+0xB0,-320);m.put<int>(tactical+0xB4,800);m.put<double>(0xB0CD48,.0866025403784);m.vec(0xA80228,0x110000,{house});m.vec(0xA8EC78,0x110100,{unit});m.vec(0xA8B218,0x110200,{type});m.vec(0xA8ECB8,0x110300,{unit});
  m.put<int>(type+0x634,1);m.put<uint32_t>(type+0x6CC,1);m.put<int>(type+0x5E0,5);m.put(unit,uint32_t(0x7F5C70));m.put<uint32_t>(unit+0x10,1);m.put(unit+0x6C4,type);m.put(unit+0x21C,house);m.put<int>(unit+0x6C,100);for(int off:{0x74,0x90,0x83})m.put<uint8_t>(unit+off,1);m.put<int>(unit+0x9C,10240);m.put<int>(unit+0xA0,10240);m.put<int>(unit+0x18C,50);m.put<int>(unit+0x194,150);m.put<uint8_t>(house+22265,80);m.put<uint8_t>(house+22266,180);m.put<uint8_t>(house+22267,240);
@@ -55,6 +66,13 @@ int main(){using namespace assist;Memory m;Read read{&m};constexpr uint32_t hous
  assert(sampler.enemyMarkers().items[0].y==normal.y-11&&sampler.specialEnemyMarkers().items[0].y==specific.y-11);
  sampler.invalidateSample(&stable);assert(sampler.enemyMarkers().count==2&&sampler.specialEnemyMarkers().count==1);
  assert(sampler.enemyMarkers().items[0].x==normal.x&&sampler.specialEnemyMarkers().items[0].x==specific.x);
+ sampler.rebaseCamera(stable.cameraX+7,stable.cameraY+11);
+ auto moved=sampler.state();sampler.commitAircraftSample();
+ sampler.invalidateSample(&moved);
+ assert(sampler.enemyMarkers().items[0].x==normal.x-7&&sampler.specialEnemyMarkers().items[0].y==specific.y-11);
+ sampler.invalidateSample(&moved);
+ assert(sampler.enemyMarkers().items[0].x==normal.x-7&&sampler.specialEnemyMarkers().items[0].y==specific.y-11);
+ sampler.invalidateSample(&stable);
  m.put(unit+0x220,2);m.worldScans=0;sampler.sample(102,0,true,0,30,false,true);
  assert(m.worldScans==1&&sampler.enemyMarkers().count==2&&sampler.specialEnemyMarkers().count==2);
  m.put(unit+0x220,0);sampler.sample(103,0,true,0,31,false,true);assert(sampler.specialEnemyMarkers().count==1);
@@ -63,5 +81,36 @@ int main(){using namespace assist;Memory m;Read read{&m};constexpr uint32_t hous
  m.put<uint8_t>(0xA8E378,0);sampler.sample(105,0,true,0,33,false,true);assert(!sampler.enemyMarkers().count&&!sampler.specialEnemyMarkers().count);
  m.put<uint8_t>(0xA8E378,1);sampler.sample(106,0,true,0,34,false,true);assert(sampler.enemyMarkers().count==2&&sampler.specialEnemyMarkers().count==1);
  sampler.reset();assert(!sampler.enemyMarkers().count&&!sampler.specialEnemyMarkers().count);
+ // Per-feature failure injection, still exactly one shared roster traversal.
+ {
+  m.put(unit+0x21C,house);m.put(unit+0x83,uint8_t(1));m.put(spy+0x21C,enemy);
+  m.put<int>(0xA8ED84,110);
+  uint32_t missing=0;bool complete=true;
+  external::TacticalSampler<IsolatedRead> split({&m,&missing,&complete});
+  split.worldEpoch(77);split.unitPanelEnabled(true);
+  auto sample=[&](uint32_t tick,int frame){
+   m.put<int>(0xA8ED84,frame);m.worldScans=0;complete=true;
+   split.sample(tick,0,true,0,uint32_t(frame),false,true,true,true);
+   assert(complete&&m.worldScans==1);split.commitSample();
+  };
+  sample(200,110);
+  assert(split.selectionPanelCurrent()&&split.selectionPanel().selected==1);
+  assert(split.enemyMarkers().count==1&&split.ownedMarkers().count==1);
+  missing=unit+0x2FC;sample(210,111);
+  assert(!split.selectionPanelCurrent()&&split.selectionPanel().frame==110);
+  assert(split.enemyMarkersCurrent()&&split.enemyMarkers().frame==111);
+  assert(split.ownedMarkersCurrent()&&split.ownedMarkers().frame==111);
+  missing=spy+0x9C;sample(220,112);
+  assert(split.selectionPanelCurrent()&&split.selectionPanel().frame==112);
+  assert(!split.enemyMarkersCurrent()&&split.enemyMarkers().tick==210);
+  assert(split.ownedMarkersCurrent()&&split.ownedMarkers().frame==112);
+  sample(461,113);assert(!split.enemyMarkersCurrent()&&!split.enemyMarkers().tick&&!split.enemyMarkers().count);
+  missing=0;sample(470,114);assert(split.enemyMarkersCurrent()&&split.enemyMarkers().frame==114&&split.enemyMarkers().count==1);
+  assert(split.specialEnemyMarkersCurrent()&&split.specialEnemyMarkers().count==1);
+  missing=spyType+0xC9A;sample(480,115);
+  assert(split.enemyMarkersCurrent()&&split.enemyMarkers().frame==115&&split.enemyMarkers().count==1);
+  assert(!split.specialEnemyMarkersCurrent()&&split.specialEnemyMarkers().frame==114&&split.specialEnemyMarkers().tick==470);
+  missing=0;sample(490,116);assert(split.specialEnemyMarkersCurrent()&&split.specialEnemyMarkers().frame==116);
+ }
  std::cout<<"PASS independent switch matrix, shared roster, publication membership, both-channel rollback/rebase/menu/reset; special-only markers: cloak/Mirage/spy, real allegiance, allies/neutral/dead/transport/permanent-invisible exclusions, same-frame setting/publication changes\n";
 }

@@ -9,11 +9,11 @@
 #include <vector>
 struct EnemyMemory {
  std::vector<unsigned char> data=std::vector<unsigned char>(0xC00000);
- uint32_t scans=0,freshReads=0,mapReads=0,nameReads=0;bool fail=false;int guard=0;
+ uint32_t scans=0,freshReads=0,mapReads=0,nameReads=0,selectionFlagReads=0;bool fail=false;int guard=0;
  template<class T>void put(uint32_t p,T v){assert(uint64_t(p)+sizeof v<=data.size());std::memcpy(data.data()+p,&v,sizeof v);}
  void vector(uint32_t at,uint32_t storage,const std::vector<uint32_t>&items){put(at+4,storage);put<int>(at+8,int(items.size()));put<int>(at+16,int(items.size()));for(auto p:items){put(storage,p);storage+=4;}}
  bool read(uint32_t at,void*out,size_t n,bool latest=false){
-  if(latest)++freshReads;if(at==0xA8EC7C)++scans;if(at==0x87F7E8+316)++mapReads;if(at>=0x790000&&at<0x791000)++nameReads;
+  if(latest){++freshReads;if((at&0x7ffu)==0x83u)++selectionFlagReads;}if(at==0xA8EC7C)++scans;if(at==0x87F7E8+316)++mapReads;if(at>=0x790000&&at<0x791000)++nameReads;
   if(fail||at<0x10000||uint64_t(at)+n>data.size())return false;
   std::memcpy(out,data.data()+at,n);
   if(latest&&guard){if(guard==1&&at==0xA8ED84){int v;std::memcpy(&v,out,4);v+=3;std::memcpy(out,&v,4);}
@@ -57,6 +57,14 @@ struct EnemyFixture {
  bool has(uint32_t id)const{for(int i=0;i<marks().count;++i)if(marks().items[i].id==id)return true;return false;}
 };
 int main(){using F=EnemyFixture;using namespace assist;
+ {
+  F f;f.sampler.unitPanelEnabled(true);f.mem.selectionFlagReads=0;
+  f.sampler.sample(100,Capacity,true,0,1,false,false,false,true);
+  assert(f.sampler.selectionPanelCurrent()&&f.sampler.selectionPanel().selected==1&&f.mem.selectionFlagReads==0);
+  f.mem.vector(0xA8ECB8,0x850000,{});f.next();
+  f.sampler.sample(102,Capacity,true,0,2,false,false,false,true);
+  assert(f.sampler.selectionPanelCurrent()&&f.sampler.selectionPanel().selected==0&&f.mem.selectionFlagReads==0);
+ }
  {
   F f;auto baseline=f.sample(false);assert(f.marks().count==0&&f.mem.mapReads==0);
   auto checksum=f.mem.hash();auto s=f.sample();assert(f.mem.hash()==checksum);assert(s.labels==baseline.labels&&s.transports==baseline.transports&&s.capacity==baseline.capacity);

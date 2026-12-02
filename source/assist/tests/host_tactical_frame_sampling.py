@@ -37,7 +37,7 @@ def function(text, signature):
 
 def generated():
     core = (HERE / "world_frame_core.cpp").read_text()
-    memory = core[core.index("namespace fixture {\nsize_t checks"):core.index("void overlap()")]
+    memory = core[core.index("namespace fixture {\nsize_t checks"):core.index("void isolatedCatalogue()")]
     platform = core[core.index("#define WINMOCK_IMAGE_FILES"):core.index("\nnamespace assist {\nstruct FixtureShared")]
     platform = platform.replace('#include "../../external_reader/source/process_reader.h"',
                                 '#include "' + str(SOURCE / "external_reader/source/process_reader.h") + '"')
@@ -61,8 +61,8 @@ def generated():
     panel = []
     for name in ("template<class T>static T get(", "static int encode(", "static int absKind(",
                  "static int typeIndex(", "static uint32_t typeArray(", "static uint32_t typePointer(",
-                 "static uint32_t factory(", "static bool placed(", "static int typeSlot(",
-                 "static bool technologyRequested(", "template<class C>static bool loadForecast(",
+                 "static uint32_t factory(", "static uint32_t product(", "static bool placed(", "static int typeSlot(",
+                 "static construction::Technology technologyRequested(", "template<class C>static bool loadForecast(",
                  "static void collectChoices(", "static bool samePaintWorld(", "static void resetPaint(",
                  "static PaintRequest capturePaint(", "static void requestPaint("):
         panel.append(function(build, name))
@@ -95,7 +95,8 @@ def main():
     (out / "run.log").write_text(run.stdout + run.stderr)
     print(run.stdout + run.stderr, end="")
     run.check_returncode()
-    paths = [SRC / name for name in ("air_path_host.h", "construction_host.h", "construction_catalog.h", "construction_policy.h", "protocol.h")]
+    paths = [SRC / name for name in ("air_path_host.h", "construction_host.h", "construction_catalog.h",
+                                     "construction_policy.h", "native_cameos.h", "protocol.h")]
     paths += [SOURCE / "external_reader/source/process_reader.h", SOURCE / "shared/source/world_frame.h",
               SOURCE / "shared/source/world_frame_transport.h", HERE / "world_frame_core.cpp", HERE / "world_frame_core_test.py",
               HERE / "host_tactical_frame_sampling.cpp", Path(__file__).resolve()]

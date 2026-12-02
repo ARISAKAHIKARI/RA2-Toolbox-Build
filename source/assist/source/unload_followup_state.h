@@ -45,4 +45,53 @@ inline bool unloadExit(const Observation&view,uint32_t formerCarrier,int mode,in
  return view.destination==formerCarrier||
     (mode==0&&!view.destination&&!view.target&&frame-landedFrame<=180);
 }
+// A landed passenger can retain the original scatter/Enter mission after it
+// has stopped. A different goal or a queued new mission is still respected.
+inline bool nativeExitOrder(int mission,int queued,uint32_t target,uint32_t destination,uint32_t carrier){
+ return (mission==7||mission==2||((mission==0||mission==5)&&queued==2))&&
+  (queued<0||queued==2||queued==7)&&(!target||target==carrier)&&(!destination||destination==carrier);
+}
+// The game can give an exiting passenger a nearby cell as its Move goal.
+// This is only used for a frozen Ctrl+D job with an unchanged manual token.
+inline bool exitMove(int mission,int queued,uint32_t target,uint32_t destination,uint32_t carrier){
+ if(nativeExitOrder(mission,queued,target,destination,carrier))return true;
+ return (mission==2||((mission==0||mission==5)&&queued==2))&&
+  (queued<0||queued==2)&&(!target||target==carrier);
+}
+struct ExitWait {
+ static constexpr uint32_t StallMs=500;
+ uint32_t since=0;
+ int x=0,y=0;
+ bool watching=false,stalled=false;
+ void observe(bool exiting,int px,int py,uint32_t now){
+  if(!exiting){watching=stalled=false;return;}
+  if(!watching||px!=x||py!=y){
+   watching=true;stalled=false;since=now;x=px;y=py;
+  }else stalled=uint32_t(now-since)>=StallMs;
+ }
+ bool idle(int mission,int queued,int px,int py,uint32_t target,uint32_t destination,uint32_t carrier)const{
+  return stalled&&px==x&&py==y&&nativeExitOrder(mission,queued,target,destination,carrier);
+ }
+};
+struct BuildingSearch {
+ static constexpr uint32_t ProbeMs=100, SettleMs=350, SearchMs=1800;
+ static constexpr uint32_t CommandGraceMs=750, NoProgressMs=2500;
+ uint32_t positionAt=0, settledAt=0, probedAt=0;
+ int x=0,y=0;
+ bool observed=false,settled=false,probed=false;
+ void observe(int px,int py,bool scattering,uint32_t now){
+  if(!observed||px!=x||py!=y){
+   observed=true;x=px;y=py;positionAt=now;settled=false;
+  }
+  if(scattering&&uint32_t(now-positionAt)<SettleMs){settled=false;return;}
+  if(!settled){settled=true;settledAt=now;}
+ }
+ bool keepSearching(uint32_t now)const{return !settled||uint32_t(now-settledAt)<SearchMs;}
+ bool mayProbe(uint32_t now)const{return !probed||uint32_t(now-probedAt)>=ProbeMs;}
+ void noteProbe(uint32_t now){probed=true;probedAt=now;}
+ bool awaitOrder(bool approaching,uint32_t sentAt,uint32_t now)const{
+  if(approaching)return uint32_t(now-sentAt)<NoProgressMs||uint32_t(now-positionAt)<NoProgressMs;
+  return uint32_t(now-sentAt)<CommandGraceMs;
+ }
+};
 } // namespace unloadfollowup

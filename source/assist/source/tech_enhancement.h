@@ -13,12 +13,17 @@ inline constexpr Rule Rules[]={
 };
 constexpr unsigned Count=sizeof Rules/sizeof Rules[0];
 constexpr uint32_t LevelOffset=0x634;
+// bit 0 retains the historical enhancement switch, bit 1 opts into the
+// isolated airport/missile experiment; the latter never enables enhancement alone.
+constexpr uint32_t AirportMissileExperiment=2u;
+constexpr bool airportExperiment(uint32_t flags,int session){return (flags&3u)==3u&&(session==0||session==5);}
 struct Record {uint32_t pointer=0,items=0;int index=0,original=0;bool owned=false,conflict=false;};
 enum class IdentityState { Current, Retired, Unavailable };
 enum Status { Off=0, Applied=1, Incompatible=-2 };
 constexpr bool sameID(const char*a,const char*b){
  for(unsigned i=0;i<24;++i){if(a[i]!=b[i])return false;if(!a[i])return true;}return false;
 }
+constexpr bool airportMissileID(const char*id){return sameID(id,"DMISL")||sameID(id,"CMISL");}
 template<class Read> constexpr IdentityState inspect(const Rule&r,const Record&v,Read read){
  uint32_t items=0,p=0,vt=0;int count=0;char id[24]{};
  if(v.pointer<0x10000||v.items<0x10000||v.index<0)return IdentityState::Retired;

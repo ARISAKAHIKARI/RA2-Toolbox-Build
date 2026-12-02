@@ -78,8 +78,11 @@ using namespace external::radar;Memory m;constexpr uint32_t cells=0x100000,cell=
  m.set(Map+0xF4,4);m.set(Map+0xF8,4);m.set(Map+0x13C,cells);m.set(Map+0x140,4096);m.set(Map+0x1488,10.f);m.set(Map+0x1490,4);m.set(Map+0x1498,4);m.set(Map+0x14A4,80);m.set(Map+0x14A8,80);m.set(Map+0x1240,8);m.set(Map+0x1244,8);
  m.set(Map+0xFC,0);m.set(Map+0x100,0);m.set(Map+0x104,4);m.set(Map+0x108,4);
  m.set(0xA83D4C,house);m.set(0xA8ED84,10);m.set<uint8_t>(0xA8E9A0,1);m.set<uint8_t>(0xA8E378,1);m.set(0xA8EDA0,0);m.set(0xA8ED8C,0);
+ // Terrain art sampling requires readable catalogue headers even when empty.
+ for(uint32_t catalogue:{0xA8ED28u,0xA83D80u,0xA8EC18u,0xB0F4E8u})m.zero(catalogue,20);
  m.zero(cells,4096*4);m.zero(0x7F4194,256);m.set<int8_t>(0x7F4194+255,46);m.set<int8_t>(0x7F4194+253,4);
  m.set(cells+(3*512+3)*4,cell);m.zero(cell,0x148);m.set<int16_t>(cell+0x24,3);m.set<int16_t>(cell+0x26,3);m.set(cell+0xEC,2);m.set<uint8_t>(cell+0x12C,0x10);m.set<uint8_t>(cell+0x140,0x01);
+ for(uint32_t art:{0x38u,0x44u,0x48u})m.set<int>(cell+art,-1);
  constexpr uint32_t actors=0x410000,actor=0x420000,type=0x430000;
  m.zero(0xA8EC78,20);m.set(0xA8EC78+4,actors);m.set(0xA8EC78+8,1);m.set(0xA8EC78+16,1);m.set(actors,actor);
  m.zero(actor,0x800);m.set(actor,0x7E3EBCu);m.set<int>(actor+0x6C,100);m.set<uint8_t>(actor+0x74,1);m.set<uint8_t>(actor+0x90,1);
@@ -146,6 +149,7 @@ using namespace external::radar;Memory m;constexpr uint32_t cells=0x100000,cell=
  // equality-to--1 gate discarded all such cells and their ground sprites.
  constexpr uint32_t neighbor=0x250000;
  m.set(cells+(3*512+4)*4,neighbor);m.zero(neighbor,0x148);m.set<int16_t>(neighbor+0x24,4);m.set<int16_t>(neighbor+0x26,3);
+ for(uint32_t art:{0x38u,0x44u,0x48u})m.set<int>(neighbor+art,-1);
  m.set<uint8_t>(neighbor+0x12C,0x08);m.set<uint8_t>(neighbor+0x140,0);
  m.set<uint8_t>(cell+0x12C,0x08);m.set<uint8_t>(cell+0x140,0x02);
  m.neighborReads=0;
@@ -176,7 +180,10 @@ using namespace external::radar;Memory m;constexpr uint32_t cells=0x100000,cell=
  auto shiftedDiagram=diagram.render(shifted.terrain,80,60);assert(shiftedDiagram&&shiftedDiagram->pixels[10*80+40]==0x080c08);
  m.set(Map+0x100,0);m.set(Map+0x108,4);m.set(Map+0x1498,4);m.set(Map+0x14A8,80);m.set(Map+0x1244,8);sampler.step(true,4096);
  auto restored=sampler.snapshot(5);assert(restored.terrain->colors[3*512+3]!=0);restored.terrain->geo.project(3.5,3.5,u,v);assert(u==.5&&v==.375);
- m.bytes.erase(Map+0x1244);assert(!sampler.step(true));assert(!sampler.snapshot(6).terrain);
+ // An unreadable geometry header leaves the last complete terrain in the
+ // sampler. The publication guard prevents presenting it in this context.
+ m.bytes.erase(Map+0x1244);assert(!sampler.step(true));assert(sampler.snapshot(6).terrain==restored.terrain);
+ assert(!sameWorld(restored,publicationContext(Read{&m})));
  m.set(Map+0x1244,8);assert(sampler.step(true,4096));assert(sampler.snapshot(7).terrain);
  m.set(0xA8ED84,1);sampler.step(true,1);assert(!sampler.snapshot(6).terrain);sampler.step(true,4096);assert(sampler.snapshot(7).terrain);
  m.set(0xA83D4C,house+0x10000);sampler.step(true,1);assert(!sampler.snapshot(8).terrain);m.set(0xA8ED8C,1);assert(!sampler.step(true));assert(!sampler.snapshot(9).terrain);m.set(0xA8ED8C,0);

@@ -12,4 +12,18 @@ template<class Read> State inspect(Read read){
  s.readable=read(0xA8EDA0,&s.specialDialog,sizeof s.specialDialog)&&s.readable;
  s.readable=read(0xA8ED8C,&s.dialogCount,sizeof s.dialogCount)&&s.readable;return s;
 }
+// Live-only caller: both dialog fields are in one 24-byte span. Use one
+// fresh observation for them; a short/unreadable span retains the original
+// narrow probes. Sealed consumers keep their exact dependency contract.
+template<class Read> State inspectLive(Read read){
+ State s;s.readable=read(0xA8E378,&s.tactical,sizeof s.tactical);
+ int32_t dialog[6]{};
+ if(read(0xA8ED8C,dialog,sizeof dialog)){
+  s.dialogCount=dialog[0];s.specialDialog=dialog[5];
+ }else{
+  s.readable=read(0xA8EDA0,&s.specialDialog,sizeof s.specialDialog)&&s.readable;
+  s.readable=read(0xA8ED8C,&s.dialogCount,sizeof s.dialogCount)&&s.readable;
+ }
+ return s;
+}
 }}

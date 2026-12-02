@@ -160,7 +160,7 @@ static void syncDebugBreakpointPolicy(){
 }
 static bool debugExactUnreachable=false;
 static void inspectDebugBreakpointSignatures(){
- if(!sh||!sh->debugVisible||sh->stop||fault)return;
+ if(!sh||!(sh->debugVisible&1u)||sh->stop||fault)return;
  static DWORD at=0;static uint32_t revision=0;const DWORD now=GetTickCount();
  if(revision==debugentries::policyRevision&&at&&DWORD(now-at)<500)return;
  at=now;revision=debugentries::policyRevision;
@@ -185,7 +185,7 @@ static void publishDebugBreakpointStates(){
   else if((requested[i]||(retained&group))&&service.state==techbp::Foreign){hook=Hook::Conflict;reason=Reason::Foreign;error=int(service.lastError);}
   else if((active&group)&&healthy()){hook=Hook::Installed;reason=requested[i]?Reason::None:Reason::OwnerPending;}
   else if((retained&group)||(!requested[i]&&!off(group))){hook=Hook::Pending;reason=Reason::OwnerPending;error=int(service.lastError);}
-  else if((i==2||i==3)&&(enhancementFailure==techenhanceparams::NativeBodyBypassed||(sh->debugVisible&&debugExactUnreachable))){hook=requested[i]?Hook::Unavailable:Hook::Inactive;reason=Reason::PathUnreachable;}
+  else if((i==2||i==3)&&(enhancementFailure==techenhanceparams::NativeBodyBypassed||((sh->debugVisible&1u)&&debugExactUnreachable))){hook=requested[i]?Hook::Unavailable:Hook::Inactive;reason=Reason::PathUnreachable;}
   else if(requested[i]){
    hook=Hook::Pending;reason=Reason::AwaitRuntime;
    if(failures[i]==techbp::Signature){hook=Hook::Unavailable;const auto*o=debugentries::observation(Kind::Breakpoint,sites[i]);reason=o&&o->signature==debugentries::Signature::Unreadable?Reason::Unreadable:i==0&&nativeStructureRejected?Reason::Structural:Reason::Signature;}
@@ -404,7 +404,7 @@ static void maintainTechParameters(){
  // admission and active audits still inspect the real registers themselves.
  // Stop/fault and pending restoration never start another idle inspection.
  static DWORD inspected=0;const DWORD now=GetTickCount();
- if(sh&&sh->debugVisible&&!sh->stop&&!fault&&readonly::commands(sh)&&!readOnlyState.active&&lastHouse&&get<bool>(0xA8E9A0)&&!desired&&!enhancementDesired&&!controlDesired&&!mapDesired&&!singlefps::desired&&!triggerDesired&&!service.pending()&&(!inspected||DWORD(now-inspected)>=500)){inspected=now;service.inspect();publish();}
+ if(sh&&(sh->debugVisible&1u)&&!sh->stop&&!fault&&readonly::commands(sh)&&!readOnlyState.active&&lastHouse&&get<bool>(0xA8E9A0)&&!desired&&!enhancementDesired&&!controlDesired&&!mapDesired&&!singlefps::desired&&!triggerDesired&&!service.pending()&&(!inspected||DWORD(now-inspected)>=500)){inspected=now;service.inspect();publish();}
 }
 static bool requestTechParameters(uint32_t house){
  using namespace techparameters;maintainTechParameters();
@@ -475,7 +475,7 @@ static void techEnhanceParametersTick(uint32_t house,DWORD now){
   // midgame activation can reach the existing guarded cameo path. Readiness
   // and native CanBuild/FindFactory still gate every inserted icon below.
   catalogueRequested=requested;enhancementChangedCatalogue=true;
-  catalogueDirty=true;catalogueReady=false;catalogueAt=0;scanTypes();
+  requestTypeCatalogue();
   if(snap.techOpen)requestTechRefresh();
  }
  if(!requested){
@@ -497,26 +497,33 @@ static void techEnhanceParametersTick(uint32_t house,DWORD now){
  if(!captureWorld(house)){InterlockedExchange(&policy.enhanced,0);enhancementFailure=techbp::Thread;publish();return;}
  enhancementFailure=0;enhancementDesired=true;
  if(!enhancementParameterScan||DWORD(now-enhancementParameterScan)>=500||!policy.enhanced||!policy.enhancementIndex.ready()){
-  enhancementParameterScan=now;InterlockedExchange(&policy.enhanced,0);policy.enhancementIndex.reset();for(auto&t:policy.enhancement)t={};
-  // All rules for one native array share this capture, not a long-lived
-  // authorization cache. Array order still determines each rule's first
-  // match, and the hot callback retains its live identity/membership guards.
-  for(unsigned first=0;first<techenhancement::Count;++first){const uint32_t array=techenhancement::Rules[first].array;
-   bool seen=false;for(unsigned prior=0;prior<first;++prior)if(techenhancement::Rules[prior].array==array){seen=true;break;}if(seen)continue;
-   unsigned remaining=0;for(unsigned i=first;i<techenhancement::Count;++i)if(techenhancement::Rules[i].array==array)++remaining;
-   const Vec types=vec(array,4096);
-   for(int index=0;index<types.count;++index){const uint32_t pointer=item(types,index);if(!pointer)continue;
-    const int level=get<int>(pointer+0x634);if(level!=-1&&(level<2||level>100))continue;
-    uint32_t table=0;char id[24]{};if(!read(pointer,&table,4)||!read(pointer+0x24,id,sizeof id)||!memchr(id,0,sizeof id))continue;
-    uint32_t uid=0;bool identified=false;
-    for(unsigned i=first;i<techenhancement::Count;++i){const auto&r=techenhancement::Rules[i];
-     if(r.array!=array||policy.enhancement[i].type.pointer||table!=r.vtable||!techenhancement::sameID(id,r.id)||!techenhancement::eligible(r,level))continue;
-     if(!identified){uid=get<uint32_t>(pointer+0x10);identified=true;}if(uid){policy.enhancement[i]={{pointer,uid,r.vtable},types.items,index,level};--remaining;}
+  EnhancedIdentity sampled[techenhancement::Count]{};
+  ObservationReadScope sample;
+  if(sample&&sampleWorldSource->catalogue.complete){
+   // All rules for one native array share this capture, not a long-lived
+   // authorization cache. Array order still determines each rule's first
+   // match, and the hot callback retains its live identity/membership guards.
+   for(unsigned first=0;first<techenhancement::Count;++first){const uint32_t array=techenhancement::Rules[first].array;
+    bool seen=false;for(unsigned prior=0;prior<first;++prior)if(techenhancement::Rules[prior].array==array){seen=true;break;}if(seen)continue;
+    unsigned remaining=0;for(unsigned i=first;i<techenhancement::Count;++i)if(techenhancement::Rules[i].array==array)++remaining;
+    const Vec types=vec(array,4096);
+    for(int index=0;index<types.count;++index){const uint32_t pointer=item(types,index);if(!pointer)continue;
+     const int level=get<int>(pointer+0x634);if(level!=-1&&(level<2||level>100))continue;
+     uint32_t table=0;char id[24]{};if(!read(pointer,&table,4)||!read(pointer+0x24,id,sizeof id)||!memchr(id,0,sizeof id))continue;
+     uint32_t uid=0;bool identified=false;
+     for(unsigned i=first;i<techenhancement::Count;++i){const auto&r=techenhancement::Rules[i];
+      if(r.array!=array||sampled[i].type.pointer||table!=r.vtable||!techenhancement::sameID(id,r.id)||!techenhancement::eligible(r,level))continue;
+      if(!identified){uid=get<uint32_t>(pointer+0x10);identified=true;}if(uid){sampled[i]={{pointer,uid,r.vtable},types.items,index,level};--remaining;}
+     }
+     if(!remaining)break;
     }
-    if(!remaining)break;
+   }
+   if(sample.complete()){
+    enhancementParameterScan=now;InterlockedExchange(&policy.enhanced,0);
+    std::copy(std::begin(sampled),std::end(sampled),std::begin(policy.enhancement));
+    policy.enhancementIndex.rebuild(policy.enhancement,[](const EnhancedIdentity&t){return t.type.pointer;});MemoryBarrier();
    }
   }
-  policy.enhancementIndex.rebuild(policy.enhancement,[](const EnhancedIdentity&t){return t.type.pointer;});MemoryBarrier();
  }
  configure();if(!enhancementReady())return;
  // Missing sidebar helpers stop this presentation pass before any icon or

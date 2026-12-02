@@ -136,6 +136,14 @@ static Tween tween;static Burst burst;static bool smoothing=true,clickEnabled=tr
 static int clickGameWidth=0,clickGameHeight=0;static DWORD clickLoggedAt=0;static LONG clickDenyReason=0;static bool clickNeedsLog=false;static unsigned clickSendOk=0,clickSendFail=0;
 static bool physicalLeftDown=false;static bool autoStart=true,autoPaused=false,focusRefresh=true,wasInside=false;static HWND autoStartBox,observedForeground;static DWORD lastAutoCheck=0,lastWindowCheck=0;static int refreshTries=0;static DWORD refreshAt=0;
 static bool hookStartupPending=false;static DWORD hookStartupAttemptAt=0;
+static DWORD hideRetryPid=0,hideRetryAt=0;static unsigned hideRetryFailures=0;
+static void resetHideRetry(){hideRetryPid=hideRetryAt=0;hideRetryFailures=0;}
+static DWORD deferHideRetry(DWORD now,DWORD target){
+ if(hideRetryPid!=target){resetHideRetry();hideRetryPid=target;}
+ const DWORD delay=2000u<<std::min(hideRetryFailures,2u);
+ if(hideRetryFailures<3)++hideRetryFailures;
+ hideRetryAt=now+delay;return delay;
+}
 static LARGE_INTEGER freq;static bool fallback=false;static int modeId=0;static std::wstring lastStatus;
 // Drawing only reads a resident bank. Missing observed edges are queued for
 // a separate, low-priority process; disk loading/decoding stays in its worker.
@@ -192,20 +200,43 @@ static void performanceSample(){
  drawTotalTicks=drawMaxTicks=0;drawMeasured=0;epoch=now;
 }
 static DWORD lastRefreshSampleAt=0;
-struct CommandDefinition {int first=-1,count=0,interval=4,hotX=12345,hotY=12345;};
-static CommandDefinition commandDefs[86];
+static CursorDefinition commandDefs[86];
 static commandcursor::Mode shownCommand=commandcursor::None;
 static DWORD commandSince=0;
 static void resetCommandDefinitions(){
  for(auto&d:commandDefs)d={};
- // Verified stock definitions; live table replaces these when readable.
- // The stock fallback is used only with a standard 55x43 SHA canvas.
- if(asset.w==55&&asset.h==43){
-  commandDefs[20]={53,5,4,12345,12345};
-  commandDefs[25]={89,10,4,12345,12345};
-  commandDefs[71]={404,9,4,12345,12345};
- }
  shownCommand=commandcursor::None;commandSince=0;
+}
+static CursorDefinition commandDefinition(int id){
+ const auto& d=commandDefs[id];
+ if(cursorRangeMatches(d.first,d.count,d.first,asset.frames.size()))return d;
+ if(asset.w==55&&asset.h==43){
+  // Verified stock definitions for ordinary command cursor art.
+  switch(id){
+   case 20:return {53,5,4};
+   case 25:return {89,10,4};
+   case 71:return {404,9,4};
+  }
+ }
+ return {};
+}
+static void rebuildFallbackDefinitions(){
+ fallbackDefs.clear();
+ for(size_t i=0;i<std::size(commandDefs);++i){
+  const auto& d=commandDefs[i];
+  if(d.count>1&&cursorRangeMatches(d.first,d.count,d.first,asset.frames.size()))
+   fallbackDefs.push_back({d.first,d.count,int(i)*2});
+  if(d.miniCount>1&&cursorRangeMatches(d.miniFirst,d.miniCount,d.miniFirst,asset.frames.size()))
+   fallbackDefs.push_back({d.miniFirst,d.miniCount,int(i)*2+1});
+ }
+}
+static bool matchesCommandTool(const commandcursor::Hint& hint,int cursorID,int frame,int x,int y){
+ if(usingHeldSample)return false;
+ if(cursorID<0){
+  const int denied=commandcursor::rejectedDefinition(hint.mode);
+  if(denied>=0&&commandDefs[denied].contains(frame,asset.frames.size()))cursorID=denied;
+ }
+ return commandcursor::matchesTool(hint,cursorID,x,y);
 }
 static motion::Image frameCanvas(int n){
  bool styled=displayLoaded&&n<int(displayAsset.frames.size());
@@ -283,6 +314,25 @@ static void motionPoll(){
 }
 static std::wstring widen(const char* x){int n=MultiByteToWideChar(CP_UTF8,0,x,-1,0,0);std::wstring s(n,0);MultiByteToWideChar(CP_UTF8,0,x,-1,&s[0],n);if(n)s.pop_back();return s;}
 static void log(const std::wstring& s){FILE* f=_wfopen((root+L"\\cursor.log").c_str(),L"a, ccs=UTF-8");if(f){SYSTEMTIME t;GetLocalTime(&t);fwprintf(f,L"%02u:%02u:%02u %ls\n",t.wHour,t.wMinute,t.wSecond,s.c_str());fclose(f);}}
+static void foregroundTransition(HWND foreground,DWORD foregroundPid){
+ static HWND previous=nullptr;static DWORD previousPid=0,previousGame=0;static bool initialized=false;
+ if(initialized&&foreground==previous&&foregroundPid==previousPid&&pid==previousGame)return;
+ const HWND old=previous;const DWORD oldPid=previousPid;previous=foreground;previousPid=foregroundPid;previousGame=pid;initialized=true;
+ wchar_t klass[128]{},title[256]{},image[1024]{};DWORD length=DWORD(sizeof(image)/sizeof(*image));
+ if(foreground){
+  const DWORD thread=GetWindowThreadProcessId(foreground,nullptr);GetClassNameW(foreground,klass,128);
+  // GetWindowText sends WM_GETTEXT for in-process windows. Never block the
+  // cursor thread on a different toolbox UI owner just to log a transition.
+  if(foregroundPid!=GetCurrentProcessId()||thread==GetCurrentThreadId())GetWindowTextW(foreground,title,256);
+ }
+ if(foregroundPid){HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,foregroundPid);if(process){QueryFullProcessImageNameW(process,0,image,&length);CloseHandle(process);}}
+ std::wstring exe=image;const auto slash=exe.find_last_of(L"\\\\/");if(slash!=std::wstring::npos)exe.erase(0,slash+1);
+ std::wstring caption=title;for(auto&ch:caption)if(ch<L' ')ch=L' ';
+ SYSTEMTIME stamp{};GetLocalTime(&stamp);
+ log(L"Foreground transition millis="+std::to_wstring(stamp.wMilliseconds)+L" tick="+std::to_wstring(GetTickCount())+L" gamePID="+std::to_wstring(pid)+L" hostPID="+std::to_wstring(GetCurrentProcessId())+
+  L" previousHWND="+std::to_wstring(uintptr_t(old))+L" previousPID="+std::to_wstring(oldPid)+L" HWND="+std::to_wstring(uintptr_t(foreground))+
+  L" PID="+std::to_wstring(foregroundPid)+L" exe="+exe+L" class="+klass+L" title="+caption);
+}
 static void coordinateDiagnostic(const wchar_t* stage,const cursorcoordinates::CoordinateScope& coordinates,
  const POINT& point,bool pointValid,const cursorcoordinates::Rect& client,int gw=0,int gh=0,
  int rasterW=0,int rasterH=0,int hotX=0,int hotY=0,double sx=1,double sy=1,int monitorW=0,int monitorH=0,DWORD apiError=0){
@@ -394,15 +444,15 @@ static void updatePrimaryAction(){
  suite::reportEnabled(0,enabled);
 #endif
  textIfChanged(primaryAction,enabled?L"暂停":L"开启");
- textIfChanged(subTitleLabel,mode==L"hide"?L"隐藏原光标 · 保留名称和价格提示":mode==L"sha"?L"透明 SHA · 外置光标":L"保留原光标 · 外置光标");
- std::wstring state=manualCursorPause?L"光标已暂停（F9 恢复）":!autoStart?L"已关闭":autoPaused?L"需要检查 · 展开高级设置":running?L"运行中":L"等待游戏启动";
+ textIfChanged(subTitleLabel,mode==L"hide"?L"隐藏原鼠标指针 · 保留名称和价格提示":mode==L"sha"?L"透明 SHA · 外置鼠标指针":L"保留原鼠标指针 · 外置鼠标指针");
+ std::wstring state=manualCursorPause?L"鼠标已暂停（F9 恢复）":!autoStart?L"已关闭":autoPaused?L"需要检查 · 展开高级设置":running?L"运行中":L"等待游戏启动";
  if(running&&enabled&&!manualCursorPause&&mode==L"hide"){
-  if(!shared||shared->state==0)state=L"等待游戏执行隐藏原光标";
-  else if(shared->state==2||shared->command==2)state=L"原光标恢复待完成";
-  else if(shared->state<0)state=L"隐藏原光标未成功 · 展开查看原因";
-  else if(shared->tooltipState<0)state=L"原光标已隐藏 · 名称和价格提示修复未成功";
-  else if(shared->tooltipState==0)state=L"原光标已隐藏 · 等待提示修复";
-  else state=L"运行中 · 原光标已隐藏";
+  if(!shared||shared->state==0)state=L"等待游戏执行隐藏原鼠标指针";
+  else if(shared->state==2||shared->command==2)state=L"原鼠标指针恢复待完成";
+  else if(shared->state<0)state=L"隐藏原鼠标指针未成功 · 展开查看原因";
+  else if(shared->tooltipState<0)state=L"原鼠标指针已隐藏 · 名称和价格提示修复未成功";
+  else if(shared->tooltipState==0)state=L"原鼠标指针已隐藏 · 等待提示修复";
+  else state=L"运行中 · 原鼠标指针已隐藏";
  }
  textIfChanged(statusw,state);
  static int lastPaint=-1;int paint=running?2:enabled?1:0;
@@ -441,6 +491,17 @@ static void setDir(const std::wstring& d){gameDir=d;uint32_t h=2166136261;for(wc
 static bool rpm(uint32_t a,void* out,size_t n){return cursorReader.readFresh(a,out,n);}
 static Bytes read(uint32_t a,size_t n){if(n>32*1024*1024)fail("Read bound");Bytes b(n);if(!rpm(a,b.data(),n))fail("Game memory not available");return b;}
 static uint32_t word(uint32_t a){return u32(read(a,4),0);}
+static void readCursorDefinitions(){
+ const Bytes table=read(0x82d028,std::size(commandDefs)*28);
+ for(size_t i=0;i<std::size(commandDefs);++i){
+  const size_t off=i*28;
+  // The game can publish a larger SHA after attach. Keep the definitions
+  // until the source is known and validate their ranges at use time.
+  commandDefs[i]={int(u32(table,off)),int(u32(table,off+4)),int(u32(table,off+8)),
+   int(u32(table,off+12)),int(u32(table,off+16)),int(u32(table,off+20)),int(u32(table,off+24))};
+ }
+ rebuildFallbackDefinitions();
+}
 static bool live(){return cursorReader.alive();}
 static uint32_t mouse(){uint32_t p=word(0x887640);Bytes obj=read(p,0x30),vt=read(u32(obj,0),20);if(u32(vt,4)!=0x7B8A00||u32(vt,12)!=0x7B9930||u32(vt,16)!=0x7B9750)fail("Unknown mouse vtable: this game build is not supported");return p;}
 static uint32_t imageBase(uint32_t p){uint32_t img=word(p+4);Bytes h=read(img,8);if(u16(h,0)==0xffff){img=word(img+12);h=read(img,8);}validHeader(h);return img;}
@@ -533,7 +594,7 @@ static void visibilityDiagnostic(const wchar_t* reason,DWORD foregroundPid=0){
  DWORD now=GetTickCount();std::wstring why=reason;
  if(why==lastVisibilityReason&&uint32_t(now-lastVisibilityLogAt)<5000)return;
  lastVisibilityReason=why;lastVisibilityLogAt=now;
- std::wstring detail=L"光标显示等待："+why+L"；游戏PID="+std::to_wstring(pid)+L"，前台PID="+std::to_wstring(foregroundPid);
+ std::wstring detail=L"鼠标显示等待："+why+L"；游戏PID="+std::to_wstring(pid)+L"，前台PID="+std::to_wstring(foregroundPid);
  log(detail);status(detail);
 }
 
@@ -572,13 +633,8 @@ static void attach(bool quiet=false){bridgeFrame.clear();lanboStream.reset();if(
  // Read the read-only, 86-entry built-in definition table once per connection.
  // Even when the guessed cursor-type field differs, consecutive frame ranges
  // still provide a conservative way to recognize an animation.
- if(loaded&&!readRestricted){try{Bytes table=read(0x82d028,86*28);
-   for(int i=0;i<86;++i){size_t off=size_t(i)*28;int first=int(u32(table,off)),count=int(u32(table,off+4));
-    if(cursorRangeMatches(first,count,first,asset.frames.size()))commandDefs[i]={first,count,int(u32(table,off+8)),int(u32(table,off+20)),int(u32(table,off+24))};}
-   for(int i=0;i<86;i++)for(int mini=0;mini<2;mini++){
-    size_t off=size_t(i)*28+(mini?12:0);int first=(int)u32(table,off),count=(int)u32(table,off+4);
-    if(count>1&&cursorRangeMatches(first,count,first,asset.frames.size()))fallbackDefs.push_back({first,count,i*2+mini});
-   }
+ if(!readRestricted){try{
+   readCursorDefinitions();
    log(L"Read-only cursor definition scan ready; animated variants="+std::to_wstring(fallbackDefs.size()));
   }catch(const std::exception&){log(L"Definition scan unavailable; raw index matching only");}}
  wchar_t msg[160];wsprintfW(msg,L"已连接 PID %lu；PE 时间戳 %08X；%ls",pid,peTimeStamp,loaded?L"内置原版资源已就绪":L"资源加载失败");if(!quiet)status(msg);}
@@ -677,7 +733,7 @@ static bool hookStart(bool hide=true){
  if(!selectGameWindow()||!gameinput::nativeWindow(pid,threadId))fail("Game main window is still initializing; waiting to connect");
  if(!gameinput::runtimeAvailable()){
   const DWORD error=GetLastError();
-  if(error==ERROR_IO_PENDING){hookStartupPending=true;status(L"正在连接光标运行组件…");return false;}
+  if(error==ERROR_IO_PENDING){hookStartupPending=true;status(L"正在连接鼠标指针运行组件…");return false;}
   fail("GameRuntime.dll or x86 hook broker missing/incompatible; replace the complete paired package");
  }
  bridgeFrame.clear();lanboStream.reset();lastSampleProbeAt=0;nativeStartAt=GetTickCount();nativeInvisibleAt=0;hideConfirmed=false;lastRehideSeen=0;wchar_t name[80];mapName(name,pid);mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,sizeof(Shared),name);if(!mapping)fail("Shared mapping failed");shared=(Shared*)MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(Shared));if(!shared)fail("Map view failed");memset(shared,0,sizeof(*shared));shared->magic=MAGIC;shared->pid=pid;shared->owner=GetCurrentProcessId();shared->heartbeat=GetTickCount();
@@ -697,7 +753,7 @@ static bool hookStart(bool hide=true){
    // there is no game subscription whose restore acknowledgement to await.
    if(shared){UnmapViewOfFile(shared);shared=nullptr;}
    if(mapping){CloseHandle(mapping);mapping=nullptr;}
-   hookStartupPending=true;status(L"正在等待上一条光标连接退出…");return false;
+   hookStartupPending=true;status(L"正在等待上一条鼠标指针连接退出…");return false;
   }
   fail("Unified runtime subscription failed");
  }
@@ -798,7 +854,7 @@ static void stop(){
 #ifdef RA2_UNIFIED
  suite::publishHardwareCursor(false);
 #endif
-bridgeFrame.clear();lanboStream.reset();usingHeldSample=false;lastPhase=size_t(-1);diagFrame=diagHotX=diagHotY=-1;nativeMenuHold=false;nativeMenuCandidateAt=0;previousObservedFrame=-1;fallbackTracker.reset();wasInside=false;refreshTries=0;SetRectEmpty(&clickRegion);burst.cancel();tween.reset();timing.resetObservation();activeMotion.reset();running=false;ShowWindow(overlay,SW_HIDE);if(hud)ShowWindow(hud,SW_HIDE);hookStop();status(mode==L"sha"?L"外部光标已停止。透明版游戏内可能看不到指针；Ctrl+Alt+F11 可重新启动。":L"已停止；如使用 HideCursor，已请求配对恢复操作。");}
+bridgeFrame.clear();lanboStream.reset();usingHeldSample=false;lastPhase=size_t(-1);diagFrame=diagHotX=diagHotY=-1;nativeMenuHold=false;nativeMenuCandidateAt=0;previousObservedFrame=-1;fallbackTracker.reset();wasInside=false;refreshTries=0;SetRectEmpty(&clickRegion);burst.cancel();tween.reset();timing.resetObservation();activeMotion.reset();running=false;ShowWindow(overlay,SW_HIDE);if(hud)ShowWindow(hud,SW_HIDE);hookStop();status(mode==L"sha"?L"外部鼠标已停止。透明版游戏内可能看不到指针；Ctrl+Alt+F11 可重新启动。":L"已停止；如使用 HideCursor，已请求配对恢复操作。");}
 static void start(){if(!playbackReady){status(L"准备播放缓存，完成后自动连接游戏");return;}if(running)return;if(!live()||!IsWindow(game))attach();if(!loaded)fail("Bundled original.sha or palette.bgra missing; check assets folder");if(!readRestricted)mouse();
  bool managedBlank=exists(gameDir+L"\\mouse.sha.cursor-preview-state");
  bool manualBlank=!managedBlank && manuallyBlankSHA();
@@ -833,9 +889,9 @@ static void applyHideMode(){
  noCursorMode=blank;
  mode=selected;WritePrivateProfileStringW(L"Startup",L"Mode",mode.c_str(),ini().c_str());
  WritePrivateProfileStringW(L"Compatibility",L"CursorNoCodeWriteDefaultsVersion",L"1",ini().c_str());
- if(noCursorMode)status(L"已选择无光标诊断模式；Ctrl+Alt+F11 停止并恢复，F10 切换覆盖层。");
- else if(mode==L"hide")status(L"已选择隐藏原光标；使用原生 HideCursor，并保留单位名称和建造价格提示。");
- else status(L"已选择不隐藏：不修改游戏文件，原始光标和外部光标可能同时出现。");
+ if(noCursorMode)status(L"已选择无鼠标诊断模式；Ctrl+Alt+F11 停止并恢复，F10 切换覆盖层。");
+ else if(mode==L"hide")status(L"已选择隐藏原鼠标指针；使用原生 HideCursor，并保留单位名称和建造价格提示。");
+ else status(L"已选择不隐藏：不修改游戏文件，原始鼠标指针和外部鼠标可能同时出现。");
  if(shouldResume){try{start();}catch(const std::exception& e){autoPaused=true;status(L"切换后未能启动："+widen(e.what()));}}
 }
 static void syncTargetSelection(){
@@ -851,10 +907,10 @@ static void syncTargetSelection(){
  if(running||hookStartupPending||shared||hook||mapping)stop();
  cursorReader.close();pid=threadId=gameParentPid=0;game=nullptr;readRestricted=false;
  clickGameWidth=clickGameHeight=0;lastWindowCheck=0;lastAutoCheck=0;
- if(autoStart)autoPaused=false;
+ resetHideRetry();if(autoStart)autoPaused=false;
  status(L"当前游戏进程已切换，等待重新连接…");
 }
-static void autoTick(){syncTargetSelection();DWORD now=GetTickCount();if(uint32_t(now-lastAutoCheck)<(hookStartupPending?75u:1000u))return;lastAutoCheck=now;if(autoPaused&&cursorReader.valid()&&!live())autoPaused=false;if(!autoStart||autoPaused||running||!playbackReady)return;try{if(!hookStartupPending||!live()||!IsWindow(game))attach(true);start();}catch(const std::exception& e){hookStartupPending=false;status(L"自动等待："+widen(e.what()));}}
+static void autoTick(){syncTargetSelection();DWORD now=GetTickCount();if(uint32_t(now-lastAutoCheck)<(hookStartupPending?75u:1000u))return;lastAutoCheck=now;if(autoPaused&&cursorReader.valid()&&!live())autoPaused=false;if(!autoStart||autoPaused||running||!playbackReady)return;if(hideRetryPid&&(!live()||hideRetryPid!=pid))resetHideRetry();if(hideRetryPid==pid&&hideRetryAt&&int32_t(now-hideRetryAt)<0)return;try{if(!hookStartupPending&&!(hideRetryPid==pid&&live()&&IsWindow(game)))attach(true);else if(!live()||!IsWindow(game))attach(true);start();}catch(const std::exception& e){hookStartupPending=false;status(L"自动等待："+widen(e.what()));}}
 static void leaveGame(){
  bridgeFrame.clear();lanboStream.reset();usingHeldSample=false;
  // Leaving the client changes presentation, not the subscription lifetime.
@@ -871,7 +927,7 @@ static void pollOriginalResource(){
  }
  if(!shared||(shared->resourceState!=2&&shared->resourceState!=-1&&shared->resourceState!=-2))return;
  LONG state=shared->resourceState,seq=shared->resourceSeq;
- if(state<0){shared->resourceState=3;log(L"原始光标资源采集暂不可用；保留已有缓存");return;}
+ if(state<0){shared->resourceState=3;log(L"原始鼠标资源采集暂不可用；保留已有缓存");return;}
  if(!cursorseq::committed(uint32_t(seq)))return;
  unsigned n=shared->resourceBytes;if(n<8||n>RESOURCE_MAX_BYTES){shared->resourceState=3;return;}
  Bytes bytes(n),colors(1024);memcpy(bytes.data(),shared->resourcePixels,n);memcpy(colors.data(),shared->resourcePalette,1024);
@@ -887,12 +943,12 @@ static void pollOriginalResource(){
    if(manuallyBlankSHA())save(cacheKey+L"\\legacy-transparent.sha",file(gameDir+L"\\mouse.sha"));
    save(cacheKey+L"\\original.sha",canonical);save(cacheKey+L"\\palette.bgra",colors);
    streamShapeGate.reset();original=std::move(canonical);asset=std::move(captured);memcpy(palette,colors.data(),1024);palette[0]=0;loaded=true;
-   bridgeFrame.clear();fallbackTracker.reset();syncDefaultDisplay();resetPrepared(false);
+   bridgeFrame.clear();fallbackTracker.reset();rebuildFallbackDefinitions();syncDefaultDisplay();resetPrepared(false);
    if(!exists(gameDir+L"\\mouse.sha.cursor-preview-state"))save(cacheKey+L"\\transparent.sha",encode(asset,true));
   }
   shared->cursorFrameCount=LONG(asset.frames.size());shared->cursorCanvasW=asset.w;shared->cursorCanvasH=asset.h;
   gameResourceConfirmed=true;
-  log(L"原始光标资源已缓存 · "+std::to_wstring(asset.frames.size())+L" 帧");
+  log(L"原始鼠标资源已缓存 · "+std::to_wstring(asset.frames.size())+L" 帧");
  }catch(const std::exception& e){log(L"Original resource rejected: "+widen(e.what()));}
 }
 static void draw(){
@@ -921,9 +977,9 @@ static void draw(){
    log(L"Game ShowCursor detected; conditional HideCursor reapplied: +"+std::to_wstring(rehide-lastRehideSeen)+L", total="+std::to_wstring(rehide)+L", ref="+std::to_wstring(shared->observedRef));
    lastRehideSeen=rehide;
   }
-  if(shared->state==-1){LONG err=shared->error;if(nativeGameRefresh)autoPaused=true;stop();status(L"HideCursor 未执行，错误码 "+std::to_wstring(err)+L"；没有强制绕过校验。");return;}if(shared->state==1&&!hideConfirmed){hideConfirmed=true;log(L"Hide bridge running on game GUI thread; frame sampled="+std::to_wstring(shared->sampledFrame));}if(hideConfirmed&&shared->state==0&&shared->command==0&&!nativeMenuHold&&!shared->menuSuspend){stop();status(L"HideCursor 已恢复或看门狗超时，已停止外部显示。");return;}}
+  if(shared->state==-1){LONG err=shared->error;const bool initialRetry=!hideConfirmed&&(err==1||err==2);const DWORD delay=initialRetry?deferHideRetry(GetTickCount(),pid):0;if(nativeGameRefresh&&!initialRetry)autoPaused=true;stop();status(L"HideCursor 未执行，错误码 "+std::to_wstring(err)+L"；没有强制绕过校验。"+(delay?L" 初始化重试退避 "+std::to_wstring(delay)+L" ms":L""));return;}if(shared->state==1&&!hideConfirmed){hideConfirmed=true;resetHideRetry();log(L"Hide bridge running on game GUI thread; frame sampled="+std::to_wstring(shared->sampledFrame));}if(hideConfirmed&&shared->state==0&&shared->command==0&&!nativeMenuHold&&!shared->menuSuspend){stop();status(L"HideCursor 已恢复或看门狗超时，已停止外部显示。");return;}}
  if(!live()){stop();status(L"游戏已退出。透明版可点击恢复 SHA。");return;}
- HWND fg=GetForegroundWindow();DWORD fp=0;GetWindowThreadProcessId(fg,&fp);
+ HWND fg=GetForegroundWindow();DWORD fp=0;GetWindowThreadProcessId(fg,&fp);foregroundTransition(fg,fp);
  bool compatibleForeground=(fp==pid)||platformHostMatches(fg,fp);
  if(!compatibleForeground){observedForeground=fg;leaveGame();visibilityDiagnostic(L"前台不是游戏或已确认的平台宿主窗口",fp);return;}
  if((nativeGameRefresh||mappedCursorPresentation)&&!noCursorMode&&mode==L"hide"&&shared){
@@ -970,7 +1026,7 @@ static void draw(){
  if(!(nativeCursorPresentation()&&mode==L"hide")&&!noCursorMode&&!ensureCoordinateWindows(coordinates)){
   const DWORD error=GetLastError();coordinateDiagnostic(L"mapped-window-unavailable",coordinates,presentedPoint,true,presentation.output,gw,gh,0,0,0,0,1,1,0,0,error);
   if(mode==L"hide")hookStop();
-  leaveGame();visibilityDiagnostic(L"光标窗口坐标域暂不可用，等待自动恢复",fp);return;
+  leaveGame();visibilityDiagnostic(L"鼠标窗口坐标域暂不可用，等待自动恢复",fp);return;
  }
  if(!wasInside){
   // Normally the subscription survived Alt-Tab; resume presentation in place.
@@ -981,9 +1037,9 @@ static void draw(){
  // A new subscription or a resumed menuSuspend==2 needs the same route flags.
  applyCursorPresentation(presentation.mapped);
  if(noCursorMode){
-  ShowWindow(overlay,SW_HIDE);diagAnimation=L"无光标诊断：不发布鼠标图像";
+  ShowWindow(overlay,SW_HIDE);diagAnimation=L"无鼠标诊断：不发布鼠标图像";
   if(!manualCursorPause&&shared&&shared->state!=1&&uint32_t(GetTickCount()-nativeStartAt)>2000){
-   autoPaused=true;stop();status(L"无光标模式：隐藏未确认，已停止并请求恢复");
+   autoPaused=true;stop();status(L"无鼠标指针模式：隐藏未确认，已停止并请求恢复");
   }
   return;
  }
@@ -1080,14 +1136,14 @@ static void draw(){
    // Probe at most ten times/sec. Keep HUD visible for diagnostics.
    DWORD now=GetTickCount();
    if(uint32_t(now-lastSampleProbeAt)>=100){lastSampleProbeAt=now;gameinput::wake(hook);}
-   diagAnimation=L"等待 Hook 首次发布有效光标帧（尚非静态帧）";
+   diagAnimation=L"等待 Hook 首次发布有效鼠标帧（尚非静态帧）";
    return;
   }
   if(mode==L"hide"){
    // Never keep the original pointer hidden if we have NEVER received one
    // usable frame in this connection. This case differs from a stalled frame.
-   autoPaused=true;stop();status(L"Hook 已连接但首次光标帧超时；已请求恢复原光标");
-  }else visibilityDiagnostic(L"光标帧读取失败",fp);
+   autoPaused=true;stop();status(L"Hook 已连接但首次鼠标帧超时；已请求恢复原鼠标指针");
+  }else visibilityDiagnostic(L"鼠标帧读取失败",fp);
   lastFrame=-2;tween.reset();activeMotion.reset();
   return;}
  presentationDiagnostic(presentationInput,presentation);
@@ -1097,7 +1153,7 @@ static void draw(){
   if(shared->nativeVisible)nativeInvisibleAt=0;
   else if(!nativeInvisibleAt)nativeInvisibleAt=GetTickCount();
   else if(uint32_t(GetTickCount()-nativeInvisibleAt)>2000){
-   autoPaused=true;stop();status(L"游戏线程光标未显示，已恢复原光标");return;
+   autoPaused=true;stop();status(L"游戏线程鼠标指针未显示，已恢复原鼠标指针");return;
   }
  }
  commandcursor::Mode commandMode=commandcursor::None;
@@ -1108,15 +1164,22 @@ static void draw(){
  int mapGH=presentation.mapped?presentation.input.height():gameHOverride?gameHOverride:sampleGH>0?sampleGH:clickGameHeight>0?clickGameHeight:768;
  const bool mapPoint=cursorMapPoint(presentedPoint,presentation.output,mapGW,mapGH,presentation.mapped);
  if(hint.mode!=commandcursor::None&&mapPoint&&!nativeMenuHold&&!(shared&&shared->menuSuspend)&&
-    (commandcursor::ordinary(cursorID)||(hint.mode==commandcursor::Enter&&cursorID==25))&&gameinput::heldBinding(hint.binding))commandMode=hint.mode;
- if(commandMode!=shownCommand){shownCommand=commandMode;commandSince=GetTickCount();lastFrame=-2;lastPhase=size_t(-1);tween.reset();timing.resetObservation();activeMotion.reset();}
+    (commandcursor::tool(hint.mode)?matchesCommandTool(hint,cursorID,frame,pos.x,pos.y):
+     commandcursor::child(hint.mode)?commandcursor::matchesChild(hint,cursorID,pos.x,pos.y)&&!(GetAsyncKeyState(VK_LBUTTON)&0x8000)&&!(GetAsyncKeyState(VK_RBUTTON)&0x8000)&&!(GetAsyncKeyState(VK_CONTROL)&0x8000)&&!(GetAsyncKeyState(VK_MENU)&0x8000)&&!(GetAsyncKeyState(VK_SHIFT)&0x8000):
+     (commandcursor::ordinary(cursorID)||(hint.mode==commandcursor::Enter&&cursorID==25))&&gameinput::heldBinding(hint.binding)))commandMode=hint.mode;
+ CursorDefinition d;
+ int chx=0,chy=0;
  if(commandMode!=commandcursor::None){
-  const auto&d=commandDefs[commandcursor::definition(commandMode)];int chx=0,chy=0;
-  if(cursorRangeMatches(d.first,d.count,d.first,asset.frames.size())&&hot(unsigned(d.hotX),w,chx)&&hot(unsigned(d.hotY),h,chy)){
-   unsigned duration=unsigned(std::clamp(d.interval,1,60))*1000u/60u;
-   frame=d.first+int(uint32_t(GetTickCount()-commandSince)/std::max(1u,duration)%unsigned(d.count));
-   animStart=d.first;animCount=d.count;animKey=2000+int(commandMode);hx=chx;hy=chy;approx=false;inferredRange=false;
-  }else commandMode=commandcursor::None;
+  d=commandDefinition(commandcursor::definition(commandMode));
+  if(!cursorRangeMatches(d.first,d.count,d.first,asset.frames.size())||!hot(d.hotX,w,chx)||!hot(d.hotY,h,chy))
+   commandMode=commandcursor::None;
+ }
+ const uint32_t commandAnimationNow=inputNow();
+ if(commandMode!=shownCommand){shownCommand=commandMode;commandSince=commandAnimationNow;lastFrame=-2;lastPhase=size_t(-1);tween.reset();timing.resetObservation();activeMotion.reset();}
+ if(commandMode!=commandcursor::None){
+  unsigned duration=unsigned(std::clamp(d.interval,1,60))*1000u/60u;
+  frame=d.first+int((commandAnimationNow-commandSince)/std::max(1u,duration)%unsigned(d.count));
+  animStart=d.first;animCount=d.count;animKey=2000+int(commandMode);hx=chx;hy=chy;approx=false;inferredRange=false;
  }
  const auto visualCenter=superCenter?superhot::resolve(superCenters,cursorID,frame,animStart,animCount):superhot::Point{};
  diagFrame=frame;diagHotX=visualCenter.valid?int(std::lround(visualCenter.x)):hx;diagHotY=visualCenter.valid?int(std::lround(visualCenter.y)):hy;
@@ -1147,7 +1210,7 @@ static void draw(){
   nativeMenuCandidateAt=0;nativeMenuHold=false;
  }
  bool animationChanged=frame!=tween.frame||animKey!=tween.group;
- uint32_t animationNow=inputNow();timing.observe(frame,animKey,animStart,animCount,animationNow);
+ uint32_t animationNow=commandAnimationNow;timing.observe(frame,animKey,animStart,animCount,animationNow);
  if(animationChanged)transitionMs=timing.duration(animKey,smoothMs,adaptive);
  if(animKey==160)transitionMs=lanboStream.duration(smoothMs);
  tween.update(frame,animKey,animStart,animCount,animationNow,smoothing);
@@ -1161,9 +1224,17 @@ static void draw(){
   // wasting a whole interval interpolating the PREVIOUS-to-current pair.
   if(smoothing&&predictedNext>=0){auto it=motionCache.find(pairKey(frame,predictedNext));if(it!=motionCache.end())activeMotion=it->second;}
  }
- if(predictedNext>=0&&!allowedPairs.count(pairKey(frame,predictedNext)))predictedNext=-1;
+ const bool commandTransition=commandMode!=commandcursor::None&&predictedNext>=0&&
+  commandcursor::animationTransition(animStart,animCount,frame,predictedNext,displayAsset.frames.size());
+ const unsigned nextPair=predictedNext>=0?pairKey(frame,predictedNext):0;
+ const bool preparedTransition=predictedNext>=0&&allowedPairs.count(nextPair);
+ if(predictedNext>=0&&!preparedTransition&&!commandTransition)predictedNext=-1;
  if(smoothing&&predictedNext>=0&&!activeMotion){auto it=motionCache.find(pairKey(frame,predictedNext));if(it!=motionCache.end())activeMotion=it->second;}
- if(smoothing&&predictedNext>=0&&!activeMotion&&(!profileId.empty()||gameResourceConfirmed))
+ // Command cursor sequences are valid animation edges even when the user's
+ // generic cursor groups omit them. Queue the same offline 1001-sample
+ // timeline; drawing remains read-only and never computes optical flow.
+ if(smoothing&&predictedNext>=0&&!activeMotion&&(preparedTransition||commandTransition)&&
+    (!profileId.empty()||gameResourceConfirmed))
   prepareQueue.request(pairKey(frame,predictedNext),displayAsset.frames.size());
  uint32_t animationElapsedMs=animationNow-timing.changedAt;
  bool stalled=animationElapsedMs>transitionMs*2u;
@@ -1258,21 +1329,21 @@ static void draw(){
    // No draw-first gate: however if the overlay actually fails, release the
    // Hook on failure to prevent an indefinitely missing pointer.
    if(mode==L"hide")hookStop();
-   wasInside=false;visibilityDiagnostic(L"置顶外部光标窗口失败，暂停隐藏",fp);
+   wasInside=false;visibilityDiagnostic(L"置顶外部鼠标窗口失败，暂停隐藏",fp);
   }
 }
  else ShowWindow(overlay,SW_HIDE);
  if(!lastVisibilityReason.empty()){
   lastVisibilityReason.clear();lastVisibilityLogAt=0;
-  status(L"光标已显示");
+  status(L"鼠标已显示");
  }
  if(frame>=0&&hudLastFrame>=0&&frame!=hudLastFrame)++hudChanges;hudLastFrame=frame;
  uint32_t hn=inputNow(),hudElapsed=hn-hudEpoch;if(hudElapsed>=1000){updateFps=hudUpdates*1000.0/hudElapsed;commitFps=hudCommits*1000.0/hudElapsed;motionFps=hudMotion*1000.0/hudElapsed;changeFps=hudChanges*1000.0/hudElapsed;hudUpdates=hudCommits=hudMotion=hudChanges=0;hudEpoch=hn;}
  std::wstring stateLabel;
- if(manualCursorPause)stateLabel=L"外部光标手动隐藏 (F9恢复)";
- else if(nativeMenuHold)stateLabel=L"检测到系统光标接管，已隐藏残影";
+ if(manualCursorPause)stateLabel=L"外部鼠标手动隐藏 (F9恢复)";
+ else if(nativeMenuHold)stateLabel=L"检测到系统鼠标指针接管，已隐藏残影";
  else if(!smoothing)stateLabel=L"运动补间关闭";else if(!recognition)stateLabel=L"读取失败：原图/布局校验失败";else if(recognition==2)stateLabel=L"类型标记单帧：等待真实换帧验证";else if(recognition==1)stateLabel=L"类型定义未匹配：观察连续换帧中";else if(inferredRange&&phaseIndex!=size_t(-1))stateLabel=L"连续换帧已识别：提交预生成中间帧";else if(inferredRange)stateLabel=L"连续换帧已识别：运动帧准备/等待中";else if(w>128||h>128)stateLabel=L"画布超过128：暂不支持运动补间";else if(phaseIndex!=size_t(-1))stateLabel=L"正在从预生成时间轴取帧";else if(stalled)stateLabel=L"游戏动画停顿：回退真实帧";else if(activeMotion)stateLabel=L"预生成时间轴就绪，等待下一原帧";else if(animCount>1&&motionCache.count(pairKey(frame,animStart+(frame-animStart+1)%animCount)))stateLabel=L"预生成时间轴就绪，等待相邻帧";else stateLabel=L"此段无预生成文件，显示原帧";
- diagAnimation=usingHeldSample?L"等待新光标帧；继续显示已验证原图（不虚报补间 FPS）":stateLabel;
+ diagAnimation=usingHeldSample?L"等待新鼠标帧；继续显示已验证原图（不虚报补间 FPS）":stateLabel;
 
 }
 static void diagnosticHud(){
@@ -1299,7 +1370,7 @@ static void diagnosticHud(){
    if(ss==shared->sampleSeq){frame=sf;hx=sx;hy=sy;gw=sw;gh=sh;age=now-stamp;}
   }
  }
- const wchar_t* kind=noCursorMode?L"无光标":mappedCursorPresentation?L"全屏映射外置光标":nativeCursorPresentation()&&mode==L"hide"?L"原生光标":L"外部图层";
+ const wchar_t* kind=noCursorMode?L"无鼠标指针":mappedCursorPresentation?L"全屏映射外置鼠标指针":nativeCursorPresentation()&&mode==L"hide"?L"原生鼠标指针":L"外置鼠标指针图层";
  const wchar_t* ares=!aresKnown?L"检测未知":nativeFive?L"已检测到":L"未检测到";
  const wchar_t* runText=running?(manualCursorPause?L"手动暂停":L"运行中"):
    (!autoStart?L"已关闭":autoPaused?L"已暂停自动连接":L"等待自动连接");
@@ -1309,9 +1380,9 @@ static void diagnosticHud(){
  const wchar_t* animationText=!running?L"未运行（无补帧数据）":diagAnimation.c_str();
  const wchar_t* sourceText=!running?L"未启动":usingHeldSample?L"延用最近有效帧":bridgeFrame.has()?L"Hook 帧已验证":L"等待有效帧";
  wchar_t message[1800];
- swprintf(message,1800,L"高刷光标 v" RA2_RELEASE_VERSION_W L" 诊断  |  心跳 #%u  |  %ls / %ls\n"
+ swprintf(message,1800,L"高刷鼠标 v" RA2_RELEASE_VERSION_W L" 诊断  |  心跳 #%u  |  %ls / %ls\n"
  L"PID=%lu HWND=%p 前台PID=%lu  客户区=%ld×%ld\n"
- L"Hook=%ld (%ls)  错误=%ld  原生光标确认=%ld\n"
+ L"Hook=%ld (%ls)  错误=%ld  原生鼠标指针确认=%ld\n"
  L"Frame=%ls  热点=%ls  游戏=%d×%d  样本年龄=%ls  %ls\n"
  L"图像序号=%ld 已接收=%ld  提交=%.1f/s  补间=%.1f/s（非游戏FPS）\n"
  L"Hook采样=%ld 有效=%ld 读帧错误=%ld  原帧换帧=%.1f/s\n"
@@ -1437,7 +1508,7 @@ static void applyControlDpi(HWND w,UINT next){
  uiDpi=next;
  if(uiReady){setUiFont();viewport(w,scrollX,scrollY);relayout(w);}
 }
-static void error(const std::exception& e){std::wstring s=widen(e.what());status(L"错误："+s);cursorDialog(s.c_str(),L"高刷光标 v" RA2_RELEASE_VERSION_W,MB_OK|MB_ICONWARNING);}
+static void error(const std::exception& e,bool interactive=true){std::wstring s=widen(e.what());status(L"错误："+s);if(interactive)cursorDialog(s.c_str(),L"高刷鼠标 v" RA2_RELEASE_VERSION_W,MB_OK|MB_ICONWARNING);}
 static int numeric(HWND w,int min,int max){wchar_t b[32];GetWindowTextW(w,b,32);wchar_t* end;long n=wcstol(b,&end,10);if(end==b||*end||n<min||n>max)fail("Invalid numeric setting; check the range in README");return (int)n;}
 static void applyTargetRate(){
  wchar_t text[32];GetWindowTextW(targetBox,text,32);
@@ -1460,7 +1531,7 @@ static bool liveControl(HWND h){return h==scaleBox||h==offsetXBox||h==offsetYBox
 // Previews are rendered from local game resource cache in a separate process.
 // It never injects/reads the game; user can scrub/compare 1000Hz samples offline.
 static void previewCurrent(){
- if(!displayLoaded||workProfile.empty())fail("光标原图和色盘尚未就绪，请先选择图案或连接游戏");
+ if(!displayLoaded||workProfile.empty())fail("鼠标原图和色盘尚未就绪，请先选择图案或连接游戏");
  const std::wstring page=workProfile+L"\\preview.html";
  if(exists(page)){ShellExecuteW(mainw,L"open",page.c_str(),NULL,NULL,SW_SHOWNORMAL);return;}
  previewQueued=true;prepareQueue.reset();
@@ -1473,9 +1544,9 @@ static void togglePrimary(){
  if(autoStart&&!autoPaused){
   autoStart=false;autoPaused=true;
   if(running||hookStartupPending)stop();
-  status(L"已关闭外部光标与自动检测。原游戏光标是否显示由当前隐藏模式决定。");
+  status(L"已关闭外部鼠标与自动检测。原游戏鼠标指针是否显示由当前隐藏模式决定。");
  }else{
-  autoStart=true;autoPaused=false;lastAutoCheck=0;
+  autoStart=true;autoPaused=false;lastAutoCheck=0;resetHideRetry();
   status(L"已开启自动检测：等待兼容游戏窗口（支持随机进程名）。");
  }
  WritePrivateProfileStringW(L"Startup",L"AutoStart",autoStart?L"1":L"0",ini().c_str());
@@ -1589,7 +1660,7 @@ static void importStyle(){
  if(colors.size()==768){Bytes rgba(1024,255);int maxColor=*std::max_element(colors.begin(),colors.end());for(int i=0;i<256;i++)for(int c=0;c<3;c++)rgba[4*i+c]=uint8_t(std::min(255,int(colors[3*i+2-c])*(maxColor<=63?4:1)));colors=std::move(rgba);}
  if(colors.size()!=1024)fail("色盘必须为 768 字节 PAL 或 1024 字节 BGRA");for(int c=0;c<4;c++)colors[c]=0;
  CreateDirectoryW((root+L"\\profiles").c_str(),NULL);std::wstring id=L"user-"+std::to_wstring(GetTickCount64());std::wstring folder=root+L"\\profiles\\"+id;
- if(!CreateDirectoryW(folder.c_str(),NULL))fail("无法创建独立光标包目录");
+ if(!CreateDirectoryW(folder.c_str(),NULL))fail("无法创建独立鼠标包目录");
  save(folder+L"\\original.sha",bytes);save(folder+L"\\palette.bgra",colors);
  auto groups=parent/L"groups.json";save(folder+L"\\groups.json",file(exists(groups.wstring())?groups.wstring():root+L"\\assets\\groups.json"));
  save(folder+L"\\pairs.txt",file(root+L"\\assets\\pairs.txt"));save(folder+L"\\profile.ini",Bytes{0xff,0xfe});
@@ -1619,7 +1690,7 @@ static std::wstring preparePowerShell(){
  }
 #endif
  const auto program=base+L"\\WindowsPowerShell\\v1.0\\powershell.exe";
- if(!exists(program))fail("缺少 Windows PowerShell，无法准备可选的光标预处理依赖");
+ if(!exists(program))fail("缺少 Windows PowerShell，无法准备可选的鼠标指针预处理依赖");
  return program;
 }
 static bool cancelPrepare(){
@@ -1633,18 +1704,18 @@ static void closePrepare(){
 }
 static void materializeWorkProfile(){
  if(workProfile.empty()||workOriginal.empty()||workColors.size()!=1024||workGroups.empty())
-  fail("光标原图、色盘或动画分组尚未就绪");
+  fail("鼠标原图、色盘或动画分组尚未就绪");
  if(materializedProfile==workProfile)return;
  std::filesystem::create_directories(std::filesystem::path(workProfile));
  auto input=[&](const wchar_t*name,const Bytes&bytes){
   const std::wstring target=workProfile+L"\\"+name;
-  if(exists(target)){if(file(target)!=bytes)fail("光标缓存身份不匹配，请保留现有文件并更换缓存目录后重试");return;}
+  if(exists(target)){if(file(target)!=bytes)fail("鼠标缓存身份不匹配，请保留现有文件并更换缓存目录后重试");return;}
   static unsigned serial=0;
   const std::wstring temporary=target+L".source-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(++serial);
   save(temporary,bytes);
   if(!MoveFileExW(temporary.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH)){
    DeleteFileW(temporary.c_str());
-   if(!exists(target)||file(target)!=bytes)fail("无法保存光标计算输入，请检查缓存目录权限后重试");
+   if(!exists(target)||file(target)!=bytes)fail("无法保存鼠标计算输入，请检查缓存目录权限后重试");
   }
  };
  input(L"original.sha",workOriginal);input(L"palette.bgra",workColors);
@@ -1653,7 +1724,7 @@ static void materializeWorkProfile(){
 static std::wstring prepareTaskDirectory(){
  const std::wstring parent=workProfile+L"\\.preprocess";
  if(!CreateDirectoryW(parent.c_str(),NULL)&&GetLastError()!=ERROR_ALREADY_EXISTS)
-  fail("无法创建预处理任务目录，请检查光标包目录的写入权限");
+  fail("无法创建预处理任务目录，请检查鼠标包目录的写入权限");
  static unsigned sequence=0;
  for(unsigned attempt=0;attempt<16;++attempt){
   const std::wstring task=parent+L"\\"+std::to_wstring(GetCurrentProcessId())+L"-"+
@@ -1666,7 +1737,7 @@ static std::wstring prepareTaskDirectory(){
 static void beginPrepare(){
  if(prepareProcess){
   prepareQueue.block();previewQueued=false;
-  textIfChanged(prepareInfo,cancelPrepare()?L"正在取消准备或预处理，已完成内容会保留":L"取消失败：无法写入光标包目录，请检查目录权限后重试");return;
+  textIfChanged(prepareInfo,cancelPrepare()?L"正在取消准备或预处理，已完成内容会保留":L"取消失败：无法写入鼠标包目录，请检查目录权限后重试");return;
  }
  prepareQueue.reset();previewQueued=false;materializedProfile.clear();
  launchPrepare(cursorondemand::Mode::All,{},false);
@@ -1687,7 +1758,7 @@ static void launchPrepare(cursorondemand::Mode mode,const std::vector<unsigned>&
  // User/machine settings are untouched; enforced Group Policy still applies.
  const std::wstring command=prepareArgument(program)+L" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "+prepareArgument(script)+
   L" -Profile "+prepareArgument(preparedProfile)+L" -Status "+prepareArgument(prepareStatus)+L" -Cancel "+prepareArgument(prepareCancel);
- if(command.size()>=32767)fail("工具箱或光标包目录路径过长，请移到较短的目录后重试");
+ if(command.size()>=32767)fail("工具箱或鼠标包目录路径过长，请移到较短的目录后重试");
  std::vector<wchar_t> args(command.begin(),command.end());args.push_back(0);STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
  if(!CreateProcessW(program.c_str(),args.data(),NULL,NULL,FALSE,CREATE_NO_WINDOW,NULL,root.c_str(),&si,&pi))
   fail("无法启动依赖准备，请检查 Windows PowerShell、目录权限和系统策略后重试");
@@ -1703,7 +1774,7 @@ static void serviceAutomaticPrepare(){
      (profileId.empty()&&!gameResourceConfirmed))return;
   prepareQueue.discardReady([](unsigned pair){return motionCache.count(pair)!=0;});
   const auto pairs=prepareQueue.take();if(!pairs.empty())launchPrepare(cursorondemand::Mode::Pairs,pairs,true);
- }catch(const std::exception&e){prepareQueue.block();previewQueued=false;log(L"按需光标缓存准备失败："+widen(e.what()));
+ }catch(const std::exception&e){prepareQueue.block();previewQueued=false;log(L"按需鼠标缓存准备失败："+widen(e.what()));
   textIfChanged(prepareButton,L"重试预处理");textIfChanged(prepareInfo,L"暂时使用原帧："+widen(e.what())+L"；可点击重试预处理");}
 }
 static void pollPrepare(){
@@ -1746,14 +1817,14 @@ static void pollPrepare(){
    textIfChanged(prepareInfo,std::wstring(L"依赖准备失败：")+(*message?message:L"请检查网络和目录权限")+L"；可点击重试预处理");
   else if(!*state)
    textIfChanged(prepareInfo,L"依赖准备未启动或已中断；检查 Windows PowerShell、系统策略和目录权限后重试");
-  else textIfChanged(prepareInfo,L"预处理失败：详情见光标包 .preprocess 内的任务日志，可点击重试");
+  else textIfChanged(prepareInfo,L"预处理失败：详情见鼠标包 .preprocess 内的任务日志，可点击重试");
   log(L"Preprocessing failed (exit="+std::to_wstring(code)+L"): "+prepareStatus);
  }
 }
 
 static bool cursorCloseAllowed(){
  if(mode==L"sha"&&live()&&(exists(gameDir+L"\\mouse.sha.cursor-preview-state")||manuallyBlankSHA()))
-  return cursorDialog(L"游戏正在使用透明光标。退出工具箱后可能看不到指针。\n建议先退出游戏，再恢复 SHA。仍退出？",L"透明 SHA",MB_YESNO|MB_ICONWARNING)==IDYES;
+  return cursorDialog(L"游戏正在使用透明鼠标指针。退出工具箱后可能看不到指针。\n建议先退出游戏，再恢复 SHA。仍退出？",L"透明鼠标指针文件",MB_YESNO|MB_ICONWARNING)==IDYES;
  return true;
 }
 #include "refresh_settings_ui.h"
@@ -1845,7 +1916,7 @@ case WM_GETMINMAXINFO:{auto p=(MINMAXINFO*)b;p->ptMinTrackSize={uidpi::scale(adv
   break;
  }
  case 9:hudEnabled=SendMessageW(hudBox,BM_GETCHECK,0,0)==BST_CHECKED;WritePrivateProfileStringW(L"Display",L"HUD",hudEnabled?L"1":L"0",ini().c_str());if(!hudEnabled)ShowWindow(hud,SW_HIDE);hudPaintAt=0;break;case 8:autoStart=SendMessageW(autoStartBox,BM_GETCHECK,0,0)==BST_CHECKED;autoPaused=!autoStart;if(!autoStart&&(running||hookStartupPending))stop();WritePrivateProfileStringW(L"Startup",L"AutoStart",autoStart?L"1":L"0",ini().c_str());updatePrimaryAction();break;}}catch(const std::exception& e){error(e);}return 0;
- case WM_HOTKEY:if(a==4){manualCursorPause=!manualCursorPause;if(manualCursorPause){ShowWindow(overlay,SW_HIDE);if(mode==L"hide")hookStop();}hudPaintAt=0;if(!manualCursorPause)wasInside=false;log(manualCursorPause?L"External pointer paused with F9":L"External pointer resumed with F9");return 0;}if(a==3){hudEnabled=!hudEnabled;SendMessageW(hudBox,BM_SETCHECK,hudEnabled?BST_CHECKED:BST_UNCHECKED,0);WritePrivateProfileStringW(L"Display",L"HUD",hudEnabled?L"1":L"0",ini().c_str());if(!hudEnabled)ShowWindow(hud,SW_HIDE);hudPaintAt=0;return 0;}if(a==2){SendMessageW(w,WM_CLOSE,0,0);return 0;}try{togglePrimary();}catch(const std::exception& e){error(e);}return 0;
+ case WM_HOTKEY:if(a==4){manualCursorPause=!manualCursorPause;if(manualCursorPause){ShowWindow(overlay,SW_HIDE);if(mode==L"hide")hookStop();}hudPaintAt=0;if(!manualCursorPause)wasInside=false;log(manualCursorPause?L"External pointer paused with F9":L"External pointer resumed with F9");return 0;}if(a==3){hudEnabled=!hudEnabled;SendMessageW(hudBox,BM_SETCHECK,hudEnabled?BST_CHECKED:BST_UNCHECKED,0);WritePrivateProfileStringW(L"Display",L"HUD",hudEnabled?L"1":L"0",ini().c_str());if(!hudEnabled)ShowWindow(hud,SW_HIDE);hudPaintAt=0;return 0;}if(a==2){SendMessageW(w,WM_CLOSE,0,0);return 0;}try{togglePrimary();}catch(const std::exception& e){error(e,false);}return 0;
  case WM_DPICHANGED:{
   // Use the OS-recommended outer rect and refresh every child and font.
   // Only scale the original 96-DPI layout, never the previous DPI layout.
@@ -1891,42 +1962,42 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
  if(!wcsstr(cmd,L"restore")&&explicitCursorSelection)WritePrivateProfileStringW(L"Compatibility",L"CursorNoCodeWriteDefaultsVersion",L"1",ini().c_str());
  WNDCLASSW wc={};wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"RA2CursorControl3";wc.hCursor=LoadCursor(NULL,IDC_ARROW);panelBrush=CreateSolidBrush(modernui::Background);headerBrush=CreateSolidBrush(modernui::Field);statusBrush=CreateSolidBrush(modernui::Surface);wc.hbrBackground=panelBrush;RegisterClassW(&wc);wc.lpfnWndProc=overlayProc;wc.lpszClassName=L"RA2CursorOverlay3";wc.hbrBackground=NULL;wc.hCursor=NULL;RegisterClassW(&wc);
  wc.lpfnWndProc=hudProc;wc.lpszClassName=L"RA2CursorHUD9";RegisterClassW(&wc);
- std::wstring title=L"高刷光标 v" RA2_RELEASE_VERSION_W;
+ std::wstring title=L"高刷鼠标 v" RA2_RELEASE_VERSION_W;
  mainw=CreateWindowExW(0,L"RA2CursorControl3",title.c_str(),WS_OVERLAPPEDWINDOW|WS_VSCROLL|WS_HSCROLL|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,490,405,NULL,NULL,inst,NULL);
  {cursorcoordinates::CoordinateScope coordinates;if(!ensureCoordinateWindows(coordinates))log(L"Cursor presentation windows are not ready; retrying on the next active frame");}
- const wchar_t* labels[]={L"连接游戏",L"游戏目录",L"安装 SHA",L"恢复 SHA",L"启动",L"停止"};
- for(int i=0;i<6;i++){HWND bt=CreateWindowW(L"BUTTON",labels[i],WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,15+(i%3)*245,15+(i/3)*45,226,34,mainw,(HMENU)(INT_PTR)(i+1),inst,NULL);SendMessageW(bt,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);if(i==2){installBox=bt;EnableWindow(bt,FALSE);modernui::tip(bt,L"透明 SHA 替换已停用。已有透明文件可使用“恢复 SHA”手动恢复。");}if(i==3)restoreBox=bt;}
+ const wchar_t* labels[]={L"连接游戏",L"游戏目录",L"安装透明鼠标指针",L"恢复原文件",L"启动",L"停止"};
+ for(int i=0;i<6;i++){HWND bt=CreateWindowW(L"BUTTON",labels[i],WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,15+(i%3)*245,15+(i/3)*45,226,34,mainw,(HMENU)(INT_PTR)(i+1),inst,NULL);SendMessageW(bt,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);if(i==2){installBox=bt;EnableWindow(bt,FALSE);ShowWindow(bt,SW_HIDE);}if(i==3){restoreBox=bt;SetWindowPos(bt,NULL,505,15,226,34,SWP_NOZORDER|SWP_NOACTIVATE);}if(i>=4)SetWindowPos(bt,NULL,15+((i-1)%3)*245,15+((i-1)/3)*45,226,34,SWP_NOZORDER|SWP_NOACTIVATE);}
  statusw=CreateWindowW(L"STATIC",L"等待游戏",WS_CHILD|WS_VISIBLE,15,115,735,44,mainw,NULL,inst,NULL);SendMessageW(statusw,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
- HWND labelMode=CreateWindowW(L"STATIC",L"原光标",WS_CHILD|WS_VISIBLE,15,172,90,22,mainw,NULL,inst,NULL);SendMessageW(labelMode,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
+ HWND labelMode=CreateWindowW(L"STATIC",L"鼠标模式",WS_CHILD|WS_VISIBLE,15,172,90,22,mainw,NULL,inst,NULL);SendMessageW(labelMode,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
  modeBox=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS,105,168,380,110,mainw,NULL,inst,NULL);
- for(const wchar_t* text:{L"保留原光标",L"隐藏原光标",L"透明 SHA",L"高危：无光标诊断"})SendMessageW(modeBox,CB_ADDSTRING,0,(LPARAM)text);
+ for(const wchar_t* text:{L"保留原鼠标指针",L"隐藏原鼠标指针",L"透明鼠标指针文件",L"无鼠标指针模式（高级）"})SendMessageW(modeBox,CB_ADDSTRING,0,(LPARAM)text);
  SendMessageW(modeBox,CB_SETCURSEL,noCursorMode?3:mode==L"hide"?1:mode==L"sha"?2:0,0);SendMessageW(modeBox,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
- disabledchoices::set(modeBox,0x0b);modernui::tip(modeBox,L"透明 SHA 替换已停用；现有游戏文件不会自动修改。");
+ disabledchoices::set(modeBox,0x0b);modernui::tip(modeBox,L"透明鼠标指针替换已停用；不会修改游戏原文件。");
 
 
  HWND note=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE,15,212,735,58,mainw,NULL,inst,NULL);SendMessageW(note,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
  scalePercent=(int)GetPrivateProfileIntW(L"Cursor",L"ScalePercent",100,ini().c_str());scalePercent=std::max(25,std::min(400,scalePercent));offsetX=(int)GetPrivateProfileIntW(L"Cursor",L"HotspotOffsetX",0,ini().c_str());offsetY=(int)GetPrivateProfileIntW(L"Cursor",L"HotspotOffsetY",0,ini().c_str());offsetX=std::max(-256,std::min(256,offsetX));offsetY=std::max(-256,std::min(256,offsetY));autoScale=GetPrivateProfileIntW(L"Cursor",L"AutoScale",0,ini().c_str())!=0;aspectFit=GetPrivateProfileIntW(L"Cursor",L"AspectFit",0,ini().c_str())!=0;
  if(lanboPreset){offsetX=offsetY=0;}
  auto label=[&](const wchar_t* text,int x,int y,int width){HWND q=CreateWindowW(L"STATIC",text,WS_CHILD|WS_VISIBLE,x,y,width,22,mainw,NULL,inst,NULL);SendMessageW(q,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);};
- label(L"缩放 %",15,280,65);scaleBox=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWN|WS_VSCROLL,80,276,90,180,mainw,NULL,inst,NULL);for(auto v:{100,125,150,200})SendMessageW(scaleBox,CB_ADDSTRING,0,(LPARAM)std::to_wstring(v).c_str());SetWindowTextW(scaleBox,std::to_wstring(scalePercent).c_str());
- label(L"热点 X",185,280,65);offsetXBox=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",std::to_wstring(offsetX).c_str(),WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,250,276,65,24,mainw,NULL,inst,NULL);
- label(L"热点 Y",330,280,65);offsetYBox=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",std::to_wstring(offsetY).c_str(),WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,395,276,65,24,mainw,NULL,inst,NULL);
+ label(L"鼠标缩放",15,280,65);scaleBox=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWN|WS_VSCROLL,80,276,90,180,mainw,NULL,inst,NULL);for(auto v:{100,125,150,200})SendMessageW(scaleBox,CB_ADDSTRING,0,(LPARAM)std::to_wstring(v).c_str());SetWindowTextW(scaleBox,std::to_wstring(scalePercent).c_str());
+ label(L"水平偏移",185,280,65);offsetXBox=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",std::to_wstring(offsetX).c_str(),WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,250,276,65,24,mainw,NULL,inst,NULL);
+ label(L"垂直偏移",330,280,65);offsetYBox=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",std::to_wstring(offsetY).c_str(),WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,395,276,65,24,mainw,NULL,inst,NULL);
  autoBox=CreateWindowW(L"BUTTON",L"自动缩放",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,15,315,220,26,mainw,NULL,inst,NULL);fitBox=CreateWindowW(L"BUTTON",L"保持纵横比",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,245,315,255,26,mainw,NULL,inst,NULL);
  SendMessageW(autoBox,BM_SETCHECK,autoScale?BST_CHECKED:BST_UNCHECKED,0);SendMessageW(fitBox,BM_SETCHECK,aspectFit?BST_CHECKED:BST_UNCHECKED,0);
  for(HWND q:{scaleBox,offsetXBox,offsetYBox,autoBox,fitBox})SendMessageW(q,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
  auto setting=[&](const wchar_t* key,int max){return std::max(0,std::min(max,(int)GetPrivateProfileIntW(L"Cursor",key,0,ini().c_str())));};gameWOverride=setting(L"GameWidth",16384);gameHOverride=setting(L"GameHeight",16384);screenWOverride=setting(L"ScreenWidth",16384);screenHOverride=setting(L"ScreenHeight",16384);dpiOverride=setting(L"WindowsScalePercent",500);if(dpiOverride&&dpiOverride<50)dpiOverride=50;dpiMode=setting(L"WindowsScaleMode",2);
  positionMode=setting(L"PositionMode",2);
- label(L"光标位置",15,350,110);positionModeBox=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST,130,346,595,160,mainw,NULL,inst,NULL);
+ label(L"位置映射",15,350,110);positionModeBox=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST,130,346,595,160,mainw,NULL,inst,NULL);
  for(const wchar_t* text:{L"自动匹配游戏",L"跟随系统鼠标",L"游戏画布拉伸到全屏"})SendMessageW(positionModeBox,CB_ADDSTRING,0,(LPARAM)text);
  SendMessageW(positionModeBox,CB_SETCURSEL,positionMode,0);SendMessageW(positionModeBox,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
- modernui::tip(positionModeBox,L"游戏将左上角的低分辨率画布拉满屏，而光标偏在左上时，可选“游戏画布拉伸到全屏”。位置按游戏宽高映射到当前显示器；图像大小仍由缩放设置控制。自动模式只匹配全屏下游戏画布大小的鼠标限制范围。需要映射时使用外置显示，保留原来的显示方式选择。");
+ modernui::tip(positionModeBox,L"如果游戏画面被拉伸到全屏而鼠标位置不准，可选择“游戏画布拉伸到全屏”。自动模式会根据游戏和屏幕分辨率匹配鼠标位置。");
  auto edit=[&](int v,int x,int y,int width){HWND q=CreateWindowExW(WS_EX_CLIENTEDGE,L"EDIT",std::to_wstring(v).c_str(),WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,x,y,width,24,mainw,NULL,inst,NULL);SendMessageW(q,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);return q;};
- label(L"游戏宽/高",15,390,75);gameWBox=edit(gameWOverride,90,386,70);gameHBox=edit(gameHOverride,170,386,70);label(L"系统宽/高",265,390,80);screenWBox=edit(screenWOverride,350,386,70);screenHBox=edit(screenHOverride,430,386,70);label(L"Windows %",520,390,105);dpiBox=edit(dpiOverride,635,386,90);
- label(L"缩放计算",15,430,345);dpiModeBox=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST,365,426,360,140,mainw,NULL,inst,NULL);for(const wchar_t* text:{L"物理像素",L"系统缩放",L"抵消缩放"})SendMessageW(dpiModeBox,CB_ADDSTRING,0,(LPARAM)text);SendMessageW(dpiModeBox,CB_SETCURSEL,dpiMode,0);SendMessageW(dpiModeBox,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
+ label(L"游戏分辨率（宽 / 高）",15,390,75);gameWBox=edit(gameWOverride,90,386,70);gameHBox=edit(gameHOverride,170,386,70);label(L"屏幕分辨率（宽 / 高）",265,390,80);screenWBox=edit(screenWOverride,350,386,70);screenHBox=edit(screenHOverride,430,386,70);label(L"系统缩放（%）",520,390,105);dpiBox=edit(dpiOverride,635,386,90);
+ label(L"缩放方式",15,430,345);dpiModeBox=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST,365,426,360,140,mainw,NULL,inst,NULL);for(const wchar_t* text:{L"物理像素",L"系统缩放",L"抵消缩放"})SendMessageW(dpiModeBox,CB_ADDSTRING,0,(LPARAM)text);SendMessageW(dpiModeBox,CB_SETCURSEL,dpiMode,0);SendMessageW(dpiModeBox,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
  readout=CreateWindowW(L"STATIC",L"自动识别分辨率与刷新率",WS_CHILD|WS_VISIBLE,15,472,725,60,mainw,NULL,inst,NULL);SendMessageW(readout,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
  adaptive=GetPrivateProfileIntW(L"Animation",L"Adaptive",0,ini().c_str())!=0;
  smoothing=GetPrivateProfileIntW(L"Animation",L"Smooth",0,ini().c_str())!=0;smoothMs=std::max(10,std::min(200,(int)GetPrivateProfileIntW(L"Animation",L"BlendMs",60,ini().c_str())));clickEnabled=GetPrivateProfileIntW(L"Click",L"Enabled",0,ini().c_str())!=0;clickMode=std::min(2u,GetPrivateProfileIntW(L"Click",L"Mode",0,ini().c_str()));clickGap=std::max(0,std::min(250,(int)GetPrivateProfileIntW(L"Click",L"IntervalMs",0,ini().c_str())));sidebarWidth=std::max(32,std::min(600,(int)GetPrivateProfileIntW(L"Click",L"SidebarWidth",160,ini().c_str())));sidebarTop=std::max(0,std::min(2000,(int)GetPrivateProfileIntW(L"Click",L"SidebarTop",200,ini().c_str())));
- smoothBox=CreateWindowW(L"BUTTON",L"平滑补帧",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,15,545,240,26,mainw,NULL,inst,NULL);SendMessageW(smoothBox,BM_SETCHECK,smoothing?BST_CHECKED:BST_UNCHECKED,0);label(L"备用 ms",265,549,80);smoothMsBox=edit(smoothMs,350,545,70);
+ smoothBox=CreateWindowW(L"BUTTON",L"平滑补帧",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,15,545,240,26,mainw,NULL,inst,NULL);SendMessageW(smoothBox,BM_SETCHECK,smoothing?BST_CHECKED:BST_UNCHECKED,0);label(L"补帧时长（ms）",265,549,80);smoothMsBox=edit(smoothMs,350,545,70);
  adaptiveBox=CreateWindowW(L"BUTTON",L"自适应",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,445,545,270,26,mainw,NULL,inst,NULL);SendMessageW(adaptiveBox,BM_SETCHECK,adaptive?BST_CHECKED:BST_UNCHECKED,0);SendMessageW(adaptiveBox,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
  timingReadout=CreateWindowW(L"STATIC",L"补帧就绪",WS_CHILD|WS_VISIBLE,15,743,515,26,mainw,NULL,inst,NULL);
  previewBox=CreateWindowW(L"BUTTON",L"预览",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,540,743,210,31,mainw,(HMENU)10,inst,NULL);
@@ -1943,7 +2014,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
  nativeGameRefresh=mode==L"hide"&&GetPrivateProfileIntW(L"Display",L"GameThreadRefresh",0,ini().c_str())!=0;
  if(wcsstr(cmd,L"--game-refresh")&&mode==L"hide")nativeGameRefresh=true;
  nativeBox=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST,114,174,226,130,mainw,(HMENU)12,inst,NULL);
- SendMessageW(nativeBox,CB_ADDSTRING,0,(LPARAM)L"外置光标");SendMessageW(nativeBox,CB_ADDSTRING,0,(LPARAM)L"游戏内光标（需隐藏模式）");
+ SendMessageW(nativeBox,CB_ADDSTRING,0,(LPARAM)L"外置鼠标指针");SendMessageW(nativeBox,CB_ADDSTRING,0,(LPARAM)L"游戏内鼠标指针（需隐藏模式）");
  SendMessageW(nativeBox,CB_SETCURSEL,nativeGameRefresh?1:0,0);
  hudEnabled=GetPrivateProfileIntW(L"Display",L"HUD",0,ini().c_str())!=0;hudBox=CreateWindowW(L"BUTTON",L"状态面板",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,540,705,210,26,mainw,(HMENU)9,inst,NULL);SendMessageW(hudBox,BM_SETCHECK,hudEnabled?BST_CHECKED:BST_UNCHECKED,0);SendMessageW(hudBox,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),TRUE);
  // Keep the existing settings intact, but move them into an initially hidden
@@ -1963,8 +2034,8 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
   else if(child!=nativeBox){logical.y+=advancedOffsetY;advancedControls.push_back(child);ShowWindow(child,SW_HIDE);}
   controlOrigins.push_back({child,logical});
  }
- titleLabel=CreateWindowW(L"STATIC",L"光标与渲染",WS_CHILD|WS_VISIBLE,20,16,220,26,mainw,nullptr,inst,nullptr);
- subTitleLabel=CreateWindowW(L"STATIC",L"光标、场景画质与特效 · 各项独立启用",WS_CHILD|WS_VISIBLE,20,44,320,22,mainw,nullptr,inst,nullptr);
+ titleLabel=CreateWindowW(L"STATIC",L"鼠标设置",WS_CHILD|WS_VISIBLE,20,16,220,26,mainw,nullptr,inst,nullptr);
+ subTitleLabel=CreateWindowW(L"STATIC",L"调整鼠标样式与画面效果。",WS_CHILD|WS_VISIBLE,20,44,320,22,mainw,nullptr,inst,nullptr);
  primaryAction=CreateWindowW(L"BUTTON",L"暂停",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,20,128,132,34,mainw,(HMENU)101,inst,nullptr);
  advancedAction=CreateWindowW(L"BUTTON",L"高级设置 ▾",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,164,128,176,34,mainw,(HMENU)102,inst,nullptr);
  quickInfo=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE,20,250,320,20,mainw,nullptr,inst,nullptr);
@@ -1976,15 +2047,15 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
  auto extra=[&](HWND h,uidpi::Rect r){controlOrigins.push_back({h,r});advancedControls.push_back(h);};
  settingsHint=CreateWindowW(L"STATIC",L"",WS_CHILD,180,222,555,22,mainw,NULL,inst,NULL);extra(settingsHint,{180,222,555,22});
  styleBox=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|CBS_DROPDOWNLIST,20,254,320,240,mainw,NULL,inst,NULL);extra(styleBox,{20,254,320,240});
- HWND import=CreateWindowW(L"BUTTON",L"导入 SHA",WS_CHILD|BS_PUSHBUTTON,350,254,108,30,mainw,(HMENU)130,inst,NULL);extra(import,{350,254,108,30});
+ HWND import=CreateWindowW(L"BUTTON",L"导入鼠标资源",WS_CHILD|BS_PUSHBUTTON,350,254,108,30,mainw,(HMENU)130,inst,NULL);extra(import,{350,254,108,30});
  prepareButton=CreateWindowW(L"BUTTON",L"预处理补帧",WS_CHILD|BS_PUSHBUTTON,468,254,128,30,mainw,(HMENU)131,inst,NULL);extra(prepareButton,{468,254,128,30});
- modernui::tip(prepareButton,L"仅在预处理需要时检查并下载缺失的依赖；已有依赖直接复用。准备和计算均在后台进行，可取消，失败后可重试。");
+ modernui::tip(prepareButton,L"准备鼠标资源；缺少的文件会自动下载。可随时取消或重试。");
  HWND groupEdit=CreateWindowW(L"BUTTON",L"动画分组",WS_CHILD|BS_PUSHBUTTON,606,254,128,30,mainw,(HMENU)132,inst,NULL);extra(groupEdit,{606,254,128,30});
  prepareInfo=CreateWindowW(L"STATIC",L"",WS_CHILD,20,290,710,22,mainw,NULL,inst,NULL);extra(prepareInfo,{20,290,710,22});
  superCenter=GetPrivateProfileIntW(L"Cursor",L"SuperWeaponVisualCenter",0,ini().c_str())!=0;
- superCenterBox=CreateWindowW(L"BUTTON",L"超武热点居中",WS_CHILD|BS_AUTOCHECKBOX,20,1095,510,25,mainw,(HMENU)154,inst,NULL);extra(superCenterBox,{20,1095,510,25});
+ superCenterBox=CreateWindowW(L"BUTTON",L"超级武器鼠标指针居中",WS_CHILD|BS_AUTOCHECKBOX,20,1095,510,25,mainw,(HMENU)154,inst,NULL);extra(superCenterBox,{20,1095,510,25});
  SendMessageW(superCenterBox,BM_SETCHECK,superCenter?BST_CHECKED:BST_UNCHECKED,0);
- modernui::tip(superCenterBox,L"超武图案的视觉锚点对齐点击位置；铁幕使用中间圈圆心。启用时不叠加普通光标的手动热点偏移。");
+ modernui::tip(superCenterBox,L"让超级武器鼠标指针的中心对准点击位置。");
  detailLabel=CreateWindowW(L"STATIC",L"",WS_CHILD,20,1122,720,42,mainw,NULL,inst,NULL);extra(detailLabel,{20,1122,720,42});
  HWND displayLabel=CreateWindowW(L"STATIC",L"显示方式",WS_CHILD|WS_VISIBLE,20,178,88,22,mainw,nullptr,inst,nullptr);
  controlOrigins.push_back({displayLabel,{20,178,88,22}});
@@ -2002,11 +2073,11 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
  };
  basic(L"STATIC",L"高刷范围",20,254,88,22,0);
  refreshModeBox=basic(L"COMBOBOX",L"",114,250,626,150,155,CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS|WS_TABSTOP);
- for(const wchar_t* text:{L"仅光标",L"光标＋拖屏（实验性）",L"全部（实验性）",L"强制高刷（实验性 · 联机待验证）"})SendMessageW(refreshModeBox,CB_ADDSTRING,0,(LPARAM)text);
+ for(const wchar_t* text:{L"仅鼠标",L"鼠标＋拖屏（实验性）",L"全部（实验性）",L"强制高刷（实验性 · 联机待验证）"})SendMessageW(refreshModeBox,CB_ADDSTRING,0,(LPARAM)text);
  disabledchoices::set(refreshModeBox,1);
  refreshStateLabel=basic(L"STATIC",L"读取设置…",20,294,720,24,0);
- modernui::tip(refreshModeBox,L"当前仅保留光标高刷；拖屏、全部及强制高刷暂不可用。");
- modernui::tip(targetBox,L"自动跟随显示器；也可输入 30–500 FPS，当前用于光标刷新。");
+ modernui::tip(refreshModeBox,L"选择鼠标刷新策略。");
+ modernui::tip(targetBox,L"选择自动刷新，或设置 30–500 FPS。");
  EnableWindow(refreshModeBox,FALSE);
 #endif
 #ifdef RA2_UNIFIED
@@ -2027,11 +2098,11 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
   if(!_wcsicmp(cls,L"BUTTON")||!_wcsicmp(cls,L"EDIT")||!_wcsicmp(cls,L"COMBOBOX"))
    SetWindowLongPtrW(c.handle,GWL_STYLE,GetWindowLongPtrW(c.handle,GWL_STYLE)|WS_TABSTOP);
  }
- modernui::tip(primaryAction,L"开关高刷显示；快捷键 Ctrl+Alt+F11。隐藏原光标使用原生 HideCursor，并保留单位名称和建造价格提示。设置自动保存。");
- modernui::tip(styleBox,L"选择独立光标包；不会覆盖游戏目录。");
- modernui::tip(prepareButton,L"在本机生成光标动画补帧；可再次点击取消。已完成分段会保留。");
- modernui::tip(import,L"导入兼容红警或尤里布局的 SHA 文件与色盘。");
- modernui::tip(groupEdit,L"编辑当前光标包的动画分组。");
+ modernui::tip(primaryAction,L"启用或停用高刷新率鼠标指针。快捷键：Ctrl+Alt+F11。");
+ modernui::tip(styleBox,L"选择要使用的鼠标主题，不会覆盖游戏原文件。");
+ modernui::tip(prepareButton,L"生成鼠标动画；可随时取消，已完成部分会保留。");
+ modernui::tip(import,L"导入兼容红警与尤里的鼠标资源包。");
+ modernui::tip(groupEdit,L"编辑当前鼠标包的动画分组。");
  modernui::styleChildren(mainw);
  refreshStyleList();
  uiReady=true;
@@ -2041,7 +2112,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
  viewport(mainw,0,0);
  try{chooseStyle();}catch(const std::exception& e){log(widen(e.what()));}
  updatePrimaryAction();
- log(L"Shift5 uses host polling; no mouse interception");
+ log(L"Shift+5 用于快速操作；不会拦截鼠标输入。");
  wchar_t dir[32768]={};GetPrivateProfileStringW(L"Target",L"Directory",L"",dir,32768,ini().c_str());if(*dir){try{setDir(dir);loadCache();}catch(const std::exception& e){log(L"Startup asset seeding failed: "+widen(e.what()));}}
  #ifndef RA2_UNIFIED
  // Fit a DPI-scaled initial client area into the monitor's work region.
@@ -2076,7 +2147,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
   SetPropW(c.handle,L"RA2.Console.Row",reinterpret_cast<HANDLE>(INT_PTR(c.logical.y)+1));
   SetPropW(c.handle,L"RA2.Console.Column",reinterpret_cast<HANDLE>(INT_PTR(c.logical.x)+1));
   if(std::find(advancedControls.begin(),advancedControls.end(),c.handle)!=advancedControls.end()){
-   SetPropW(c.handle,L"RA2.Console.Group",reinterpret_cast<HANDLE>(const_cast<wchar_t*>(L"高级光标设置")));
+   SetPropW(c.handle,L"RA2.Console.Group",reinterpret_cast<HANDLE>(const_cast<wchar_t*>(L"高级鼠标指针设置")));
    SetPropW(c.handle,L"RA2.Console.Collapsible",reinterpret_cast<HANDLE>(1));
    SetPropW(c.handle,L"RA2.Console.CollapsedDefault",reinterpret_cast<HANDLE>(1));
   }
@@ -2086,7 +2157,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
 #else
  ShowWindow(mainw,SW_SHOW);
 #endif
- updatePrimaryAction();if(wcsstr(cmd,L"restore")){try{restoreFile();cursorDialog(lastStatus.c_str(),L"恢复 SHA",MB_OK);}catch(const std::exception& e){error(e);}DestroyWindow(mainw);return 0;}RegisterHotKey(mainw,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F11);RegisterHotKey(mainw,2,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F12);RegisterHotKey(mainw,3,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F10);RegisterHotKey(mainw,4,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F9);QueryPerformanceFrequency(&freq);LARGE_INTEGER next;QueryPerformanceCounter(&next);updateRefresh(true);MSG msg;bool quit=false;
+ updatePrimaryAction();if(wcsstr(cmd,L"restore")){try{restoreFile();cursorDialog(lastStatus.c_str(),L"恢复原文件",MB_OK);}catch(const std::exception& e){error(e);}DestroyWindow(mainw);return 0;}RegisterHotKey(mainw,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F11);RegisterHotKey(mainw,2,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F12);RegisterHotKey(mainw,3,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F10);RegisterHotKey(mainw,4,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_F9);QueryPerformanceFrequency(&freq);LARGE_INTEGER next;QueryPerformanceCounter(&next);updateRefresh(true);MSG msg;bool quit=false;
  HANDLE frameTimer=CreateWaitableTimerExW(nullptr,nullptr,0x2,TIMER_ALL_ACCESS);
  if(!frameTimer)frameTimer=CreateWaitableTimerW(nullptr,FALSE,nullptr);
  LONGLONG armedDeadline=0;uimessages::Queue messages;timerresolution::Lease timerResolution;
@@ -2109,7 +2180,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
   LARGE_INTEGER now;QueryPerformanceCounter(&now);
   if(now.QuadPart>=next.QuadPart){
    LONGLONG drawStarted=now.QuadPart;
-   try{draw();}catch(const std::exception& e){autoPaused=true;stop();error(e);}
+   try{draw();}catch(const std::exception& e){autoPaused=true;stop();error(e,false);}
    QueryPerformanceCounter(&now);LONGLONG cost=now.QuadPart-drawStarted;drawTotalTicks+=cost;drawMaxTicks=std::max(drawMaxTicks,cost);++drawMeasured;
    next.QuadPart=cursorperf::nextFrameTick(next.QuadPart,now.QuadPart,freq.QuadPart,pollHz);
   }

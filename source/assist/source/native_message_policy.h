@@ -54,6 +54,13 @@ extern "C" int AssistFilterMessage(void* raw){
  }
  bool keyContext=sh&&!sh->stop&&!fault&&sh->foreground&&!get<bool>(0xA8BC60+25)&&DWORD(sampleClock(sh)-sh->heartbeat)<=150;
  recordRuntimeGesture(msg,keyContext,match,sampleClock(sh));
+ if(directair::forwardPlanningRelease(msg))return 0;
+ // The ordinary native T remains available for a mixed/native selection.
+ // Only a pure independent child selection owns this unmodified key pair.
+ if(pair.key=='T'&&pair.down&&((pair.repeat&&pair.prior)||(keyContext&&childSelection.count&&childControlEnabled()&&
+    (sh->pointerPolicy.bindings.enabled&pointerinput::ChildSelectionActive)&&vec(0xA8ECB8).count==0&&!(GetKeyState(VK_CONTROL)&0x8000)&&!(GetKeyState(VK_MENU)&0x8000)&&!(GetKeyState(VK_SHIFT)&0x8000)))){
+  msg->message=WM_NULL;msg->wParam=msg->lParam=0;return 1;
+ }
  if(nativePipMessage(msg))return 1;
  if(pauseViewMessage(msg))return 1;
  if(nativePlacementCompletionPending())nativePlacementCompletionTick(sampleClock(sh));
@@ -80,6 +87,8 @@ extern "C" int AssistFilterMessage(void* raw){
  DWORD foreground=0;GetWindowThreadProcessId(GetForegroundWindow(),&foreground);if(foreground!=GetCurrentProcessId())return 0;
  auto seq=sh->pointerPolicySeq;if(seq&1)return 0;pointerinput::NativePolicy policy;MemoryBarrier();memcpy(&policy,&sh->pointerPolicy,sizeof policy);MemoryBarrier();
  if(seq!=sh->pointerPolicySeq||!policy.enabled||!policy.overrideNative||policy.match!=match)return 0;
+ // Native tool input is observed, never swallowed by either extension.
+ if(sh->offlineToolMask&&offlinetools::current(readLiveWorld)!=offlinetools::None)return 0;
  uint8_t keys[256]{};for(unsigned n=0;n<256;++n)keys[n]=(GetKeyState(n)&0x8000)!=0;runtimeKeys.decorate(keys);
  auto route=pointerinput::resolveMouse(keys,physical,policy.buttons,policy.bindings,0);
  if(route.operation!=pointerinput::Enhanced&&route.operation!=pointerinput::AttackMove)return 0;
@@ -114,11 +123,24 @@ extern "C" int AssistFilterMessage(void* raw){
  msg->message=WM_NULL;msg->wParam=msg->lParam=0;return 1;
 }
 extern "C" int GuardedAssistFilter(void*);
+static bool gestureWantsColdAdmission(const MSG*msg){
+ if(!msg||!sh||!sh->foreground||!readonly::commands(sh)||readOnlyState.active||fault||sh->stop)return false;
+ const auto edge=moorders::gestureMouseEdge(msg->message,uintptr_t(msg->wParam));
+ const bool key=msg->message==WM_KEYDOWN||msg->message==WM_KEYUP||msg->message==WM_SYSKEYDOWN||msg->message==WM_SYSKEYUP;
+ if(!key&&!edge.down&&!edge.up)return false;
+ const bool formation=sh->formationPolicy.enabled||formationView.active||formationButton||formationFollow.down;
+ const bool air=directair::enabled()||directAirPending();
+ const bool pointer=(sh->flags&(AdvancedInput|MagnetronInput|CustomCS|AdvancedEnter|AircraftSpread))!=0;
+ return hookpolicy::inputEdgeDemand(key,edge.down||edge.up,formation,air,(sh->moFeatures&7u)||moOrdersPending(),pointer);
+}
 static bool gestureWantsInputSample(const MSG*msg){
  if(!msg||!sh||!sh->foreground)return false;
  const auto edge=moorders::gestureMouseEdge(msg->message,uintptr_t(msg->wParam));
  if(sh->keepInputUnlocked&&(msg->message==WM_MOUSEMOVE||edge.down||edge.up||msg->message==WM_KEYDOWN||msg->message==WM_KEYUP||msg->message==WM_SYSKEYDOWN||msg->message==WM_SYSKEYUP))return true;
- return (edge.down||edge.up)&&((sh->moFeatures&7u)||sh->formationPolicy.enabled||directair::enabled()||moOrdersPending()||directAirPending());
+ // The ordinary message ingress may already have run the dispatcher for
+ // this edge. Avoid a second full tick if that exact frame is admitted.
+ return gestureWantsColdAdmission(msg)&&
+  (snap.frame!=get<int>(0xA8ED84)||snap.commandStatus!=1||!commandRosterReady());
 }
 extern "C" void AssistRuntimeFilter(void* message){
  // Input can arrive in a new simulation frame without a Host-ready bit.

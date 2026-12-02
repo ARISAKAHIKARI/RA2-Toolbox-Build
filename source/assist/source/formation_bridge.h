@@ -1,4 +1,5 @@
 #include "formation_quick.h"
+#include <unordered_map>
 #include "input_ownership.h"
 #include "mo_gesture_bridge.h"
 // Input and vanilla event submission run on the existing Runtime boundary.
@@ -24,8 +25,10 @@ static FormationFollow formationFollow;
 static inputownership::ReleaseWatch formationReleaseWatch,formationFollowReleaseWatch;
 static bool formationSameSelection(){
  if(!formationMemory.count)return false;Vec selected=vec(0xA8ECB8);if(selected.count!=formationMemory.count)return false;
- bool found[formation::Maximum]{};
- for(int n=0;n<selected.count;++n){uint32_t p=item(selected,n);int j=0;for(;j<formationMemory.count;++j)if(!found[j]&&p==formationMemory.units[j].pointer&&get<uint32_t>(p+0x10)==formationMemory.units[j].id)break;if(j==formationMemory.count)return false;found[j]=true;}return true;
+ std::unordered_map<uint32_t,uint32_t> expected;expected.reserve(size_t(formationMemory.count));
+ for(int n=0;n<formationMemory.count;++n){const auto&u=formationMemory.units[n];expected.emplace(u.pointer,u.id);}
+ for(int n=0;n<selected.count;++n){uint32_t p=item(selected,n);auto it=expected.find(p);if(it==expected.end()||get<uint32_t>(p+0x10)!=it->second)return false;expected.erase(it);}
+ return expected.empty();
 }
 static void formationForget(){formationMemory.count=0;formationFollow={};}
 
@@ -37,37 +40,56 @@ static void formationPublish(){if(!sh)return;formationView.tick=sampleClock(sh);
 static void formationCancel(){if(formationQuick)formationButton=false;formationEndQuick();formationView.active=formationView.dragging=0;formationView.count=0;formationModal=formationHolding=false;formationHoldingKey=0;formationPublish();}
 static void resetFormation(){formationReleaseWatch.clear();formationFollowReleaseWatch.clear();formationForget();formationEndQuick();formationQuickCaptured=false;formationQuickMouse=0;formationFeedback=false;formationView={};formationModal=formationHolding=formationButton=false;formationHoldingKey=0;formationAltAt=0;formationHoldConsumed=false;formationJobCount=formationJobCursor=0;memset(formationSuppressed,0,sizeof formationSuppressed);if(sh){sh->formationJobs=0;formationPublish();}}
 static bool formationContext(bool preview=false){
- if(!sh||fault||sh->stop||!sh->foreground||!gameentry::active(gameentry::Client::Assist)||snap.status!=1||!match||!lastHouse||snap.commandStatus!=1||!get<bool>(0xA8E9A0)||get<uint32_t>(0xA83D4C)!=lastHouse||get<bool>(0xA8BC60+25)||DWORD(sampleClock(sh)-sh->heartbeat)>(preview?1000u:150u))return false;
- int frame=get<int>(0xA8ED84);if(frame<snap.frame||int64_t(frame)-snap.frame>6||frame<0||frame>=INT32_MAX||get<int>(0xA8B238)!=snap.session||!eventdelivery::mayQueue(snap.session)||get<bool>(lastHouse+0x1F5)||get<bool>(lastHouse+0x1F6)||get<bool>(lastHouse+0x1F8))return false;
+ // A held gesture gets bounded scheduling slack when the Host briefly lags.
+ // Admission remains strict; current House/session/focus are checked below.
+ const uint32_t hostGrace=preview?1000u:formationView.active?600u:150u;
+ if(!sh||fault||sh->stop||!sh->foreground||!gameentry::active(gameentry::Client::Assist)||snap.status!=1||!match||!lastHouse||snap.commandStatus!=1||!get<bool>(0xA8E9A0)||get<uint32_t>(0xA83D4C)!=lastHouse||get<bool>(0xA8BC60+25)||DWORD(sampleClock(sh)-sh->heartbeat)>hostGrace)return false;
+ // Game logic frames can advance much faster than the Host refresh rate.
+ // A fresh Host heartbeat plus live House/session/focus/queue checks prove
+ // gesture authority; a six-frame snapshot delta must never cancel a drag.
+ int frame=get<int>(0xA8ED84);if(frame<snap.frame||frame<0||frame>=INT32_MAX||get<int>(0xA8B238)!=snap.session||!eventdelivery::mayQueue(snap.session)||get<bool>(lastHouse+0x1F5)||get<bool>(lastHouse+0x1F6)||get<bool>(lastHouse+0x1F8))return false;
  DWORD foreground=0;GetWindowThreadProcessId(GetForegroundWindow(),&foreground);if(foreground!=GetCurrentProcessId())return false;
  if(!external::display::inspect([](uint32_t at,void*out,size_t n){return read(at,out,n);}).visible())return false;
  long seq=sh->formationPolicySeq;if(seq&1)return formationPolicy.enabled!=0;MemoryBarrier();auto p=sh->formationPolicy;MemoryBarrier();if(seq!=sh->formationPolicySeq)return formationPolicy.enabled!=0;formationPolicy=p;return p.enabled!=0;
 }
-static bool formationActor(uint32_t p,bool quick=false){int air=0,k=kind(p);return p&&worldObjects.contains(p)&&own(p,lastHouse)&&(k==1||k==2||(quick&&k==0))&&!get<bool>(p+0x1C8)&&!get<uint32_t>(p+0x11C)&&!get<uint32_t>(p+0x2B0)&&!get<bool>(p+0x427)&&(quick||(objectAirQuery(p,&air)&&!air));}
+static bool formationActor(uint32_t p,bool quick=false,bool requireRoster=true){
+ if(p<0x10000)return false;int air=0,k=kind(p);
+ return (!requireRoster||worldObjects.contains(p))&&own(p,lastHouse)&&
+  (k==1||k==2||(quick&&k==0))&&!get<bool>(p+0x1C8)&&
+  !get<uint32_t>(p+0x11C)&&!get<uint32_t>(p+0x2B0)&&
+  !get<bool>(p+0x427)&&(quick||(objectAirQuery(p,&air)&&!air));
+}
 static bool formationAerial(const formation::Unit&u){
  // Aircraft are always in the air placement group, including while landed.
  // Existing type definitions identify jumpjet/flying infantry and vehicles.
  if(u.kind==0)return true;
  return u.type&&(get<int>(u.type+0x5B4)==9||get<int>(u.type+0x67C)==4);
 }
-static bool formationSelectionMatchesPreview(){
- Vec selected=vec(0xA8ECB8);bool found[formation::Maximum]{};int count=0;
- for(int n=0;n<selected.count;++n){uint32_t p=item(selected,n);if(!formationActor(p,formationQuick))continue;++count;int j=0;
-  for(;j<formationView.count;++j)if(!found[j]&&p==formationView.units[j].pointer&&get<uint32_t>(p+0x10)==formationView.units[j].id)break;
-  if(j==formationView.count)return false;found[j]=true;
- }return count==formationView.count&&count>0;
+static bool formationSelectionMatchesPreview(bool requireRoster=false){
+ // Membership is the captured selection, not each actor's changing ability
+ // to execute. Commit already revalidates the individual actor and token.
+ (void)requireRoster;Vec selected=vec(0xA8ECB8);
+ if(!formationView.count)return false;
+ std::unordered_map<uint32_t,uint32_t> expected;expected.reserve(size_t(formationView.count));
+ for(int n=0;n<formationView.count;++n){const auto&u=formationView.units[n];expected.emplace(u.pointer,u.id);}
+ for(int n=0;n<selected.count;++n){uint32_t p=item(selected,n);auto it=expected.find(p);
+  if(it!=expected.end()){if(get<uint32_t>(p+0x10)!=it->second)return false;expected.erase(it);continue;}
+  if(formationActor(p,formationQuick,false))return false;
+ }return expected.empty();
 }
 static void formationSelect(){
- indexWorld(get<int>(0xA8ED84));formationView.count=0;Vec selected=vec(0xA8ECB8);
- for(int n=0;n<selected.count&&formationView.count<formation::Maximum;++n){uint32_t p=item(selected,n);if(!formationActor(p,formationQuick))continue;
+ // Input edge only needs the game's selected vector, not a full-world index
+ // sealed in precisely this fast-running frame. Each actor is checked live.
+ formationView.count=0;std::fill_n(formationView.slots,formation::Maximum,formation::Slot{});Vec selected=vec(0xA8ECB8);
+ for(int n=0;n<selected.count&&formationView.count<formation::Maximum;++n){uint32_t p=item(selected,n);if(!formationActor(p,formationQuick,false))continue;
   auto&u=formationView.units[formationView.count++];u={};u.pointer=p;u.id=get<uint32_t>(p+0x10);u.type=typeOf(p,kind(p));u.token=manualVersions.get(u.id);u.x=get<int>(p+0x9C);u.y=get<int>(p+0xA0);u.z=get<int>(p+0xA4);u.kind=kind(p);
  }
 }
-static bool formationPoint(MSG*msg,int&x,int&y,int&px,int&py,bool*ground=nullptr,uint32_t*hover=nullptr){
+static bool formationPoint(MSG*msg,int&x,int&y,int&px,int&py,bool*ground=nullptr,uint32_t*hover=nullptr,int*groundZ=nullptr){
  RECT r{};if(!GetClientRect(msg->hwnd,&r)||r.right<=0||r.bottom<=0)return false;uint32_t tactical=get<uint32_t>(0x887324);if(!tactical)return false;
  pointerinput::Intent point{};point.width=get<int>(0x8A00A4);point.height=get<int>(0x8A00A8);point.cameraX=get<int>(tactical+0xB0);point.cameraY=get<int>(tactical+0xB4);point.operation=pointerinput::AirWaypoint;
  px=point.x=int(int64_t(short(LOWORD(msg->lParam)))*point.width/r.right);py=point.y=int(int64_t(short(HIWORD(msg->lParam)))*point.height/r.bottom);
- uint32_t c=pointerCell,t=pointerTarget,id=pointerTargetID;int z=pointerGroundZ;bool ok=pointerLocation(point);if(ground)*ground=ok&&!pointerTarget&&!get<bool>(0x87F7E8+0x11B3);if(hover)*hover=ok?pointerTarget:0;if(ok){x=int(pointerCell%1000)*256+128;y=int(pointerCell/1000)*256+128;}
+ uint32_t c=pointerCell,t=pointerTarget,id=pointerTargetID;int z=pointerGroundZ;bool ok=pointerLocation(point);if(ground)*ground=ok&&!pointerTarget&&!get<bool>(0x87F7E8+0x11B3);if(hover)*hover=ok?pointerTarget:0;if(ok){x=int(pointerCell%1000)*256+128;y=int(pointerCell/1000)*256+128;if(groundZ)*groundZ=pointerGroundZ;}
  pointerCell=c;pointerTarget=t;pointerTargetID=id;pointerGroundZ=z;return ok;
 }
 static bool formationCell(int x,int y){
@@ -99,12 +121,14 @@ static void formationLayout(int x,int y,int px,int py){
  if(!click&&pixels>=8)formationView.facing=formation::dragFacing(double(px)-formationStartX,double(py)-formationStartY,formationView.facing);
  double stretch=click?0:std::clamp((pixels-8)/312.,0.,1.);formation::Point points[formation::Maximum];formation::layout(count,formationView.shape,stretch,click,points);
  double fx=std::cos(formationView.facing),fy=std::sin(formationView.facing);
+ // A candidate cell is checked once per solve. 1=blocked, 2=free, 3=used.
+ std::unordered_map<uint32_t,uint8_t> cells;cells.reserve(size_t(count)*4);
  for(int n=0;n<count;++n){int cx=int(std::lround((formationView.ax-128)/256.+points[n].x*(-fy)-points[n].y*fx));int cy=int(std::lround((formationView.ay-128)/256.+points[n].x*fx-points[n].y*fy));
   formation::Slot result{};
   // Quantization of rotated ranks must not put two tanks in the same cell.
-  for(int radius=0;radius<=4&&!result.valid;++radius)for(int oy=-radius;oy<=radius&&!result.valid;++oy)for(int ox=-radius;ox<=radius&&!result.valid;++ox){if(std::max(std::abs(ox),std::abs(oy))!=radius)continue;int tx=cx+ox,ty=cy+oy;if(!formationCell(tx,ty))continue;bool used=false;
-   for(int j=0;j<n;++j)if(formationView.slots[j].valid&&formationView.slots[j].x==tx*256+128&&formationView.slots[j].y==ty*256+128){used=true;break;}if(used)continue;
-   struct Coord{int x,y,z;}c{tx*256+128,ty*256+128,0};result={c.x,c.y,call<int>(0x578080,0x87F7E8,&c),1};
+  for(int radius=0;radius<=4&&!result.valid;++radius)for(int oy=-radius;oy<=radius&&!result.valid;++oy)for(int ox=-radius;ox<=radius&&!result.valid;++ox){if(std::max(std::abs(ox),std::abs(oy))!=radius)continue;int tx=cx+ox,ty=cy+oy;if(tx<=0||ty<=0||tx>=512||ty>=512)continue;
+   auto&state=cells[uint32_t(ty*512+tx)];if(!state)state=formationCell(tx,ty)?2:1;if(state!=2)continue;
+   state=3;struct Coord{int x,y,z;}c{tx*256+128,ty*256+128,0};result={c.x,c.y,call<int>(0x578080,0x87F7E8,&c),1};
   }formationView.slots[n]=result;
  }
  formation::assign(formationView.units,count,formationView.slots);formationLastX=x;formationLastY=y;formationPixelX=px;formationPixelY=py;formationPublish();
@@ -115,7 +139,7 @@ static void formationCommit(bool remember=true,bool feedback=true){
  formationFeedback=feedback;formationFollow={};if(remember){formationMemory={};formationMemory.ax=formationView.ax;formationMemory.ay=formationView.ay;formationMemory.facing=formationView.facing;formationMemory.directed=formationDirected;formationMemory.quick=formationQuick;}
  sh->formationAccepted=sh->formationRejected=0;
  for(int n=0;n<formationView.count;++n){auto u=formationView.units[n];auto goal=formationView.slots[n];
-  if(!goal.valid||!formationActor(u.pointer,formationQuick)||get<uint32_t>(u.pointer+0x10)!=u.id||manualVersions.get(u.id)!=u.token){++sh->formationRejected;continue;}
+  if(!goal.valid||!formationActor(u.pointer,formationQuick,false)||get<uint32_t>(u.pointer+0x10)!=u.id||manualVersions.get(u.id)!=u.token){++sh->formationRejected;continue;}
   for(int j=0;j<formationJobCount;)if(formationJobs[j].unit.id==u.id)formationJobs[j]=formationJobs[--formationJobCount];else ++j;
   if(formationJobCount>=formation::Maximum){++sh->formationRejected;continue;}
   // This is an explicit player order: invalidate older automation leases.
@@ -125,7 +149,7 @@ static void formationCommit(bool remember=true,bool feedback=true){
   // Only a newly dragged layout asks for a common final heading. Continuation
   // translates the saved slots directly, without another facing detour.
   if(remember&&formationDirected&&formationCell(cx,cy))approach=cy*1000+cx;
-  auto&j=formationJobs[formationJobCount++];j={};j.unit=u;j.goal=goal;j.quick=formationQuick;j.approach=approach;j.epoch=match;j.frame=get<int>(0xA8ED84);++sh->formationAccepted;
+  auto&j=formationJobs[formationJobCount++];j={};j.unit=u;j.goal=goal;j.quick=formationQuick;j.approach=approach;j.epoch=match;j.frame=get<int>(0xA8ED84);j.issued=sampleClock(sh);++sh->formationAccepted;
   if(remember){int at=formationMemory.count++;formationMemory.units[at]=u;formationMemory.offsets[at]=goal;formationMemory.offsets[at].x-=formationView.ax;formationMemory.offsets[at].y-=formationView.ay;}
  }
  if(remember&&!formationSameSelection())formationForget();
@@ -133,7 +157,10 @@ static void formationCommit(bool remember=true,bool feedback=true){
 }
 static void formationWatchNative(MSG*msg){
  if(!formationMemory.count)return;
- if(!formationSameSelection()){formationForget();return;}
+ // Keyboard, idle mouse movement and unrelated window messages must not
+ // repeatedly scan the remembered selection.
+ if(msg->message!=WM_LBUTTONDOWN&&msg->message!=WM_LBUTTONUP&&!(msg->message==WM_MOUSEMOVE&&formationFollow.down))return;
+ if(msg->message!=WM_MOUSEMOVE&&!formationSameSelection()){formationForget();return;}
  // Right-button panning is not a selection change. Keep the remembered
  // member set and in-flight jobs until the actual selection changes.
  // Native left messages (including box selection and its one voice) pass on.
@@ -152,10 +179,9 @@ static void formationWatchNative(MSG*msg){
  }
 }
 static void formationContinue(DWORD now){
- if(!formationMemory.count)return;
+ if(!formationMemory.count||!formationFollow.cell)return;
  if(!nativeDependencyReady(0x578080)){formationFollow.cell=0;return;}
  if(!formationSameSelection()){formationForget();return;}
- if(!formationFollow.cell)return;
  // GETMESSAGE sees button-up before the game consumes it. Queue our per-unit
  // moves on a later simulation turn, after the native common move/voice.
  if(get<int>(0xA8ED84)<=formationFollow.frame)return;
@@ -202,7 +228,12 @@ static bool formationMessage(MSG*msg){
  // Release commits the last published layout, never an unseen extra solve.
  if(gestureMouse.up&&gestureMouse.button==formationQuickMouse&&formationQuickCaptured&&!formationQuick){formationQuickCaptured=false;formationQuickMouse=0;return swallow();}
  if(msg->message==formationButtonUp&&formationButton&&(!formationQuick||(gestureMouse.up&&gestureMouse.button==formationQuickMouse))){bool authorized=!formationQuick||formationQuickAuthorized();formationButton=false;formationQuickCaptured=false;formationQuickMouse=0;if(authorized&&formationContext()&&formationView.active&&formationSelectionMatchesPreview()){int x,y,px,py;if(formationPoint(msg,x,y,px,py)){if(formationQuick){if(formationView.dragging)formationQuickPath.push(x/256,y/256,true);formationQuickLayout(x,y,px,py);}formationCommit();}else formationCancel();}else formationCancel();return swallow();}
- if(!formationContext(formationQuick&&formationButton)){if(formationView.active)formationCancel();formationFollow={};if(sh&&!sh->formationPolicy.enabled)formationForget();return false;}
+ // Ignore unrelated mouse moves and key-up traffic while idle; do not
+ // poll game dialog/selection state on every high-rate input message.
+ if(!formationView.active&&!formationButton&&!down&&!gestureMouse.down&&
+    msg->message!=WM_LBUTTONDOWN&&msg->message!=WM_LBUTTONUP&&
+    !(msg->message==WM_MOUSEMOVE&&formationFollow.down))return false;
+ if(!formationContext(formationView.active!=0||down||gestureMouse.down)){if(formationView.active)formationCancel();formationFollow={};if(sh&&!sh->formationPolicy.enabled)formationForget();return false;}
  formationRefreshHold();
  // All four gestures resolve through the same configured policy. The
  // captured button and keyboard hold remain authoritative until release.
@@ -226,7 +257,7 @@ static bool formationMessage(MSG*msg){
   if(formationView.active&&key==VK_ESCAPE){formationCancel();formationSuppressed[key]=true;return swallow();}
   // Ignore the mode's hold modifier while interpreting a shape binding.
   if(formationView.active){uint32_t shapeChord=chord;uint32_t hold=formationPolicy.hold&255;if(formationHolding){if(hold==VK_MENU)shapeChord&=~(4u<<8);if(hold==VK_CONTROL)shapeChord&=~(2u<<8);if(hold==VK_SHIFT)shapeChord&=~(1u<<8);}
-   bool matches=false;for(auto k:formationPolicy.keys)if(auto binding=formation::shapeKey(k);binding)matches|=keygesture::physical(binding)==shapeChord;if(matches){if(!repeated){bool single=false,twice=false;for(auto k:formationPolicy.keys)if(auto binding=formation::shapeKey(k);binding&&keygesture::physical(binding)==shapeChord){single|=!(binding&keygesture::Double);twice|=(binding&keygesture::Double)!=0;}if(twice&&(runtimeKeys.held[key]&2))formationSwitch(shapeChord|0x8000);else if(single&&!twice)formationSwitch(shapeChord);}formationSuppressed[key]=true;formationPublish();return swallow();}
+   bool matches=false;for(auto k:formationPolicy.keys)if(auto binding=formation::shapeKey(k);binding)matches|=keygesture::physical(binding)==shapeChord;if(matches){if(!repeated){bool single=false,twice=false;for(auto k:formationPolicy.keys)if(auto binding=formation::shapeKey(k);binding&&keygesture::physical(binding)==shapeChord){single|=!(binding&keygesture::Double);twice|=(binding&keygesture::Double)!=0;}if(twice&&(runtimeKeys.held[key]&2))formationSwitch(shapeChord|0x8000);else if(single&&!twice)formationSwitch(shapeChord);}formationSuppressed[key]=true;return swallow();}
   }
  }
  if(!formationView.active){formationWatchNative(msg);return false;}
@@ -254,14 +285,22 @@ static bool formationMessage(MSG*msg){
     if(!formationView.dragging&&std::hypot(double(px-formationStartX),double(py-formationStartY))<8)return swallow();
     if(formationView.dragging&&std::hypot(double(px-formationPixelX),double(py-formationPixelY))<2)return swallow();
     formationView.dragging=1;
-   }else{formationSelect();formationView.ax=x;formationView.ay=y;formationStartX=px;formationStartY=py;}
+   }else{
+    const bool same=formationSelectionMatchesPreview();
+    if(same&&x==formationView.ax&&y==formationView.ay)return false;
+    if(!same)formationSelect();
+    formationView.ax=x;formationView.ay=y;formationStartX=px;formationStartY=py;
+   }
    if(formationQuick&&formationView.dragging)formationQuickPath.push(x/256,y/256);formationLayout(x,y,px,py);
   }if(formationButton)return swallow();}
  return false;
 }
-static void formationTick(uint32_t house,int frame,DWORD now){
+static void formationTick(uint32_t house,int frame,DWORD now,bool indexedWorkReady=true){
  if(formationEpoch!=match){resetFormation();formationEpoch=match;}
- if(!formationContext(formationQuick&&formationButton)){if(formationView.active)formationCancel();formationFollow={};if(!sh->formationPolicy.enabled){formationJobCount=0;formationForget();}}
+ // Preserve the remembered selection for the next physical click, but do not
+ // run expensive context/selection work when no gesture or order is pending.
+ if(!formationView.active&&!formationButton&&!formationFollow.down&&!formationFollow.cell&&!formationJobCount&&sh&&sh->formationKey==sh->formationKeyAck)return;
+ if(!formationContext(formationView.active!=0)){if(formationView.active)formationCancel();formationFollow={};if(!sh->formationPolicy.enabled){formationJobCount=0;formationForget();}}
  // The native mouse-up can be lost when focus/capture changes. Do not
  // infer a click or commit the preview from polling; retire only its input lease.
  const unsigned button=formationQuick?moorders::gestureVK(formationQuickMouse):(formationButtonUp==WM_LBUTTONUP?VK_LBUTTON:VK_RBUTTON);
@@ -273,19 +312,19 @@ static void formationTick(uint32_t house,int frame,DWORD now){
  }
  formationRefreshHold();if(formationQuick&&!formationQuickAuthorized(true))formationCancel();
  if(formationQuick&&formationQuickPending&&DWORD(now-formationLayoutTick)>=16){
-  if(formationSelectionMatchesPreview())formationQuickLayout(formationQuickX,formationQuickY,formationQuickPX,formationQuickPY);else formationCancel();
+  if(formationSelectionMatchesPreview(false))formationQuickLayout(formationQuickX,formationQuickY,formationQuickPX,formationQuickPY);else formationCancel();
  }
- if(sh->formationKey!=sh->formationKeyAck){if(formationView.active)formationSwitch(sh->formationKeyCode);sh->formationKeyAck=sh->formationKey;formationPublish();}
- if(!simulationReady()||snap.chat)return;
+ if(sh->formationKey!=sh->formationKeyAck){if(formationView.active)formationSwitch(sh->formationKeyCode);sh->formationKeyAck=sh->formationKey;}
+ if(!indexedWorkReady||!simulationReady()||snap.chat)return;
  if(formationFollow.down&&!formationFollow.dragged&&int32_t(sh->formationConsumedUntil-now)>0)sh->formationConsumedUntil=inputownership::afterGesture(now);
  formationContinue(now);
  int visited=0;while(formationJobCount&&visited++<32){if(formationJobCursor>=formationJobCount)formationJobCursor=0;int at=formationJobCursor++;auto&j=formationJobs[at];uint32_t p=worldByID(j.unit.id);
-  bool remove=j.epoch!=match||p!=j.unit.pointer||!formationActor(p,j.quick)||manualVersions.get(j.unit.id)!=j.unit.token||frame<j.frame||frame-j.frame>1800;
+  bool remove=j.epoch!=match||p!=j.unit.pointer||!formationActor(p,j.quick)||manualVersions.get(j.unit.id)!=j.unit.token||formation::taskExpired(frame,j.frame,now,j.issued,(j.stage==1||j.stage==3)?formation::IssuedTaskTimeoutMs:formation::PendingTaskTimeoutMs);
   uint32_t cell=j.stage<2&&j.approach?j.approach:uint32_t(j.goal.y/256*1000+j.goal.x/256);int gx=int(cell%1000)*256+128,gy=int(cell/1000)*256+128;
   if(!remove){double dx=double(get<int>(p+0x9C))-gx,dy=double(get<int>(p+0xA0))-gy;bool arrived=dx*dx+dy*dy<=96.*96.;
    if(j.stage==1||j.stage==3){bool going=get<int>(p+0xAC)==2&&get<uint32_t>(p+0x5A4)==readMapCell(cell%1000,cell/1000);j.observed|=going;
-    if(arrived){if(j.stage==1&&j.approach){j.stage=2;j.observed=false;}else remove=true;}
-    else if((j.observed&&!going)||DWORD(now-j.issued)>15000)remove=true;
+    if(arrived){if(j.stage==1&&j.approach){j.stage=2;j.observed=false;j.issued=now;}else remove=true;}
+    else if(j.observed&&!going)remove=true;
    }
    if(!remove&&(j.stage==0||j.stage==2)&&outgoingRoom()>0){uint32_t destination=j.stage==2?uint32_t(j.goal.y/256*1000+j.goal.x/256):cell;
     if(nativeMission(house,j.unit.id,2,0,destination,11,0,0,taskarbiter::Owner::Formation)){j.stage=j.stage==2?3:1;j.issued=now;if(formationFeedback){formationFeedback=false;inputFeedback(p,0,false);}}
