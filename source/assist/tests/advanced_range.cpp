@@ -49,9 +49,12 @@ int main(){
  // A panel stance can acquire while the native Guard's Attack is pending.
  // Keep that first shot, then acquire another enemy even without selection.
  p.reset();w.intents[0].global=1;a.mission=5;a.queued=1;a.target=20;a.destinationCell=0;w.frame+=2;
+ a.combatCount=w.combatCount=2;w.combat[1].flags=InAcquisitionRange|InWeaponRange;
+ assert(far.cost>near.cost); // A higher-ranked target must not reset the pending shot.
  assert(step().empty()&&p.hasJobs());
- a.mission=1;a.queued=-1;++w.frame;assert(step().empty());
- a.mission=5;a.target=0;a.combatCount=w.combatCount=0;++w.frame;
+ w.frame+=3;assert(step().empty()); // Native Attack is queued across multiple frames.
+ a.mission=1;a.queued=-1;a.flags|=BurstFiring;++w.frame;assert(step().empty());
+ a.mission=5;a.target=0;a.flags&=~uint32_t(BurstFiring);a.combatCount=w.combatCount=0;++w.frame;
  o=step();assert(o.size()==1&&o[0].mission==5&&!o[0].destination);p.accepted(o[0],w.frame);
  w.frame+=30;assert(step().empty()&&p.hasJobs());
  a.combatCount=w.combatCount=1;w.combat[0]={21,InAcquisitionRange|InWeaponRange,0,1.0f};

@@ -77,6 +77,7 @@ namespace external{namespace display{struct State{bool visible()const{return tru
 namespace pointerinput{enum{AirWaypoint=1};struct Intent{int width=0,height=0,cameraX=0,cameraY=0,operation=0,x=0,y=0;};}
 static uint32_t pointerCell=0,pointerTarget=0,pointerTargetID=0;static int pointerGroundZ=0,locationQueries=0;
 static bool pointerLocation(const pointerinput::Intent&p){++locationQueries;int x=30+(p.x-100)/30,y=30+(p.y-100)/30;pointerCell=y*1000+x;pointerTarget=pointerTargetID=0;pointerGroundZ=0;return true;}
+static bool pointerLocation(const pointerinput::Intent&p,bool*,bool requireRoster){assert(!requireRoster);return pointerLocation(p);}
 static std::set<std::pair<int,int>> blocked;static int cellQueries=0,heightQueries=0;
 static bool groundCallable=true;
 static bool nativeDependencyReady(uint32_t address){assert(address==0x578080);return groundCallable;}

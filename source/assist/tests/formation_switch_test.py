@@ -84,7 +84,13 @@ namespace eventdelivery{static bool mayQueue(int mode){return mode==0||mode==3;}
 namespace external{namespace display{struct State{bool visible()const{return true;}};template<class Read>static State inspect(Read){return {};}}}
 namespace pointerinput{enum{AirWaypoint=1};struct Intent{int width=0,height=0,cameraX=0,cameraY=0,operation=0,x=0,y=0;};}
 static uint32_t pointerCell=0,pointerTarget=0,pointerTargetID=0;static int pointerGroundZ=0,locationQueries=0;
-static bool pointerLocation(const pointerinput::Intent&p){++locationQueries;int x=30+(p.x-100)/30,y=30+(p.y-100)/30;pointerCell=y*1000+x;pointerTarget=pointerTargetID=0;pointerGroundZ=0;return true;}
+static bool locationAvailable=true;static uint32_t hoveredActor=0;
+static bool pointerLocation(const pointerinput::Intent&p,bool* =nullptr,bool requireRoster=true){
+ ++locationQueries;
+ if(!locationAvailable||(hoveredActor&&requireRoster))return false;
+ int x=30+(p.x-100)/30,y=30+(p.y-100)/30;pointerCell=y*1000+x;
+ pointerTarget=hoveredActor;pointerTargetID=hoveredActor?get<uint32_t>(hoveredActor+0x10):0;pointerGroundZ=0;return true;
+}
 static std::set<std::pair<int,int>> blocked;static int cellQueries=0,heightQueries=0;
 static uint32_t readMapCell(int x,int y){++cellQueries;if(x<10||x>=61||y<10||y>=61||blocked.count({x,y}))return 0;return 0x300000+uint32_t((y-10)*51+x-10)*0x200;}
 template<class R,class...Args>static R call(uint32_t at,uint32_t self,Args...){assert(at==0x578080&&self==0x87F7E8);++heightQueries;return R(0);}
@@ -102,7 +108,7 @@ static void inputFeedback(uint32_t,int,bool){++feedbacks;}
 static constexpr uint32_t shapeKeys[6]={'Z','X','C','V','B','N'};
 static void setup(int button=2){
  std::fill(memory.begin(),memory.end(),0);actors.clear();selected.clear();blocked.clear();commands.clear();manualVersions.tokens.clear();held.fill(false);runtimeKeys={};
- shared={};clockValue=1000;snap={};snap.status=snap.commandStatus=1;snap.frame=100;cursor={100,100};fault=false;sh=&shared;
+ shared={};clockValue=1000;snap={};snap.status=snap.commandStatus=1;snap.frame=100;cursor={100,100};fault=false;sh=&shared;locationAvailable=true;hoveredActor=0;
  sh->formationPolicy.enabled=1;sh->formationPolicy.mouse=button;sh->formationPolicy.hold=VK_MENU;
  std::copy(std::begin(shapeKeys),std::end(shapeKeys),sh->formationPolicy.keys);
  put(0xA8E9A0,true);put(0xA83D4C,lastHouse);put(0xA8ED84,snap.frame);put(0xA8B238,snap.session);
@@ -139,6 +145,31 @@ static void drainExact(const formation::Preview&preview){
 }
 int main(){
  int cases=0;
+ // The first preview must work over an object before the roster is prepared.
+ setup();hoveredActor=actors[0];activate();assert(geometry(sh->formationPreview).size()==25);++cases;
+ // A temporary first coordinate failure retries with the mouse still parked.
+ setup();locationAvailable=false;activate();assert(!sh->formationPreview.slots[0].valid);
+ locationAvailable=true;clockValue+=16;formationTick(lastHouse,snap.frame,clockValue,false);
+ assert(!sh->formationPreview.dragging&&geometry(sh->formationPreview).size()==25);++cases;
+ // A captured pointer can initialize the first preview even before retry.
+ setup();locationAvailable=false;activate();locationAvailable=true;message(WM_RBUTTONDOWN,0,false,160,130);
+ assert(!sh->formationPreview.dragging&&sh->formationPreview.ax==32*256+128&&geometry(sh->formationPreview).size()==25);++cases;
+ // Retain the final mouse move in a throttled burst until the next runtime tick.
+ setup();activate();message(WM_RBUTTONDOWN);held[VK_RBUTTON]=true;
+ clockValue+=4;message(WM_MOUSEMOVE,0,false,160,160);
+ clockValue+=4;message(WM_MOUSEMOVE,0,false,200,120);assert(!sh->formationPreview.dragging);
+ clockValue+=8;formationTick(lastHouse,snap.frame,clockValue,false);
+ assert(sh->formationPreview.dragging&&formationPixelX==200&&formationPixelY==120);
+ const auto displayed=sh->formationPreview;
+ clockValue+=3;message(WM_MOUSEMOVE,0,false,220,155);message(WM_RBUTTONUP,0,false,220,155);
+ assert(sameSlots(displayed,sh->formationPreview));checkJobs(displayed);++cases;
+ // Recover the parked drag endpoint after a transient viewport failure.
+ setup();activate();message(WM_RBUTTONDOWN);held[VK_RBUTTON]=true;
+ clockValue+=20;message(WM_MOUSEMOVE,0,false,165,135);const auto priorDrag=sh->formationPreview;
+ locationAvailable=false;clockValue+=20;message(WM_MOUSEMOVE,0,false,204,188);
+ assert(sameSlots(priorDrag,sh->formationPreview)&&priorDrag.revision==sh->formationPreview.revision);
+ locationAvailable=true;clockValue+=16;formationTick(lastHouse,snap.frame,clockValue,false);
+ assert(sh->formationPreview.revision>priorDrag.revision&&formationPixelX==204&&formationPixelY==188);++cases;
  // A transient null entry in the selected vector must be rejected before
  // the bridge reads an object's vtable or identity.
  setup();activate();selected[0]=0;assert(!formationSelectionMatchesPreview());++cases;
@@ -238,7 +269,7 @@ int main(){
  clockValue+=30;put(0xA8ED84,280);put(0xA83D4C,lastHouse+4);
  formationTick(lastHouse,280,clockValue,false);
  assert(!sh->formationPreview.active&&formationJobCount==0);++cases;
- std::cout<<"PASS "<<cases<<" production bridge cases: stationary six-shape switch, same-clock cycling, repeat suppression, exact per-ID preview/job/nativeMission destinations for both buttons, moved units and jitter without recomputation, obstacle resolution, release freeze and membership cancellation, Press/EXT compatibility, unsupported modes, chord cancellation/repeat/rebind, drag ownership, modal Alt and double-hold\n";
+ std::cout<<"PASS "<<cases<<" production bridge cases: stationary first preview, coordinate retry, coalesced drag, six shapes, exact destinations, release freeze, gesture and membership cancellation\n";
 }
 '''
 

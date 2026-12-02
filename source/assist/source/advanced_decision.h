@@ -3,9 +3,12 @@
   if(a.combatFirst<0||a.combatCount<0||a.combatFirst>w.combatCount||a.combatCount>w.combatCount-a.combatFirst)return;
   const Actor* best=nullptr;bool bestReady=false,bestReposition=false;double score=-1,value=-1;int64_t distance=INT64_MAX;
   const Actor* current=actor(task.target);bool currentReady=false,currentReposition=false;
+  const bool observingNative=task.global&&!task.scanned&&(a.mission==1||a.queued==1);
+  bool nativeReady=false;
   for(int n=0;n<a.combatCount;++n){const auto&probe=w.combat[a.combatFirst+n];const Actor*t=actor(probe.target);++targetChecks;
    if(!t||!positionValid(*t)||!(t->flags&Enemy)||t->flags&(Protected|Limbo|OffMap|Transported)||((t->flags&Cloaked)&&!(probe.flags&DetectedASWTarget))||!(probe.flags&InAcquisitionRange))continue;
    bool ready=(probe.flags&InWeaponRange)!=0;if(t->id==task.target){currentReady=ready;currentReposition=(probe.flags&NeedsReposition)!=0;}
+   if(observingNative&&t->id==a.target&&ready)nativeReady=true;
    if(t->id==task.skipTarget&&w.frame<task.skipUntil)continue;
    int64_t dx=int64_t(a.x)-t->x,dy=int64_t(a.y)-t->y,d=dx*dx+dy*dy;
    double v=nativeorders::value(t->cost,t->veterancy,veteran,elite),rank=priority==1?probe.effectiveness:v;
@@ -17,7 +20,7 @@
   const bool moving=a.mission==2||a.mission==29||a.queued==2||a.queued==29||a.destination||a.destinationCell;
   // A newly adopted stance can already have a native, in-range target.
   // Treat that shot as observed instead of replacing it on the first scan.
-  if(task.global&&!task.scanned&&bestReady&&best->id==a.target&&!moving&&(a.mission==1||a.queued==1)){
+  if(nativeReady&&!moving){
    task.attacking=task.scanned=true;task.urgent=false;task.target=a.target;
    task.pendingShot=a.mission!=1;task.sent=task.attackProgress=w.frame;task.scannedAt=w.tick;
    task.lastFireStamp=a.rearmStart;task.progress.combat(a.x,a.y,w.frame);
@@ -26,7 +29,9 @@
   if(task.pendingShot&&a.target==task.target&&a.mission==1&&(!moving||currentReposition))task.pendingShot=false;
   // Observe an in-flight Attack before issuing a duplicate. An in-range enemy
   // still suppresses all Move proposals while that event crosses the network.
-  if(task.pendingShot&&(bestReady||bestReposition)&&best->id==task.target&&w.frame-task.sent<12){task.progress.combat(a.x,a.y,w.frame);return;}
+  const bool pendingBest=(bestReady||bestReposition)&&best->id==task.target;
+  const bool pendingNative=task.global&&currentReady&&a.target==task.target&&a.queued==1&&!moving;
+  if(task.pendingShot&&(pendingBest||pendingNative)&&w.frame-task.sent<12){task.progress.combat(a.x,a.y,w.frame);return;}
   if(currentReady&&a.target==task.target&&!moving){
    if(a.rearmDuration>0&&a.rearmStart!=task.lastFireStamp){task.attackProgress=w.frame;task.lastFireStamp=a.rearmStart;}
    if(a.flags&(BurstFiring|SustainedFire)){task.progress.combat(a.x,a.y,w.frame);return;}

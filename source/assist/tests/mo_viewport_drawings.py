@@ -12,7 +12,7 @@ generated=''
 for filename,space,needles in (
  ('placement_event_drawing.h','placementdrawing',('struct Drawing {','static Drawing capture()','static bool same(','static void draw(Graphics&g,const Drawing&d)')),
  ('mo_orders_host.h','moordershost',('struct Drawing {','static Drawing drawing()','static bool sameDrawing(','static bool point(','static void draw(Graphics&g,const Drawing&d)')),
- ('formation_host.h','formationhost',('struct Drawing {','static Drawing drawing()','static void draw(Graphics&g,const Drawing&d)')),
+ ('formation_host.h','formationhost',('struct Drawing {','static Drawing drawing(','static bool sameDrawing(','template<class Include>static void bounds(','static void draw(Graphics&g,const Drawing&d)')),
  ('air_path_host.h','airway',('static std::vector<Line> lines()',))):
  text=(src/filename).read_text(encoding='utf-8-sig');generated+='namespace '+space+'{\n'
  for needle in needles:generated+=block(text,needle)+(';' if needle.startswith('struct ') else '')+'\n'

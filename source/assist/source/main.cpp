@@ -933,7 +933,11 @@ static void wakeGame(){
 static bool secondaryDisplayRequested(){return minimapSecondary||extra.watchSecondary;}
 static secondarydisplay::Monitor secondaryDisplayMonitor;
 static bool secondaryDisplayAvailable(){return secondaryDisplayRequested()&&secondaryDisplayMonitor.get(game,ui,GetTickCount()).available();}
-static bool displayFrameRequested(){return overlayvisibility::visible()&&snap.renderStatus==1&&((enabled&&foregroundGame())||secondaryDisplayAvailable());}
+static bool formationDisplayRequested(){return shared&&extra.formationEnabled&&!snap.chat&&
+ shared->formationPreview.active&&shared->formationPreview.match==incoming.match&&incoming.match;}
+static bool displayFrameRequested(){return overlayvisibility::visible()&&
+ ((enabled&&foregroundGame()&&(snap.renderStatus==1||formationDisplayRequested()))||
+ (snap.renderStatus==1&&secondaryDisplayAvailable()));}
 static bool commandChannelReady();
 // The Runtime owns command readiness, including pause/menu state. A failed
 // external viewport/display sample must not disable unrelated gameplay keys.
@@ -2391,6 +2395,50 @@ static void present(bool movable){auto frame=worker.get();
  }
 }
 }
+namespace formationoverlay {
+constexpr uint64_t Layer=26;
+static asyncwork::Latest<worldrender::Job,worldrender::Frame> worker(worldrender::rasterize);
+static worldpresentation::Submission submission;
+static formationhost::Drawing requested;
+static uint64_t requestedToken=0;
+static void hide(){
+ if(submission.invalidate()){worker.invalidate();requested={};requestedToken=0;overlaycompositor::host().hide(Layer);}
+}
+static bool update(){
+ const auto desired=renderupgrade::informationContext;
+ const auto&view=renderupgrade::viewLease.view();
+ if(!formationhost::visible()||!desired.token||desired.match!=commandMatch()||!view.valid()||
+    !nativeviewhost::stable(shared,view.transform)){hide();return false;}
+ const auto committed=overlaycompositor::host().capture(uintptr_t(game),pid);
+ if(committed.token!=desired.token){hide();return false;}
+ const auto context=renderUpgradeEnabled?committed:desired;
+ viewport::Scale scale;if(!scale.set(view.screenW,view.screenH,context.width,context.height)){hide();return false;}
+ auto drawing=formationhost::drawing(view.transform,context.cameraX,context.cameraY,view.screenW,view.screenH);
+ if(auto frame=worker.get();frame&&frame->context.token==context.token&&
+    frame->context.cameraX==context.cameraX&&frame->context.cameraY==context.cameraY){
+  auto pixels=std::shared_ptr<const std::vector<uint32_t>>(frame,&frame->pixels);
+  overlaycompositor::Surface layer{Layer,11,context,{frame->relative.x,frame->relative.y,frame->w,frame->h},true,255,std::move(pixels)};
+  if(renderUpgradeEnabled)overlaycompositor::host().publish(std::move(layer));
+  else overlaycompositor::host().replaceGroupAt(context,{Layer},{std::move(layer)});
+ }
+ const bool changed=requestedToken!=context.token||!formationhost::sameDrawing(requested,drawing);
+ if(!submission.required(changed))return true;
+ int left=context.width,top=context.height,right=0,bottom=0;
+ formationhost::bounds(drawing,[&](float x,float y,float w,float h){
+  const int x0=std::clamp(int(std::floor(x*scale.x)),0,context.width),x1=std::clamp(int(std::ceil((x+w)*scale.x)),0,context.width);
+  const int y0=std::clamp(int(std::floor(y*scale.y)),0,context.height),y1=std::clamp(int(std::ceil((y+h)*scale.y)),0,context.height);
+  if(x1>x0&&y1>y0){left=std::min(left,x0);top=std::min(top,y0);right=std::max(right,x1);bottom=std::max(bottom,y1);}
+ });
+ if(right<=left||bottom<=top){hide();return false;}
+ auto draw=[drawing,scale,left,top](Graphics&g){
+  g.SetSmoothingMode(SmoothingModeAntiAlias);g.ScaleTransform(scale.x,scale.y);
+  g.TranslateTransform(-float(left)/scale.x,-float(top)/scale.y);formationhost::draw(g,drawing);
+ };
+ worldrender::Job job{pid,context.match,GetTickCount(),right-left,bottom-top,context.width,context.height,{},std::move(draw),context,{left,top}};
+ worker.submit(std::move(job));submission.submitted();requested=std::move(drawing);requestedToken=context.token;
+ return true;
+}
+}
 #include "sidebar_overlay.h"
 #include "unit_info_panel_host.h"
 static void hideSidebarOverlay(){sidebaroverlay::invalidate();}
@@ -2428,7 +2476,8 @@ static void paint(){
  static pipelineperf::Window timings(L"host-paint",{L"total",L"information",L"world-handoff",L"panels",L"hud"});pipelineperf::Scope total(timings,0,critical);
  ++displayCounters.paints;
  hideEmptyUnitPanel(); // also during an information HOLD or missing viewport
- if(!overlayvisibility::visible()){unitpanelhost::panel.hide();renderupgrade::stop();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchhost::suspend();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
+ if(!overlayvisibility::visible()){formationoverlay::hide();unitpanelhost::panel.hide();renderupgrade::stop();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchhost::suspend();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
+ formationhost::observe();
  {pipelineperf::Scope sample(timings,1);if(enabled||secondaryDisplayRequested())sampleExternal(GetTickCount());} // Display cadence is independent of command servicing.
  // Hide a freshly confirmed empty selection before any viewport/HOLD gate.
  if(unitPanelDisplayConfirmedEmpty(GetTickCount())){
@@ -2441,6 +2490,8 @@ static void paint(){
  // scan can fail for one refresh without invalidating that completed scene.
  // Pass the readable/hidden distinction through before the legacy UI gates.
  {pipelineperf::Scope handoff(timings,2);renderupgrade::update(origin,r,displayState);}
+ // The input publication and live viewport are sufficient for the preview.
+ const bool independentFormation=formationoverlay::update();
  nativeviewhost::Transform viewportTransform;
  if(!nativeviewhost::sampleTransform(shared,viewportTransform)||externalSampler.sampledViewport()!=viewportTransform){
   panelMagnetronReceipt=panelMagnetronMatch=0;
@@ -2500,7 +2551,9 @@ static void paint(){
  clusteredEnemies.count=enemyCount;
  for(int i=0;i<enemyCount;++i)nativeviewhost::localPoint(viewportTransform,enemyViews[i].x,enemyViews[i].y);
  const auto&enemyFrame=clusteredEnemies;
- updateAircraftButton(origin,r);formationhost::update();specialoverlayhost::update(viewportTransform);
+ updateAircraftButton(origin,r);specialoverlayhost::update(viewportTransform);
+ const auto formationDrawing=independentFormation?formationhost::Drawing{}:
+  formationhost::drawing(viewportTransform,snap.cameraX,snap.cameraY,snap.width,snap.height);
  const auto specialDrawing=specialoverlayhost::drawing();
  const auto moDrawing=moordershost::drawing();
  const auto placementDrawing=placementdrawing::capture();
@@ -2590,11 +2643,11 @@ static void paint(){
  // not just enemy labels. Fixed screen UI, screen occlusion masks and
  // special image/gesture layers must still wait for the correct camera.
  const bool hasMapContent=enemyCount||labelCount||statusCount||snap.threatCount||snap.crateCount||!passengerBubbles.empty()||!airLines.empty();
- const bool fixedContent=!childDrawing.empty()||specialDrawing.frame||placementDrawing.active||moDrawing.active||formationhost::visible()||
+ const bool fixedContent=!childDrawing.empty()||specialDrawing.frame||placementDrawing.active||moDrawing.active||formationDrawing.active||
   hasToast||summary||idleTabs||!nativeBadges.empty()||!opaquePanels.empty()||extra.enemySpecialOnly;
  const bool movable=worldpresentation::mapOnlyScroll(viewportTransform.active,hasMapContent,enemyCount>0&&airLines.empty(),fixedContent);
  worldrender::present(movable);
- if(childDrawing.empty()&&!specialDrawing.frame&&!placementDrawing.active&&!moDrawing.active&&!formationhost::visible()&&!labelCount&&!hasToast&&!summary&&!snap.threatCount&&!snap.crateCount&&!enemyCount&&!statusCount&&!idleTabs&&passengerBubbles.empty()&&airLines.empty()&&nativeBadges.empty()){worldrender::invalidate();overlayRecovery.suspend();hideWorldOverlay();return;}
+ if(childDrawing.empty()&&!specialDrawing.frame&&!placementDrawing.active&&!moDrawing.active&&!formationDrawing.active&&!labelCount&&!hasToast&&!summary&&!snap.threatCount&&!snap.crateCount&&!enemyCount&&!statusCount&&!idleTabs&&passengerBubbles.empty()&&airLines.empty()&&nativeBadges.empty()){worldrender::invalidate();overlayRecovery.suspend();hideWorldOverlay();return;}
  viewport::Scale view;if(!view.set(snap.width,snap.height,r.right,r.bottom)){hideWorldOverlay();return;}
  const int physicalW=r.right,physicalH=r.bottom;r.right=view.gameWidth;r.bottom=view.gameHeight;
  const float sx=1,sy=1; // Positions, glyphs, icons and bounds share game-pixel space.
@@ -2603,7 +2656,8 @@ static void paint(){
  float panelX=(r.right-panelW)*.5f;
  int left=r.right,up=r.bottom,right=0,bottom=0;
  auto include=[&](float x,float y,float w,float h){int x0=std::clamp(int(std::floor(x)),0,int(r.right)),y0=std::clamp(int(std::floor(y)),0,int(r.bottom));int x1=std::clamp(int(std::ceil(x+w)),0,int(r.right)),y1=std::clamp(int(std::ceil(y+h)),0,int(r.bottom));if(x1>x0&&y1>y0){left=std::min(left,x0);up=std::min(up,y0);right=std::max(right,x1);bottom=std::max(bottom,y1);}};
- if(placementDrawing.active||formationhost::visible()||moDrawing.active)include(0,0,r.right,r.bottom);
+ if(placementDrawing.active||moDrawing.active)include(0,0,r.right,r.bottom);
+ formationhost::bounds(formationDrawing,include);
  if(specialDrawing.frame){const auto&b=specialDrawing.bounds;include(b.x,b.y,b.w,b.h);}
  childdisplay::bounds(childDrawing,include);
  for(const auto&b:passengerBubbles)include(b.left,b.top,b.width,b.height+6);
@@ -2621,12 +2675,13 @@ static void paint(){
  static external::enemies::Marker drawnEnemies[external::enemies::Maximum];static visual::LabelView drawnEnemyViews[MaxLabels];static int drawnEnemyCount,drawnEnemyWidth,drawnEnemyHeight;
  static external::status::Marker drawnStatuses[external::status::Maximum];static visual::LabelView drawnStatusViews[MaxLabels];static int drawnStatusCount,drawnStatusWidth,drawnStatusHeight;
  static childdisplay::Drawing drawnChildren;
+ static formationhost::Drawing drawnFormation;
  static bool drawnSpiderPhase=false;static moordershost::Drawing drawnMo;static placementdrawing::Drawing drawnPlacement;
  static uint32_t drawnIdleTabs=0,drawnShapeRevision=0;static bool drawnTabPhase=false;
  static std::vector<PassengerVisual> drawnPassengers;
  static std::vector<airway::Line> drawnAirLines;static std::vector<construction::NativeBadge> drawnBadges;
  bool changed=!(drawnChildren==childDrawing)||!placementdrawing::same(drawnPlacement,placementDrawing)||!moordershost::sameDrawing(drawnMo,moDrawing)||(statusCount&&drawnSpiderPhase!=spiderPhase)||drawnPassengers!=passengerBubbles||drawnBadges!=nativeBadges||drawnShapeRevision!=sidebarShapes.revision||drawn.width!=snap.width||drawn.height!=snap.height||drawnAirLines.size()!=airLines.size()||(!airLines.empty()&&memcmp(drawnAirLines.data(),airLines.data(),airLines.size()*sizeof(airway::Line)))||drawnIdleTabs!=idleTabs||(idleTabs&&drawnTabPhase!=tabPhase)||oldW!=physicalW||oldH!=physicalH||oldMargin!=topMargin||revision!=paintRevision||lastPanel!=panel||lastSummary!=summary||lastToast!=hasToast||(hasToast&&oldToast!=toast)||drawnCount!=labelCount||drawn.transports!=snap.transports||drawn.used!=snap.used||drawn.capacity!=snap.capacity||memcmp(drawnViews,labelViews,sizeof(visual::LabelView)*labelCount)||drawn.threatCount!=snap.threatCount||drawn.crateCount!=snap.crateCount||memcmp(drawn.threats,snap.threats,sizeof(Threat)*snap.threatCount)||memcmp(drawn.crates,snap.crates,sizeof(CrateMark)*snap.crateCount);
- changed=changed||drawnEnemyCount!=enemyCount||drawnEnemyWidth!=enemyFrame.width||drawnEnemyHeight!=enemyFrame.height||memcmp(drawnEnemyViews,enemyViews,sizeof(visual::LabelView)*enemyCount)||memcmp(drawnEnemies,enemyFrame.items,sizeof(external::enemies::Marker)*enemyCount);
+ changed=changed||!formationhost::sameDrawing(drawnFormation,formationDrawing)||drawnEnemyCount!=enemyCount||drawnEnemyWidth!=enemyFrame.width||drawnEnemyHeight!=enemyFrame.height||memcmp(drawnEnemyViews,enemyViews,sizeof(visual::LabelView)*enemyCount)||memcmp(drawnEnemies,enemyFrame.items,sizeof(external::enemies::Marker)*enemyCount);
  changed=changed||drawnStatusCount!=statusCount||drawnStatusWidth!=statusFrame.width||drawnStatusHeight!=statusFrame.height||memcmp(drawnStatusViews,statusViews,sizeof(visual::LabelView)*statusCount)||memcmp(drawnStatuses,statusFrame.items,sizeof(external::status::Marker)*statusCount);
  origin.x+=view.left(left);origin.y+=view.top(up);
  changed=worldpresentation::recoveryDue(overlayRecovery,GetTickCount(),{uintptr_t(game),pid,snap.match,physicalW,physicalH},
@@ -2637,7 +2692,7 @@ static void paint(){
  drawn.transports=snap.transports;drawn.used=snap.used;drawn.capacity=snap.capacity;drawn.threatCount=snap.threatCount;drawn.crateCount=snap.crateCount;memcpy(drawn.threats,snap.threats,sizeof(Threat)*snap.threatCount);memcpy(drawn.crates,snap.crates,sizeof(CrateMark)*snap.crateCount);drawnCount=labelCount;memcpy(drawnViews,labelViews,sizeof(visual::LabelView)*labelCount);oldW=physicalW;oldH=physicalH;oldMargin=topMargin;revision=paintRevision;lastPanel=panel;lastSummary=summary;lastToast=hasToast;oldToast=toast;
  drawnEnemyCount=enemyCount;drawnEnemyWidth=enemyFrame.width;drawnEnemyHeight=enemyFrame.height;memcpy(drawnEnemies,enemyFrame.items,sizeof(external::enemies::Marker)*enemyCount);memcpy(drawnEnemyViews,enemyViews,sizeof(visual::LabelView)*enemyCount);
  drawnStatusCount=statusCount;drawnStatusWidth=statusFrame.width;drawnStatusHeight=statusFrame.height;memcpy(drawnStatuses,statusFrame.items,sizeof(external::status::Marker)*statusCount);memcpy(drawnStatusViews,statusViews,sizeof(visual::LabelView)*statusCount);
- drawnChildren=childDrawing;drawnPlacement=placementDrawing;drawnMo=moDrawing;drawnSpiderPhase=spiderPhase;drawnPassengers=passengerBubbles;drawn.width=snap.width;drawn.height=snap.height;drawnShapeRevision=sidebarShapes.revision;drawnAirLines=airLines;drawnBadges=nativeBadges;drawnIdleTabs=idleTabs;drawnTabPhase=tabPhase;
+ drawnChildren=childDrawing;drawnFormation=formationDrawing;drawnPlacement=placementDrawing;drawnMo=moDrawing;drawnSpiderPhase=spiderPhase;drawnPassengers=passengerBubbles;drawn.width=snap.width;drawn.height=snap.height;drawnShapeRevision=sidebarShapes.revision;drawnAirLines=airLines;drawnBadges=nativeBadges;drawnIdleTabs=idleTabs;drawnTabPhase=tabPhase;
  auto labels=std::vector<visual::LabelView>(labelViews,labelViews+labelCount),enemies=std::vector<visual::LabelView>(enemyViews,enemyViews+enemyCount),statuses=std::vector<visual::LabelView>(statusViews,statusViews+statusCount);
  // Capture only populated records; capturing Frame references by value in
  // the lambda otherwise copies the entire fixed-capacity arrays each job.
@@ -2648,7 +2703,7 @@ static void paint(){
  for(auto&t:threats){nativeviewhost::localPoint(viewportTransform,t.x,t.y);nativeviewhost::localPoint(viewportTransform,t.tx,t.ty);}for(auto&c:crates)nativeviewhost::localPoint(viewportTransform,c.x,c.y);
  std::array<external::sidebar::Frame,4> shapes; // immutable sidebar SHP pixels
  for(int i=0;i<4;++i)if(idleTabs&(1u<<i))shapes[i]=sidebarShapes.frames[i];
- auto draw=[=,labelViews=std::move(labels),enemyViews=std::move(enemies),statusViews=std::move(statuses),enemyMarkers=std::move(enemyMarkers),statusMarkers=std::move(statusMarkers),threats=std::move(threats),crates=std::move(crates),shapes=std::move(shapes),formation=formationhost::drawing(),used=snap.used,capacity=snap.capacity,toast=toast,labelScale=labelScalePercent](Graphics&g) mutable {
+ auto draw=[=,labelViews=std::move(labels),enemyViews=std::move(enemies),statusViews=std::move(statuses),enemyMarkers=std::move(enemyMarkers),statusMarkers=std::move(statusMarkers),threats=std::move(threats),crates=std::move(crates),shapes=std::move(shapes),used=snap.used,capacity=snap.capacity,toast=toast,labelScale=labelScalePercent](Graphics&g) mutable {
  g.SetSmoothingMode(SmoothingModeAntiAlias);g.ScaleTransform(view.x,view.y);g.TranslateTransform(-worldpresentation::rasterOrigin(left,view.x),-worldpresentation::rasterOrigin(up,view.y));
   for(const auto&b:opaquePanels)g.SetClip(RectF(float(b.left),float(b.top),float(b.right-b.left),float(b.bottom-b.top)),CombineModeExclude);
   if(idleTabs&&tabPhase){auto state=g.Save();g.SetInterpolationMode(InterpolationModeNearestNeighbor);g.SetPixelOffsetMode(PixelOffsetModeHalf);
@@ -2673,7 +2728,7 @@ static void paint(){
   for(int i=0;i<statusCount;++i)drawUnitStatus(g,statusMarkers[i],statusViews[i],spiderPhase);g.Restore(statusClip);
   for(int i=0;i<labelCount;++i)drawLabel(g,labelViews[i],sx,sy,labelScale);
   for(const auto&b:passengerBubbles)drawPassengerBubble(g,b);
-  g.Restore(mapState);formationhost::draw(g,formation);moordershost::draw(g,moDrawing);placementdrawing::draw(g,placementDrawing);
+  g.Restore(mapState);formationhost::draw(g,formationDrawing);moordershost::draw(g,moDrawing);placementdrawing::draw(g,placementDrawing);
   float y=top;
   if(summary){std::wstring text=L"载员 "+std::to_wstring(used)+L" / "+std::to_wstring(capacity)+L" · 剩余 "+std::to_wstring(std::max(0,capacity-used));SolidBrush bg(Color(150,13,21,31));g.FillRectangle(&bg,panelX,y,panelW,26.f);drawText(g,text,panelX+10,y+4,13,Color::White);y+=30;}
   if(hasToast){SolidBrush bg(Color(155,13,21,31));g.FillRectangle(&bg,panelX,y,panelW,27.f);drawText(g,toast,panelX+10,y+4,12,Color(255,220,233,247));y+=31;}
@@ -3395,6 +3450,9 @@ static void tick(){
   diag(L"submit "+submitDiagnostic()+L" entryThread="+std::to_wstring(snap.entryThread)+L" entries="+std::to_wstring(snap.entryCalls)+L" reentrant="+std::to_wstring(snap.entryReentrant)+L" contended="+std::to_wstring(snap.entryContended)+L" wrongThread="+std::to_wstring(snap.entryWrongThread));
  }
  if(lastData&&snap.inputPatchMask!=lastLoggedPatchMask){lastLoggedPatchMask=snap.inputPatchMask;diag(L"hook patches installed mask="+std::to_wstring(lastLoggedPatchMask));}
+ if(!shared||!shared->foreground||!formationDisplayRequested()){
+  formationhost::observe();if(!formationhost::visible())formationoverlay::hide();
+ }
  clockState(displayFrameRequested(),informationFPS());
  const bool passiveVisible=snap.renderStatus==1||passiveDisplayState()!=overlaydisplay::State::Hidden;
  if(!passiveVisible){overlayRecovery.suspend();hideWorldOverlay();hideSidebarOverlay();hideAircraftButton();minimap::hide();watchwindows::hide();hideConstruction();}
@@ -3908,7 +3966,7 @@ if(id==991){wchar_t query[128]{};GetWindowTextW(featureSearch,query,128);std::ws
  setStatus(L"正在退出；恢复最多等待 2 秒，超时跳过。");
  SetWindowTextW(GetAncestor(w,GA_ROOT),L"红警工具箱 · 正在退出（恢复最多等待 2 秒）…");
  SetTimer(w,BridgeCloseTimer,100,nullptr);return 0;
- case WM_DESTROY:unitpanelhost::panel.destroy();shutdownPlatformHookProbe();shutdownGameProcessSelectionUI();renderupgrade::shutdown();worldrender::worker.shutdown();sidebaroverlay::worker.shutdown();formationhost::shutdown();specialoverlayhost::shutdown();watchhost::shutdown();watchwindows::destroy();minimap::destroy();destroyAircraftButton();destroyConstruction();KillTimer(w,AutoSaveTimer);KillTimer(w,BridgeCloseTimer);
+ case WM_DESTROY:unitpanelhost::panel.destroy();shutdownPlatformHookProbe();shutdownGameProcessSelectionUI();formationoverlay::worker.shutdown();renderupgrade::shutdown();worldrender::worker.shutdown();sidebaroverlay::worker.shutdown();formationhost::shutdown();specialoverlayhost::shutdown();watchhost::shutdown();watchwindows::destroy();minimap::destroy();destroyAircraftButton();destroyConstruction();KillTimer(w,AutoSaveTimer);KillTimer(w,BridgeCloseTimer);
 #if defined(RA2_UNIFIED) && defined(RA2_CONSOLE_WEBVIEW2)
  if(!consoleClosePrepared)
 #endif

@@ -10,6 +10,8 @@ static bool formationModal=false,formationHolding=false,formationButton=false;
 static uint32_t formationHoldingKey=0;
 static bool formationSuppressed[256]{};
 static uint32_t formationAltAt=0,formationEpoch=0,formationLayoutTick=0;
+static HWND formationAnchorWindow{};
+static MSG formationPendingMove{};
 static int formationStartX=0,formationStartY=0,formationLastX=0,formationLastY=0,formationPixelX=0,formationPixelY=0;
 static bool formationDirected=false,formationHoldConsumed=false,formationFeedback=false;
 static UINT formationButtonUp=WM_RBUTTONUP;
@@ -37,8 +39,8 @@ static FormationJob formationJobs[formation::Maximum];static int formationJobCur
 static bool formationOwns(uint32_t id){for(int n=0;n<formationJobCount;++n)if(formationJobs[n].unit.id==id&&formationJobs[n].unit.token==manualVersions.get(id))return true;return false;}
 static void formationPublish(){if(!sh)return;formationView.tick=sampleClock(sh);formationView.match=match;++formationView.revision;
  InterlockedIncrement(&sh->formationSeq);MemoryBarrier();sh->formationPreview=formationView;MemoryBarrier();InterlockedIncrement(&sh->formationSeq);sh->formationJobs=formationJobCount;notifyHost();}
-static void formationCancel(){if(formationQuick)formationButton=false;formationEndQuick();formationView.active=formationView.dragging=0;formationView.count=0;formationModal=formationHolding=false;formationHoldingKey=0;formationPublish();}
-static void resetFormation(){formationReleaseWatch.clear();formationFollowReleaseWatch.clear();formationForget();formationEndQuick();formationQuickCaptured=false;formationQuickMouse=0;formationFeedback=false;formationView={};formationModal=formationHolding=formationButton=false;formationHoldingKey=0;formationAltAt=0;formationHoldConsumed=false;formationJobCount=formationJobCursor=0;memset(formationSuppressed,0,sizeof formationSuppressed);if(sh){sh->formationJobs=0;formationPublish();}}
+static void formationCancel(){if(formationQuick)formationButton=false;formationEndQuick();formationAnchorWindow={};formationPendingMove={};formationView.active=formationView.dragging=0;formationView.count=0;formationModal=formationHolding=false;formationHoldingKey=0;formationPublish();}
+static void resetFormation(){formationReleaseWatch.clear();formationFollowReleaseWatch.clear();formationForget();formationEndQuick();formationAnchorWindow={};formationPendingMove={};formationQuickCaptured=false;formationQuickMouse=0;formationFeedback=false;formationView={};formationModal=formationHolding=formationButton=false;formationHoldingKey=0;formationAltAt=0;formationHoldConsumed=false;formationJobCount=formationJobCursor=0;memset(formationSuppressed,0,sizeof formationSuppressed);if(sh){sh->formationJobs=0;formationPublish();}}
 static bool formationContext(bool preview=false){
  // A held gesture gets bounded scheduling slack when the Host briefly lags.
  // Admission remains strict; current House/session/focus are checked below.
@@ -89,7 +91,9 @@ static bool formationPoint(MSG*msg,int&x,int&y,int&px,int&py,bool*ground=nullptr
  RECT r{};if(!GetClientRect(msg->hwnd,&r)||r.right<=0||r.bottom<=0)return false;uint32_t tactical=get<uint32_t>(0x887324);if(!tactical)return false;
  pointerinput::Intent point{};point.width=get<int>(0x8A00A4);point.height=get<int>(0x8A00A8);point.cameraX=get<int>(tactical+0xB0);point.cameraY=get<int>(tactical+0xB4);point.operation=pointerinput::AirWaypoint;
  px=point.x=int(int64_t(short(LOWORD(msg->lParam)))*point.width/r.right);py=point.y=int(int64_t(short(HIWORD(msg->lParam)))*point.height/r.bottom);
- uint32_t c=pointerCell,t=pointerTarget,id=pointerTargetID;int z=pointerGroundZ;bool ok=pointerLocation(point);if(ground)*ground=ok&&!pointerTarget&&!get<bool>(0x87F7E8+0x11B3);if(hover)*hover=ok?pointerTarget:0;if(ok){x=int(pointerCell%1000)*256+128;y=int(pointerCell/1000)*256+128;if(groundZ)*groundZ=pointerGroundZ;}
+ // The coordinate and hovered identity can be checked live, even before
+ // the active gesture has requested a world roster. Commit checks its actors.
+ uint32_t c=pointerCell,t=pointerTarget,id=pointerTargetID;int z=pointerGroundZ;bool ok=pointerLocation(point,nullptr,false);if(ground)*ground=ok&&!pointerTarget&&!get<bool>(0x87F7E8+0x11B3);if(hover)*hover=ok?pointerTarget:0;if(ok){x=int(pointerCell%1000)*256+128;y=int(pointerCell/1000)*256+128;if(groundZ)*groundZ=pointerGroundZ;}
  pointerCell=c;pointerTarget=t;pointerTargetID=id;pointerGroundZ=z;return ok;
 }
 static bool formationCell(int x,int y){
@@ -133,7 +137,35 @@ static void formationLayout(int x,int y,int px,int py){
  }
  formation::assign(formationView.units,count,formationView.slots);formationLastX=x;formationLastY=y;formationPixelX=px;formationPixelY=py;formationPublish();
 }
-static void formationAtCursor(MSG*msg){POINT pt{};if(!GetCursorPos(&pt)||!ScreenToClient(msg->hwnd,&pt))return;MSG pointer=*msg;pointer.lParam=MAKELPARAM(short(pt.x),short(pt.y));int x,y,px,py;if(!formationPoint(&pointer,x,y,px,py))return;formationView.ax=x;formationView.ay=y;formationStartX=px;formationStartY=py;formationLayout(x,y,px,py);}
+static void formationAnchor(int x,int y,int px,int py){
+ formationAnchorWindow={};formationView.ax=x;formationView.ay=y;
+ formationStartX=px;formationStartY=py;formationLayout(x,y,px,py);
+}
+static bool formationAtCursor(HWND window){
+ if(!window||!formationView.count)return false;
+ POINT pt{};if(!GetCursorPos(&pt)||!ScreenToClient(window,&pt))return false;
+ MSG pointer{};pointer.hwnd=window;pointer.lParam=MAKELPARAM(short(pt.x),short(pt.y));
+ int x,y,px,py;if(!formationPoint(&pointer,x,y,px,py))return false;
+ formationAnchor(x,y,px,py);return true;
+}
+static void formationBegin(HWND window){
+ formationPendingMove={};formationAnchorWindow=window;formationSelect();
+ if(!formationAtCursor(window)){formationLayoutTick=sampleClock(sh);formationPublish();}
+}
+static bool formationMove(MSG*msg){
+ int x,y,px,py;if(!formationPoint(msg,x,y,px,py))return false;
+ if(!formationButton){
+  const bool same=formationSelectionMatchesPreview();
+  if(same&&!formationAnchorWindow&&x==formationView.ax&&y==formationView.ay)return true;
+  if(!same)formationSelect();
+  if(formationView.count)formationAnchor(x,y,px,py);
+  return true;
+ }
+ if(!formationSelectionMatchesPreview()){formationCancel();return true;}
+ if(!formationView.dragging&&std::hypot(double(px-formationStartX),double(py-formationStartY))<8)return true;
+ if(formationView.dragging&&std::hypot(double(px-formationPixelX),double(py-formationPixelY))<2)return true;
+ formationView.dragging=1;formationLayout(x,y,px,py);return true;
+}
 static void formationCommit(bool remember=true,bool feedback=true){
  if(!nativeDependencyReady(0x578080)){formationCancel();return;}
  formationFeedback=feedback;formationFollow={};if(remember){formationMemory={};formationMemory.ax=formationView.ax;formationMemory.ay=formationView.ay;formationMemory.facing=formationView.facing;formationMemory.directed=formationDirected;formationMemory.quick=formationQuick;}
@@ -153,7 +185,7 @@ static void formationCommit(bool remember=true,bool feedback=true){
   if(remember){int at=formationMemory.count++;formationMemory.units[at]=u;formationMemory.offsets[at]=goal;formationMemory.offsets[at].x-=formationView.ax;formationMemory.offsets[at].y-=formationView.ay;}
  }
  if(remember&&!formationSameSelection())formationForget();
- formationEndQuick();formationView.active=formationView.dragging=0;formationHoldConsumed=formationHolding;formationModal=formationHolding=false;formationHoldingKey=0;formationAltAt=0;sh->formationConsumedUntil=inputownership::afterGesture(sampleClock(sh));formationPublish();
+ formationEndQuick();formationAnchorWindow={};formationPendingMove={};formationView.active=formationView.dragging=0;formationHoldConsumed=formationHolding;formationModal=formationHolding=false;formationHoldingKey=0;formationAltAt=0;sh->formationConsumedUntil=inputownership::afterGesture(sampleClock(sh));formationPublish();
 }
 static void formationWatchNative(MSG*msg){
  if(!formationMemory.count)return;
@@ -201,7 +233,7 @@ static void formationContinue(DWORD now){
  }
  formationCommit(false,false);
 }
-static bool formationSwitch(uint32_t key){if(formationQuick)return false;key=formation::shapeKey(key);bool found=false;for(auto k:formationPolicy.keys)found|=key&&formation::shapeKey(k)==key;if(!found)return false;formationView.shape=formation::cycle(formationView.shape,key,formationPolicy.keys);if(formationView.count)formationLayout(formationLastX,formationLastY,formationPixelX,formationPixelY);return true;}
+static bool formationSwitch(uint32_t key){if(formationQuick)return false;key=formation::shapeKey(key);bool found=false;for(auto k:formationPolicy.keys)found|=key&&formation::shapeKey(k)==key;if(!found)return false;formationView.shape=formation::cycle(formationView.shape,key,formationPolicy.keys);if(formationView.count&&!formationAnchorWindow)formationLayout(formationLastX,formationLastY,formationPixelX,formationPixelY);return true;}
 // Modifier prefixes are part of an active hold, not just its entry chord.
 // Once a mouse gesture owns the preview, its release still commits the last
 // published layout even if the keyboard authorization was released first.
@@ -252,8 +284,8 @@ static bool formationMessage(MSG*msg){
  if(down){bool repeated=(msg->lParam&(1u<<30))!=0;
   uint32_t mods=((GetKeyState(VK_SHIFT)&0x8000)?1:0)|((GetKeyState(VK_CONTROL)&0x8000)?2:0)|((GetKeyState(VK_MENU)&0x8000)?4:0);
   uint32_t chord=key|(mods<<8);if(key==VK_MENU)chord&=~(4u<<8);if(key==VK_SHIFT)chord&=~(1u<<8);if(key==VK_CONTROL)chord&=~(2u<<8);
-  if(key==VK_MENU&&!repeated){formationEndQuick();uint32_t now=sampleClock(sh);if(formationAltAt&&DWORD(now-formationAltAt)<=350){formationModal=true;formationView.active=1;formationSelect();formationAtCursor(msg);formationAltAt=0;formationSuppressed[key]=true;formationPublish();return swallow();}else formationAltAt=now;}
-  if(formationPolicy.hold&&chord==keygesture::physical(formationPolicy.hold)&&runtimeKeys.qualifies(uint16_t(formationPolicy.hold))&&(!repeated||formationHolding)){if(formationHoldConsumed)return swallow();formationEndQuick();formationHolding=true;formationHoldingKey=formationPolicy.hold;formationView.active=1;formationSuppressed[key]=true;if(!repeated&&!formationButton){formationSelect();formationAtCursor(msg);}formationPublish();return swallow();}
+  if(key==VK_MENU&&!repeated){formationEndQuick();uint32_t now=sampleClock(sh);if(formationAltAt&&DWORD(now-formationAltAt)<=350){formationModal=true;formationView.active=1;formationBegin(msg->hwnd);formationAltAt=0;formationSuppressed[key]=true;return swallow();}else formationAltAt=now;}
+  if(formationPolicy.hold&&chord==keygesture::physical(formationPolicy.hold)&&runtimeKeys.qualifies(uint16_t(formationPolicy.hold))&&(!repeated||formationHolding)){if(formationHoldConsumed)return swallow();formationEndQuick();formationHolding=true;formationHoldingKey=formationPolicy.hold;formationView.active=1;formationSuppressed[key]=true;if(!repeated&&!formationButton)formationBegin(msg->hwnd);return swallow();}
   if(formationView.active&&key==VK_ESCAPE){formationCancel();formationSuppressed[key]=true;return swallow();}
   // Ignore the mode's hold modifier while interpreting a shape binding.
   if(formationView.active){uint32_t shapeChord=chord;uint32_t hold=formationPolicy.hold&255;if(formationHolding){if(hold==VK_MENU)shapeChord&=~(4u<<8);if(hold==VK_CONTROL)shapeChord&=~(2u<<8);if(hold==VK_SHIFT)shapeChord&=~(1u<<8);}
@@ -275,24 +307,21 @@ static bool formationMessage(MSG*msg){
   }return swallow();
  }
  if(msg->message==(formationPolicy.mouse==1?WM_LBUTTONDOWN:WM_RBUTTONDOWN)){int x,y,px,py;if(!formationPoint(msg,x,y,px,py))return false;
+  if(formationAnchorWindow&&!formationView.count)formationSelect();
   if(!formationSelectionMatchesPreview()){formationCancel();return swallow();}
+  if(formationAnchorWindow){formationAnchor(x,y,px,py);if(!formationView.active)return swallow();}
+  formationPendingMove={};
   formationButton=true;formationReleaseWatch.clear();formationButtonUp=formationPolicy.mouse==1?WM_LBUTTONUP:WM_RBUTTONUP;formationStartX=formationPixelX=px;formationStartY=formationPixelY=py;
   sh->formationConsumedUntil=inputownership::afterGesture(sampleClock(sh));return swallow();
  }
- if(msg->message==WM_MOUSEMOVE){if(DWORD(sampleClock(sh)-formationLayoutTick)<16)return formationButton?swallow():false;int x,y,px,py;if(formationPoint(msg,x,y,px,py)){
-   if(formationButton){
-    if(!formationSelectionMatchesPreview()){formationCancel();return swallow();}
-    if(!formationView.dragging&&std::hypot(double(px-formationStartX),double(py-formationStartY))<8)return swallow();
-    if(formationView.dragging&&std::hypot(double(px-formationPixelX),double(py-formationPixelY))<2)return swallow();
-    formationView.dragging=1;
-   }else{
-    const bool same=formationSelectionMatchesPreview();
-    if(same&&x==formationView.ax&&y==formationView.ay)return false;
-    if(!same)formationSelect();
-    formationView.ax=x;formationView.ay=y;formationStartX=px;formationStartY=py;
-   }
-   if(formationQuick&&formationView.dragging)formationQuickPath.push(x/256,y/256);formationLayout(x,y,px,py);
-  }if(formationButton)return swallow();}
+ if(msg->message==WM_MOUSEMOVE){
+  const DWORD now=sampleClock(sh);
+  formationPendingMove=*msg;
+  if(DWORD(now-formationLayoutTick)>=16){
+   if(formationMove(msg))formationPendingMove={};else formationLayoutTick=now;
+  }
+  if(formationButton)return swallow();
+ }
  return false;
 }
 static void formationTick(uint32_t house,int frame,DWORD now,bool indexedWorkReady=true){
@@ -313,6 +342,16 @@ static void formationTick(uint32_t house,int frame,DWORD now,bool indexedWorkRea
  formationRefreshHold();if(formationQuick&&!formationQuickAuthorized(true))formationCancel();
  if(formationQuick&&formationQuickPending&&DWORD(now-formationLayoutTick)>=16){
   if(formationSelectionMatchesPreview(false))formationQuickLayout(formationQuickX,formationQuickY,formationQuickPX,formationQuickPY);else formationCancel();
+ }
+ if(formationView.active&&!formationQuick&&DWORD(now-formationLayoutTick)>=16){
+  if(formationPendingMove.hwnd){
+   auto move=formationPendingMove;
+   if(formationMove(&move))formationPendingMove={};else formationLayoutTick=now;
+  }else if(formationAnchorWindow&&!formationButton){
+   formationLayoutTick=now;
+   if(!formationView.count)formationSelect();
+   formationAtCursor(formationAnchorWindow);
+  }
  }
  if(sh->formationKey!=sh->formationKeyAck){if(formationView.active)formationSwitch(sh->formationKeyCode);sh->formationKeyAck=sh->formationKey;}
  if(!indexedWorkReady||!simulationReady()||snap.chat)return;

@@ -5,6 +5,7 @@
 #include "../../external_reader/source/viewport_canvas.h"
 #include "../../external_reader/source/native_image_bank.h"
 #include <chrono>
+#include <iterator>
 #include <map>
 #include <tuple>
 #include <functional>
@@ -79,18 +80,26 @@ void update(const formation::Preview&next,const external::Projection&projection)
   auto found=models.find(key);if(found==models.end()){if(models.size()>=formation::Maximum&&!evictModel()){++missing;continue;}found=models.emplace(key,Cached{}).first;}auto&c=found->second;c.used=++useSerial;
   if(!c.ready&&room()&&(!c.attempted||int32_t(GetTickCount()-c.retry)>=0)){++work;decodeCursor=size_t(n)+1;if(!capture(u,c))c.art={};++revision;}
   if(!c.ready){++missing;continue;}
-  auto it=c.views.find(facing);if(it==c.views.end()){if(!room()){++missing;continue;}++work;decodeCursor=size_t(n)+1;std::shared_ptr<const external::voxel::Image>rendered;external::GameView game(read);
+  auto it=c.views.find(facing);if(it==c.views.end()&&room()){++work;decodeCursor=size_t(n)+1;std::shared_ptr<const external::voxel::Image>rendered;external::GameView game(read);
    external::visual::Pose pose;pose.body=pose.turret=uint8_t(external::visual::previewBody(facing));pose.frame=external::visual::previewFrame(game,u.type,u.kind,facing);
-   if(!shared(assets,c.art,pose,rendered,0)){++missing;continue;}
-   // Both SHP and VXL keep rendered headings; changing the drag direction
-   // never reopens archives or redecodes the source model.
-   // Keep up to all 32 headings; the shared pixel budget owns eviction.
-   if(!roomForImage(external::nativeimages::bytes(*rendered))){
-    // An oversized active pose remains drawable without a retained local entry.
-    visuals.push_back({x,y,rendered,external::lighting::object(read,u.type,std::get<1>(key),u.kind,s.x,s.y,s.z,sceneLight,&objectLights),{},n});continue;
-   }it=c.views.emplace(facing,std::move(rendered)).first;++revision;
+   if(shared(assets,c.art,pose,rendered,0)&&rendered&&!rendered->incomplete){
+    // Keep up to all 32 headings; the shared pixel budget owns eviction.
+    if(!roomForImage(external::nativeimages::bytes(*rendered))){
+     // An oversized active pose remains drawable without retaining it.
+     visuals.push_back({x,y,rendered,external::lighting::object(read,u.type,std::get<1>(key),u.kind,s.x,s.y,s.z,sceneLight,&objectLights),{},n});continue;
+    }
+    it=c.views.emplace(facing,std::move(rendered)).first;++revision;
+   }
   }
-  auto image=it->second;c.viewUsed[facing]=++useSerial;
+  if(it==c.views.end()){
+   if(c.views.empty()){++missing;continue;}
+   // A busy or incomplete pose can reuse the nearest finished heading for
+   // this same model. Its placement still comes from the current slots.
+   auto after=c.views.lower_bound(facing);if(after==c.views.end())after=c.views.begin();
+   auto before=std::prev(after==c.views.begin()?c.views.end():after);
+   it=((after->first-facing+32)&31)<=((facing-before->first+32)&31)?after:before;
+  }
+  auto image=it->second;c.viewUsed[it->first]=++useSerial;
    visuals.push_back({x,y,image,external::lighting::object(read,u.type,std::get<1>(key),u.kind,s.x,s.y,s.z,sceneLight,&objectLights),{},n});
  }
  std::sort(visuals.begin(),visuals.end(),[](const Visual&a,const Visual&b){if(a.y!=b.y)return a.y<b.y;if(a.x!=b.x)return a.x<b.x;return std::less<const external::voxel::Image*>{}(a.image.get(),b.image.get());});
@@ -115,7 +124,7 @@ void warmHeadings(unsigned limit=2){
    auto current=c.views.find(wantedFacing);
    if(current!=c.views.end()&&external::nativeimages::bytes(*current->second)>budget-used)continue;
    std::shared_ptr<const external::voxel::Image>image;++done;
-   if(shared(assets,c.art,pose,image,0)&&image&&external::nativeimages::bytes(*image)<=budget-used){
+   if(shared(assets,c.art,pose,image,0)&&image&&!image->incomplete&&external::nativeimages::bytes(*image)<=budget-used){
     c.views.emplace(facing,std::move(image));c.viewUsed[facing]=++useSerial;
    }
   }

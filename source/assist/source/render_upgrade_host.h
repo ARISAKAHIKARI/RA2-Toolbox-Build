@@ -286,7 +286,7 @@ static void update(POINT origin,const RECT&client,const external::display::State
  // explicitly validate monitor geometry instead of assuming a 4K monitor
  // makes a 2K client window magically 4K.
  const bool sceneRequested=renderUpgradeEnabled||selected.profile.revealUnits!=0;
- const bool requested=sceneRequested||unifiedOverlayEnabled||harvesterCounterEnabled||powerDeltaEnabled;
+ const bool requested=sceneRequested||unifiedOverlayEnabled||harvesterCounterEnabled||powerDeltaEnabled||formationhost::visible();
  const bool visible=requested&&enabled&&foregroundGame()&&!snap.chat&&pid&&game&&
   (!displayState.readable||displayState.visible());
  const uint32_t viewNow=GetTickCount(),match=displayMatch();
