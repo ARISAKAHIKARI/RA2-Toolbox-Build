@@ -11,6 +11,13 @@ int main(){
  assert(clickAction(false,false,false,true,false,false)==ClickAction::Ignore);
  assert(clickAction(false,false,false,true,true,true)==ClickAction::Ignore);
  assert(clickAction(false,false,false,false,true,false)==ClickAction::Ignore);
+ // The visual hint must derive from the same admission decision as the click.
+ assert(cursorDefinition(clickAction(true,true,false,false,false,false))==17);
+ assert(cursorDefinition(clickAction(false,false,false,true,true,false))==18);
+ assert(cursorDefinition(clickAction(false,false,true,false,true,false))==20);
+ assert(cursorDefinition(clickAction(false,false,true,false,false,false))==-1);
+ assert(cursorDefinition(clickAction(false,true,false,false,true,false))==-1);
+ assert(cursorDefinition(clickAction(false,false,false,true,true,true))==-1);
  Identity a{1,2,3,4,5,6,7,Kind::CarrierAircraft};
  Observation o{};o.identity=a;o.available=o.eligible=o.sessionAllowed=true;
  // A parent may leave a conflicting queued order while the current mission
