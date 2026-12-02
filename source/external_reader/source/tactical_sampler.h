@@ -310,12 +310,15 @@ public:
  const nativeviewportprojection::Transform&sampledViewport()const{return sampledViewport_;}
  void viewport(const nativeviewportprojection::Transform&t,bool ready=true){if(viewport_!=t||viewportReady_!=ready)sceneFrame_=-1;viewport_=t;viewportReady_=ready;}
  void productionReminders(uint32_t enabled,uint32_t&idle,uint32_t&paused)const{idle=paused=0;for(int i=0;i<6;++i){unsigned tab=i<4?i:3;if(!(enabled&(1u<<i))||(activeTabs_&(1u<<tab)))continue;if(idleLines_&(1u<<i))idle|=1u<<tab;if(pausedLines_&(1u<<i))paused|=1u<<tab;}}
- void reset(){owned_=publishedOwned_={};ownedNames_.clear();sceneOwned_=false;panel_=publishedPanel_={};catalogueDependencies_.clear();idleLines_=pausedLines_=activeTabs_=0;idleProductionMask=pausedProductionMask=idleAircraftTick=0;idleAircraftCount=aircraftTotal=0;aircraftSample_=publishedAircraft_=failedAircraftRefresh_={};aircraftChanged_=false;probe_={};catalogueHash_=0;catalogueAt_=0;catalogueReady_=false;house_=serial_=0;lastFrame_=-1;state_={};sceneFrame_=-1;sceneFlags_=selectionHash_=sceneAt_=0;flashCount=0;productionAt_=0;for(auto&f:factories_)f={};stopped_.clear();enemies_=publishedEnemies_={};specialEnemies_=publishedSpecialEnemies_={};collectGeneral_=collectSpecial_=sceneSpecialEnabled_=false;statuses_=publishedStatuses_={};statusOptions_=sceneStatusOptions_=0;sceneEnemies_=false;enemyNames_.clear();enemyOwnerCount_=0;}
+ void reset(){panelCurrent_=false;panelComplete_=enemyComplete_=ownedComplete_=statusComplete_=false;owned_=publishedOwned_={};ownedNames_.clear();sceneOwned_=false;panel_=publishedPanel_={};catalogueDependencies_.clear();idleLines_=pausedLines_=activeTabs_=0;idleProductionMask=pausedProductionMask=idleAircraftTick=0;idleAircraftCount=aircraftTotal=0;aircraftSample_=publishedAircraft_=failedAircraftRefresh_={};aircraftChanged_=false;probe_={};catalogueHash_=0;catalogueAt_=0;catalogueReady_=false;house_=serial_=0;lastFrame_=-1;state_={};sceneFrame_=-1;sceneFlags_=selectionHash_=sceneAt_=0;flashCount=0;productionAt_=0;for(auto&f:factories_)f={};stopped_.clear();enemies_=publishedEnemies_={};specialEnemies_=publishedSpecialEnemies_={};collectGeneral_=collectSpecial_=sceneSpecialEnabled_=false;statuses_=publishedStatuses_={};statusOptions_=sceneStatusOptions_=0;sceneEnemies_=false;enemyNames_.clear();enemyOwnerCount_=0;}
  void stopped(const std::vector<uint32_t>&ids){stopped_.clear();stopped_.insert(ids.begin(),ids.end());}
  const assist::Snapshot&state()const{return state_;}
  const unitpanel::Model&selectionPanel()const{return panel_;}
  bool selectionPanelCurrent()const{return panelCurrent_;}
- void unitPanelEnabled(bool on){if(on!=unitPanelEnabled_){unitPanelEnabled_=on;sceneFrame_=-1;panel_=publishedPanel_={};}}
+ bool enemyMarkersCurrent()const{return enemyComplete_;}
+ bool ownedMarkersCurrent()const{return ownedComplete_;}
+ bool unitStatusesCurrent()const{return statusComplete_;}
+ void unitPanelEnabled(bool on){if(on!=unitPanelEnabled_){panelCurrent_=false;unitPanelEnabled_=on;sceneFrame_=-1;panel_=publishedPanel_={};}}
  void worldEpoch(uint32_t epoch){if(epoch!=sharedMatch_){owned_=publishedOwned_={};ownedNames_.clear();sceneOwned_=false;catalogueDependencies_.clear();catalogueReady_=false;catalogueHash_=0;catalogueAt_=0;state_.typeCount=0;sceneFrame_=-1;productionAt_=0;clearAircraftCandidate();publishedAircraft_=failedAircraftRefresh_={};aircraftChanged_=false;}sharedMatch_=epoch;}
  // A derived aircraft publication is independent of tactical marker payload.
  void commitAircraftSample(){
@@ -324,7 +327,7 @@ public:
  void commitSample(){if(state_.status!=1||state_.renderStatus!=1)owned_.count=0;enemies::copyFrame(publishedOwned_,owned_);publishedPanel_=panel_;enemies::copyFrame(publishedEnemies_,enemies_);enemies::copyFrame(publishedSpecialEnemies_,specialEnemies_);publishedStatuses_=statuses_;
   publishedCameraX_=state_.cameraX;publishedCameraY_=state_.cameraY;commitAircraftSample();
  }
- void invalidateSample(const assist::Snapshot*stable=nullptr){panelCurrent_=false;enemies::copyFrame(owned_,publishedOwned_);panel_=publishedPanel_;sceneFrame_=-1;catalogueReady_=false;catalogueHash_=0;sceneAt_=0;productionAt_=0;for(auto&f:factories_)f={};enemyNames_.clear();enemyOwnerCount_=0;
+ void invalidateSample(const assist::Snapshot*stable=nullptr){panelCurrent_=false;enemyComplete_=ownedComplete_=statusComplete_=false;enemies::copyFrame(owned_,publishedOwned_);panel_=publishedPanel_;sceneFrame_=-1;catalogueReady_=false;catalogueHash_=0;sceneAt_=0;productionAt_=0;for(auto&f:factories_)f={};enemyNames_.clear();enemyOwnerCount_=0;
   if(stable){state_=*stable;enemies::copyFrame(enemies_,publishedEnemies_);enemies::copyFrame(specialEnemies_,publishedSpecialEnemies_);statuses_=publishedStatuses_;
    // The stable Snapshot may already have followed a newer camera. Restore
    // marker coordinates in that same basis, not their original capture camera.
@@ -443,7 +446,9 @@ public:
   }
   uint32_t panelCarrier=0; // captured in the existing world-object pass
   for(auto p:objects){int k=p?kind(p):-1;if(k<0||get<int>(p+0x6C)<=0||!get<uint8_t>(p+0x74)||get<uint8_t>(p+0x81)||!get<uint8_t>(p+0x90))continue;
-   uint32_t owner=get<uint32_t>(p+0x21C),t=type(p,k);bool local=owner==house,selected=local&&uiValue<uint8_t>(p+0x83);if(selected){
+   uint32_t owner=get<uint32_t>(p+0x21C),t=type(p,k);bool local=owner==house;uint8_t selectedFlag=0;
+   if(local&&!current(read_,p+0x83,&selectedFlag,1,0)){panelComplete_=false;}
+   const bool selected=local&&selectedFlag;if(selected){
     ++state_.selected;
     if(unitPanelEnabled_&&t>=0x10000)featureRead(panelComplete_,[&]{
      auto*g=panel_.selectedType(t,k);
