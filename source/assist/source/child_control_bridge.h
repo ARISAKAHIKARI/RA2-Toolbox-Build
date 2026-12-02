@@ -81,22 +81,65 @@ static void childControlTick(uint32_t house,int frame,bool ready){
  if(!childTasks.count)return;
  childTasks.service(frame,[&](int index,Lease& lease){
   Observation o{};o.sessionAllowed=true;o.network=eventdelivery::isMultiplayer(snap.session);o.available=true;
-  o.identity=childControlIdentity(house,lease.actor.id);o.eligible=o.identity.valid()&&live(o.identity.pointer);
+  // Read the current roster identity and status separately. A failed read
+  // is unknown, never proof of death or a successfully executed order.
+  const uint32_t p=worldObjects.byId(lease.actor.id);
+  uint32_t uid=0,owner=0,parent=0,parentID=0,parentOwner=0,vt=0,type=0;
+  int hp=0,parentHP=0;uint8_t onMap=0,limbo=0,alive=0,parentAlive=0;
+  const bool slave=lease.actor.kind==Kind::Slave;
+  if(!p){o.available=false;}
+  else if(p==lease.actor.pointer){
+   if(!readLiveWorld(p+0x10,&uid,4)||!readLiveWorld(p+0x21C,&owner,4)||
+      !readLiveWorld(p+0x6C,&hp,4)||!readLiveWorld(p+0x74,&onMap,1)||
+      !readLiveWorld(p+0x81,&limbo,1)||!readLiveWorld(p+0x90,&alive,1)||
+      !readLiveWorld(p,&vt,4)||!readLiveWorld(p+(slave?0x6C0:0x6C4),&type,4)||
+      !readLiveWorld(p+(slave?0x2DC:0x2D4),&parent,4))o.available=false;
+   else if(uid==lease.actor.id&&owner==house&&hp>0&&alive&&
+           vt==(slave?0x7EB058u:0x7E22A4u)&&parent==lease.actor.parent&&
+           worldObjects.byId(lease.actor.parentId)==parent&&type>=0x10000){
+    char name[24]{};uint8_t spawned=0;
+    if(!readLiveWorld(parent+0x10,&parentID,4)||!readLiveWorld(parent+0x21C,&parentOwner,4)||
+       !readLiveWorld(parent+0x6C,&parentHP,4)||!readLiveWorld(parent+0x90,&parentAlive,1)||
+       !readLiveWorld(type+0x24,name,23)||(!slave&&!readLiveWorld(type+0xD54,&spawned,1)))o.available=false;
+    else if(parentID==lease.actor.parentId&&parentOwner==house&&parentHP>0&&parentAlive&&
+       (slave?!strcmp(name,"SLAV"):spawned&&!strcmp(name,lease.actor.kind==Kind::CarrierAircraft?"HORNET":"ASW"))){
+     o.identity=lease.actor;o.identity.manual=manualVersions.get(uid);
+     o.temporarilyInactive=!onMap||limbo;o.eligible=!o.temporarilyInactive;
+    }
+   }
+  }
   uint32_t target=0;
-  if(o.eligible){
-   const uint32_t p=o.identity.pointer;
-   o.hasAmmo=o.identity.kind==Kind::Slave||get<int>(p+0x2FC)!=0;
-   const int mission=get<int>(p+0xAC),queued=get<int>(p+0xB4);
-   if(lease.intent==Intent::Attack){
-    target=worldByID(lease.target);
-    o.targetValid=target&&target==lease.targetPointer&&live(target)&&nativeEnemy(target,house);
-    o.matching=(mission==1||queued==1)&&get<uint32_t>(p+0x2B4)==target;
+  if(o.available&&o.eligible){
+   int mission=-1,queued=-1;
+   if(!readLiveWorld(p+0xAC,&mission,4)||!readLiveWorld(p+0xB4,&queued,4))o.available=false;
+   else if(lease.intent==Intent::Attack){
+    int ammo=0,maximum=0;uint32_t currentTarget=0;
+    if(!readLiveWorld(p+0x2B4,&currentTarget,4)||
+       (!slave&&(!readLiveWorld(p+0x2FC,&ammo,4)||!readLiveWorld(type+0x684,&maximum,4))))o.available=false;
+    else {
+     o.hasAmmo=slave||maximum<0||ammo>0;
+     target=worldObjects.byId(lease.target);
+     o.targetValid=target&&target==lease.targetPointer;
+     if(o.targetValid){
+      uint32_t targetID=0;int targetHP=0;uint8_t targetAlive=0,targetMap=0,targetLimbo=0;
+      if(!readLiveWorld(target+0x10,&targetID,4)||!readLiveWorld(target+0x6C,&targetHP,4)||
+         !readLiveWorld(target+0x90,&targetAlive,1)||!readLiveWorld(target+0x74,&targetMap,1)||
+         !readLiveWorld(target+0x81,&targetLimbo,1))o.available=false;
+      else o.targetValid=targetID==lease.target&&targetHP>0&&targetAlive&&targetMap&&!targetLimbo&&nativeEnemy(target,house);
+     }
+     o.matching=missionMatches(mission,queued,1,currentTarget==target&&target);
+     o.pending=missionPending(mission,queued,1,currentTarget==target&&target);
+    }
    }else{
     const int x=int(lease.target%1000),y=int(lease.target/1000);
     const uint32_t cell=readMapCell(x,y);
-    o.targetValid=cell!=0;
-    o.matching=(mission==2||queued==2)&&get<uint32_t>(p+0x5A4)==cell;
-    o.arrived=get<int>(p+0x9C)/256==x&&get<int>(p+0xA0)/256==y;
+    uint32_t dest=0;int32_t xy[2]{};
+    if(!cell||!readLiveWorld(p+0x5A4,&dest,4)||!readLiveWorld(p+0x9C,xy,sizeof xy))o.available=false;
+    else{
+     o.matching=missionMatches(mission,queued,2,dest==cell);
+     o.pending=missionPending(mission,queued,2,dest==cell);
+     o.arrived=xy[0]/256==x&&xy[1]/256==y;
+    }
    }
   }
   const bool previouslyMatched=lease.matchedSinceSend;
