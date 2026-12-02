@@ -149,6 +149,20 @@ int main(){
   assert(docked.observe(v,10000)==Decision::Wait);
   v.identity.manual++;assert(docked.observe(v,10001)==Decision::Release&&docked.reason==ReleaseReason::Manual);
  }
+ // Target absence is distinct from actor rearm. Unknown never sends;
+ // positively observed destruction retires even a docked aircraft's task.
+ {
+  Lease task;Observation v{};v.identity=a;v.available=v.eligible=v.sessionAllowed=true;
+  assert(task.begin(a,Intent::Attack,42,0x1234,100));
+  assert(task.observe(v,100)==Decision::Submit);task.submitted(100);
+  v.targetAvailable=false;
+  assert(task.observe(v,101)==Decision::Wait&&task.lastProgressFrame==100);
+  v.hasAmmo=false;assert(task.observe(v,102)==Decision::Wait&&task.lastProgressFrame==102);
+  v.hasAmmo=true;assert(task.observe(v,103)==Decision::Wait);
+  v.targetAvailable=true;assert(task.observe(v,104)==Decision::Submit);task.submitted(104);
+  v.temporarilyInactive=true;v.eligible=false;v.targetValid=false;
+  assert(task.observe(v,105)==Decision::Release&&task.reason==ReleaseReason::Target);
+ }
  // A verified attack remains valid across repeated successful sorties and
  // past both original cumulative limits; an unobserved retry storm still ends.
  {
@@ -202,5 +216,12 @@ int main(){
  assert(tasks.slots[0].intent==Intent::Attack);
  tasks.release(0);assert(tasks.count==Capacity-1);tasks.release(0);assert(tasks.count==Capacity-1);
  tasks.clear();assert(!tasks.count&&tasks.attemptFrame==-1);
+ // Runtime may wake several times within one logic frame. No-send work
+ // must not repeatedly read the same cohort before the frame advances.
+ assert(tasks.begin(a,Intent::Attack,42,0x1234,900));
+ int observed=0;auto idleVisit=[&](int,Lease&){++observed;return false;};
+ for(int n=0;n<10;++n)tasks.service(900,idleVisit);
+ assert(observed==1&&tasks.visited==Capacity);
+ tasks.service(901,idleVisit);assert(observed==2);
 }
 
