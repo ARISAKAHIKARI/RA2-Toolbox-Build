@@ -2062,6 +2062,18 @@ static void logCommandReceipts(const Snapshot& s){
  for(uint32_t j=0;j<available;++j){
   const auto& e=s.recentReceipts[(lastReceiptWrite+j)%RecentReceiptCapacity];
   if(!e.serial||e.match!=s.match)continue;
+  if(e.flags>=0x60&&e.flags<=0x6f){
+   const wchar_t* stage=L"unknown";
+   switch(e.flags){case 0x60:stage=L"registered";break;case 0x61:stage=L"manual-pause";break;
+   case 0x62:stage=L"read-unavailable";break;case 0x63:stage=L"route-or-actor-block";break;
+   case 0x64:stage=L"mission-block";break;case 0x65:stage=L"registration-rejected";break;
+   case 0x66:stage=L"tracked";break;case 0x67:stage=L"mode-disabled";break;
+   case 0x68:stage=L"planner-step";break;case 0x69:stage=L"order-accepted";break;
+   case 0x6a:stage=L"order-rejected";break;case 0x6b:stage=L"order-deferred";break;}
+   critical(L"magnetron-task frame="+std::to_wstring(e.queuedAt)+L" unit="+std::to_wstring(e.unit)+
+    L" stage="+stage+L" stance="+std::to_wstring(int(e.phase)-2)+L" mode="+std::to_wstring(int(e.owner)-2)+
+    L" detail="+std::to_wstring(e.observedAt)+L" target="+std::to_wstring(e.target));continue;
+  }
   if((e.flags>=0x70&&e.flags<=0x7c)||(e.flags>=0x81&&e.flags<=0x88)){
    const wchar_t* stage=L"released";
    switch(e.flags){
