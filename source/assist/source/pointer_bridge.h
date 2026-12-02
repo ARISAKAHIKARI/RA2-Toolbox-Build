@@ -174,7 +174,10 @@ static void pointerTick(bool candidateEntry=false){
       ((i.bindings&pointerinput::RightClick)||((i.bindings&pointerinput::LeftClick)&&
        !(i.bindings&(pointerinput::NativeForced|pointerinput::Shift))&&childSelectionHas(i.sources[n].id,p)));
      if(!cooperativeSingleInput(i.bindings)&&!childObserver)cancelNative(p,i.operation!=pointerinput::C4Test&&!(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::RightClick)));
-     if(i.operation==pointerinput::FollowNative&&!childObserver)observeNativeOreIntent(p,pointerTarget,pointerCell,i.bindings);
+     if(i.operation==pointerinput::FollowNative&&!childObserver){
+      observeNativeOreIntent(p,pointerTarget,pointerCell,i.bindings);
+      if((i.bindings&pointerinput::LeftClick)&&!(i.bindings&pointerinput::Shift)&&pointerTarget&&continueManualInfiniteAttack(p,pointerTarget,lastHouse))planningFrame=-1;
+     }
     }pointerTokens[n]=manualVersions.get(i.sources[n].id);}
    else if(pointerBatchTickets[n]){actorLeaseArbiter.release(match,i.sources[n].id,pointerBatchTickets[n]);pointerBatchTickets[n]=0;}
   }
