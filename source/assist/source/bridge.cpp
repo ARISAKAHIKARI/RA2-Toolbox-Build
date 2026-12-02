@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <utility>
 #include "protocol.h"
+#include "tech_enhancement.h"
 #include "unit_mode_policy.h"
 #include "feature_diagnostics.h"
 #include "command_intent.h"
@@ -1354,8 +1355,16 @@ static bool scanTypes(bool direct=false,const std::array<std::vector<external::c
     level=get<int>(type+0x634);insignificantRaw=get<bool>(type+0x232);
     spawned=get<bool>(type+0xD54);owners=get<uint32_t>(type+0x6CC);
    }
-   const bool insignificant=insignificantRaw&&!techEnhancementCatalogueIncludesInsignificant(type,arrays[k],i,level);
-   if(!validType(techEnhancementCatalogueLevel(type,level),insignificant,spawned!=0,owners))continue;
+   const bool missileCandidate=spawned&&k==0&&sh&&(sh->techEnhance&techenhancement::AirportMissileExperiment);
+   const bool enhancementType=(insignificantRaw||missileCandidate)&&techEnhancementCatalogueIncludesInsignificant(type,arrays[k],i,level);
+   const bool insignificant=insignificantRaw&&!enhancementType;
+   bool includeMissile=false;
+   if(missileCandidate&&enhancementType){
+    int session=-1;char id[24]{};uint8_t missile=0;
+    includeMissile=read(0xA8B238,&session,4)&&techenhancement::airportExperiment(sh->techEnhance,session)&&
+     read(type+0x24,id,23)&&techenhancement::airportMissileID(id)&&read(type+0xD68,&missile,1)&&missile;
+   }
+   if(!validType(techEnhancementCatalogueLevel(type,level),insignificant,spawned!=0&&!includeMissile,owners))continue;
    Type& out=next.types[count];out={};
    if(probe){
     memcpy(out.id,probe->id,23);
@@ -2438,6 +2447,14 @@ static void tick(){
  }
  commandDormant=false;
  techEnhancementTick(now);techEnhanceParametersTick(house,now);mapVisibilityParametersTick(house);
+ // The experiment flag is not part of the native Type hash. Invalidate the
+ // projection on either edge even if actual TechLevel is unchanged.
+ static bool airportExperimentPreviously=false;
+ const bool airportExperimentNow=techenhancement::airportExperiment(sh->techEnhance,sessionMode);
+ if(airportExperimentPreviously!=airportExperimentNow){
+  airportExperimentPreviously=airportExperimentNow;requestTypeCatalogue();
+  if(snap.techOpen)requestTechRefresh();
+ }
  const bool catalogueDue=newMatch||!worldFrameCatalogueProbeAt||DWORD(now-worldFrameCatalogueProbeAt)>=DWORD(catalogueReady?500:100);
  // Type metadata is acquired independently of the tactical graph. The game
  // thread applies its current production rules to the sealed observation.
