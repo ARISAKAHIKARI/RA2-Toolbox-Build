@@ -1,6 +1,13 @@
 #pragma once
 #include <stdint.h>
 namespace unitmodes {
+inline bool passiveMagnetronMission(int mission){
+ // None, Sleep, Guard, Sticky, Area Guard and Stop.
+ return mission==-1||mission==0||mission==5||mission==6||mission==11||mission==13;
+}
+inline bool idleMagnetronMissions(int mission,int queued){
+ return passiveMagnetronMission(mission)&&passiveMagnetronMission(queued);
+}
 // YRpp Mission enumeration; Vera20k mega_mission.rs confirms that retained
 // AttackMove=29 normally executes as current Move or Attack, not current 29.
 // Only a verified committed loop is patrol evidence. A token pointer alone

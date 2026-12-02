@@ -63,12 +63,21 @@ static bool runtimeDirectActions=false;
 #include "tactical_frame_read.h"
 #undef ASSIST_FIXTURE_ROSTER_READER
 #include "bomb_board_bridge.h"
-static bool airMessage(UINT m,unsigned vk=0,int x=100,int y=100){MSG msg;msg.message=m;msg.wParam=vk;msg.lParam=MAKELPARAM(x,y);return directair::message(&msg);}
+static unsigned nativeExits=0;
+static bool airMessage(UINT m,unsigned vk=0,int x=100,int y=100){
+ MSG msg;msg.message=m;msg.wParam=vk;msg.lParam=MAKELPARAM(x,y);
+ if(!directair::forwardPlanningRelease(&msg)&&directair::message(&msg))return true;
+ check(msg.message==m&&msg.wParam==vk&&msg.lParam==MAKELPARAM(x,y));
+ if((m==WM_KEYUP||m==WM_SYSKEYUP)&&get<bool>(0xAC4CF4)){
+  put(0xAC4CF4,false);++nativeExits;
+ }
+ return false;
+}
 static void keyTable(){
  put(0x87F680,0x200000u);put(0x87F684,1u);put(0x87F688,1u);put(0x200000,uint32_t('Z'));put(0x200004,0x210000u);put(0x210000,0x220000u);put(0x220004,0x600000u);
  const uint8_t getName[]={0xB8,0,0,0x90,0,0xC3};std::memcpy(memory.data()+0x600000,getName,6);std::memcpy(memory.data()+0x900000,"PlanningMode",13);
 }
-static void airBegin(){begin();directair::reset();directair::planning={};beforeSubmit=nullptr;events.clear();posted=0;queueRoom=256;sh->moFeatures=0;sh->flags=NativeAirWaypoints;kinds.clear();kinds[actors[0]]=0;put<uint32_t>(actors[0],0x7E22A4);put<uint8_t>(actors[0]+0x74,1);put<uint8_t>(actors[0]+0x90,1);held['Z']=true;keyTable();put(0x7E22A4+0x70,0x600000u);put(0x7E22A4+0x74,0x600000u);fixtureWaypointAction=5;fixtureAirHover=0;put(0x87F7E8+0x11B3,true);}
+static void airBegin(){begin();directair::reset();directair::planning={};beforeSubmit=nullptr;events.clear();posted=0;nativeExits=0;queueRoom=256;sh->moFeatures=0;sh->flags=NativeAirWaypoints;kinds.clear();kinds[actors[0]]=0;put<uint32_t>(actors[0],0x7E22A4);put<uint8_t>(actors[0]+0x74,1);put<uint8_t>(actors[0]+0x90,1);held['Z']=true;keyTable();put(0x7E22A4+0x70,0x600000u);put(0x7E22A4+0x74,0x600000u);fixtureWaypointAction=5;fixtureAirHover=0;put(0xAC4CF4,true);}
 static void airStep(bool indexed=true){++snap.frame;put(0xA8ED84,snap.frame);clockValue+=30;sh->heartbeat=clockValue;directair::tick(lastHouse,snap.frame,clockValue,indexed);}
 static uint32_t unit(unsigned id,int k,int x,int y){uint32_t p=0x10000+id*0x1000,t=0x500000+id*0x2000;actors.push_back(p);kinds[p]=k;put(p+0x10,id);put(p+0x21C,lastHouse);put(p+0x6C,100);put(p+0x6C4,t);put(p+0x9C,x*256);put(p+0xA0,y*256);if(k==2)put(t+0x5E0,1);return p;}
 static void bombBegin(){begin();bombboard::reset();directair::reset();directair::planning={};beforeSubmit=nullptr;kinds.clear();actors.clear();selected.clear();events.clear();commands.clear();illegal.clear();entryReservationIndex.invalidate();entryReservationCount=0;loadLedger.clear();queueRoom=256;SampleReadScope::available=true;runtimeDirectActions=false;sh->bombBoardEnabled=1;}
@@ -77,7 +86,7 @@ int main(){
  // If vanilla does not enter PlanningMode, the first held-key click captures
  // the independent editor. The
  // explicit commit is held until the two append events materialize in the graph.
- airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
+ airBegin();put(0xAC4CF4,false);put(0x87F7E8+0x11B3,true);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
  check(!airMessage(WM_KEYDOWN,'Z')&&!directAirPending());
  check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));
  airStep();check(events.size()==1&&events[0].appendWaypoint&&events[0].c==30030&&held['Z']);check(sh->airPreview.active&&sh->airPreview.count==1&&sh->airPreview.points[0].x==30*256+128);
@@ -86,12 +95,12 @@ int main(){
  check(events.size()==1&&directAirPending());
  check(airMessage(WM_LBUTTONDOWN,0,160,100)&&airMessage(WM_LBUTTONUP,0,160,100));
  airStep();check(events.size()==2&&events[1].appendWaypoint&&events[1].c==30032&&held['Z']);
- held['Z']=false;check(airMessage(WM_KEYUP,'Z'));
+ held['Z']=false;check(!airMessage(WM_KEYUP,'Z')&&nativeExits==0);
  airStep();airStep();check(events.size()==2&&posted==0&&!sh->airPreview.active&&sh->airEventReport.status==airevents::WaitingGraph);
  moRouteCount=2;for(int n=0;n<2;++n){moRoute[n].x=int(directair::orders[n].destination%1000);moRoute[n].y=int(directair::orders[n].destination/1000);}graph();
  airStep();airStep();check(events.size()==3&&events.back().eventKind==vanilla::EventType::PlanCommit&&!directAirPending()&&posted==0&&!sh->airPreview.active);
  // A modifier pressed after Z does not leak the click to the original UI.
- airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
+ airBegin();put(0xAC4CF4,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
  check(!airMessage(WM_KEYDOWN,'Z'));held[17]=true;
  check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));airStep();
  check(events.size()==1&&events[0].appendWaypoint&&events[0].mission==1&&events[0].b==30030&&events[0].tagB==11&&!events[0].c);
@@ -99,46 +108,54 @@ int main(){
  held[17]=false;check(airMessage(WM_LBUTTONDOWN,0,160,100)&&airMessage(WM_LBUTTONUP,0,160,100));check(directair::pointCount==1&&directAirPending());
  // First Z on a newer frame and with a brief Host pause still owns input.
  // Submission waits for strict readiness without reinterpreting the click.
- airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
+ airBegin();put(0xAC4CF4,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
  sh->heartbeat=clockValue-250;put(0xA8ED84,snap.frame+1);
  check(!airMessage(WM_KEYDOWN,'Z')&&!directAirPending());
  check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));check(directair::pointCount==1&&events.empty());
  directair::tick(lastHouse,snap.frame,clockValue);check(events.empty()&&directAirPending());
  airStep();check(events.size()==1&&events[0].mission==2);
  // Object attack retains its own target tag; a refused action preserves route.
- airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
+ airBegin();put(0xAC4CF4,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
  check(!airMessage(WM_KEYDOWN,'Z'));uint32_t victim=unit(901,2,30,30);fixtureAirHover=victim;
  check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));airStep();
  check(events.size()==1&&events[0].mission==1&&events[0].b==901&&events[0].tagB==0x34&&!events[0].c);
  fixtureWaypointAction=7;check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));check(directair::pointCount==1&&directAirPending());
  // Closing an existing path is a PlanConnect, never a third Move.
- airBegin();put(0x87F7E8+0x11B3,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
+ airBegin();put(0xAC4CF4,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
  check(!airMessage(WM_KEYDOWN,'Z'));check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));airStep();
  check(airMessage(WM_LBUTTONDOWN,0,160,100)&&airMessage(WM_LBUTTONUP,0,160,100));airStep();
  check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));check(directair::pointCount==2&&directair::loopStart==0);
  moRouteCount=2;for(int n=0;n<2;++n){moRoute[n].x=int(directair::orders[n].destination%1000);moRoute[n].y=int(directair::orders[n].destination/1000);}graph();
  airStep();airStep();check(events.size()==3&&events.back().eventKind==vanilla::EventType::PlanConnect);
- held['Z']=false;check(airMessage(WM_KEYUP,'Z'));graph(true);airStep();airStep();check(events.size()==4&&events.back().eventKind==vanilla::EventType::PlanCommit&&!directAirPending());
+ held['Z']=false;check(!airMessage(WM_KEYUP,'Z')&&nativeExits==0);graph(true);airStep();airStep();check(events.size()==4&&events.back().eventKind==vanilla::EventType::PlanCommit&&!directAirPending());
  // Native mode entry belongs to the game. Once the real editor is active,
  // each intercepted click appends a native node, no Host duplicate preview,
- // and one real key-up is replayed instead of a synthetic PlanCommit.
- airBegin();put(0x87F7E8+0x11B3,false);
+ // and the original key-up goes directly to the game once the queue is complete.
+ airBegin();put(0xAC4CF4,false);
  check(!airMessage(WM_KEYDOWN,'Z')&&!directAirPending());
- put(0x87F7E8+0x11B3,true); // original key handler's effect
+ put(0xAC4CF4,true);put(0x87F7E8+0x11B3,false); // original key handler's effect
  check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));airStep();
  check(events.size()==1&&events[0].appendWaypoint&&directair::planning.native&&!directair::localKey&&!sh->airPreview.active);
  check(airMessage(WM_LBUTTONDOWN,0,160,100)&&airMessage(WM_LBUTTONUP,0,160,100));airStep();
  check(events.size()==2&&events[1].appendWaypoint&&!sh->airPreview.active&&posted==0);
- held['Z']=false;check(airMessage(WM_KEYUP,'Z'));airStep();
- check(events.size()==2&&posted==1&&!directAirPending());
+ // The retrieved message is authoritative even if the key-state sample still says down.
+ check(!airMessage(WM_KEYUP,'Z')&&nativeExits==1&&!get<bool>(0xAC4CF4));held['Z']=false;airStep();
+ check(events.size()==2&&posted==0&&!directAirPending());
  // Losing the indexed roster after a click cannot strand a real release.
  airBegin();check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));airStep();
- held['Z']=false;check(airMessage(WM_KEYUP,'Z'));airStep(false);
- check(events.size()==1&&posted==1&&!directAirPending());
+ held['Z']=false;check(!airMessage(WM_KEYUP,'Z')&&nativeExits==1);airStep(false);
+ check(events.size()==1&&posted==0&&!directAirPending());
  // The key can be released before the mouse button. Do not append a late point.
  airBegin();check(airMessage(WM_LBUTTONDOWN));held['Z']=false;
- check(airMessage(WM_KEYUP,'Z')&&!airMessage(WM_LBUTTONUP));airStep(false);
- check(events.empty()&&posted==1&&!directAirPending());
+ check(!airMessage(WM_KEYUP,'Z')&&nativeExits==1&&!airMessage(WM_LBUTTONUP));airStep(false);
+ check(events.empty()&&posted==0&&!directAirPending());
+ // Activation after the first click transfers ownership back to the game.
+ airBegin();put(0xAC4CF4,false);put(actors[0]+0x514,0u);put(0xAC4C78+4,0u);put(0xAC4C78+8,0);put(0xAC4C78+16,0);
+ check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));airStep();
+ check(events.size()==1&&directair::localKey);
+ put(0xAC4CF4,true);
+ held['Z']=false;check(!airMessage(WM_KEYUP,'Z')&&nativeExits==1&&!get<bool>(0xAC4CF4));airStep();
+ check(events.size()==1&&posted==0&&!directAirPending());
  // Null, unmapped and freed selections must be rejected without raw pointer dereferences.
  airBegin();selected[0]=0;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
  airBegin();selected[0]=0xFFFFFFF0u;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
@@ -152,7 +169,7 @@ int main(){
   queueRoom=0;airStep();check(events.empty()&&posted==0&&directAirPending());queueRoom=256;
   airStep();check(events.size()==1&&events[0].appendWaypoint&&events[0].mission==2&&events[0].c==30030&&posted==0);
   airStep();check(events.size()==2&&events[1].appendWaypoint&&events[1].c==30032&&posted==1&&!directAirPending());
-  check(sh->airEventReport.status==airevents::Committed&&sh->airEventReport.points==2&&sh->airEventReport.accepted==2&&feedbacks==2);
+  check(sh->airEventReport.status==airevents::Released&&sh->airEventReport.points==2&&sh->airEventReport.accepted==2&&feedbacks==2);
   airStep();check(events.size()==2&&posted==1); // no synthetic Commit and no arrival resend
  }
  // Current selection capture must not wait for the indexed world roster.

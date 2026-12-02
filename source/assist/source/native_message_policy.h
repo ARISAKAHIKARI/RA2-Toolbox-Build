@@ -54,6 +54,7 @@ extern "C" int AssistFilterMessage(void* raw){
  }
  bool keyContext=sh&&!sh->stop&&!fault&&sh->foreground&&!get<bool>(0xA8BC60+25)&&DWORD(sampleClock(sh)-sh->heartbeat)<=150;
  recordRuntimeGesture(msg,keyContext,match,sampleClock(sh));
+ if(directair::forwardPlanningRelease(msg))return 0;
  // The ordinary native T remains available for a mixed/native selection.
  // Only a pure independent child selection owns this unmodified key pair.
  if(pair.key=='T'&&pair.down&&((pair.repeat&&pair.prior)||(keyContext&&childSelection.count&&childControlEnabled()&&

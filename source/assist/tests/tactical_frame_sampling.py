@@ -40,6 +40,7 @@ def production():
                       "static bool rawOreCompatible(", "static bool rawDockBusy(", "static bool rawDockLinked("):
         add(function(orders, signature))
     add('#include "raw_combat.h"')
+    add(function(source["native_orders_bridge.h"], "static bool enrollGlobalMagnetron("))
     add(function(source["bridge.cpp"], "static void indexWorld("))
     add(function(source["bridge.cpp"], "static bool refreshWorldIndex("))
     add(function(source["bridge.cpp"], "static void sweepActiveLeases("))

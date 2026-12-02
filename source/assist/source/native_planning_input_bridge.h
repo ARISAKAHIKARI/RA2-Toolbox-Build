@@ -4,7 +4,7 @@
 // sender after all append packets have queued; never invent a second commit.
 // Used by patrol and aircraft in the existing Runtime message boundary.
 struct NativePlanningInput {
- HWND window=nullptr;uint32_t epoch=0,house=0;bool active=false,native=false,draining=false;
+ HWND window=nullptr;uint32_t epoch=0,house=0,editorAddress=0x87F7E8+0x11B3;bool active=false,native=false,draining=false;
  nativekeys::Bindings bindings{};bool watched[256]{},primary[256]{};
  MSG releases[16]{};unsigned count=0,posted=0;
 int identity(){
@@ -30,11 +30,12 @@ bool watch(const uint8_t*keys,bool extraModifiers=false){
  }
  if(found)(*this).native=true;return found;
 }
-bool physicalHeld(){
+bool physicalHeld(unsigned releasing=0){
  uint8_t keys[256]{};sampleKeys(keys);
  // A prefix may be released before the primary key. Wait for the primary's
  // real release as well, so native UI receives its commit-producing edge.
- for(unsigned vk=8;vk<256;++vk)if((*this).primary[vk]&&keys[vk])return true;
+ for(unsigned n=0;n<(*this).count;++n)keys[unsigned((*this).releases[n].wParam)&255]=0;
+ for(unsigned vk=8;vk<256;++vk)if(vk!=releasing&&(*this).primary[vk]&&keys[vk])return true;
  return false;
 }
 bool replay(){
@@ -56,15 +57,16 @@ void reset(){
  if(!physicalHeld())replay();
  if((*this).posted==(*this).count)(*this)=NativePlanningInput{};
 }
-bool capture(MSG*msg,bool extraModifiers=false){
+bool capture(MSG*msg,bool extraModifiers=false,uint32_t editorAddress=0x87F7E8+0x11B3){
  reset();if((*this).active||!msg||!msg->hwnd||!IsWindow(msg->hwnd))return false;
  NativePlanningInput state{};state.window=msg->hwnd;state.epoch=match;state.house=lastHouse;state.active=true;
+ state.editorAddress=editorAddress;
  state.bindings=nativekeys::load([](uint32_t at,void*out,size_t n){return read(at,out,n);});(*this)=state;
  if(!sameContext()){(*this)=NativePlanningInput{};return false;}
  uint8_t keys[256]{};sampleKeys(keys);const bool held=watch(keys,extraModifiers);
  // A native editor with an unknown/released binding cannot be coordinated by
  // guessing a letter. A custom-only patrol does not depend on any native key.
- uint8_t editor=0;if(!read(0x87F7E8+0x11B3,&editor,1)||editor>1||(editor&&!held)){(*this)=NativePlanningInput{};return false;}
+ uint8_t editor=0;if(!read(editorAddress,&editor,1)||editor>1||(editor&&!held)){(*this)=NativePlanningInput{};return false;}
  return true;
 }
 void forgetRelease(unsigned vk){
@@ -82,7 +84,8 @@ bool message(MSG*msg,bool constructing){
   if(up)forgetRelease(vk);
   reset();return false;
  }
- if(!sameContext())return false;
+ if(msg->hwnd!=(*this).window||!sameContext())return false;
+ if(down)forgetRelease(vk);
  uint8_t keys[256]{};sampleKeys(keys);
  // A native planning key pressed during construction also needs coordination.
  // On a release, reconstruct only that key's pre-release state for matching.
@@ -100,7 +103,7 @@ bool message(MSG*msg,bool constructing){
 }
 bool finish(uint32_t house){
  if(!sameContext()||house!=(*this).house)return false;
- uint8_t editor=0;if(!read(0x87F7E8+0x11B3,&editor,1)||editor>1)return false;
+ uint8_t editor=0;if(!read((*this).editorAddress,&editor,1)||editor>1)return false;
  if(!(*this).native&&editor){
   uint8_t keys[256]{};sampleKeys(keys);if(!watch(keys))return false;
  }

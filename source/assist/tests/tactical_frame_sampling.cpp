@@ -3,6 +3,8 @@
 #include "protocol.h"
 #include "unit_mode_policy.h"
 #include "object_index.h"
+#include "external_planner.h"
+#include "native_magnetron_policy.h"
 #include "autoload.h"
 #include "ore_queue.h"
 #include "native_orders.h"
@@ -136,9 +138,17 @@ static bool featureObjectAllowed(featuretypes::Feature f,uint32_t p){return p&&f
 static bool stickyOwns(uint32_t){return false;}static bool formationOwns(uint32_t){return false;}static bool burstOwns(uint32_t){return false;}
 static bool minerDefensePending(){return false;}static bool minerDefenseMiner(uint32_t);static bool minerDefenseType(uint32_t,int){return false;}static bool minerDefenseOwns(uint32_t){return false;}static bool minerDefenseThreat(uint32_t,uint32_t,bool){return false;}
 static bool antiTheftBuilding(uint32_t,bool=false){return false;}static bool antiTheftThreat(uint32_t,uint32_t){return false;}
-struct NativeOrder {uint32_t id=0,cell=0,token=0,mode=0;bool global=false;uint32_t pointer=0;};
+struct NativeOrder {
+ uint32_t id=0,cell=0,token=0,mode=0;bool global=false;uint32_t p=0;
+ uint32_t nearest=0;int gx=0,gy=0;nativeorders::Progress progress;
+};
 static NativeOrder nativeOrders[128];static int nativeCount=0;
-static int orderIndex(uint32_t p){for(int n=0;n<nativeCount;++n)if(nativeOrders[n].pointer==p)return n;return -1;}
+static ObjectIndex advancedObjects,globalMagnetronPauseIndex;
+static int orderIndex(uint32_t p){for(int n=0;n<nativeCount;++n)if(nativeOrders[n].p==p)return n;return -1;}
+static bool effectiveGlobalMagnetron(uint32_t){return sh->magnetronGlobal!=0;}
+static bool nativeMagnetronPendingFor(uint32_t){return false;}
+static bool nativeRetainedAttackMove(uint32_t p){return get<int>(p+0x5C4)==29;}
+static bool nativePlannedPath(uint32_t p){return get<uint32_t>(p+0x514)>=0x10000;}
 static int dodgeCount=0,missileHoldCount=0,dodgeCancelled=0,dodgeObserved=0;
 static taskarbiter::LeaseArbiter<64> actorLeaseArbiter;
 static oreconfig::Config oreConfig{};static long oreConfigRevision=0;
@@ -748,6 +758,35 @@ static void testCapturedRosterIndex(){
        "next complete worker sample did not restore UID index");
  std::puts("PASS worker-owned native index: immutable UID handoff, stale serial fail-close and no live roster reads");
 }
+static void testIdleMagnetronAcquisition(){
+ reset();sh->magnetronGlobal=1;sh->flags=MagnetronInput;sh->computeApplied=compute::All;
+ const auto type=makeType(),victimType=makeType();
+ const auto magnet=object(type,2,20),victim=object(victimType,2,21,0x30000,1500,1000);
+ const auto weapon=makeWeapon(type,false,true);
+ set<bool>(weapon+0x15C,true);set<bool>(get<uint32_t>(weapon+0xAC)+0x15B,true);
+ set<int>(magnet+0xAC,0);set<int>(magnet+0xB4,5);
+ vectorAt(0xA8EC78,0x800000,{magnet,victim});seal();
+ runtimeDirectActions=true;
+ check(enrollGlobalMagnetron(magnet,lastHouse)&&nativeCount==1&&nativeOrders[0].progress.hold,
+       "idle magnetic unit needed a manual attack before enrollment");
+ check(publishPlanningWorld(lastHouse,snap.frame,clockNow)&&planningWorld.intentCount==1&&
+       planningWorld.intents[0].global,"idle magnetic enrollment did not reach the planner");
+ planner::Planner planner;
+ auto orders=planner.step(planningWorld,MagnetronInput,200,300,90);
+ check(orders.size()==1&&orders[0].unit==20&&orders[0].target==21&&orders[0].mission==1,
+       "idle magnetic task did not acquire its first enemy");
+ nativeCount=0;advancedObjects.clear();
+ for(int mission:{1,2,29}){
+  set<int>(magnet+0xB4,mission);
+  check(!enrollGlobalMagnetron(magnet,lastHouse),"idle enrollment overrode a queued command");
+ }
+ set<int>(magnet+0xAC,5);set<int>(magnet+0xB4,-1);set<uint32_t>(magnet+0x514,0x400000);
+ check(!enrollGlobalMagnetron(magnet,lastHouse),"idle enrollment overrode a planned route");
+ set<uint32_t>(magnet+0x514,0);set<uint32_t>(magnet+0x2B4,victim);
+ check(!enrollGlobalMagnetron(magnet,lastHouse),"idle enrollment overrode a native target");
+ runtimeDirectActions=false;
+ std::puts("PASS idle magnetron enrollment, first automatic Attack and pending native command protection");
+}
 static void testIdentitySampleFailure(){
  reset();const auto t=makeType(),carrier=object(t,2,20),passenger=object(t,1,21);
  vectorAt(0xA8EC78,0x800000,{carrier,passenger});
@@ -1153,5 +1192,5 @@ static void testDefenseIndex(){
  std::puts("PASS harvester-defense shared refinery/radio index, missing retention and frame identity");
 }
 #ifndef TACTICAL_FRAME_NO_MAIN
-int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
+int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
 #endif

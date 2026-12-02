@@ -3,6 +3,7 @@
 // Native waypoint input without CanUseWaypoint/arrival patches. Capture only
 // an aircraft-only selection; leave mixed groups native. Typed clicks use the native action query.
 namespace directair {
+static constexpr uint32_t PlanningActive=0xAC4CF4;
 struct Actor {uint32_t pointer=0,id=0,token=0;};
 static Actor actors[airevents::MaxActors];static unsigned count=0,pointCount=0,nodeAt=0,actorAt=0;
 static mopatrol::NodeOrder orders[airevents::MaxPoints];
@@ -95,7 +96,7 @@ static bool graphRoute(unsigned i,bool closed,bool allowPromoted=false){
  return mopatrol::routeOrders(reader,house,{a.pointer,a.id},promoted,int(pointCount),found,start,nullptr,&graphFailure);
 }
 static bool localGraph(bool initial){
- graphFailure=0;uint8_t editor=0;if(!read(0x87F7E8+0x11B3,&editor,1)||editor!=(localKey?0:1)||!count){graphFailure=1;return false;}
+ graphFailure=0;uint8_t editor=0;if(!read(PlanningActive,&editor,1)||editor!=(localKey?0:1)||!count){graphFailure=1;return false;}
  mopatrol::Actor cohort[airevents::MaxActors];
  auto reader=[](uint32_t at,void*out,size_t n){return read(at,out,n);};
  for(unsigned i=0;i<count;++i){const auto&a=actors[i];if(!valid(a)){graphFailure=2;return false;}cohort[i]={a.pointer,a.id};}
@@ -150,7 +151,7 @@ static bool capture(MSG*msg,unsigned independentKey=0){
   if(!aircraftState(p,id)||!manualVersions.trackable(id))return false;
   ids[i]=id;
  }
- uint8_t editor=0;if(!read(0x87F7E8+0x11B3,&editor,1)||editor!=(independentKey?0:1)||!planning.capture(msg,true))return false;
+ uint8_t editor=0;if(!read(PlanningActive,&editor,1)||editor!=(independentKey?0:1)||!planning.capture(msg,true,PlanningActive))return false;
  if(!independentKey&&!planning.native){planning.reset();return false;}
  if(independentKey)planning.native=false; // no vanilla editor release to replay
  localKey=independentKey;localReleased=localReady=false;graphProbeAt=0;
@@ -159,6 +160,32 @@ static bool capture(MSG*msg,unsigned independentKey=0){
  int32_t xyz[3]{};if(readLiveWorld(item(selected,0)+0x9C,xyz,sizeof xyz)){preview.startX=xyz[0];preview.startY=xyz[1];preview.startZ=xyz[2];}
  for(unsigned i=0;i<count;++i){uint32_t p=item(selected,int(i));if(!localKey)cancelNative(p,false);actors[i]={p,ids[i],manualVersions.get(ids[i])};}
  return true;
+}
+static void releaseLocal(DWORD now){
+ if(localReleased)return;
+ localReleased=true;releasedAt=now;down=false;
+ if(!pointCount){reset();return;}
+ publishPreview(true);report(airevents::Released);
+}
+static bool forwardPlanningRelease(const MSG*msg){
+ if(!count||planning.draining||!(msg->message==WM_KEYUP||msg->message==WM_SYSKEYUP)||
+    msg->hwnd!=planning.window||!planning.sameContext())return false;
+ const unsigned vk=unsigned(msg->wParam)&255;
+ if(localKey?vk!=localKey:!planning.primary[vk])return false;
+ uint8_t editor=0;
+ const bool known=read(PlanningActive,&editor,1)&&editor<=1;
+ if(localKey){
+  if(known&&!editor){releaseLocal(sampleClock(sh));return true;}
+  if(known){localKey=0;localReleased=false;planning.native=true;publishPreview(true);}
+ }
+ if(planning.physicalHeld(vk))return false;
+ const bool ready=nodeAt==pointCount&&(loopStart<0||connectAt==count);
+ if(known&&editor&&(planning.count||!ready))return false;
+ // The real key-down reached the game. Hand the matching release straight
+ // through when the queue is complete, even if the roster missed this frame.
+ // Only a known active editor with append work remaining needs deferral.
+ if(ready&&pointCount){report(airevents::Released);count=0;}
+ down=false;planning={};reset();return true;
 }
 static bool message(MSG*msg){
  auto swallow=[&](){msg->message=WM_NULL;msg->wParam=msg->lParam=0;return true;};
@@ -169,13 +196,8 @@ static bool message(MSG*msg){
  if(planning.draining)return false;
  const auto edge=moorders::gestureMouseEdge(msg->message,uintptr_t(msg->wParam));
  const bool keyDown=msg->message==WM_KEYDOWN||msg->message==WM_SYSKEYDOWN;
- const bool keyUp=msg->message==WM_KEYUP||msg->message==WM_SYSKEYUP;
  const unsigned vk=unsigned(msg->wParam)&255;
- if(localKey&&vk==localKey&&(keyDown||keyUp)){
-  if(keyUp&&!localReleased){localReleased=true;releasedAt=sampleClock(sh);down=false;
-   if(!pointCount)reset();else{publishPreview(true);report(airevents::Released);}}
-  return swallow();
- }
+ if(localKey&&vk==localKey&&keyDown&&(msg->lParam&(1u<<30)))return false;
  // Let the real planning-key down reach the game's UI, even for aircraft.
  // Native mode entry and aircraft click admission are separate boundaries.
  // Capture on the first mouse down, after the game has had its own key edge.
@@ -220,7 +242,7 @@ static bool message(MSG*msg){
  // Unlike the patrol gesture, this used to leak the click to vanilla UI
  // whenever the world index missed the exact input frame. Capture the
  // physical selection now; defer indexed command admission until Runtime tick.
- uint8_t editor=0;if(!read(0x87F7E8+0x11B3,&editor,1)||editor>1)return false;
+ uint8_t editor=0;if(!read(PlanningActive,&editor,1)||editor>1)return false;
  if(count?!sameSelection():!capture(msg,editor?0:planningPrimary())){report(airevents::Invalid);return count?swallow():false;}
  down=true;button=edge.button;return swallow();
 }
@@ -230,16 +252,14 @@ static bool finishNativeRelease(uint32_t currentHouse){
  // The append queue is already ordered. Let native UI enqueue its one
  // House-wide PlanCommit, even if the indexed roster has since gone stale.
  if(!planning.finish(currentHouse))return false;
- report(airevents::Committed);count=0;reset();return true;
+ report(airevents::Released);count=0;reset();return true;
 }
 static void tick(uint32_t currentHouse,int frame,DWORD now,bool indexed=true){
  if(planning.draining){planning.reset();return;}
  if(!pending())return;
  if(!enabled()||epoch!=match||house!=currentHouse||!moOrdersContext(true)){reset();return;}
  if(localKey&&!localReleased&&!(GetKeyState(int(localKey))&0x8000)){
-  localReleased=true;releasedAt=now;down=false;
-  if(!pointCount){reset();return;}
-  publishPreview(true);report(airevents::Released);
+  releaseLocal(now);if(!pending())return;
  }
  if(DWORD(now-started)>30000&&!localReleased){reset();return;}
  // Keep the original Z key-up owned only while append packets are making

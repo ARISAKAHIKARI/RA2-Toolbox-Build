@@ -941,8 +941,10 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
  if(!candidateOnly)publishUnloadCalculation();
 }
 static bool enrollGlobalMagnetron(uint32_t p,uint32_t house){
- if(!p||!own(p,house)||!live(p)||!effectiveGlobalMagnetron(p)||!rawMagnetron(p)||stickyOwns(p)||formationOwns(get<uint32_t>(p+0x10))||globalMagnetronPauseIndex.contains(p)||orderIndex(p)>=0||nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x5A4)||get<uint32_t>(p+0x2B4)||get<uint32_t>(p+0x2AC))return false;
- const int m=get<int>(p+0xAC),q=get<int>(p+0xB4);if((m!=5&&m!=6&&m!=11&&m!=13)||(q!=-1&&q!=m))return false;
+ if(!p||!own(p,house)||!live(p)||!effectiveGlobalMagnetron(p)||!rawMagnetron(p)||stickyOwns(p)||formationOwns(get<uint32_t>(p+0x10))||globalMagnetronPauseIndex.contains(p)||orderIndex(p)>=0)return false;
+ int mission=-1,queued=-1;
+ if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4)||!unitmodes::idleMagnetronMissions(mission,queued))return false;
+ if(nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x5A4)||get<uint32_t>(p+0x2B4)||get<uint32_t>(p+0x2AC)||get<uint32_t>(p+0x2B0))return false;
  const int x=get<int>(p+0x9C)/256,y=get<int>(p+0xA0)/256;
  const uint32_t id=get<uint32_t>(p+0x10);
  if(x<=0||x>=512||y<=0||y>=512||!manualVersions.trackable(id)||nativeCount>=nativeorders::MaxOrders)return false;
