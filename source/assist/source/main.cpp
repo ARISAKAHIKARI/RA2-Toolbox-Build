@@ -2055,7 +2055,6 @@ static void performanceDiagnostic(){
  }
 }
 static void logCommandReceipts(const Snapshot& s){
- if(!diagEnabled)return;
  if(s.match!=lastReceiptMatch){lastReceiptMatch=s.match;
   lastReceiptWrite=s.receiptWrite-s.receiptCount;}
  uint32_t available=s.receiptWrite-lastReceiptWrite;
@@ -2063,9 +2062,20 @@ static void logCommandReceipts(const Snapshot& s){
  for(uint32_t j=0;j<available;++j){
   const auto& e=s.recentReceipts[(lastReceiptWrite+j)%RecentReceiptCapacity];
   if(!e.serial||e.match!=s.match)continue;
-  if(e.flags==0x71||e.flags==0x72||e.flags>=0x80){
-   diag(L"child-task frame="+std::to_wstring(e.queuedAt)+L" unit="+std::to_wstring(e.unit)+L" target="+std::to_wstring(e.target)+L" transition="+std::to_wstring(e.flags)+L" sends="+std::to_wstring(e.observedAt));continue;
+  if((e.flags>=0x70&&e.flags<=0x7c)||(e.flags>=0x81&&e.flags<=0x88)){
+   const wchar_t* stage=L"released";
+   switch(e.flags){
+   case 0x70:stage=L"registered";break;case 0x71:stage=L"first-submit";break;
+   case 0x72:stage=L"matching";break;case 0x73:stage=L"pursuit";break;case 0x74:stage=L"attack-range";break;
+   case 0x75:stage=L"retry-wait";break;case 0x76:stage=L"pending";break;case 0x77:stage=L"rearm";break;
+   case 0x78:stage=L"unknown";break;case 0x79:stage=L"inactive";break;case 0x7a:stage=L"queue-busy";break;
+   case 0x7b:stage=L"submit-rejected";break;case 0x7c:stage=L"resubmitted";break;
+   }
+   critical(L"child-task frame="+std::to_wstring(e.queuedAt)+L" unit="+std::to_wstring(e.unit)+L" target="+std::to_wstring(e.target)+
+    L" stage="+stage+L" transition="+std::to_wstring(e.flags)+L" sends="+std::to_wstring(e.observedAt&0xffffu)+
+    L" mission="+std::to_wstring(int(e.phase)-1)+L" queued="+std::to_wstring(int(e.owner)-1)+L" detail="+std::to_wstring(e.observedAt>>16));continue;
   }
+  if(!diagEnabled)continue;
   diag(L"task receipt serial="+std::to_wstring(e.serial)+
     L" match="+std::to_wstring(e.match)+L" unit="+std::to_wstring(e.unit)+
     L" target="+std::to_wstring(e.target)+L" owner="+std::to_wstring(e.owner)+
