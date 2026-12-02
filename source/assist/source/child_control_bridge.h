@@ -46,12 +46,15 @@ static childcontrol::Identity childControlIdentity(uint32_t house,uint32_t id){
 }
 // Checked identity admission shared by selection refresh and task service.
 // A missing observation does not authorize a new event.
-static childcontrol::Observation childObserveIdentity(uint32_t house,const childcontrol::Identity& previous,uint32_t& type){
+static childcontrol::Observation childObserveIdentity(uint32_t house,const childcontrol::Identity& previous,uint32_t& type,bool visualOnly=false){
  using namespace childcontrol;
  Observation o{};o.available=true;type=0;
   // Read the current roster identity and status separately. A failed read
   // is unknown, never proof of death or a successfully executed order.
-  const uint32_t p=worldObjects.byId(previous.id);
+  // Hover is presentation-only and must not depend on the command roster.
+  // The saved pointer is revalidated by UID, type, owner and parent below.
+  if(previous.match!=match||previous.house!=house)return o;
+  const uint32_t p=visualOnly?previous.pointer:worldObjects.byId(previous.id);
   uint32_t uid=0,owner=0,parent=0,parentID=0,parentOwner=0,vt=0;
   int hp=0,parentHP=0;uint8_t onMap=0,limbo=0,alive=0,parentAlive=0;
   const bool slave=previous.kind==Kind::Slave;
@@ -64,7 +67,7 @@ static childcontrol::Observation childObserveIdentity(uint32_t house,const child
       !readLiveWorld(p+(slave?0x2DC:0x2D4),&parent,4))o.available=false;
    else if(uid==previous.id&&owner==house&&hp>0&&alive&&
            vt==(slave?0x7EB058u:0x7E22A4u)&&parent==previous.parent&&
-           worldObjects.byId(previous.parentId)==parent&&type>=0x10000){
+           parent>=0x10000&&(visualOnly||worldObjects.byId(previous.parentId)==parent)&&type>=0x10000){
     char name[24]{};uint8_t spawned=0;
     if(!readLiveWorld(parent+0x10,&parentID,4)||!readLiveWorld(parent+0x21C,&parentOwner,4)||
        !readLiveWorld(parent+0x6C,&parentHP,4)||!readLiveWorld(parent+0x90,&parentAlive,1)||
@@ -224,11 +227,11 @@ static bool childOrderEligible(const childcontrol::Observation&o,uint32_t type,b
 static bool childHasSelection(uint32_t house){
  return childMatch==match&&childHouse==house&&childSelection.count>0;
 }
-static ChildAdmission childCohortAdmission(uint32_t house,bool attack){
+static ChildAdmission childCohortAdmission(uint32_t house,bool attack,bool visualOnly=false){
  if(!childHasSelection(house))return ChildAdmission::Denied;
  bool unknown=false;
  for(int n=0;n<childSelection.count;++n){
-  uint32_t type=0;const auto o=childObserveIdentity(house,childSelection.items[n],type);
+  uint32_t type=0;const auto o=childObserveIdentity(house,childSelection.items[n],type,visualOnly);
   const auto admission=childOrderAdmission(o,type,attack);
   if(admission==ChildAdmission::Allowed)return admission;
   if(admission==ChildAdmission::Unknown)unknown=true;
@@ -238,13 +241,13 @@ static ChildAdmission childCohortAdmission(uint32_t house,bool attack){
 static bool childHasOrderActor(uint32_t house,bool attack){
  return childCohortAdmission(house,attack)==ChildAdmission::Allowed;
 }
-static uint32_t childVisibleCellTarget(uint32_t packed,uint32_t house);
+static uint32_t childVisibleCellTarget(uint32_t packed,uint32_t house,bool visualOnly=false);
 // Use the same visible, unambiguous native cell fallback for hover and click.
-static uint32_t childResolveHit(uint32_t house,bool allowRecovery){
+static uint32_t childResolveHit(uint32_t house,bool allowRecovery,bool visualOnly=false){
  if(!pointerTarget&&allowRecovery&&childMatch==match&&childHouse==house&&childSelection.count){
-  const auto recovered=childVisibleCellTarget(pointerCell,house);
+  const auto recovered=childVisibleCellTarget(pointerCell,house,visualOnly);
   uint32_t id=0;
-  if(recovered&&readLiveWorld(recovered+0x10,&id,4)&&id&&worldObjects.byId(id)==recovered){
+  if(recovered&&readLiveWorld(recovered+0x10,&id,4)&&id&&(visualOnly||worldObjects.byId(id)==recovered)){
    pointerTarget=recovered;pointerTargetID=id;
   }
  }
@@ -271,10 +274,10 @@ static void childCursorPreview(uint32_t house,int frame,DWORD now){
   pointerinput::Intent i{};i.x=p.x;i.y=p.y;i.width=p.width;i.height=p.height;i.cameraX=p.cameraX;i.cameraY=p.cameraY;
   const auto oldCell=pointerCell,oldTarget=pointerTarget,oldID=pointerTargetID;const int oldZ=pointerGroundZ;
   if(pointerLocation(i,nullptr,false)){
-   const uint32_t hit=childResolveHit(house,true);
+   const uint32_t hit=childResolveHit(house,true,true);
    const bool ownHit=hit&&own(hit,house),enemyHit=hit&&nativeEnemy(hit,house);
    const auto child=ownHit?childControlIdentity(house,pointerTargetID):childcontrol::Identity{};
-   const auto admission=childCohortAdmission(house,enemyHit);
+   const auto admission=childCohortAdmission(house,enemyHit,true);
    const auto action=childcontrol::clickAction(child.valid()&&child.pointer==hit,ownHit,enemyHit,!hit,admission==ChildAdmission::Allowed,false);
    definition=childcontrol::cursorDefinition(action,childHasSelection(house),enemyHit||!hit,admission==ChildAdmission::Denied);
 
@@ -322,7 +325,7 @@ static int childSelectType(const pointerinput::Intent&i,DWORD now){
 // For a tactical hover or explicit left click, recover an unambiguous enemy on the
 // native resolved cell. Never enumerate hidden actors or choose a nearby unit.
 // Same native visibility tests as watch_focus; cloaked/limbo actors excluded.
-static uint32_t childVisibleCellTarget(uint32_t packed,uint32_t house){
+static uint32_t childVisibleCellTarget(uint32_t packed,uint32_t house,bool visualOnly){
  const int x=int(packed%1000),y=int(packed/1000);
  const uint32_t cell=readMapCell(x,y);
  uint32_t options=0;uint8_t option=0,shroud=0,fog=0;
@@ -332,7 +335,7 @@ static uint32_t childVisibleCellTarget(uint32_t packed,uint32_t house){
  uint32_t p=0,found=0;
  if(!readLiveWorld(cell+0xE4,&p,4))return 0;
  for(unsigned n=0;p&&n<64;++n){
-  if(!worldObjects.contains(p))return 0;
+  if(p<0x10000||(!visualOnly&&!worldObjects.contains(p)))return 0;
   uint32_t next=0;
   if(!readLiveWorld(p+0x30,&next,4)||next==p)return 0;
   if(live(p)&&kind(p)>0&&get<int>(p+0x220)==0&&get<bool>(p+0x41B)&&nativeEnemy(p,house)){
