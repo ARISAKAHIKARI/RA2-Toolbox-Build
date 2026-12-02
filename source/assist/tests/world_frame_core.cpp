@@ -186,7 +186,8 @@ void hostVisual(){
  // An old consumer reports the same missing page after it was repaired.
  // No new full graph capture is warranted; a current report still retries.
  const auto repairedCalls=m.calls.size();
- CHECK(!cache.request({extra&~4095u},117,true,visual));
+ const std::vector<uint32_t> actualMissing{extra&~4095u};
+ CHECK(!cache.request({actorPage,extra&~4095u},117,true,visual,&actualMissing));
  CHECK(cache.acquire(raw,worldframe::Resources,117,live)==extended);
  CHECK(m.calls.size()==repairedCalls);
  CHECK(cache.statistics.buildRevision==1&&cache.statistics.buildSameSource==1&&cache.statistics.repairedReports==1);
@@ -228,7 +229,8 @@ void hostVisual(){
   const auto original=recovery.acquire(paused,worldframe::Resources,100,reader);
   CHECK(original&&original->visualFrame==50&&original->visualTick==100);
   CHECK(!original->read(missing,&value,4)&&original->read(firstPage,&value,4)&&value==100);
-  CHECK(recovery.request(dependencies,101,true,original));
+  const std::vector<uint32_t> actualMissing{missing};
+   CHECK(recovery.request(dependencies,101,true,original,&actualMissing));
   CHECK(!recovery.acquire(paused,worldframe::Resources,101,reader));
   graphics.calls.clear();
   CHECK(!recovery.acquire(paused,worldframe::Resources,116,reader));
