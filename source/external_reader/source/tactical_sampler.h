@@ -34,7 +34,7 @@ template<class Read> class TacticalSampler {
  int publishedCameraX_=0,publishedCameraY_=0;
  bool sealedVisual_=false,panelCurrent_=false;
  // These are independent publication gates; the common roster remains strict.
- bool panelComplete_=true,enemyComplete_=true,ownedComplete_=true,statusComplete_=true;
+ bool panelComplete_=true,enemyComplete_=true,specialComplete_=true,ownedComplete_=true,statusComplete_=true;
  static void shiftCoordinate(int&v,int64_t delta){v=int(std::clamp(int64_t(v)-delta,int64_t(INT32_MIN),int64_t(INT32_MAX)));}
  void shiftMarkers(int64_t dx,int64_t dy){
   if(!dx&&!dy)return;
@@ -82,7 +82,8 @@ template<class Read> class TacticalSampler {
   panelCurrent_=panelComplete_;
   if(!sealedVisual_)return;
   if(!panelComplete_){panel_=publishedPanel_.match==state_.match?publishedPanel_:unitpanel::Model{};sceneFrame_=-1;}
-  if(!enemyComplete_){retainEnemyFrame(enemies_,publishedEnemies_,now,enemyCompatible,true);retainEnemyFrame(specialEnemies_,publishedSpecialEnemies_,now,specialCompatible,true);enemyNames_.clear();sceneFrame_=-1;}
+  if(!enemyComplete_){retainEnemyFrame(enemies_,publishedEnemies_,now,enemyCompatible,true);enemyNames_.clear();sceneFrame_=-1;}
+  if(!specialComplete_){retainEnemyFrame(specialEnemies_,publishedSpecialEnemies_,now,specialCompatible,true);enemyNames_.clear();sceneFrame_=-1;}
   if(!ownedComplete_){retainEnemyFrame(owned_,publishedOwned_,now,ownedCompatible,false);ownedNames_.clear();sceneFrame_=-1;}
   if(!statusComplete_){
    if(statusCompatible&&canRetain(publishedStatuses_,statuses_,now)){statuses_=publishedStatuses_;for(int i=0;i<statuses_.count;++i){shiftCoordinate(statuses_.items[i].x,int64_t(state_.cameraX)-publishedCameraX_);shiftCoordinate(statuses_.items[i].y,int64_t(state_.cameraY)-publishedCameraY_);}}
@@ -157,20 +158,33 @@ template<class Read> class TacticalSampler {
  }
  bool specialEnemy(uint32_t p,uint32_t t,int k){return enemies::special(read_,p,t,k);}
  void addEnemy(uint32_t p,uint32_t t,int k,uint32_t owner,const Projection&proj){
-  const auto*enemy=enemyOwner(owner);if(!enemy||t<0x10000||(k!=3&&get<uint32_t>(p+0x11C,0xffffffffu)))return;
-  const bool special=(collectSpecial_||specialOnly_)&&specialEnemy(p,t,k);
+  const auto*enemy=enemyOwner(owner);if(!enemy||t<0x10000)return;
+  bool common=true,carried=false;
+  featureRead(common,[&]{carried=k!=3&&get<uint32_t>(p+0x11C,0xffffffffu);});
+  if(!common){if(collectGeneral_)enemyComplete_=false;if(collectSpecial_)specialComplete_=false;return;}
+  if(carried)return;
+  bool special=false,specialReady=true;
+  if(collectSpecial_||specialOnly_)featureRead(specialReady,[&]{special=specialEnemy(p,t,k);});
+  if(!specialReady){if(collectSpecial_)specialComplete_=false;if(collectGeneral_&&specialOnly_)enemyComplete_=false;special=false;}
   const bool general=collectGeneral_&&(!specialOnly_||special),specific=collectSpecial_&&special;
   if(!general&&!specific)return;
-  uint32_t id=get<uint32_t>(p+0x10);if(!id)return;int x,y;
-  int worldX=get<int>(p+0x9C,INT32_MIN),worldY=get<int>(p+0xA0,INT32_MIN);
-  if(!project(proj,worldX,worldY,get<int>(p+0xA4,INT32_MIN),x,y))return;
+  uint32_t id=0;int x=0,y=0,worldX=0,worldY=0;bool projected=false;
+  featureRead(common,[&]{id=get<uint32_t>(p+0x10);if(!id)return;
+   worldX=get<int>(p+0x9C,INT32_MIN);worldY=get<int>(p+0xA0,INT32_MIN);
+   projected=project(proj,worldX,worldY,get<int>(p+0xA4,INT32_MIN),x,y);
+  });
+  if(!common){if(general)enemyComplete_=false;if(specific)specialComplete_=false;return;}
+  if(!id||!projected)return;
   const bool addGeneral=general&&enemies_.count<enemies::Maximum,addSpecial=specific&&specialEnemies_.count<enemies::Maximum;
   if(general&&!addGeneral)++enemies_.omitted;if(specific&&!addSpecial)++specialEnemies_.omitted;
   if(!addGeneral&&!addSpecial)return;
   enemies::Marker mark{};mark.object=p;mark.id=id;mark.type=t;mark.owner=owner;
   mark.color=enemy->color;mark.player=enemy->index;mark.kind=k;mark.x=x;mark.y=y;mark.worldX=worldX;mark.worldY=worldY;
   auto found=enemyNames_.find(t);if(found==enemyNames_.end()){
-   if(enemyNames_.size()>=1024)enemyNames_.clear();EnemyTypeName value{};name(t,value.text);found=enemyNames_.emplace(t,value).first;
+   if(enemyNames_.size()>=1024)enemyNames_.clear();EnemyTypeName value{};
+   featureRead(common,[&]{name(t,value.text);});
+   if(!common){if(general)enemyComplete_=false;if(specific)specialComplete_=false;return;}
+   found=enemyNames_.emplace(t,value).first;
   }std::memcpy(mark.name,found->second.text,sizeof mark.name);
   if(addGeneral)enemies_.items[enemies_.count++]=mark;
   if(addSpecial)specialEnemies_.items[specialEnemies_.count++]=mark;
@@ -322,12 +336,13 @@ public:
  const nativeviewportprojection::Transform&sampledViewport()const{return sampledViewport_;}
  void viewport(const nativeviewportprojection::Transform&t,bool ready=true){if(viewport_!=t||viewportReady_!=ready)sceneFrame_=-1;viewport_=t;viewportReady_=ready;}
  void productionReminders(uint32_t enabled,uint32_t&idle,uint32_t&paused)const{idle=paused=0;for(int i=0;i<6;++i){unsigned tab=i<4?i:3;if(!(enabled&(1u<<i))||(activeTabs_&(1u<<tab)))continue;if(idleLines_&(1u<<i))idle|=1u<<tab;if(pausedLines_&(1u<<i))paused|=1u<<tab;}}
- void reset(){panelCurrent_=false;panelComplete_=enemyComplete_=ownedComplete_=statusComplete_=false;owned_=publishedOwned_={};ownedNames_.clear();sceneOwned_=false;panel_=publishedPanel_={};catalogueDependencies_.clear();idleLines_=pausedLines_=activeTabs_=0;idleProductionMask=pausedProductionMask=idleAircraftTick=0;idleAircraftCount=aircraftTotal=0;aircraftSample_=publishedAircraft_=failedAircraftRefresh_={};aircraftChanged_=false;probe_={};catalogueHash_=0;catalogueAt_=0;catalogueReady_=false;house_=serial_=0;lastFrame_=-1;state_={};sceneFrame_=-1;sceneFlags_=selectionHash_=sceneAt_=0;flashCount=0;productionAt_=0;for(auto&f:factories_)f={};stopped_.clear();enemies_=publishedEnemies_={};specialEnemies_=publishedSpecialEnemies_={};collectGeneral_=collectSpecial_=sceneSpecialEnabled_=false;statuses_=publishedStatuses_={};statusOptions_=sceneStatusOptions_=0;sceneEnemies_=false;enemyNames_.clear();enemyOwnerCount_=0;}
+ void reset(){panelCurrent_=false;panelComplete_=enemyComplete_=specialComplete_=ownedComplete_=statusComplete_=false;owned_=publishedOwned_={};ownedNames_.clear();sceneOwned_=false;panel_=publishedPanel_={};catalogueDependencies_.clear();idleLines_=pausedLines_=activeTabs_=0;idleProductionMask=pausedProductionMask=idleAircraftTick=0;idleAircraftCount=aircraftTotal=0;aircraftSample_=publishedAircraft_=failedAircraftRefresh_={};aircraftChanged_=false;probe_={};catalogueHash_=0;catalogueAt_=0;catalogueReady_=false;house_=serial_=0;lastFrame_=-1;state_={};sceneFrame_=-1;sceneFlags_=selectionHash_=sceneAt_=0;flashCount=0;productionAt_=0;for(auto&f:factories_)f={};stopped_.clear();enemies_=publishedEnemies_={};specialEnemies_=publishedSpecialEnemies_={};collectGeneral_=collectSpecial_=sceneSpecialEnabled_=false;statuses_=publishedStatuses_={};statusOptions_=sceneStatusOptions_=0;sceneEnemies_=false;enemyNames_.clear();enemyOwnerCount_=0;}
  void stopped(const std::vector<uint32_t>&ids){stopped_.clear();stopped_.insert(ids.begin(),ids.end());}
  const assist::Snapshot&state()const{return state_;}
  const unitpanel::Model&selectionPanel()const{return panel_;}
  bool selectionPanelCurrent()const{return panelCurrent_;}
  bool enemyMarkersCurrent()const{return enemyComplete_;}
+ bool specialEnemyMarkersCurrent()const{return specialComplete_;}
  bool ownedMarkersCurrent()const{return ownedComplete_;}
  bool unitStatusesCurrent()const{return statusComplete_;}
  void unitPanelEnabled(bool on){if(on!=unitPanelEnabled_){panelCurrent_=false;unitPanelEnabled_=on;sceneFrame_=-1;panel_=publishedPanel_={};}}
@@ -339,7 +354,7 @@ public:
  void commitSample(){if(state_.status!=1||state_.renderStatus!=1)owned_.count=0;enemies::copyFrame(publishedOwned_,owned_);publishedPanel_=panel_;enemies::copyFrame(publishedEnemies_,enemies_);enemies::copyFrame(publishedSpecialEnemies_,specialEnemies_);publishedStatuses_=statuses_;
   publishedCameraX_=state_.cameraX;publishedCameraY_=state_.cameraY;commitAircraftSample();
  }
- void invalidateSample(const assist::Snapshot*stable=nullptr){panelCurrent_=false;enemyComplete_=ownedComplete_=statusComplete_=false;enemies::copyFrame(owned_,publishedOwned_);panel_=publishedPanel_;sceneFrame_=-1;catalogueReady_=false;catalogueHash_=0;sceneAt_=0;productionAt_=0;for(auto&f:factories_)f={};enemyNames_.clear();enemyOwnerCount_=0;
+ void invalidateSample(const assist::Snapshot*stable=nullptr){panelCurrent_=false;enemyComplete_=specialComplete_=ownedComplete_=statusComplete_=false;enemies::copyFrame(owned_,publishedOwned_);panel_=publishedPanel_;sceneFrame_=-1;catalogueReady_=false;catalogueHash_=0;sceneAt_=0;productionAt_=0;for(auto&f:factories_)f={};enemyNames_.clear();enemyOwnerCount_=0;
   if(stable){state_=*stable;enemies::copyFrame(enemies_,publishedEnemies_);enemies::copyFrame(specialEnemies_,publishedSpecialEnemies_);statuses_=publishedStatuses_;
    // The stable Snapshot may already have followed a newer camera. Restore
    // marker coordinates in that same basis, not their original capture camera.
@@ -376,7 +391,7 @@ public:
   shiftMarkers(dx,dy);
  }
  const assist::Snapshot&sample(uint32_t now,uint32_t flags,bool enemyMarkers=false,uint32_t statusOptions=0,uint32_t sourceSerial=0,bool specialOnly=false,bool specialMarkers=false,bool ownMarkers=false,bool sealedVisual=false){
-  sealedVisual_=sealedVisual;panelCurrent_=false;panelComplete_=enemyComplete_=ownedComplete_=statusComplete_=true;specialOnly_=specialOnly;collectGeneral_=enemyMarkers;collectSpecial_=specialMarkers;
+  sealedVisual_=sealedVisual;panelCurrent_=false;panelComplete_=enemyComplete_=specialComplete_=ownedComplete_=statusComplete_=true;specialOnly_=specialOnly;collectGeneral_=enemyMarkers;collectSpecial_=specialMarkers;
   if(!ownMarkers)owned_.count=0;
   failedAircraftRefresh_={};
   auto ui=[&](uint32_t at,void*out,size_t n){return current(read_,at,out,n,0);};
@@ -419,7 +434,7 @@ public:
   if(!cameraPosition(proj.cameraX,proj.cameraY)){state_.renderStatus=0;return state_;}
   state_.cameraX=proj.cameraX;state_.cameraY=proj.cameraY;proj.zScale=get<double>(0xB0CD48,0.0866025403784);
   const bool showEnemies=enemyMarkers&&state_.renderStatus==1,showSpecial=specialMarkers&&state_.renderStatus==1,showEnemyData=showEnemies||showSpecial;Projection enemyProj=proj;
-  if(showEnemyData){featureRead(enemyComplete_,[&]{enemyOwners(houses,house);});int w=uiValue<int>(0xB0CE30),h=uiValue<int>(0xB0CE34);
+  if(showEnemyData){bool ownersReady=true;featureRead(ownersReady,[&]{enemyOwners(houses,house);});if(!ownersReady){enemyComplete_=specialComplete_=false;}int w=uiValue<int>(0xB0CE30),h=uiValue<int>(0xB0CE34);
    if(w>0&&w<=proj.width)enemyProj.width=w;if(h>0&&h<=proj.height)enemyProj.height=h;
   }for(auto*f:{&enemies_,&specialEnemies_}){f->width=enemyProj.width;f->height=enemyProj.height;}
   if(state_.renderStatus!=1)statusOptions_=0;statuses_.width=proj.width;statuses_.height=proj.height;
@@ -437,7 +452,7 @@ public:
   const bool ownedCompatible=!fresh&&showOwned&&sceneOwned_;
   const bool statusCompatible=!fresh&&statusOptions_&&statusOptions_==sceneStatusOptions_;
   bool scene=fresh||(sealedVisual_&&!selectionReady)||showOwned!=sceneOwned_||statusOptions_!=sceneStatusOptions_||showEnemies!=sceneEnemies_||showSpecial!=sceneSpecialEnabled_||specialOnly_!=sceneSpecialOnly_||((specialOnly_||showSpecial)&&sourceSerial!=sceneSourceSerial_)||frame!=sceneFrame_||flags!=sceneFlags_||selectedHash!=selectionHash_||proj.width!=sceneWidth_||proj.height!=sceneHeight_||(showEnemyData&&(enemyProj.width!=sceneEnemyWidth_||enemyProj.height!=sceneEnemyHeight_||enemyOwnerSignature_!=sceneEnemyOwners_))||(cameraChanged&&uint32_t(now-sceneAt_)>=16);
-  if(!scene&&enemyComplete_&&(!(specialOnly_||showSpecial)||sourceSerial)&&refreshLabels(proj)&&(!statusOptions_||refreshStatuses(proj))&&(!showEnemyData||refreshEnemies(enemyProj))){
+  if(!scene&&enemyComplete_&&specialComplete_&&(!(specialOnly_||showSpecial)||sourceSerial)&&refreshLabels(proj)&&(!statusOptions_||refreshStatuses(proj))&&(!showEnemyData||refreshEnemies(enemyProj))){
    int dx=proj.cameraX-priorX,dy=proj.cameraY-priorY;
    for(int i=0;i<state_.crateCount;++i){state_.crates[i].x-=dx;state_.crates[i].y-=dy;}
    for(int i=0;i<state_.threatCount;++i){auto&t=state_.threats[i];t.x-=dx;t.y-=dy;t.tx-=dx;t.ty-=dy;}
@@ -487,7 +502,7 @@ public:
     });
    }
    if(showOwned&&local)featureRead(ownedComplete_,[&]{addOwned(p,t,k,owner,house,proj);});
-   if(showEnemyData)featureRead(enemyComplete_,[&]{addEnemy(p,t,k,owner,enemyProj);});
+   if(showEnemyData)addEnemy(p,t,k,owner,enemyProj);
    if(statusOptions_&&statuses_.count<status::Maximum)featureRead(statusComplete_,[&]{status::Marker mark;if(readStatus(p,t,k,owner,proj,mark))statuses_.items[statuses_.count++]=mark;});
    int cap=local&&t&&k!=3&&(flags&assist::Capacity)?get<int>(t+0x5E0):0;
    bool capacity=cap>0&&cap<=1024&&(selected||(flags&assist::AllTransports));int used=0;
