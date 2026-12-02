@@ -62,6 +62,7 @@ struct Lease {
  uint32_t target=0,targetPointer=0,pursuitCell=0;
  int startFrame=-1,lastCheck=-1,lastSend=-1,sends=0,initialLead=0;
  bool matchedSinceSend=false,everMatched=false;
+ uint8_t diagnosticState=0;int diagnosticFrame=-1;
  ReleaseReason reason=ReleaseReason::None;
  Decision release(ReleaseReason r){reason=r;return Decision::Release;}
  bool active() const {return actor.valid();}
