@@ -61,6 +61,17 @@ template<class Read> class TacticalSampler {
   std::sort(idleAircraftIDs,idleAircraftIDs+idleAircraftCount);idleAircraftTick=now;
   aircraftSample_={state_.match,now,sourceSerial,frame,idleAircraftCount,aircraftTotal};return true;
  }
+ template<class R,class Work>static auto isolated(R r,Work work,int)->decltype(r.isolatedVisual(work)){return r.isolatedVisual(work);}
+ template<class R,class Work>static bool isolated(R,Work work,long){return work();}
+ bool tryAircraft(uint32_t house,int frame,uint32_t now,uint32_t serial){
+  const bool ok=isolated(read_,[&]{return captureAircraft(house,frame,now,serial);},0);
+  if(!ok&&sealedVisual_){
+   // Keep the last committed aircraft sample with its original timestamp.
+   aircraftSample_=publishedAircraft_;idleAircraftTick=publishedAircraft_.tick;idleAircraftCount=publishedAircraft_.count;aircraftTotal=publishedAircraft_.total;
+   std::copy_n(publishedAircraftIDs_.begin(),idleAircraftCount,idleAircraftIDs);aircraftChanged_=false;
+  }
+  return ok;
+ }
  template<class R>static auto current(R r,uint32_t p,void*out,size_t n,int)->decltype(r.live(p,out,n)){return r.live(p,out,n);}
  template<class R>static bool current(R r,uint32_t p,void*out,size_t n,long){return r(p,out,n);}
  template<class T>T uiValue(uint32_t p,T fallback={}){T value{};return current(read_,p,&value,sizeof value,0)?value:fallback;}
@@ -266,7 +277,7 @@ public:
   // A missing page cannot recover in the same sealed publication. Remember
   // only failed derived attempts; a new source or full sample may try again.
   if(failedAircraftRefresh_.frame==state_.frame&&failedAircraftRefresh_.match==state_.match&&failedAircraftRefresh_.serial==sourceSerial)return false;
-  if(captureAircraft(house_,state_.frame,sourceTick,sourceSerial)){failedAircraftRefresh_={};return true;}
+  if(tryAircraft(house_,state_.frame,sourceTick,sourceSerial)){failedAircraftRefresh_={};return true;}
   failedAircraftRefresh_={state_.match,sourceTick,sourceSerial,state_.frame};return false;
  }
  const nativeviewportprojection::Transform&sampledViewport()const{return sampledViewport_;}
@@ -346,9 +357,9 @@ public:
   catalogueDependencies_.maintain(read_);
   if(fresh||!catalogueAt_||uint32_t(now-catalogueAt_)>=uint32_t(catalogueReady_?500:100)){
    catalogue::Stamp stamp;catalogueAt_=now;
-   if(catalogueDependencies_.capture(read_,stamp)){
+   if(isolated(read_,[&]{return catalogueDependencies_.capture(read_,stamp);},0)){
     if(!catalogueReady_||catalogueHash_!=stamp.hash){
-     catalogueReady_=types();
+     catalogueReady_=isolated(read_,[&]{return types();},0);
      if(catalogueReady_){sceneFrame_=-1;catalogueHash_=stamp.hash;}
     }
    }else{
@@ -486,7 +497,7 @@ public:
    }
    if(flags&assist::Production)productionReminders(63,idleProductionMask,pausedProductionMask);
    productionTabsY=uiValue<int>(0x87F7E8+0x1544+44,200)-32;if(productionTabsY<100||productionTabsY>state_.height-32)productionTabsY=168;
-   captureAircraft(house,frame,now,sourceSerial);
+   tryAircraft(house,frame,now,sourceSerial);
   }
   if(flags&assist::Crates){uint32_t cells=get<uint32_t>(0x87F7E8+316);int capacity=get<int>(0x87F7E8+320);auto overlays=vec(0xA83D80,4096);
    if(cells>=0x10000&&capacity>0&&capacity<=512*512)for(int i=0;i<256&&state_.crateCount<assist::MaxCrates;++i){uint32_t c=0x87F7E8+344+i*16;int x=get<int16_t>(c+12),y=get<int16_t>(c+14);if(x<=0||y<=0||x>=512||y>=512||y*512+x>=capacity||!assist::remaining(get<int>(c),get<int>(c+8),frame))continue;
