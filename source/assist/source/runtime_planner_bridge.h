@@ -45,6 +45,13 @@ static void runtimePlanningTick(uint32_t house,int frame,DWORD now){
   runtimePlanOrders=runtimePlanner.step(planningWorld,selected,veteran,elite,timeout,scanHz,priority,range,drop,modes,observeDrop);
 #endif
   runtimePlanPublication=planningWorldPublication;
+  // Report local planning, not the deliberately empty Host world mailbox.
+  const Vec selectedUnits=vec(0xA8ECB8,1024);
+  for(int n=0;n<selectedUnits.count&&n<8;++n){
+   const uint32_t p=item(selectedUnits,n);
+   if(p&&own(p,house)&&rawMagnetron(p)&&orderIndex(p)>=0)
+    magnetronTrace(p,0x68,(uint32_t(planningWorld.intentCount)&0xffffu)|(uint32_t(runtimePlanOrders.size())<<16));
+  }
  }else{
 #ifdef FEATURE_MEASURE
   FEATURE_MEASURE(PlannerReuse,true);
@@ -72,6 +79,10 @@ static void runtimePlanningTick(uint32_t house,int frame,DWORD now){
 #else
   int result=admitPlannerOrder(o,house,planningWorld.match,planningWorld.tick);
 #endif
+  if(o.purpose==planner::MagnetronOrder){
+   const uint32_t p=worldByID(o.unit);
+   if(p&&own(p,house))magnetronTrace(p,result>0?0x69:result<0?0x6a:0x6b,unsigned(o.mission)|(uint32_t(snap.lastSubmitError&0xffff)<<8),o.target);
+  }
   if(result>0)runtimePlanner.accepted(o,frame);
   else if(result<0)runtimePlanner.rejected(o,frame);
   else{
