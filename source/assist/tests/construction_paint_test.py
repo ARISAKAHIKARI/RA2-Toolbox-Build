@@ -10,7 +10,7 @@ position=host[host.index('static void resizePanel()'):host.index('static bool us
 types=host[host.index('struct PaintRequest {'):host.index('struct PanelPainter {')]
 modern='static std::shared_ptr<const Painted> paintedFrame;' in host
 helpers=host[host.index('static std::shared_ptr<const Painted> paintedFrame;' if modern else 'static LRESULT CALLBACK proc('):host.index('static void service()')]
-prefix=('#define TARGETED_STACK_CANCEL\n' if 'static void removeVisibleRow(' in host else '')+r'''
+prefix=('#define TARGETED_STACK_CANCEL\n' if 'static void removeVisibleRow(' in host else '')+('#define OBSERVATION_GATE\n' if 'panelObservationReady' in helpers else '')+r'''
 
 #include "construction_policy.h"
 #include "panel_placement.h"
@@ -79,7 +79,7 @@ static unsigned invalidations=0;static void InvalidateRect(HWND,void*,int){++inv
 #include "construction_buffer.h"
 static Window gameObject,panelObject;static HWND game=&gameObject,window=&panelObject;
 static construction::Layout layout;static construction::PanelBuffer panelBuffer,panelSpare;static construction::Layout paintedLayout;static bool paintReady=false;
-static bool geometryReady=true;static int activeTab=0,selectedTab=-1,scroll=0,hoverChoice=-1,hoverQueue=-1,choicesTab=0;static HFONT panelFont=&testFont,font=&testFont;
+static bool geometryReady=true,panelObservationReady=true;static int activeTab=0,selectedTab=-1,scroll=0,hoverChoice=-1,hoverQueue=-1,choicesTab=0;static HFONT panelFont=&testFont,font=&testFont;
 static construction::Book books[4];struct Choice{int slot,index,tab;uint32_t type;bool future;};static std::vector<Choice> choices;
 namespace assist{struct Type{char id[24]{};uint16_t name[40]{};int kind=7,index=0,naval=0,cost=0;};}
 static struct{int typeCount=8;assist::Type types[8];}snap;
@@ -123,6 +123,13 @@ int main(){
  requestPaint();assert(paintWorker.submitted==1);resizePanel();paint();assert(!panelObject.visible&&positions==0&&blits==0);
  complete();pumpPaint();assert(panelObject.visible&&positions==1&&paintReady&&panelInputReady());paint();assert(blits==1);
  const auto first=visible.pixels;unsigned submissions=paintWorker.submitted;
+ #ifdef OBSERVATION_GATE
+ panelObservationReady=false;assert(!panelInputReady());paint();assert(visible.pixels==first);
+ unsigned beforeSuspendCalls=reservationCalls;
+ proc(window,WM_LBUTTONUP,0,LPARAM(uint32_t(paintedLayout.pointY(35))<<16));
+ assert(reservationCalls==beforeSuspendCalls);
+ panelObservationReady=true;assert(panelInputReady());
+ #endif
  // Background service/expose events keep one complete front frame, no new
  // raster, bitmap allocation or layer reordering while the content is stable.
  for(int i=0;i<1000;++i){now+=100;requestPaint();pumpPaint();resizePanel();paint();}
