@@ -45,6 +45,9 @@ struct Observation {
  Identity identity{};
  bool available=false,eligible=false,sessionAllowed=false,network=false,hasAmmo=true;
  bool targetValid=true,arrived=false,matching=false,pending=false,temporarilyInactive=false;
+ // Actual Attack with our target may still be executing while the parent
+ // queues a replacement. Reissuing now can reset the firing animation.
+ bool executingAttack=false;
  uint32_t pursuitCell=0; // nonzero only for an Attack lease outside its known firing range
 };
 // A queued mission is not proof that the native receiver is executing it.
@@ -106,7 +109,7 @@ struct Lease {
    if(intent==Intent::Attack&&unverifiedSends>=MaxSends)return release(ReleaseReason::SendLimit);
    return Decision::Submit;
   }
-  if(o.matching){
+  if(o.matching||(intent==Intent::Attack&&!pursuitCell&&o.executingAttack)){
    matchedSinceSend=everMatched=true;
    if(intent==Intent::Attack){lastProgressFrame=frame;unverifiedSends=0;}
    return Decision::Wait;
