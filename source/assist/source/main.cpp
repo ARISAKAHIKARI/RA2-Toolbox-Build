@@ -1757,7 +1757,7 @@ static EnemyRasterKey enemyRasterKey(const external::enemies::Marker&m){return {
 static uint32_t statusOptions(){return (extra.parasiteMarker?external::status::Parasite:0)|(extra.crateBuffMarkers?external::status::CrateBuffs:0);}
 static void updateStatusDisplay(const Snapshot&source){
  const auto&f=externalSampler.unitStatuses();
- if(!statusOptions()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSourceConfirmed,external::status::Maximum)){statusMotion.clear();return;}
+ if(!statusOptions()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSourceConfirmed&&externalSampler.unitStatusesCurrent(),external::status::Maximum)){statusMotion.clear();return;}
  const uint32_t variant=statusOptions();
  if(statusMotion.reusePublished(externalProjectionRevision,variant,f.match,f.frame,f.tick,source.cameraX,source.cameraY,f.count))return;
  statusSample.labels=f.count;statusSample.match=f.match;statusSample.sampledTick=f.tick;statusSample.frame=f.frame;
@@ -1769,7 +1769,7 @@ static bool enemyTextEnabled(){return extra.enemyMarkers||(extra.enemySpecialOnl
 static const external::enemies::Frame&enemyTextFrame(){return extra.enemyMarkers?externalSampler.enemyMarkers():externalSampler.specialEnemyMarkers();}
 static void updateEnemyDisplay(const Snapshot&source){
  const auto&f=enemyTextFrame();
- if(!enemyTextEnabled()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSourceConfirmed,external::enemies::Maximum)){clearEnemyDisplay();return;}
+ if(!enemyTextEnabled()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSourceConfirmed&&externalSampler.enemyMarkersCurrent(),external::enemies::Maximum)){clearEnemyDisplay();return;}
  if(enemyRasterMatch!=f.match){clearEnemyDisplay();enemyRasterMatch=f.match;}
  // Keep the historical raster bound even on a reused marker publication.
  if(enemyRasters.size()>4096)enemyRasters.clear();
@@ -2388,7 +2388,7 @@ static bool unitPanelDisplayConfirmedEmpty(DWORD now){
     (commandMatch()&&commandMatch()!=externalData->match)||
     DWORD(now-(externalWorldSource->visualTick?externalWorldSource->visualTick:externalWorldSource->key.tick))>150)return false;
  const auto&model=externalSampler.selectionPanel();
- return model.match==externalData->match&&model.frame==externalData->frame&&
+ return externalSampler.selectionPanelCurrent()&&model.match==externalData->match&&model.frame==externalData->frame&&
         model.selected==0&&externalData->selected==0&&unitPanelLiveEmpty();
 }
  #include "child_control_display.h"
@@ -2443,14 +2443,14 @@ static void paint(){
  DWORD now=sampleClock(shared);int labelCount=motion.render(renderNow,labelViews);
  for(int i=0;i<labelCount;++i)nativeviewhost::localPoint(viewportTransform,labelViews[i].x,labelViews[i].y);
  const auto&statusFrame=externalSampler.unitStatuses();
- int statusCount=statusOptions()&&externalData&&displaylease::frameCurrent(statusFrame,externalData->match,externalData->frame,GetTickCount(),externalSourceConfirmed,external::status::Maximum)?std::min(statusFrame.count,statusMotion.render(renderNow,statusViews)):0;
+ int statusCount=statusOptions()&&externalData&&displaylease::frameCurrent(statusFrame,externalData->match,externalData->frame,GetTickCount(),externalSourceConfirmed&&externalSampler.unitStatusesCurrent(),external::status::Maximum)?std::min(statusFrame.count,statusMotion.render(renderNow,statusViews)):0;
  const auto&rawEnemyFrame=enemyTextFrame();
  for(int i=0;i<statusCount;++i)nativeviewhost::localPoint(viewportTransform,statusViews[i].x,statusViews[i].y);
- int rawEnemyCount=enemyTextEnabled()&&externalData&&displaylease::frameCurrent(rawEnemyFrame,externalData->match,externalData->frame,GetTickCount(),externalSourceConfirmed,external::enemies::Maximum)?std::min(rawEnemyFrame.count,enemyMotion.render(renderNow,enemyViews)):0;
+ int rawEnemyCount=enemyTextEnabled()&&externalData&&displaylease::frameCurrent(rawEnemyFrame,externalData->match,externalData->frame,GetTickCount(),externalSourceConfirmed&&externalSampler.enemyMarkersCurrent(),external::enemies::Maximum)?std::min(rawEnemyFrame.count,enemyMotion.render(renderNow,enemyViews)):0;
  int enemyCount=rawEnemyCount?enemyclusters::render(rawEnemyFrame,enemyViews,rawEnemyCount,enemyGroups.update(rawEnemyFrame),clusteredEnemies,clusteredEnemyViews):0;
  std::copy(clusteredEnemyViews,clusteredEnemyViews+enemyCount,enemyViews);
  const auto&ownedFrame=externalSampler.ownedMarkers();
- if(extra.ownMarkers&&externalData&&displaylease::frameCurrent(ownedFrame,externalData->match,externalData->frame,GetTickCount(),externalSourceConfirmed,external::enemies::Maximum)){
+ if(extra.ownMarkers&&externalData&&displaylease::frameCurrent(ownedFrame,externalData->match,externalData->frame,GetTickCount(),externalSourceConfirmed&&externalSampler.ownedMarkersCurrent(),external::enemies::Maximum)){
   // Owned anchors are stored before camera subtraction. Only the local
   // player's records can enter this independent grouping cache.
   int count=0;
@@ -2487,7 +2487,7 @@ static void paint(){
  // decodes a second selection/cargo list on its render thread.
  const auto&selectionModel=externalSampler.selectionPanel();
  if(unitPanelConfirmedEmpty()||unitPanelDisplayConfirmedEmpty(GetTickCount())){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();}
- else if(unitPanelEnabled&&externalData&&externalSourceConfirmed&&selectionModel.selected>0&&selectionModel.match==externalData->match&&
+ else if(unitPanelEnabled&&externalData&&externalSourceConfirmed&&externalSampler.selectionPanelCurrent()&&selectionModel.selected>0&&selectionModel.match==externalData->match&&
     selectionModel.frame==externalData->frame&&snap.width>0&&snap.height>0&&
     mapClip.w>0&&mapClip.h>0){
   // Anchor to the native tactical area, not the full client rectangle:
