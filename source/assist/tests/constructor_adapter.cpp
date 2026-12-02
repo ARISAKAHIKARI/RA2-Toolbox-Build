@@ -1,4 +1,5 @@
 #include "../source/constructor_adapter.h"
+#include "../source/tech_enhancement.h"
 #include "../source/entry_gate.h"
 #include "../source/order_policy.h"
 #include <cassert>
@@ -51,6 +52,20 @@ int main(){
  intent::EventOrder commit{};commit.domain=D::NoOptions;commit.player=2;commit.eventKind=vanilla::EventType::PlanCommit;
  Trace pc;assert(constructors::fill(packet,commit,std::ref(pc))==V::Ready&&pc.address==0x4C66C0&&pc.values[2]==43);
  commit.appendWaypoint=true;assert(constructors::admit(commit)==V::InvalidFields);
+ // Airport experiment uses the existing Archive ABI, not a fabricated
+ // production or direct-launch event. Live authorization remains Runtime-owned.
+ intent::EventOrder archive{};archive.domain=D::Waypoints;archive.player=2;
+ archive.eventKind=vanilla::EventType::Archive;archive.a=701;archive.tagA=0x34;
+ archive.b=30020;archive.tagB=11;
+ Trace ar;assert(constructors::fill(packet,archive,std::ref(ar))==V::Ready);
+ assert(ar.address==0x4C6780&&ar.args==6&&ar.values[2]==0x1E&&ar.values[3]==701&&ar.values[4]==0x34&&ar.values[5]==30020&&ar.values[6]==11);
+ archive.tagB=0x34;assert(constructors::admit(archive)==V::InvalidFields);
+ archive.tagB=11;archive.b=0;assert(constructors::admit(archive)==V::InvalidFields);
+ assert(techenhancement::airportExperiment(3,0)&&techenhancement::airportExperiment(3,5));
+ assert(!techenhancement::airportExperiment(1,0)&&!techenhancement::airportExperiment(2,0));
+ assert(!techenhancement::airportExperiment(3,3)&&!techenhancement::airportExperiment(3,4)&&!techenhancement::airportExperiment(3,-1));
+ assert(techenhancement::airportMissileID("DMISL")&&techenhancement::airportMissileID("CMISL"));
+ assert(!techenhancement::airportMissileID("V3ROCKET")&&!techenhancement::airportMissileID("HORNET")&&!techenhancement::airportMissileID("ASW"));
  auto prod=intent::produce(3,0xE,40,12,1);
  Trace p;assert(constructors::fill(packet,prod,std::ref(p))==V::Ready);
  assert(p.address==0x4C6970&&p.args==5&&p.values[2]==0xE&&p.values[3]==40&&p.values[4]==12&&p.values[5]==1);
