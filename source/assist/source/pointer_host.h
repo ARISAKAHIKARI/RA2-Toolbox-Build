@@ -19,7 +19,11 @@ static void servicePointer(){
  gameinput::setPointerContext(hook,commandMatch(),inputReady,viewport.generation);
  if(pointerMatches.active()&&(!inputReady||!extra.allHotkeys||pointerMatches.revision!=settingsRevision||
     pointerMatches.capture.match!=commandMatch()||pointerMatches.capture.inputSerial!=gameinput::pointerCancelSerial(hook)))pointerMatches.clear();
- if(!inputReady||!extra.childControlExperiment){normalChildArmed=childPending=false;childdisplay::clear();}
+ // Input suspension cancels gestures, not the independent selection.
+ if(!inputReady){normalChildArmed=childPending=false;}
+ if(!extra.childControlExperiment||!enabled||!shared||
+    (childdisplay::selectionPid&&childdisplay::selectionPid!=pid)||
+    (childdisplay::selectionMatch&&commandMatch()&&childdisplay::selectionMatch!=commandMatch())){normalChildArmed=childPending=false;childdisplay::clear();}
  if(!inputReady)leftCaptured=false;
  if(!shared){keyOnly.ready=false;return;}
  uint32_t allowed=0;const auto featureFlags=flags();
@@ -63,7 +67,7 @@ static void servicePointer(){
   // The mailbox is serialized: even if a newer physical click is queued,
   // the last committed selection remains authoritative until its own successor
   // is acknowledged. A newer click may be Move rather than a selection.
-  if(pointerinput::childSelectionOperation(box.intent.operation)&&!childOrderReceipt){if(box.result>0&&inputReady&&extra.childControlExperiment&&box.intent.match==commandMatch()){
+  if(pointerinput::childSelectionOperation(box.intent.operation)&&!childOrderReceipt){if(box.result>0&&enabled&&extra.childControlExperiment&&box.intent.match==commandMatch()){
    childdisplay::capture(box);if(box.intent.operation!=pointerinput::ChildType){childTPending=childTFirst=false;}
   }}
   if(childOrderReceipt){critical(L"child-order frame="+std::to_wstring(box.intent.frame)+L" result="+std::to_wstring(box.result)+L" accepted="+std::to_wstring(box.accepted)+L" cell="+std::to_wstring(box.resolvedCell)+L" target="+std::to_wstring(box.resolvedTarget));if(box.result>0&&box.intent.match==commandMatch()&&box.intent.inputSerial==box.cancelSerial)childdisplay::order(box,incoming.frame);notify(box.result>0?L"已登记 "+std::to_wstring(box.accepted)+L" 个子单位的任务，等待原生事件执行。":L"子单位命令未登记，请重新指定对象。");}
