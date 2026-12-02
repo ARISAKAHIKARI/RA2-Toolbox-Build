@@ -387,7 +387,11 @@ int main(int argc,char**argv){assert(argc==2);setup();const std::string test=arg
   check(typeSlot(Bus)>=0&&probes==1&&!additions,"catalogue repair never bypasses the existing native rule/factory gate");
  }else if(test=="exact_filter_spawned"||test=="exact_filter_no_owner"){
   civilian(false);if(test=="exact_filter_spawned")put<uint8_t>(Bus+0xD54,1);else put<uint32_t>(Bus+0x6CC,0);
-  exact();check(typeSlot(Bus)<0&&!probes&&!additions,"civilian exception preserves spawned and owner catalogue filters");
+  exact();
+  if(test=="exact_filter_spawned"){
+   check(typeSlot(Bus)>=0&&probes==1&&factoryQueries==1&&additions==1,"spawned enhancement type reaches native permission and factory");
+   check(get<uint8_t>(Bus+0xD54)==1,"catalogue admission leaves original Spawned attribute intact");
+  }else check(typeSlot(Bus)<0&&!probes&&!additions,"owner catalogue filter remains intact");
  }else if(test=="exact_full_capacity"){
   put<int>(Tabs+2*3988+84,75);for(int i=0;i<75;++i){put<int>(Tabs+2*3988+88+i*52,i+100);put<int>(Tabs+2*3988+92+i*52,40);}
   exact();check(probes==1&&factoryQueries==1&&!additions,"native strip capacity stays at seventy-five");
