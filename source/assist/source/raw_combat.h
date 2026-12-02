@@ -31,12 +31,13 @@ static bool rawMagnetronMayRelease(uint32_t source){
 }
 static uint32_t rawWeapon(uint32_t type,float veterancy,int index){
  uint32_t weapon=get<uint32_t>(type+0x898+index*28);
- if(veterancy>=2.0f&&get<uint32_t>(type+0xA94+index*28))weapon=get<uint32_t>(type+0xA94+index*28);return weapon;
+ if(veterancy>=2.0f){const uint32_t elite=get<uint32_t>(type+0xA94+index*28);if(elite)weapon=elite;}return weapon;
 }
-static int rawWeaponSlots(uint32_t p,uint32_t type,int(&slots)[2]){
+static int rawWeaponSlots(uint32_t p,uint32_t type,int(&slots)[2],int knownKind=-1){
+ const int k=knownKind>=0?knownKind:kind(p);
  slots[0]=0;slots[1]=1;
- if(kind(p)==1&&get<bool>(type+0x6AC)){int sequence=get<int>(p+0x6C4);slots[0]=sequence>=27&&sequence<=30?get<int>(type+0x6A8):0;slots[1]=-1;}
- else if(kind(p)==2&&get<bool>(p+0x6E0)&&get<bool>(type+0x6AC)){slots[0]=get<int>(type+0x6A8);slots[1]=-1;}
+ if(k==1&&get<bool>(type+0x6AC)){int sequence=get<int>(p+0x6C4);slots[0]=sequence>=27&&sequence<=30?get<int>(type+0x6A8):0;slots[1]=-1;}
+ else if(k==2&&get<bool>(p+0x6E0)&&get<bool>(type+0x6AC)){slots[0]=get<int>(type+0x6A8);slots[1]=-1;}
  else if(get<bool>(type+0xCD5)){int stage=get<int>(p+0x140);slots[0]=stage>=0&&stage<9?stage*2:-1;slots[1]=slots[0]>=0?slots[0]+1:-1;}
  else if(get<int>(type+0x808)>0){int slot=get<int>(p+0x138);slots[0]=slot==-1?0:slot;slots[1]=-1;}
  if(slots[0]<0||slots[0]>=18)return 0;return slots[1]>=0&&slots[1]<18?2:1;
@@ -64,8 +65,8 @@ static planner::Weapon rawWeaponInfo(uint32_t weapon,bool cached){
  if(e.pointer!=weapon||e.match!=match||frame<e.frame||frame-e.frame>=30){e.pointer=weapon;e.match=match;e.frame=frame;e.data=rawWeaponFresh(weapon);}return e.data;
 }
 static bool rawMagnetron(uint32_t p,featuretypes::Feature feature=featuretypes::Magnetron){
- int k=kind(p);uint32_t type=typeOf(p,k);if(k!=2||!type||!featureTypeAllowed(feature,type))return false;int slots[2],count=rawWeaponSlots(p,type,slots);
- for(int i=0;i<count;++i){uint32_t w=rawWeapon(type,get<float>(p+0x150),slots[i]);if(w>=0x10000&&get<bool>(w+0x15C)){uint32_t wh=get<uint32_t>(w+0xAC);if(wh>=0x10000&&get<bool>(wh+0x15B))return true;}}return false;
+ int k=kind(p);uint32_t type=typeOf(p,k);if(k!=2||!type||!featureTypeAllowed(feature,type))return false;int slots[2],count=rawWeaponSlots(p,type,slots,k);const float veteran=get<float>(p+0x150);
+ for(int i=0;i<count;++i){uint32_t w=rawWeapon(type,veteran,slots[i]);if(w>=0x10000&&get<bool>(w+0x15C)){uint32_t wh=get<uint32_t>(w+0xAC);if(wh>=0x10000&&get<bool>(wh+0x15B))return true;}}return false;
 }
 static void rawCombatInfo(uint32_t p,uint32_t type,int k,planner::Actor& a,bool weapons,bool cached=false){
  a.armor=get<int>(type+0x9C);a.kind=k;a.z=get<int>(p+0xA4);a.target=rawObjectID(get<uint32_t>(p+0x2B4));
@@ -84,13 +85,14 @@ static void rawCombatInfo(uint32_t p,uint32_t type,int k,planner::Actor& a,bool 
   const uint32_t victim=get<uint32_t>(p+0x2AC);
   a.liftTarget=victim&&worldObjects.contains(victim)&&kind(victim)==2&&get<uint32_t>(victim+0x2B0)==p?rawObjectID(victim):0;
   if(a.liftTarget)a.liftHeight=magnetcycle::LiftReadUnknown;
-  int slots[2],count=rawWeaponSlots(p,type,slots);if(count==1)a.flags|=planner::FixedWeapon;else if(get<bool>(type+0xCD5))a.flags|=planner::StagedWeapon;
+  int slots[2],count=rawWeaponSlots(p,type,slots,k);if(count==1)a.flags|=planner::FixedWeapon;else if(get<bool>(type+0xCD5))a.flags|=planner::StagedWeapon;
   a.airRangeBonus=get<int>(type+0x68C);if(a.airRangeBonus< -32768||a.airRangeBonus>32768)a.airRangeBonus=0;
   if(get<int>(type+0x684)>=0&&get<int>(p+0x2FC)<=0)a.flags|=planner::OutOfAmmo;
   uint32_t temporal=get<uint32_t>(p+0x274);if(temporal>=0x10000&&a.target&&rawObjectID(get<uint32_t>(temporal+0x28))==a.target)a.flags|=planner::SustainedFire;
-  for(int i=0;i<count;++i){uint32_t ptr=rawWeapon(type,get<float>(p+0x150),slots[i]);a.weapons[i]=rawWeaponInfo(ptr,cached);a.weapons[i].slot=slots[i];
+  const float veteran=count?get<float>(p+0x150):0.f;const int burst=count?get<int>(p+0x3B8):0;
+  for(int i=0;i<count;++i){uint32_t ptr=rawWeapon(type,veteran,slots[i]);a.weapons[i]=rawWeaponInfo(ptr,cached);a.weapons[i].slot=slots[i];
    int range=a.weapons[i].range+a.airRangeBonus;if(range>a.range&&range<65536)a.range=range;
-   int burst=get<int>(p+0x3B8);if(ptr>=0x10000&&burst>0&&burst<get<int>(ptr+0x9C))a.flags|=planner::BurstFiring;
+   if(ptr>=0x10000&&burst>0&&burst<get<int>(ptr+0x9C))a.flags|=planner::BurstFiring;
   }
  }
 }
