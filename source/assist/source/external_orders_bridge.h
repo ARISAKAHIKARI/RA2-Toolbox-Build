@@ -117,21 +117,16 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   Vec buildings{};if(!sampleRoster(0xA8EB40,buildings))return false;
   // A positive result needs only one current defender. Recheck its slot,
   // UID and native eligibility before considering another full roster walk.
-  // A complete negative discovery is reusable for this native frame and
-  // roster header. A new input/configuration or membership change can rearm it.
-  // Positive results still revalidate native eligibility before every use.
+  // An absent defender is never cached: one could appear later this frame.
   struct Defender {uint32_t match=0,house=0,pointer=0,id=0;int frame=-1,slot=-1;long revision=-1;};
   static Defender previous;
-  static uint32_t previousItems=0,previousInput=0;static int previousCount=-1;
   Defender next{match,house,0,0,frame,-1,defenseRevision};
   const auto eligible=[&](uint32_t p){return p&&own(p,house)&&!get<bool>(p+0x81)&&antiTheftBuilding(p,true);};
   if(previous.match==match&&previous.house==house&&previous.frame==frame&&
      previous.revision==defenseRevision&&previous.id&&previous.slot>=0&&previous.slot<buildings.count&&
      item(buildings,previous.slot)==previous.pointer&&get<uint32_t>(previous.pointer+0x10)==previous.id&&
      eligible(previous.pointer))next=previous;
-  else if(!(previous.match==match&&previous.house==house&&previous.frame==frame&&
-    previous.revision==defenseRevision&&!previous.id&&previousItems==buildings.items&&
-    previousCount==buildings.count&&previousInput==inputSerial))for(int n=0;n<buildings.count;++n){const auto p=item(buildings,n);
+  else for(int n=0;n<buildings.count;++n){const auto p=item(buildings,n);
    if(eligible(p)){next.pointer=p;next.id=get<uint32_t>(p+0x10);next.slot=n;break;}
   }
   defense=next.pointer!=0;
@@ -139,7 +134,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   if(!defenseProven)return false;
   if((defense||(lastMode&AntiTheft))&&(previous.match!=match||previous.house!=house||
      previous.pointer!=next.pointer||previous.id!=next.id||previous.revision!=defenseRevision))planningFrame=-1;
-  previous=next;previousItems=buildings.items;previousCount=buildings.count;previousInput=inputSerial;
+  previous=next;
  }else if(defenseRequested&&strictDefenseSource){
   bool changed=false;
   defenseProven=collectAntiTheftPresence(house,defense,changed,defenseRevision);
