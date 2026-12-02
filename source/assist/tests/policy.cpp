@@ -22,6 +22,6 @@ int main(){
  assert(!queueAvailable(-1,0));assert(!queueAvailable(0,128));
  assert(validType(10,false,false,1));
  assert(!validType(-1,false,false,1)); // disabled/civilian type
- assert(!validType(1,true,false,1));assert(!validType(1,false,true,1));
+ assert(!validType(1,true,false,1));assert(validType(1,false,true,1)); // Spawned is no longer a catalogue veto.
  assert(!validType(1,false,false,0));
 }
