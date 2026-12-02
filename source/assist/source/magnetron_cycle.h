@@ -3,8 +3,16 @@
 #include <cstdint>
 namespace assist { namespace magnetcycle {
 enum class Attachment {Free, Own, Unavailable};
-// Other units avoid the attachment immediately; its owner waits for real lift.
+// Keep failed observations distinct from a confirmed non-positive height.
+// Encoded in the existing signed liftHeight field: no wire-layout change.
+constexpr int LiftReadUnknown=-1,LiftDependencyUnknown=-2,LiftIdentityUnknown=-3;
 inline bool mayRotate(uint32_t ownLift,int height){return !ownLift||height>0;}
+enum class LiftWait { Waiting, Confirmed, Expired };
+// Expiration retires only the pending-shot bookkeeping, NEVER the height gate.
+inline LiftWait liftWait(int height,int frame,int sent,int timeout){
+ if(height>0)return LiftWait::Confirmed;
+ return frame>=sent&&frame-sent>=timeout?LiftWait::Expired:LiftWait::Waiting;
+}
 // ownLift is a reciprocal native locomotor link, not the attack target.
 inline Attachment attachment(uint32_t target,uint32_t ownLift,bool manipulated){
  if(target&&ownLift==target)return Attachment::Own;
