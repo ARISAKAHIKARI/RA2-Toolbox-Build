@@ -12,7 +12,7 @@ struct Actor {
  int armor,rearmStart,rearmDuration,airRangeBonus;uint32_t liftTarget;Weapon weapons[2];int combatFirst=-1,combatCount=0;
  // Capture-time game object pointer. Metadata only, never dereference on Host.
  uint32_t sourcePointer=0;
- // Relative to the actual supporting ground/deck; zero also means unverified.
+ // Relative to the actual supporting ground/deck; 0 is non-positive, negative values are unverified observations.
  int liftHeight=0;
 };
 enum IntentMode { OrdinaryMove=0,MagnetronMove=1 };
