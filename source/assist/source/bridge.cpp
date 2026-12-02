@@ -1503,8 +1503,9 @@ static void consumePlanning(int channel){sharedPlanningBudget.consume(channel);}
 // click. Archive uses the same original constructor as PlanConnect, but its
 // receiver and the produced aircraft's exit behavior need real-game testing.
 static bool airportRallyCurrent(const intent::EventOrder&o){
+ int session=-1;
  if(!sh||sh->stop||fault||!readonly::commands(sh)||privateOutActive()||
-    !techenhancement::airportExperiment(sh->techEnhance,get<int>(0xA8B238))||
+    !read(0xA8B238,&session,4)||!techenhancement::airportExperiment(sh->techEnhance,session)||
     !simulationReady()||snap.chat||!sh->foreground||!commandRosterReady())return false;
  const auto&box=sh->pointer;const auto&i=box.intent;
  if(box.request==box.ack||i.operation!=pointerinput::FollowNative||
@@ -1523,7 +1524,8 @@ static bool airportRallyCurrent(const intent::EventOrder&o){
     readMapCell(int(pointerCell%1000),int(pointerCell/1000))!=0;
 }
 static int airportRallyClick(const pointerinput::Intent&i){
- if(!sh||!techenhancement::airportExperiment(sh->techEnhance,get<int>(0xA8B238))||
+ int session=-1;
+ if(!sh||!read(0xA8B238,&session,4)||!techenhancement::airportExperiment(sh->techEnhance,session)||
     i.operation!=pointerinput::FollowNative||!(i.bindings&pointerinput::LeftClick)||
     (i.bindings&(pointerinput::Shift|pointerinput::NativeForced|pointerinput::RightClick))||
     i.count!=1||pointerTarget||!pointerCell)return 0;
@@ -1546,7 +1548,8 @@ static int airportRallyClick(const pointerinput::Intent&i){
  return accepted?1:-6;
 }
 static void airportMissileCameos(uint32_t house,DWORD now){
- if(!sh||sh->stop||fault||!catalogueReady||!techenhancement::airportExperiment(sh->techEnhance,get<int>(0xA8B238))||
+ int session=-1;
+ if(!sh||sh->stop||fault||!catalogueReady||!read(0xA8B238,&session,4)||!techenhancement::airportExperiment(sh->techEnhance,session)||
     !nativeDependenciesReady(0x4F7870,0x5F7900,0x6ABC60,0x6A6300))return;
  static DWORD lastScan=0;static uint32_t lastEpoch=0;
  if(lastEpoch==match&&DWORD(now-lastScan)<500)return;lastEpoch=match;lastScan=now;
@@ -2518,6 +2521,7 @@ static void tick(){
  if(airportExperimentPreviously!=airportExperimentNow){
   airportExperimentPreviously=airportExperimentNow;requestTypeCatalogue();
   if(snap.techOpen)requestTechRefresh();
+  else if(house==lastHouse)put<uint8_t>(house+0x1FC,1); // native technology tree recheck
  }
  if(airportExperimentNow)airportMissileCameos(house,now);
  const bool catalogueDue=newMatch||!worldFrameCatalogueProbeAt||DWORD(now-worldFrameCatalogueProbeAt)>=DWORD(catalogueReady?500:100);
