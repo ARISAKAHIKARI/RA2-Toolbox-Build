@@ -13,6 +13,30 @@ int main(){
  assert(clickAction(false,false,false,false,true,false)==ClickAction::Ignore);
  Identity a{1,2,3,4,5,6,7,Kind::CarrierAircraft};
  Observation o{};o.identity=a;o.available=o.eligible=o.sessionAllowed=true;
+ // A parent may leave a conflicting queued order while the current mission
+ // still points to the requested target. A queue entry is not execution.
+ assert(missionMatches(1,-1,1,true)&&missionMatches(1,1,1,true));
+ assert(!missionMatches(2,1,1,true)&&missionPending(2,1,1,true));
+ assert(!missionMatches(1,2,1,true)&&!missionPending(1,2,1,true));
+ assert(!missionMatches(2,-1,2,false));
+ {
+  Lease retry;Observation v=o;
+  assert(retry.begin(a,Intent::Attack,42,0x1234,10));
+  assert(retry.observe(v,10)==Decision::Submit);retry.submitted(10);
+  v.pending=true;
+  assert(retry.observe(v,11)==Decision::Wait&&!retry.everMatched);
+  assert(retry.observe(v,13)==Decision::Wait);
+  assert(retry.observe(v,14)==Decision::Submit);retry.submitted(14);
+  v.pending=false;v.matching=true;
+  assert(retry.observe(v,15)==Decision::Wait&&retry.everMatched);
+  v.matching=false;assert(retry.observe(v,16)==Decision::Submit);
+  v.available=false;assert(retry.observe(v,17)==Decision::Wait);
+  v.available=true;v.eligible=false;v.temporarilyInactive=true;
+  assert(retry.observe(v,17)==Decision::Wait);
+  v.eligible=true;v.temporarilyInactive=false;
+  assert(retry.observe(v,18)==Decision::Submit);
+  v.identity.manual++;assert(retry.observe(v,19)==Decision::Release&&retry.reason==ReleaseReason::Manual);
+ }
  Lease l;
  assert(l.begin(a,Intent::Move,1001,0,90,nativeLeadFrames(true,true)));
  assert(l.observe(o,90)==Decision::Wait);o.matching=true;assert(l.observe(o,91)==Decision::Wait);
