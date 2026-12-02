@@ -986,7 +986,10 @@ static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool pureInfinite=fa
  // Combined/manual drop, pending moves and native routes remain independent.
  const bool passive=unitmodes::idleMagnetronMissions(mission,queued);
  const bool ownedBeam=victim&&worldObjects.contains(victim)&&kind(victim)==2&&nativeEnemy(victim,house)&&get<uint32_t>(victim+0x2B0)==p;
- const bool guardTarget=(pureInfinite||explicitStance)&&unitmodes::magneticStanceAcquisition(mission,queued,explicitStance,paused)&&target&&worldObjects.contains(target)&&kind(target)==2&&nativeEnemy(target,house)&&(!victim||ownedBeam)&&(!destination||destination==target);
+ // Pure Infinite itself is persistent acquisition authority, even with no
+ // explicit panel stance. A pending/active native Attack must not prevent
+ // enrolment just because the Guard-to-Attack transition won the race.
+ const bool guardTarget=(pureInfinite||explicitStance)&&unitmodes::magneticStanceAcquisition(mission,queued,pureInfinite||explicitStance,paused)&&target&&worldObjects.contains(target)&&kind(target)==2&&nativeEnemy(target,house)&&(!victim||ownedBeam)&&(!destination||destination==target);
  const bool attachedAttack=pureInfinite&&ownedBeam&&(mission==1||passive)&&unitmodes::passiveMagnetronMission(queued)&&(!paused||freshManualBeam)&&(!target||target==victim)&&(!destination||destination==victim);
  if(!guardTarget&&!attachedAttack&&(!passive||paused||destination||target||victim)){
   magnetronTrace(p,0x64,unsigned((mission+1)&255)|(unsigned((queued+1)&255)<<8)|(destination?1u<<16:0)|(target?1u<<17:0)|(victim?1u<<18:0));return false;
