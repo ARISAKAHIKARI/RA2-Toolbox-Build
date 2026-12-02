@@ -135,11 +135,15 @@ static uint32_t childAttackPursuitCell(uint32_t p,uint32_t type,uint32_t target)
 static void childControlTick(uint32_t house,int frame,bool ready){
  using namespace childcontrol;
  bool stable=true;const bool enabled=childControlEnabled(&stable,true);if(!stable)return;
- if(!enabled||!eventdelivery::mayQueue(snap.session)||
-    (childMatch&&(childMatch!=match||childHouse!=house))){
-  resetChildControl();return;
+ if(childMatch&&(childMatch!=match||childHouse!=house)){resetChildControl();return;}
+ // A temporary command/foreground restriction is suspension, not a new
+ // selection. Only a coherent explicit feature-off policy retires it.
+ if(!enabled){
+  const long seq=sh->pointerPolicySeq;MemoryBarrier();const auto policy=sh->pointerPolicy;MemoryBarrier();
+  if(!(seq&1)&&seq==sh->pointerPolicySeq&&policy.match==match&&!(policy.bindings.enabled&pointerinput::ChildControlEnabled))resetChildControl();
+  return;
  }
- if(!ready||!commandRosterReady()||!simulationReady()||!sh->foreground||snap.chat)return;
+ if(!eventdelivery::mayQueue(snap.session)||!ready||!commandRosterReady()||!simulationReady()||!sh->foreground||snap.chat)return;
  const DWORD now=sampleClock(sh);
  // Opportunistic: never request a full index solely to maintain selection.
  if(childSelection.count&&(!childSelectionCheckValid||DWORD(now-childSelectionChecked)>=250)){
