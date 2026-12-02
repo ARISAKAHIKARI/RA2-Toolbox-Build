@@ -2,6 +2,8 @@
 // Memory/native seams are synthetic; no original game or Windows is executed.
 #include "protocol.h"
 #include "unit_mode_policy.h"
+#include "event_delivery.h"
+#include "global_vehicle_scan_policy.h"
 #include "object_index.h"
 #include "external_planner.h"
 #include "native_magnetron_policy.h"
@@ -32,9 +34,8 @@
 using namespace assist;
 using DWORD=uint32_t;
 static Shared*sh;static Snapshot snap;static uint32_t match=1,lastHouse=0x20000;
-static unitmodes::Overrides unitASWOverrides;
-// This fixture exercises ordinary tactical capture, not panel stance enrollment.
-static int unitStanceMode(uint32_t){return unitmodes::Mixed;}
+static unitmodes::Overrides unitASWOverrides,unitStanceOverrides;
+static globalvehicle::Cursor panelStanceScan;
 static bool fault=false,externalInputFrame=true;static DWORD clockNow=1000;
 static uint64_t readRequests=0;
 static unsigned leaseChecks=0;static bool leaseAllowed=true;
@@ -123,6 +124,7 @@ static bool live(uint32_t p){return p>=0x10000&&get<int>(p+0x6C)>0&&get<bool>(p+
 static bool own(uint32_t p,uint32_t h){return live(p)&&get<uint32_t>(p+0x21C)==h;}
 static uint32_t worldByID(uint32_t id){uint32_t p=worldObjects.byId(id),actual=0;return p&&read(p+0x10,&actual,4)&&actual==id?p:0;}
 static uint32_t rawObjectID(uint32_t p){uint32_t id=0;return worldObjects.contains(p)&&read(p+0x10,&id,4)?id:0;}
+static int unitStanceMode(uint32_t p){return unitStanceOverrides.mode({p,rawObjectID(p)},lastHouse,match);}
 static bool nativeEnemy(uint32_t p,uint32_t h){
  if(!live(p)||kind(p)<0)return false;uint32_t owner=get<uint32_t>(p+0x21C);if(owner<0x10000||owner==h)return false;
  uint32_t country=get<uint32_t>(owner+0x34);if(country<0x10000||get<bool>(country+0x1A6))return false;
@@ -140,12 +142,14 @@ static bool minerDefensePending(){return false;}static bool minerDefenseMiner(ui
 static bool antiTheftBuilding(uint32_t,bool=false){return false;}static bool antiTheftThreat(uint32_t,uint32_t){return false;}
 struct NativeOrder {
  uint32_t id=0,cell=0,token=0,mode=0;bool global=false;uint32_t p=0;
- uint32_t nearest=0;int gx=0,gy=0;nativeorders::Progress progress;
+ uint32_t nearest=0;int gx=0,gy=0;nativeorders::Progress progress;bool attacking=false;
 };
 static NativeOrder nativeOrders[128];static int nativeCount=0;
 static ObjectIndex advancedObjects,globalMagnetronPauseIndex;
 static int orderIndex(uint32_t p){for(int n=0;n<nativeCount;++n)if(nativeOrders[n].p==p)return n;return -1;}
 static bool effectiveGlobalMagnetron(uint32_t){return sh->magnetronGlobal!=0;}
+static int unitMagnetronMode(uint32_t){return unitmodes::Mixed;}
+static void magnetronTrace(uint32_t,uint8_t,unsigned=0,uint32_t=0){}
 static bool nativeMagnetronPendingFor(uint32_t){return false;}
 static bool nativeRetainedAttackMove(uint32_t p){return get<int>(p+0x5C4)==29;}
 static bool nativePlannedPath(uint32_t p){return get<uint32_t>(p+0x514)>=0x10000;}
@@ -185,6 +189,13 @@ static bool loadInterfaces(){assert(!sampleReadDepth);return interfacesReady;}
 enum class EventLane {Boarding};
 static int recurringBudget(EventLane){return 4;}
 static bool outgoingRoom(){return true;}
+static bool simulationReady(){return snap.commandStatus==1;}
+static std::vector<int> stanceMissions;
+static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target,uint32_t destination,
+                          int destTag,uint32_t nearest,int nearestTag,taskarbiter::Owner owner){
+ assert(!sampleReadDepth&&house==lastHouse&&worldByID(id)&&!target&&!destination&&!destTag&&!nearest&&!nearestTag&&owner==taskarbiter::Owner::Generic);
+ stanceMissions.push_back(mission);return true;
+}
 static int planningRoom(int){return 64;}
 static bool nativeReady(){return true;}
 static int cooperativeSubmitted=0;
@@ -290,6 +301,7 @@ static void seal(uint32_t omit=0,bool knownFailure=false){
 static void advance(uint32_t omit=0,bool failure=false){++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);seal(omit,failure);}
 static void reset(){
  check(!sampleReadDepth,"scope leaked between tests");memory.assign(memory.size(),0);::new(static_cast<void*>(sh)) Shared{};std::memset(&snap,0,sizeof snap);
+ unitStanceOverrides.clear();panelStanceScan.reset();stanceMissions.clear();advancedObjects.clear();globalMagnetronPauseIndex.clear();
  nativeRosterDirectory.invalidate();worldFrameCommandWorker.active=true;liveTechnoItemReads=0;
  leaseChecks=0;leaseAllowed=true;worldObjects.unbind();worldObjects.clear();worldFrameCommandRoster.invalidate();worldFrameCandidateRoster.invalidate();worldFrameCandidateAvailable=false;indexedFrame=indexedCount=-1;indexedItems=0;globalVehicleCandidateCount=0;indexedGlobalVehicles=false;indexedVehicleHouse=0;manualVersions.clear();actorLeaseArbiter.clear();loadLedger.clear();nextAddress=0x100000;lastHouse=0x20000;++match;clockNow=1000;snap.status=snap.commandStatus=1;snap.frame=100;snap.session=3;snap.match=match;
  worldFrameReady=false;worldFrameCaptureScratch.reset();nativeCalls=hostNotifies=submissions=liveReads=liveRosterReads=0;missingPage=missingLiveReads=0;denyLivePage=false;nativeMutation={};airOverride.clear();forbiddenEnter.clear();assignments.clear();enterResult=3;nativeCount=dodgeCount=missileHoldCount=0;oreConfig={};oreConfigRevision=0;fault=false;
@@ -827,6 +839,44 @@ static void testIdleMagnetronAcquisition(){
  runtimeDirectActions=false;
  std::puts("PASS idle, Guard and Area Guard acquisition, manual attachment handoff, sustained magnetic rotation and pending native command protection");
 }
+static void testOrdinaryStanceAdmission(){
+ reset();sh->flags=AdvancedInput;sh->magnetronGlobal=1;
+ const auto type=makeType(),opponent=makeType();
+ const auto actor=object(type,2,20),enemy=object(opponent,2,21,0x30000,1500,1000);
+ makeWeapon(type);
+ vectorAt(0xA8EC78,0x800000,{actor,enemy});seal();
+ const unitmodes::Identity identity{actor,20};
+ check(unitStanceOverrides.set(identity,lastHouse,match,unitmodes::AttackStance),"set ordinary Attack stance");
+ auto&stance=*unitStanceOverrides.findMutable(identity,lastHouse,match);
+ stance.force=true;
+ set<int>(actor+0xAC,5);set<int>(actor+0xB4,1);set<uint32_t>(actor+0x2B4,enemy);
+ panelStanceTick(lastHouse,snap.frame);
+ check(nativeCount==1&&nativeOrders[0].global&&nativeOrders[0].mode==planner::OrdinaryMove&&stanceMissions.empty(),
+       "native Guard acquired before ordinary stance admission");
+ nativeCount=0;advancedObjects.clear();manualVersions.change(20,actor,false);
+ panelStanceTick(lastHouse,snap.frame);
+ clockNow+=600;panelStanceTick(lastHouse,snap.frame+1);
+ check(!nativeCount&&stance.manualWait&&stanceMissions.empty(),"manual Attack must survive grace expiry");
+ set<int>(actor+0xB4,-1);set<uint32_t>(actor+0x2B4,0);
+ set<int>(actor+0x5C4,29);panelStanceTick(lastHouse,snap.frame+2);
+ check(!nativeCount&&stanceMissions.empty(),"retained route owns the unit as it becomes idle");
+ set<int>(actor+0x5C4,-1);panelStanceTick(lastHouse,snap.frame+3);
+ check(nativeCount==1&&nativeOrders[0].token==manualVersions.get(20)&&!stance.manualWait,
+       "ordinary Attack stance must resume with the new manual revision");
+ nativeCount=0;advancedObjects.clear();
+ const std::pair<int,int> passiveModes[]={{unitmodes::GuardStance,5},{unitmodes::AreaGuardStance,11},{unitmodes::HarmlessStance,23}};
+ for(const auto&[mode,mission]:passiveModes){
+  stanceMissions.clear();
+  check(unitStanceOverrides.set(identity,lastHouse,match,mode),"set native stance");
+  unitStanceOverrides.findMutable(identity,lastHouse,match)->manual=manualVersions.get(20);
+  set<int>(actor+0xAC,2);set<uint32_t>(actor+0x5A4,0x450000);
+  panelStanceTick(lastHouse,snap.frame+4);check(stanceMissions.empty(),"native stance must yield to movement");
+  set<int>(actor+0xAC,mission==5?11:5);set<uint32_t>(actor+0x5A4,0);
+  panelStanceTick(lastHouse,snap.frame+5);panelStanceTick(lastHouse,snap.frame+6);
+  check(stanceMissions==std::vector<int>{mission}&&!nativeCount,"restore the selected native stance once");
+ }
+ std::puts("PASS ordinary Attack adoption, manual ownership, retained route and native stance restoration");
+}
 static void testIdentitySampleFailure(){
  reset();const auto t=makeType(),carrier=object(t,2,20),passenger=object(t,1,21);
  vectorAt(0xA8EC78,0x800000,{carrier,passenger});
@@ -1232,5 +1282,5 @@ static void testDefenseIndex(){
  std::puts("PASS harvester-defense shared refinery/radio index, missing retention and frame identity");
 }
 #ifndef TACTICAL_FRAME_NO_MAIN
-int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
+int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
 #endif

@@ -15,6 +15,14 @@
    }
   }
   const bool moving=a.mission==2||a.mission==29||a.queued==2||a.queued==29||a.destination||a.destinationCell;
+  // A newly adopted stance can already have a native, in-range target.
+  // Treat that shot as observed instead of replacing it on the first scan.
+  if(task.global&&!task.scanned&&bestReady&&best->id==a.target&&!moving&&(a.mission==1||a.queued==1)){
+   task.attacking=task.scanned=true;task.urgent=false;task.target=a.target;
+   task.pendingShot=a.mission!=1;task.sent=task.attackProgress=w.frame;task.scannedAt=w.tick;
+   task.lastFireStamp=a.rearmStart;task.progress.combat(a.x,a.y,w.frame);
+   return;
+  }
   if(task.pendingShot&&a.target==task.target&&a.mission==1&&(!moving||currentReposition))task.pendingShot=false;
   // Observe an in-flight Attack before issuing a duplicate. An in-range enemy
   // still suppresses all Move proposals while that event crosses the network.

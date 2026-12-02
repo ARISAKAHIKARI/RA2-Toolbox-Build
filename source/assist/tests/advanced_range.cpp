@@ -46,5 +46,15 @@ int main(){
  // A destination pointer alone must not keep minimum-range Attack waiting.
  w.frame+=4;o=step();assert(o.size()==1&&o[0].mission==2&&o[0].pursuit==20);p.accepted(o[0],w.frame);a.mission=2;a.destinationCell=o[0].destination;
  ++w.frame;assert(step().empty());w.combat[0].flags=InAcquisitionRange|InWeaponRange;w.frame+=2;o=step();assert(o.size()==1&&o[0].mission==1&&o[0].target==20);
+ // A panel stance can acquire while the native Guard's Attack is pending.
+ // Keep that first shot, then acquire another enemy even without selection.
+ p.reset();w.intents[0].global=1;a.mission=5;a.queued=1;a.target=20;a.destinationCell=0;w.frame+=2;
+ assert(step().empty()&&p.hasJobs());
+ a.mission=1;a.queued=-1;++w.frame;assert(step().empty());
+ a.mission=5;a.target=0;a.combatCount=w.combatCount=0;++w.frame;
+ o=step();assert(o.size()==1&&o[0].mission==5&&!o[0].destination);p.accepted(o[0],w.frame);
+ w.frame+=30;assert(step().empty()&&p.hasJobs());
+ a.combatCount=w.combatCount=1;w.combat[0]={21,InAcquisitionRange|InWeaponRange,0,1.0f};
+ ++w.frame;o=step();assert(o.size()==1&&o[0].mission==1&&o[0].target==21);
  std::cout<<"PASS in-range priority, delayed Attack suppression, no-chase reset, approach-only Move, immediate range entry, waypoint resume, incomplete samples and manual cancellation\n";
 }

@@ -2406,7 +2406,9 @@ static bool unitPanelConfirmedEmpty(){
   DWORD(GetTickCount()-state.tick)<=300&&state.selection.count==0&&unitPanelLiveEmpty();
 }
 static void hideEmptyUnitPanel(){
- if(unitPanelConfirmedEmpty()){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();}
+ if(!unitPanelEnabled||!foregroundGame()||unitPanelConfirmedEmpty()){
+  panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();
+ }
 }
 // Display-only confirmation is independent of viewport and command
 // readiness. Never infer empty selection from a failed/retained sample.
@@ -3337,7 +3339,7 @@ static void tick(){
  now=GetTickCount(); // ensureBridge may have created attachAt after tick entry.
  static samplingcadence::LocalRate simulationRate;
  if(shared){
-  shared->heartbeat=now;shared->foreground=foregroundGame();shared->flags=configured;shared->unitPanelWanted=unitPanelEnabled?1u:0u;shared->debugVisible=(debugPageActive?featurediag::ProbeBit:0u)|(diagEnabled?featurediag::LogBit:0u);syncAdditional();shared->scanMs=8;shared->repairMs=repairMs;
+  shared->heartbeat=now;shared->foreground=foregroundGame();shared->flags=configured;shared->unitPanelWanted=unitPanelEnabled&&shared->foreground;shared->debugVisible=(debugPageActive?featurediag::ProbeBit:0u)|(diagEnabled?featurediag::LogBit:0u);syncAdditional();shared->scanMs=8;shared->repairMs=repairMs;
   // Settings are published while the Runtime fence is still closed.
   MemoryBarrier();shared->readOnly=0;
   // The high marker announces this Host's handshake; low capability bits are
