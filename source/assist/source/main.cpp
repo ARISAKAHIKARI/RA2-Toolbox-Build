@@ -2555,7 +2555,7 @@ static void paint(){
    &gameassets::cameo,
    pid,selectionModel.match,GetTickCount());
   unitpanelhost::panel.update(selectionModel,screenX,screenBottom,available,panelStateReady,panelModesVisible);
- }else if(unitPanelEnabled)unitpanelhost::panel.miss(displayMatch());
+ }else if(unitPanelEnabled){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.miss(displayMatch());}
  else unitpanelhost::panel.hide();
  bool tabPhase=(renderNow/400)%2==0;bool spiderPhase=(renderNow/650)%2==0;
  if(sidebaroverlay::update(origin,r,nativeBadges,buildreserve::nativeBadgeTab(),idleTabs,tabPhase,opaquePanels)){nativeBadges.clear();idleTabs=0;}
