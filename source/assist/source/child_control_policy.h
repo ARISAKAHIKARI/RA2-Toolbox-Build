@@ -45,6 +45,7 @@ struct Observation {
  Identity identity{};
  bool available=false,eligible=false,sessionAllowed=false,network=false,hasAmmo=true;
  bool targetValid=true,arrived=false,matching=false,pending=false,temporarilyInactive=false;
+ uint32_t pursuitCell=0; // nonzero only for an Attack lease outside its known firing range
 };
 // A queued mission is not proof that the native receiver is executing it.
 inline bool missionMatches(int current,int queued,int desired,bool sameTarget){
@@ -56,9 +57,9 @@ inline bool missionPending(int current,int queued,int desired,bool sameTarget){
 struct Lease {
  // Reclaim on the first observed overwritten frame. Before an MP order has
  // been observed, use a short retry window instead of sending every frame.
- static constexpr int RetryFrames=1, NetworkUnobservedRetryFrames=4, MaxDurationFrames=1200, MaxSends=256;
+ static constexpr int RetryFrames=1, NetworkUnobservedRetryFrames=4, AttackUnobservedRetryFrames=2, MaxDurationFrames=1200, MaxSends=256;
  Identity actor{};Intent intent=Intent::Move;
- uint32_t target=0,targetPointer=0;
+ uint32_t target=0,targetPointer=0,pursuitCell=0;
  int startFrame=-1,lastCheck=-1,lastSend=-1,sends=0,initialLead=0;
  bool matchedSinceSend=false,everMatched=false;
  ReleaseReason reason=ReleaseReason::None;
@@ -83,8 +84,14 @@ struct Lease {
   // the bounded lease without issuing orders until the child is active.
   if(o.temporarilyInactive)return Decision::Wait;
   if(!o.eligible)return release(ReleaseReason::Actor);
-  if(intent==Intent::Attack&&!o.hasAmmo)return release(ReleaseReason::Ammo);
   if(!o.targetValid)return release(ReleaseReason::Target);
+  // A spent aircraft must be allowed to return/rearm naturally. Retain the
+  // explicit target but do not contend with its native return while empty.
+  if(intent==Intent::Attack&&!o.hasAmmo)return Decision::Wait;
+  if(intent==Intent::Attack&&pursuitCell!=o.pursuitCell){
+   // Move/Attack are delivery phases of ONE target lease, not new clicks.
+   pursuitCell=o.pursuitCell;lastSend=-1;initialLead=0;matchedSinceSend=false;
+  }
   if(intent==Intent::Move&&o.arrived)return release(ReleaseReason::Arrived);
   // Independent selection has no vanilla command to observe. Even if the
   // parent happens to have assigned the same mission, the explicit click
@@ -95,7 +102,8 @@ struct Lease {
   if(lastSend<0&&frame-startFrame<(o.pending&&initialLead<NetworkUnobservedRetryFrames?NetworkUnobservedRetryFrames:initialLead))return Decision::Wait;
   // A queued native mission may still execute; give it a bounded window,
   // but do not treat it as observed execution or wait forever on it.
-  const int wait=o.pending||(o.network&&!matchedSinceSend)?NetworkUnobservedRetryFrames:RetryFrames;
+  const int unobserved=intent==Intent::Attack?AttackUnobservedRetryFrames:NetworkUnobservedRetryFrames;
+  const int wait=o.pending||(o.network&&!matchedSinceSend)?unobserved:RetryFrames;
   if(lastSend>=0&&frame-lastSend<wait)return Decision::Wait;
   return Decision::Submit;
  }
