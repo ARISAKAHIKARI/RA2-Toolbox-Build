@@ -32,6 +32,7 @@ template<class Read> class TacticalSampler {
  status::Frame statuses_{},publishedStatuses_{};uint32_t statusOptions_=0,sceneStatusOptions_=0;
  enemies::Frame enemies_{},publishedEnemies_{},specialEnemies_{},publishedSpecialEnemies_{};
  int publishedCameraX_=0,publishedCameraY_=0;
+ bool sealedVisual_=false;
  static void shiftCoordinate(int&v,int64_t delta){v=int(std::clamp(int64_t(v)-delta,int64_t(INT32_MIN),int64_t(INT32_MAX)));}
  void shiftMarkers(int64_t dx,int64_t dy){
   if(!dx&&!dy)return;
@@ -145,8 +146,9 @@ template<class Read> class TacticalSampler {
   int after=-1;uint32_t currentHouse=0,tactical=0;int cameraX=INT32_MIN,cameraY=INT32_MIN;uint8_t started=0;
   bool valid=latest(0xA8ED84,&after,4)&&latest(0xA83D4C,&currentHouse,4)&&latest(0xA8E9A0,&started,1)&&
    latest(0x887324,&tactical,4)&&tactical>=0x10000&&latest(tactical+0xB0,&cameraX,4)&&latest(tactical+0xB4,&cameraY,4);
-  if(!valid||!started||currentHouse!=house||after<frame||after-frame>2||!display::inspect(latest).visible()){
+  if(!valid||!started||currentHouse!=house||after<frame||(!sealedVisual_&&after-frame>2)||!display::inspect(latest).visible()){
    enemies_.count=specialEnemies_.count=statuses_.count=0;sceneFrame_=-1;
+   if(sealedVisual_)state_.renderStatus=0; // reject candidate; never publish false empty
   }else{
    // Scrolling during a read is not an object/epoch change. Keep the same
    // sample and move every overlay into the latest viewport together.
@@ -177,9 +179,9 @@ template<class Read> class TacticalSampler {
   int after=-1;uint32_t currentHouse=0,tactical=0;int cameraX=INT32_MIN,cameraY=INT32_MIN;uint8_t started=0;
   if(!latest(0xA8ED84,&after,4)||!latest(0xA83D4C,&currentHouse,4)||!latest(0xA8E9A0,&started,1)||
      !latest(0x887324,&tactical,4)||tactical<0x10000||!latest(tactical+0xB0,&cameraX,4)||!latest(tactical+0xB4,&cameraY,4)||
-     !started||currentHouse!=house||after<frame||after-frame>2||cameraX!=state_.cameraX||cameraY!=state_.cameraY||!display::inspect(latest).visible()){
-   statuses_.count=0;sceneFrame_=-1;
-  }
+     !started||currentHouse!=house||after<frame||(!sealedVisual_&&(after-frame>2||cameraX!=state_.cameraX||cameraY!=state_.cameraY))||!display::inspect(latest).visible()){
+   statuses_.count=0;sceneFrame_=-1;if(sealedVisual_)state_.renderStatus=0;
+  }else if(sealedVisual_)rebaseCamera(cameraX,cameraY);
  }
  int frozen(uint32_t object){
   uint32_t temporal=get<uint32_t>(object+0x278);if(temporal<0x10000||get<uint32_t>(temporal+0x28)!=object)return 0;
@@ -319,8 +321,8 @@ public:
   for(int i=0;i<state_.threatCount;++i){auto&t=state_.threats[i];shiftCoordinate(t.x,dx);shiftCoordinate(t.y,dy);shiftCoordinate(t.tx,dx);shiftCoordinate(t.ty,dy);}
   shiftMarkers(dx,dy);
  }
- const assist::Snapshot&sample(uint32_t now,uint32_t flags,bool enemyMarkers=false,uint32_t statusOptions=0,uint32_t sourceSerial=0,bool specialOnly=false,bool specialMarkers=false,bool ownMarkers=false){
-  specialOnly_=specialOnly;collectGeneral_=enemyMarkers;collectSpecial_=specialMarkers;
+ const assist::Snapshot&sample(uint32_t now,uint32_t flags,bool enemyMarkers=false,uint32_t statusOptions=0,uint32_t sourceSerial=0,bool specialOnly=false,bool specialMarkers=false,bool ownMarkers=false,bool sealedVisual=false){
+  sealedVisual_=sealedVisual;specialOnly_=specialOnly;collectGeneral_=enemyMarkers;collectSpecial_=specialMarkers;
   if(!ownMarkers)owned_.count=0;
   failedAircraftRefresh_={};
   auto ui=[&](uint32_t at,void*out,size_t n){return current(read_,at,out,n,0);};
