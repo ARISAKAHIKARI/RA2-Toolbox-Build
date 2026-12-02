@@ -80,6 +80,7 @@
 #include "hotkey_input_diagnostic.h"
 #include "input_ownership.h"
 #include "pointer_batch.h"
+#include "child_control_policy.h"
 #include "ui_layout.h"
 #include "additional_settings.h"
 #include "single_player_fps.h"
