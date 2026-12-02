@@ -52,6 +52,18 @@ int main(){
   assert(retry.observe(v,18)==Decision::Submit);
   v.identity.manual++;assert(retry.observe(v,19)==Decision::Release&&retry.reason==ReleaseReason::Manual);
  }
+ // A conflicting queued parent order does not prove the current Attack
+ // has stopped. Never restart its firing animation while it still executes.
+ {
+  Lease firing;Observation v=o;v.network=true;
+  assert(firing.begin(a,Intent::Attack,42,0x1234,20));
+  assert(firing.observe(v,20)==Decision::Submit);firing.submitted(20);
+  v.executingAttack=true;v.matching=false;v.pending=false;
+  assert(firing.observe(v,21)==Decision::Wait&&firing.everMatched);
+  assert(firing.observe(v,22)==Decision::Wait&&firing.sends==1);
+  v.executingAttack=false;
+  assert(firing.observe(v,23)==Decision::Submit);
+ }
  // A toolbar-only selection cannot have issued a native click. Even an
  // identical parent-assigned mission must not suppress the explicit order.
  {
