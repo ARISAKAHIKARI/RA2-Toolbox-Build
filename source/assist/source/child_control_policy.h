@@ -58,7 +58,7 @@ struct Identity {
 struct Observation {
  Identity identity{};
  bool available=false,eligible=false,sessionAllowed=false,network=false,hasAmmo=true;
- bool targetValid=true,arrived=false,matching=false,pending=false,temporarilyInactive=false;
+ bool targetValid=true,targetAvailable=true,arrived=false,matching=false,pending=false,temporarilyInactive=false;
  // Actual Attack with our target may still be executing while the parent
  // queues a replacement. Reissuing now can reset the firing animation.
  bool executingAttack=false;
@@ -102,7 +102,7 @@ struct Lease {
   lastCheck=frame;
   if(!actor.sameSelection(o.identity))return release(ReleaseReason::Actor);
   if(actor.manual!=o.identity.manual)return release(ReleaseReason::Manual);
-  if(!o.targetValid)return release(ReleaseReason::Target);
+  if(o.targetAvailable&&!o.targetValid)return release(ReleaseReason::Target);
   if(!o.temporarilyInactive&&!o.eligible)return release(ReleaseReason::Actor);
   // A verified aircraft return/docking/rearm is not a failed attack.
   // Retain the exact actor/target, but bound a continuous inactive episode.
@@ -115,9 +115,11 @@ struct Lease {
    lastProgressFrame=frame;return Decision::Wait;
   }
   if(o.temporarilyInactive)return Decision::Wait;
-  if(intent==Intent::Attack&&!o.hasAmmo)return Decision::Wait;
+  if(intent==Intent::Attack&&(!o.hasAmmo||!o.targetAvailable))return Decision::Wait;
   if(inactiveSince>=0){
    inactiveSince=-1;lastSend=-1;initialLead=0;matchedSinceSend=false;
+   // Verified replenishment is a new delivery episode, not a failed retry.
+   unverifiedSends=0;lastProgressFrame=frame;
   }
   if(intent==Intent::Attack&&pursuitCell!=o.pursuitCell){
    // Move/Attack are delivery phases of ONE target lease, not new clicks.
@@ -162,8 +164,8 @@ struct Selection {
  void merge(const Selection& other,bool toggleSingle){for(int n=0;n<other.count;++n){const auto&a=other.items[n];if(!(toggleSingle&&remove(a.id)))add(a);}}
 };
 struct Tasks {
- Lease slots[Capacity]{};int count=0,cursor=0,attemptFrame=-1,attempts=0;
- void clear(){if(count)for(auto&l:slots)l.clear();count=cursor=attempts=0;attemptFrame=-1;}
+ Lease slots[Capacity]{};int count=0,cursor=0,attemptFrame=-1,attempts=0,visited=0;
+ void clear(){if(count)for(auto&l:slots)l.clear();count=cursor=attempts=visited=0;attemptFrame=-1;}
  bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame,int lead=0){
   int free=-1;
   for(int n=0;n<Capacity;++n){
@@ -175,11 +177,12 @@ struct Tasks {
  }
  void release(int n){if(slots[n].active()){slots[n].clear();--count;}}
  void releaseActor(uint32_t id,uint32_t pointer){for(int n=0;n<Capacity;++n)if(slots[n].active()&&slots[n].actor.id==id&&slots[n].actor.pointer==pointer)release(n);}
- // Round robin over fixed slots, at most one visit per actor per pass.
- // Only actual submit attempts consume the feature budget.
+ // Round robin over fixed slots, at most one visit per slot per simulation
+ // frame, even when the runtime callback runs multiple times in that frame.
+ // Only actual submit attempts consume the delivery budget.
  template<class Visit>void service(int frame,Visit visit){
-  if(attemptFrame!=frame){attemptFrame=frame;attempts=0;}
-  for(int n=0;n<Capacity&&count&&attempts<FrameAttempts;++n){
+  if(attemptFrame!=frame){attemptFrame=frame;attempts=visited=0;}
+  for(;visited<Capacity&&count&&attempts<FrameAttempts;++visited){
    const int i=cursor;cursor=(cursor+1)%Capacity;
    if(slots[i].active()&&visit(i,slots[i]))++attempts;
   }
