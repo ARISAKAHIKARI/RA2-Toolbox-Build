@@ -7,6 +7,15 @@
 #include <iostream>
 using namespace assist;using namespace assist::planner;
 int main(){
+ using magnetcycle::LiftWait;
+ for(int height:{0,magnetcycle::LiftReadUnknown,magnetcycle::LiftDependencyUnknown,magnetcycle::LiftIdentityUnknown}){
+  assert(magnetcycle::liftWait(height,144,100,45)==LiftWait::Waiting);
+  assert(magnetcycle::liftWait(height,145,100,45)==LiftWait::Expired);
+  assert(!magnetcycle::mayRotate(20,height));
+ }
+ assert(magnetcycle::liftWait(1,146,100,45)==LiftWait::Confirmed);
+ assert(magnetcycle::mayRotate(20,1));
+ assert(magnetcycle::mayRotate(0,magnetcycle::LiftReadUnknown));
  // Rotation release and next attack share one ordinary magnetic lease.
  // A real hazard drop still has priority over unrelated combat.
  taskarbiter::LeaseArbiter<8> leases;
