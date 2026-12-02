@@ -1917,8 +1917,9 @@ static void sampleExternal(DWORD now){
    // Fill that derived sample once from the already pinned immutable bytes;
    // its source tick stays unchanged and never renews command freshness.
    if(!externalSampler.idleAircraftDisplay().current(source->key.match,externalSampler.state().frame,source->key.serial,GetTickCount(),true)){
-    if(!externalSampler.refreshAircraft(source->key.tick,source->key.serial)||!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);return;}
-    externalSampler.commitAircraftSample();
+    const bool aircraftReady=externalSampler.refreshAircraft(source->visualTick?source->visualTick:source->key.tick,source->key.serial);
+    if(!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);return;}
+    if(aircraftReady)externalSampler.commitAircraftSample();
    }
    externalSampler.refreshCamera(displayNow);
    const auto&camera=externalSampler.state();
