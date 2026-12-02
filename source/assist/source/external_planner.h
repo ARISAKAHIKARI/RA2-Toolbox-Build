@@ -233,7 +233,10 @@ public:
     if(mag&&task.pendingShot){const Actor* t=actor(task.target);
      const auto attachment=magnetcycle::attachment(task.target,a->liftTarget,t&&(t->flags&Manipulated));
      if(attachment==magnetcycle::Attachment::Own){
-      if(magnetcycle::mayRotate(a->liftTarget,a->liftHeight)){++magnetShots;task.pendingShot=false;task.urgent=true;}
+      const auto wait=magnetcycle::liftWait(a->liftHeight,world.frame,task.sent,std::clamp(pathTimeout,45,900));
+      if(wait==magnetcycle::LiftWait::Confirmed){++magnetShots;task.pendingShot=false;task.urgent=true;}
+      else if(wait==magnetcycle::LiftWait::Expired){++magnetUnverified;task.pendingShot=false;task.urgent=true;}
+      // The independent mayRotate gate below still blocks every release/attack until height is positive.
      }else if(attachment==magnetcycle::Attachment::Unavailable){
       // Another controller is not our shot. Rotate before altitude changes.
       task.pendingShot=false;task.urgent=true;
