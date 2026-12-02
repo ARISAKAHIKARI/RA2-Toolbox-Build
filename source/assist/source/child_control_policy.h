@@ -76,6 +76,11 @@ struct Lease {
   if(intent==Intent::Attack&&!o.hasAmmo)return release(ReleaseReason::Ammo);
   if(!o.targetValid)return release(ReleaseReason::Target);
   if(intent==Intent::Move&&o.arrived)return release(ReleaseReason::Arrived);
+  // Independent selection has no vanilla command to observe. Even if the
+  // parent happens to have assigned the same mission, the explicit click
+  // must first deliver our own event. Native lead is only for a real
+  // native-selected actor that also received the original click.
+  if(lastSend<0&&!initialLead)return Decision::Submit;
   if(o.matching){matchedSinceSend=everMatched=true;return Decision::Wait;}
   if(lastSend<0&&frame-startFrame<(o.pending&&initialLead<NetworkUnobservedRetryFrames?NetworkUnobservedRetryFrames:initialLead))return Decision::Wait;
   // A queued native mission may still execute; give it a bounded window,
