@@ -291,6 +291,26 @@ void hostVisual(){
   CHECK(recovery.statistics.captures==2&&recovery.statistics.repairedPages==2);
   std::puts("PASS display recovery: same-frame boundary repair, unmodified base bytes, and moving misses folded into the next paced capture");
  }
+ // Exact duplicate reports coalesce; partial repairs keep unresolved pages.
+ {
+  Memory graphics;setup(graphics);Read reader{&graphics};
+  worldframe::VisualCache cache;
+  constexpr uint32_t a=0xC15000,b=0xC16000;
+  graphics.put(a,123u);graphics.put(b,456u);
+  auto first=cache.acquire(boundary(50,400),worldframe::Resources,400,reader);
+  CHECK(first&&!first->find(a)&&!first->find(b));
+  const std::vector<uint32_t> missing{a,b};
+  CHECK(cache.request(missing,401,true,first,&missing));
+  CHECK(!cache.request(missing,402,true,first,&missing));
+  graphics.partialPages.insert(b);
+  auto partial=cache.acquire(boundary(50,416),worldframe::Resources,416,reader);
+  CHECK(partial&&partial->read(a,&value,4)&&value==123&&!partial->read(b,&value,4));
+  CHECK(cache.statistics.captures==1&&cache.statistics.repairedPages==1);
+  graphics.partialPages.clear();
+  auto repaired=cache.acquire(boundary(50,432),worldframe::Resources,432,reader);
+  CHECK(repaired&&repaired->read(a,&value,4)&&value==123&&repaired->read(b,&value,4)&&value==456);
+  CHECK(cache.statistics.captures==1&&cache.statistics.repairedPages==2);
+ }
  // A failed graph must not be retried on every new display boundary.
  {
   worldframe::VisualCache retry;
