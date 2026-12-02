@@ -110,6 +110,27 @@ int main(){
   v.targetValid=false;
   assert(chase.observe(v,227)==Decision::Release&&chase.reason==ReleaseReason::Target);
  }
+ // A verified attack remains valid across repeated successful sorties and
+ // past both original cumulative limits; an unobserved retry storm still ends.
+ {
+  Lease sustained;Observation v{};v.identity=a;v.available=v.eligible=v.sessionAllowed=true;
+  assert(sustained.begin(a,Intent::Attack,42,0x1234,3000));
+  for(int f=3000;f<6000;++f){
+   v.matching=(f%2)!=0;
+   const auto decision=sustained.observe(v,f);
+   if(v.matching)assert(decision==Decision::Wait);
+   else {assert(decision==Decision::Submit);sustained.submitted(f);}
+  }
+  assert(sustained.active()&&sustained.sends>Lease::MaxSends&&sustained.lastProgressFrame==5999);
+  v.matching=false;
+  for(int f=6000;f<6000+Lease::MaxSends;++f){assert(sustained.observe(v,f)==Decision::Submit);sustained.submitted(f);}
+  assert(sustained.observe(v,6000+Lease::MaxSends)==Decision::Release&&sustained.reason==ReleaseReason::SendLimit);
+  Lease missing;assert(missing.begin(a,Intent::Attack,42,0x1234,7000));
+  assert(missing.observe(v,7000)==Decision::Submit);missing.submitted(7000);
+  v.matching=true;assert(missing.observe(v,7100)==Decision::Wait);
+  v.available=false;assert(missing.observe(v,7100+Lease::MaxDurationFrames-1)==Decision::Wait);
+  assert(missing.observe(v,7100+Lease::MaxDurationFrames)==Decision::Release&&missing.reason==ReleaseReason::Deadline);
+ }
  l.clear();o.network=false;assert(l.begin(a,Intent::Move,1001,0,290));
  o.hasAmmo=false;assert(l.observe(o,290)==Decision::Submit);o.hasAmmo=true;l.clear();
  assert(l.begin(a,Intent::Move,1001,0,300));
