@@ -121,6 +121,7 @@ static bool autoSettingChanged(int id,int notification){
   if(conflict){ControlUpdate guard;SendMessageW(GetDlgItem(ui,id),HKM_SETHOTKEY,old,0);notify(L"快捷键冲突；已保留原按键，请换一个组合。");return true;}
   extra.placementEventKey=next;registerKeys();changedSetting();return true;
  }
+ if(id==9768&&notification==BN_CLICKED){extra.airportMissileExperiment=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();wakeGame();return true;}
  if(id==9097&&notification==BN_CLICKED){extra.techEnhance=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
  if(id==9753&&notification==BN_CLICKED){extra.techProductionCompatibility=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();wakeGame();notify(extra.techProductionCompatibility?L"已扩展本方许可的生产复查范围。":L"已恢复侧栏许可范围。");return true;}
  if(id==9472&&notification==BN_CLICKED){extra.techEnhanceCompareLevel=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
