@@ -45,7 +45,7 @@ class ProcessReader : public ReaderDiagnostics {
  const worldframe::Page* lastSealedPage_=nullptr;
  uint32_t worldDemand_=worldframe::Base;
  uint32_t worldSubscribedAt_=0;
- std::array<uint64_t,8192> worldDemandBits_{};std::vector<uint32_t> worldDemands_;bool worldComplete_=true;
+ std::array<uint64_t,8192> worldDemandBits_{};std::vector<uint32_t> worldDemands_,worldMissingPages_;bool worldComplete_=true;
  void requestWorldPage(uint32_t page){
   const uint32_t index=page>>12;const uint64_t mask=uint64_t(1)<<(index&63);
   if(!(worldDemandBits_[index>>6]&mask)){worldDemandBits_[index>>6]|=mask;worldDemands_.push_back(page);}
@@ -67,7 +67,15 @@ class ProcessReader : public ReaderDiagnostics {
   }
   if(worldFrame_->read(address,out,size)){++pageHits;++totalSealedHits;return true;}
   ++errors;const bool observed=worldFrame_->observed(address,size);if(!optional||!observed){worldComplete_=false;if(observed)++worldUnreadableReads;else ++worldMissingReads;
-   if(!worldFirstMissingAddress)worldFirstMissingAddress=address;worldLastMissingAddress=address;}return false;
+   if(!worldFirstMissingAddress)worldFirstMissingAddress=address;worldLastMissingAddress=address;
+   // Collect only the failing portions of this read, not the entire lease set.
+   std::array<uint8_t,worldframe::PageSize> scratch;
+   for(uint64_t at=address,end=uint64_t(address)+size;at<end;){
+    const uint32_t page=uint32_t(at)&~4095u;const size_t n=size_t(std::min(end,uint64_t(page)+worldframe::PageSize)-at);
+    if(!worldFrame_->read(uint32_t(at),scratch.data(),n)&&std::find(worldMissingPages_.begin(),worldMissingPages_.end(),page)==worldMissingPages_.end())worldMissingPages_.push_back(page);
+    at+=n;
+   }
+  }return false;
  }
  using PageOrder=std::list<uint32_t>;
  struct Page {std::array<unsigned char,4096> bytes;uint64_t epoch=0;PageOrder::iterator order;};
@@ -197,11 +205,11 @@ public:
    // The requested profile may have changed before the current scope ends.
    // Route dependencies by the immutable sample that actually supplied them.
    if(worldFrame_&&worldframe::displayGraphSource(worldFrame_->key))worldClient_->requestDisplay(worldDemands_,worldFrame_);
-   else if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisual(worldDemands_,!worldComplete_,worldFrame_);
+   else if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisualExact(worldDemands_,worldMissingPages_,worldFrame_);
   else worldClient_->request(worldDemands_,!worldComplete_);
   }
   for(uint32_t page:worldDemands_){const uint32_t index=page>>12;worldDemandBits_[index>>6]=0;}
-  worldDemands_.clear();lastSealedPage_=nullptr;worldFrame_.reset();worldComplete_=true;
+  worldDemands_.clear();worldMissingPages_.clear();lastSealedPage_=nullptr;worldFrame_.reset();worldComplete_=true;
  }
  // Renew dependencies of a still-active derived cache without rereading or
  // certifying their values. Actual reads remain bound to the sealed token.
