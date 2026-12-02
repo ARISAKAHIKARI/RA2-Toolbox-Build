@@ -113,7 +113,7 @@ namespace nativebeam {
 struct Goal {uint32_t pointer=0,id=0;uint8_t tag=0;bool destination=false;};
 struct Episode {
  uint32_t pointer=0,id=0,house=0,epoch=0,manual=0,victim=0,stamp=0,tick=0;
- Goal goal{};bool planned=false;
+ Goal goal{};bool planned=false,hazard=false;
 };
 static std::vector<Episode> episodes;
 static std::unordered_map<uint32_t,unsigned> index;
@@ -169,7 +169,7 @@ static bool submitMagnetronIdle(uint32_t house,uint32_t id,bool hazard){
  if(remember){
   auto existing=nativebeam::index.find(id);if(existing!=nativebeam::index.end())nativebeam::erase(existing->second);
   nativebeam::index[id]=unsigned(nativebeam::episodes.size());
-  nativebeam::episodes.push_back({p,id,house,match,manualVersions.get(id),victim,stamp,sampleClock(sh),goal,planned});
+  nativebeam::episodes.push_back({p,id,house,match,manualVersions.get(id),victim,stamp,sampleClock(sh),goal,planned,hazard});
  }
  return true;
 }
@@ -204,7 +204,7 @@ static void nativeMagnetronResumeTick(uint32_t house){
       const auto&g=e.goal;
       const uint32_t t=g.destination?0:g.id,d=g.destination?g.id:0;
       const int tt=g.destination?0:g.tag,dt=g.destination?g.tag:0;
-      if(nativeMission(house,id,29,t,d,dt,0,0,taskarbiter::Owner::MagnetronDrop,nullptr,tt))finish=true;
+      if(nativeMission(house,id,29,t,d,dt,0,0,e.hazard?taskarbiter::Owner::MagnetronDrop:taskarbiter::Owner::Magnetron,nullptr,tt))finish=true;
      }
     }
    }
@@ -225,7 +225,9 @@ static void nativeMagnetronRotation(uint32_t p,uint32_t house){
  // submitMagnetronIdle rechecks positive relative height at admission.
  // A native source already chose its own target. Rotate by IDLE6 rather than
  // injecting an Attack MegaMission that would erase retained AttackMove.
- submitMagnetronIdle(house,id,true);
+ // Ordinary infinite rotation must not claim the higher-priority hazard-drop
+ // lease: it would block the next magnetic Attack for up to 45 frames.
+ submitMagnetronIdle(house,id,false);
 }
 static void clearNativeOrders(bool retireHooks){nativebeam::clear();unitModeOverrides.clear();unitStanceOverrides.clear();unitASWOverrides.clear();unitDolphinOverrides.clear();panelMagnetronScan.reset();panelStanceScan.reset();queuedUnload.clear();globalMagnetronPauseCount=0;globalMagnetronPauseOverflow=-1;globalMagnetronPauseIndex.clear();nativeCount=nativeCursor=unloadCount=unloadCursor=recentPassengerCount=frozenUnloadCount=0;nativeFrame=-1;lastUnloadHistoryTick=0;advancedObjects.clear();snap.advancedUnits=snap.unloadPending=0;if(retireHooks)restoreNativeHooks();resetUnloadCalculation();}
 static bool nativeMember(uint32_t p){return worldObjects.contains(p);}
