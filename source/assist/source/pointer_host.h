@@ -67,7 +67,9 @@ static void servicePointer(){
   // The mailbox is serialized: even if a newer physical click is queued,
   // the last committed selection remains authoritative until its own successor
   // is acknowledged. A newer click may be Move rather than a selection.
-  if(pointerinput::childSelectionOperation(box.intent.operation)&&!childOrderReceipt){if(box.result>0&&enabled&&extra.childControlExperiment&&box.intent.match==commandMatch()){
+  if(pointerinput::childSelectionOperation(box.intent.operation)&&!childOrderReceipt){
+   critical(L"child-selection op="+std::to_wstring(box.intent.operation)+L" result="+std::to_wstring(box.result)+L" accepted="+std::to_wstring(box.accepted)+L" prior="+std::to_wstring(childdisplay::selected.size())+L" x="+std::to_wstring(box.intent.x)+L" y="+std::to_wstring(box.intent.y));
+   if(box.result>0&&enabled&&extra.childControlExperiment&&box.intent.match==commandMatch()){
    childdisplay::capture(box);if(box.intent.operation!=pointerinput::ChildType){childTPending=childTFirst=false;}
   }}
   if(childOrderReceipt){critical(L"child-order frame="+std::to_wstring(box.intent.frame)+L" result="+std::to_wstring(box.result)+L" accepted="+std::to_wstring(box.accepted)+L" cell="+std::to_wstring(box.resolvedCell)+L" target="+std::to_wstring(box.resolvedTarget));if(box.result>0&&box.intent.match==commandMatch()&&box.intent.inputSerial==box.cancelSerial)childdisplay::order(box,incoming.frame);notify(box.result>0?L"已登记 "+std::to_wstring(box.accepted)+L" 个子单位的任务，等待原生事件执行。":L"子单位命令未登记，请重新指定对象。");}
