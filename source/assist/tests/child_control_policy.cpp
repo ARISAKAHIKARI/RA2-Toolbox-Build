@@ -18,6 +18,13 @@ int main(){
  assert(cursorDefinition(clickAction(false,false,true,false,false,false))==-1);
  assert(cursorDefinition(clickAction(false,true,false,false,true,false))==-1);
  assert(cursorDefinition(clickAction(false,false,false,true,true,true))==-1);
+ // A confirmed rejection uses stock NoMove; absent selection, unknown
+ // observations and friendly selection surfaces must leave native art alone.
+ assert(cursorDefinition(ClickAction::Ignore,true,true,true)==19);
+ assert(cursorDefinition(ClickAction::Ignore,true,true,false)==-1);
+ assert(cursorDefinition(ClickAction::Ignore,false,true,true)==-1);
+ assert(cursorDefinition(ClickAction::Clear,true,false,true)==-1);
+ assert(cursorDefinition(ClickAction::Attack,true,true,false)==20);
  Identity a{1,2,3,4,5,6,7,Kind::CarrierAircraft};
  Observation o{};o.identity=a;o.available=o.eligible=o.sessionAllowed=true;
  // A parent may leave a conflicting queued order while the current mission
