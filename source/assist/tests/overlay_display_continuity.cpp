@@ -8,6 +8,7 @@
 #include "../../external_reader/source/passenger_bubbles.h"
 #include "../../shared/source/overlay_composition.h"
 #include "../../shared/source/overlay_visibility.h"
+#include "../../shared/source/overlay_display_lease.h"
 #include "../../suite/source/display_settings.h"
 #include <cassert>
 #include <cstdio>
@@ -38,6 +39,20 @@ void sidebarSetup(){
 }
 }
 int main(){
+ // A bounded display hold must not renew on missing observations and a
+ // confirmed hidden battlefield must retire pixels immediately.
+ {
+  overlaydisplay::ReadLease lease;overlaydisplay::Context c{1,2,3,800,600,800,600};
+  using S=overlaydisplay::State;
+  CHECK(lease.inspect(c,true,true,true,true,100,550)==S::Ready);
+  CHECK(lease.inspect(c,true,false,false,false,400,550)==S::Hold);
+  CHECK(lease.inspect(c,true,true,true,false,649,550)==S::Hold);
+  CHECK(lease.inspect(c,true,false,false,false,650,550)==S::Hidden);
+  CHECK(lease.inspect(c,true,true,true,true,700,550)==S::Ready);
+  CHECK(lease.inspect(c,true,true,false,false,701,550)==S::Hidden);
+  CHECK(lease.inspect(c,true,true,true,true,800,550)==S::Ready);
+  ++c.match;CHECK(lease.inspect(c,true,false,false,false,801,550)==S::Hidden);
+ }
  // Live dialog admission coalesces adjacent values, but an unreadable
  // intervening field cannot invalidate the original narrow read set.
  put(0xA8E378,uint8_t(1));put(0xA8ED8C,int32_t(0));put(0xA8EDA0,int32_t(0));
