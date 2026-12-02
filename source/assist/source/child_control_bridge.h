@@ -168,20 +168,35 @@ static void childControlTick(uint32_t house,int frame,bool ready){
 }
 // Cursor and click share the same checked actor admission. A depleted
 // aircraft can move, but cannot accept a new attack lease.
-static bool childOrderEligible(const childcontrol::Observation&o,uint32_t type,bool attack){
- if(!o.available||!o.eligible||!o.identity.valid())return false;
- if(!attack||o.identity.kind==childcontrol::Kind::Slave)return true;
+enum class ChildAdmission { Unknown, Denied, Allowed };
+static ChildAdmission childOrderAdmission(const childcontrol::Observation&o,uint32_t type,bool attack){
+ if(!o.available)return ChildAdmission::Unknown;
+ if(!o.eligible||!o.identity.valid())return ChildAdmission::Denied;
+ if(!attack||o.identity.kind==childcontrol::Kind::Slave)return ChildAdmission::Allowed;
  int ammo=0,maximum=0;
- return readLiveWorld(o.identity.pointer+0x2FC,&ammo,4)&&readLiveWorld(type+0x684,&maximum,4)&&
-  (maximum<0||ammo>0);
+ if(!readLiveWorld(o.identity.pointer+0x2FC,&ammo,4)||!readLiveWorld(type+0x684,&maximum,4))
+  return ChildAdmission::Unknown;
+ return maximum<0||ammo>0?ChildAdmission::Allowed:ChildAdmission::Denied;
 }
-static bool childHasOrderActor(uint32_t house,bool attack){
- if(childMatch!=match||childHouse!=house)return false;
+static bool childOrderEligible(const childcontrol::Observation&o,uint32_t type,bool attack){
+ return childOrderAdmission(o,type,attack)==ChildAdmission::Allowed;
+}
+static bool childHasSelection(uint32_t house){
+ return childMatch==match&&childHouse==house&&childSelection.count>0;
+}
+static ChildAdmission childCohortAdmission(uint32_t house,bool attack){
+ if(!childHasSelection(house))return ChildAdmission::Denied;
+ bool unknown=false;
  for(int n=0;n<childSelection.count;++n){
   uint32_t type=0;const auto o=childObserveIdentity(house,childSelection.items[n],type);
-  if(childOrderEligible(o,type,attack))return true;
+  const auto admission=childOrderAdmission(o,type,attack);
+  if(admission==ChildAdmission::Allowed)return admission;
+  if(admission==ChildAdmission::Unknown)unknown=true;
  }
- return false;
+ return unknown?ChildAdmission::Unknown:ChildAdmission::Denied;
+}
+static bool childHasOrderActor(uint32_t house,bool attack){
+ return childCohortAdmission(house,attack)==ChildAdmission::Allowed;
 }
 static uint32_t childVisibleCellTarget(uint32_t packed,uint32_t house);
 // Use the same visible, unambiguous native cell fallback for hover and click.
@@ -219,9 +234,9 @@ static void childCursorPreview(uint32_t house,int frame,DWORD now){
    const uint32_t hit=childResolveHit(house,true);
    const bool ownHit=hit&&own(hit,house),enemyHit=hit&&nativeEnemy(hit,house);
    const auto child=ownHit?childControlIdentity(house,pointerTargetID):childcontrol::Identity{};
-   const bool active=childHasOrderActor(house,enemyHit);
-   const auto action=childcontrol::clickAction(child.valid()&&child.pointer==hit,ownHit,enemyHit,!hit,active,false);
-   definition=childcontrol::cursorDefinition(action);
+   const auto admission=childCohortAdmission(house,enemyHit);
+   const auto action=childcontrol::clickAction(child.valid()&&child.pointer==hit,ownHit,enemyHit,!hit,admission==ChildAdmission::Allowed,false);
+   definition=childcontrol::cursorDefinition(action,childHasSelection(house),enemyHit||!hit,admission==ChildAdmission::Denied);
 
   }
   pointerCell=oldCell;pointerTarget=oldTarget;pointerTargetID=oldID;pointerGroundZ=oldZ;
@@ -316,7 +331,7 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
    auto a=childControlIdentity(lastHouse,get<uint32_t>(hit+0x10));
    if(a.valid()&&a.pointer==hit)next.add(a);
   }
- }else if(!ordinary||!click||!childHasOrderActor(lastHouse,false)||(i.bindings&pointerinput::Shift)){
+ }else if(!ordinary||!click||!childHasSelection(lastHouse)||(i.bindings&pointerinput::Shift)){
  const auto all=vec(0xA8EC78);
  for(int n=0;n<all.count;++n){
   const uint32_t p=item(all,n);
