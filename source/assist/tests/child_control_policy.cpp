@@ -3,6 +3,13 @@
 using namespace assist::childcontrol;
 int main(){
  assert(nativeLeadFrames(true,false)==0&&nativeLeadFrames(true,true)==2&&nativeLeadFrames(false,true)==0);
+ assert(coherentGesture(false,100,100,104,95));
+ assert(!coherentGesture(false,100,100,110,100));
+ assert(coherentGesture(true,100,100,110,100));
+ assert(stablePursuitCell(1001,1002,10,11)==1001);
+ assert(stablePursuitCell(1001,1002,10,14)==1002);
+ assert(stablePursuitCell(1001,0,10,11)==0);
+ assert(stablePursuitCell(0,1002,10,11)==1002);
  assert(clickAction(true,false,false,false,true,false)==ClickAction::Select);
  assert(clickAction(false,true,false,false,true,false)==ClickAction::Clear);
  assert(clickAction(false,true,false,false,true,true)==ClickAction::Ignore);
@@ -121,6 +128,26 @@ int main(){
   assert(chase.observe(v,226)==Decision::Submit&&chase.target==42);
   v.targetValid=false;
   assert(chase.observe(v,227)==Decision::Release&&chase.reason==ReleaseReason::Target);
+ }
+ // A long, continuously observed rearm survives the old attack deadline;
+ // a new target order can also wait while the same aircraft is docked.
+ {
+  Lease rearm;Observation v{};v.identity=a;v.available=v.eligible=v.sessionAllowed=true;
+  assert(rearm.begin(a,Intent::Attack,42,0x1234,100));
+  assert(rearm.observe(v,100)==Decision::Submit);rearm.submitted(100);
+  v.hasAmmo=false;
+  for(int f=101;f<1500;++f)assert(rearm.observe(v,f)==Decision::Wait);
+  v.eligible=false;v.temporarilyInactive=true;
+  for(int f=1500;f<2000;++f)assert(rearm.observe(v,f)==Decision::Wait);
+  v.eligible=true;v.temporarilyInactive=false;v.hasAmmo=true;
+  assert(rearm.observe(v,2000)==Decision::Submit&&rearm.target==42);rearm.submitted(2000);
+  v.hasAmmo=false;
+  for(int f=2001;f<2001+Lease::MaxRearmFrames;++f)assert(rearm.observe(v,f)==Decision::Wait);
+  assert(rearm.observe(v,2001+Lease::MaxRearmFrames)==Decision::Release);
+  Lease docked;v.eligible=false;v.temporarilyInactive=true;
+  assert(docked.begin(a,Intent::Attack,43,0x2345,10000));
+  assert(docked.observe(v,10000)==Decision::Wait);
+  v.identity.manual++;assert(docked.observe(v,10001)==Decision::Release&&docked.reason==ReleaseReason::Manual);
  }
  // A verified attack remains valid across repeated successful sorties and
  // past both original cumulative limits; an unobserved retry storm still ends.
