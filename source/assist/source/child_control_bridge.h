@@ -184,7 +184,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
          !readLiveWorld(target+0x81,&targetLimbo,1))o.available=false;
       else o.targetValid=targetID==lease.target&&targetHP>0&&targetAlive&&targetMap&&!targetLimbo&&nativeEnemy(target,house);
      }
-     if(o.available&&o.targetValid&&o.hasAmmo)o.pursuitCell=childAttackPursuitCell(p,type,target);
+     if(o.available&&o.targetValid&&o.hasAmmo)o.pursuitCell=stablePursuitCell(lease.pursuitCell,childAttackPursuitCell(p,type,target),lease.lastSend,frame);
      if(o.pursuitCell){
       const uint32_t cell=readMapCell(int(o.pursuitCell%1000),int(o.pursuitCell/1000));
       uint32_t dest=0;
@@ -237,17 +237,16 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   return true;
  });
 }
-// Cursor and click share the same checked actor admission. A depleted
-// aircraft can move, but cannot accept a new attack lease.
+// Cursor and click share checked actor identity. Ammo is a delivery
+// condition, not an admission condition for a new explicit attack.
 enum class ChildAdmission { Unknown, Denied, Allowed };
 static ChildAdmission childOrderAdmission(const childcontrol::Observation&o,uint32_t type,bool attack){
  if(!o.available)return ChildAdmission::Unknown;
- if(!o.eligible||!o.identity.valid())return ChildAdmission::Denied;
- if(!attack||o.identity.kind==childcontrol::Kind::Slave)return ChildAdmission::Allowed;
- int ammo=0,maximum=0;
- if(!readLiveWorld(o.identity.pointer+0x2FC,&ammo,4)||!readLiveWorld(type+0x684,&maximum,4))
-  return ChildAdmission::Unknown;
- // Ammo affects delivery/rearm, not whether an explicit target can be kept.
+ if(!o.identity.valid())return ChildAdmission::Denied;
+ (void)type;
+ // Docked aircraft can accept a replacement target; the task will wait
+ // for an eligible, armed observation before emitting any event.
+ if(!o.eligible&&!(attack&&o.temporarilyInactive&&o.identity.kind!=childcontrol::Kind::Slave))return ChildAdmission::Denied;
  return ChildAdmission::Allowed;
 }
 static bool childOrderEligible(const childcontrol::Observation&o,uint32_t type,bool attack){
