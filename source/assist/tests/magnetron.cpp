@@ -66,6 +66,23 @@ int main(){
   for(int n=0;n<12;++n){++w.frame;assert(p.step(w,MagnetronInput,200,300,90).empty());}
   e.x=a.x+1024;++w.frame;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].mission==1&&orders[0].target==e.id);
  }
+ // Persistent attack starts without a native Attack or an attached victim.
+ // Empty acquisition is not task completion. Test both passive stances.
+ for(int mission:{5,11}){
+  auto idleData=std::make_unique<World>();auto&iw=*idleData;Planner idlePlanner;
+  iw.match=3;iw.frame=1;iw.count=2;iw.intentCount=1;
+  auto&m=iw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=mission;m.rearmStart=-1;
+  m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
+  iw.intents[0]={10,30030,0,MagnetronMove,1};
+  auto&v=iw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=15000;v.y=5000;
+  auto step=[&]{return idlePlanner.step(iw,MagnetronInput,200,300,90);};
+  for(int n=0;n<200;++n){assert(step().empty()&&idlePlanner.hasJobs());++iw.frame;}
+  v.x=5500;auto result=step();assert(result.size()==1&&result[0].mission==1&&result[0].target==v.id);
+  idlePlanner.accepted(result[0],iw.frame);
+  // The registered unit is not selected; selection was never a targeting gate.
+  assert(!(m.flags&Selected));
+  ++iw.frame;m.manualVersion=1;assert(step().empty()&&!idlePlanner.hasJobs());
+ }
  // Single-target infinite rotation: no fixed avoidance after landing.
  // Exercise both explicit and global intent paths for three complete cycles.
  for(unsigned global:{0u,1u}){
