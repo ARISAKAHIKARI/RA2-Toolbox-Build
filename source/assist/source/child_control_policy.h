@@ -20,6 +20,16 @@ inline ClickAction clickAction(bool childHit,bool ownHit,bool enemyHit,bool grou
  if(ground)return ClickAction::Move;
  return ClickAction::Ignore;
 }
+// Use the original cursor definitions for admitted click actions. Unsupported
+// actions leave native presentation untouched rather than promising execution.
+inline int cursorDefinition(ClickAction action){
+ switch(action){
+ case ClickAction::Select:return 17;
+ case ClickAction::Move:return 18;
+ case ClickAction::Attack:return 20;
+ default:return -1;
+ }
+}
 struct Identity {
  uint32_t match=0,house=0,id=0,pointer=0,parent=0,parentId=0,manual=0;
  Kind kind=Kind::None;
