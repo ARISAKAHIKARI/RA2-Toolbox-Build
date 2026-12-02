@@ -71,6 +71,15 @@ int main(){
  f.mem.vector(0xA8E390,0x880000,{F::aircraft});f.next();state.source=seal(f,16,1500);state.complete=true;
  stable=sampler.sample(1500,assist::Capacity,false,0,16);assert(state.complete);sampler.commitSample();
  assert(sampler.idleAircraftDisplay().serial==16&&sampler.idleAircraftTick==1500&&sampler.idleAircraftCount==1&&sampler.idleAircraftIDs[0]==9);
+ // The same inspector is used for display counts and live click admission.
+ f.mem.put(F::airType+0xD54,uint8_t(1));f.next();state.source=seal(f,17,1800);state.complete=true;
+ stable=sampler.sample(1800,assist::Capacity,true,3,17);sampler.commitSample();
+ assert(state.complete&&sampler.idleAircraftCount==0&&sampler.aircraftTotal==0);
+ external::aircraft::Inspect<AircraftRead> inspector{AircraftRead{&state}};
+ assert(!inspector.valid(F::aircraft,F::local)&&!inspector.idle(F::aircraft,F::local));
+ f.mem.put(F::airType+0xD54,uint8_t(0));f.next();state.source=seal(f,18,2100);state.complete=true;
+ stable=sampler.sample(2100,assist::Capacity,true,3,18);sampler.commitSample();
+ assert(state.complete&&sampler.idleAircraftCount==1&&sampler.aircraftTotal==1&&inspector.idle(F::aircraft,F::local));
  sampler.worldEpoch(4);assert(!sampler.idleAircraftDisplay().tick&&sampler.idleAircraftCount==0);sampler.reset();assert(!sampler.idleAircraftDisplay().tick);
  std::cout<<"PASS paused same-source aircraft display; lagging serial sealed-only refresh; immutable timestamp; lost confirmation; failed-candidate count/ID rollback; sealed failure retry gate; configuration reset; next-frame recovery; valid empty list; epoch/frame/serial isolation and tick wrap\n";
 }
