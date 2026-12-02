@@ -98,17 +98,25 @@ static void childRefreshSelection(uint32_t house){
  });
 }
 // Bounded transition diagnostics in the existing receipt ring (no game-thread file IO).
-static void childTrace(const childcontrol::Lease&l,uint8_t code,int frame){
- if(!(sh->debugVisible&featurediag::LogBit))return;
+static void childTrace(const childcontrol::Lease&l,uint8_t code,int frame,int mission=-1,int queued=-1,unsigned detail=0){
+ if(!sh)return;
+ // Attack lifecycle is always recorded; keep Move diagnostics opt-in.
+ if(l.intent!=childcontrol::Intent::Attack&&!(sh->debugVisible&featurediag::LogBit))return;
  gateway::Receipt receipt{};
  receipt.serial=missionObserver.allocateSerial();receipt.match=match;receipt.unit=l.actor.id;receipt.target=l.target;
  receipt.phase=gateway::Phase::Idle;receipt.queuedAt=uint32_t(frame);receipt.observedAt=uint32_t(l.sends);
  recordReceipt(receipt);
- snap.recentReceipts[(snap.receiptWrite-1)%RecentReceiptCapacity].flags=code;
+ auto& entry=snap.recentReceipts[(snap.receiptWrite-1)%RecentReceiptCapacity];
+ entry.flags=code;entry.phase=uint8_t(mission+1);entry.owner=uint8_t(queued+1);
+ entry.observedAt=uint32_t(l.sends)&0xffffu;entry.observedAt|=(uint32_t(detail)&0xffffu)<<16;
 }
 // Range is a delivery hint, not attack admission. An unknown weapon range
 // leaves the native Attack path intact; never declare a visible enemy invalid
 // solely because it is outside the child's current firing range.
+static void childTraceState(childcontrol::Lease&l,uint8_t code,int frame,int mission,int queued,unsigned detail=0){
+ if(l.diagnosticState==code&&frame-l.diagnosticFrame<90)return;
+ l.diagnosticState=code;l.diagnosticFrame=frame;childTrace(l,code,frame,mission,queued,detail);
+}
 static uint32_t childAttackPursuitCell(uint32_t p,uint32_t type,uint32_t target){
  if(!p||!type||!target)return 0;
  int32_t source[2]{},dest[2]{};
@@ -156,9 +164,8 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   o.sessionAllowed=true;o.network=eventdelivery::isMultiplayer(snap.session);
   const uint32_t p=o.identity.pointer;
   const bool slave=lease.actor.kind==Kind::Slave;
-  uint32_t target=0;
+  uint32_t target=0;int mission=-1,queued=-1;
   if(o.available&&o.eligible){
-   int mission=-1,queued=-1;
    if(!readLiveWorld(p+0xAC,&mission,4)||!readLiveWorld(p+0xB4,&queued,4))o.available=false;
    else if(lease.intent==Intent::Attack){
     int ammo=0,maximum=0;uint32_t currentTarget=0;
@@ -167,6 +174,8 @@ static void childControlTick(uint32_t house,int frame,bool ready){
     else {
      o.hasAmmo=slave||maximum<0||ammo>0;
      target=worldObjects.byId(lease.target);
+     // Missing index membership is unknown, not confirmed target destruction.
+     if(!target)o.available=false;
      o.targetValid=target&&target==lease.targetPointer;
      if(o.targetValid){
       uint32_t targetID=0;int targetHP=0;uint8_t targetAlive=0,targetMap=0,targetLimbo=0;
@@ -204,20 +213,26 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   const bool previouslyMatched=lease.matchedSinceSend;
   const uint32_t previousPursuit=lease.pursuitCell;
   const auto action=lease.observe(o,frame);
-  if(action==Decision::Release){childTrace(lease,uint8_t(0x80u+uint8_t(lease.reason)),frame);childTasks.release(index);return false;}
+  if(action==Decision::Release){childTrace(lease,uint8_t(0x80u+uint8_t(lease.reason)),frame,mission,queued);childTasks.release(index);return false;}
   if(lease.pursuitCell!=previousPursuit)childTrace(lease,lease.pursuitCell?0x73:0x74,frame);
   if(lease.matchedSinceSend&&!previouslyMatched)childTrace(lease,0x72,frame);
-  if(action!=Decision::Submit)return false;
-  if(!outgoingRoom())return true;
+  if(action!=Decision::Submit){
+   const uint8_t state=!o.available?0x78:o.temporarilyInactive?0x79:lease.intent==Intent::Attack&&!o.hasAmmo?0x77:o.matching?0x72:o.pending?0x76:0x75;
+   childTraceState(lease,state,frame,mission,queued);return false;
+  }
+  if(!outgoingRoom()){childTraceState(lease,0x7a,frame,mission,queued);return true;}
   const bool attack=lease.intent==Intent::Attack&&!lease.pursuitCell;
   const uint32_t destination=lease.pursuitCell?lease.pursuitCell:lease.target;
+  const int priorError=snap.lastSubmitError;
   if(nativeMission(house,lease.actor.id,attack?1:2,
       attack?lease.target:0,attack?0:destination,attack?0:11,0,0,
       taskarbiter::Owner::Generic,nullptr,-1,OrderAuthority::Local,false,false,true)){
    const bool first=lease.sends==0;lease.submitted(frame);
-   if(first)childTrace(lease,0x71,frame);
+   if(first)childTrace(lease,0x71,frame,mission,queued);
+   else childTraceState(lease,0x7c,frame,mission,queued);
+   lease.diagnosticState=0x7c;
    if(childVoicePending&&lease.sends==1){for(int n=0;n<childSelection.count;++n)if(childSelection.items[n].id==lease.actor.id){childVoicePending=false;inputFeedback(lease.actor.pointer,target,false);break;}}
-  }
+  }else childTraceState(lease,0x7b,frame,mission,queued,snap.lastSubmitError!=priorError?unsigned(snap.lastSubmitError):0u);
   return true;
  });
 }
@@ -467,7 +482,10 @@ static int childRegisterOrder(int frame,bool attack,bool nativeFollow){
   uint8_t nativeSelected=0;
   const bool follows=nativeFollow&&readLiveWorld(a.pointer+0x83,&nativeSelected,1)&&nativeSelected!=0;
   const int lead=nativeLeadFrames(follows,follows);
-  if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame,lead))sh->pointer.sourceTokens[2+accepted++]=a.id;
+  if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame,lead)){
+   sh->pointer.sourceTokens[2+accepted++]=a.id;
+   for(auto&lease:childTasks.slots)if(lease.active()&&lease.actor.id==a.id){childTrace(lease,0x70,frame,-1,-1,unsigned(lead));break;}
+  }
  }
  if(!accepted)return -4;
  sh->pointer.resolvedCell=attack?0:pointerCell;sh->pointer.resolvedTarget=attack?pointerTargetID:0;
