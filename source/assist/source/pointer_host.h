@@ -161,7 +161,7 @@ static void servicePointer(){
  // Observe normal left selection without stealing native orders or gestures.
  if(normalChild&&e.operation==7){normalChildStart=in;normalChildGeneration=e.viewportGeneration;normalChildArmed=true;}
  if(e.operation==6){
-  if(normalChild&&normalChildArmed&&normalChildStart.match==in.match&&normalChildStart.house==in.house&&normalChildStart.inputSerial==in.inputSerial&&normalChildGeneration==e.viewportGeneration&&normalChildStart.width==in.width&&normalChildStart.height==in.height&&normalChildStart.cameraX==in.cameraX&&normalChildStart.cameraY==in.cameraY){
+  if(normalChild&&normalChildArmed&&normalChildStart.match==in.match&&normalChildStart.house==in.house&&normalChildStart.inputSerial==in.inputSerial&&normalChildGeneration==e.viewportGeneration&&normalChildStart.width==in.width&&normalChildStart.height==in.height&&childcontrol::coherentGesture(normalChildStart.cameraX==in.cameraX&&normalChildStart.cameraY==in.cameraY,normalChildStart.x,normalChildStart.y,in.x,in.y)){
    pendingChild=in;pendingChild.operation=pointerinput::ChildBox;pendingChild.bindings=pointerinput::ChildNativeClick|(e.keys[VK_SHIFT]?uint32_t(pointerinput::Shift):0);pendingChild.sources[0]={uint32_t(normalChildStart.x),uint32_t(normalChildStart.y)};pendingChildGeneration=e.viewportGeneration;childPending=true;
   }
   normalChildArmed=false;
