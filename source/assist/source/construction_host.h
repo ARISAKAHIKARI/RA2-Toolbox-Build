@@ -16,7 +16,8 @@ static int nativeSidebarCount[4]={-1,-1,-1,-1};
 static int activeTab=-1,selectedTab=-1,lastNativeTab=-1,scroll=0,hoverChoice=-1,hoverQueue=-1;static um::IconCache& icons=um::sharedIconCache();static construction::Layout layout;
 static construction::NativeFrame nativeFrame;static uint32_t nativeAt=0;
 static construction::NativeDisplay nativeDisplay;
-static HFONT panelFont;static int fontHeight=0;static bool geometryReady=false;
+static HFONT panelFont;static int fontHeight=0;static bool geometryReady=false,panelObservationReady=false;
+static uint32_t panelObservedAt=0;
 static construction::PanelBuffer panelBuffer,panelSpare;
 static construction::Layout paintedLayout;static bool paintReady=false;
 static void resetPaint();static void requestPaint();static void pumpPaint();static bool panelInputReady();
@@ -115,7 +116,11 @@ static worldframe::Token observeProductionDisplay(bool&buildingsReady){
 }
 static void queueLog(int tab,const wchar_t*reason){const auto&b=books[tab];critical(L"Construction queue: "+std::wstring(reason)+L" tab="+std::to_wstring(tab)+L" match="+std::to_wstring(b.match)+L" parent="+std::to_wstring(b.id)+L" stage="+std::to_wstring(b.stage)+L" head="+std::to_wstring(b.head())+L" count="+std::to_wstring(b.items.size()));}
 static bool placed(uint32_t p){return !get<uint8_t>(p+0x81,1)&&get<uint8_t>(p+0x90)&&get<uint8_t>(p+0x74);}
-static void hide(){publishReservationPolicy({});geometryReady=false;nativeFrame={};nativeAt=0;nativeDisplay.clear();resetPaint();if(window)ShowWindow(window,SW_HIDE);}
+static void hide(){publishReservationPolicy({});geometryReady=panelObservationReady=false;panelObservedAt=0;nativeFrame={};nativeAt=0;nativeDisplay.clear();resetPaint();if(window)ShowWindow(window,SW_HIDE);}
+static void suspendPanelObservation(){
+ publishReservationPolicy({});panelObservationReady=false;
+ if(panelObservedAt&&uint32_t(GetTickCount()-panelObservedAt)>=550)hide();
+}
 static void cancel(int tab){auto&b=books[tab];for(int i=0;i<commandQueue.size;)if((commandQueue.slots[i].command==ProduceReserved||commandQueue.slots[i].command==ProduceDeferred)&&commandQueue.slots[i].token==b.token)commandQueue.discard(i);else ++i;b={};}
 static void reset(){for(int tab=0;tab<4;++tab){cancel(tab);current[tab]=currentID[tab]=0;}resetUnitBudgets();choices.clear();choicesTab=-1;choicesIncomplete=false;
  for(auto&count:nativeSidebarCount)count=-1;
@@ -479,7 +484,7 @@ static void requestPaint(){
  requestedAt=request->tick;requestedPaint=request;paintWorker.submit(*request);
 }
 static bool panelInputReady(){
- RECT client{};return constructionDisplayFresh()&&paintReady&&paintedFrame&&requestedPaint&&choicesTab==activeTab&&
+ RECT client{};return panelObservationReady&&constructionDisplayFresh()&&paintReady&&paintedFrame&&requestedPaint&&choicesTab==activeTab&&
   paintedFrame->request.activeTab==activeTab&&requestedPaint->activeTab==activeTab&&samePaintWorld(paintedFrame->request)&&
   paintedFrame->request.input==requestedPaint->input&&GetClientRect(window,&client)&&
   client.right-client.left==paintedFrame->request.width&&client.bottom-client.top==paintedFrame->request.height;
@@ -508,7 +513,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
  }
  if(msg==WM_MOUSELEAVE){hoverChoice=hoverQueue=-1;requestPaint();return 0;}
  if(msg==WM_MOUSEWHEEL){if(!geometryReady||!panelInputReady())return 0;int delta=short(HIWORD(wp)),maximum=std::max(0,(int(choices.size())+1)/2-layout.rows)*2;scroll=std::clamp(scroll+(delta<0?2:-2),0,maximum);requestPaint();return 0;}
- if(msg==WM_LBUTTONUP||msg==WM_RBUTTONUP){if(!geometryReady||!usable())return 0;int x=short(LOWORD(lp)),y=short(HIWORD(lp));
+ if(msg==WM_LBUTTONUP||msg==WM_RBUTTONUP){if(!geometryReady||!panelObservationReady||!usable())return 0;int x=short(LOWORD(lp)),y=short(HIWORD(lp));
   if(msg==WM_LBUTTONUP&&paintReady&&paintedFrame&&samePaintWorld(paintedFrame->request)&&
      y>=0&&y<paintedLayout.pointY(24)&&x>=0&&x<paintedLayout.width()){
    selectedTab=std::min(3,int(int64_t(x)*4/paintedLayout.width()));activeTab=selectedTab;scroll=0;hoverChoice=hoverQueue=-1;
@@ -544,9 +549,9 @@ static void service(){
  for(int tab=2;tab<4;++tab){const auto&b=books[tab];if(!b.items.empty()&&((b.streaming&&!b.stage&&int32_t(now-b.retry)>=0)||(b.stage==2&&!b.confirmationWarned)))streaming=true;}
  if(refreshed&&uint32_t(now-refreshed)<(choicesIncomplete?32u:100u)&&!streaming)return;refreshed=now;
  if(!extra.constructionQueue){reset();return;}if(!displayReady()){hide();return;}
- if(!constructionDisplayFresh()||snap.renderStatus!=1){publishReservationPolicy({});return;}
+ if(!constructionDisplayFresh()||snap.renderStatus!=1){suspendPanelObservation();return;}
  uint32_t observedHouse=0;
- if(!externalReader.readFresh(0xA83D4C,&observedHouse,4)||observedHouse<0x10000){publishReservationPolicy({});return;}
+ if(!externalReader.readFresh(0xA83D4C,&observedHouse,4)||observedHouse<0x10000){suspendPanelObservation();return;}
  house=observedHouse;
  if(lastPID!=pid){reset();lastPID=pid;wchar_t image[32768]{};DWORD length=32768;if(externalReader.imagePath(image,&length))icons.open(image,std::filesystem::path(root)/L"cache"/L"icons");}
  bool buildingsReady=false;const auto production=observeProductionDisplay(buildingsReady);
@@ -636,14 +641,14 @@ static void service(){
  // continues to submit and acknowledge native orders while displays are off.
  if(!overlayvisibility::visible()){hide();return;}
  const int observedTab=selectedTab>=0?selectedTab:nativeTab;
- if(observedTab<0||observedTab>3){publishReservationPolicy({});return;}
+ if(observedTab<0||observedTab>3){suspendPanelObservation();return;}
  activeTab=observedTab;
  bool context=current[0]||current[1];for(const auto&b:books)context=context||!b.items.empty();
- if(!context&&activeTab>=2){int visible=-1;if(!externalReader.readFresh(0x87F7E8+0x1544+activeTab*3988+84,&visible,4)||visible<0||visible>75){publishReservationPolicy({});return;}context=visible>0;}
- if(!context){hide();return;}
+ if(!context&&activeTab>=2){int visible=-1;if(!externalReader.readFresh(0x87F7E8+0x1544+activeTab*3988+84,&visible,4)||visible<0||visible>75){suspendPanelObservation();return;}context=visible>0;}
+ if(!context){if(!buildingsReady){suspendPanelObservation();return;}hide();return;}
 
  RECT client{};POINT origin{};int width=get<int>(0x8A00A4),height=get<int>(0x8A00A8);
- if(!GetClientRect(game,&client)||!ClientToScreen(game,&origin)||!layout.set(width,height,int(client.right-client.left),int(client.bottom-client.top),constructionScalePercent)){publishReservationPolicy({});return;}
+ if(!GetClientRect(game,&client)||!ClientToScreen(game,&origin)||!layout.set(width,height,int(client.right-client.left),int(client.bottom-client.top),constructionScalePercent)){suspendPanelObservation();return;}
  refreshChoices(); // Keep the panel while the last reserved product is still in production.
  static int oldW=0,oldH=0,oldCW=0,oldCH=0,oldScale=0;
  if(width!=oldW||height!=oldH||layout.clientWidth!=oldCW||layout.clientHeight!=oldCH||oldScale!=constructionScalePercent){oldW=width;oldH=height;oldCW=layout.clientWidth;oldCH=layout.clientHeight;oldScale=constructionScalePercent;
@@ -651,7 +656,7 @@ static void service(){
  }
  int desired=std::max(8,layout.y(13));if(!panelFont||fontHeight!=desired){HFONT next=CreateFontW(-desired,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");if(next){if(panelFont)DeleteObject(panelFont);panelFont=next;fontHeight=desired;}}
  if(!window){WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpfnWndProc=proc;cls.lpszClassName=L"RA2ConstructionReserve110";cls.hCursor=LoadCursorW(nullptr,IDC_HAND);RegisterClassW(&cls);window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST|WS_EX_LAYERED,cls.lpszClassName,L"建筑预定",WS_POPUP,0,0,layout.width(),layout.height(),nullptr,nullptr,cls.hInstance,nullptr);if(window)SetLayeredWindowAttributes(window,0,construction::PanelOpacity,LWA_ALPHA);}
- if(window){geometryReady=true;requestPaint();pumpPaint();resizePanel();}
+ if(window){geometryReady=panelObservationReady=true;panelObservedAt=now;requestPaint();pumpPaint();resizePanel();}
 }
 static void destroy(){paintWorker.shutdown();if(window)DestroyWindow(window);window=nullptr;panelBuffer.clear();panelSpare.clear();if(panelFont)DeleteObject(panelFont);panelFont=nullptr;fontHeight=0;reset();}
 }
