@@ -71,6 +71,7 @@ static void loadAdditionalSettings(){
  extra.sidebarEnabled=value(L"Experimental",L"SidebarEnabled",0)!=0;extra.sidebarMode=uint32_t(std::clamp(value(L"Experimental",L"SidebarMode",0),0,2));
  extra.sidebarKey=uint32_t(value(L"Hotkeys",L"ToggleSidebar",extra.sidebarKey))&65535;extra.pauseKeys[0]=uint32_t(value(L"Hotkeys",L"PauseToggle",extra.pauseKeys[0]))&65535;extra.pauseKeys[1]=uint32_t(value(L"Hotkeys",L"PauseStep",extra.pauseKeys[1]))&65535;
  extra.techEnhance=value(L"Experimental",L"TechEnhance",0)!=0;
+ extra.airportMissileExperiment=value(L"Experimental",L"AirportMissileExperiment",0)!=0;
  extra.techEnhanceCompareLevel=value(L"Experimental",L"TechEnhanceCompareLevel",0)!=0;
  extra.techProductionCompatibility=value(L"Experimental",L"TechProductionCompatibility",0)!=0;
  extra.mapVisibility=value(L"Experimental",L"HardwareMapVisibility",0)!=0;
@@ -197,7 +198,7 @@ static bool saveAdditionalSettings(){
  write(L"MOControls",L"Range",extra.moOptions.range);write(L"MOControls",L"Squad",extra.moOptions.squad);write(L"MOControls",L"PatrolSize",extra.moOptions.patrolSize);write(L"MOControls",L"NodeStep",extra.moOptions.nodeStep);write(L"MOControls",L"LoopClose",extra.moOptions.loopClose);write(L"MOControls",L"LoopStep",extra.moOptions.loopStep);write(L"MOControls",L"AutoCommit",extra.moOptions.commit);
  write(L"Compatibility",L"NoCodeWriteDefaultsVersion",1);
  write(L"ViewZoom",L"Enabled",extra.viewZoomEnabled);write(L"ViewZoom",L"Percent",extra.viewZoomPercent);
- write(L"Experimental",L"TechEnhance",extra.techEnhance);write(L"Experimental",L"PlacementImplementation",extra.placementImplementation);
+ write(L"Experimental",L"TechEnhance",extra.techEnhance);write(L"Experimental",L"AirportMissileExperiment",extra.airportMissileExperiment);write(L"Experimental",L"PlacementImplementation",extra.placementImplementation);
  write(L"Experimental",L"HardwareMapVisibility",extra.mapVisibility);
  write(L"Experimental",L"SuperweaponPermanentGrant",extra.superweaponGrant);
  write(L"Experimental",L"TechProductionCompatibility",extra.techProductionCompatibility);
@@ -340,7 +341,7 @@ static void syncAdditional(){
  shared->mapVisibility=extra.mapVisibility;
  shared->superweaponGrant=extra.superweaponGrant;
  shared->techProductionCompatibility=extra.techProductionCompatibility;
- shared->buildTimeTooltip=buildTimeTooltipEnabled;shared->placementImplementation=extra.placementImplementation;shared->techEnhance=extra.techEnhance;shared->techEnhanceImplementation=uint32_t(extra.techEnhanceImplementation);shared->techEnhanceCompareLevel=extra.techEnhanceCompareLevel;
+ shared->buildTimeTooltip=buildTimeTooltipEnabled;shared->placementImplementation=extra.placementImplementation;shared->techEnhance=extra.techEnhance?(extra.airportMissileExperiment?3u:1u):0u;shared->techEnhanceImplementation=uint32_t(extra.techEnhanceImplementation);shared->techEnhanceCompareLevel=extra.techEnhanceCompareLevel;
  shared->nativeAirNetwork=0; // Rule submits planning events; never requests aircraft patches.
  shared->crcMapShadow=extra.crcMapShadow;
  shared->networkHousePreserve=extra.networkHouseRequested();shared->nativeSellCursor=extra.nativeSellCursor;
