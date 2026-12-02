@@ -37,6 +37,21 @@ int main(){
   assert(retry.observe(v,18)==Decision::Submit);
   v.identity.manual++;assert(retry.observe(v,19)==Decision::Release&&retry.reason==ReleaseReason::Manual);
  }
+ // A toolbar-only selection cannot have issued a native click. Even an
+ // identical parent-assigned mission must not suppress the explicit order.
+ {
+  Lease independent;Observation v=o;v.matching=true;
+  assert(independent.begin(a,Intent::Attack,42,0x1234,30,nativeLeadFrames(true,false)));
+  assert(independent.observe(v,30)==Decision::Submit&&!independent.everMatched);
+  independent.submitted(30);
+  assert(independent.observe(v,31)==Decision::Wait&&independent.everMatched);
+  v.matching=false;v.pending=true;
+  assert(independent.begin(a,Intent::Move,1001,0,40,nativeLeadFrames(true,false)));
+  assert(independent.observe(v,40)==Decision::Submit&&!independent.everMatched);
+  independent.submitted(40);
+  assert(independent.observe(v,41)==Decision::Wait&&!independent.everMatched);
+  assert(independent.observe(v,44)==Decision::Submit);
+ }
  Lease l;
  assert(l.begin(a,Intent::Move,1001,0,90,nativeLeadFrames(true,true)));
  assert(l.observe(o,90)==Decision::Wait);o.matching=true;assert(l.observe(o,91)==Decision::Wait);
