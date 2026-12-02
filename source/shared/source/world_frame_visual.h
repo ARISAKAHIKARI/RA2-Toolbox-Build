@@ -59,7 +59,11 @@ inline uint32_t visualReuseWindow(size_t pages){return pages<=256?10u:16u;}
 class VisualCache {
  Token base_,latest_;std::weak_ptr<const Snapshot> validatedReuseSource_;std::shared_ptr<SnapshotPool>pool_=std::make_shared<SnapshotPool>();
  CaptureScratch scratch_;DemandLeases leases_;std::vector<uint32_t>requests_;
- std::vector<uint32_t> repairPages_;
+ std::vector<uint32_t> repairPages_,reportedExactPages_;
+ uint64_t reportedExactSerial_=0;
+ // Slowly expiring visual consumers must not flap the captured profile when
+ // their worker briefly misses a subscription. This never changes command demand.
+ static constexpr uint32_t ProfileGraceMs=1000;
  bool repairOnly_=false,latestSingleFrame_=false,readerRevisionOnly_=false;
  VisualStamp latestStamp_,failedBuildStamp_;
  uint64_t attemptedRevision_=0;uint32_t attemptedDemand_=0;bool failedBuild_=false;
@@ -107,6 +111,17 @@ public:
    }
    if(repaired&&covered){retry=false;++statistics.repairedReports;}
   }
+  if(exactMissing&&retry&&sameVisualWorld&&reported==latest_){
+   if(reportedExactSerial_!=reported->visualSerial){reportedExactSerial_=reported->visualSerial;reportedExactPages_.clear();}
+   bool novel=false;
+   for(uint32_t page:failures)if(std::find(reportedExactPages_.begin(),reportedExactPages_.end(),page)==reportedExactPages_.end()){
+    if(reportedExactPages_.size()>=MaxPages){novel=true;break;}
+    reportedExactPages_.push_back(page);novel=true;
+   }
+   // The outstanding revision already schedules this repair. Repeated
+   // consumers of the same immutable bytes cannot create another revision.
+   if(!novel&&!added&&revision_!=builtRevision_)return false;
+  }
   if(added||retry){
    const bool readerReport=sameVisualWorld&&!pages.empty();
    readerRevisionOnly_=(revision_==builtRevision_?true:readerRevisionOnly_)&&readerReport;
@@ -143,7 +158,7 @@ public:
  }
  template<class Live>Token acquire(const Token&source,uint32_t demand,uint32_t now,Live live){
   if(!source||source->controlSource||!source->sealed())return {};
-  if((base_&&!base_->key.sameWorld(source->key))||(!base_&&attempted_&&!attempted_->key.sameWorld(source->key))){latest_.reset();base_.reset();attempted_.reset();validatedReuseSource_.reset();leases_.clear();revision_=builtRevision_=0;builtDemand_=demanded_=0;failedBuild_=repairOnly_=latestSingleFrame_=readerRevisionOnly_=false;repairPages_.clear();}
+  if((base_&&!base_->key.sameWorld(source->key))||(!base_&&attempted_&&!attempted_->key.sameWorld(source->key))){latest_.reset();base_.reset();attempted_.reset();validatedReuseSource_.reset();leases_.clear();revision_=builtRevision_=0;builtDemand_=demanded_=0;failedBuild_=repairOnly_=latestSingleFrame_=readerRevisionOnly_=false;repairPages_.clear();reportedExactPages_.clear();reportedExactSerial_=0;}
   // Host visual profiles are NOT Runtime command demand. Only this
   // read-only Host cache expands them into actor/passenger/combat graph
   // ranges; the published game-thread boundary remains small.
@@ -155,7 +170,7 @@ public:
   // Resources and MonitorStats are explicit Host graph profiles, not Runtime demand.
   // Retain it in the same lease union so repeated panel reads do not fault
   // the same factory/count pages back into the next visual capture.
-  uint32_t combined=0;for(size_t bit=0;bit<VisualGraphDemands.size();++bit){const uint32_t flag=VisualGraphDemands[bit];if(demand&flag){demanded_|=flag;demandTicks_[bit]=now;}if((demanded_&flag)&&uint32_t(now-demandTicks_[bit])<=250)combined|=flag;}
+  uint32_t combined=0;for(size_t bit=0;bit<VisualGraphDemands.size();++bit){const uint32_t flag=VisualGraphDemands[bit];if(demand&flag){demanded_|=flag;demandTicks_[bit]=now;}if((demanded_&flag)&&uint32_t(now-demandTicks_[bit])<=ProfileGraceMs)combined|=flag;}
   const bool compatible=latest_&&builtRevision_==revision_&&(demand&~builtDemand_)==0;
   if(compatible&&base_==source){++statistics.reused;return latest_;}
   // Only zero-page read-only boundaries may share a successful guard result.
@@ -193,10 +208,10 @@ public:
    attempted_=source;attemptedAt_=now;attemptedRevision_=revision_;attemptedDemand_=combined;
    std::shared_ptr<Snapshot> next;
    std::array<uint8_t,PageSize> bytes;
-   uint32_t recovered=0,reads=0;bool stable=true;
+   uint32_t recovered=0,reads=0;bool stable=true;std::vector<uint32_t> remaining;
    for(uint32_t page:repairPages_){
     ++reads;
-    if(!live(page,bytes.data(),bytes.size()))continue;
+    if(!live(page,bytes.data(),bytes.size())){remaining.push_back(page);continue;}
     if(!next){
      next=SnapshotPool::acquire(pool_);
      if(!next->extendVisualCoverage(latest_)){stable=false;break;}
@@ -211,7 +226,12 @@ public:
    next->counters.failedReads+=reads-recovered;
    if(!next->seal())return {};
    next->visualFrame=latest_->visualFrame;next->visualTick=latest_->visualTick;next->visualSerial=++serial_;
-   latest_=std::move(next);builtRevision_=revision_;failedBuild_=repairOnly_=false;repairPages_.clear();
+   latest_=std::move(next);failedBuild_=false;
+   repairPages_=std::move(remaining);repairOnly_=!repairPages_.empty();
+   // A partially successful repair publishes recovered pages immediately,
+   // but leaves unresolved pages pending. Do not certify the whole revision.
+   if(!repairOnly_)builtRevision_=revision_;
+   reportedExactPages_.clear();reportedExactSerial_=0;
    validatedReuseSource_=source;
    statistics.repairedPages+=recovered;return latest_;
   }
@@ -257,7 +277,7 @@ public:
   const auto after=visualStamp(live,*source);
   if(!collected||!coherentVisualCapture(before,after,uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count()))||!next->seal()){++statistics.failed;return {};}
   next->visualFrame=after.frame;next->visualTick=now;next->visualSerial=++serial_;
-  failedBuild_=repairOnly_=false;repairPages_.clear();base_=source;latest_=std::move(next);latestStamp_=after;latestSingleFrame_=before.same(after);builtRevision_=revision_;builtDemand_=combined;++statistics.captures;return latest_;
+  failedBuild_=repairOnly_=false;repairPages_.clear();reportedExactPages_.clear();reportedExactSerial_=0;base_=source;latest_=std::move(next);latestStamp_=after;latestSingleFrame_=before.same(after);builtRevision_=revision_;builtDemand_=combined;++statistics.captures;return latest_;
  }
 };
 }
