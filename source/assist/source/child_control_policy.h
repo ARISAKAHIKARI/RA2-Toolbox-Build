@@ -34,8 +34,15 @@ struct Identity {
 struct Observation {
  Identity identity{};
  bool available=false,eligible=false,sessionAllowed=false,network=false,hasAmmo=true;
- bool targetValid=true,arrived=false,matching=false;
+ bool targetValid=true,arrived=false,matching=false,pending=false,temporarilyInactive=false;
 };
+// A queued mission is not proof that the native receiver is executing it.
+inline bool missionMatches(int current,int queued,int desired,bool sameTarget){
+ return sameTarget&&current==desired&&(queued==-1||queued==desired);
+}
+inline bool missionPending(int current,int queued,int desired,bool sameTarget){
+ return sameTarget&&current!=desired&&queued==desired;
+}
 struct Lease {
  // Reclaim on the first observed overwritten frame. Before an MP order has
  // been observed, use a short retry window instead of sending every frame.
@@ -60,14 +67,20 @@ struct Lease {
   if(lastCheck==frame)return Decision::Wait;
   if(!o.available)return Decision::Wait; // incomplete roster: no speculative send
   lastCheck=frame;
-  if(!o.eligible||!actor.sameSelection(o.identity))return release(ReleaseReason::Actor);
+  if(!actor.sameSelection(o.identity))return release(ReleaseReason::Actor);
   if(actor.manual!=o.identity.manual)return release(ReleaseReason::Manual);
+  // Docking and short off-map transitions do not prove destruction. Keep
+  // the bounded lease without issuing orders until the child is active.
+  if(o.temporarilyInactive)return Decision::Wait;
+  if(!o.eligible)return release(ReleaseReason::Actor);
   if(intent==Intent::Attack&&!o.hasAmmo)return release(ReleaseReason::Ammo);
   if(!o.targetValid)return release(ReleaseReason::Target);
   if(intent==Intent::Move&&o.arrived)return release(ReleaseReason::Arrived);
   if(o.matching){matchedSinceSend=everMatched=true;return Decision::Wait;}
-  if(!matchedSinceSend&&lastSend<0&&frame-startFrame<initialLead)return Decision::Wait;
-  const int wait=o.network&&!matchedSinceSend?NetworkUnobservedRetryFrames:RetryFrames;
+  if(lastSend<0&&frame-startFrame<(o.pending&&initialLead<NetworkUnobservedRetryFrames?NetworkUnobservedRetryFrames:initialLead))return Decision::Wait;
+  // A queued native mission may still execute; give it a bounded window,
+  // but do not treat it as observed execution or wait forever on it.
+  const int wait=o.pending||(o.network&&!matchedSinceSend)?NetworkUnobservedRetryFrames:RetryFrames;
   if(lastSend>=0&&frame-lastSend<wait)return Decision::Wait;
   return Decision::Submit;
  }
