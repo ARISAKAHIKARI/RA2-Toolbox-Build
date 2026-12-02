@@ -194,6 +194,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
        o.pending=missionPending(mission,queued,2,dest==cell);
       }
      }else{
+      o.executingAttack=mission==1&&currentTarget==target&&target;
       o.matching=missionMatches(mission,queued,1,currentTarget==target&&target);
       o.pending=missionPending(mission,queued,1,currentTarget==target&&target);
      }
@@ -217,7 +218,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   if(lease.pursuitCell!=previousPursuit)childTrace(lease,lease.pursuitCell?0x73:0x74,frame);
   if(lease.matchedSinceSend&&!previouslyMatched)childTrace(lease,0x72,frame);
   if(action!=Decision::Submit){
-   const uint8_t state=!o.available?0x78:o.temporarilyInactive?0x79:lease.intent==Intent::Attack&&!o.hasAmmo?0x77:o.matching?0x72:o.pending?0x76:0x75;
+   const uint8_t state=!o.available?0x78:o.temporarilyInactive?0x79:lease.intent==Intent::Attack&&!o.hasAmmo?0x77:(o.matching||o.executingAttack)?0x72:o.pending?0x76:0x75;
    childTraceState(lease,state,frame,mission,queued);return false;
   }
   if(!outgoingRoom()){childTraceState(lease,0x7a,frame,mission,queued);return true;}
