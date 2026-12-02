@@ -312,8 +312,11 @@ static void moRememberEntry(const MoQueued&q,DWORD queuedAt){
 }
 // Scoped by directair only during its independently validated PlanConnect.
 static bool moAirConnect=false;
+// Only a live, scoped airport click may authorize Archive; no general sender.
+static bool (*airportArchiveCheck)(const intent::EventOrder&)=nullptr;
 static bool validateMoSubmission(const intent::EventOrder&order,bool checkCapacity){
  const bool connect=order.domain==vanilla::Domain::Waypoints;
+ if(connect&&order.eventKind==vanilla::EventType::Archive)return !moSubmitting&&airportArchiveCheck&&airportArchiveCheck(order);
  if(!moSubmitting)return !connect||(moAirConnect&&order.eventKind==vanilla::EventType::PlanConnect);
  if(!moOrdersContext()||moEpoch!=match||moHouse!=lastHouse||!moCapturedPolicy())return false;
  if(moSubmitting==4){
