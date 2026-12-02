@@ -130,6 +130,7 @@ static uint32_t childAttackPursuitCell(uint32_t p,uint32_t type,uint32_t target)
  // only a range hint: do not reject an ASW or special target by canTarget.
  rawCombatInfo(p,type,kind(p),a,true,true);
  rawCombatInfo(target,targetType,tk,b,false);
+ a.x=source[0];a.y=source[1];b.x=dest[0];b.y=dest[1];
  const auto&w=a.weapons[planner::weaponIndex(a,b)];
  if(!planner::validWeaponRange(w)||planner::unlimitedSpawnRange(w))return 0;
  const int64_t range=int64_t(w.range)+((b.flags&planner::Airborne)?a.airRangeBonus:0);
@@ -139,6 +140,19 @@ static uint32_t childAttackPursuitCell(uint32_t p,uint32_t type,uint32_t target)
  const int x=dest[0]/256,y=dest[1]/256;
  if(x<=0||x>=512||y<=0||y>=512||!readMapCell(x,y))return 0;
  return uint32_t(y*1000+x);
+}
+// A missing roster entry cannot authorize a command. The saved pointer may
+// establish a terminal identity mismatch/death, but never positive admission.
+static void childObserveTarget(uint32_t house,const childcontrol::Lease& lease,childcontrol::Observation& o,uint32_t& target){
+ target=worldObjects.byId(lease.target);
+ o.targetAvailable=false;
+ if(target&&target!=lease.targetPointer){o.targetAvailable=true;o.targetValid=false;return;}
+ const uint32_t p=target?target:lease.targetPointer;
+ uint32_t uid=0;int hp=0;uint8_t alive=0,onMap=0,limbo=0;
+ if(!p||!readLiveWorld(p+0x10,&uid,4)||!readLiveWorld(p+0x6C,&hp,4)||!readLiveWorld(p+0x90,&alive,1))return;
+ if(uid!=lease.target||hp<=0||!alive){o.targetAvailable=true;o.targetValid=false;return;}
+ if(!target||!readLiveWorld(p+0x74,&onMap,1)||!readLiveWorld(p+0x81,&limbo,1)||!onMap||limbo)return;
+ o.targetAvailable=true;o.targetValid=nativeEnemy(p,house);
 }
 static void childControlTick(uint32_t house,int frame,bool ready){
  using namespace childcontrol;
@@ -165,6 +179,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   const uint32_t p=o.identity.pointer;
   const bool slave=lease.actor.kind==Kind::Slave;
   uint32_t target=0;int mission=-1,queued=-1;
+  if(o.available&&o.identity.valid()&&lease.intent==Intent::Attack)childObserveTarget(house,lease,o,target);
   if(o.available&&o.eligible){
    if(!readLiveWorld(p+0xAC,&mission,4)||!readLiveWorld(p+0xB4,&queued,4))o.available=false;
    else if(lease.intent==Intent::Attack){
@@ -173,19 +188,9 @@ static void childControlTick(uint32_t house,int frame,bool ready){
        (!slave&&(!readLiveWorld(p+0x2FC,&ammo,4)||!readLiveWorld(type+0x684,&maximum,4))))o.available=false;
     else {
      o.hasAmmo=slave||maximum<0||ammo>0;
-     target=worldObjects.byId(lease.target);
-     // Missing index membership is unknown, not confirmed target destruction.
-     if(!target)o.available=false;
-     o.targetValid=target&&target==lease.targetPointer;
-     if(o.targetValid){
-      uint32_t targetID=0;int targetHP=0;uint8_t targetAlive=0,targetMap=0,targetLimbo=0;
-      if(!readLiveWorld(target+0x10,&targetID,4)||!readLiveWorld(target+0x6C,&targetHP,4)||
-         !readLiveWorld(target+0x90,&targetAlive,1)||!readLiveWorld(target+0x74,&targetMap,1)||
-         !readLiveWorld(target+0x81,&targetLimbo,1))o.available=false;
-      else o.targetValid=targetID==lease.target&&targetHP>0&&targetAlive&&targetMap&&!targetLimbo&&nativeEnemy(target,house);
-     }
-     if(o.available&&o.targetValid&&o.hasAmmo)o.pursuitCell=stablePursuitCell(lease.pursuitCell,childAttackPursuitCell(p,type,target),lease.lastSend,frame);
-     if(o.pursuitCell){
+     if(o.targetAvailable&&o.targetValid&&o.hasAmmo)o.pursuitCell=stablePursuitCell(lease.pursuitCell,childAttackPursuitCell(p,type,target),lease.lastSend,frame);
+     if(!o.targetAvailable||!o.targetValid||!o.hasAmmo){ /* no delivery observation */ }
+     else if(o.pursuitCell){
       const uint32_t cell=readMapCell(int(o.pursuitCell%1000),int(o.pursuitCell/1000));
       uint32_t dest=0;
       if(!cell||!readLiveWorld(p+0x5A4,&dest,4))o.available=false;
@@ -218,7 +223,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   if(lease.pursuitCell!=previousPursuit)childTrace(lease,lease.pursuitCell?0x73:0x74,frame);
   if(lease.matchedSinceSend&&!previouslyMatched)childTrace(lease,0x72,frame);
   if(action!=Decision::Submit){
-   const uint8_t state=!o.available?0x78:o.temporarilyInactive?0x79:lease.intent==Intent::Attack&&!o.hasAmmo?0x77:(o.matching||o.executingAttack)?0x72:o.pending?0x76:0x75;
+   const uint8_t state=!o.available?0x78:o.temporarilyInactive?0x79:lease.intent==Intent::Attack&&!o.hasAmmo?0x77:!o.targetAvailable?0x78:(o.matching||o.executingAttack)?0x72:o.pending?0x76:0x75;
    childTraceState(lease,state,frame,mission,queued);return false;
   }
   if(!outgoingRoom()){childTraceState(lease,0x7a,frame,mission,queued);return true;}
