@@ -37,6 +37,18 @@ int main(){
  assert(stanceMission(AttackStance)==5&&stanceMission(AreaGuardStance)==11&&stanceMission(HarmlessStance)==23);
  assert(stanceIdle(5,-1,false,false)&&!stanceIdle(2,-1,false,true)&&!stanceIdle(5,29,false,false)&&!stanceIdle(25,-1,false,false));
  assert(!stanceIdle(1,-1,true,false)&&nativeStance(5,11)==AreaGuardStance);
+ // A guard acquisition can already be queued or executing by the time
+ // the persistent magnetic controller observes the actor.
+ assert(magneticStanceAcquisition(5,-1,true,false));
+ assert(magneticStanceAcquisition(11,-1,true,false));
+ assert(magneticStanceAcquisition(5,1,true,false));
+ assert(magneticStanceAcquisition(11,1,true,false));
+ assert(magneticStanceAcquisition(1,-1,true,false));
+ assert(!magneticStanceAcquisition(1,-1,false,false));
+ assert(!magneticStanceAcquisition(11,1,true,true));
+ assert(!magneticStanceAcquisition(2,-1,true,false));
+ assert(!magneticStanceAcquisition(11,29,true,false));
+ assert(!magneticStanceAcquisition(23,-1,true,false));
  assert(!nativeAutomaticSource(2,-1,29,false,false)&&!nativeAutomaticSource(1,-1,29,false,false));
  assert(nativeAutomaticSource(1,-1,29,true,false)&&nativeAutomaticSource(25,-1,-1,false,false)&&nativeAutomaticSource(1,-1,-1,false,true));
  assert(!nativeAutomaticSource(1,-1,-1,false,false));
