@@ -207,6 +207,10 @@ static bool oreHarvestBegin(const OreHarvestMiner&miner,uint32_t house,DWORD now
 // planningWorld, pathfinder, radio action or event is produced by this phase.
 static void oreHarvestObserve(uint32_t house,int frame,DWORD now){
  if(!sh||sh->stop||fault||!(sh->flags&AutoOreReturn)){if(oreHarvestWorld.match||oreHarvestPending())oreHarvestReset();return;}
+ // The dispatcher observes before indexed work and again in oreHarvestTick.
+ // Reuse only the successful observation for this same world/frame; the
+ // issuing path below still checks the live world and every actor.
+ if(oreHarvestObservedFrame==frame&&oreHarvestWorld.frame==frame&&oreHarvestWorld.match==match&&oreHarvestWorld.house==house&&oreHarvestWorld.session==snap.session&&house==lastHouse&&snap.status==1)return;
  OreHarvestWorld world{};if(!oreHarvestContext(house,frame,world,true))return;
  if(!oreHarvestSameWorld(world,oreHarvestWorld)||world.frame<oreHarvestWorld.frame){oreHarvestReset();oreHarvestWorld=world;}else oreHarvestWorld.frame=world.frame;
  if(oreHarvestObservedFrame==frame||oreHarvestAttemptFrame==frame)return;
