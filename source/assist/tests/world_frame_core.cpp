@@ -306,6 +306,7 @@ void hostVisual(){
   auto partial=cache.acquire(boundary(50,416),worldframe::Resources,416,reader);
   CHECK(partial&&partial->read(a,&value,4)&&value==123&&!partial->read(b,&value,4));
   CHECK(cache.statistics.captures==1&&cache.statistics.repairedPages==1);
+  CHECK(!cache.request(missing,417,true,first,&missing));
   graphics.partialPages.clear();
   auto repaired=cache.acquire(boundary(50,432),worldframe::Resources,432,reader);
   CHECK(repaired&&repaired->read(a,&value,4)&&value==123&&repaired->read(b,&value,4)&&value==456);
