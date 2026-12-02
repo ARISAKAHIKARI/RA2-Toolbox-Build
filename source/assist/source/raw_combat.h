@@ -2,22 +2,31 @@
 // 0x7177C0/7E0 (weapon arrays), 0x771C70 (weapon layout), 0x6FC94F (rearm),
 // and INI readers for Organic / BalloonHover. No virtual/game decision calls.
 #include "weapon_policy.h"
+#include "magnetron_cycle.h"
 static bool rawObjectAirborne(uint32_t p,int k){return k==0||get<bool>(p+0x134)||get<int>(p+0x94)==3||get<bool>(p+0x84)||get<bool>(p+0x8D);}
 // Vera20k object_flight_height oracle: Object::GetHeight (5F5F40)
  // subtracts Map floor (578080) and the separate OnBridge deck (416).
  // Only call this native read outside an immutable observation scope.
 static int rawMagnetronLiftHeight(uint32_t source,uint32_t victim){
- if(!source||!victim||sampleReadDepth||!worldObjects.contains(victim)||kind(victim)!=2||!live(victim)||
-    get<uint32_t>(source+0x2AC)!=victim||get<uint32_t>(victim+0x2B0)!=source||!nativeDependencyReady(0x578080))return 0;
+ if(!source||!victim||!worldObjects.contains(victim)||kind(victim)!=2||!live(victim))return magnetcycle::LiftIdentityUnknown;
+ if(sampleReadDepth)return magnetcycle::LiftReadUnknown;
+ uint32_t attached=0,controller=0;
+ if(!read(source+0x2AC,&attached,4)||!read(victim+0x2B0,&controller,4))return magnetcycle::LiftReadUnknown;
+ if(attached!=victim||controller!=source)return magnetcycle::LiftIdentityUnknown;
+ if(!nativeDependencyReady(0x578080))return magnetcycle::LiftDependencyUnknown;
  struct {int x,y,z;} position{};uint8_t onBridge=0;
- // Missing coordinates or bridge state are unknown, not ground/air evidence.
  if(!read(victim+0x9C,&position,sizeof position)||!read(victim+0x8C,&onBridge,1)||
-    !readMapCell(position.x/256,position.y/256))return 0;
+    !readMapCell(position.x/256,position.y/256))return magnetcycle::LiftReadUnknown;
  const int floor=call<int>(0x578080,0x87F7E8,&position);
- return position.z-floor-(onBridge?416:0);
+ // Recheck ownership after the native query; a stale observation cannot authorize release.
+ if(!read(source+0x2AC,&attached,4)||!read(victim+0x2B0,&controller,4))return magnetcycle::LiftReadUnknown;
+ if(attached!=victim||controller!=source)return magnetcycle::LiftIdentityUnknown;
+ const int64_t height=int64_t(position.z)-floor-(onBridge?416:0);
+ return height>0&&height<=INT32_MAX?int(height):height<=0?0:magnetcycle::LiftReadUnknown;
 }
 static bool rawMagnetronMayRelease(uint32_t source){
- const uint32_t victim=get<uint32_t>(source+0x2AC);
+ uint32_t victim=0;
+ if(!read(source+0x2AC,&victim,4))return false;
  return !victim||rawMagnetronLiftHeight(source,victim)>0;
 }
 static uint32_t rawWeapon(uint32_t type,float veterancy,int index){
@@ -74,6 +83,7 @@ static void rawCombatInfo(uint32_t p,uint32_t type,int k,planner::Actor& a,bool 
   // Same reciprocal locomotor relationship as nativeMagnetronRotation.
   const uint32_t victim=get<uint32_t>(p+0x2AC);
   a.liftTarget=victim&&worldObjects.contains(victim)&&kind(victim)==2&&get<uint32_t>(victim+0x2B0)==p?rawObjectID(victim):0;
+  if(a.liftTarget)a.liftHeight=magnetcycle::LiftReadUnknown;
   int slots[2],count=rawWeaponSlots(p,type,slots);if(count==1)a.flags|=planner::FixedWeapon;else if(get<bool>(type+0xCD5))a.flags|=planner::StagedWeapon;
   a.airRangeBonus=get<int>(type+0x68C);if(a.airRangeBonus< -32768||a.airRangeBonus>32768)a.airRangeBonus=0;
   if(get<int>(type+0x684)>=0&&get<int>(p+0x2FC)<=0)a.flags|=planner::OutOfAmmo;
