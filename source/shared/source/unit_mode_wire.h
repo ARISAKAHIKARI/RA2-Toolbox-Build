@@ -40,4 +40,9 @@ struct PanelState {
  int32_t aswCount=0,commonASW=Hidden;
  int32_t dolphinCount=0,commonDolphin=Hidden;
 };
+// A retained state can paint the same selection briefly. Callers still need
+// a fresh shared publication to use its receipt for input.
+inline bool panelCohortCurrent(const PanelState& state,uint32_t match,const Cohort& selection,uint32_t now,uint32_t limit){
+ return match&&state.match==match&&state.receipt&&state.tick&&now-state.tick<=limit&&state.selection.same(selection);
+}
 }

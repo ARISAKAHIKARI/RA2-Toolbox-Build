@@ -1897,7 +1897,10 @@ static void sampleExternal(DWORD now){
   externalReader.setWorldDemand(displayDemand);
   external::WorldFrameScope worldScope(externalReader,commandMatch());
   if(!worldScope){
-   if(externalWorldSource){external::WorldFrameScope retained(externalReader,commandMatch(),externalWorldSource);if(!retained&&!holdExternalProjection(now))discardExternalWorld();}
+   if(externalWorldSource){
+    if(commandMatch()){if(!holdExternalProjection(now))discardExternalWorld();}
+    else{external::WorldFrameScope retained(externalReader,0,externalWorldSource);if(!retained)discardExternalWorld();}
+   }
    if(shared)wakeGame();return;
   }
   const auto source=externalReader.worldFrameToken();
@@ -2273,16 +2276,22 @@ static void submit(Job input){
  worker.submit(std::move(input));
 }
 static void invalidate(){overlaycompositor::host().hide(overlaycompositor::World);if(!submission.invalidate())return;worker.invalidate();displayed.reset();legacyPixels.reset();}
+static bool retainPresented(const overlaycompositor::Context&context,const RECT&client,uint64_t projection,int x,int y,DWORD now){
+ if(!displayed||displayed->pid!=pid||displayed->match!=snap.match||displayed->projection!=projection||
+    displayed->clientW!=client.right||displayed->clientH!=client.bottom||displayed->context.token!=context.token||
+    !worldpresentation::cameraFrameCurrent(now,displayed->tick,displayedCameraX,displayedCameraY,x,y))return false;
+ if(context.token)return overlaycompositor::host().touch(overlaycompositor::World,uintptr_t(game),pid);
+ return IsWindowVisible(overlay)!=FALSE;
+}
 static void hold(){
  if(!displayed)return;
- int x=snap.cameraX,y=snap.cameraY;
+ const auto context=overlaycompositor::host().capture(uintptr_t(game),pid);
+ RECT client{};int x=snap.cameraX,y=snap.cameraY;
  const auto&view=renderupgrade::informationContext;
  if(view.token){x=view.cameraX;y=view.cameraY;}
  else externalSampler.cameraPosition(x,y);
- if(displayed->pid!=pid||displayed->match!=snap.match||displayedCameraX!=x||displayedCameraY!=y){
-  ++cameraDiagnostics.holdDrop;hideWorldOverlay();return;
- }
- overlaycompositor::host().touch(overlaycompositor::World,uintptr_t(game),pid);
+ if(GetClientRect(game,&client)&&retainPresented(context,client,nativeviewhost::key(externalSampler.sampledViewport()),x,y,GetTickCount()))return;
+ ++cameraDiagnostics.holdDrop;hideWorldOverlay();
 }
 static void present(bool movable){auto frame=worker.get();
  nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform)||!frame||frame->projection!=nativeviewhost::key(transform)||frame->pid!=pid||frame->match!=snap.match){hideWorldOverlay();return;}
@@ -2299,6 +2308,9 @@ static void present(bool movable){auto frame=worker.get();
  const DWORD now=GetTickCount();
  if(!worldpresentation::placeCameraFrame(area,clip,movable?frame->scroll:worldpresentation::ScrollGeometry{},
                                          now,frame->tick,frame->context.cameraX,frame->context.cameraY,x,y)){
+  // A frame with fixed HUD elements cannot scroll as a unit. Keep its last
+  // presented pixels at the committed camera until a replacement is ready.
+  if(retainPresented(context,client,frame->projection,x,y,now))return;
   if(context.token)++cameraDiagnostics.compositorDrop;else ++cameraDiagnostics.hwndDrop;
   hideWorldOverlay();return;
  }
@@ -2381,7 +2393,11 @@ static void paint(){
  // Pass the readable/hidden distinction through before the legacy UI gates.
  {pipelineperf::Scope handoff(timings,2);renderupgrade::update(origin,r,displayState);}
  nativeviewhost::Transform viewportTransform;
- if(!nativeviewhost::sampleTransform(shared,viewportTransform)||externalSampler.sampledViewport()!=viewportTransform){unitpanelhost::panel.hide();worldrender::invalidate();hideWorldOverlay();clearPassengerDisplay();return;}
+ if(!nativeviewhost::sampleTransform(shared,viewportTransform)||externalSampler.sampledViewport()!=viewportTransform){
+  panelMagnetronReceipt=panelMagnetronMatch=0;
+  if(enabled&&foregroundGame()&&!snap.chat&&(!displayState.readable||displayState.visible()))unitpanelhost::panel.miss(displayMatch());else unitpanelhost::panel.hide();
+  worldrender::invalidate();hideWorldOverlay();clearPassengerDisplay();return;
+ }
  static uint64_t projectionKey=~uint64_t(0);const uint64_t currentProjection=nativeviewhost::key(viewportTransform);
  if(projectionKey!=currentProjection){projectionKey=currentProjection;++paintRevision;clearPassengerDisplay();worldrender::invalidate();}
  motion.projection(viewportTransform.generation);statusMotion.projection(viewportTransform.generation);enemyMotion.projection(viewportTransform.generation);
@@ -2393,12 +2409,11 @@ static void paint(){
   // Retain existing pixels only. Do not rebuild from a failed information
   // sample, refresh an input authorization, or renew the read-failure lease.
   if(!enabled||!foregroundGame()||snap.chat){unitpanelhost::panel.hide();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hidePrimary();watchwindows::hidePrimary();hideConstruction();clearPassengerDisplay();return;}
-  // HOLD is allowed only while the retained bitmap still matches the
-  // known camera. A changed camera must not keep the old world pixels.
+  // The previously committed pixels are reused for a bounded visual handoff.
   worldrender::hold();
   // Missing information cannot renew the panel's own visibility lease.
   // Disable stale controls immediately; hide only after the existing grace.
-  panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.miss();
+  panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.miss(displayMatch());
   overlaycompositor::host().touch(sidebaroverlay::Layer,uintptr_t(game),pid);return;
  }
  const bool battlefield=displayState.visible();
@@ -2471,36 +2486,42 @@ static void paint(){
   const int available=std::max(0,panelClip.w-4);
   // Match the full published Runtime selection with this visual selection.
   // A delayed projection never authorizes a click on a different cohort.
+  static unitmodes::PanelState lastPanelModes;
   unitmodes::PanelState panelState{};bool panelStateReady=false;
+  const DWORD panelNow=GetTickCount();const uint32_t panelMatch=commandMatch();
   panelMagnetronReceipt=panelMagnetronMatch=0;
-  if(shared&&enabled&&commandFresh(GetTickCount())){
-   const long seq=shared->seq;MemoryBarrier();
-   if(!(seq&1)){
+  if(shared&&enabled&&commandFresh(panelNow)){
+   for(int attempt=0;attempt<2;++attempt){
+    const long seq=shared->seq;if(seq&1)continue;MemoryBarrier();
     panelState=shared->unitPanelState;MemoryBarrier();
-    panelStateReady=seq==shared->seq&&panelState.match==commandMatch()&&panelState.receipt&&
-     DWORD(GetTickCount()-panelState.tick)<=300&&panelState.selection.same(selectionModel.selection);
+    if(seq!=shared->seq)continue;
+    panelStateReady=unitmodes::panelCohortCurrent(panelState,panelMatch,selectionModel.selection,panelNow,300);
+    break;
    }
   }
-  if(panelStateReady){panelMagnetronReceipt=panelState.receipt;panelMagnetronMatch=panelState.match;}
+  const bool panelModesVisible=panelStateReady||unitmodes::panelCohortCurrent(lastPanelModes,panelMatch,selectionModel.selection,panelNow,550);
+  if(panelStateReady){lastPanelModes=panelState;panelMagnetronReceipt=panelState.receipt;panelMagnetronMatch=panelState.match;}
+  else if(panelModesVisible)panelState=lastPanelModes;
+  else panelState={};
   unitpanelhost::panel.modePermissions(hookAdvanced,extra.magnetronGlobal,extra.magnetronDrop,extra.longRangeASW,featureavailability::DolphinPierce&&extra.dolphinPierce);
-  unitpanelhost::panel.unitMode(panelStateReady&&panelState.stanceCount==selectionModel.selected?panelState.commonStance:selectionModel.commonMode,[](int next){
+  unitpanelhost::panel.unitMode(panelModesVisible&&panelState.stanceCount==selectionModel.selected?panelState.commonStance:selectionModel.commonMode,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
       shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
       shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
    if(unitmodes::stanceAllowed(next,hookAdvanced))send(SetPanelStance,next,0,0,false,panelMagnetronReceipt);
   });
-  const int mode=panelStateReady&&panelState.magnetCount?panelState.commonMagnet:unitmodes::Hidden;
+  const int mode=panelState.magnetCount?panelState.commonMagnet:unitmodes::Hidden;
   unitpanelhost::panel.magnetronMode(mode,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
       shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
       shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
    if(unitmodes::magnetronAllowed(next,extra.magnetronGlobal,extra.magnetronDrop))send(SetPanelMagnetron,next,0,0,false,panelMagnetronReceipt);
   });
-  unitpanelhost::panel.aswMode(panelStateReady&&panelState.aswCount?panelState.commonASW:unitmodes::Hidden,[](int next){
+  unitpanelhost::panel.aswMode(panelState.aswCount?panelState.commonASW:unitmodes::Hidden,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
    if(unitmodes::specialAllowed(next,extra.longRangeASW))send(SetPanelASW,next,0,0,false,panelMagnetronReceipt);
   });
-  unitpanelhost::panel.dolphinMode(panelStateReady&&panelState.dolphinCount?panelState.commonDolphin:unitmodes::Hidden,[](int next){
+  unitpanelhost::panel.dolphinMode(panelState.dolphinCount?panelState.commonDolphin:unitmodes::Hidden,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
    if(unitmodes::specialAllowed(next,featureavailability::DolphinPierce&&extra.dolphinPierce))send(SetPanelDolphin,next,0,0,false,panelMagnetronReceipt);
   });
@@ -2509,8 +2530,8 @@ static void paint(){
    [](um::Type&t){gameassets::resolveCameo(t);},
    &gameassets::cameo,
    pid,selectionModel.match,GetTickCount());
-  unitpanelhost::panel.update(selectionModel,screenX,screenBottom,available);
- }else if(unitPanelEnabled)unitpanelhost::panel.miss();
+  unitpanelhost::panel.update(selectionModel,screenX,screenBottom,available,panelStateReady,panelModesVisible);
+ }else if(unitPanelEnabled)unitpanelhost::panel.miss(displayMatch());
  else unitpanelhost::panel.hide();
  bool tabPhase=(renderNow/400)%2==0;bool spiderPhase=(renderNow/650)%2==0;
  if(sidebaroverlay::update(origin,r,nativeBadges,buildreserve::nativeBadgeTab(),idleTabs,tabPhase,opaquePanels)){nativeBadges.clear();idleTabs=0;}
@@ -2608,7 +2629,9 @@ static void paint(){
   if(summary){std::wstring text=L"载员 "+std::to_wstring(used)+L" / "+std::to_wstring(capacity)+L" · 剩余 "+std::to_wstring(std::max(0,capacity-used));SolidBrush bg(Color(150,13,21,31));g.FillRectangle(&bg,panelX,y,panelW,26.f);drawText(g,text,panelX+10,y+4,13,Color::White);y+=30;}
   if(hasToast){SolidBrush bg(Color(155,13,21,31));g.FillRectangle(&bg,panelX,y,panelW,27.f);drawText(g,toast,panelX+10,y+4,12,Color(255,220,233,247));y+=31;}
  };
- if(!nativeviewhost::stable(shared,viewportTransform)){unitpanelhost::panel.hide();worldrender::invalidate();hideWorldOverlay();return;}
+ if(!nativeviewhost::stable(shared,viewportTransform)){
+  panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.miss(displayMatch());worldrender::invalidate();hideWorldOverlay();return;
+ }
  worldrender::Job job{pid,snap.match,GetTickCount(),w,h,physicalW,physicalH,origin,std::move(draw)};job.projection=currentProjection;job.sourceTick=snap.sampledTick;
  if(movable){
   if(viewportTransform.active){

@@ -60,7 +60,7 @@ class Panel {
  int aswMode_=unitmodes::Hidden;void(*aswChanged_)(int)=nullptr;
  int dolphinMode_=unitmodes::Hidden;void(*dolphinChanged_)(int)=nullptr;
  int unitMode_=-1;void(*unitChanged_)(int)=nullptr;
- bool modeRoom_=false,modeReady_=false;
+ bool modeRoom_=false,modeReady_=false,modeInputReady_=false;
  bool attackEnabled_=false,infiniteEnabled_=false,dropEnabled_=false,aswEnabled_=false,dolphinEnabled_=false;
  bool buttonAllowed(int row,int mode)const{return row==0?unitmodes::stanceAllowed(mode,attackEnabled_):row==1?unitmodes::magnetronAllowed(mode,infiniteEnabled_,dropEnabled_):row==2?unitmodes::specialAllowed(mode,aswEnabled_):row==3?unitmodes::specialAllowed(mode,dolphinEnabled_):false;}
  bool showUnitModes()const{return modeRoom_&&unitChanged_&&panelmetrics::groundModes(model_);}
@@ -263,7 +263,7 @@ class Panel {
   const int modeTop=footer+(pages()>1?22:0);
   if(modeHeight()&&y>=modeTop){
    const auto hit=panelmetrics::modeHit(x,y,bx,modeTop,showUnitModes(),showMagModes(),showASWModes(),showDolphinModes());
-   if(!right&&modeReady_&&buttonAllowed(hit.row,hit.index)){
+   if(!right&&modeInputReady_&&buttonAllowed(hit.row,hit.index)){
     if(hit.row==0&&hit.index>=0&&unitChanged_)unitChanged_(hit.index);
     else if(hit.row==1&&hit.index>=0&&magnetronChanged_)magnetronChanged_(hit.index);
     else if(hit.row==2&&hit.index>=0&&aswChanged_)aswChanged_(hit.index);
@@ -363,16 +363,17 @@ public:
   cameos_.refresh(model,read,resolve,files,pid,match,now);
   if(cameos_.revision()!=before)invalidate();
  }
- void hide(){lastGoodAt_=0;modeReady_=false;if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
- void miss(){if(modeReady_){modeReady_=false;invalidate();}if(lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
+ void hide(){lastGoodAt_=0;modeReady_=modeInputReady_=false;if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
+ void miss(uint32_t match=0){modeInputReady_=false;if((!match||match==model_.match)&&lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
  void destroy(){if(window_){DestroyWindow(window_);window_=nullptr;}paintBuffer_.reset();cameos_.clear();model_={};signature_=0;}
- void update(const external::unitpanel::Model&model,int x,int bottom,int availableWidth){
+ void update(const external::unitpanel::Model&model,int x,int bottom,int availableWidth,bool modeInputReady=true,bool modeDisplayReady=true){
   if(model.selected==0){hide();return;} // confirmed empty, not a transient read miss
   if(model.selected<0||model.groupCount<=0||availableWidth<150){miss();return;}
   if(!ensure())return;
   lastGoodAt_=GetTickCount();
   const bool room=availableWidth>=panelmetrics::ModeRowsWidth;
-  if(!modeReady_||room!=modeRoom_){modeReady_=true;modeRoom_=room;invalidate();}
+  modeInputReady_=modeInputReady;
+  if(modeReady_!=modeDisplayReady||room!=modeRoom_){modeReady_=modeDisplayReady;modeRoom_=room;invalidate();}
   const uint64_t key=model.visualSignature();
   const bool differentUnit=model_.match!=model.match||model_.selected!=model.selected||
     (model.selected==1&&model_.single.id!=model.single.id);

@@ -20,7 +20,7 @@ class Planner {
  struct Advanced {
   uint32_t token=0,cell=0,target=0,mode=0,skipTarget=0;int sent=-100000,shotStart=-1,observedStart=-1,skipUntil=0,observedX=0,observedY=0,attackProgress=0,progressX=0,progressY=0,lastFireStamp=-1,moveFailures=0;
   uint32_t scannedAt=0,pursuit=0,moveCell=0;bool scanned=false;
-  bool attacking=false,stopped=false,pendingShot=false,urgent=true,global=false;nativeorders::Progress progress;
+  bool attacking=false,stopped=false,pendingShot=false,retryShot=false,urgent=true,global=false;nativeorders::Progress progress;
  };
  struct OreJob {
   uint32_t id,refinery,token,waitCell=0;int stage=ore::Waiting,sent=-100000,x=0,y=0,progressFrame=0,repaths=0,dockAttempts=0;
@@ -119,10 +119,10 @@ public:
  uint32_t trackingFlags()const{uint32_t f=ore_.empty()?0:AutoOreReturn;for(const auto&i:advanced_)f|=i.second.mode==MagnetronMove?MagnetronInput:AdvancedInput;return f;}
  void reset(){drops_.clear();dropEnabled_=dropObserved_=false;magnetronModes_=3;defenseSent_.clear();defenseCursor_=0;advanced_.clear();actors_.clear();enemies_.clear();refineries_.clear();trucks_.clear();areas_.clear();ore_.clear();oreTurns_.clear();oreIDs_.clear();waitingCells_.clear();match_=inputSerial_=0;frame_=-1;cursor_=0;queued=docking=issued=yielded=0;oreDelivered=oreUnverified=magnetShots=magnetUnverified=0;oreBypasses=oreYieldAttempts=oreTurnTimeouts=0;}
  void accepted(const Order& order,int frame){
-  if(order.purpose==MagnetronDropOrder){drops_[order.unit]={order.refinery,order.token,frame};auto it=advanced_.find(order.unit);if(it!=advanced_.end()){auto&t=it->second;t.pendingShot=t.attacking=false;t.target=0;t.sent=frame;}return;}
+  if(order.purpose==MagnetronDropOrder){drops_[order.unit]={order.refinery,order.token,frame};auto it=advanced_.find(order.unit);if(it!=advanced_.end()){auto&t=it->second;t.pendingShot=t.retryShot=t.attacking=false;t.target=0;t.sent=frame;}return;}
   if(order.purpose==1||order.purpose==3){auto it=advanced_.find(order.unit);if(it==advanced_.end()||it->second.token!=order.token)return;auto&task=it->second;
    task.sent=frame;task.attacking=order.mission==1;task.target=order.target;task.stopped=order.mission==5;
-   task.pendingShot=order.mission==1;task.shotStart=task.observedStart;task.urgent=false;
+   task.pendingShot=order.mission==1;task.retryShot=false;task.shotStart=task.observedStart;task.urgent=false;
    if(order.mission==1){task.attackProgress=frame;task.progressX=task.observedX;task.progressY=task.observedY;task.lastFireStamp=task.observedStart;}
    task.pursuit=order.pursuit;task.moveCell=order.destination;
    if(order.mission==2){task.progress.begin(task.observedX,task.observedY,frame);task.moveFailures=0;}
@@ -248,7 +248,7 @@ public:
       if(stalledRange){task.pendingShot=false;}
       else if(!reachable||magnetcycle::shotStalled(world.frame,task.attackProgress,std::clamp(pathTimeout,45,900))||
          (a->target!=task.target&&world.frame-task.sent>=12)){
-       ++magnetUnverified;task.pendingShot=false;task.urgent=true;
+       ++magnetUnverified;task.pendingShot=false;task.retryShot=true;task.urgent=true;
       }
      }
     }
@@ -272,8 +272,11 @@ public:
     // release the beam even while its rearm timer is running or suspended.
     // Native execution still owns ROF; this never edits a weapon or timer.
     if(!magnetcycle::mayRotate(a->liftTarget,a->liftHeight)||task.pendingShot){task.progress.combat(a->x,a->y,world.frame);continue;}
+    // An accepted Idle may be queued several frames ahead of the observation.
+    // Do not immediately replace it with the same still-active Attack.
+    if(task.stopped&&(a->liftTarget||a->target||a->mission==1)&&world.frame-task.sent<12)continue;
     if(!enemiesBuilt){for(int j=0;j<world.count;++j){const auto&e=world.actors[j];if(positionValid(e)&&(e.flags&Enemy)&&!(e.flags&(Cloaked|Transported|Limbo|OffMap|Protected)))enemies_.add(j,e);}enemiesBuilt=true;}
-    const Actor* best=nullptr;double score=-1,bestValue=-1;int64_t nearestDistance=INT64_MAX;bool rangeTarget=false,bestInRange=false;
+    const Actor* best=nullptr;double score=-1,bestValue=-1;int64_t nearestDistance=INT64_MAX;bool rangeTarget=false,bestInRange=false,bestStalled=false;
     enemies_.nearby(a->x,a->y,a->range+rangePadding,[&](int j){const auto&enemy=world.actors[j];++targetChecks;
      int64_t dx=int64_t(a->x)-enemy.x,dy=int64_t(a->y)-enemy.y,distance=dx*dx+dy*dy;
      if(!magneticAcquisition(*a,enemy,distance,rangePadding))return;
@@ -285,7 +288,10 @@ public:
      const bool closer=distance<nearestDistance||(distance==nearestDistance&&(!best||enemy.id<best->id));
      const bool tie=(keep&&!kept)||(keep==kept&&closer);
      const bool higher=rank>score||(rank==score&&(value>bestValue||(value==bestValue&&tie)));
-     if(!best||(!bestInRange&&inRange)||(bestInRange==inRange&&higher)){bestInRange=inRange;best=&enemy;score=rank;bestValue=value;nearestDistance=distance;}
+     const bool stalled=task.retryShot&&enemy.id==task.target;
+     if(!best||(!bestInRange&&inRange)||(bestInRange==inRange&&(bestStalled!=stalled?!stalled:higher))){
+      bestInRange=inRange;bestStalled=stalled;best=&enemy;score=rank;bestValue=value;nearestDistance=distance;
+     }
     });
     if(best){task.progress.combat(a->x,a->y,world.frame);
      // Let normal Attack pursue first; a turret target is not movement.
@@ -300,7 +306,11 @@ public:
       if(destination&&!pending&&(!moving||arrived)&&world.frame>task.sent)add(combat,{a->id,task.token,0,destination,2,11,purpose,0,best->id});
       continue;
      }
-     bool attack=!task.attacking||task.target!=best->id||((a->target!=best->id||a->mission!=1)&&world.frame-task.sent>=12);
+     if(bestStalled&&a->target==best->id&&a->mission==1&&!a->liftTarget){
+      if(sent<MaxOrders&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
+      continue;
+     }
+     bool attack=task.retryShot||!task.attacking||task.target!=best->id||((a->target!=best->id||a->mission!=1)&&world.frame-task.sent>=12);
      if(sent<MaxOrders&&world.frame>task.sent&&attack&&add(combat,{a->id,task.token,best->id,0,1,0,purpose}))++sent;
      continue;
     }
@@ -309,7 +319,7 @@ public:
     // Attack mission alone is not proof of a live beam.
     if(task.progress.hold||a->liftTarget){
      const bool activeBeam=a->liftTarget||a->target;
-     if(task.attacking||(activeBeam&&world.frame-task.sent>=12)){
+     if(task.attacking||(activeBeam&&(!task.stopped||a->liftTarget)&&world.frame-task.sent>=12)){
       if(sent<MaxOrders&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
      }else if(!activeBeam)task.stopped=true;
      continue;

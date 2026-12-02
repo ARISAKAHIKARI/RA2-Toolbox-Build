@@ -94,6 +94,25 @@ int main(){
   }
   assert(cycle.magnetShots==3);
  }
+ // A queued Attack can stay active without a beam ever attaching. Prefer a
+ // second viable target, or clear the stale native Attack before retrying.
+ for(bool alternate:{false,true}){
+  auto data=std::make_unique<World>();auto&frame=*data;Planner stalled;
+  frame.match=2;frame.frame=100;frame.count=alternate?3:2;frame.intentCount=1;
+  auto&magnet=frame.actors[0];magnet.id=10;magnet.flags=Own;magnet.kind=2;magnet.x=magnet.y=5000;magnet.mission=5;magnet.range=2048;
+  magnet.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};frame.intents[0]={10,30030,0,MagnetronMove,1};
+  for(int i=1;i<frame.count;++i){auto&enemy=frame.actors[i];enemy.id=20+i;enemy.flags=Enemy;enemy.kind=2;enemy.x=5500;enemy.y=5000;enemy.cost=1200/i;}
+  auto step=[&]{return stalled.step(frame,MagnetronInput,200,300,90);};
+  auto result=step();assert(result.size()==1&&result[0].target==21);stalled.accepted(result[0],frame.frame);
+  magnet.target=21;magnet.mission=1;
+  for(int i=0;i<89;++i){++frame.frame;assert(step().empty());}
+  ++frame.frame;result=step();assert(result.size()==1&&stalled.magnetUnverified==1&&stalled.magnetShots==0);
+  if(alternate){assert(result[0].mission==1&&result[0].target==22);continue;}
+  assert(result[0].mission==5&&!result[0].target);stalled.accepted(result[0],frame.frame);
+  ++frame.frame;assert(step().empty());
+  ++frame.frame;magnet.target=0;magnet.mission=5;result=step();
+  assert(result.size()==1&&result[0].mission==1&&result[0].target==21);
+ }
  // Basic armor / AA / AG / minimum range checks use the selected elite profile.
  Actor src{},t{};src.weapons[0]={2048,256,GroundWeapon,1u<<3};t.armor=3;t.kind=2;
  assert(canTarget(src,t,512*512,false));assert(!canTarget(src,t,128*128,false));

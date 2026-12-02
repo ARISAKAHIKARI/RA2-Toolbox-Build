@@ -6,6 +6,12 @@ int main(){
  using namespace unitmodes;
  Overrides modes;
  const Identity a{0x10000,101},b{0x20000,102},reused{0x10000,103};
+ PanelState panel;panel.match=9;panel.receipt=2;panel.tick=1000;assert(panel.selection.add(a));
+ Cohort selected;assert(selected.add(a));
+ assert(panelCohortCurrent(panel,9,selected,1299,300));
+ assert(!panelCohortCurrent(panel,9,selected,1301,300)&&panelCohortCurrent(panel,9,selected,1301,550));
+ assert(!panelCohortCurrent(panel,9,selected,1551,550)&&!panelCohortCurrent(panel,10,selected,1000,550));
+ selected={};assert(selected.add(reused));assert(!panelCohortCurrent(panel,9,selected,1001,550));
  assert(modes.mode(a,1,1)==Mixed);
  assert(modes.set(a,1,1,Infinite)&&modes.set(b,1,1,Normal));
  assert(modes.hasInfinite()&&!modes.hasDrop());
