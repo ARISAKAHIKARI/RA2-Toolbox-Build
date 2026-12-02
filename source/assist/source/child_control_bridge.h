@@ -95,6 +95,32 @@ static void childTrace(const childcontrol::Lease&l,uint8_t code,int frame){
  recordReceipt(receipt);
  snap.recentReceipts[(snap.receiptWrite-1)%RecentReceiptCapacity].flags=code;
 }
+// Range is a delivery hint, not attack admission. An unknown weapon range
+// leaves the native Attack path intact; never declare a visible enemy invalid
+// solely because it is outside the child's current firing range.
+static uint32_t childAttackPursuitCell(uint32_t p,uint32_t type,uint32_t target){
+ if(!p||!type||!target)return 0;
+ int32_t source[2]{},dest[2]{};
+ if(!readLiveWorld(p+0x9C,source,sizeof source)||!readLiveWorld(target+0x9C,dest,sizeof dest))return 0;
+ const int tk=kind(target);
+ if(tk<0)return 0;
+ const uint32_t targetType=typeOf(target,tk);
+ if(!targetType)return 0;
+ planner::Actor a{},b{};
+ // Reuse the ordinary weapon metadata cache and weapon selector. This is
+ // only a range hint: do not reject an ASW or special target by canTarget.
+ rawCombatInfo(p,type,kind(p),a,true,true);
+ rawCombatInfo(target,targetType,tk,b,false);
+ const auto&w=a.weapons[planner::weaponIndex(a,b)];
+ if(!planner::validWeaponRange(w)||planner::unlimitedSpawnRange(w))return 0;
+ const int64_t range=int64_t(w.range)+((b.flags&planner::Airborne)?a.airRangeBonus:0);
+ if(range<=0||range>=65536)return 0;
+ const int64_t dx=int64_t(source[0])-dest[0],dy=int64_t(source[1])-dest[1];
+ if(dx*dx+dy*dy<=range*range)return 0;
+ const int x=dest[0]/256,y=dest[1]/256;
+ if(x<=0||x>=512||y<=0||y>=512||!readMapCell(x,y))return 0;
+ return uint32_t(y*1000+x);
+}
 static void childControlTick(uint32_t house,int frame,bool ready){
  using namespace childcontrol;
  bool stable=true;const bool enabled=childControlEnabled(&stable,true);if(!stable)return;
@@ -134,8 +160,19 @@ static void childControlTick(uint32_t house,int frame,bool ready){
          !readLiveWorld(target+0x81,&targetLimbo,1))o.available=false;
       else o.targetValid=targetID==lease.target&&targetHP>0&&targetAlive&&targetMap&&!targetLimbo&&nativeEnemy(target,house);
      }
-     o.matching=missionMatches(mission,queued,1,currentTarget==target&&target);
-     o.pending=missionPending(mission,queued,1,currentTarget==target&&target);
+     if(o.available&&o.targetValid&&o.hasAmmo)o.pursuitCell=childAttackPursuitCell(p,type,target);
+     if(o.pursuitCell){
+      const uint32_t cell=readMapCell(int(o.pursuitCell%1000),int(o.pursuitCell/1000));
+      uint32_t dest=0;
+      if(!cell||!readLiveWorld(p+0x5A4,&dest,4))o.available=false;
+      else{
+       o.matching=missionMatches(mission,queued,2,dest==cell);
+       o.pending=missionPending(mission,queued,2,dest==cell);
+      }
+     }else{
+      o.matching=missionMatches(mission,queued,1,currentTarget==target&&target);
+      o.pending=missionPending(mission,queued,1,currentTarget==target&&target);
+     }
     }
    }else{
     const int x=int(lease.target%1000),y=int(lease.target/1000);
@@ -150,14 +187,17 @@ static void childControlTick(uint32_t house,int frame,bool ready){
    }
   }
   const bool previouslyMatched=lease.matchedSinceSend;
+  const uint32_t previousPursuit=lease.pursuitCell;
   const auto action=lease.observe(o,frame);
   if(action==Decision::Release){childTrace(lease,uint8_t(0x80u+uint8_t(lease.reason)),frame);childTasks.release(index);return false;}
+  if(lease.pursuitCell!=previousPursuit)childTrace(lease,lease.pursuitCell?0x73:0x74,frame);
   if(lease.matchedSinceSend&&!previouslyMatched)childTrace(lease,0x72,frame);
   if(action!=Decision::Submit)return false;
   if(!outgoingRoom())return true;
-  const bool attack=lease.intent==Intent::Attack;
+  const bool attack=lease.intent==Intent::Attack&&!lease.pursuitCell;
+  const uint32_t destination=lease.pursuitCell?lease.pursuitCell:lease.target;
   if(nativeMission(house,lease.actor.id,attack?1:2,
-      attack?lease.target:0,attack?0:lease.target,attack?0:11,0,0,
+      attack?lease.target:0,attack?0:destination,attack?0:11,0,0,
       taskarbiter::Owner::Generic,nullptr,-1,OrderAuthority::Local,false,false,true)){
    const bool first=lease.sends==0;lease.submitted(frame);
    if(first)childTrace(lease,0x71,frame);
@@ -379,6 +419,7 @@ static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now)
  if(i.operation==pointerinput::ChildType)return childSelectType(i,now);
  if(i.operation==pointerinput::ChildBox||i.operation==pointerinput::ChildPick)return childControlBox(i,frame);
  if(!pointerLocation(i)||childMatch!=match||childHouse!=lastHouse)return -4;
+ childResolveHit(lastHouse,true);
  if(pointerTarget&&(!live(pointerTarget)||!nativeEnemy(pointerTarget,lastHouse)))return -4;
  return childRegisterOrder(frame,pointerTarget!=0);
 }
