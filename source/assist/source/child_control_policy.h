@@ -21,13 +21,13 @@ inline ClickAction clickAction(bool childHit,bool ownHit,bool enemyHit,bool grou
  return ClickAction::Ignore;
 }
 // Use the original cursor definitions for admitted click actions. Unsupported
-// actions leave native presentation untouched rather than promising execution.
-inline int cursorDefinition(ClickAction action){
+// actions use native NoMove only when denial is known; unknown stays native.
+inline int cursorDefinition(ClickAction action,bool independentSelected=false,bool orderSurface=false,bool knownDenied=false){
  switch(action){
  case ClickAction::Select:return 17;
  case ClickAction::Move:return 18;
  case ClickAction::Attack:return 20;
- default:return -1;
+ default:return independentSelected&&orderSurface&&knownDenied?19:-1;
  }
 }
 struct Identity {
