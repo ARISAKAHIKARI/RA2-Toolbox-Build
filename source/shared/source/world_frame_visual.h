@@ -76,7 +76,8 @@ public:
  // Report whether this request invalidated the built visual observation.
  // A full lease table can evict an expired page and admit a new one without
  // changing size; the insertion status, not the count, proves new demand.
- bool request(const std::vector<uint32_t>&pages,uint32_t now,bool retry,const Token&reported={}){
+ bool request(const std::vector<uint32_t>&pages,uint32_t now,bool retry,const Token&reported={},const std::vector<uint32_t>*exactMissing=nullptr){
+  const auto& failures=exactMissing?*exactMissing:pages;
   // A reader can finish after the cache has moved to a different world.
   // Ignore its obsolete visual dependencies before touching the lease table.
   // Keep explicit requests and reports without an older visual serial intact.
@@ -98,10 +99,10 @@ public:
   // visual token in this world, with positive full-page coverage in latest_.
   // Missing/partial pages, current-source reports and explicit retries keep
   // their original invalidation semantics.
-  if(retry&&!pages.empty()&&reported&&reported->controlSource&&latest_&&
+  if(retry&&!failures.empty()&&reported&&reported->controlSource&&latest_&&
      reported->visualSerial<latest_->visualSerial&&reported->key.sameWorld(latest_->key)){
    bool repaired=false,covered=true;
-   for(uint32_t page:pages){const auto*old=reported->find(page);const auto*next=latest_->find(page);
+   for(uint32_t page:failures){const auto*old=reported->find(page);const auto*next=latest_->find(page);
     repaired|=!old||!old->full;covered&=next&&next->full;if(!covered)break;
    }
    if(repaired&&covered){retry=false;++statistics.repairedReports;}
@@ -113,13 +114,13 @@ public:
    repairOnly_=repairOnly_&&retry&&latest_&&reported==latest_&&boundaryOnlySource(latest_->key);
    if(repairOnly_){
     bool missing=false;
-    for(uint32_t page:pages){
+    for(uint32_t page:failures){
      if((page&(PageSize-1))||!range(page,PageSize))continue;
      const auto*previous=latest_->find(page);
      // Partial pages may be normal narrow successes. Only retry a known
      // failed page or an address absent from the previous publication.
      if(previous&&previous->full)continue;
-     if(previous&&std::none_of(previous->failed.begin(),previous->failed.end(),[](uint64_t bits){return bits!=0;})){
+     if(!exactMissing&&previous&&std::none_of(previous->failed.begin(),previous->failed.end(),[](uint64_t bits){return bits!=0;})){
       repairOnly_=false;break;
      }
      missing=true;
