@@ -2203,7 +2203,7 @@ static overlaydisplay::Context passiveDisplayContext(const RECT&client){
 static overlaydisplay::State passiveDisplayState(const external::display::State&state,const RECT&client){
  const bool eligible=(enabled&&foregroundGame()&&!snap.chat)||secondaryDisplayAvailable();
  passiveProbeContext=passiveDisplayContext(client);passiveProbeTick=GetTickCount();passiveProbeEligible=eligible;
- const auto result=informationDisplayLease.inspect(passiveProbeContext,eligible,state.readable,state.visible(),snap.renderStatus==1&&!externalProjectionHeld,passiveProbeTick);
+ const auto result=informationDisplayLease.inspect(passiveProbeContext,eligible,state.readable,state.visible(),snap.renderStatus==1&&!externalProjectionHeld,passiveProbeTick,550);
  passiveProbeReady=result==overlaydisplay::State::Ready;return result;
 }
 static overlaydisplay::State passiveDisplayState(){
@@ -2351,12 +2351,16 @@ static void present(bool movable){auto frame=worker.get();
 #include "sidebar_overlay.h"
 #include "unit_info_panel_host.h"
 static void hideSidebarOverlay(){sidebaroverlay::invalidate();}
+static bool unitPanelLiveEmpty(){
+ int count=-1;
+ return externalReader.readFresh(0xA8ECB8+16,&count,4)&&count==0;
+}
 static bool unitPanelConfirmedEmpty(){
  if(!shared||!enabled||!commandFresh(GetTickCount()))return false;
  const long seq=shared->seq;if(seq&1)return false;
  MemoryBarrier();const auto state=shared->unitPanelState;MemoryBarrier();
  return seq==shared->seq&&state.match==commandMatch()&&state.tick&&
-  DWORD(GetTickCount()-state.tick)<=300&&state.selection.count==0;
+  DWORD(GetTickCount()-state.tick)<=300&&state.selection.count==0&&unitPanelLiveEmpty();
 }
 static void hideEmptyUnitPanel(){
  if(unitPanelConfirmedEmpty()){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();}
@@ -2372,7 +2376,7 @@ static bool unitPanelDisplayConfirmedEmpty(DWORD now){
     DWORD(now-(externalWorldSource->visualTick?externalWorldSource->visualTick:externalWorldSource->key.tick))>150)return false;
  const auto&model=externalSampler.selectionPanel();
  return model.match==externalData->match&&model.frame==externalData->frame&&
-        model.selected==0&&externalData->selected==0;
+        model.selected==0&&externalData->selected==0&&unitPanelLiveEmpty();
 }
  #include "child_control_display.h"
 static void paint(){
@@ -2470,7 +2474,7 @@ static void paint(){
  // decodes a second selection/cargo list on its render thread.
  const auto&selectionModel=externalSampler.selectionPanel();
  if(unitPanelConfirmedEmpty()||unitPanelDisplayConfirmedEmpty(GetTickCount())){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();}
- else if(unitPanelEnabled&&externalData&&externalSourceConfirmed&&selectionModel.match==externalData->match&&
+ else if(unitPanelEnabled&&externalData&&externalSourceConfirmed&&selectionModel.selected>0&&selectionModel.match==externalData->match&&
     selectionModel.frame==externalData->frame&&snap.width>0&&snap.height>0&&
     mapClip.w>0&&mapClip.h>0){
   // Anchor to the native tactical area, not the full client rectangle:
