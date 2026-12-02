@@ -84,6 +84,9 @@ static bool antiTheftBuilding(uint32_t){assert(false);return false;}static bool 
 static bool antiTheftCurrentTargetUsable(uint32_t,uint32_t){assert(false);return false;} // Defense runs in a separate fixture.
 static bool rawMagnetron(uint32_t){assert(false);return false;}static bool featureObjectAllowed(int,uint32_t){assert(false);return false;}
 static bool nativeEnemy(uint32_t,uint32_t){assert(false);return false;}
+// Ore-only fixture: no anti-submarine combat feature is enabled. A query
+// here is unexpected and must not silently permit an unrelated combat path.
+static bool anyASWEnabled(){assert(false);return false;}
 static void rawCombatInfo(uint32_t,uint32_t,int,planner::Actor&,bool){assert(false);}
 static planner::CombatProbe probeCombatPair(uint32_t,uint32_t,const planner::Actor&,const planner::Actor&,int){assert(false);return {};}
 static bool advancedTargetInRange(uint32_t,uint32_t){assert(false);return false;}
