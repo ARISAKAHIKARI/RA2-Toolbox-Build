@@ -113,6 +113,18 @@ template<class Read> class TacticalSampler {
   if(n<0||n>maximum||cap<n||cap>65536||(n&&items<0x10000))return {};
   std::vector<uint32_t> out(size_t(n),0);if(n&&!read_(items,out.data(),size_t(n)*4))out.clear();return out;
  }
+ // The native selection list is local UI state. Read one coherent list per
+ // projection instead of performing one live RPM for every owned actor.
+ bool selectionSnapshot(std::vector<uint32_t>&out){
+  uint32_t before[4]{},after[4]{};
+  constexpr uint32_t at=0xA8ECB8+4;
+  if(!current(read_,at,before,sizeof before,0))return false;
+  const int cap=int(before[1]),count=int(before[3]);
+  if(count<0||count>4096||cap<count||cap>65536||(count&&before[0]<0x10000))return false;
+  out.resize(size_t(count));
+  if(count&&!current(read_,before[0],out.data(),size_t(count)*4,0))return false;
+  return current(read_,at,after,sizeof after,0)&&before[0]==after[0]&&before[1]==after[1]&&before[3]==after[3];
+ }
  int kind(uint32_t p){uint32_t v=get<uint32_t>(p);return v==0x7F5C70?2:v==0x7EB058?1:v==0x7E3EBC?3:v==0x7E22A4?0:-1;}
  uint32_t type(uint32_t p,int k){return get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4));}
  void name(uint32_t type,uint16_t*out){uint32_t p=get<uint32_t>(type+0x60);uint16_t s[40]{};if(p>=0x10000&&read_(p,s,sizeof s)){std::memcpy(out,s,sizeof s);out[39]=0;}else{char id[24]{};read_(type+0x24,id,23);for(int j=0;j<23;++j)out[j]=uint8_t(id[j]);}}
@@ -412,19 +424,24 @@ public:
   }for(auto*f:{&enemies_,&specialEnemies_}){f->width=enemyProj.width;f->height=enemyProj.height;}
   if(state_.renderStatus!=1)statusOptions_=0;statuses_.width=proj.width;statuses_.height=proj.height;
   int sw=uiValue<int>(0xB0CE30),sh=uiValue<int>(0xB0CE34);if(sw>0&&sw<statuses_.width)statuses_.width=sw;if(sh>0&&sh<statuses_.height)statuses_.height=sh;
-  uint32_t selectedHash=2166136261u;for(uint32_t p:vec(0xA8ECB8,4096))selectedHash=(selectedHash^p)*16777619u;
+  std::vector<uint32_t> selectedObjects;
+  const bool selectionReady=sealedVisual_&&selectionSnapshot(selectedObjects);
+  if(!sealedVisual_)selectedObjects=vec(0xA8ECB8,4096);
+  else if(!selectionReady){selectedObjects.clear();panelComplete_=false;}
+  uint32_t selectedHash=2166136261u;for(uint32_t p:selectedObjects)selectedHash=(selectedHash^p)*16777619u;
+  if(selectionReady)std::sort(selectedObjects.begin(),selectedObjects.end());
   bool cameraChanged=proj.cameraX!=sceneX_||proj.cameraY!=sceneY_;
   const bool showOwned=ownMarkers&&state_.renderStatus==1;
   const bool enemyCompatible=!fresh&&showEnemies&&sceneEnemies_&&specialOnly_==sceneSpecialOnly_;
   const bool specialCompatible=!fresh&&showSpecial&&sceneSpecialEnabled_;
   const bool ownedCompatible=!fresh&&showOwned&&sceneOwned_;
   const bool statusCompatible=!fresh&&statusOptions_&&statusOptions_==sceneStatusOptions_;
-  bool scene=fresh||showOwned!=sceneOwned_||statusOptions_!=sceneStatusOptions_||showEnemies!=sceneEnemies_||showSpecial!=sceneSpecialEnabled_||specialOnly_!=sceneSpecialOnly_||((specialOnly_||showSpecial)&&sourceSerial!=sceneSourceSerial_)||frame!=sceneFrame_||flags!=sceneFlags_||selectedHash!=selectionHash_||proj.width!=sceneWidth_||proj.height!=sceneHeight_||(showEnemyData&&(enemyProj.width!=sceneEnemyWidth_||enemyProj.height!=sceneEnemyHeight_||enemyOwnerSignature_!=sceneEnemyOwners_))||(cameraChanged&&uint32_t(now-sceneAt_)>=16);
+  bool scene=fresh||(sealedVisual_&&!selectionReady)||showOwned!=sceneOwned_||statusOptions_!=sceneStatusOptions_||showEnemies!=sceneEnemies_||showSpecial!=sceneSpecialEnabled_||specialOnly_!=sceneSpecialOnly_||((specialOnly_||showSpecial)&&sourceSerial!=sceneSourceSerial_)||frame!=sceneFrame_||flags!=sceneFlags_||selectedHash!=selectionHash_||proj.width!=sceneWidth_||proj.height!=sceneHeight_||(showEnemyData&&(enemyProj.width!=sceneEnemyWidth_||enemyProj.height!=sceneEnemyHeight_||enemyOwnerSignature_!=sceneEnemyOwners_))||(cameraChanged&&uint32_t(now-sceneAt_)>=16);
   if(!scene&&enemyComplete_&&(!(specialOnly_||showSpecial)||sourceSerial)&&refreshLabels(proj)&&(!statusOptions_||refreshStatuses(proj))&&(!showEnemyData||refreshEnemies(enemyProj))){
    int dx=proj.cameraX-priorX,dy=proj.cameraY-priorY;
    for(int i=0;i<state_.crateCount;++i){state_.crates[i].x-=dx;state_.crates[i].y-=dy;}
    for(int i=0;i<state_.threatCount;++i){auto&t=state_.threats[i];t.x-=dx;t.y-=dy;t.tx-=dx;t.ty-=dy;}
-   publishEnemies(house,frame,now,showEnemyData);publishStatuses(house,frame,now);panelCurrent_=true;return state_;
+   publishEnemies(house,frame,now,showEnemyData);publishStatuses(house,frame,now);panelCurrent_=panelComplete_;return state_;
   }
   sceneOwned_=showOwned;owned_.count=owned_.omitted=0;ownedNames_.clear();
   owned_.match=state_.match;owned_.house=house;owned_.frame=frame;owned_.tick=now;owned_.width=statuses_.width;owned_.height=statuses_.height;
@@ -447,7 +464,10 @@ public:
   uint32_t panelCarrier=0; // captured in the existing world-object pass
   for(auto p:objects){int k=p?kind(p):-1;if(k<0||get<int>(p+0x6C)<=0||!get<uint8_t>(p+0x74)||get<uint8_t>(p+0x81)||!get<uint8_t>(p+0x90))continue;
    uint32_t owner=get<uint32_t>(p+0x21C),t=type(p,k);bool local=owner==house;uint8_t selectedFlag=0;
-   if(local&&!current(read_,p+0x83,&selectedFlag,1,0)){panelComplete_=false;}
+   if(local){
+    if(selectionReady)selectedFlag=std::binary_search(selectedObjects.begin(),selectedObjects.end(),p)?1:0;
+    else if(!current(read_,p+0x83,&selectedFlag,1,0))panelComplete_=false;
+   }
    const bool selected=local&&selectedFlag;if(selected){
     ++state_.selected;
     if(unitPanelEnabled_&&t>=0x10000)featureRead(panelComplete_,[&]{
