@@ -10,7 +10,7 @@ static external::ReadSession reader;static Assets assets(reader);static Engine e
 static asyncwork::Latest<Request,Frame>worker([](const Request&r)->std::shared_ptr<const Frame>{
  if(engine.paint.process!=r.pid||engine.paint.epoch!=r.match){engine.reset();visibility.reset();reader.close();engine.paint.process=r.pid;engine.paint.epoch=r.match;}
  if(!reader.open(r.pid))return {};reader.setWorldDemand(worldframe::Resources);reader.begin();external::WorldFrameScope scope(reader,r.match,r.source);if(!scope)return {};
- auto current=[&]{uint32_t house=0,scenario=0;int frame=-1;return r.source&&reader.readLive(0xA83D4C,&house,4)&&house==r.source->key.house&&reader.readLive(0xA8B230,&scenario,4)&&scenario==r.source->key.scenario&&reader.readLive(0xA8ED84,&frame,4)&&frame>=r.source->key.frame&&(frame==r.source->key.frame||uint32_t(GetTickCount()-r.source->key.tick)<=150);};
+ auto current=[&]{uint32_t house=0,scenario=0;int frame=-1;return r.source&&reader.readLive(0xA83D4C,&house,4)&&house==r.source->key.house&&reader.readLive(0xA8B230,&scenario,4)&&scenario==r.source->key.scenario&&reader.readLive(0xA8ED84,&frame,4)&&frame>=r.source->key.frame&&(frame==r.source->key.frame||uint32_t(GetTickCount()-(r.source->visualTick?r.source->visualTick:r.source->key.tick))<=150);};
  if(!current())return {};
  static external::presentation::Profile applied;static bool have=false;if(!have||applied!=r.selection.profile){engine.reset();applied=r.selection.profile;have=true;}
  auto projection=r.projection;projection.zScale=external::projectionZScale(external::SharedReadView{&reader});
@@ -32,13 +32,13 @@ static void update(const nativeviewhost::Transform&transform){
  if(frame&&(!frame->source->key.sameWorld(source->key)||frame->transform!=transform||frame->selection.revision!=selection.revision)){clear();}
  // Marker publication can lag the world token. Retain the last same-world
  // image until a complete marker list confirms absence or the hold expires.
- if(!externalSourceConfirmed||markers.match!=source->key.match||markers.house!=source->key.house||markers.frame!=source->key.frame){if(!lastConfirmed||uint32_t(now-lastConfirmed)>=550)clear();return;}
+ if(!externalSourceConfirmed||markers.match!=source->key.match||markers.house!=source->key.house||markers.frame!=externalData->frame){if(!lastConfirmed||uint32_t(now-lastConfirmed)>=550)clear();return;}
  if(markers.count<=0||markers.count>external::enemies::Maximum){clear();return;}
  lastConfirmed=now;
  if(frame&&!specialoverlay::stillPresent(frame->identities,markers)){frame.reset();++paintRevision;}
  auto next=worker.get();
  if(next&&next!=frame&&next->pid==pid&&next->match==source->key.match&&next->source->key.sameWorld(source->key)&&next->source->key.frame<=source->key.frame&&
-    (next->source->key.frame==source->key.frame||uint32_t(now-next->source->key.tick)<150)&&next->transform==transform&&next->selection.revision==selection.revision&&specialoverlay::stillPresent(next->identities,markers)){
+    (next->source->key.frame==source->key.frame||uint32_t(now-(next->source->visualTick?next->source->visualTick:next->source->key.tick))<150)&&next->transform==transform&&next->selection.revision==selection.revision&&specialoverlay::stillPresent(next->identities,markers)){
   // A partial decode round must not replace a still-valid complete image
   // with a smaller/empty result. Existing identity/world/age checks continue
   // to remove stale or no-longer-admitted actors and bound the hold.
