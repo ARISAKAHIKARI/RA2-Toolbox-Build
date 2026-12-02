@@ -111,6 +111,16 @@ public:
    }
    if(repaired&&covered){retry=false;++statistics.repairedReports;}
   }
+  // A reader pinned to an earlier token can finish during a partial repair.
+  // Its old report must not promote that outstanding repair to a full graph.
+  if(exactMissing&&retry&&sameVisualWorld&&repairOnly_&&revision_!=builtRevision_&&
+     reported->visualSerial<latest_->visualSerial&&!added&&!failures.empty()){
+   bool scheduled=true;
+   for(uint32_t page:failures){const auto*covered=latest_->find(page);
+    if(!(covered&&covered->full)&&std::find(repairPages_.begin(),repairPages_.end(),page)==repairPages_.end()){scheduled=false;break;}
+   }
+   if(scheduled)return false;
+  }
   if(exactMissing&&retry&&sameVisualWorld&&reported==latest_){
    if(reportedExactSerial_!=reported->visualSerial){reportedExactSerial_=reported->visualSerial;reportedExactPages_.clear();}
    bool novel=false;
