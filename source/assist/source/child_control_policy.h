@@ -12,6 +12,20 @@ enum class ClickAction { Ignore, Select, Clear, Move, Attack };
 // Native selection only changes initial delivery, never task ownership.
 // Let the existing native click settle, then observe the actual mission.
 inline int nativeLeadFrames(bool nativeFollow,bool nativeSelected){return nativeFollow&&nativeSelected?2:0;}
+// Click coordinates belong to the release view. A drag rectangle, unlike a
+// click, must have a coherent camera transform on both edges.
+inline bool clickGesture(int x0,int y0,int x1,int y1){
+ const int64_t dx=int64_t(x1)-x0,dy=int64_t(y1)-y0;
+ return dx>=-5&&dx<=5&&dy>=-5&&dy<=5;
+}
+inline bool coherentGesture(bool sameCamera,int x0,int y0,int x1,int y1){
+ return sameCamera||clickGesture(x0,y0,x1,y1);
+}
+// A moving target changing cells must not restart the pending delivery
+// window every frame. Entry to firing range is never delayed.
+inline uint32_t stablePursuitCell(uint32_t previous,uint32_t candidate,int lastSend,int frame){
+ return previous&&candidate&&lastSend>=0&&frame>=lastSend&&frame-lastSend<4?previous:candidate;
+}
 inline ClickAction clickAction(bool childHit,bool ownHit,bool enemyHit,bool ground,bool selected,bool shift){
  if(childHit)return ClickAction::Select;
  if(ownHit)return shift?ClickAction::Ignore:ClickAction::Clear;
@@ -60,13 +74,13 @@ inline bool missionPending(int current,int queued,int desired,bool sameTarget){
 struct Lease {
  // Reclaim on the first observed overwritten frame. Before an MP order has
  // been observed, use a short retry window instead of sending every frame.
- static constexpr int RetryFrames=1, NetworkUnobservedRetryFrames=4, AttackUnobservedRetryFrames=2, MaxDurationFrames=1200, MaxSends=256;
+ static constexpr int RetryFrames=1, NetworkUnobservedRetryFrames=4, AttackUnobservedRetryFrames=2, MaxDurationFrames=1200, MaxSends=256, MaxRearmFrames=3600;
  Identity actor{};Intent intent=Intent::Move;
  uint32_t target=0,targetPointer=0,pursuitCell=0;
  int startFrame=-1,lastCheck=-1,lastSend=-1,sends=0,initialLead=0;
  // Attack can span many successful sorties. Bound only a continuous period
  // without confirmed execution, not the lifetime of the player's target.
- int lastProgressFrame=-1,unverifiedSends=0;
+ int lastProgressFrame=-1,unverifiedSends=0,inactiveSince=-1;
  bool matchedSinceSend=false,everMatched=false;
  uint8_t diagnosticState=0;int diagnosticFrame=-1;
  ReleaseReason reason=ReleaseReason::None;
@@ -88,14 +102,23 @@ struct Lease {
   lastCheck=frame;
   if(!actor.sameSelection(o.identity))return release(ReleaseReason::Actor);
   if(actor.manual!=o.identity.manual)return release(ReleaseReason::Manual);
-  // Docking and short off-map transitions do not prove destruction. Keep
-  // the bounded lease without issuing orders until the child is active.
-  if(o.temporarilyInactive)return Decision::Wait;
-  if(!o.eligible)return release(ReleaseReason::Actor);
   if(!o.targetValid)return release(ReleaseReason::Target);
-  // A spent aircraft must be allowed to return/rearm naturally. Retain the
-  // explicit target but do not contend with its native return while empty.
+  if(!o.temporarilyInactive&&!o.eligible)return release(ReleaseReason::Actor);
+  // A verified aircraft return/docking/rearm is not a failed attack.
+  // Retain the exact actor/target, but bound a continuous inactive episode.
+  // Unknown observations do not renew either timeout.
+  const bool rearming=intent==Intent::Attack&&actor.kind!=Kind::Slave&&
+      (o.temporarilyInactive||!o.hasAmmo);
+  if(rearming){
+   if(inactiveSince<0)inactiveSince=frame;
+   if(frame-inactiveSince>=MaxRearmFrames)return release(ReleaseReason::Deadline);
+   lastProgressFrame=frame;return Decision::Wait;
+  }
+  if(o.temporarilyInactive)return Decision::Wait;
   if(intent==Intent::Attack&&!o.hasAmmo)return Decision::Wait;
+  if(inactiveSince>=0){
+   inactiveSince=-1;lastSend=-1;initialLead=0;matchedSinceSend=false;
+  }
   if(intent==Intent::Attack&&pursuitCell!=o.pursuitCell){
    // Move/Attack are delivery phases of ONE target lease, not new clicks.
    pursuitCell=o.pursuitCell;lastSend=-1;initialLead=0;matchedSinceSend=false;
