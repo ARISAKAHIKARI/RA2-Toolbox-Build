@@ -940,6 +940,24 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
  }
  if(!candidateOnly)publishUnloadCalculation();
 }
+// Normal-log diagnostics for a selected magnet only. No unbounded work or
+// game-thread file I/O. Independent throttles for enrollment and delivery.
+static void magnetronTrace(uint32_t p,uint8_t stage,unsigned detail=0,uint32_t target=0){
+ if(!p||!get<bool>(p+0x83))return;
+ const uint32_t id=get<uint32_t>(p+0x10);
+ if(!id)return;
+ const int frame=get<int>(0xA8ED84);
+ struct Previous {uint32_t match=0,id=0,detail=0,target=0;int frame=-1;uint8_t stage=0;};
+ static Previous prev[2][64]{};
+ auto&old=prev[stage>=0x68][id%64];
+ if(old.match==match&&old.id==id&&old.stage==stage&&old.detail==detail&&old.target==target&&frame>=old.frame&&frame-old.frame<90)return;
+ old={match,id,detail,target,frame,stage};
+ gateway::Receipt receipt{};receipt.serial=missionObserver.allocateSerial();receipt.match=match;receipt.unit=id;receipt.target=target;
+ receipt.phase=gateway::Phase::Idle;receipt.queuedAt=uint32_t(frame);receipt.observedAt=detail;
+ recordReceipt(receipt);
+ auto&entry=snap.recentReceipts[(snap.receiptWrite-1)%RecentReceiptCapacity];entry.flags=stage;
+ entry.phase=uint8_t(unitStanceMode(p)+2);entry.owner=uint8_t(unitMagnetronMode(p)+2);
+}
 // A held task is durable across an empty target set and release. Both
 // persistent stances and explicit pure-infinite clicks register here.
 static bool registerHeldMagnetron(uint32_t p,uint32_t house){
@@ -951,16 +969,17 @@ static bool registerHeldMagnetron(uint32_t p,uint32_t house){
  if(x<=0||x>=512||y<=0||y>=512||!manualVersions.trackable(id)||nativeCount>=nativeorders::MaxOrders)return false;
  auto&o=nativeOrders[nativeCount++];o={};o.p=p;o.id=id;o.token=manualVersions.get(id);o.mode=planner::MagnetronMove;o.cell=o.nearest=y*1000+x;o.gx=x*256+128;o.gy=y*256+128;o.global=true;o.progress.hold=true;
  advancedObjects.add(p,o.id,uint32_t(nativeCount));
- return true;
+ magnetronTrace(p,0x60,uint32_t(nativeCount));return true;
 }
 static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool pureInfinite=false,bool freshManualBeam=false,bool explicitStance=false){
  if(!p||!own(p,house)||!live(p)||!effectiveGlobalMagnetron(p)||!rawMagnetron(p)||stickyOwns(p)||formationOwns(get<uint32_t>(p+0x10))||orderIndex(p)>=0)return false;
  const bool paused=globalMagnetronPauseIndex.contains(p);
- if(paused&&!freshManualBeam)return false;
+ if(paused&&!freshManualBeam){magnetronTrace(p,0x61);return false;}
  int mission=-1,queued=-1;uint32_t destination=0,target=0,victim=0;
  if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4)||!read(p+0x5A4,&destination,4)||
-    !read(p+0x2B4,&target,4)||!read(p+0x2AC,&victim,4))return false;
- if(nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x2B0))return false;
+    !read(p+0x2B4,&target,4)||!read(p+0x2AC,&victim,4)){magnetronTrace(p,0x62);return false;}
+ const unsigned block=(nativeMagnetronPendingFor(p)?1u:0u)|(nativeRetainedAttackMove(p)?2u:0u)|(nativePlannedPath(p)?4u:0u)|(get<bool>(p+0x1C8)?8u:0u)|(get<uint32_t>(p+0x11C)?16u:0u)|(get<uint32_t>(p+0x2B0)?32u:0u);
+ if(block){magnetronTrace(p,0x63,block);return false;}
  // Native Guard can acquire a target before this bounded scan visits it.
  // Pure Infinite also adopts an observed, newly attached manual shot; this
  // hands it to the same persistent planner BEFORE the one-shot IDLE release.
@@ -969,11 +988,16 @@ static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool pureInfinite=fa
  const bool ownedBeam=victim&&worldObjects.contains(victim)&&kind(victim)==2&&nativeEnemy(victim,house)&&get<uint32_t>(victim+0x2B0)==p;
  const bool guardTarget=(pureInfinite||explicitStance)&&unitmodes::magneticStanceAcquisition(mission,queued,explicitStance,paused)&&target&&worldObjects.contains(target)&&kind(target)==2&&nativeEnemy(target,house)&&(!victim||ownedBeam)&&(!destination||destination==target);
  const bool attachedAttack=pureInfinite&&ownedBeam&&(mission==1||passive)&&unitmodes::passiveMagnetronMission(queued)&&(!paused||freshManualBeam)&&(!target||target==victim)&&(!destination||destination==victim);
- if(!guardTarget&&!attachedAttack&&(!passive||paused||destination||target||victim))return false;
- return registerHeldMagnetron(p,house);
+ if(!guardTarget&&!attachedAttack&&(!passive||paused||destination||target||victim)){
+  magnetronTrace(p,0x64,unsigned((mission+1)&255)|(unsigned((queued+1)&255)<<8)|(destination?1u<<16:0)|(target?1u<<17:0)|(victim?1u<<18:0));return false;
+ }
+ if(registerHeldMagnetron(p,house))return true;
+ magnetronTrace(p,0x65);return false;
 }
 static void serviceGlobalMagnetron(uint32_t p,uint32_t house){
  if(!p||!own(p,house)||!live(p)||!rawMagnetron(p))return;
+ if(orderIndex(p)>=0){magnetronTrace(p,0x66);return;}
+ if(!effectiveGlobalMagnetron(p)){magnetronTrace(p,0x67);return;}
  const int mode=unitMagnetronMode(p);
  const bool pure=mode==unitmodes::Infinite||(mode==unitmodes::Mixed&&sh->magnetronGlobal&&!sh->magnetronDrop);
  bool fresh=false;
