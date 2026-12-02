@@ -377,6 +377,9 @@ public:
  void requestVisual(const std::vector<uint32_t>&pages,bool retry,const Token&reported={}){
   std::lock_guard<std::mutex>lock(visualMutex_);visuals_.request(pages,GetTickCount(),retry,reported);
  }
+ void requestVisualExact(const std::vector<uint32_t>&pages,const std::vector<uint32_t>&missing,const Token&reported){
+  std::lock_guard<std::mutex>lock(visualMutex_);visuals_.request(pages,GetTickCount(),!missing.empty(),reported,&missing);
+ }
  // Retain only dependencies not covered by the default graph, plus
  // already leased pages which a live reader still consumes. No display
  // request can enlarge the command page set or its revision.
