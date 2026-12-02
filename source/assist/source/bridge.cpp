@@ -68,7 +68,7 @@ static sessionepoch::Tracker sessionTracker;static Snapshot snap;
 static unitmodes::Overrides unitModeOverrides,unitStanceOverrides,unitASWOverrides,unitDolphinOverrides;
 static bool nativeMagnetronPending();
 static bool enabledPanelMagnetron(){return (sh->magnetronGlobal&&unitModeOverrides.hasMode(unitmodes::Infinite))||(sh->magnetronDrop&&unitModeOverrides.hasMode(unitmodes::Drop))||(sh->magnetronGlobal&&sh->magnetronDrop&&unitModeOverrides.hasMode(unitmodes::Combined));}
-static uint32_t modeFlags(){return sh->flags|(enabledPanelMagnetron()?uint32_t(MagnetronInput|NativeOrders):0u)|
+static uint32_t modeFlags(){return sh->flags|((sh->magnetronGlobal||enabledPanelMagnetron())?uint32_t(MagnetronInput|NativeOrders):0u)|
  ((unitStanceOverrides.size()||nativeMagnetronPending())?uint32_t(NativeOrders):0u);}
 static bool modeDropDemand(){return sh->magnetronDrop!=0;}
 static unitmodes::PanelState captureUnitPanelState(DWORD now);
