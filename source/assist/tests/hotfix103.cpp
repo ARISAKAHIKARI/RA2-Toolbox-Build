@@ -1,11 +1,20 @@
 #include "../source/external_planner.h"
 #include "../source/pointer_intent.h"
 #include "../source/idle_aircraft_policy.h"
+#include "../source/unit_task_arbiter.h"
 #include <memory>
 #include <cassert>
 #include <iostream>
 using namespace assist;using namespace assist::planner;
 int main(){
+ // Rotation release and next attack share one ordinary magnetic lease.
+ // A real hazard drop still has priority over unrelated combat.
+ taskarbiter::LeaseArbiter<8> leases;
+ assert(leases.record(1,100,10,0x20000,1,taskarbiter::Owner::Magnetron,1));
+ assert(leases.canIssue(1,101,10,0x20000,1,taskarbiter::Owner::Magnetron));
+ assert(leases.record(1,101,10,0x20000,1,taskarbiter::Owner::MagnetronDrop,2));
+ assert(!leases.canIssue(1,102,10,0x20000,1,taskarbiter::Owner::Magnetron));
+ assert(leases.canIssue(1,147,10,0x20000,1,taskarbiter::Owner::Magnetron));
  auto w=std::make_unique<World>();auto p=std::make_unique<Planner>();w->match=1;w->frame=1;w->tick=100;w->count=3;w->intentCount=1;
  auto&a=w->actors[0];a.id=10;a.kind=2;a.flags=Own;a.x=a.y=5000;a.range=1024;a.weapons[0]={1024,0,GroundWeapon,0x7ff};
  w->intents[0]={10,20020,0,OrdinaryMove};
