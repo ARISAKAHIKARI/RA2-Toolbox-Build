@@ -25,11 +25,14 @@ static uint32_t lastConfirmed=0,submittedAt=0;static worldframe::Token submitted
 static bool active(){return specialoverlay::enabled(extra.enemySpecialOnly,extra.enemySpecialMode);}
 static void clear(){if(!submittedSource&&!frame&&!lastConfirmed)return;worker.invalidate();submittedSource.reset();lastConfirmed=0;if(frame){frame.reset();++paintRevision;}}
 static void update(const nativeviewhost::Transform&transform){
- if(!active()||!externalWorldSource||!externalData||!foregroundGame()||snap.chat){clear();return;}
+ if(!active()||!foregroundGame()||snap.chat){clear();return;}
+ if(!externalWorldSource||!externalData){clear();return;}
  const auto now=GetTickCount();const auto source=externalWorldSource;const auto&markers=externalSampler.specialEnemyMarkers();const auto selection=external::presentation::settings().get();
- if(source->key.pid!=pid||source->key.match!=commandMatch()||markers.match!=source->key.match||markers.house!=source->key.house||markers.frame!=source->key.frame){clear();return;}
+ if(source->key.pid!=pid||source->key.match!=commandMatch()){clear();return;}
  if(frame&&(!frame->source->key.sameWorld(source->key)||frame->transform!=transform||frame->selection.revision!=selection.revision)){clear();}
- if(!externalSourceConfirmed){if(!lastConfirmed||uint32_t(now-lastConfirmed)>=120)clear();return;}
+ // Marker publication can lag the world token. Retain the last same-world
+ // image until a complete marker list confirms absence or the hold expires.
+ if(!externalSourceConfirmed||markers.match!=source->key.match||markers.house!=source->key.house||markers.frame!=source->key.frame){if(!lastConfirmed||uint32_t(now-lastConfirmed)>=550)clear();return;}
  if(markers.count<=0||markers.count>external::enemies::Maximum){clear();return;}
  lastConfirmed=now;
  if(frame&&!specialoverlay::stillPresent(frame->identities,markers)){frame.reset();++paintRevision;}
@@ -43,7 +46,7 @@ static void update(const nativeviewhost::Transform&transform){
   if(!losesActors){const bool changed=!frame||frame->composite!=next->composite||frame->projection.cameraX!=next->projection.cameraX||frame->projection.cameraY!=next->projection.cameraY;
    frame=std::move(next);if(changed)++paintRevision;}
  }
- if(frame&&frame->source->key.frame!=source->key.frame&&uint32_t(now-frame->source->key.tick)>=150){frame.reset();++paintRevision;}
+ if(frame&&frame->source->key.frame!=source->key.frame&&uint32_t(now-frame->tick)>=550){frame.reset();++paintRevision;}
  const bool same=submittedSource==source&&submittedX==snap.cameraX&&submittedY==snap.cameraY&&submittedSettings==selection.revision;
  // Cached materials may finish over several bounded decode rounds. A warm
  // stationary publication needs no repeated worker job or composite upload.
