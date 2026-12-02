@@ -61,6 +61,9 @@ struct Lease {
  Identity actor{};Intent intent=Intent::Move;
  uint32_t target=0,targetPointer=0,pursuitCell=0;
  int startFrame=-1,lastCheck=-1,lastSend=-1,sends=0,initialLead=0;
+ // Attack can span many successful sorties. Bound only a continuous period
+ // without confirmed execution, not the lifetime of the player's target.
+ int lastProgressFrame=-1,unverifiedSends=0;
  bool matchedSinceSend=false,everMatched=false;
  uint8_t diagnosticState=0;int diagnosticFrame=-1;
  ReleaseReason reason=ReleaseReason::None;
@@ -69,13 +72,14 @@ struct Lease {
  void clear(){*this={};}
  bool begin(Identity a,Intent i,uint32_t t,uint32_t p,int frame,int lead=0){
   if(!a.valid()||!t||frame<0||(i==Intent::Attack&&!p))return false;
-  clear();actor=a;intent=i;target=t;targetPointer=p;startFrame=frame;initialLead=lead;return true;
+  clear();actor=a;intent=i;target=t;targetPointer=p;startFrame=lastProgressFrame=frame;initialLead=lead;return true;
  }
  Decision observe(const Observation& o,int frame){
   if(!active())return Decision::Wait;
   if(!o.sessionAllowed)return release(ReleaseReason::Session);
-  if(frame<startFrame||frame-startFrame>=MaxDurationFrames)return release(ReleaseReason::Deadline);
-  if(sends>=MaxSends)return release(ReleaseReason::SendLimit);
+  const int progressAnchor=intent==Intent::Attack?lastProgressFrame:startFrame;
+  if(frame<startFrame||frame<progressAnchor||frame-progressAnchor>=MaxDurationFrames)return release(ReleaseReason::Deadline);
+  if(intent==Intent::Move&&sends>=MaxSends)return release(ReleaseReason::SendLimit);
   if(lastCheck==frame)return Decision::Wait;
   if(!o.available)return Decision::Wait; // incomplete roster: no speculative send
   lastCheck=frame;
@@ -98,8 +102,16 @@ struct Lease {
   // parent happens to have assigned the same mission, the explicit click
   // must first deliver our own event. Native lead is only for a real
   // native-selected actor that also received the original click.
-  if(lastSend<0&&!initialLead)return Decision::Submit;
-  if(o.matching){matchedSinceSend=everMatched=true;return Decision::Wait;}
+  if(lastSend<0&&!initialLead){
+   if(intent==Intent::Attack&&unverifiedSends>=MaxSends)return release(ReleaseReason::SendLimit);
+   return Decision::Submit;
+  }
+  if(o.matching){
+   matchedSinceSend=everMatched=true;
+   if(intent==Intent::Attack){lastProgressFrame=frame;unverifiedSends=0;}
+   return Decision::Wait;
+  }
+  if(intent==Intent::Attack&&unverifiedSends>=MaxSends)return release(ReleaseReason::SendLimit);
   if(lastSend<0&&frame-startFrame<(o.pending&&initialLead<NetworkUnobservedRetryFrames?NetworkUnobservedRetryFrames:initialLead))return Decision::Wait;
   // A queued native mission may still execute; give it a bounded window,
   // but do not treat it as observed execution or wait forever on it.
@@ -108,7 +120,7 @@ struct Lease {
   if(lastSend>=0&&frame-lastSend<wait)return Decision::Wait;
   return Decision::Submit;
  }
- void submitted(int frame){lastSend=frame;++sends;matchedSinceSend=false;}
+ void submitted(int frame){lastSend=frame;++sends;++unverifiedSends;matchedSinceSend=false;}
 };
 constexpr int Capacity=128, FrameAttempts=16;
 struct Selection {
