@@ -32,7 +32,7 @@ struct AdditionalSettings {
  bool longRangeASW=false; // Explicit detected-submarine acquisition; off by default.
  bool nativeCombatQueries=false; // Explicit engine selector/range calls; raw observations are the default.
  bool techProductionCompatibility=false;
- bool techEnhance=false,techEnhanceCompareLevel=false;int techEnhanceImplementation=0;int placementImplementation=0;
+ bool techEnhance=false,techEnhanceCompareLevel=false,airportMissileExperiment=false;int techEnhanceImplementation=0;int placementImplementation=0;
  uint32_t placementEventKey='G'|(6<<8); // Explicit one-shot completed-building placement.
  bool viewZoomEnabled=false;int viewZoomPercent=100;uint32_t sidebarMode=0;bool sidebarEnabled=false,smallMapClamp=false;
  uint32_t moFeatures=0;bool superweaponPanel=false;
