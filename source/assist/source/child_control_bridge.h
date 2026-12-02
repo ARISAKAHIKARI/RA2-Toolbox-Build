@@ -20,6 +20,7 @@ static bool childControlEnabled(bool* stable=nullptr,bool taskOnly=false){
  const long seq=sh->pointerPolicySeq;MemoryBarrier();
  const auto policy=sh->pointerPolicy;MemoryBarrier();
  if((seq&1)||seq!=sh->pointerPolicySeq){if(stable)*stable=false;return false;}
+ if(taskOnly&&!policy.match){if(stable)*stable=false;return false;}
  return policy.match==match&&
   (taskOnly||policy.enabled)&&(policy.bindings.enabled&pointerinput::ChildControlEnabled);
 }
@@ -67,7 +68,9 @@ static childcontrol::Observation childObserveIdentity(uint32_t house,const child
       !readLiveWorld(p+(slave?0x2DC:0x2D4),&parent,4))o.available=false;
    else if(uid==previous.id&&owner==house&&hp>0&&alive&&
            vt==(slave?0x7EB058u:0x7E22A4u)&&parent==previous.parent&&
-           parent>=0x10000&&(visualOnly||worldObjects.byId(previous.parentId)==parent)&&type>=0x10000){
+           parent>=0x10000&&type>=0x10000){
+    if(!visualOnly&&!worldObjects.byId(previous.parentId)){o.available=false;return o;}
+    if(!visualOnly&&worldObjects.byId(previous.parentId)!=parent)return o;
     char name[24]{};uint8_t spawned=0;
     if(!readLiveWorld(parent+0x10,&parentID,4)||!readLiveWorld(parent+0x21C,&parentOwner,4)||
        !readLiveWorld(parent+0x6C,&parentHP,4)||!readLiveWorld(parent+0x90,&parentAlive,1)||
