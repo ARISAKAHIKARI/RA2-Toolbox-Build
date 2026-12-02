@@ -342,7 +342,9 @@ inline int remaining(int start,int duration,int frame){
 inline bool idleMission(int mission,int queued,bool target,bool deactivated){return !deactivated&&!target&&(queued==-1||queued==mission)&&(mission==0||mission==5||mission==11||mission==13);}
 inline bool canRepair(int hp,int max,bool active,bool repairing){return active&&!repairing&&hp>0&&max>hp;}
 inline bool queueAvailable(int count,int tail){return count>=0&&count<112&&tail>=0&&tail<128;}
-inline bool validType(int level,bool insignificant,bool spawned,uint32_t owners){return level>=0&&level<=100&&!insignificant&&!spawned&&owners!=0;}
+// Spawned describes native unit lifecycle, not our production catalogue admission.
+// Keep the parameter for existing callers; native CanBuild and factory decide.
+inline bool validType(int level,bool insignificant,bool /*spawned*/,uint32_t owners){return level>=0&&level<=100&&!insignificant&&owners!=0;}
 }
 
 
