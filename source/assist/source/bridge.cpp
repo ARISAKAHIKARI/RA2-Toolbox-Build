@@ -1355,16 +1355,9 @@ static bool scanTypes(bool direct=false,const std::array<std::vector<external::c
     level=get<int>(type+0x634);insignificantRaw=get<bool>(type+0x232);
     spawned=get<bool>(type+0xD54);owners=get<uint32_t>(type+0x6CC);
    }
-   const bool missileCandidate=spawned&&k==0&&sh&&(sh->techEnhance&techenhancement::AirportMissileExperiment);
-   const bool enhancementType=(insignificantRaw||missileCandidate)&&techEnhancementCatalogueIncludesInsignificant(type,arrays[k],i,level);
-   const bool insignificant=insignificantRaw&&!enhancementType;
-   bool includeMissile=false;
-   if(missileCandidate&&enhancementType){
-    int session=-1;char id[24]{};uint8_t missile=0;
-    includeMissile=read(0xA8B238,&session,4)&&techenhancement::airportExperiment(sh->techEnhance,session)&&
-     read(type+0x24,id,23)&&techenhancement::airportMissileID(id)&&read(type+0xD68,&missile,1)&&missile;
-   }
-   if(!validType(techEnhancementCatalogueLevel(type,level),insignificant,spawned!=0&&!includeMissile,owners))continue;
+   const bool insignificant=insignificantRaw&&!techEnhancementCatalogueIncludesInsignificant(type,arrays[k],i,level);
+   // Do not filter Spawned in the catalogue. Native build permission remains authoritative.
+   if(!validType(techEnhancementCatalogueLevel(type,level),insignificant,spawned!=0,owners))continue;
    Type& out=next.types[count];out={};
    if(probe){
     memcpy(out.id,probe->id,23);
