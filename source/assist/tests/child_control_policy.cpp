@@ -39,6 +39,7 @@ int main(){
   assert(retry.observe(v,10)==Decision::Submit);retry.submitted(10);
   v.pending=true;
   assert(retry.observe(v,11)==Decision::Wait&&!retry.everMatched);
+  assert(retry.observe(v,12)==Decision::Submit);retry.submitted(12);
   assert(retry.observe(v,13)==Decision::Wait);
   assert(retry.observe(v,14)==Decision::Submit);retry.submitted(14);
   v.pending=false;v.matching=true;
@@ -78,13 +79,37 @@ int main(){
  o.matching=false;assert(l.observe(o,103)==Decision::Submit);
  l.clear();o.network=true;assert(l.begin(a,Intent::Attack,42,0x1234,200));
  assert(l.observe(o,200)==Decision::Submit);l.submitted(200);
- for(int frame=201;frame<=203;++frame)assert(l.observe(o,frame)==Decision::Wait);
+ assert(l.observe(o,201)==Decision::Wait);
+ assert(l.observe(o,202)==Decision::Submit);l.submitted(202);
+ assert(l.observe(o,203)==Decision::Wait);
  assert(l.observe(o,204)==Decision::Submit);l.submitted(204);
  o.matching=true;assert(l.observe(o,205)==Decision::Wait);
  o.matching=false;assert(l.observe(o,206)==Decision::Submit);l.submitted(206);
  o.available=false;assert(l.observe(o,210)==Decision::Wait);
  o.available=true;assert(l.observe(o,210)==Decision::Submit);
- o.hasAmmo=false;assert(l.observe(o,211)==Decision::Release);o.hasAmmo=true;
+ o.hasAmmo=false;assert(l.observe(o,211)==Decision::Wait&&l.active());o.hasAmmo=true;
+ assert(l.observe(o,212)==Decision::Submit);
+ // The original attack target survives Move -> Attack, repeated parent
+ // overwrites, and natural rearm. No second click or new lease is needed.
+ {
+  Lease chase;Observation v=o;v.network=true;v.pursuitCell=1001;
+  assert(chase.begin(a,Intent::Attack,42,0x1234,220));
+  assert(chase.observe(v,220)==Decision::Submit&&chase.pursuitCell==1001&&chase.target==42);
+  chase.submitted(220);v.matching=true;
+  assert(chase.observe(v,221)==Decision::Wait);
+  v.pursuitCell=0;v.matching=false;
+  assert(chase.observe(v,222)==Decision::Submit&&!chase.pursuitCell&&chase.target==42);
+  chase.submitted(222);v.matching=true;
+  assert(chase.observe(v,223)==Decision::Wait);
+  v.matching=false;
+  assert(chase.observe(v,224)==Decision::Submit);
+  chase.submitted(224);v.hasAmmo=false;
+  assert(chase.observe(v,225)==Decision::Wait&&chase.active());
+  v.hasAmmo=true;
+  assert(chase.observe(v,226)==Decision::Submit&&chase.target==42);
+  v.targetValid=false;
+  assert(chase.observe(v,227)==Decision::Release&&chase.reason==ReleaseReason::Target);
+ }
  l.clear();o.network=false;assert(l.begin(a,Intent::Move,1001,0,290));
  o.hasAmmo=false;assert(l.observe(o,290)==Decision::Submit);o.hasAmmo=true;l.clear();
  assert(l.begin(a,Intent::Move,1001,0,300));
