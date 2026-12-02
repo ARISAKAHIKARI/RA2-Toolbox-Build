@@ -226,6 +226,15 @@ public:
  bool worldFrameActive()const{return bool(worldFrame_);}
  void setWorldDemand(uint32_t demand){worldDemand_=demand|worldframe::Base;}
  uint32_t worldDemand()const{return worldDemand_;}
+ // Visual-only derived work shares the same pinned bytes and dependency
+ // reports, but cannot poison an unrelated consumer's completeness flag.
+ template<class Work>bool isolatedVisual(Work work){
+  if(!worldFrame_||!worldframe::visualDemand(worldDemand_)||
+     (!worldFrame_->controlSource&&!worldframe::displayGraphSource(worldFrame_->key)))return work();
+  const bool prior=worldComplete_;worldComplete_=true;
+  struct Restore{bool& flag;bool prior;~Restore(){flag=prior;}} restore{worldComplete_,prior};
+  const bool ok=work();return ok&&worldComplete_;
+ }
  void markWorldIncomplete(){worldComplete_=false;}
  bool worldFrameComplete()const{return worldFrame_&&worldComplete_;}
  uint32_t worldFrameSerial()const{return worldFrame_?worldFrame_->key.serial:0;}
