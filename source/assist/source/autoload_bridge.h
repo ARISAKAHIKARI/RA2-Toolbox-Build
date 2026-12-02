@@ -650,10 +650,13 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
      if(startPickupRally(house,r,view,now)){--budget;++i;continue;}
      if(r.meeting){++i;continue;}
     }
-    if(r.meetingAddress&&pickupVehicleApproaching(r,view,now)){
+    const bool approaching=r.meetingAddress&&pickupVehicleApproaching(r,view,now);
+    if(approaching||(r.meetingAddress&&!loading::freeToBoardPickup(r,view))){
      if(candidateOnly){complete=false;++i;continue;}
-     if(!r.stationaryPickup&&!r.approachAttempted&&pickupApproach(house,r,now)){--budget;r.retryAfterAt=now+loading::FirstRetryMs;}
-     ++i;continue;
+     if(!r.stationaryPickup&&!r.approachAttempted&&pickupApproach(house,r,now)){
+      --budget;r.retryAfterAt=now+loading::FirstRetryMs;++i;continue;
+     }
+     if(approaching){++i;continue;}
     }
    }
    if(r.stationaryPickup&&r.lastSent<0&&!incoming&&!loading::freeToBoardPickup(r,view)){

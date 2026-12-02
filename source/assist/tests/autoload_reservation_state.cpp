@@ -126,6 +126,9 @@ int main(){
  test(loading::takenOver(r,{5,-1,Carrier+4,Other},0),"different combat target still cancels");
  v.transport={2,-1,0,0};v.vehicleX=26*256;
  test(loading::pickupRallyPending(r,v,2000,Other),"nearby moving rally carrier must finish before Enter");
+ v.vehicleX=30*256+128;
+ test(!loading::pickupRallyPending(r,v,2000,Other),"confirmed arrival permits Enter despite the lingering rally mission");
+ v.vehicleX=26*256;
  v.transport={5,-1,0,0};test(!loading::pickupRallyPending(r,v,2000,0),"stopped nearby carrier may board");
  r=make();put<int>(Passenger+0xAC,7);put<int>(Passenger+0xB4,-1);put<uint32_t>(Passenger+0x500,Other);put<uint32_t>(Passenger+0x5A4,Carrier);
  test(sample(r).incoming==Carrier,"executing Enter ignores stale queued movement destination");

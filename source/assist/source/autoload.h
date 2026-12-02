@@ -251,9 +251,10 @@ inline bool takenOver(Reservation&r,const Observation&now,uint32_t incoming){
  if(incoming&&incoming!=r.vehicle)return true;
  // The one-shot approach Move still belongs to this reservation. A player
  // move changes the manual revision before this check is reached.
- if(!incoming&&r.pickup&&!r.stationaryPickup&&r.approachAddress&&
-    (now.destination==r.approachAddress||(!r.enterObserved&&now.queued==2))&&
-    !now.target&&(moving(now)||now.mission==0||now.mission==5))return false;
+ if(!incoming&&r.pickup&&!r.stationaryPickup&&r.approachAddress&&(!now.target||now.target==r.initial.target)){
+  if(now.destination==r.approachAddress&&(moving(now)||now.mission==0||now.mission==5))return false;
+  if(!r.enterObserved&&now.queued==2)return false;
+ }
  if(now.queued>=0&&now.queued!=7&&now.queued!=r.initial.queued)return true;
  if(incoming==r.vehicle&&(now.mission==7||now.queued==7)){r.enterObserved=true;return false;}
  // The engine may abandon a blocked Enter and fall back to idle. The frozen
@@ -284,7 +285,7 @@ inline bool freeToBoardPickup(const Reservation&r,const ReservationView&v){
 }
 // Do not replace the approach with Enter while the owned rally is moving.
 inline bool pickupRallyPending(const Reservation&r,const ReservationView&v,uint32_t now,uint32_t destination){
- if(!r.meetingAddress)return false;
+ if(!r.meetingAddress||pickupArrived(r.meeting,v.vehicleX,v.vehicleY))return false;
  if(v.transport.queued==2)return true;
  if(v.transport.mission==2&&destination==r.meetingAddress)return true;
  return !freeToBoardPickup(r,v)&&!elapsed(now,r.meetingAt,PickupStartMs);

@@ -29,7 +29,7 @@ static void publishPreview(bool clear=false){
    preview.startX=xyz[0];preview.startY=xyz[1];preview.startZ=xyz[2];}}
  // Do not paint a duplicate Host route over the native planning graph.
  // The independent editor retains its fallback preview.
- preview.count=clear?0:pointCount;preview.active=!clear&&count&&pointCount&&localKey;preview.loopStart=clear?-1:loopStart;
+ preview.count=clear?0:pointCount;preview.active=!clear&&count&&pointCount&&localKey&&!localReleased;preview.loopStart=clear?-1:loopStart;
  InterlockedIncrement(&sh->airPreviewSeq);MemoryBarrier();sh->airPreview=preview;MemoryBarrier();InterlockedIncrement(&sh->airPreviewSeq);
  previewAt=preview.tick;
 }
@@ -162,14 +162,18 @@ static bool capture(MSG*msg,unsigned independentKey=0){
 }
 static bool message(MSG*msg){
  auto swallow=[&](){msg->message=WM_NULL;msg->wParam=msg->lParam=0;return true;};
- if(!localKey&&planning.message(msg,count||down))return true;
+ if(!localKey&&planning.message(msg,count||down)){
+  if(!planning.physicalHeld())down=false;
+  return true;
+ }
  if(planning.draining)return false;
  const auto edge=moorders::gestureMouseEdge(msg->message,uintptr_t(msg->wParam));
  const bool keyDown=msg->message==WM_KEYDOWN||msg->message==WM_SYSKEYDOWN;
  const bool keyUp=msg->message==WM_KEYUP||msg->message==WM_SYSKEYUP;
  const unsigned vk=unsigned(msg->wParam)&255;
  if(localKey&&vk==localKey&&(keyDown||keyUp)){
-  if(keyUp&&!localReleased){localReleased=true;releasedAt=sampleClock(sh);if(!pointCount&&!down)reset();else report(airevents::Released);}
+  if(keyUp&&!localReleased){localReleased=true;releasedAt=sampleClock(sh);down=false;
+   if(!pointCount)reset();else{publishPreview(true);report(airevents::Released);}}
   return swallow();
  }
  // Let the real planning-key down reach the game's UI, even for aircraft.
@@ -220,30 +224,45 @@ static bool message(MSG*msg){
  if(count?!sameSelection():!capture(msg,editor?0:planningPrimary())){report(airevents::Invalid);return count?swallow():false;}
  down=true;button=edge.button;return swallow();
 }
-static void tick(uint32_t currentHouse,int frame,DWORD now){
+static bool finishNativeRelease(uint32_t currentHouse){
+ if(localKey||!planning.count||nodeAt!=pointCount||(loopStart>=0&&connectAt!=count))return false;
+ for(unsigned i=0;i<count;++i)if(!valid(actors[i])){reset();return true;}
+ // The append queue is already ordered. Let native UI enqueue its one
+ // House-wide PlanCommit, even if the indexed roster has since gone stale.
+ if(!planning.finish(currentHouse))return false;
+ report(airevents::Committed);count=0;reset();return true;
+}
+static void tick(uint32_t currentHouse,int frame,DWORD now,bool indexed=true){
  if(planning.draining){planning.reset();return;}
  if(!pending())return;
  if(!enabled()||epoch!=match||house!=currentHouse||!moOrdersContext(true)){reset();return;}
- if(localKey&&!localReleased&&!(GetKeyState(int(localKey))&0x8000)){localReleased=true;releasedAt=now;if(pointCount)report(airevents::Released);}
- if(pointCount&&DWORD(now-previewAt)>=100)publishPreview();
+ if(localKey&&!localReleased&&!(GetKeyState(int(localKey))&0x8000)){
+  localReleased=true;releasedAt=now;down=false;
+  if(!pointCount){reset();return;}
+  publishPreview(true);report(airevents::Released);
+ }
  if(DWORD(now-started)>30000&&!localReleased){reset();return;}
  // Keep the original Z key-up owned only while append packets are making
  // progress. Failure to materialize a node must never strand native editor.
  if(planning.count&&!planning.physicalHeld()){
   if(!releasedAt)releasedAt=now;
+  down=false; // A click held past release must not hold the native editor open.
+  if(!pointCount){reset();return;}
+  if(finishNativeRelease(currentHouse))return;
   // Also recover a completed node queue whose final native commit/replay
   // cannot be posted; no pending input may own the real Z-up indefinitely.
-  if(DWORD(now-lastProgress)>1200&&DWORD(now-releasedAt)>750){
+  if(DWORD(now-releasedAt)>2500||(DWORD(now-lastProgress)>1200&&DWORD(now-releasedAt)>750)){
    reset(airevents::Partial);return;
   }
  }
- if(!moOrdersContext())return;
+ if(localKey&&localReleased&&DWORD(now-releasedAt)>3000&&DWORD(now-lastProgress)>3000){reset(airevents::Partial);return;}
+ if(!indexed||!moOrdersContext())return;
+ if(localKey&&!localReleased&&pointCount&&DWORD(now-previewAt)>=100)publishPreview();
  if(localKey){
   // Each completed click can append its node on the next admitted tick.
   // The key release closes the route, not the append queue. Waiting between
   // clicks is not a stalled delivery, and a late release gets its own grace.
   if(!pointCount){if(localReleased&&!down)reset();return;}
-  if(localReleased&&DWORD(now-releasedAt)>3000&&DWORD(now-lastProgress)>3000){reset(airevents::Partial);return;}
   if(!localReady){
    if(!sameSelection()){reset();return;}
    if(graphProbeAt&&DWORD(now-graphProbeAt)<50)return;
@@ -292,13 +311,7 @@ static void tick(uint32_t currentHouse,int frame,DWORD now){
   if(!sent)return;
   report(airevents::Committed);count=pointCount=nodeAt=actorAt=button=accepted=0;reset();return;
  }
- if(!localKey&&!down&&nodeAt==pointCount&&planning.count&&!planning.physicalHeld()){
-  for(unsigned i=0;i<count;++i)if(!valid(actors[i])){reset();return;}
-  // Nodes are already in the normal ordered SP/MP transport. The unchanged
-  // real key-up now lets native UI enqueue its one House-wide PlanCommit.
-  if(!planning.finish(currentHouse))return;
-  report(airevents::Committed);publishPreview(true);count=pointCount=nodeAt=actorAt=button=accepted=0;lastProgress=releasedAt=0;loopStart=-1;connectAt=0;
- }
+ if(!down&&planning.count&&!planning.physicalHeld())finishNativeRelease(currentHouse);
 }
 }
 static bool validateDirectAirSubmission(const intent::EventOrder&o){return directair::validate(o);}

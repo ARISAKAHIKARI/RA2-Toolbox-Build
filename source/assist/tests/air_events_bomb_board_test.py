@@ -69,7 +69,7 @@ static void keyTable(){
  const uint8_t getName[]={0xB8,0,0,0x90,0,0xC3};std::memcpy(memory.data()+0x600000,getName,6);std::memcpy(memory.data()+0x900000,"PlanningMode",13);
 }
 static void airBegin(){begin();directair::reset();directair::planning={};beforeSubmit=nullptr;events.clear();posted=0;queueRoom=256;sh->moFeatures=0;sh->flags=NativeAirWaypoints;kinds.clear();kinds[actors[0]]=0;put<uint32_t>(actors[0],0x7E22A4);put<uint8_t>(actors[0]+0x74,1);put<uint8_t>(actors[0]+0x90,1);held['Z']=true;keyTable();put(0x7E22A4+0x70,0x600000u);put(0x7E22A4+0x74,0x600000u);fixtureWaypointAction=5;fixtureAirHover=0;put(0x87F7E8+0x11B3,true);}
-static void airStep(){++snap.frame;put(0xA8ED84,snap.frame);clockValue+=30;sh->heartbeat=clockValue;directair::tick(lastHouse,snap.frame,clockValue);}
+static void airStep(bool indexed=true){++snap.frame;put(0xA8ED84,snap.frame);clockValue+=30;sh->heartbeat=clockValue;directair::tick(lastHouse,snap.frame,clockValue,indexed);}
 static uint32_t unit(unsigned id,int k,int x,int y){uint32_t p=0x10000+id*0x1000,t=0x500000+id*0x2000;actors.push_back(p);kinds[p]=k;put(p+0x10,id);put(p+0x21C,lastHouse);put(p+0x6C,100);put(p+0x6C4,t);put(p+0x9C,x*256);put(p+0xA0,y*256);if(k==2)put(t+0x5E0,1);return p;}
 static void bombBegin(){begin();bombboard::reset();directair::reset();directair::planning={};beforeSubmit=nullptr;kinds.clear();actors.clear();selected.clear();events.clear();commands.clear();illegal.clear();entryReservationIndex.invalidate();entryReservationCount=0;loadLedger.clear();queueRoom=256;SampleReadScope::available=true;runtimeDirectActions=false;sh->bombBoardEnabled=1;}
 static void bombStep(){++snap.frame;put(0xA8ED84,snap.frame);clockValue+=30;sh->heartbeat=clockValue;bombboard::tick(lastHouse,snap.frame);}
@@ -87,7 +87,7 @@ int main(){
  check(airMessage(WM_LBUTTONDOWN,0,160,100)&&airMessage(WM_LBUTTONUP,0,160,100));
  airStep();check(events.size()==2&&events[1].appendWaypoint&&events[1].c==30032&&held['Z']);
  held['Z']=false;check(airMessage(WM_KEYUP,'Z'));
- airStep();airStep();check(events.size()==2&&posted==0&&sh->airPreview.active&&sh->airEventReport.status==airevents::WaitingGraph);
+ airStep();airStep();check(events.size()==2&&posted==0&&!sh->airPreview.active&&sh->airEventReport.status==airevents::WaitingGraph);
  moRouteCount=2;for(int n=0;n<2;++n){moRoute[n].x=int(directair::orders[n].destination%1000);moRoute[n].y=int(directair::orders[n].destination/1000);}graph();
  airStep();airStep();check(events.size()==3&&events.back().eventKind==vanilla::EventType::PlanCommit&&!directAirPending()&&posted==0&&!sh->airPreview.active);
  // A modifier pressed after Z does not leak the click to the original UI.
@@ -131,6 +131,14 @@ int main(){
  check(events.size()==2&&events[1].appendWaypoint&&!sh->airPreview.active&&posted==0);
  held['Z']=false;check(airMessage(WM_KEYUP,'Z'));airStep();
  check(events.size()==2&&posted==1&&!directAirPending());
+ // Losing the indexed roster after a click cannot strand a real release.
+ airBegin();check(airMessage(WM_LBUTTONDOWN)&&airMessage(WM_LBUTTONUP));airStep();
+ held['Z']=false;check(airMessage(WM_KEYUP,'Z'));airStep(false);
+ check(events.size()==1&&posted==1&&!directAirPending());
+ // The key can be released before the mouse button. Do not append a late point.
+ airBegin();check(airMessage(WM_LBUTTONDOWN));held['Z']=false;
+ check(airMessage(WM_KEYUP,'Z')&&!airMessage(WM_LBUTTONUP));airStep(false);
+ check(events.empty()&&posted==1&&!directAirPending());
  // Null, unmapped and freed selections must be rejected without raw pointer dereferences.
  airBegin();selected[0]=0;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
  airBegin();selected[0]=0xFFFFFFF0u;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
@@ -151,7 +159,7 @@ int main(){
  // MO patrol already captures player input without its command roster gate.
  airBegin();rosterChecks=0;check(airMessage(WM_LBUTTONDOWN));check(airMessage(WM_LBUTTONUP));check(rosterChecks==0);
  held['Z']=false;check(airMessage(WM_KEYUP,'Z'));
- queueRoom=0;for(int i=0;i<85;++i)airStep();
+ queueRoom=0;for(int i=0;i<85;++i)airStep(false);
  check(events.empty()&&posted==1&&!directAirPending()&&sh->airEventReport.status==airevents::Partial);
  // The timeout also recovers after a first node queued but the tail stalls.
  airBegin();check(airMessage(WM_LBUTTONDOWN));check(airMessage(WM_LBUTTONUP));

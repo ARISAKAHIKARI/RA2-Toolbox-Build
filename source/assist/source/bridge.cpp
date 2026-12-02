@@ -2715,7 +2715,8 @@ static void tick(){
  FEATURE_MEASURE(Formation, formationTick(house,frame,now,!deferIndexedWork));FEATURE_MEASURE(MoOrders, moOrdersTick(house,frame,now,!deferIndexedWork));
  childControlTick(house,frame,needsIndex&&!deferIndexedWork);
  dolphinorders::tick(house,frame,needsIndex&&!deferIndexedWork);
- if(!deferIndexedWork){FEATURE_MEASURE(Aircraft, directair::tick(house,frame,now));FEATURE_MEASURE(BombBoard, bombboard::tick(house,frame));}
+ FEATURE_MEASURE(Aircraft, directair::tick(house,frame,now,!deferIndexedWork));
+ if(!deferIndexedWork)FEATURE_MEASURE(BombBoard, bombboard::tick(house,frame));
  if(!deferIndexedWork||candidateInputFrame)FEATURE_MEASURE(LoadCalculation, loadingCalculationTick(house,now,deferIndexedWork));
  FEATURE_MEASURE(Repair, repairTick(house,now,candidateInputFrame));
  if(!deferIndexedWork){FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,false,inputSerial,uint32_t(sh->featureConfigSeq)));FEATURE_MEASURE(NativeOrders, nativeOrdersTick(house,frame));}

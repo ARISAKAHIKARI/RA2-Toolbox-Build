@@ -33,7 +33,7 @@ struct Health {
 inline bool heldBinding(uint32_t binding);
 struct PointerPress {DWORD tick=0,serial=0;uint32_t match=0,viewportGeneration=0;int operation=0;POINT point{};int width=0,height=0;uint8_t keys[256]{};};
 struct PointerQueue {PointerPress items[128]{};unsigned head=0,count=0;DWORD dropped=0,cancelSerial=0;bool enabled=false,focused=false,rightArmed=false,leftArmed=false,rightDragged=false,childBoxArmed=false,childBoxEnabled=false;POINT rightOrigin{};uint32_t match=0,viewportGeneration=0;DWORD contextAt=0;uint32_t down=0;uint8_t rightKeys[256]{},leftKeys[256]{},childBoxKeys[256]{};};
-struct Target {inputtransport::Recovery recovery;bool repairTransport=false;keygesture::Tracker keys;PointerQueue pointer{};Health lastDiagnostic{};DWORD pid=0,thread=0;HWND window=nullptr;HHOOK message=nullptr,post=nullptr;HANDLE mapping=nullptr,process=nullptr;runtime::Control*control=nullptr;uint64_t cursorAt=0,tacticalAt=0;DWORD lastPost=0,lastPostError=0;bool fastTactical=false,frameSampling=false,diagnosticFrame=false,fastLocalSampling=false;std::shared_ptr<framesignal::Client> frameSignal;
+struct Target {inputtransport::Recovery recovery;bool repairTransport=false;keygesture::Tracker keys;PointerQueue pointer{};Health lastDiagnostic{};DWORD pid=0,thread=0;HWND window=nullptr;HHOOK message=nullptr,post=nullptr;HANDLE mapping=nullptr,process=nullptr;runtime::Control*control=nullptr;uint64_t cursorAt=0,tacticalAt=0;DWORD lastPost=0,lastPostError=0;bool minimized=false,fastTactical=false,frameSampling=false,diagnosticFrame=false,fastLocalSampling=false;std::shared_ptr<framesignal::Client> frameSignal;
 #ifdef _WIN64
  uint32_t brokerToken=0,brokerGeneration=0;DWORD brokerRetry=0;uint64_t brokerIntent=0;bool brokerPending=false;
 #endif
@@ -227,12 +227,14 @@ inline bool takePointer(Subscription id,PointerPress&out,DWORD&dropped){
  for(auto&l:h.leases)if(id&&l.id==id&&l.client==gameentry::Client::Assist){auto&q=h.targets[l.target].pointer;dropped=q.dropped;q.dropped=0;if(!q.count)return false;out=q.items[q.head];q.head=(q.head+1)%128;--q.count;return true;}return false;
 }
 inline void updateTimer(){
- auto&h=host();bool fast=false,active=false,fastLocal=false;
- for(auto&t:h.targets)if(t.pid){active=true;if(t.fastTactical&&t.pointer.enabled&&t.pointer.focused)fast=true;if(t.fastLocalSampling)fastLocal=true;}
- // Retained failed-unhook/broker cleanup targets keep the active cadence.
- // Only an empty manager keeps a 1 s housekeeping cadence; attach resumes
- // before its first post. Keep the queue timer periodic so it is rearmable.
- const DWORD period=active?(fast?1:fastLocal?samplingcadence::FastLocalPulseMs:samplingcadence::NormalPulseMs):1000;
+ auto&h=host();bool fast=false,active=false,visible=false,fastLocal=false;
+ for(auto&t:h.targets)if(t.pid){
+  active=true;if(t.minimized)continue;
+  visible=true;fast|=t.fastTactical&&t.pointer.enabled&&t.pointer.focused;fastLocal|=t.fastLocalSampling;
+ }
+ // Poll minimized targets at 16 ms so restoration promptly re-arms the
+ // original cadence. The heartbeat stays independent of posted work.
+ const DWORD period=visible?(fast?1:fastLocal?samplingcadence::FastLocalPulseMs:samplingcadence::NormalPulseMs):active?16:1000;
  const bool precise=fast||fastLocal;
  if(!h.timer||(precise==h.preciseTimer&&period==h.timerPeriod))return;
  const bool acquired=precise&&!h.preciseTimer;
@@ -279,6 +281,8 @@ inline void CALLBACK pulse(void*,BOOLEAN){
  for(unsigned i=0;i<32;++i){auto&t=h.targets[i];if(!t.pid)continue;
   uint32_t enabled=0;for(auto&l:h.leases)if(l.id&&l.target==i)enabled|=mask(l.client);
   if(!enabled){clear(t);continue;}if(!t.control)continue;
+  const bool minimized=t.window&&IsIconic(t.window);
+  if(t.minimized!=minimized){t.minimized=minimized;t.cursorAt=t.tacticalAt=0;}
 #ifdef _WIN64
   const LONG diagnostic=t.control->diagnosticSeq;
   const auto callbacks=uint32_t(t.control->callbacks);MemoryBarrier();
@@ -302,13 +306,14 @@ inline void CALLBACK pulse(void*,BOOLEAN){
   bool nativeFrames=false;
   // Normal frame sampling keeps the 4 ms message pulse below. It reads the
   // existing frame counter and does not request a game-code notification hook.
-  if((enabled&runtime::Tactical)&&t.frameSampling&&t.diagnosticFrame){if(!t.frameSignal)t.frameSignal=std::make_shared<framesignal::Client>();if(t.frameSignal->open(t.pid,framesignal::Compute|framesignal::ExplicitDiagnostic)){t.frameSignal->heartbeat();framesignal::Stamp stamp;if(t.frameSignal->current(stamp)&&stamp.state==framesignal::Native&&stamp.frequency>0&&stamp.serial>0){LARGE_INTEGER q{};QueryPerformanceCounter(&q);nativeFrames=double(q.QuadPart-stamp.qpc)*1000./stamp.frequency<100.;}}}
+  if(!minimized&&(enabled&runtime::Tactical)&&t.frameSampling&&t.diagnosticFrame){if(!t.frameSignal)t.frameSignal=std::make_shared<framesignal::Client>();if(t.frameSignal->open(t.pid,framesignal::Compute|framesignal::ExplicitDiagnostic)){t.frameSignal->heartbeat();framesignal::Stamp stamp;if(t.frameSignal->current(stamp)&&stamp.state==framesignal::Native&&stamp.frequency>0&&stamp.serial>0){LARGE_INTEGER q{};QueryPerformanceCounter(&q);nativeFrames=double(q.QuadPart-stamp.qpc)*1000./stamp.frequency<100.;}}}
   else t.frameSignal.reset();
   t.control->heartbeat=now;
   if(enabled&runtime::Tactical)pollPointer(t,now);
-  uint32_t ready=0;if((enabled&runtime::Cursor)&&precise-t.cursorAt>=4000){t.cursorAt=precise;ready|=runtime::Cursor;}
-  const uint64_t tacticalPeriod=nativeFrames?100000:t.frameSampling?1000*(t.fastLocalSampling?samplingcadence::FastLocalPulseMs:samplingcadence::NormalPulseMs):t.fastTactical&&t.pointer.enabled&&t.pointer.focused?1000:16000;
-  if((enabled&runtime::Tactical)&&precise-t.tacticalAt>=tacticalPeriod){t.tacticalAt=precise;ready|=runtime::Tactical;}
+  const uint64_t cursorPeriod=minimized?125000:4000;
+  uint32_t ready=0;if((enabled&runtime::Cursor)&&(!t.cursorAt||precise-t.cursorAt>=cursorPeriod)){t.cursorAt=precise;ready|=runtime::Cursor;}
+  const uint64_t tacticalPeriod=minimized?(t.frameSampling?16000:64000):nativeFrames?100000:t.frameSampling?1000*(t.fastLocalSampling?samplingcadence::FastLocalPulseMs:samplingcadence::NormalPulseMs):t.fastTactical&&t.pointer.enabled&&t.pointer.focused?1000:16000;
+  if((enabled&runtime::Tactical)&&(!t.tacticalAt||precise-t.tacticalAt>=tacticalPeriod)){t.tacticalAt=precise;ready|=runtime::Tactical;}
   if(ready)post(t,ready);
  }
  updateTimer();

@@ -526,6 +526,7 @@ static void testPickup(){
        "the original AutoBoard request should issue Enter once the transport is available");
 
  auto f=setupPickup(true);
+ set<uint32_t>(f.first+0x2B4,f.other);set<uint32_t>(f.second+0x2B4,f.other);
  set<int>(f.carrier+0xAC,2);forbiddenEnter.insert((uint64_t(20)<<32)|10);forbiddenEnter.insert((uint64_t(21)<<32)|10);seal();
  check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==2&&loadLedger.count==3&&
        boardingOrders==decltype(boardingOrders){{22,11}}&&pickupMoves.empty(),
@@ -541,8 +542,11 @@ static void testPickup(){
  check(pickupMoves.size()==3&&pickupMoves[0].first==10&&pickupMoves[1].first!=pickupMoves[2].first&&
        pickupMoves[1].second!=pickupMoves[2].second&&boardingOrders.size()==1,
        "mixed selection requires one carrier movement and two distinct infantry approaches");
- for(int n=0;n<2;++n){const auto&job=loadLedger.records[n];set<int>(job.object+0xAC,2);set<uint32_t>(job.object+0x5A4,job.approachAddress);}
+ for(int n=0;n<2;++n){const auto&job=loadLedger.records[n];set<int>(job.object+0xAC,2);set<uint32_t>(job.object+0x5A4,job.approachAddress);
+  set<uint32_t>(job.object+0x2B4,f.other); // Native Move may still expose a previous target.
+ }
  arrived(loadLedger.records[0]);forbiddenEnter.clear();
+ set<int>(f.carrier+0xAC,2);set<uint32_t>(f.carrier+0x5A4,loadLedger.records[0].meetingAddress);
  // Preserve the behavioral assertion; report the exact ledger and native
  // evidence if the rendezvous handoff is denied.
  auto dumpPickup=[&](const char*stage){
@@ -569,7 +573,7 @@ static void testPickup(){
  pickupTime();pickupTime();
  check(pickupMoves.size()==2&&pickupMoves[0].first==first.vehicleID&&pickupMoves[1].first==second.vehicleID&&boardingOrders.empty(),
        "only the selected carriers should move before pickup");
- arrived(loadLedger.records[0]);manualVersions.change(second.vehicleID);
+ arrived(loadLedger.records[0]);set<int>(first.vehicle+0xB4,2);manualVersions.change(second.vehicleID);
  pickupTime();check(boardingOrders==decltype(boardingOrders){{first.id,first.vehicleID}}&&loadLedger.count==1&&pickupMoves.size()==2,
        "unselected infantry should board after arrival and honor a new manual vehicle order");
 

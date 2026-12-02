@@ -3275,6 +3275,8 @@ static void tick(){
   shared->viewportHostCapabilities=nativeviewhost::capabilityRequest(shared);
   gameinput::setFastTactical(hook,shared->dodgeEnabled||shared->dodgeActive||shared->scrollRefreshHz);
   DWORD wakePeriod=shared->foreground?16:(shared->bombBoardEnabled||shared->minerDefenseEnabled||shared->minerDefenseActive||shared->dodgeEnabled||shared->dodgeActive||shared->missileEnabled||shared->missileHeld||((configured|shared->plannerTracking)&(AdvancedInput|MagnetronInput|AutoOreReturn|AirWaypoints|AntiTheft))?64:500);
+  const bool minimized=IsIconic(game);
+  if(minimized)wakePeriod=std::max<DWORD>(wakePeriod,125);
   if(DWORD(now-lastPulse)>=wakePeriod)wakeGame();
   readSnapshot();hideEmptyUnitPanel();schedulerDiagnostic();performanceDiagnostic();
   HOST_FEATURE_MEASURE(HostSelection,serviceSelection());HOST_FEATURE_MEASURE(HostResult,result());HOST_FEATURE_MEASURE(HostCommand,serviceCommandQueue(GetTickCount()));
@@ -3295,7 +3297,7 @@ static void tick(){
   gameinput::setFrameSampling(hook,frameSampling,false,fastLocal);
   if(uninitializedBridgeTimedOut()){
    critical(L"uninitialized command bridge timeout; retry before any match is authenticated");logBridgeHealth(true);logLoadedGameModules();releaseBridge();
-  }else if(lastData&&DWORD(now-lastData)>8000){
+  }else if(!minimized&&lastData&&DWORD(now-lastData)>8000){
    // A live game's delayed callback is not a new match. Keep mapping, epoch,
    // outstanding serial and job state; never replay an unacknowledged request.
    wakeGame();
