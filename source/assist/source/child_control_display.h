@@ -138,8 +138,9 @@ static void sample(DWORD now){
   auto word=[&](size_t n){uint32_t v=0;memcpy(&v,raw.data()+n,4);return v;};
   const uint32_t vt=word(0),id=word(0x10),owner=word(0x21C);
   const int kind=vt==0x7E22A4?0:vt==0x7EB058?1:-1;
-  if(kind<0||id!=ref.id||owner!=house||int32_t(word(0x6C))<=0||!raw[0x90]||!word(kind?0x2DC:0x2D4))continue;
+  if(kind<0||id!=ref.id||owner!=house||int32_t(word(0x6C))<=0||!raw[0x90])continue;
   selected[retained++]=ref;
+  if(!word(kind?0x2DC:0x2D4))continue; // temporarily detached, not a selection cancellation
   // Off-map/limbo is not destruction: keep the selection, hide the bar.
   // Native selected objects already have their own bar.
   if(!raw[0x74]||raw[0x81]||raw[0x83])continue;
