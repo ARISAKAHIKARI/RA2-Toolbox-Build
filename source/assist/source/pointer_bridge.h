@@ -4,6 +4,8 @@
 #include "../../shared/source/native_viewport_projection.h"
 #include "disabled_feature_policy.h"
 static uint32_t pointerFeedback=0;
+// Optional experimental handler; the Runtime owns its implementation.
+static int (*airportRallyPointer)(const pointerinput::Intent&)=nullptr;
 static uint32_t pointerSeen,pointerCancelSeen,pointerTarget,pointerTargetID,pointerCell;
 static int pointerGroundZ;static int pointerAt;static bool pointerActive;
 static uint32_t pointerTokens[pointerinput::MaxSources];
@@ -150,6 +152,10 @@ static void pointerTick(bool candidateEntry=false){
    for(int n=0;n<i.count;++n){
     if(worldByID(i.sources[n].id)!=i.sources[n].pointer){pointerActive=false;return;}
    }
+  }
+  if(!continuation&&airportRallyPointer){
+   const int airportResult=airportRallyPointer(i);
+   if(airportResult){b.accepted=airportResult>0?airportResult:0;pointerFinish(airportResult>0?1:airportResult);return;}
   }
   if(start){pointerBatchCapture=i;pointerBatchValid=true;memset(pointerBatchTickets,0,sizeof pointerBatchTickets);memset(pointerBatchFollow,0,sizeof pointerBatchFollow);}
   if(start||continuation)pointerBatchRequest=request;
