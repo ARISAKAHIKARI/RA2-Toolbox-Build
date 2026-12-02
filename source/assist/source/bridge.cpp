@@ -1870,7 +1870,9 @@ static int setPanelStance(uint32_t house,int stance){
  }
  if(missing>unitStanceOverrides.remaining())return -42;
  for(unsigned i=0;i<used;++i){const auto&m=members[eligible[i]];
-  cancelNative(m.pointer,false);
+  // A panel stance is an explicit policy selection, not an arriving native click.
+  cancelNative(m.pointer,false,false);
+  clearPanelMagnetronPause(m.pointer);
   const unitmodes::Identity id{m.pointer,m.id};
   if(!unitStanceOverrides.set(id,house,match,stance))return -42;
   auto*e=unitStanceOverrides.findMutable(id,house,match);
