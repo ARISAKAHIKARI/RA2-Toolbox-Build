@@ -44,16 +44,46 @@ static childcontrol::Identity childControlIdentity(uint32_t house,uint32_t id){
  if(!parentID||worldByID(parentID)!=parent)return {};
  return {match,house,id,p,parent,parentID,manualVersions.get(id),child};
 }
-// Validate only the existing cohort against an admitted roster. Keep a
-// returning/docked child selected if its identity and lifetime still match;
-// it cannot receive a new order until it is active on the map.
+// Checked identity admission shared by selection refresh and task service.
+// A missing observation does not authorize a new event.
+static childcontrol::Observation childObserveIdentity(uint32_t house,const childcontrol::Identity& previous,uint32_t& type){
+ using namespace childcontrol;
+ Observation o{};o.available=true;type=0;
+  // Read the current roster identity and status separately. A failed read
+  // is unknown, never proof of death or a successfully executed order.
+  const uint32_t p=worldObjects.byId(previous.id);
+  uint32_t uid=0,owner=0,parent=0,parentID=0,parentOwner=0,vt=0;
+  int hp=0,parentHP=0;uint8_t onMap=0,limbo=0,alive=0,parentAlive=0;
+  const bool slave=previous.kind==Kind::Slave;
+  if(!p){o.available=false;}
+  else if(p==previous.pointer){
+   if(!readLiveWorld(p+0x10,&uid,4)||!readLiveWorld(p+0x21C,&owner,4)||
+      !readLiveWorld(p+0x6C,&hp,4)||!readLiveWorld(p+0x74,&onMap,1)||
+      !readLiveWorld(p+0x81,&limbo,1)||!readLiveWorld(p+0x90,&alive,1)||
+      !readLiveWorld(p,&vt,4)||!readLiveWorld(p+(slave?0x6C0:0x6C4),&type,4)||
+      !readLiveWorld(p+(slave?0x2DC:0x2D4),&parent,4))o.available=false;
+   else if(uid==previous.id&&owner==house&&hp>0&&alive&&
+           vt==(slave?0x7EB058u:0x7E22A4u)&&parent==previous.parent&&
+           worldObjects.byId(previous.parentId)==parent&&type>=0x10000){
+    char name[24]{};uint8_t spawned=0;
+    if(!readLiveWorld(parent+0x10,&parentID,4)||!readLiveWorld(parent+0x21C,&parentOwner,4)||
+       !readLiveWorld(parent+0x6C,&parentHP,4)||!readLiveWorld(parent+0x90,&parentAlive,1)||
+       !readLiveWorld(type+0x24,name,23)||(!slave&&!readLiveWorld(type+0xD54,&spawned,1)))o.available=false;
+    else if(parentID==previous.parentId&&parentOwner==house&&parentHP>0&&parentAlive&&
+       (slave?!strcmp(name,"SLAV"):spawned&&!strcmp(name,previous.kind==Kind::CarrierAircraft?"HORNET":"ASW"))){
+     o.identity=previous;o.identity.manual=manualVersions.get(uid);
+     o.temporarilyInactive=!onMap||limbo;o.eligible=!o.temporarilyInactive;
+    }
+   }
+  }
+
+ return o;
+}
+// Keep identity through transient off-map or unknown observations.
 static void childRefreshSelection(uint32_t house){
  childSelection.refresh([&](const childcontrol::Identity& previous){
-  auto current=childControlIdentity(house,previous.id);
-  if(!current.valid()||!current.sameSelection(previous))return childcontrol::Identity{};
-  int hp=0;uint8_t alive=0;
-  if(!readLiveWorld(current.pointer+0x6C,&hp,4)||!readLiveWorld(current.pointer+0x90,&alive,1))return previous;
-  return hp>0&&alive?current:childcontrol::Identity{};
+  uint32_t type=0;const auto o=childObserveIdentity(house,previous,type);
+  return o.available?o.identity:previous;
  });
 }
 // Bounded transition diagnostics in the existing receipt ring (no game-thread file IO).
@@ -80,34 +110,11 @@ static void childControlTick(uint32_t house,int frame,bool ready){
  }
  if(!childTasks.count)return;
  childTasks.service(frame,[&](int index,Lease& lease){
-  Observation o{};o.sessionAllowed=true;o.network=eventdelivery::isMultiplayer(snap.session);o.available=true;
-  // Read the current roster identity and status separately. A failed read
-  // is unknown, never proof of death or a successfully executed order.
-  const uint32_t p=worldObjects.byId(lease.actor.id);
-  uint32_t uid=0,owner=0,parent=0,parentID=0,parentOwner=0,vt=0,type=0;
-  int hp=0,parentHP=0;uint8_t onMap=0,limbo=0,alive=0,parentAlive=0;
+  uint32_t type=0;
+  Observation o=childObserveIdentity(house,lease.actor,type);
+  o.sessionAllowed=true;o.network=eventdelivery::isMultiplayer(snap.session);
+  const uint32_t p=o.identity.pointer;
   const bool slave=lease.actor.kind==Kind::Slave;
-  if(!p){o.available=false;}
-  else if(p==lease.actor.pointer){
-   if(!readLiveWorld(p+0x10,&uid,4)||!readLiveWorld(p+0x21C,&owner,4)||
-      !readLiveWorld(p+0x6C,&hp,4)||!readLiveWorld(p+0x74,&onMap,1)||
-      !readLiveWorld(p+0x81,&limbo,1)||!readLiveWorld(p+0x90,&alive,1)||
-      !readLiveWorld(p,&vt,4)||!readLiveWorld(p+(slave?0x6C0:0x6C4),&type,4)||
-      !readLiveWorld(p+(slave?0x2DC:0x2D4),&parent,4))o.available=false;
-   else if(uid==lease.actor.id&&owner==house&&hp>0&&alive&&
-           vt==(slave?0x7EB058u:0x7E22A4u)&&parent==lease.actor.parent&&
-           worldObjects.byId(lease.actor.parentId)==parent&&type>=0x10000){
-    char name[24]{};uint8_t spawned=0;
-    if(!readLiveWorld(parent+0x10,&parentID,4)||!readLiveWorld(parent+0x21C,&parentOwner,4)||
-       !readLiveWorld(parent+0x6C,&parentHP,4)||!readLiveWorld(parent+0x90,&parentAlive,1)||
-       !readLiveWorld(type+0x24,name,23)||(!slave&&!readLiveWorld(type+0xD54,&spawned,1)))o.available=false;
-    else if(parentID==lease.actor.parentId&&parentOwner==house&&parentHP>0&&parentAlive&&
-       (slave?!strcmp(name,"SLAV"):spawned&&!strcmp(name,lease.actor.kind==Kind::CarrierAircraft?"HORNET":"ASW"))){
-     o.identity=lease.actor;o.identity.manual=manualVersions.get(uid);
-     o.temporarilyInactive=!onMap||limbo;o.eligible=!o.temporarilyInactive;
-    }
-   }
-  }
   uint32_t target=0;
   if(o.available&&o.eligible){
    int mission=-1,queued=-1;
@@ -145,7 +152,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   const bool previouslyMatched=lease.matchedSinceSend;
   const auto action=lease.observe(o,frame);
   if(action==Decision::Release){childTrace(lease,uint8_t(0x80u+uint8_t(lease.reason)),frame);childTasks.release(index);return false;}
-  if(o.matching&&!previouslyMatched)childTrace(lease,0x72,frame);
+  if(lease.matchedSinceSend&&!previouslyMatched)childTrace(lease,0x72,frame);
   if(action!=Decision::Submit)return false;
   if(!outgoingRoom())return true;
   const bool attack=lease.intent==Intent::Attack;
@@ -353,9 +360,14 @@ static int childRegisterOrder(int frame,bool attack,bool nativeFollow){
  int accepted=0;
  childRefreshSelection(lastHouse);
  for(int n=0;n<childSelection.count;++n){
-  const auto a=childSelection.items[n];
-  if(!live(a.pointer))continue;
-  const int lead=nativeLeadFrames(nativeFollow,get<bool>(a.pointer+0x83));
+  uint32_t type=0;const auto o=childObserveIdentity(lastHouse,childSelection.items[n],type);
+  if(!o.available||!o.eligible||!o.identity.valid())continue;
+  const auto a=o.identity;
+  // The independent selection does not imply a native selected object.
+  // Only an actual native selection permits the optional native lead.
+  uint8_t nativeSelected=0;
+  const bool follows=nativeFollow&&readLiveWorld(a.pointer+0x83,&nativeSelected,1)&&nativeSelected!=0;
+  const int lead=nativeLeadFrames(follows,follows);
   if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame,lead))sh->pointer.sourceTokens[2+accepted++]=a.id;
  }
  if(!accepted)return -4;
