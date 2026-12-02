@@ -166,7 +166,36 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   return true;
  });
 }
-// Visual query only: native point resolution does not need the world index.
+// Cursor and click share the same checked actor admission. A depleted
+// aircraft can move, but cannot accept a new attack lease.
+static bool childOrderEligible(const childcontrol::Observation&o,uint32_t type,bool attack){
+ if(!o.available||!o.eligible||!o.identity.valid())return false;
+ if(!attack||o.identity.kind==childcontrol::Kind::Slave)return true;
+ int ammo=0,maximum=0;
+ return readLiveWorld(o.identity.pointer+0x2FC,&ammo,4)&&readLiveWorld(type+0x684,&maximum,4)&&
+  (maximum<0||ammo>0);
+}
+static bool childHasOrderActor(uint32_t house,bool attack){
+ if(childMatch!=match||childHouse!=house)return false;
+ for(int n=0;n<childSelection.count;++n){
+  uint32_t type=0;const auto o=childObserveIdentity(house,childSelection.items[n],type);
+  if(childOrderEligible(o,type,attack))return true;
+ }
+ return false;
+}
+static uint32_t childVisibleCellTarget(uint32_t packed,uint32_t house);
+// Use the same visible, unambiguous native cell fallback for hover and click.
+static uint32_t childResolveHit(uint32_t house,bool allowRecovery){
+ if(!pointerTarget&&allowRecovery&&childMatch==match&&childHouse==house&&childSelection.count){
+  const auto recovered=childVisibleCellTarget(pointerCell,house);
+  uint32_t id=0;
+  if(recovered&&readLiveWorld(recovered+0x10,&id,4)&&id&&worldObjects.byId(id)==recovered){
+   pointerTarget=recovered;pointerTargetID=id;
+  }
+ }
+ return pointerTarget;
+}
+// Visual query only: no full roster rebuild or command submission for hover.
 static long childCursorSeen=-1;
 static uint32_t childCursorSeenMatch=0;
 static bool childCursorPending(){
@@ -187,23 +216,13 @@ static void childCursorPreview(uint32_t house,int frame,DWORD now){
   pointerinput::Intent i{};i.x=p.x;i.y=p.y;i.width=p.width;i.height=p.height;i.cameraX=p.cameraX;i.cameraY=p.cameraY;
   const auto oldCell=pointerCell,oldTarget=pointerTarget,oldID=pointerTargetID;const int oldZ=pointerGroundZ;
   if(pointerLocation(i,nullptr,false)){
-   const uint32_t hit=pointerTarget;bool child=false,active=false;
-   if(hit&&own(hit,house)&&live(hit)){
-    const int k=kind(hit);const uint32_t t=typeOf(hit,k);char id[24]{};
-    if((k==0||k==1)&&t&&readLiveWorld(t+0x24,id,23)){
-     const uint32_t parent=get<uint32_t>(hit+(k==0?0x2D4:0x2DC));
-     // Only the exact native object hit is used for preview. The real click
-     // independently verifies the child and parent identities against the roster.
-     child=parent>=0x10000&&((k==0&&get<bool>(t+0xD54)&&(!strcmp(id,"HORNET")||!strcmp(id,"ASW")))||(k==1&&!strcmp(id,"SLAV")));
-    }
-   }
-   if(childMatch==match&&childHouse==house)for(int n=0;n<childSelection.count&&!active;++n){
-    const auto&a=childSelection.items[n];uint32_t uid=0,owner=0;int hp=0;uint8_t onMap=0,limbo=1,alive=0;
-    active=readLiveWorld(a.pointer+0x10,&uid,4)&&uid==a.id&&readLiveWorld(a.pointer+0x21C,&owner,4)&&owner==house&&
-     readLiveWorld(a.pointer+0x6C,&hp,4)&&hp>0&&readLiveWorld(a.pointer+0x74,&onMap,1)&&onMap&&
-     readLiveWorld(a.pointer+0x81,&limbo,1)&&!limbo&&readLiveWorld(a.pointer+0x90,&alive,1)&&alive;
-   }
-   if(child)definition=17;else if(active&&!hit)definition=18;else if(active&&hit&&nativeEnemy(hit,house))definition=20;
+   const uint32_t hit=childResolveHit(house,true);
+   const bool ownHit=hit&&own(hit,house),enemyHit=hit&&nativeEnemy(hit,house);
+   const auto child=ownHit?childControlIdentity(house,pointerTargetID):childcontrol::Identity{};
+   const bool active=childHasOrderActor(house,enemyHit);
+   const auto action=childcontrol::clickAction(child.valid()&&child.pointer==hit,ownHit,enemyHit,!hit,active,false);
+   definition=childcontrol::cursorDefinition(action);
+
   }
   pointerCell=oldCell;pointerTarget=oldTarget;pointerTargetID=oldID;pointerGroundZ=oldZ;
  }
@@ -245,7 +264,7 @@ static int childSelectType(const pointerinput::Intent&i,DWORD now){
  if(!next.count)return -4;
  return childPublishSelection(next);
 }
-// For an explicit left click only, recover an unambiguous enemy on the
+// For a tactical hover or explicit left click, recover an unambiguous enemy on the
 // native resolved cell. Never enumerate hidden actors or choose a nearby unit.
 // Same native visibility tests as watch_focus; cloaked/limbo actors excluded.
 static uint32_t childVisibleCellTarget(uint32_t packed,uint32_t house){
@@ -287,12 +306,7 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
  // No selection/order is derived from a build placement or an invalid hit.
  if(ordinary){uint8_t tools[5]{};if(!readLiveWorld(0x87F7E8+0x11B0,tools,sizeof tools)||tools[0]||tools[1]||tools[2]||tools[3]||tools[4])return -4;}
  if(ordinary&&click&&!pointerLocation(i))return -4;
- uint32_t hit=ordinary&&click?pointerTarget:0;
- if(ordinary&&click&&!hit&&childMatch==match&&childHouse==lastHouse&&childSelection.count&&!(i.bindings&pointerinput::Shift)){
-  const auto recovered=childVisibleCellTarget(pointerCell,lastHouse);
-  const auto id=recovered?get<uint32_t>(recovered+0x10):0;
-  if(id&&worldByID(id)==recovered){hit=pointerTarget=recovered;pointerTargetID=id;}
- }
+ const uint32_t hit=ordinary&&click?childResolveHit(lastHouse,!(i.bindings&pointerinput::Shift)):0;
  Selection next;int best=INT32_MAX;
  // Native Techno roster is scanned once per explicit box release, not per frame.
  if(ordinary&&click&&hit){
@@ -302,7 +316,7 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
    auto a=childControlIdentity(lastHouse,get<uint32_t>(hit+0x10));
    if(a.valid()&&a.pointer==hit)next.add(a);
   }
- }else{
+ }else if(!ordinary||!click||!childHasOrderActor(lastHouse,false)||(i.bindings&pointerinput::Shift)){
  const auto all=vec(0xA8EC78);
  for(int n=0;n<all.count;++n){
   const uint32_t p=item(all,n);
@@ -325,7 +339,7 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
   const bool ownHit=hit&&own(hit,lastHouse),enemyHit=hit&&live(hit)&&nativeEnemy(hit,lastHouse);
   // Prefer the actual native object hit over an overlapping approximate air anchor.
   const bool childHit=next.count&&(!hit||hit==next.items[0].pointer);
-  const bool selected=childMatch==match&&childHouse==lastHouse&&childCurrentSelection().count;
+  const bool selected=childHasOrderActor(lastHouse,enemyHit);
   const auto action=clickAction(childHit,ownHit,enemyHit,!hit,selected,(i.bindings&pointerinput::Shift)!=0);
   if(action==ClickAction::Move||action==ClickAction::Attack)return childRegisterOrder(frame,action==ClickAction::Attack,true);
   if(action==ClickAction::Ignore)return -4;
@@ -361,7 +375,7 @@ static int childRegisterOrder(int frame,bool attack,bool nativeFollow){
  childRefreshSelection(lastHouse);
  for(int n=0;n<childSelection.count;++n){
   uint32_t type=0;const auto o=childObserveIdentity(lastHouse,childSelection.items[n],type);
-  if(!o.available||!o.eligible||!o.identity.valid())continue;
+  if(!childOrderEligible(o,type,attack))continue;
   const auto a=o.identity;
   // The independent selection does not imply a native selected object.
   // Only an actual native selection permits the optional native lead.
