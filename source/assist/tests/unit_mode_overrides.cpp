@@ -38,6 +38,12 @@ int main(){
  assert(stanceMission(AttackStance)==5&&stanceMission(AreaGuardStance)==11&&stanceMission(HarmlessStance)==23);
  assert(stanceIdle(5,-1,false,false)&&!stanceIdle(2,-1,false,true)&&!stanceIdle(5,29,false,false)&&!stanceIdle(25,-1,false,false));
  assert(!stanceIdle(1,-1,true,false)&&nativeStance(5,11)==AreaGuardStance);
+ assert(panelAttackMayExecute(5,-1,false,false)&&panelAttackMayExecute(0,-1,false,false));
+ assert(panelAttackMayExecute(11,1,false,false)&&panelAttackMayExecute(1,-1,false,false));
+ assert(!panelAttackMayExecute(2,-1,false,false)&&!panelAttackMayExecute(5,2,false,false));
+ assert(panelAttackMayExecute(2,-1,false,true)&&!panelAttackMayExecute(2,-1,true,true));
+ assert(!panelAttackMayExecute(1,-1,true,false)&&panelAttackMayExecute(5,-1,true,false));
+ assert(!panelAttackMayExecute(29,-1,false,true)&&!panelAttackMayExecute(5,29,false,true));
  assert(stanceNativeAttack(1,-1,true)&&stanceNativeAttack(1,1,true));
  assert(!stanceNativeAttack(1,-1,false)&&!stanceNativeAttack(2,-1,true)&&!stanceNativeAttack(1,29,true));
  using namespace assist::pointerinput;

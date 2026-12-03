@@ -87,4 +87,20 @@ int main(){
  assert(planner.step(w,AdvancedInput,200,300,90).empty()&&planner.hasJobs());
  w.intentCount=0;++w.frame;
  assert(planner.step(w,AdvancedInput,200,300,90).empty()&&!planner.hasJobs());
+ // First attack from a registered but suspended intent: no previous shot,
+ // target, or user click. The first ready publication acquires the enemy.
+ planner.reset();w.match=4;w.frame=200;w.count=2;w.intentCount=1;w.combatCount=1;
+ a={};a.id=10;a.kind=2;a.flags=Own;a.x=a.y=5000;a.mission=2;
+ a.range=1024;a.weapons[0]={1024,0,GroundWeapon,0x7ff};a.combatFirst=0;a.combatCount=1;
+ auto&victim=w.actors[1];victim={};victim.id=21;victim.flags=Enemy;victim.kind=2;victim.x=5200;victim.y=5000;
+ w.combat[0]={21,InWeaponRange|InAcquisitionRange,0,1.f};
+ w.intents[0]={10,30030,0,OrdinaryMove,IntentGlobal|IntentSuspended};
+ assert(planner.step(w,AdvancedInput,200,300,90).empty());
+ ++w.frame;a.mission=5;w.intents[0].global=IntentGlobal;
+ orders=planner.step(w,AdvancedInput,200,300,90);
+ assert(orders.size()==1&&orders[0].mission==1&&orders[0].target==21);
+ planner.accepted(orders[0],w.frame);++w.frame;w.intents[0].global|=IntentSuspended;
+ assert(planner.step(w,AdvancedInput,200,300,90).empty()&&planner.hasJobs());
+ ++w.frame;w.intents[0].global=IntentGlobal;a.mission=1;a.target=21;
+ assert(planner.step(w,AdvancedInput,200,300,90).empty()&&planner.hasJobs());
 }

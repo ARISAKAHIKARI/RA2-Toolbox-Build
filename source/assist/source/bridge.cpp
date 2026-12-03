@@ -1877,6 +1877,7 @@ static int setPanelStance(uint32_t house,int stance){
   if(!unitStanceOverrides.set(id,house,match,stance))return -42;
   auto*e=unitStanceOverrides.findMutable(id,house,match);
   e->manual=manualVersions.get(m.id);e->force=true;
+  if(stance==unitmodes::AttackStance)ensurePanelAttack(*e,house);
  }
  ++inputSerial;planningFrame=-1;
  return int(used);

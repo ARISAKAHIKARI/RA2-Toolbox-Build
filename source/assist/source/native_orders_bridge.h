@@ -6,7 +6,7 @@
 static unloadadmission::Queue queuedUnload;
 // All simulation commands go through EventClass constructors and the game's
 // outgoing queue. This file NEVER writes a unit's mission, target, or locomotor.
-struct NativeOrder {uint32_t p,id,cell,nearest,token,mode;int gx,gy;nativeorders::Progress progress;uint32_t target;int sentFrame;bool attacking,stopped,global;};
+struct NativeOrder {uint32_t p,id,cell,nearest,token,mode;int gx,gy;nativeorders::Progress progress;uint32_t target;int sentFrame;bool attacking,stopped,global,panelAttack,panelStarted,panelSuspended;};
 struct UnloadPassenger : unloadcompute::State {
  uint32_t p,id,carrier,carrierID,carrierType,followTarget,followTargetPointer,job;
  int frame,mode,landedFrame,followMission;
@@ -41,7 +41,7 @@ static int unitStanceMode(uint32_t p){
  return unitmodes::stanceAllowed(mode,(sh->flags&AdvancedInput)!=0)?mode:unitmodes::Mixed;
 }
 static bool effectiveGlobalMagnetron(uint32_t p){return unitStanceMode(p)!=unitmodes::HarmlessStance&&unitmodes::infiniteEnabled(unitMagnetronMode(p),sh->magnetronGlobal!=0);}
-static bool effectiveGlobalOrder(const NativeOrder&o){if(unitMagnetronMode(o.p)==unitmodes::Combined&&globalMagnetronPauseIndex.contains(o.p))return false;return o.mode==planner::MagnetronMove?effectiveGlobalMagnetron(o.p):
+static bool effectiveGlobalOrder(const NativeOrder&o){if(!o.panelAttack&&unitMagnetronMode(o.p)==unitmodes::Combined&&globalMagnetronPauseIndex.contains(o.p))return false;return o.mode==planner::MagnetronMove?effectiveGlobalMagnetron(o.p):
  unitStanceMode(o.p)==unitmodes::AttackStance&&!(rawMagnetron(o.p)&&effectiveGlobalMagnetron(o.p));}
 static int orderIndex(uint32_t p);
 // Read-only retail Foot fields: YRpp FootClass.h and Vera20k
@@ -1041,6 +1041,61 @@ static bool continueManualInfiniteAttack(uint32_t p,uint32_t target,uint32_t hou
  clearPanelMagnetronPause(p);
  return true;
 }
+// The explicit Attack policy owns an intent immediately. Mission/route
+// readiness belongs to execution, not to registration. The per-unit policy
+// remains the durable authority if capacity or a transient observation fails.
+static bool ensurePanelAttack(unitmodes::Entry&e,uint32_t house){
+ const uint32_t p=e.unit.pointer,id=e.unit.id;
+ if(e.mode!=unitmodes::AttackStance||e.match!=match||e.house!=house||
+    worldByID(id)!=p||!own(p,house)||!manualVersions.trackable(id))return false;
+ if(orderIndex(p)>=0)return true; // a newer explicit click owns its own task
+ const bool mag=rawMagnetron(p)&&effectiveGlobalMagnetron(p);
+ if(!rawArmed(p)||(!mag&&!featureObjectAllowed(featuretypes::AdvancedAttack,p))||
+    nativeCount>=nativeorders::MaxOrders)return false;
+ int x=get<int>(p+0x9C)/256,y=get<int>(p+0xA0)/256;
+ if(x<=0||x>=512||y<=0||y>=512)return false;
+ auto&o=nativeOrders[nativeCount++];o={};o.p=p;o.id=id;o.token=manualVersions.get(id);
+ o.mode=mag?planner::MagnetronMove:planner::OrdinaryMove;
+ o.cell=o.nearest=y*1000+x;o.gx=x*256+128;o.gy=y*256+128;
+ o.global=o.panelAttack=o.panelSuspended=true;o.progress.hold=mag;
+ advancedObjects.add(p,id,uint32_t(nativeCount));
+ if(mag)magnetronTrace(p,0x60,uint32_t(nativeCount));
+ return true;
+}
+// A blocked intent never authorizes an event. Re-evaluate at capture and
+// again at admission; native routes and manual ownership remain protected.
+static unsigned panelAttackBlock(const NativeOrder&o,uint32_t house){
+ if(!o.panelAttack)return 0;
+ const uint32_t p=o.p;
+ if(worldByID(o.id)!=p||!own(p,house)||manualVersions.get(o.id)!=o.token)return 8;
+ const auto*e=unitStanceOverrides.find({p,o.id},house,match);
+ if(!e||e->mode!=unitmodes::AttackStance||unitStanceMode(p)!=unitmodes::AttackStance)return 8;
+ unsigned block=0;
+ if(nativeMagnetronPendingFor(p))block|=1;
+ int retained=-1;
+ if(!read(p+0x5C4,&retained,4)||retained==29)block|=2;
+ if(nativePlannedPath(p))block|=4;
+ if(stickyOwns(p)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||
+    get<uint32_t>(p+0x2B0)||formationOwns(o.id))block|=8;
+ if(o.mode==planner::MagnetronMove&&(globalMagnetronPauseIndex.contains(p)||globalMagnetronPauseOverflow>=0))block|=16;
+ int mission=-1,queued=-1;
+ if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4))return block|32;
+ if(e->manualWait&&DWORD(sampleClock(sh)-e->manualAt)<500)block|=16;
+ if(!unitmodes::panelAttackMayExecute(mission,queued,e->manualWait,o.panelStarted))block|=32;
+ return block;
+}
+static uint32_t panelAttackIntentFlags(NativeOrder&o,uint32_t house){
+ if(!o.panelAttack)return o.global?planner::IntentGlobal:0u;
+ const unsigned block=panelAttackBlock(o,house);
+ o.panelSuspended=block!=0;
+ if(!block){
+  o.panelStarted=true;
+  if(auto*e=unitStanceOverrides.findMutable({o.p,o.id},house,match))e->manualWait=e->force=e->waiting=false;
+ }
+ if(o.mode==planner::MagnetronMove&&block&&worldByID(o.id)==o.p&&own(o.p,house))
+  magnetronTrace(o.p,0x63,block);
+ return planner::IntentGlobal|(block?planner::IntentSuspended:0u);
+}
 static void panelStanceTick(uint32_t house,int frame){
  if(!unitStanceOverrides.size()){panelStanceScan.reset();return;}
  if(!simulationReady()||snap.chat||!eventdelivery::mayQueue(get<int>(0xA8B238)))return;
@@ -1055,6 +1110,9 @@ static void panelStanceTick(uint32_t house,int frame){
      stickyOwns(p)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x2B0)||formationOwns(id))continue;
   const uint32_t revision=manualVersions.get(id);
   if(revision!=e.manual){e.manual=revision;e.force=e.waiting=false;e.manualWait=true;e.manualAt=now;}
+  // Attack uses the persistent intent even while the actor is moving,
+  // waiting for a manual command, or has an active native route.
+  if(e.mode==unitmodes::AttackStance){ensurePanelAttack(e,house);continue;}
   if(e.manualWait&&DWORD(now-e.manualAt)<500)continue;
   int mission=-1,queued=-1;
   uint32_t target=0,destination=0;
@@ -1063,43 +1121,18 @@ static void panelStanceTick(uint32_t house,int frame){
   if(mission==6||queued==6)continue;
   const int desired=unitmodes::stanceMission(e.mode);
   const bool idle=unitmodes::stanceIdle(mission,queued,target!=0,destination!=0);
-  const bool attack=e.mode==unitmodes::AttackStance;
-  const bool magnetic=(attack||e.mode==unitmodes::AreaGuardStance)&&rawMagnetron(p)&&effectiveGlobalMagnetron(p);
+  const bool magnetic=e.mode==unitmodes::AreaGuardStance&&rawMagnetron(p)&&effectiveGlobalMagnetron(p);
   // A manual command still owns the unit while it has an active mission.
   // The grace interval alone cannot turn a manual Attack into a Guard target.
-  if(e.manualWait){if(attack&&!magnetic&&!idle)continue;e.manualWait=false;}
+  if(e.manualWait)e.manualWait=false;
   const int existing=orderIndex(p);
   // Persistent Attack and Area Guard have their own admission route. Do
   // not wait for a second global scan or a transient target-free Guard.
   // Keep the original Area Guard mission on explicit stance transitions.
-  if(magnetic&&existing<0&&(!e.force||mission==desired||queued==desired||(attack&&idle))){
+  if(magnetic&&existing<0&&(!e.force||mission==desired||queued==desired)){
    const int mode=unitMagnetronMode(p);
    const bool pure=mode==unitmodes::Infinite||(mode==unitmodes::Mixed&&sh->magnetronGlobal&&!sh->magnetronDrop);
-   // A coherent idle Attack stance is already explicit authority to
-   // acquire targets; no native Attack or beam observation is required.
-   const bool idleAttack=attack&&idle&&!nativeRetainedAttackMove(p)&&!nativePlannedPath(p)&&!nativeMagnetronPendingFor(p)&&!globalMagnetronPauseIndex.contains(p);
-   if((idleAttack&&registerHeldMagnetron(p,house))||enrollGlobalMagnetron(p,house,pure,false,true)){e.force=e.waiting=false;continue;}
-  }
-  if(attack&&!magnetic&&existing<0){
-   // Native Guard can acquire before the stance worker sees a target-free
-   // frame. Enroll from that engagement without sending another Guard.
-   const bool acquiring=target&&(!destination||destination==target)&&
-    // Manual ownership was excluded above. An already-observed
-    // autonomous Attack is not limited to the first stance transition.
-    unitmodes::stanceNativeAttack(mission,queued,!e.manualWait)&&
-    worldObjects.contains(target)&&nativeEnemy(target,house);
-   if((idle&&mission==desired)||acquiring){
-    if(nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)||
-       !rawArmed(p)||!featureObjectAllowed(featuretypes::AdvancedAttack,p)||
-       nativeCount>=nativeorders::MaxOrders||!manualVersions.trackable(id))continue;
-    const int x=get<int>(p+0x9C)/256,y=get<int>(p+0xA0)/256;
-    if(x<=0||x>=512||y<=0||y>=512)continue;
-    auto&o=nativeOrders[nativeCount++];o={};o.p=p;o.id=id;o.token=revision;o.mode=planner::OrdinaryMove;
-    o.cell=o.nearest=y*1000+x;o.gx=x*256+128;o.gy=y*256+128;o.global=true;
-    advancedObjects.add(p,id,uint32_t(nativeCount));
-    e.force=e.waiting=false;
-    continue;
-   }
+   if(enrollGlobalMagnetron(p,house,pure,false,true)){e.force=e.waiting=false;continue;}
   }
   if(e.waiting){
    if(mission==desired||queued==desired)e.waiting=false;
@@ -1110,7 +1143,7 @@ static void panelStanceTick(uint32_t house,int frame){
    // Never interrupt a temporary explicit task or active automatic combat.
    // An idle magnetic task may coexist with a passive native stance.
    const auto&o=nativeOrders[existing];
-   if(!o.global||o.attacking||!idle||attack)continue;
+   if(!o.global||o.attacking||!idle)continue;
   }
   if(!e.force&&(!idle||nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)))continue;
   if(mission!=desired||!idle){

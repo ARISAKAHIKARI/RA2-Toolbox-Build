@@ -47,6 +47,15 @@ public:
  template<class Valid>void prune(Valid valid){for(unsigned i=0;i<size();)if(!valid(entries_[i]))eraseAt(i);else ++i;}
  void clear(){entries_.clear();indices_.clear();for(auto&count:counts_)count=0;}
 };
+// First acquisition requires no target/beam/Guard receipt. A passive
+// mission (including residual destination/target fields) can begin scanning;
+// an active manual move, native route or a newer input cannot be overridden.
+inline bool panelAttackMayExecute(int mission,int queued,bool manualWait,bool started){
+ const auto passive=[](int m){return m==-1||m==0||m==5||m==11||m==13||m==23;};
+ if(manualWait)return passive(mission)&&passive(queued);
+ const auto allowed=[&](int m){return passive(m)||m==1||(started&&m==2);};
+ return allowed(mission)&&allowed(queued);
+}
 inline bool stanceIdle(int mission,int queued,bool target,bool destination){
  return !target&&!destination&&(queued==-1||queued==mission)&&
   (mission==0||mission==5||mission==11||mission==13||mission==23);

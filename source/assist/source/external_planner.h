@@ -225,22 +225,23 @@ public:
   std::unordered_set<uint32_t> active,suspended;
   if(useCombat){
    for(int i=0;i<world.intentCount;++i){const auto&intent=world.intents[i];const Actor* a=actor(intent.id);if(!intent.id||intent.mode>MagnetronMove||intent.cell%1000<=0||intent.cell%1000>=512||intent.cell/1000<=0||intent.cell/1000>=512)continue;bool mag=intent.mode==MagnetronMove;
-    if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(intent.global?2u:1u))))continue;
+    const bool global=(intent.global&IntentGlobal)!=0;
+    if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(global?2u:1u))))continue;
     if(a&&(!(a->flags&Own)||a->manualVersion!=intent.token))continue;
-    if(!a||!positionValid(*a)||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a))){
+    if((intent.global&IntentSuspended)||!a||!positionValid(*a)||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a))){
      // The Runtime intent is still authoritative. Preserve its existing
      // calculation state, but never generate an order from missing data.
      // Removal of the intent, a new token or changed mode still retires it.
      auto previous=advanced_.find(intent.id);
-     if(intent.global&&previous!=advanced_.end()){
+     if(global&&previous!=advanced_.end()){
       const auto&t=previous->second;
       if(t.token==intent.token&&t.cell==intent.cell&&t.mode==intent.mode&&t.global)suspended.insert(intent.id);
      }
      continue;
     }
     active.insert(intent.id);auto&task=advanced_[intent.id];
-    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=bool(intent.global)){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=intent.global!=0;task.progress.begin(a->x,a->y,world.frame);}
-    if(intent.global&&mag)task.progress.hold=true;
+    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=global){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=global;task.progress.begin(a->x,a->y,world.frame);}
+    if(global&&mag)task.progress.hold=true;
     task.observedStart=a->rearmStart;task.observedX=a->x;task.observedY=a->y;
     if(mag&&task.pendingShot){const Actor* t=actor(task.target);
      const auto attachment=magnetcycle::attachment(task.target,a->liftTarget,t&&(t->flags&Manipulated));
