@@ -601,7 +601,8 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
    // The first SHP frame is not necessarily a usable standing frame.
    // Validate the referenced resource header; the requested pose is
    // decoded and validated separately.
-   if(!external::voxel::spriteFrameCount(resourceRead,next.pointer)){failure="sprite-not-found/unloaded:"+(filename.empty()?stem:filename);return false;}
+   external::voxel::Image check;
+   if(previewOnly?!external::voxel::spriteFrameCount(resourceRead,next.pointer):!external::voxel::sprite(resourceRead,next.pointer,next.colors,check)){failure="sprite-not-found/unloaded:"+(filename.empty()?stem:filename);return false;}
   }
  }
  if(next.kind==3){captureBuildingParts(type,next);

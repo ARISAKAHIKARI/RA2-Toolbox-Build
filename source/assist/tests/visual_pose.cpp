@@ -22,6 +22,7 @@ int main(){
  for(int heading=0;heading<32;heading+=4){int body=(8+heading)&31;assert(external::visual::previewFrame(g,t,1,heading)==16+lookup[((body+2)/4)&7]);}
  // Preview must not treat an undeclared Ready sequence as frame zero.
  put(0x30004,0);put(0x30000+36,40);put(0x30000+40,2);put(0x30000+44,2);
+ put(0x30000+108,80);put(0x30000+112,6);put(0x30000+116,6);
  auto candidates=external::visual::previewSpriteFrames(g,t,1,0);
  assert(candidates.size()==2&&candidates[0]==40+lookup[2]*2&&candidates[1]==80+lookup[2]*6);
  put(0x30004,1);candidates=external::visual::previewSpriteFrames(g,t,1,0);

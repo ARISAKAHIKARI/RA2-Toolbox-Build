@@ -60,7 +60,7 @@ template<class Read>std::vector<int> previewSpriteFrames(GameView<Read>&g,uint32
   if(list<0x10000||list>0xfffff000u)return frames;
   // Ready, Guard, Walk: only declared nonempty sequences, not zero-filled
   // entries masquerading as a valid frame zero.
-  for(int sequence:{0,1,2}){
+  for(int sequence:{0,1,3}){
    int count=g.template get<int>(list+uint32_t(sequence)*36+4);
    if(count>0&&count<=8192)add(infantryFrame(g,type,sequence,0,body));
   }
