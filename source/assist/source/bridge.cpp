@@ -67,7 +67,7 @@ static Shared*sh;static HANDLE mapping;static bool checked,good,fault;static DWO
 static sessionepoch::Tracker sessionTracker;static Snapshot snap;
 static unitmodes::Overrides unitModeOverrides,unitStanceOverrides,unitASWOverrides,unitDolphinOverrides;
 static bool nativeMagnetronPending();
-static bool enabledPanelMagnetron(){return (sh->magnetronGlobal&&unitModeOverrides.hasMode(unitmodes::Infinite))||(sh->magnetronDrop&&unitModeOverrides.hasMode(unitmodes::Drop))||(sh->magnetronGlobal&&sh->magnetronDrop&&unitModeOverrides.hasMode(unitmodes::Combined));}
+static bool enabledPanelMagnetron(){return (sh->magnetronGlobal&&unitModeOverrides.hasMode(unitmodes::Infinite))||(sh->magnetronGlobal&&sh->magnetronDrop&&unitModeOverrides.hasMode(unitmodes::Combined));}
 static uint32_t modeFlags(){return sh->flags|((sh->magnetronGlobal||enabledPanelMagnetron())?uint32_t(MagnetronInput|NativeOrders):0u)|
  ((unitStanceOverrides.size()||nativeMagnetronPending())?uint32_t(NativeOrders):0u);}
 static bool modeDropDemand(){return sh->magnetronDrop!=0;}
@@ -1851,7 +1851,9 @@ static int setPanelMagnetron(uint32_t house,int mode){
  for(int i=0;i<count;++i){const auto&m=members[i];const uint32_t p=m.pointer;
   if(!worldObjects.contains(p)||worldByID(m.id)!=p||!own(p,house)||!live(p))return CommandSelectionChanged;
   if(!rawMagnetron(p)&&!rawMagnetron(p,featuretypes::MagnetronDrop))continue;
-  if((mode==unitmodes::Infinite&&!rawMagnetron(p))||((mode==unitmodes::Drop||mode==unitmodes::Combined)&&(!rawMagnetron(p)||!rawMagnetron(p,featuretypes::MagnetronDrop))))return -4;
+  if((mode==unitmodes::Infinite&&!rawMagnetron(p))||
+     (mode==unitmodes::Drop&&!rawMagnetron(p,featuretypes::MagnetronDrop))||
+     (mode==unitmodes::Combined&&(!rawMagnetron(p)||!rawMagnetron(p,featuretypes::MagnetronDrop))))return -4;
   if(!unitModeOverrides.find({p,m.id},house,match))++missing;
   eligible[used++]=p;
  }
@@ -1860,7 +1862,10 @@ static int setPanelMagnetron(uint32_t house,int mode){
  for(unsigned i=0;i<used;++i){const uint32_t p=eligible[i],id=get<uint32_t>(p+0x10);
   if(!unitModeOverrides.set({p,id},house,match,mode))return -42;
   const int index=orderIndex(p);
-  if(index>=0&&nativeOrders[index].global)removeOrder(index);
+  if(index>=0&&(nativeOrders[index].global||
+     (mode==unitmodes::Drop&&nativeOrders[index].mode==planner::MagnetronMove)))removeOrder(index);
+  // Invalidate deferred magnetic proposals as well as the task itself.
+  if(mode==unitmodes::Drop)clearPanelMagnetronPause(p);
  }
  ++inputSerial;planningFrame=-1;
  return int(used);

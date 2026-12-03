@@ -20,10 +20,16 @@ int main(){
  assert(!infiniteEnabled(modes.mode(b,1,1),true));
  assert(!dropEnabled(modes.mode(b,1,1),true));
  assert(modes.set(b,1,1,Drop)&&modes.hasDrop());
- assert(infiniteEnabled(modes.mode(b,1,1),false)&&dropEnabled(modes.mode(b,1,1),false));
+ assert(!infiniteEnabled(modes.mode(b,1,1),false)&&dropEnabled(modes.mode(b,1,1),false));
+ assert(!infiniteEnabled(Drop,true)&&!infiniteEnabled(Drop,true,true));
+ assert(pureDropMode(Drop,false)&&pureDropMode(Drop,true));
+ assert(!pureDropMode(Infinite,true)&&!pureDropMode(Combined,true));
+ assert(infiniteEnabled(Mixed,true,false)&&!infiniteEnabled(Mixed,true,true));
+ assert(pureDropMode(Mixed,true)&&!pureDropMode(Mixed,false));
+ assert(infiniteEnabled(Infinite,true,true)&&infiniteEnabled(Combined,true,true));
  assert(modes.mode(reused,1,1)==Mixed&&modes.mode(a,2,1)==Mixed&&modes.mode(a,1,2)==Mixed);
  modes.prune([&](const Entry&e){return e.unit.id==b.id;});
- assert(modes.size()==1&&modes.hasDrop()&&modes.at(0).unit.id==b.id);
+ assert(modes.size()==1&&modes.hasDrop()&&!modes.hasInfinite()&&modes.at(0).unit.id==b.id);
  assert(modes.set(b,1,1,Normal)&&!modes.hasInfinite()&&!modes.hasDrop());
  assert(modes.set(b,1,1,Combined)&&modes.hasInfinite()&&modes.hasDrop());
  assert(infiniteEnabled(Combined,false)&&dropEnabled(Combined,false,false)&&!dropEnabled(Combined,true,true));

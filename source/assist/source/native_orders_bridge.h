@@ -40,7 +40,15 @@ static int unitStanceMode(uint32_t p){
  const int mode=unitStanceOverrides.size()?unitStanceOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match):unitmodes::Mixed;
  return unitmodes::stanceAllowed(mode,(sh->flags&AdvancedInput)!=0)?mode:unitmodes::Mixed;
 }
-static bool effectiveGlobalMagnetron(uint32_t p){return unitStanceMode(p)!=unitmodes::HarmlessStance&&unitmodes::infiniteEnabled(unitMagnetronMode(p),sh->magnetronGlobal!=0);}
+static bool effectiveGlobalMagnetron(uint32_t p){return unitStanceMode(p)!=unitmodes::HarmlessStance&&unitmodes::infiniteEnabled(unitMagnetronMode(p),sh->magnetronGlobal!=0,sh->magnetronDrop!=0);}
+static bool pureMagnetronDrop(uint32_t p){return unitmodes::pureDropMode(unitMagnetronMode(p),sh->magnetronDrop!=0);}
+// Ordinary acquisition may start a shot in Drop mode, but it must not
+// retarget/Idle an attached victim before the independent hazard controller.
+static bool heldPureDrop(uint32_t p){
+ if(!sh->magnetronDrop||!pureMagnetronDrop(p)||!rawMagnetron(p,featuretypes::MagnetronDrop))return false;
+ uint32_t victim=0;
+ return !read(p+0x2AC,&victim,sizeof victim)||victim!=0;
+}
 static bool effectiveGlobalOrder(const NativeOrder&o){if(!o.panelAttack&&unitMagnetronMode(o.p)==unitmodes::Combined&&globalMagnetronPauseIndex.contains(o.p))return false;return o.mode==planner::MagnetronMove?effectiveGlobalMagnetron(o.p):
  unitStanceMode(o.p)==unitmodes::AttackStance&&!(rawMagnetron(o.p)&&effectiveGlobalMagnetron(o.p));}
 static int orderIndex(uint32_t p);
@@ -290,7 +298,7 @@ static void cancelAutomatic(uint32_t p){nativebeam::forget(get<uint32_t>(p+0x10)
 static bool nativeOutgoing(uint32_t p,int mission,uint32_t packedCell,uint32_t target,uint32_t destination,uint32_t bindings){
  if(!nativeReady()||!own(p,lastHouse))return false;
  int k=kind(p),cx=int(packedCell%1000),cy=int(packedCell/1000);
- bool mag=(bindings&pointerinput::Magnetron)&&(sh->flags&MagnetronInput);
+ bool mag=(bindings&pointerinput::Magnetron)&&(sh->flags&MagnetronInput)&&!pureMagnetronDrop(p);
  if(!manualVersions.trackable(get<uint32_t>(p+0x10))||(!(bindings&pointerinput::Advanced)||!(sh->flags&AdvancedInput))&&!mag||(mag?!rawMagnetron(p):!featureObjectAllowed(featuretypes::AdvancedAttack,p))||(k!=1&&k!=2)||get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||target||
   (mission!=2&&mission!=29)||cx<=0||cy<=0||cx>=512||cy>=512||!rawArmed(p))return false;
  int previous=orderIndex(p);if(previous>=0)removeOrder(previous);if(nativeCount>=nativeorders::MaxOrders)return false;
@@ -1071,7 +1079,7 @@ static unsigned panelAttackBlock(const NativeOrder&o,uint32_t house){
  const auto*e=unitStanceOverrides.find({p,o.id},house,match);
  if(!e||e->mode!=unitmodes::AttackStance||unitStanceMode(p)!=unitmodes::AttackStance)return 8;
  unsigned block=0;
- if(nativeMagnetronPendingFor(p))block|=1;
+ if(nativeMagnetronPendingFor(p)||heldPureDrop(p))block|=1;
  int retained=-1;
  if(!read(p+0x5C4,&retained,4)||retained==29)block|=2;
  if(nativePlannedPath(p))block|=4;
@@ -1209,7 +1217,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
   if(!retire&&typesReady&&featureConfigRevision==sh->featureConfigSeq&&
      worldByID(o.id)==o.p&&own(o.p,house)){
    const bool allowed=o.mode==planner::MagnetronMove?rawMagnetron(o.p):featureObjectAllowed(featuretypes::AdvancedAttack,o.p);
-   retire=!allowed&&featureConfigRevision==sh->featureConfigSeq;
+   retire=(!allowed||(o.mode==planner::MagnetronMove&&pureMagnetronDrop(o.p)))&&featureConfigRevision==sh->featureConfigSeq;
   }
   if(retire)removeOrder(i);else ++i;
  }

@@ -379,7 +379,8 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  int globalIndex=orderIndex(unit);if(globalIndex>=0&&nativeOrders[globalIndex].global&&(!effectiveGlobalOrder(nativeOrders[globalIndex])||panelAttackBlock(nativeOrders[globalIndex],house)||(o.mission==2&&!o.pursuit)))return false;
  bool defense=o.purpose==planner::DefenseOrder,combat=o.purpose==1||o.purpose==3,mag=o.purpose==3;
  // Recheck every replacement Attack/Move/Idle, not just the explicit release.
- if(mag&&!rawMagnetronMayRelease(unit))return false;
+ if(mag&&(pureMagnetronDrop(unit)||!rawMagnetronMayRelease(unit)))return false;
+ if(combat&&!mag&&heldPureDrop(unit))return false;
  if(defense){if(!(sh->flags&AntiTheft)||!antiTheftBuilding(unit)||o.mission!=1||!o.target||o.destination||o.destinationTag||!antiTheftThreat(worldByID(o.target),house)||antiTheftCurrentTargetUsable(unit,house))return false;}
  if(combat){if(mag?!rawMagnetron(unit):!featureObjectAllowed(featuretypes::AdvancedAttack,unit))return false;int index=orderIndex(unit);if(index<0||!((nativeOrders[index].global?modeFlags():sh->flags)&(mag?MagnetronInput:AdvancedInput))||snap.nativeHookStatus!=1||nativeOrders[index].token!=o.token||nativeOrders[index].mode!=(mag?planner::MagnetronMove:planner::OrdinaryMove))return false;}
  else if(o.purpose==0||o.purpose==2||o.purpose==planner::OreYield){
