@@ -40,7 +40,7 @@ struct WorldFrameCommandFixture {
  bool stop(){return true;}
  bool deferBusy(const worldframe::Key&,uint32_t,uint64_t,bool=false){return false;}
  bool reclaimRequestBuffer(std::vector<uint32_t>&){return false;}
- bool request(const worldframe::Key&,uint32_t,uint64_t,std::vector<uint32_t>&,bool=false){return false;}
+ bool request(const worldframe::Key&,uint32_t,uint64_t,std::vector<uint32_t>&,bool,const worldframe::AreaCellPlan&){return false;}
  bool take(const worldframe::Key&,uint32_t,uint64_t,worldframe::Snapshot&,worldframe::CommandRoster* =nullptr,bool=false){return false;}
  bool takeObservation(const worldframe::Key&,uint32_t,worldframe::Snapshot&,worldframe::CommandRoster&,bool=false){return false;}
 };
@@ -86,6 +86,7 @@ static std::vector<uint32_t>runtimeWorldDemands;
 static bool runtimeDemandOverflow=false,runtimeDemandBufferPrepared=false,worldFrameRequestBufferPrepared=false;
 static worldframe::MissingReads runtimeMissingSpans;
 static bool syncCoverageMissing=false;
+static uint32_t runtimeAreaRevision=0;
 static uint32_t lastRecoverySubmitAt=0;
 static bool worldFrameReady=false;
 static DWORD worldFrameCatalogueProbeAt=0;
@@ -214,6 +215,14 @@ static const ::assist::ObjectIndex* sampledObjectIndex(){
  const auto& roster=sampleWorldSource==&worldFrameCandidate?worldFrameCandidateRoster:worldFrameCommandRoster;
  return roster.current(sampleWorldSource->key)?roster.objects.get():nullptr;
 }
+static bool areaSampleCovers(uint32_t revision){
+ return sampleWorldSource&&sampleWorldSource->areaRevision==revision;
+}
+static bool readAreaSample(uint32_t at,void*out,size_t bytes){
+ // The producer already resolved these cells for this plan. Avoid retaining
+ // their pages in the generic lease list after the gesture ends.
+ return sampleWorldSource&&sampleWorldSource->read(at,out,bytes);
+}
 // Copy worker atomics to fixed-size IPC at 4 Hz. No native memory reads,
  // allocations, locks, file I/O or world traversal occur here.
 #if !defined(WORLD_FRAME_PLATFORM_FIXTURE) && !defined(WORLD_FRAME_FIXTURE_ONLY)
@@ -253,7 +262,7 @@ static void publishSamplingWorkerDiagnostics(uint32_t now){
 }
 #endif
 static void retireWorldFrame(){runtimeDirectActions=false;worldFrameCatalogueProbeAt=0;worldFrameCommandWorker.invalidate();commandRequestGate.reset();worldFrameCommandRoster.invalidate();worldFrameCandidateRoster.invalidate();worldFrameCandidateAvailable=false;worldFrameShadow.invalidate();worldFrameCapturedDemand=0;worldFrameCapturedRevision=0;worldFramePublication.invalidate();worldFrameBoundaryOnly=false;if(worldProducerGeneration&&++worldProducerGeneration==0)++worldProducerGeneration;worldFrameReady=false;haveCaptureAttempt=false;captureRetryDelay=0;worldFrameServer.retire();runtimeWorldDemands.clear();runtimeDemandLeases.clear();worldFrameCaptureRequests.clear();runtimeDemandBits.fill(0);worldFrameRequestBits.fill(0);runtimeDemandOverflow=false;
-runtimeMissingSpans.clear();syncCoverageMissing=false;lastRecoverySubmitAt=0;
+runtimeMissingSpans.clear();syncCoverageMissing=false;runtimeAreaRevision=0;lastRecoverySubmitAt=0;
 }
 static worldframe::Key samplingKey(const worldlife::Sample&world,uint32_t house){
  worldframe::Key key{GetCurrentProcessId(),sh?sh->owner:0,match,0,GetTickCount(),0,world.scenario,world.cells,house,uint32_t(world.count),world.frame,world.session};
@@ -262,7 +271,14 @@ static worldframe::Key samplingKey(const worldlife::Sample&world,uint32_t house)
  key.connectionLow=uint32_t(worldFrameServer.connection());key.connectionHigh=uint32_t(worldFrameServer.connection()>>32);
  return key;
 }
-template<class Live>static bool captureWorldFrame(Live live,const worldlife::Sample&before,uint32_t house,DWORD now,uint32_t demand,bool permitDisplayBoundary=false){
+template<class Live>static bool captureWorldFrame(Live live,const worldlife::Sample&before,uint32_t house,DWORD now,uint32_t demand,bool permitDisplayBoundary=false,const worldframe::AreaCellPlan&area={}){
+ if(area.revision){
+  demand|=worldframe::AreaCells;
+  if(runtimeAreaRevision!=area.revision){
+   runtimeAreaRevision=area.revision;
+   if(!++runtimeDemandRevision)++runtimeDemandRevision;
+  }
+ }
  const bool boundaryOnly=permitDisplayBoundary&&demand==uint32_t(worldframe::Base|worldframe::HostDisplayOnly);
  const bool asyncCommand=!boundaryOnly&&worldFrameCommandWorker.enabled();
 #if !defined(WORLD_FRAME_PLATFORM_FIXTURE) && !defined(WORLD_FRAME_FIXTURE_ONLY)
@@ -292,7 +308,8 @@ template<class Live>static bool captureWorldFrame(Live live,const worldlife::Sam
  // reads that already succeeded or were attempted does not.
  const bool reuseSync=!asyncCommand&&worldFrameReady&&haveCaptureAttempt&&
     lastCaptureAttempt.sameFrame(key)&&(boundaryOnly||(!worldFrameBoundaryOnly&&
-    !(graphDemand&~worldFrameCapturedDemand)&&!syncCoverageMissing));
+    !(graphDemand&~worldFrameCapturedDemand)&&!syncCoverageMissing&&
+    (!area.revision||worldFrame.areaRevision==area.revision)));
  worldFrameServer.observe(key,boundaryOnly||reuseSync);
  if(worldFrameServer.displayDemandMask())worldFramePublication.requestDisplay(key.owner);
 
@@ -465,7 +482,7 @@ template<class Live>static bool captureWorldFrame(Live live,const worldlife::Sam
   // take() will still reject the result if the demand changes again.
   const uint64_t assembledRevision=
       (uint64_t(worldFrameServer.demandRevision())<<32)|runtimeDemandRevision;
-  if(worldFrameCommandWorker.request(key,graphDemand,assembledRevision,requests,globalVehicles)){
+ if(worldFrameCommandWorker.request(key,graphDemand,assembledRevision,requests,globalVehicles,area)){
    if(graphDemand&worldframe::TypeCatalogue)worldFrameCatalogueProbeAt=key.tick;
    commandRequestGate.submitted(key,graphDemand,assembledRevision,globalVehicles);
 #if !defined(WORLD_FRAME_PLATFORM_FIXTURE) && !defined(WORLD_FRAME_FIXTURE_ONLY)
@@ -553,7 +570,7 @@ template<class Live>static bool captureWorldFrame(Live live,const worldlife::Sam
  }
  #endif
  worldframe::CaptureGraph<Live>capture(worldFrame,live,worldFrameCaptureScratch);
- bool complete=capture.capture(captureDemand,requests,verified.data(),verifiedCount);
+ bool complete=capture.capture(captureDemand,requests,verified.data(),verifiedCount,area);
  // These checks deliberately bypass the read set. Cached self-comparison is
  // not evidence that the frame/world/House survived the acquisition boundary.
  const auto after=worldlife::capture(live);uint32_t afterHouse=0;

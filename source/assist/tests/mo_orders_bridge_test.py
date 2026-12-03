@@ -24,6 +24,10 @@ static bool read(uint32_t p,void*out,size_t n){
     text=text.replace('uint32_t get(uint32_t id){return tokens[id];}', 'bool trackable(uint32_t id){return id!=0;}uint32_t get(uint32_t id){return tokens[id];}')
     text=text.replace('static int kind(uint32_t p){return worldObjects.contains(p)?1:0;}',
                       'static std::map<uint32_t,int> kinds;static int kind(uint32_t p){return kinds.count(p)?kinds[p]:(worldObjects.contains(p)?1:0);}')
+    text=text.replace(' selected=actors;resetFormation();', ''' constexpr uint32_t cells=0xB00000;
+ put(0x87F924,cells);put(0x87F928,512*512);
+ for(int y=10;y<61;++y)for(int x=10;x<61;++x)put(cells+(y*512+x)*4,readMapCell(x,y));
+ selected=actors;resetFormation();''')
     text=text.replace('static void cancelNative(uint32_t p)', 'static void cancelNative(uint32_t p,bool=false)')
     text=text.replace('uint32_t moFeatures=0;', 'volatile long moOrdersPreviewSeq=0;moorders::Preview moOrdersPreview;uint32_t moOrderStatus=0,moOrderAccepted=0,moOrderRejected=0;uint32_t moFeatures=0;')
     text=text.replace('enum class Owner{Formation}', 'enum class Owner{Formation,Generic}')
@@ -69,10 +73,15 @@ struct ObservationReadScope {
  explicit operator bool()const{return sampleActive;}
  bool complete()const{return sampleComplete;}
 };
-static const auto* sampledObjectIndex(){return &worldObjects;}
+static bool runtimeDirectActions=true;
+static bool sampledRosterAvailable=true;
+static uint32_t sampledAreaRevision=0;
+static const auto* sampledObjectIndex(){return sampledRosterAvailable?&worldObjects:nullptr;}
+static bool areaSampleCovers(uint32_t revision){return sampledAreaRevision==revision;}
+static bool readAreaSample(uint32_t at,void*out,size_t bytes){return read(at,out,bytes);}
 #include "mo_orders_bridge.h"
 static int checks=0;static void check(bool b){++checks;assert(b);}
-static void begin(){setup();resetMoOrders();kinds.clear();events.clear();commands.clear();failAt=0;posted=0;actors.resize(1);selected=actors;sh->moFeatures=4;held['Z']=true;actorFrameArbiter.frame=-1;actorLeaseArbiter.allowed=true;moEpoch=match;moHouse=lastHouse;moWaypointSubmitted=false;}
+static void begin(){setup();resetMoOrders();kinds.clear();events.clear();commands.clear();failAt=0;posted=0;actors.resize(1);selected=actors;sh->moFeatures=4;held['Z']=true;actorFrameArbiter.frame=-1;actorLeaseArbiter.allowed=true;moEpoch=match;moHouse=lastHouse;moWaypointSubmitted=false;runtimeDirectActions=sampledRosterAvailable=true;sampledAreaRevision=0;}
 static bool messageMo(UINT m,unsigned vk=0){
  if(m==WM_MBUTTONDOWN||m==WM_MBUTTONUP)held[VK_MBUTTON]=m==WM_MBUTTONDOWN;
  MSG msg;msg.message=m;msg.wParam=vk;msg.lParam=MAKELPARAM(100,100);return moOrdersMessage(&msg);
@@ -129,21 +138,27 @@ int main(){
  for(int mode:{1,2}){begin();held.fill(false);held[mode==1?17:16]=true;sh->moFeatures=mode;uint32_t target=0x180000;actors.push_back(target);put(target+0x10,900u);put(target+0x21C,lastHouse+0x1000u);put(target+0x6C,100);put(target+0x6C4,0x190000u);put(readMapCell(30,30)+0xE4,target);check(messageMo(WM_MBUTTONDOWN)&&moHolding);check(messageMo(WM_MBUTTONUP)&&moQueueCount==1);step();check(events.size()==1&&events[0].mission==1&&events[0].b==900&&sh->moOrderAccepted==1&&!moOrdersPending());}
  // A sealed target is distinct from the live cell contents, and a missing
  // sampled page leaves the released gesture pending across fast frames.
- begin();held.fill(false);held[17]=true;sh->moFeatures=1;sampleAvailable=false;
+ begin();held.fill(false);held[17]=true;sh->moFeatures=1;runtimeDirectActions=sampledRosterAvailable=false;
  const uint32_t target=0x180000;actors.push_back(target);put(target+0x10,900u);put(target+0x21C,lastHouse+0x1000u);put(target+0x6C,100);put(target+0x6C4,0x190000u);
  sampleAddress=readMapCell(30,30)+0xE4;put(sampleAddress,0u);sampleValue=target;
  check(messageMo(WM_MBUTTONDOWN)&&moHolding&&moPreviewTargetRetry&&moOrdersNeedWorldSample());
  const auto firstPreview=moPreviewAt;
- sampleAvailable=true;step();
- check(!moPreviewTargetRetry&&moPreviewAt-firstPreview==30&&events.empty());
+ step();check(moPreviewTargetRetry&&events.empty());
+ sampledAreaRevision=moAreaCellPlan().revision;step();
+ check(!moPreviewTargetRetry&&moPreviewAt-firstPreview==60&&events.empty());
  // Holding an already projected area does not consume a graph each frame.
  check(!moOrdersNeedWorldSample());
  moPreviewAt-=80;moSamplePreview(moCurrent);check(moOrdersNeedWorldSample()&&moPreviewGraphWanted);
  step();check(!moPreviewGraphWanted&&!moPreviewTargetRetry&&!moOrdersNeedWorldSample()&&events.empty());
+ // The final drag point changes the required cell set even within one frame.
+ const int previousFrame=snap.frame;
+ moSamplePreview({31,30});
+ check(snap.frame==previousFrame&&moAreaCellPlan().revision!=sampledAreaRevision&&!moFindTargets());
  // Release still waits if its own fresh observation is unavailable.
  sampleAvailable=false;
  check(messageMo(WM_MBUTTONUP)&&moWaitingForTargets&&moOrdersNeedWorldSample()&&sh->moOrderStatus==3&&events.empty());
- sampleAvailable=true;sampleMissing=sampleAddress;step();check(moWaitingForTargets&&events.empty());
+ sampleAvailable=true;sampledAreaRevision=moAreaCellPlan().revision;
+ sampleMissing=sampleAddress;step();check(moWaitingForTargets&&events.empty());
  snap.frame+=1900;sampleMissing=0;step();
  check(!moWaitingForTargets&&!moOrdersNeedWorldSample()&&events.size()==1&&events[0].b==900);
  step();check(events.size()==1);

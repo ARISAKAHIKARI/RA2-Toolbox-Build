@@ -19,7 +19,7 @@ class CommandCaptureWorker {
  static constexpr unsigned MaxCalls=8192;
  static constexpr size_t MaxBytes=64u*1024u*1024u;
  static constexpr DWORD MaxWorkMs=120,MaxHandoffMs=80,MaxCandidateAgeMs=500;
- struct Work {Key key{};uint32_t demand=Base,epoch=0,ticket=0;uint64_t requestRevision=0;bool globalVehicles=false;std::vector<uint32_t>pages;};
+ struct Work {Key key{};uint32_t demand=Base,epoch=0,ticket=0;uint64_t requestRevision=0;bool globalVehicles=false;AreaCellPlan area;std::vector<uint32_t>pages;};
  std::mutex gate_;
  std::atomic<uint32_t>epoch_{1},latestTicket_{1};
  std::atomic<bool>stopping_{false},capturing_{false};
@@ -93,7 +93,7 @@ class CommandCaptureWorker {
     if(self->queuedReady_){
      job.key=self->queued_.key;job.demand=self->queued_.demand;
      job.requestRevision=self->queued_.requestRevision;
-     job.globalVehicles=self->queued_.globalVehicles;
+     job.globalVehicles=self->queued_.globalVehicles;job.area=self->queued_.area;
      job.ticket=self->queued_.ticket;job.epoch=self->queued_.epoch;
      job.pages.swap(self->queued_.pages); // recycle the old worker buffer to the producer
      self->queuedReady_=false;
@@ -139,7 +139,7 @@ class CommandCaptureWorker {
     ++calls;bytes+=n;return live(at,out,n);
    };
    CaptureGraph<decltype(checkedRead)>graph(self->staging_,checkedRead,self->scratch_);
-   const bool complete=graph.capture(job.demand,job.pages);
+   const bool complete=graph.capture(job.demand,job.pages,nullptr,0,job.area);
    if(!complete)++self->incomplete_;
    const Key after=currentKey(job.key);
    const bool sceneReady=sceneRequested&&geometry.same(sceneGeometry(live));
@@ -319,7 +319,7 @@ public:
   if(queued_.pages.capacity()<=pages.capacity())return false;
   pages.swap(queued_.pages);return true;
  }
- bool request(const Key&key,uint32_t demand,uint64_t revision,std::vector<uint32_t>&pages,bool globalVehicles=false){
+ bool request(const Key&key,uint32_t demand,uint64_t revision,std::vector<uint32_t>&pages,bool globalVehicles=false,const AreaCellPlan&area={}){
   if(!key.pid||!key.owner||!key.match||key.house<0x10000||
      !key.scenario||!key.cells||key.frame<0||!demand||
      pages.size()>MaxPages)return false;
@@ -348,7 +348,7 @@ public:
   const bool same=lastRequestedKey_.sameFrame(key)&&
       lastRequestedDemand_==demand&&lastRequestedRevision_==revision&&lastRequestedGlobal_==globalVehicles;
   if(!same)latestTicket_.fetch_add(1,std::memory_order_acq_rel);
-  queued_.key=key;queued_.demand=demand;queued_.requestRevision=revision;queued_.globalVehicles=globalVehicles;
+  queued_.key=key;queued_.demand=demand;queued_.requestRevision=revision;queued_.globalVehicles=globalVehicles;queued_.area=area;
   queued_.ticket=latestTicket_.load(std::memory_order_acquire);
   // Transfer the bounded page-list buffer by ownership swap. No O(N) page
   // copy or vector allocation occurs on the game callback.
