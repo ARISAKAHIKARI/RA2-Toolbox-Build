@@ -1206,7 +1206,8 @@ static void nativeOrdersTick(uint32_t house,int frame){
   bool retire=!identity||!((o.global?modeFlags():sh->flags)&(o.mode==planner::MagnetronMove?MagnetronInput:AdvancedInput));
   // A seqlock writer can be in progress when the bounded worker runs.
   // Never turn a failed refresh into a permanent task cancellation.
-  if(!retire&&typesReady&&featureConfigRevision==sh->featureConfigSeq&&own(o.p,house)){
+  if(!retire&&typesReady&&featureConfigRevision==sh->featureConfigSeq&&
+     worldByID(o.id)==o.p&&own(o.p,house)){
    const bool allowed=o.mode==planner::MagnetronMove?rawMagnetron(o.p):featureObjectAllowed(featuretypes::AdvancedAttack,o.p);
    retire=!allowed&&featureConfigRevision==sh->featureConfigSeq;
   }
@@ -1219,7 +1220,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
  for(int i=0;i<nativeCount;){
   const auto&o=nativeOrders[i];
   if(o.global&&(manualVersions.get(o.id)!=o.token||
-      (typesReady&&featureConfigRevision==sh->featureConfigSeq&&own(o.p,house)&&!effectiveGlobalOrder(o))))removeOrder(i);
+      (typesReady&&featureConfigRevision==sh->featureConfigSeq&&worldByID(o.id)==o.p&&own(o.p,house)&&!effectiveGlobalOrder(o))))removeOrder(i);
   else ++i;
  }
  advancedObjects.clear();for(int i=0;i<nativeCount;++i)advancedObjects.add(nativeOrders[i].p,nativeOrders[i].id,uint32_t(i+1));
@@ -1247,7 +1248,9 @@ static void nativeOrdersTick(uint32_t house,int frame){
   unsigned examined=0;
   for(;examined<budget;++examined){
    const auto&e=unitModeOverrides.at(panelMagnetronScan.index(total,examined));
-   if(unitmodes::magnetronAllowed(e.mode,sh->magnetronGlobal!=0,sh->magnetronDrop!=0)&&unitmodes::infiniteEnabled(e.mode,false)){serviceGlobalMagnetron(e.unit.pointer,house);}
+   if(e.match==match&&e.house==house&&worldByID(e.unit.id)==e.unit.pointer&&
+      unitmodes::magnetronAllowed(e.mode,sh->magnetronGlobal!=0,sh->magnetronDrop!=0)&&
+      unitmodes::infiniteEnabled(e.mode,false)){serviceGlobalMagnetron(e.unit.pointer,house);}
   }
   panelMagnetronScan.advance(total,examined);
  }else panelMagnetronScan.reset();

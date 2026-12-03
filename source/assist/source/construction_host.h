@@ -519,9 +519,24 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
    selectedTab=std::min(3,int(int64_t(x)*4/paintedLayout.width()));activeTab=selectedTab;scroll=0;hoverChoice=hoverQueue=-1;
    refreshed=0;publishReservationPolicy({});return 0;
   }
+  // A left click addresses the immutable pixels the player actually sees,
+  // not an unpublished layout. Queue count changes may be waiting for paint;
+  // do not lose a repeated click solely because requestedPaint is newer.
+  // reserveChoice revalidates the type and live parent before changing FIFO.
+  if(msg==WM_LBUTTONUP){
+   RECT client{};
+   if(!paintReady||!paintedFrame||!samePaintWorld(paintedFrame->request)||
+      paintedFrame->request.activeTab!=activeTab||!GetClientRect(window,&client)||
+      client.right-client.left!=paintedFrame->request.width||
+      client.bottom-client.top!=paintedFrame->request.height)return 0;
+   const auto&shown=paintedFrame->request;
+   const int n=paintedLayout.choiceAt(x,y,shown.scroll,int(shown.choices.size()));
+   if(n>=0&&n<int(shown.choices.size()))reserveChoice(shown.choices[n]);
+   return 0;
+  }
   if(!panelInputReady())return 0;
   if(msg==WM_RBUTTONUP){if(activeTab<0||activeTab>3)return 0;bool all=(wp&MK_SHIFT)!=0;int slot=paintedLayout.queueAt(x,y,int(paintedFrame->request.book.items.size()));if(slot>=0){const auto&shown=paintedFrame->request.book;const auto&live=books[activeTab];if(shown.items==live.items&&shown.stage==live.stage&&shown.token==live.token)removeVisibleRow(activeTab,slot,all);}else{int n=layout.choiceAt(x,y,scroll,int(choices.size()));if(n>=0){auto&items=books[activeTab].items;for(int i=int(items.size())-1;i>=0;--i)if(items[i]==choices[n].index){removeItem(activeTab,i,all);break;}}}}
-  else reserve(layout.choiceAt(x,y,scroll,int(choices.size())));return 0;
+  return 0;
  }
  if(msg==WM_PAINT){PAINTSTRUCT ps{};HDC target=BeginPaint(w,&ps);
   if(geometryReady&&paintReady&&!panelBuffer.present(target))paintRetryAt=GetTickCount()+250;

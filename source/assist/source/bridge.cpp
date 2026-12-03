@@ -269,7 +269,16 @@ template<class R,class...Args> static R callFast(uint32_t address,Args...args){
 struct Vec {uint32_t vt,items;int capacity;uint32_t flags;int count,step;};
 static Vec vec(uint32_t p,int limit=16384){Vec v{};if(!read(p,&v,sizeof v)||v.count<0||v.count>limit||v.count>v.capacity||v.items<0x10000)return {};return v;}
 static uint32_t item(Vec v,int i){return i>=0&&i<v.count?get<uint32_t>(v.items+i*4):0;}
-static bool live(uint32_t p){return p>=0x10000&&get<int>(p+0x6c)>0&&get<bool>(p+0x74)&&!get<bool>(p+0x81)&&get<bool>(p+0x90);}
+// A pointer can be stale, truncated or point at a different allocation.
+// Read the life fields as one checked span; never let a speculative object
+// probe escape the Runtime callback as an unhandled access violation.
+static bool live(uint32_t p){
+ if(p<0x10000||p>0x7ffffdffu)return false;
+ uint8_t state[0x25]{};
+ if(!read(p+0x6c,state,sizeof state))return false;
+ int health=0;memcpy(&health,state,sizeof health);
+ return health>0&&state[0x08]&&!state[0x15]&&state[0x24];
+}
 static int kind(uint32_t p){uint32_t v=get<uint32_t>(p);return v==0x7F5C70?2:v==0x7EB058?1:v==0x7E3EBC?3:v==0x7E22A4?0:-1;}
 static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4)):0;}
 static void name(uint32_t t,uint16_t*out,int n){uint32_t p=get<uint32_t>(t+0x60);int i=0;for(;i<n-1;++i){uint16_t c;if(!read(p+i*2,&c,2)||!c)break;out[i]=c;}out[i]=0;if(i==0)for(i=0;i<n-1&&i<23;++i){out[i]=get<unsigned char>(t+0x24+i);if(!out[i])break;}}
@@ -277,7 +286,13 @@ static void name(uint32_t t,uint16_t*out,int n){uint32_t p=get<uint32_t>(t+0x60)
 #include "single_player_fps_runtime.h"
 #include "build_time_tooltip.h"
 static bool sameid(const char*a,const char*b){for(int i=0;i<24;++i){if(a[i]!=b[i])return false;if(!a[i])return true;}return true;}
-static bool own(uint32_t p,uint32_t house){return live(p)&&get<uint32_t>(p+0x21c)==house;}
+static bool own(uint32_t p,uint32_t house){
+ // RVA FF7D in the 130e8a7 build faulted reading owner after live()
+ // succeeded. A valid life prefix is not proof the owner field is readable.
+ uint32_t owner=0;
+ return p>=0x10000&&p<=0x7ffffdffu&&house&&
+  read(p+0x21c,&owner,sizeof owner)&&owner==house&&live(p);
+}
 // An incomplete worker identity projection is UNKNOWN, not an empty world.
 // No execution guard may rebuild the full live roster as a fallback.
 // The worker-built identity projection is not a native EventClass grant.
