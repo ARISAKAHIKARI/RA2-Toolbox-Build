@@ -43,7 +43,16 @@ extern "C" int32_t __stdcall gameentry::ManageGameEntry(gameentry::Request*r){
   assert(depth<16);clients[depth]=r->client;tokens[depth]=++tokenSerial;r->token=tokens[depth++];return int32_t(Result::Ok);
  }
  if(r->operation==Operation::Leave){assert(depth&&r->token==tokens[depth-1]);--depth;r->token=depth?tokens[depth-1]:0;return int32_t(Result::Ok);}
- if(r->operation==Operation::Inspect){r->active=r->address==nativetooltip::Slot?tooltipOwned:r->address==nativetooltip::LayoutSlot?layoutOwned:frameOwned;r->installed=unsigned(tooltipOwned)+unsigned(layoutOwned)+unsigned(frameOwned);return int32_t(Result::Ok);}
+ if(r->operation==Operation::Inspect){
+  r->active=r->address==nativetooltip::Slot?tooltipOwned:r->address==nativetooltip::LayoutSlot?layoutOwned:frameOwned;
+  if(r->address==nativetooltip::Slot||r->address==nativetooltip::LayoutSlot){
+   const bool layout=r->address==nativetooltip::LayoutSlot;
+   const uint32_t original=layout?nativetooltip::LayoutOriginal:nativetooltip::Original;
+   const uint32_t target=layout?uint32_t(uintptr_t(&nativetooltip::layoutEntry)):uint32_t(uintptr_t(&nativetooltip::entry));
+   r->length=4;memcpy(r->before,&original,4);memcpy(r->after,&target,4);
+  }
+  r->installed=unsigned(tooltipOwned)+unsigned(layoutOwned)+unsigned(frameOwned);return int32_t(Result::Ok);
+ }
  if(!depth||r->token!=tokens[depth-1]||r->client!=clients[depth-1])return int32_t(Result::WrongOwner);
  if(r->operation==Operation::Validate)return int32_t(Result::Ok);
  assert(r->operation==Operation::Patch&&r->client==Client::Assist);++patchCalls;
@@ -53,7 +62,14 @@ extern "C" int32_t __stdcall gameentry::ManageGameEntry(gameentry::Request*r){
  else {assert(r->address==framesignal::CommitSite&&r->length==6);owned=&frameOwned;}
  auto* site=(void*)(uintptr_t)r->address;
  if(memcmp(site,r->before,r->length)||(*owned&&failRestore))return int32_t(Result::PatchDenied);
- memcpy(site,r->after,r->length);*owned=!*owned;FlushInstructionCache(GetCurrentProcess(),site,r->length);
+ // The production journal retains ownership when an exact original
+ // tooltip slot is reapplied, rather than toggling its active bit.
+ bool reapply=false;
+ if(*owned&&(r->address==nativetooltip::Slot||r->address==nativetooltip::LayoutSlot)){
+  uint32_t original=r->address==nativetooltip::Slot?nativetooltip::Original:nativetooltip::LayoutOriginal;
+  reapply=!memcmp(r->before,&original,4);
+ }
+ memcpy(site,r->after,r->length);if(!reapply)*owned=!*owned;FlushInstructionCache(GetCurrentProcess(),site,r->length);
  return int32_t((*owned&&failInstallAfterWrite)||(!*owned&&failRestoreAfterWrite)?Result::SystemFailure:Result::Ok);
 }
 static void page(uint32_t address){
@@ -338,7 +354,34 @@ int main(int argc,char**argv){
  cursor(true);NativeTooltipMaintain(true);auto ours=*(uint32_t*)nativetooltip::Slot;*(uint32_t*)nativetooltip::Slot=0x12345678;
  cursor(false,0);NativeTooltipMaintain(false);assert(!NativeTooltipDetached()&&*(uint32_t*)nativetooltip::Slot==0x12345678);
  *(uint32_t*)nativetooltip::Slot=ours;NativeTooltipMaintain(false);assert(NativeTooltipDetached());
- puts("PASS native tooltip: original suppression reproduced; names/prices, shared owners, native extra hides, ABI and cleanup");
+ // Exact stock restores must repair both slots and keep their journals.
+ cursor(true);NativeTooltipMaintain(true);
+ const DWORD textAdapter=*(DWORD*)nativetooltip::Slot,layoutAdapter=*(DWORD*)nativetooltip::LayoutSlot;
+ *(DWORD*)nativetooltip::Slot=nativetooltip::Original;
+ *(DWORD*)nativetooltip::LayoutSlot=nativetooltip::LayoutOriginal;
+ NativeTooltipMaintain(true);
+ assert(tooltipOwned&&layoutOwned&&cursorState.tooltipState==1);
+ assert(*(DWORD*)nativetooltip::Slot==textAdapter&&*(DWORD*)nativetooltip::LayoutSlot==layoutAdapter&&tooltip(0)==unitName);
+ // A working text slot does not prove that the whole tooltip is visible.
+ *(DWORD*)nativetooltip::LayoutSlot=0x12345678;
+ assert(!buildTime(true)&&cursorState.tooltipState==-1&&tooltipFailurePending);
+ *(DWORD*)nativetooltip::LayoutSlot=layoutAdapter;
+ NativeTooltipMaintain(true);assert(cursorState.tooltipState==1&&!tooltipFailurePending);
+ assert(buildTime(false));
+ // A sustained unrepairable layout failure falls back to stock cursor.
+ owner=OpenProcess(SYNCHRONIZE,FALSE,GetCurrentProcessId());assert(owner);
+ ownerId=cursorState.owner=GetCurrentProcessId();cursorState.heartbeat=GetTickCount();
+ cursorState.command=0;cursorState.menuSuspend=0;lastSampleAt=0;
+ *(DWORD*)nativetooltip::LayoutSlot=0x12345678;
+ NativeTooltipMaintain(true);assert(tooltipFailurePending);
+ tooltipFailureAt=GetTickCount()-751;
+ {gameentry::Scope scope(gameentry::Client::Cursor);assert(scope);tick();}
+ assert(!held&&cursorState.state==-1&&cursorState.error==8&&LONG(mouseObject[3])==0);
+ assert(*(DWORD*)nativetooltip::LayoutSlot==0x12345678);
+ *(DWORD*)nativetooltip::LayoutSlot=layoutAdapter;
+ NativeTooltipMaintain(false);assert(NativeTooltipDetached()&&tooltip(0)==unitName);
+ CloseHandle(owner);owner=nullptr;ownerId=0;
+ puts("PASS native tooltip: original suppression reproduced; names/prices, shared owners, native extra hides, ABI and cleanup; dual slot repair and native fallback");
  cursorReadRecovery();
 
  // Run the real compiled frame adapter with live registers, EFLAGS (DF=1),

@@ -133,7 +133,16 @@ static HeldMouseState heldMouse(void*&p,LONG*ref=nullptr){
  return HeldMouseState::Current;
 }
 extern "C" bool CursorTooltipNeeded(){return held&&s&&s->state==1;}
-extern "C" void CursorTooltipStatus(int status){if(s)s->tooltipState=status;}
+// Give the shared owner time to repair either exact original slot, but
+// never leave the native mouse hidden indefinitely with no tooltip path.
+static DWORD tooltipFailureAt=0;
+static bool tooltipFailurePending=false;
+extern "C" void CursorTooltipStatus(int status){
+ if(s)s->tooltipState=status;
+ if(status<0&&CursorTooltipNeeded()){
+  if(!tooltipFailurePending){tooltipFailurePending=true;tooltipFailureAt=GetTickCount();}
+ }else tooltipFailurePending=false;
+}
 extern "C" bool CursorTooltipOwnsHiddenMouse(){
  if(!CursorTooltipNeeded())return false;
  gameentry::Request lease{};if(!gameentry::capture(gameentry::Client::Cursor,lease))return false;
@@ -314,7 +323,7 @@ static bool restore(){
  if(identity==HeldMouseState::Current)invoke(cur,0x7B9750);
  // A confirmed replacement is no longer our mouse; never call its object
  // or an old vtable merely to balance a reference from a retired lifetime.
- held=nullptr;heldVtable=0;
+ held=nullptr;heldVtable=0;tooltipFailurePending=false;
  if(s){s->observedRef=0;s->hiddenRef=0;}
  return true;
 }
@@ -398,6 +407,12 @@ static void tick(){
   s->state=held?2:-1;
  }return;}
  if(!held)return;
+ // A sustained text/layout failure is a presentation failure, not a
+ // reason to suppress all stock names/prices. Restore only our paired
+ // Hide on the Cursor lease; never force a foreign slot or engine hide.
+ if(tooltipFailurePending&&s->tooltipState<0&&DWORD(stamp-tooltipFailureAt)>=750){
+  invalidate(8);return;
+ }
  if(s->menuSuspend==2){nativeRefresh();return;} // retain Hook/hide; suspend presentation and game sampling
  DWORD now=GetTickCount();
  bool pressed=(GetAsyncKeyState(VK_RBUTTON)&0x8000)!=0;
