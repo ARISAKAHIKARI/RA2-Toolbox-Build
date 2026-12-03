@@ -1901,10 +1901,11 @@ static void sampleExternal(DWORD now){
   if(passengerOverlay||extra.enemyMarkers||extra.enemySpecialOnly)
    displayDemand|=worldframe::HostVisualCombat;
   externalReader.setWorldDemand(displayDemand);
-  external::WorldFrameScope worldScope(externalReader,commandMatch());
+  const uint32_t runtimeMatch=commandMatch();
+  external::WorldFrameScope worldScope(externalReader,runtimeMatch);
   if(!worldScope){
    if(externalWorldSource){
-    if(commandMatch()){if(!holdExternalProjection(now))discardExternalWorld();}
+    if(runtimeMatch){if(!holdExternalProjection(now))discardExternalWorld();}
     else{external::WorldFrameScope retained(externalReader,0,externalWorldSource);if(!retained)discardExternalWorld();}
    }
    if(shared)wakeGame();return;
@@ -1913,9 +1914,9 @@ static void sampleExternal(DWORD now){
   if(externalWorldSource&&(!externalWorldSource->key.sameWorld(source->key)||source->key.frame<externalWorldSource->key.frame))discardExternalWorld();
   // Selection is part of the immutable publication. A live fingerprint
   // cannot change an already bound sample or justify projecting it twice.
-  struct UIKey {uint32_t flags=0,status=0,viewport=0,specialMode=0;bool enemies=false,specialOnly=false,owned=false,panel=false,viewportKnown=false;};static UIKey previousUI,failedUI;static std::weak_ptr<const worldframe::Snapshot> failedVisual;
-  UIKey ui{flags(),statusOptions(),viewportTransform.generation,uint32_t(extra.enemySpecialMode),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers,unitPanelEnabled,viewportKnown};
-  const auto equivalentUI=[](const UIKey&a,const UIKey&b){return a.flags==b.flags&&a.status==b.status&&a.viewport==b.viewport&&a.enemies==b.enemies&&a.specialOnly==b.specialOnly&&a.specialMode==b.specialMode&&a.owned==b.owned&&a.panel==b.panel&&a.viewportKnown==b.viewportKnown;};
+  struct UIKey {uint32_t flags=0,status=0,viewport=0,specialMode=0;bool enemies=false,specialOnly=false,owned=false,panel=false,viewportKnown=false,readSuperweapons=false;};static UIKey previousUI,failedUI;static std::weak_ptr<const worldframe::Snapshot> failedVisual;
+  UIKey ui{flags(),statusOptions(),viewportTransform.generation,uint32_t(extra.enemySpecialMode),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers,unitPanelEnabled,viewportKnown,!runtimeMatch};
+  const auto equivalentUI=[](const UIKey&a,const UIKey&b){return a.flags==b.flags&&a.status==b.status&&a.viewport==b.viewport&&a.enemies==b.enemies&&a.specialOnly==b.specialOnly&&a.specialMode==b.specialMode&&a.owned==b.owned&&a.panel==b.panel&&a.viewportKnown==b.viewportKnown&&a.readSuperweapons==b.readSuperweapons;};
   const bool sameUI=equivalentUI(ui,previousUI);
   externalSampler.worldEpoch(source->key.match);
   if(!viewportKnown&&holdExternalProjection(now))return;
@@ -1944,7 +1945,7 @@ static void sampleExternal(DWORD now){
   }
   externalSampler.stopped(plannerState.stopped);const DWORD visualTick=source->visualTick?source->visualTick:source->key.tick;
    const bool sealedVisual=source->controlSource||worldframe::displayGraphSource(source->key);
-   const auto&candidate=externalSampler.sample(visualTick,flags(),extra.enemyMarkers,statusOptions(),source->key.serial,false,extra.enemySpecialOnly,extra.ownMarkers,sealedVisual);
+   const auto&candidate=externalSampler.sample(visualTick,ui.flags,ui.enemies,ui.status,source->key.serial,false,ui.specialOnly,ui.owned,sealedVisual,ui.readSuperweapons);
    // A coherent visual graph may be older than the current game frame, but
    // only use it within the existing visual freshness budget while advancing.
    int liveVisualFrame=-1;const bool visualAgeOk=!sealedVisual||
@@ -2547,6 +2548,7 @@ static void paint(){
  {pipelineperf::Scope panels(timings,3);minimap::update(origin,r,battlefield);watchhost::update(renderNow);watchwindows::update(origin,r,battlefield);}
  pipelineperf::Scope hud(timings,4);
  if(!enabled||!foregroundGame()||snap.chat){unitpanelhost::panel.hide();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();hideConstruction();clearPassengerDisplay();return;}
+ if(!externalSampler.crateDisplayCurrent(GetTickCount()))snap.crateCount=0;
  DWORD now=sampleClock(shared);int labelCount=motion.render(renderNow,labelViews);
  for(int i=0;i<labelCount;++i)nativeviewhost::localPoint(viewportTransform,labelViews[i].x,labelViews[i].y);
  const auto&statusFrame=externalSampler.unitStatuses();
