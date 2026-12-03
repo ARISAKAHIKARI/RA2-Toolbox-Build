@@ -22,12 +22,13 @@ static struct {bool readFresh(uint32_t p,void*out,size_t n){if(ownershipRace&&p=
 #include "../source/type_hotkey.h"
 #include "../../external_reader/source/voxel_preview.h"
 #include "../../external_reader/source/visual_pose.h"
-namespace gameassets {static uint64_t revision(){return 1;}static int captures=0,renders=0;struct ActorArt {external::voxel::Model model;bool voxel=false;};static void update(){}static bool captureActor(uint32_t,uint32_t,uint32_t id,ActorArt&){if(id!=100)return false;++captures;return true;}static bool renderActor(const ActorArt&,const external::visual::Pose&pose,external::voxel::Image&image){++renders;image.width=image.height=1;image.pixels={uint32_t(0xff804000|pose.body)};return true;}}
+namespace gameassets {static uint64_t revision(){return 1;}static int captures=0,renders=0;struct ActorArt {external::voxel::Model model;bool voxel=false,previewPartial=false;};static void update(){}static bool captureActor(uint32_t,uint32_t,uint32_t id,ActorArt&){if(id!=100)return false;++captures;return true;}static bool renderActor(const ActorArt&,const external::visual::Pose&pose,external::voxel::Image&image){++renders;image.width=image.height=1;image.pixels={uint32_t(0xff804000|pose.body)};return true;}}
 #include "../source/formation_engine.h"
 struct Backend {
- int sharedRenders=0;bool failCapture=false,incompletePose=false;
+ int sharedRenders=0;bool failCapture=false,incompletePose=false,partialCapture=false;int previewCaptures=0;
  using ActorArt=gameassets::ActorArt;void identity(uint32_t,uint32_t){}uint64_t revision(){return 1;}
  bool captureActor(uint32_t p,uint32_t t,uint32_t id,ActorArt&a){return !failCapture&&gameassets::captureActor(p,t,id,a);}
+ bool capturePreviewActor(uint32_t p,uint32_t t,uint32_t id,ActorArt&a){++previewCaptures;if(!captureActor(p,t,id,a))return false;a.previewPartial=partialCapture;return true;}
  bool renderActor(const ActorArt&a,const external::visual::Pose&p,external::voxel::Image&i){return gameassets::renderActor(a,p,i);}
  bool renderSharedActor(const ActorArt&a,const external::visual::Pose&p,std::shared_ptr<const external::voxel::Image>&out){++sharedRenders;external::voxel::Image image;if(!renderActor(a,p,image))return false;image.incomplete=incompletePose;out=std::make_shared<const external::voxel::Image>(std::move(image));return true;}
 } backend;
@@ -74,6 +75,15 @@ int main(){
  assert(engine.visuals.front().image!=recovered&&engine.models.begin()->second.views.size()==2);
  engine.reset();backend.incompletePose=true;step();
  assert(engine.visuals.empty()&&engine.missing==1&&engine.imageBytes()==0);
+ // A body-only capture is drawable, and recovers its complete model using
+ // the existing retry interval without dropping the previous body on failure.
+ engine.reset();backend.incompletePose=false;backend.partialCapture=true;step();
+ assert(engine.visuals.size()==1&&engine.models.begin()->second.art.previewPartial);
+ auto bodyOnly=engine.visuals.front().image;
+ backend.failCapture=true;clockValue+=2000;step();
+ assert(engine.visuals.size()==1&&engine.visuals.front().image==bodyOnly);
+ backend.failCapture=false;backend.partialCapture=false;clockValue+=2000;step();
+ assert(engine.visuals.size()==1&&!engine.models.begin()->second.art.previewPartial&&engine.visuals.front().image!=bodyOnly);
  // A published frame owns its images even after the renderer drops every cache.
  engine.reset();assert(engine.models.empty()&&published->pixels[0]==0xff804008);
  std::cout<<"PASS formation materials, cached headings, incomplete pose fallback, current slots, image ownership and live lighting\n";

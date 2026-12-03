@@ -27,6 +27,12 @@ int main(int argc,char**argv){
  assert(assets::shp(shape(0,{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15},-1,5),0,p,image));assert(image.width==5&&image.x==-3);
  auto empty=shape(3,{});u32(empty,28,0);assert(assets::shp(empty,0,p,image));for(auto c:image.pixels)assert(!c);
  assert(!assets::shp(empty,1,p,image));
+ // Frame zero can be corrupt independently of a valid SHP resource header.
+ auto bad=shape(3,{3,0,0});assets::Memory bytes{bad};
+ assert(voxel::spriteFrameCount(bytes,assets::Memory::Base)==1);
+ assert(!voxel::sprite(bytes,assets::Memory::Base,p,image,0));
+ auto invalid=bad;u16(invalid,6,0);assets::Memory invalidBytes{invalid};
+ assert(voxel::spriteFrameCount(invalidBytes,assets::Memory::Base)==0);
  // Optional public or user-provided real files, never copied into the repo.
  for(int i=1;i<argc;++i){std::ifstream f(argv[i],std::ios::binary);std::vector<uint8_t>b((std::istreambuf_iterator<char>(f)),{});assert(b.size()>=8);int count=voxel::u16(b.data()+6);for(int n=0;n<count;++n)if(!assets::shp(b,n,p,image)){std::cerr<<argv[i]<<" frame "<<n<<" failed\n";return 1;}std::cout<<"PASS real SHP "<<count<<" frames\n";}
  std::cout<<"PASS SHP raw/FA2-prefixed-RLE, transparent/empty/cropped frames and malformed bounds\n";

@@ -20,6 +20,13 @@ int main(){
  int lookup[8]={0,7,6,5,4,3,2,1};
  for(int i=0;i<32;++i)put(0x7EAEFC+i*4,lookup[((i+2)/4)&7]);
  for(int heading=0;heading<32;heading+=4){int body=(8+heading)&31;assert(external::visual::previewFrame(g,t,1,heading)==16+lookup[((body+2)/4)&7]);}
+ // Preview must not treat an undeclared Ready sequence as frame zero.
+ put(0x30004,0);put(0x30000+36,40);put(0x30000+40,2);put(0x30000+44,2);
+ put(0x30000+108,80);put(0x30000+112,6);put(0x30000+116,6);
+ auto candidates=external::visual::previewSpriteFrames(g,t,1,0);
+ assert(candidates.size()==2&&candidates[0]==40+lookup[2]*2&&candidates[1]==80+lookup[2]*6);
+ put(0x30004,1);candidates=external::visual::previewSpriteFrames(g,t,1,0);
+ assert(candidates.front()==16+lookup[2]);
  // Native 0/8/16/24 point NE/SE/SW/NW in world +x/+y coordinates.
  // Check the rendered nose vector, not merely that two pictures differ.
  for(int heading=0;heading<32;++heading){auto body=external::visual::previewBody(heading);double expected=heading*2*external::visual::Pi/32;assert(std::abs(std::cos(external::visual::radians(body))-std::cos(expected))<1e-9);assert(std::abs(std::sin(external::visual::radians(body))-std::sin(expected))<1e-9);}

@@ -17,6 +17,12 @@ public:
  Renderer(Reader&r,Assets&a):reader(r),assets(a),read([&r](uint32_t p,void*out,size_t n){return r.readFresh(p,out,n);}){}
  uint32_t paintRevision=0,composedRevision=0;bool compositePrecision=false;unsigned compositeScale=0,compositeOpacity=0;std::shared_ptr<const external::voxel::Image>composed;
  size_t decodeCursor=0;double decodeBudgetMs=4.;external::camera::NativeCanvas blank;external::camera::ViewportCanvas compositor;std::vector<uint32_t>transparent;int compositeX=0,compositeY=0;
+ template<class A>static auto capturePreview(A&a,uint32_t p,uint32_t t,uint32_t id,typename A::ActorArt&out,int)->decltype(a.capturePreviewActor(p,t,id,out),bool()){return a.capturePreviewActor(p,t,id,out);}
+ template<class A>static bool capturePreview(A&a,uint32_t p,uint32_t t,uint32_t id,typename A::ActorArt&out,long){return a.captureActor(p,t,id,out);}
+ template<class A>static auto partial(const A&a,int)->decltype(bool(a.previewPartial)){return a.previewPartial;}
+ template<class A>static bool partial(const A&,long){return false;}
+ template<class A>static auto previewShared(A&a,const typename A::ActorArt&art,const external::visual::Pose&pose,std::shared_ptr<const external::voxel::Image>&out,int)->decltype(a.renderPreviewActor(art,pose,out),bool()){return a.renderPreviewActor(art,pose,out);}
+ template<class A>static bool previewShared(A&a,const typename A::ActorArt&art,const external::visual::Pose&pose,std::shared_ptr<const external::voxel::Image>&out,long){return shared(a,art,pose,out,0);}
  template<class A>static auto shared(A&a,const typename A::ActorArt&art,const external::visual::Pose&pose,std::shared_ptr<const external::voxel::Image>&out,int)->decltype(a.renderSharedActor(art,pose,out),bool()){return a.renderSharedActor(art,pose,out);}
  template<class A>static bool shared(A&a,const typename A::ActorArt&art,const external::visual::Pose&pose,std::shared_ptr<const external::voxel::Image>&out,long){external::voxel::Image image;if(!a.renderActor(art,pose,image))return false;out=std::make_shared<const external::voxel::Image>(std::move(image));return true;}
  template<class A>static auto refresh(A&a,typename A::ActorArt&art,bool&changed,int)->decltype(a.refreshActorPalette(art,changed),bool()){return a.refreshActorPalette(art,changed);}
@@ -54,7 +60,7 @@ ModelKey modelKey(const formation::Unit&u){external::GameView game(read);int var
 }
 bool capture(const formation::Unit&u,Cached&cache){
  cache={};cache.used=++useSerial;cache.attempted=true;cache.retry=GetTickCount()+2000;assets.identity(process,epoch);
- if(!assets.captureActor(u.pointer,u.type,u.id,cache.art))return false;
+ if(!capturePreview(assets,u.pointer,u.type,u.id,cache.art,0))return false;
  for(;;){size_t faces=0;for(const auto&e:models)faces+=e.second.art.model.faces.size();if(faces<=400000)break;if(!evictModel()){cache.art={};return false;}}
  cache.ready=true;return true;
 }
@@ -79,10 +85,15 @@ void update(const formation::Preview&next,const external::Projection&projection)
   if(!needed(key))wanted.push_back(key);warmKinds.emplace(key,u.kind);
   auto found=models.find(key);if(found==models.end()){if(models.size()>=formation::Maximum&&!evictModel()){++missing;continue;}found=models.emplace(key,Cached{}).first;}auto&c=found->second;c.used=++useSerial;
   if(!c.ready&&room()&&(!c.attempted||int32_t(GetTickCount()-c.retry)>=0)){++work;decodeCursor=size_t(n)+1;if(!capture(u,c))c.art={};++revision;}
+  if(c.ready&&partial(c.art,0)&&room()&&int32_t(GetTickCount()-c.retry)>=0){
+   ++work;decodeCursor=size_t(n)+1;c.retry=GetTickCount()+2000;
+   Cached recovered;
+   if(capture(u,recovered)&&!partial(recovered.art,0)){c=std::move(recovered);++revision;}
+  }
   if(!c.ready){++missing;continue;}
   auto it=c.views.find(facing);if(it==c.views.end()&&room()){++work;decodeCursor=size_t(n)+1;std::shared_ptr<const external::voxel::Image>rendered;external::GameView game(read);
    external::visual::Pose pose;pose.body=pose.turret=uint8_t(external::visual::previewBody(facing));pose.frame=external::visual::previewFrame(game,u.type,u.kind,facing);
-   if(shared(assets,c.art,pose,rendered,0)&&rendered&&!rendered->incomplete){
+   if(previewShared(assets,c.art,pose,rendered,0)&&rendered&&!rendered->incomplete){
     // Keep up to all 32 headings; the shared pixel budget owns eviction.
     if(!roomForImage(external::nativeimages::bytes(*rendered))){
      // An oversized active pose remains drawable without retaining it.
@@ -124,7 +135,7 @@ void warmHeadings(unsigned limit=2){
    auto current=c.views.find(wantedFacing);
    if(current!=c.views.end()&&external::nativeimages::bytes(*current->second)>budget-used)continue;
    std::shared_ptr<const external::voxel::Image>image;++done;
-   if(shared(assets,c.art,pose,image,0)&&image&&!image->incomplete&&external::nativeimages::bytes(*image)<=budget-used){
+   if(previewShared(assets,c.art,pose,image,0)&&image&&!image->incomplete&&external::nativeimages::bytes(*image)<=budget-used){
     c.views.emplace(facing,std::move(image));c.viewUsed[facing]=++useSerial;
    }
   }
