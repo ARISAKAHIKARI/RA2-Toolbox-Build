@@ -4,6 +4,7 @@
 #include "../../external_reader/source/camera_raster.h"
 #include "../../external_reader/source/viewport_canvas.h"
 #include "../../external_reader/source/native_image_bank.h"
+#include <array>
 #include <chrono>
 #include <iterator>
 #include <map>
@@ -54,7 +55,7 @@ bool evictModel(){auto oldest=models.end();for(auto it=models.begin();it!=models
 size_t imageBytes(){size_t n=0;for(const auto&e:models)for(const auto&v:e.second.views)n+=external::nativeimages::bytes(*v.second);return n;}
 bool roomForImage(size_t cost){const size_t budget=external::nativeimages::formationBudget();if(cost>budget)return false;
  while(imageBytes()>budget-cost){Cached*owner=nullptr;int angle=-1;uint64_t oldest=UINT64_MAX;for(auto&e:models)for(const auto&v:e.second.views)if(!(needed(e.first)&&v.first==wantedFacing)&&e.second.viewUsed[v.first]<oldest){owner=&e.second;angle=v.first;oldest=owner->viewUsed[angle];}if(owner){owner->views.erase(angle);++revision;}else if(!evictModel())return false;}return true;}
-ModelKey modelKey(const formation::Unit&u){external::GameView game(read);int variant=-1;
+ModelKey modelKey(const formation::Unit&u){int variant=-1;
  if(int(word(u.type+0x808))>0&&!uint8_t(word(u.type+0xCD5))){int n=int(word(u.pointer+0x124));if(n>=0&&n<18)variant=n;}
  return {u.type,word(u.pointer+0x21C),variant};
 }
@@ -71,18 +72,27 @@ void update(const formation::Preview&next,const external::Projection&projection)
  // context, not a timer that would make stationary previews disappear.
  visuals.clear();missing=0;wanted.clear();warmKinds.clear();preview=next;
  int facing=int(std::lround(next.facing*32/(2*formation::Pi)))&31;wantedFacing=facing;int work=0;auto started=std::chrono::steady_clock::now();auto room=[&]{return work==0||(work<512&&std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count()<decodeBudgetMs);};
- for(int n=0;n<next.count;++n)if(next.slots[n].valid){int x,y;if(external::project(projection,next.slots[n].x,next.slots[n].y,next.slots[n].z,x,y)){auto key=modelKey(next.units[n]);if(!needed(key))wanted.push_back(key);}}
+ // Prewarming and drawing consume the same immutable observation.
+ struct Placement {ModelKey key;int x=0,y=0;bool ready=false;};
+ std::array<Placement,formation::Maximum> placements{};
+ for(int n=0;n<next.count;++n){
+  const auto&s=next.slots[n];auto&placement=placements[n];
+  if(!s.valid||!external::project(projection,s.x,s.y,s.z,placement.x,placement.y))continue;
+  const auto&unit=next.units[n];
+  if(!unit.id||word(unit.pointer+0x10)!=unit.id){++missing;continue;}
+  placement.key=modelKey(unit);placement.ready=true;
+  if(!needed(placement.key))wanted.push_back(placement.key);
+ }
  // Inactive model entries retain their immutable poses. Only visible
  // models need live palette validation, once per update.
  for(auto&entry:models)if(needed(entry.first)&&entry.second.ready){bool changed=false;if(!refresh(assets,entry.second.art,changed,0)){entry.second.ready=false;entry.second.attempted=false;entry.second.views.clear();}else if(changed){entry.second.views.clear();++revision;}}
  roomForImage(0);
   const size_t start=next.count?decodeCursor%next.count:0;
   external::lighting::ObjectLightContext objectLights;
- for(int scanned=0;scanned<next.count;++scanned){int n=int((start+scanned)%next.count);const auto&u=next.units[n];const auto&s=next.slots[n];if(!s.valid)continue;int x,y;if(!external::project(projection,s.x,s.y,s.z,x,y))continue;
-  if(word(u.pointer+0x10)!=u.id)continue;auto key=modelKey(u);
-  // Ownership can change between the wanted scan and this fresh read.
-  // Protect this cache entry too before any eviction can invalidate c.
-  if(!needed(key))wanted.push_back(key);warmKinds.emplace(key,u.kind);
+ for(int scanned=0;scanned<next.count;++scanned){
+  const int n=int((start+scanned)%next.count);const auto&placement=placements[n];if(!placement.ready)continue;
+  const auto&u=next.units[n];const auto&s=next.slots[n];const auto&key=placement.key;
+  const int x=placement.x,y=placement.y;warmKinds.emplace(key,u.kind);
   auto found=models.find(key);if(found==models.end()){if(models.size()>=formation::Maximum&&!evictModel()){++missing;continue;}found=models.emplace(key,Cached{}).first;}auto&c=found->second;c.used=++useSerial;
   if(!c.ready&&room()&&(!c.attempted||int32_t(GetTickCount()-c.retry)>=0)){++work;decodeCursor=size_t(n)+1;if(!capture(u,c))c.art={};++revision;}
   if(c.ready&&partial(c.art,0)&&room()&&int32_t(GetTickCount()-c.retry)>=0){

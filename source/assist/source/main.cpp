@@ -1772,10 +1772,11 @@ static void updateStatusDisplay(const Snapshot&source){
  statusMotion.updatePublished(statusSample,f.frame,externalProjectionRevision,variant);
 }
 static bool enemyTextEnabled(){return extra.enemyMarkers||(extra.enemySpecialOnly&&extra.enemySpecialMode==0);}
+static bool enemyTextCurrent(){return extra.enemyMarkers?externalSampler.enemyMarkersCurrent():externalSampler.specialEnemyMarkersCurrent();}
 static const external::enemies::Frame&enemyTextFrame(){return extra.enemyMarkers?externalSampler.enemyMarkers():externalSampler.specialEnemyMarkers();}
 static void updateEnemyDisplay(const Snapshot&source){
  const auto&f=enemyTextFrame();
- if(!enemyTextEnabled()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSourceConfirmed&&externalSampler.enemyMarkersCurrent(),external::enemies::Maximum)){clearEnemyDisplay();return;}
+ if(!enemyTextEnabled()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSourceConfirmed&&enemyTextCurrent(),external::enemies::Maximum)){clearEnemyDisplay();return;}
  if(enemyRasterMatch!=f.match){clearEnemyDisplay();enemyRasterMatch=f.match;}
  // Keep the historical raster bound even on a reused marker publication.
  if(enemyRasters.size()>4096)enemyRasters.clear();
@@ -2426,8 +2427,9 @@ static asyncwork::Latest<worldrender::Job,worldrender::Frame> worker(worldrender
 static worldpresentation::Submission submission;
 static formationhost::Drawing requested;
 static uint64_t requestedToken=0;
+static DWORD requestedAt=0;
 static void hide(){
- if(submission.invalidate()){worker.invalidate();requested={};requestedToken=0;overlaycompositor::host().hide(Layer);}
+ if(submission.invalidate()){worker.invalidate();requested={};requestedToken=0;requestedAt=0;overlaycompositor::host().hide(Layer);}
 }
 static bool update(){
  const auto desired=renderupgrade::informationContext;
@@ -2439,15 +2441,22 @@ static bool update(){
  const auto context=renderUpgradeEnabled?committed:desired;
  viewport::Scale scale;if(!scale.set(view.screenW,view.screenH,context.width,context.height)){hide();return false;}
  auto drawing=formationhost::drawing(view.transform,context.cameraX,context.cameraY,view.screenW,view.screenH);
- if(auto frame=worker.get();frame&&frame->context.token==context.token&&
+ const auto frame=worker.get();
+ bool presented=false;
+ if(frame&&frame->context.token==context.token&&
     frame->context.cameraX==context.cameraX&&frame->context.cameraY==context.cameraY){
   auto pixels=std::shared_ptr<const std::vector<uint32_t>>(frame,&frame->pixels);
   overlaycompositor::Surface layer{Layer,11,context,{frame->relative.x,frame->relative.y,frame->w,frame->h},true,255,std::move(pixels)};
-  if(renderUpgradeEnabled)overlaycompositor::host().publish(std::move(layer));
-  else overlaycompositor::host().replaceGroupAt(context,{Layer},{std::move(layer)});
+  presented=renderUpgradeEnabled?overlaycompositor::host().publish(std::move(layer)):
+   overlaycompositor::host().replaceGroupAt(context,{Layer},{std::move(layer)});
  }
  const bool changed=requestedToken!=context.token||!formationhost::sameDrawing(requested,drawing);
- if(!submission.required(changed))return true;
+ const DWORD now=GetTickCount();
+ constexpr DWORD RetryMs=100;
+ const bool latestPresented=presented&&frame->tick==requestedAt;
+ // Keep the main overlay eligible until the independent layer has pixels.
+ // An unchanged raster request may have failed and still needs a retry.
+ if(!submission.required(changed)&&(latestPresented||DWORD(now-requestedAt)<RetryMs))return presented;
  int left=context.width,top=context.height,right=0,bottom=0;
  formationhost::bounds(drawing,[&](float x,float y,float w,float h){
   const int x0=std::clamp(int(std::floor(x*scale.x)),0,context.width),x1=std::clamp(int(std::ceil((x+w)*scale.x)),0,context.width);
@@ -2459,9 +2468,9 @@ static bool update(){
   g.SetSmoothingMode(SmoothingModeAntiAlias);g.ScaleTransform(scale.x,scale.y);
   g.TranslateTransform(-float(left)/scale.x,-float(top)/scale.y);formationhost::draw(g,drawing);
  };
- worldrender::Job job{pid,context.match,GetTickCount(),right-left,bottom-top,context.width,context.height,{},std::move(draw),context,{left,top}};
- worker.submit(std::move(job));submission.submitted();requested=std::move(drawing);requestedToken=context.token;
- return true;
+ worldrender::Job job{pid,context.match,now,right-left,bottom-top,context.width,context.height,{},std::move(draw),context,{left,top}};
+ worker.submit(std::move(job));submission.submitted();requested=std::move(drawing);requestedToken=context.token;requestedAt=now;
+ return presented;
 }
 }
 #include "sidebar_overlay.h"
@@ -2555,7 +2564,7 @@ static void paint(){
  int statusCount=statusOptions()&&externalData&&displaylease::frameCurrent(statusFrame,externalData->match,externalData->frame,GetTickCount(),externalSourceConfirmed&&externalSampler.unitStatusesCurrent(),external::status::Maximum)?std::min(statusFrame.count,statusMotion.render(renderNow,statusViews)):0;
  const auto&rawEnemyFrame=enemyTextFrame();
  for(int i=0;i<statusCount;++i)nativeviewhost::localPoint(viewportTransform,statusViews[i].x,statusViews[i].y);
- int rawEnemyCount=enemyTextEnabled()&&externalData&&displaylease::frameCurrent(rawEnemyFrame,externalData->match,externalData->frame,GetTickCount(),externalSourceConfirmed&&externalSampler.enemyMarkersCurrent(),external::enemies::Maximum)?std::min(rawEnemyFrame.count,enemyMotion.render(renderNow,enemyViews)):0;
+ int rawEnemyCount=enemyTextEnabled()&&externalData&&displaylease::frameCurrent(rawEnemyFrame,externalData->match,externalData->frame,GetTickCount(),externalSourceConfirmed&&enemyTextCurrent(),external::enemies::Maximum)?std::min(rawEnemyFrame.count,enemyMotion.render(renderNow,enemyViews)):0;
  int enemyCount=rawEnemyCount?enemyclusters::render(rawEnemyFrame,enemyViews,rawEnemyCount,enemyGroups.update(rawEnemyFrame),clusteredEnemies,clusteredEnemyViews):0;
  std::copy(clusteredEnemyViews,clusteredEnemyViews+enemyCount,enemyViews);
  const auto&ownedFrame=externalSampler.ownedMarkers();

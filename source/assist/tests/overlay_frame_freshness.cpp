@@ -11,10 +11,15 @@ static uint32_t statusOptions(){return options;}
 int main(int argc,char**argv){
  const bool fixed=argc>1&&std::string(argv[1])=="--fixed";
  EnemyFixture f;f.now=1000;f.mem.put<double>(EnemyFixture::unit+0x160,1.5);
- auto&externalSampler=f.sampler;
- Snapshot source=externalSampler.sample(f.now,Capacity,true,3);
+ Snapshot source=f.sampler.sample(f.now,Capacity,true,3);
  const Snapshot*externalData=&source;
- auto statusFrame=externalSampler.unitStatuses();auto rawEnemyFrame=externalSampler.enemyMarkers();
+ auto statusFrame=f.sampler.unitStatuses();auto rawEnemyFrame=f.sampler.enemyMarkers();
+ struct {
+  bool general=true,special=true;
+  bool enemyMarkersCurrent()const{return general;}
+  bool specialEnemyMarkersCurrent()const{return special;}
+  bool unitStatusesCurrent()const{return true;}
+ } externalSampler;
  struct{bool enemyMarkers=true,enemySpecialOnly=false;int enemySpecialMode=0;}extra;bool externalSourceConfirmed=true;
  visual::Motion statusMotion,enemyMotion;
  visual::LabelView statusViews[MaxLabels],enemyViews[MaxLabels];
@@ -34,6 +39,13 @@ int main(int argc,char**argv){
  ++source.match;expect(1000,0,0);expect(2000,0,0);--source.match;
  externalSourceConfirmed=false;expect(1000,1,4);expect(2000,0,0);externalSourceConfirmed=true;
  options=0;extra.enemyMarkers=false;expect(2000,0,0);options=3;extra.enemyMarkers=true;
+ // The paint lease follows the channel whose markers are selected.
+ if(fixed){
+  extra.enemyMarkers=false;extra.enemySpecialOnly=true;
+  externalSampler.special=false;expect(2000,1,0);
+  externalSampler.general=false;externalSampler.special=true;expect(2000,1,4);
+  extra.enemySpecialOnly=false;extra.enemyMarkers=true;externalSampler.general=true;
+ }
  externalData=nullptr;expect(1000,0,0);externalData=&source;
  // Both frame types remain bounded even on a confirmed frame.
  statusFrame.count=-1;rawEnemyFrame.count=-1;expect(2000,0,0);

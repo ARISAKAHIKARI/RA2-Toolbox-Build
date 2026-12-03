@@ -17,8 +17,8 @@ static void drawText(Graphics&,const std::wstring&,int,int,int,Color){}
 static struct {bool formationEnabled=true;uint32_t formationHold=18,formationMouse=2,formationKeys[6]={'Z','X','C','V','B','N'};}extra;
 static struct {int chat=0,cameraX=0,cameraY=0,width=800,height=600;}snap;
 static struct State {formation::Preview formationPreview;LONG formationSeq=0,formationKey=0,formationKeyAck=0;uint32_t formationKeyCode=0;}state,*shared=&state;
-static std::map<uint32_t,uint32_t> memory;static int ownerReads=0;static bool ownershipRace=false;
-static struct {bool readFresh(uint32_t p,void*out,size_t n){if(ownershipRace&&p==0x1021c&&n==4){uint32_t owner=++ownerReads==1?2:3;memcpy(out,&owner,4);return true;}for(size_t i=0;i<n;++i){auto v=memory.upper_bound(p+i);if(v==memory.begin())return false;--v;if(p+i-v->first>=4)return false;static_cast<uint8_t*>(out)[i]=uint8_t(v->second>>((p+i-v->first)*8));}return true;}}externalReader;
+static std::map<uint32_t,uint32_t> memory;static int ownerReads=0;
+static struct {bool readFresh(uint32_t p,void*out,size_t n){if(p==0x1021c&&n==4)++ownerReads;for(size_t i=0;i<n;++i){auto v=memory.upper_bound(p+i);if(v==memory.begin())return false;--v;if(p+i-v->first>=4)return false;static_cast<uint8_t*>(out)[i]=uint8_t(v->second>>((p+i-v->first)*8));}return true;}}externalReader;
 #include "../source/type_hotkey.h"
 #include "../../external_reader/source/voxel_preview.h"
 #include "../../external_reader/source/visual_pose.h"
@@ -37,6 +37,7 @@ int main(){
  auto&v=state.formationPreview;v.active=1;v.match=1;v.count=1;v.units[0]={100,0x10000,7};v.slots[0]={256,256,0,1};memory[0x10010]=100;memory[0x1021c]=2;
  auto step=[&]{clockValue+=2;external::Projection p{0,0,800,600};p.zScale=external::projectionZScale(engine.read);engine.update(v,p);};
  step();assert(engine.visuals.size()==1&&gameassets::captures==1&&gameassets::renders==1&&backend.sharedRenders==1);auto published=engine.visuals[0].image;
+ assert(ownerReads==1&&"projection and pose preparation must share the actor key");
  auto ghost=engine.compose(false,1);assert(ghost&&engine.compose(false,1)==ghost);bool visible=false;for(auto pixel:ghost->pixels){assert((pixel>>24)<=124);if(pixel>>24)visible=true;}assert(visible);
  v.facing=formation::Pi/2;step();assert(gameassets::captures==1&&gameassets::renders==2&&engine.visuals[0].image->pixels[0]==0xff804010);
  v.facing=0;step();assert(gameassets::renders==2&&engine.visuals[0].image==published);

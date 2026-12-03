@@ -93,8 +93,26 @@ int main(){
  assert(!worldframe::displayGraphCovers(observation->key,worldframe::Visual));
  assert(!worldframe::displayGraphCovers(observation->key,worldframe::Base));
  assert(observation->key.frame==51&&observation->key.tick==230&&observation->read(ActorA+0x6C,&hp,sizeof hp)&&hp==100);
+ const auto originalSerial=observation->key.serial;
+ assert(producer.reusable(boundaryKey,worldframe::Resources,329));
+ assert(observation->key.tick==230&&observation->key.serial==originalSerial);
+ assert(!producer.reusable(boundaryKey,worldframe::Resources,330));
+ assert(!producer.reusable(boundaryKey,worldframe::Visual,255));
+ auto nextFrame=boundaryKey;++nextFrame.frame;
+ assert(!producer.reusable(nextFrame,worldframe::Resources,255));
+ auto reconnected=boundaryKey;++reconnected.generationHigh;
+ assert(!producer.reusable(reconnected,worldframe::Resources,255));
+ int captures=1;
+ for(tick=255;tick<630;tick+=25){
+  boundaryKey.tick=tick;
+  if(producer.reusable(boundaryKey,worldframe::Resources,tick))continue;
+  assert(producer.capture(boundaryKey,worldframe::Resources,{},read,clock,current));++captures;
+ }
+ assert(captures==4);
+ boundaryKey.tick=tick;
  assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,[]{return false;}));
  assert(producer.status==worldframe::DisplayCapture::Status::Cancelled);
+ assert(!producer.reusable(boundaryKey,worldframe::Resources,tick));
  memory.put(0xA83D4C,House+0x10000);
  assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,current));
  assert(producer.status==worldframe::DisplayCapture::Status::InvalidWorld);
@@ -102,7 +120,7 @@ int main(){
  auto slow=[&](uint32_t at,void*out,size_t n){tick+=130;return read(at,out,n);};
  assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},slow,clock,current));
  assert(producer.status==worldframe::DisplayCapture::Status::Budget);
- std::puts("PASS independent display capture provenance, profile coverage, cancellation, world change and time budget");
+ std::puts("PASS independent display capture provenance, paused reuse (4/16 captures), profile coverage, cancellation, world change and time budget");
  std::printf("PASS display/control separation: game-thread %u reads/%u bytes/%zu pages vs full %u reads/%u bytes/%zu pages; Host recovered actor and Type without mutating command source\n",
    shallowCalls,shallowBytes,shallowPages,
    full.counters.calls,full.counters.bytes,full.pages.size());
