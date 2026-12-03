@@ -122,6 +122,14 @@ static bool waitForBoarding(const loading::Infantry&passenger,const loading::Veh
  return (pickup&&!loading::pickupNearby(passenger.x,passenger.y,vehicle.x,vehicle.y))||
   loading::moving(loadingObservation(vehicle.object));
 }
+static void tracePickup(const loading::Reservation&r,loading::PickupTrace stage,uint32_t key,unsigned error=0){
+ gateway::Receipt receipt{};
+ receipt.serial=missionObserver.allocateSerial();receipt.match=match;receipt.unit=r.vehicleID;receipt.target=key;
+ receipt.queuedAt=uint32_t(snap.frame);receipt.observedAt=error;receipt.owner=taskarbiter::Owner::AutoLoad;
+ recordReceipt(receipt);
+ auto&entry=snap.recentReceipts[(snap.receiptWrite-1)%RecentReceiptCapacity];
+ entry.flags=uint8_t(stage);entry.phase=r.rallyAttempts;entry.failure=r.stationaryPickup?1:0;
+}
 struct PickupWalk {
  uint32_t actor,method=0;int fromX,fromY,speed=0;
  PickupWalk(uint32_t p,int x,int y):actor(p),fromX(x),fromY(y){
@@ -167,17 +175,39 @@ static void planPickupRallies(uint32_t house,const loading::Vehicle*vehicles,int
  }
 }
 static bool startPickupRally(uint32_t house,loading::Reservation&r,const loading::ReservationView&view,DWORD now){
- const uint32_t key=r.meeting;
- const uint32_t cell=PickupWalk(r.vehicle,view.vehicleX,view.vehicleY)(int(key%1000),int(key/1000));
- const bool sent=cell&&pickupMove(house,r.vehicleID,r.vehicle,r.vehicleManual,key);
- // The budget and start time apply to the carrier and its whole group,
- // including passengers visited in later frames or later in the ledger.
- for(const auto&row:loadLedger.targetRows(r.vehicleID)){auto&job=loadLedger.records[row.row];
-  if(job.meeting!=key||job.vehicleID!=r.vehicleID)continue;
-  if(sent){job.meetingAddress=cell;job.meetingAt=now;}
-  else if(!cell)job.meeting=0;
-  else job.retryAfterAt=now+loading::RetryBackoffMs;
+ const auto rows=loadLedger.targetRows(r.vehicleID);
+ const auto samePickup=[&](const loading::Reservation&job){
+  return job.pickup&&job.lastSent<0&&job.vehicle==r.vehicle&&job.vehicleManual==r.vehicleManual;
+ };
+ const PickupWalk walk(r.vehicle,view.vehicleX,view.vehicleY);
+ uint32_t key=r.meeting,cell=key?walk(int(key%1000),int(key/1000)):0;
+ if(!cell){
+  // A missing or newly blocked cell does not discard the original pairing.
+  // Recompute only this carrier's rally from the retained passenger group.
+  int x[loading::MaxInfantry],y[loading::MaxInfantry],count=0;
+  for(const auto&row:rows){const auto&job=loadLedger.records[row.row];
+   if(samePickup(job)&&manualVersions.get(job.id)==job.manualToken){x[count]=job.x;y[count++]=job.y;}
+  }
+  const loading::PickupOccupancy occupied(loadLedger.records,loadLedger.count,true);
+  key=loading::meetingCell(view.vehicleX,view.vehicleY,x,y,count,loading::moving(view.transport),[&](int tx,int ty){
+   const uint32_t candidate=uint32_t(ty*1000+tx),address=readMapCell(tx,ty);
+   if(!address||candidate==r.meeting||occupied.occupied(candidate,address))return false;
+   return (cell=walk(tx,ty))!=0;
+  },r.stationaryPickup);
  }
+ const bool sent=cell&&pickupMove(house,r.vehicleID,r.vehicle,r.vehicleManual,key);
+ const bool reportDeferred=cell&&!sent&&!r.rallyDeferredReported;
+ // Deduplicate carrier retries across every passenger waiting for this Move.
+ for(const auto&row:rows){auto&job=loadLedger.records[row.row];
+  if(!samePickup(job))continue;
+  job.rallyDeferredReported=cell&&!sent;
+  if(sent||!cell)++job.rallyAttempts;
+  if(sent){job.meeting=key;job.meetingAddress=cell;job.meetingAt=now;}
+  else job.retryAfterAt=now+(cell?loading::RetryBackoffMs:loading::RetryIntervalMs);
+ }
+ if(sent)tracePickup(r,loading::PickupTrace::MoveQueued,key);
+ else if(!cell)tracePickup(r,loading::PickupTrace::NoCell,r.meeting);
+ else if(reportDeferred)tracePickup(r,loading::PickupTrace::MoveDeferred,key,unsigned(snap.lastSubmitError));
  return sent;
 }
 static bool pickupApproach(uint32_t house,loading::Reservation&r,DWORD now){
@@ -654,24 +684,25 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
     }
     complete=false;++i;continue;
    }
-   if(r.meeting&&r.lastSent<0&&!incoming){
-    if(!r.meetingAddress&&!loading::freeToBoardPickup(r,view)){
-     if(candidateOnly){complete=false;++i;continue;}
-     if(startPickupRally(house,r,view,now)){--budget;++i;continue;}
-     if(r.meeting){++i;continue;}
-    }
+   if(r.pickup&&r.lastSent<0&&!incoming){
     const bool approaching=r.meetingAddress&&pickupVehicleApproaching(r,view,now);
-    if(approaching||(r.meetingAddress&&!loading::freeToBoardPickup(r,view))){
+    const bool canBoardNow=loading::freeToBoardPickup(r,view);
+    if(!approaching&&!canBoardNow&&r.rallyAttempts<loading::PickupRallyAttempts){
+     if(candidateOnly){complete=false;++i;continue;}
+     if(startPickupRally(house,r,view,now))--budget;
+     ++i;continue;
+    }
+    if(approaching){
      if(candidateOnly){complete=false;++i;continue;}
      if(!r.stationaryPickup&&!r.approachAttempted&&pickupApproach(house,r,now)){
       --budget;r.retryAfterAt=now+loading::FirstRetryMs;++i;continue;
      }
-     if(approaching){++i;continue;}
+     ++i;continue;
     }
-   }
-   if(r.stationaryPickup&&r.lastSent<0&&!incoming&&!loading::freeToBoardPickup(r,view)){
-    if(!r.meeting){finishLoadingReservation(r,match,frame,false);++snap.loadUnassigned;loadLedger.erase(i);continue;}
-    ++i;continue;
+    if(r.stationaryPickup&&!canBoardNow){
+     tracePickup(r,loading::PickupTrace::NoStart,r.meeting);
+     finishLoadingReservation(r,match,frame,false);++snap.loadUnassigned;loadLedger.erase(i);continue;
+    }
    }
    if(candidateOnly){
     candidateProbed=true;

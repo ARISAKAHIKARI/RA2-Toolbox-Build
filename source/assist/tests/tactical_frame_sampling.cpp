@@ -230,6 +230,7 @@ static bool submitProvenMission(uint32_t house,uint32_t id,int mission,uint32_t 
  pickupMoves.emplace_back(id,cell);return true;
 }
 static void cancelUnloadPassenger(uint32_t){}
+static void tracePickup(const loading::Reservation&,loading::PickupTrace,uint32_t,unsigned=0){}
 static loading::Ledger<> loadLedger;
 // This fixture intentionally isolates AutoLoad sampling; cooperative pending
 // capacity is exercised separately against source-extracted production code.
@@ -627,6 +628,49 @@ static void testPickup(){
  check(!loadVehicleOnly&&std::none_of(loadLedger.records,loadLedger.records+loadLedger.count,[](const auto&r){return r.pickup;}),
        "vehicle-only switch leaked into the mixed-selection path");
  std::puts("PASS grouped pickup, ordinary overflow, vehicles-only rendezvous, independent switches, arrival and manual takeover");
+}
+static void testPickupStartRecovery(){
+ const auto carrierMoves=[](){
+  return std::count_if(pickupMoves.begin(),pickupMoves.end(),[](const auto&order){return order.first==10;});
+ };
+ for(bool paired:{false,true}){
+  const auto f=setupPickup(paired);
+  vectorAt(0xA8ECB8,0x820000,paired?std::vector<uint32_t>{f.carrier,f.first}:std::vector<uint32_t>{f.carrier});
+  // The selected pair and seats are readable before the map exposes any cell.
+  set<uint32_t>(0x87F7E8+316,0);seal();
+  const auto mode=paired?AutoBoardPickupSelected:AutoBoardPickupVehiclesOnly;
+  check(autoLoad(lastHouse,false,false,mode)==2&&loadLedger.count==1&&!loadLedger.records[0].meeting,
+        "pickup requests can arrive before the map publishes a usable rally");
+  pickupTime();
+  check(loadLedger.count==1&&pickupMoves.empty()&&boardingOrders.empty(),
+        "failed rally planning must preserve the request until a cell becomes available");
+  set<uint32_t>(0x87F7E8+316,PickupMapCells);pickupTime(loading::RetryIntervalMs);
+  check(carrierMoves()==1&&boardingOrders.empty(),"recovered map cells should start the original request");
+  pickupTime(loading::PickupStartMs-17); // advance() adds the synthetic 16ms frame.
+  check(carrierMoves()==1&&boardingOrders.empty(),"a queued Move gets time to execute before retrying");
+  pickupTime();
+  check(carrierMoves()==2&&boardingOrders.empty(),"one accepted but unobserved Move must not strand the carrier");
+  set<int>(f.carrier+0xAC,2);set<uint32_t>(f.carrier+0x5A4,loadLedger.records[0].meetingAddress);
+  pickupTime(loading::PickupStartMs);
+  check(carrierMoves()==2&&boardingOrders.empty(),"an observed rally Move must never be duplicated");
+  arrived(loadLedger.records[0]);pickupTime();
+  check(boardingOrders==decltype(boardingOrders){{20,10}},"recovered rally must still hand off to native Enter");
+ }
+ const auto f=setupPickup(false);
+ vectorAt(0xA8ECB8,0x820000,{f.carrier});seal();
+ check(autoLoad(lastHouse,false,false,AutoBoardPickupVehiclesOnly)==2&&loadLedger.records[0].meeting,
+       "first cell check should produce a rally");
+ const auto firstCell=loadLedger.records[0].meeting;
+ set<uint32_t>(PickupMapCells+uint32_t(firstCell/1000*512+firstCell%1000)*4,0);
+ pickupTime();
+ check(carrierMoves()==1&&pickupMoves.front().second!=firstCell&&boardingOrders.empty(),
+       "blocked original cell should be replaced before sending the vehicle Move");
+ pickupTime(loading::PickupStartMs);pickupTime(loading::PickupStartMs);
+ check(carrierMoves()==3,"a non-starting vehicle receives bounded retries");
+ pickupTime(loading::PickupStartMs);pickupTime(loading::PickupStartMs);
+ check(carrierMoves()==3&&boardingOrders.empty()&&!loadLedger.count,
+       "vehicle-only pickup must finish without ordering the unselected infantry when the carrier never starts");
+ std::puts("PASS carrier first Move recovery, alternate rally, observed Move dedupe and bounded retry");
 }
 static void testBoardingLedgerUnknown(){
  setupLoad(0);const uint32_t passenger=get<uint32_t>(0x820000),carrier=get<uint32_t>(0x800000),passengerID=get<uint32_t>(passenger+0x10),carrierID=get<uint32_t>(carrier+0x10);
@@ -1305,5 +1349,5 @@ static void testDefenseIndex(){
  std::puts("PASS harvester-defense shared refinery/radio index, missing retention and frame identity");
 }
 #ifndef TACTICAL_FRAME_NO_MAIN
-int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
+int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testPickupStartRecovery();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
 #endif

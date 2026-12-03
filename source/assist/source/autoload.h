@@ -9,6 +9,8 @@ namespace assist { namespace loading {
 constexpr int MaxInfantry=1024, MaxVehicles=256, GraceFrames=90;
 constexpr uint32_t FirstRetryMs=133,RetryIntervalMs=500,NoProgressMs=2000,RetryBackoffMs=100;
 constexpr uint32_t PickupWindowMs=12000,StationaryPickupWindowMs=30000,PickupStartMs=750;
+constexpr uint8_t PickupRallyAttempts=3;
+enum class PickupTrace : uint8_t { NoCell=0x90, MoveDeferred, MoveQueued, NoStart };
 constexpr uint32_t BoardingStallMs=12000;
 constexpr int RetryInspectBudget=64,CandidateInspectBudget=4;
 inline int retryInspectCount(int count,bool candidateOnly){return std::min(count,candidateOnly?CandidateInspectBudget:RetryInspectBudget);}
@@ -141,7 +143,8 @@ inline bool idleForPickup(const Observation&state){
  return (state.mission==0||state.mission==5)&&state.queued<0&&!state.target&&!state.destination;
 }
 struct Reservation {uint32_t object,id,vehicle,vehicleID;int slots,frame;int lastSent=-1,x=0,y=0,progress=0,lastAttempt=-1,attempts=0;Observation initial{};bool enterObserved=false;int kind=1;uint32_t ticket=0,queuedAt=0,manualToken=0,lastSentAt=0,progressAt=0,retryAfterAt=0;
- bool pickup=false,stationaryPickup=false,approachAttempted=false;
+ bool pickup=false,stationaryPickup=false,approachAttempted=false,rallyDeferredReported=false;
+ uint8_t rallyAttempts=0;
  uint32_t pickupAt=0,vehicleManual=0,meeting=0,meetingAddress=0,meetingAt=0,approachAddress=0;
 };
 // A frozen planning-pass index of reservation rows by carrier. Preserve
@@ -235,7 +238,7 @@ ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,
  field(source,0xAC,view.mission.mission);field(source,0xB4,view.mission.queued);
  field(source,0x2B4,view.mission.target);field(source,0x5A4,view.mission.destination);
  field(source,0x9C,view.x);field(source,0xA0,view.y);
- if(r.meeting||r.stationaryPickup){
+ if(r.pickup||r.meeting||r.stationaryPickup){
   field(transport,0x9C,view.vehicleX);field(transport,0xA0,view.vehicleY);
   field(transport,0xAC,view.transport.mission);field(transport,0xB4,view.transport.queued);
  }

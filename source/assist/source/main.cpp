@@ -1320,7 +1320,8 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
   return;
  }
  if(userCommand(command)&&(!queuedIntent||!queuedIntent->awaitingSample))critical(L"command-submit command="+std::to_wstring(command)+L" match="+std::to_wstring(commandMatch())+
-  L" request="+std::to_wstring(shared->request+1)+L" source="+(fromQueue?std::wstring(L"queue"):std::wstring(L"input")));
+  L" request="+std::to_wstring(shared->request+1)+L" source="+(fromQueue?std::wstring(L"queue"):std::wstring(L"input"))+
+  (command==AutoBoard?L" pickupOptions="+std::to_wstring(arg):std::wstring{}));
  else diag(L"send command="+std::to_wstring(command)+L" match="+std::to_wstring(snap.match)+L" req="+std::to_wstring(shared->request+1));
  if(command==OpenTech){int requested=0;
   for(int i=0;i<MaxTypes;++i){shared->techAllowed[i]=i<snap.typeCount&&techAllowed(snap.types[i]);requested+=shared->techAllowed[i]!=0;}
@@ -2067,6 +2068,12 @@ static void logCommandReceipts(const Snapshot& s){
  for(uint32_t j=0;j<available;++j){
   const auto& e=s.recentReceipts[(lastReceiptWrite+j)%RecentReceiptCapacity];
   if(!e.serial||e.match!=s.match)continue;
+  if(e.owner==uint8_t(taskarbiter::Owner::AutoLoad)&&e.flags>=uint8_t(loading::PickupTrace::NoCell)&&e.flags<=uint8_t(loading::PickupTrace::NoStart)){
+   static constexpr const wchar_t* stages[]={L"no-rally-cell",L"move-deferred",L"move-queued",L"rally-abandoned"};
+   critical(L"autoload-pickup frame="+std::to_wstring(e.queuedAt)+L" vehicle="+std::to_wstring(e.unit)+
+    L" mode="+(e.failure?L"vehicle-only":L"paired")+L" stage="+stages[e.flags-uint8_t(loading::PickupTrace::NoCell)]+
+    L" cell="+std::to_wstring(e.target)+L" attempt="+std::to_wstring(e.phase)+L" submitError="+std::to_wstring(e.observedAt));continue;
+  }
   if(e.flags>=0x60&&e.flags<=0x6f){
    const wchar_t* stage=L"unknown";
    switch(e.flags){case 0x60:stage=L"registered";break;case 0x61:stage=L"manual-pause";break;
@@ -2953,7 +2960,7 @@ static void result(){if(!shared)return;uint32_t a=shared->ack;if(a==ack)return;M
  else if(c==StickyGuard)notify(eventdelivery::isMultiplayer(snap.session)?L"Sticky 同步请求已入队："+std::to_wstring(n)+L" 个单位；联机退出尚未实现。":L"已切换 Sticky 驻守："+std::to_wstring(n)+L" 个单位；手动下令解除。");
  else if(selectedmode::index(c)>=0)notify(n?std::wstring(selectedmode::label(selectedmode::index(c)))+L"请求已入队："+std::to_wstring(n)+L" 个单位；实际执行以游戏为准。":L"没有可下令的己方地面单位。");
  else if(c==CancelAdvanced)notify(L"已取消所选单位的自动任务。");
- else if(c==AutoBoard){if(!snap.loadUnits)notify(L"请先框选要装车的步兵或载具。");else if(!snap.loadVehicles)notify(L"所选或附近没有可用的己方运输车辆。");else notify(L"装车指令已提交 "+std::to_wstring(n)+L" 个；已在途中 "+std::to_wstring(snap.loadWaiting)+L" 个；未分配 "+std::to_wstring(snap.loadUnassigned)+L" 个。"+(r==2?L"已自动排队，无需重复按键。":L""));}
+ else if(c==AutoBoard){if(!snap.loadUnits)notify(L"请先框选要装车的步兵或载具。");else if(!snap.loadVehicles)notify(L"所选或附近没有可用的己方运输车辆。");else notify(L"登车指令已提交 "+std::to_wstring(n)+L" 个，等待会合或登车 "+std::to_wstring(snap.loadWaiting)+L" 个，未分配 "+std::to_wstring(snap.loadUnassigned)+L" 个。"+(r==2?L"已自动排队，无需重复按键。":L""));}
  else notify(n?L"已选择 / 定位 "+std::to_wstring(n)+L" 个单位。":L"没有符合条件的己方单位。");
 }
 static void serviceCommandQueue(DWORD now){
