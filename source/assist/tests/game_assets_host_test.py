@@ -36,8 +36,13 @@ static int fileReads=0,rawReads=0;
 static std::vector<uint8_t> memory(0x1000000);
 static DWORD clockValue=1000,pid=1;static bool imagePathAvailable=true;static uint32_t commandMatch(){return 1;}
 namespace external {struct ReadSession {
+ uint32_t missingField=0;
+ bool complete=true;
  bool imagePath(wchar_t*p,DWORD*n){if(!imagePathAvailable)return false;std::wcscpy(p,L"C:\\Game\\gamemd.exe");*n=std::wcslen(p);return true;}
- bool readFresh(uint32_t p,void*out,size_t n){++rawReads;if(uint64_t(p)+n>memory.size())return false;memcpy(out,memory.data()+p,n);return true;}
+ bool readFresh(uint32_t p,void*out,size_t n){++rawReads;if((missingField&&p==missingField)||uint64_t(p)+n>memory.size()){complete=false;return false;}memcpy(out,memory.data()+p,n);return true;}
+ template<class Work>bool isolatedVisual(Work work){
+  const bool prior=complete;complete=true;const bool ok=work()&&complete;complete=prior;return ok;
+ }
 };}
 static external::ReadSession externalReader;
 struct OpenFile {const std::vector<uint8_t>*data;size_t pos;};
@@ -525,6 +530,24 @@ int main(int argc,char**argv){
  word(memory,0xB054D4,bulletItems);word(memory,0xB054E0,1);word(memory,bulletItems,bulletScheme);word(memory,bulletScheme+0x30C,bulletDrawer);word(memory,bulletDrawer,0x7ED0A4);word(memory,bulletDrawer+0x188,bulletPalette);
  for(int i=1;i<256;++i){memory[bulletPalette+i*3]=uint8_t(i);memory[bulletScheme+4+i*3]=uint8_t(i);}
  word(memory,0xB2FB58,32);for(int page=0;page<32;++page)std::fill(memory.begin()+0xB41178+page*256,memory.begin()+0xB41178+(page+1)*256,uint8_t(page+40));clockValue+=1001;gameassets::update();
+ // A missing optional slot must not poison the verified preview body.
+ {
+  constexpr uint32_t actor=0x726000,actorType=0x729000;
+  word(memory,actor,0x7F5C70);word(memory,actor+0x10,901);word(memory,actor+0x6C4,actorType);word(memory,actor+0x21C,house);
+  memcpy(memory.data()+actorType+0x24,"P0TEST",7);
+  word(memory,actorType+0xB0,bulletVxl);word(memory,actorType+0xB4,bulletHva);
+  external::ReadSession previewReader;
+  external::cameraassets::Context previewAssets(previewReader);previewAssets.identity(pid,19);
+  external::cameraassets::Context<external::ReadSession>::ActorArt body;
+  previewReader.missingField=actorType+0xB8;previewReader.complete=true;
+  assert(previewAssets.capturePreviewActor(actor,actorType,901,body)&&body.voxel&&body.previewPartial&&previewReader.complete);
+  assert(body.model.faces.size()==6);
+  assert(!previewAssets.captureActor(actor,actorType,901,body)&&!previewReader.complete);
+  previewReader.missingField=actorType+0xB0;previewReader.complete=true;
+  assert(!previewAssets.capturePreviewActor(actor,actorType,901,body)&&!previewReader.complete);
+  previewReader.missingField=0;previewReader.complete=true;
+  assert(previewAssets.capturePreviewActor(actor,actorType,901,body)&&!body.previewPartial&&previewReader.complete);
+ }
  for(auto velocity:std::vector<std::array<double,3>>{{1,0,0},{1,2,3},{-2,1,-3}}){memcpy(memory.data()+shot+0xE8,velocity.data(),24);assert(external::projectiles::capture(gameassets::context.read,shot,projectile));
   assert(gameassets::captureProjectile(shot,shotType,9001,art)&&art.voxel&&art.model.faces.size()==6&&!art.shadow);
   auto nativeLight=external::voxel::nativeVoxelLight(external::visual::radians(projectile.pose.body),external::visual::radians(projectile.pose.turret));

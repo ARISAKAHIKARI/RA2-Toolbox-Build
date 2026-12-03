@@ -2525,6 +2525,7 @@ static void tick(){
  const bool nativeCatalogue=!worldFrameCommandWorker.enabled()&&
   sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);
  const bool graphCatalogueDue=catalogueDue&&!nativeCatalogue;
+ const auto areaPlan=!nativeCatalogue&&moOrdersNeedWorldSample()?moAreaCellPlan():worldframe::AreaCellPlan{};
  if(nativeCatalogue&&catalogueDue){
   static worldframe::Snapshot catalogue;
   const auto catalogueKey=samplingKey(worldSample,house);
@@ -2545,7 +2546,8 @@ static void tick(){
  worldDemand|=hostDemand;
  if(sh->dodgeEnabled||dodgeCount)worldDemand|=worldframe::Bullets|worldframe::Combat;
  if(sh->missileEnabled||missileHoldCount||sh->minerDefenseEnabled||minerDefensePending()||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||(sh->flags&(AdvancedInput|MagnetronInput|AircraftSpread|AdvancedEnter|AntiTheft))||nativeCount||runtimeCoopPending||unloadCount||queuedUnload.count)worldDemand|=worldframe::Combat;
- if(capturepolicy::passengerGraphNeeded(sh->flags,sh->externalDisplay!=0)||sh->bombBoardEnabled||loadLedger.count||loadCalculationPending||unloadCount||queuedUnload.count||cooperativeEffectCount)worldDemand|=worldframe::Passengers;
+ const int pendingCommand=sh->request!=sh->ack?sh->command:None;
+ if(capturepolicy::passengerGraphNeeded(sh->flags,sh->externalDisplay!=0,pendingCommand)||sh->bombBoardEnabled||loadLedger.count||loadCalculationPending||unloadCount||queuedUnload.count||cooperativeEffectCount)worldDemand|=worldframe::Passengers;
  if((sh->flags&AutoOreReturn)||oreHarvestNeedsWork()||sh->minerDefenseEnabled||minerDefensePending())worldDemand|=worldframe::Ore;
  // The full display graph belongs to the separate Host VisualCache. The
  // game thread may publish a small scene boundary only if ALL Host readers
@@ -2554,8 +2556,7 @@ static void tick(){
  // Scene refresh is native camera/composition work, not a world graph consumer.
  // Bomb boarding, formation and direct aircraft gestures use current native
  // objects. They still participate in command-index and frame scheduling.
- // A live area discovery needs a graph. Patrol/queued input runs from the
- // saved selection, current roster and bounded local reads.
+ // Area discovery uses the native roster or requests its saved cell plan.
  // Input-lock and trigger-view maintenance read their own live local
  // state. They still wake the dispatcher, but do not consume CaptureGraph.
  // The native placement preview/completion reads only the current offer,
@@ -2567,7 +2568,7 @@ static void tick(){
  const uint32_t graphJobs=
   capturepolicy::graphBlock((sh->runtimeTracking&~uint32_t(AdvancedInput|MagnetronInput|AutoOreReturn))!=0,capturepolicy::TrackingGraph)|
   capturepolicy::graphBlock(sh->plannerTracking!=0,capturepolicy::HostPlanner)|
-  capturepolicy::graphBlock(moOrdersNeedWorldSample(),capturepolicy::AreaDiscovery)|
+  capturepolicy::graphBlock(areaPlan.revision!=0,capturepolicy::AreaDiscovery)|
   capturepolicy::graphBlock(directSellPending(),capturepolicy::DirectSell)|
   capturepolicy::graphBlock(privateOutPending()||sh->privateOutMode,capturepolicy::PrivateQueue)|
   capturepolicy::graphBlock(techPending||techDataPending()||snap.techOpen,capturepolicy::TechState);
@@ -2628,7 +2629,7 @@ static void tick(){
  else if(!idleWithoutGraph&&(sharedWorldWanted||frameDue||inputEdgeWork||cmd||resultsDue||fastDue||newMatch||hostFrameCaptureWanted(now))){
   // Reuse the ABI's existing reserved 32-bit word; never read it for control.
   sh->reservedAssist91Tail=directGraphBlockers;
-  FEATURE_MEASURE(WorldCapture, captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,false));
+  FEATURE_MEASURE(WorldCapture, captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,false,areaPlan));
  }
  if(!nativeCatalogue&&(worldFrame.catalogue.attempted||worldFrameCandidate.catalogue.attempted)){
   ObservationReadScope sample;

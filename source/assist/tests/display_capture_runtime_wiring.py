@@ -81,7 +81,9 @@ assert "stickyCount" not in graph_jobs and "burstCount" not in graph_jobs
 assert "const bool noGraphJobs=graphJobs==0;" in bridge
 assert "sh->reservedAssist91Tail=directGraphBlockers;" in bridge
 assert "scrollRefreshHz" not in graph_jobs and "scrollRefreshActive" not in graph_jobs
-assert "moOrdersNeedWorldSample()" in graph_jobs
+assert "!nativeCatalogue&&moOrdersNeedWorldSample()?moAreaCellPlan()" in bridge
+assert "graphBlock(areaPlan.revision!=0,capturepolicy::AreaDiscovery)" in graph_jobs
+assert "captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,false,areaPlan)" in bridge
 assert "loadCalculationPending" not in graph_jobs and "ownground::job.pending" not in graph_jobs
 no_command_work=bridge.split("const bool noCommandWork=",1)[1].split(";",1)[0]
 assert all(job in no_command_work for job in ("!inputEdgeWork","!loadCalculationPending","!ownground::job.pending","!moOrdersPending()"))
@@ -107,12 +109,14 @@ assert "if(boundaryOnly)requests.clear(); // Do not even EVALUATE Server::reques
 assert "else assist::capturepolicy::prepareRequestedPages(false,key.tick," in runtime
 assert "worldFrameServer.requests(),runtimeWorldDemands,runtimeDemandLeases,requests," in runtime
 assert "&worldFrameCaptureScratch.warmSortScratch)" in runtime
-assert "if(!boundaryOnly){runtimeWorldDemands.clear();runtimeDemandBits.fill(0);}" in runtime
+assert "runtimeWorldDemands.clear();runtimeDemandBits.fill(0);\n worldFrameCapturedDemand=graphDemand;" in runtime
 assert "if(boundaryOnly){" in runtime
 assert runtime.index("if(boundaryOnly){") < runtime.index("worldframe::CaptureGraph<Live>capture(")
 assert "sh->worldSamplePages=0;sh->worldSampleReads=0;sh->worldSampleBytes=0;" in runtime
 reuse=runtime.split("const bool reuseSync=",1)[1].split(";",1)[0]
-for condition in ("!asyncCommand","worldFrameReady","haveCaptureAttempt","lastCaptureAttempt.sameFrame(key)","!(worldFrameBoundaryOnly&&!boundaryOnly)"):
+for condition in ("!asyncCommand","worldFrameReady","haveCaptureAttempt","lastCaptureAttempt.sameFrame(key)",
+                  "boundaryOnly||(!worldFrameBoundaryOnly","!syncCoverageMissing",
+                  "!area.revision||worldFrame.areaRevision==area.revision"):
     assert condition in reuse
 assert "worldFrameServer.observe(key,boundaryOnly||reuseSync);" in runtime
 assert "if(reuseSync||(asyncCommand&&reuseAsync))" in runtime
@@ -139,7 +143,7 @@ assert "observedFrame!=externalData->frame" in passenger
 assert "source->key.tick!=externalData->sampledTick" in passenger
 
 assert "worldClient_->visual(frame,worldDemand_" in reader
-assert "if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisual(worldDemands_,!worldComplete_,worldFrame_)" in reader
+assert "if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisualExact(worldDemands_,worldMissingPages_,worldFrame_)" in reader
 assert "VisualCache visuals_" in transport
 assert "Token visual(" in transport
 assert "WORLD_FRAME_TEST_VISUAL_CACHE" not in reader
@@ -162,7 +166,7 @@ epoch_reset=sampler.split("void worldEpoch(uint32_t epoch){if(epoch!=sharedMatch
 # Check all catalogue fields inside the actual identity-change branch.
 assert "catalogueDependencies_.clear();catalogueReady_=false;catalogueHash_=0;catalogueAt_=0;state_.typeCount=0;" in epoch_reset
 assert "house_=house;catalogueReady_=false;catalogueHash_=0;state_.typeCount=0;" in sampler
-catalogue_refresh=sampler.split("if(catalogueDependencies_.capture(read_,stamp))",1)[1].split("state_.status=1;",1)[0]
+catalogue_refresh=sampler.split("if(isolated(read_,[&]{return catalogueDependencies_.capture(read_,stamp);},0))",1)[1].split("state_.status=1;",1)[0]
 assert catalogue_refresh.count("types();")==1
 assert "types();" not in catalogue_refresh.split("}else{",1)[1]
 assert "catalogueReady_=false;" in catalogue_refresh.split("}else{",1)[1]
@@ -178,7 +182,7 @@ assert "state_.types" not in projection[:publish_at]
 assert "if(!tracked(namePointer,t.name,sizeof t.name))return false;" in projection
 assert "!tracked(p+0x610,&t.cost,sizeof t.cost))return false;" in projection
 assert projection.index("state_.typeCount=int(rows.size());return true;")>publish_at
-assert "catalogueReady_=types();\n     if(catalogueReady_){sceneFrame_=-1;catalogueHash_=stamp.hash;}" in sampler
+assert "catalogueReady_=isolated(read_,[&]{return types();},0);\n     if(catalogueReady_){sceneFrame_=-1;catalogueHash_=stamp.hash;}" in sampler
 print("PASS UI catalogue commits only after complete projection")
 
 assert "return catalogueDependencies_.captureProjection(read_,[&](auto tracked){" in projection

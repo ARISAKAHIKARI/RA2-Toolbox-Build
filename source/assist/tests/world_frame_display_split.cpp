@@ -7,7 +7,76 @@
 #include <cstdio>
 #include "../../shared/source/world_frame_visual.h"
 #include "../../shared/source/world_frame_display_capture.h"
+
+static void plannedCrates(){
+ using namespace fixture;
+ constexpr uint32_t cell=0x740100,expiredCell=0x741100,overlayType=0x742100;
+ constexpr uint32_t record=0x87F7E8+344,height=0x89E7C0;
+ constexpr uint32_t overlayItems=0x743000;
+ constexpr int overlayIndex=1024;
+ constexpr uint32_t request=worldframe::HostVisualBase|worldframe::HostVisualCrates;
+ Memory memory;
+ setup(memory);
+ auto k=key();
+ k.cellCount=512*512;
+ memory.put(0x87F928,k.cellCount);
+ memory.put(record,40);
+ memory.put(record+8,100);
+ memory.put(record+12,int16_t(40));
+ memory.put(record+14,int16_t(40));
+ memory.put(Cells+(40*512+40)*4,cell);
+ memory.put(record+16,0);
+ memory.put(record+24,25);
+ memory.put(record+28,int16_t(22));
+ memory.put(record+30,int16_t(44));
+ memory.put(Cells+(44*512+22)*4,expiredCell);
+ memory.vector(0xA83D80,overlayItems,{});
+ memory.put(0xA83D88,overlayIndex+1);
+ memory.put(0xA83D90,overlayIndex+1);
+ memory.put(overlayItems+overlayIndex*4,overlayType);
+ memory.put(overlayType+0x2AA,uint8_t(1));
+ memory.put(cell+0x44,overlayIndex);
+ memory.put(cell+0x11B,int8_t(2));
+ memory.put(cell+0x11C,uint8_t(1));
+ memory.put(cell+0x11E,uint8_t(4));
+ memory.put(height,120);
+ memory.put(0x89E770,uint8_t(7));
+ memory.put(0x89E740,0.25);
+ memory.put(0x81C900,1.0);
+ memory.put(0x81C900+24,64.0);
+ Read live{&memory};
+ auto verify=[&](const worldframe::Snapshot& observation){
+  int count=0;
+  const auto read=[&](uint32_t at,void*out,size_t n){
+   const bool ok=observation.read(at,out,n);assert(ok);return ok;
+  };
+  external::crates::visit(read,observation.key.frame,[&](int x,int y,int z,int preview){
+   assert(x==40&&y==40&&z==272&&preview==4);++count;
+  });
+  assert(count==1);
+  assert(!observation.find(expiredCell&~4095u));
+  assert(!observation.find((Cells+(44*512+22)*4)&~4095u));
+  assert(!observation.find(overlayItems));
+ };
+ worldframe::DisplayCapture worker;
+ const auto clock=[] {return 104u;};
+ const auto current=[] {return true;};
+ const auto* base=worker.capture(k,worldframe::Base,{},live,clock,current);
+ assert(base&&!base->find(height&~4095u)&&!worldframe::displayGraphCovers(base->key,request));
+ const auto* crates=worker.capture(k,worldframe::canonicalHostDemand(request),{},live,clock,current);
+ assert(crates&&worldframe::displayGraphCovers(crates->key,request));
+ verify(*crates);
+ auto boundary=std::make_shared<worldframe::Snapshot>();
+ k.demand=worldframe::BoundaryOnlyKeyBit;
+ boundary->resetBoundary(k);assert(boundary->seal());
+ worldframe::VisualCache host;
+ const auto fallback=host.acquire(boundary,request,104,live);
+ assert(fallback&&fallback->controlSource==boundary);
+ verify(*fallback);
+ std::puts("PASS first display graph contains active crate, overlay type, height and ramp; expired crate cell remains unobserved");
+}
 int main(){
+ plannedCrates();
  using namespace fixture;
  Memory memory;setup(memory);Read read{&memory};
  auto shallow=std::make_shared<worldframe::Snapshot>();
@@ -93,8 +162,26 @@ int main(){
  assert(!worldframe::displayGraphCovers(observation->key,worldframe::Visual));
  assert(!worldframe::displayGraphCovers(observation->key,worldframe::Base));
  assert(observation->key.frame==51&&observation->key.tick==230&&observation->read(ActorA+0x6C,&hp,sizeof hp)&&hp==100);
+ const auto originalSerial=observation->key.serial;
+ assert(producer.reusable(boundaryKey,worldframe::Resources,329));
+ assert(observation->key.tick==230&&observation->key.serial==originalSerial);
+ assert(!producer.reusable(boundaryKey,worldframe::Resources,330));
+ assert(!producer.reusable(boundaryKey,worldframe::Visual,255));
+ auto nextFrame=boundaryKey;++nextFrame.frame;
+ assert(!producer.reusable(nextFrame,worldframe::Resources,255));
+ auto reconnected=boundaryKey;++reconnected.generationHigh;
+ assert(!producer.reusable(reconnected,worldframe::Resources,255));
+ int captures=1;
+ for(tick=255;tick<630;tick+=25){
+  boundaryKey.tick=tick;
+  if(producer.reusable(boundaryKey,worldframe::Resources,tick))continue;
+  assert(producer.capture(boundaryKey,worldframe::Resources,{},read,clock,current));++captures;
+ }
+ assert(captures==4);
+ boundaryKey.tick=tick;
  assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,[]{return false;}));
  assert(producer.status==worldframe::DisplayCapture::Status::Cancelled);
+ assert(!producer.reusable(boundaryKey,worldframe::Resources,tick));
  memory.put(0xA83D4C,House+0x10000);
  assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,current));
  assert(producer.status==worldframe::DisplayCapture::Status::InvalidWorld);
@@ -102,7 +189,7 @@ int main(){
  auto slow=[&](uint32_t at,void*out,size_t n){tick+=130;return read(at,out,n);};
  assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},slow,clock,current));
  assert(producer.status==worldframe::DisplayCapture::Status::Budget);
- std::puts("PASS independent display capture provenance, profile coverage, cancellation, world change and time budget");
+ std::puts("PASS independent display capture provenance, paused reuse (4/16 captures), profile coverage, cancellation, world change and time budget");
  std::printf("PASS display/control separation: game-thread %u reads/%u bytes/%zu pages vs full %u reads/%u bytes/%zu pages; Host recovered actor and Type without mutating command source\n",
    shallowCalls,shallowBytes,shallowPages,
    full.counters.calls,full.counters.bytes,full.pages.size());

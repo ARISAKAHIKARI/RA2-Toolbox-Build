@@ -1173,13 +1173,34 @@ void runtime(){
  CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(stale,TechnoList,3));
  CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(worldFrame.key,TechnoList+4,3));
  CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(worldFrame.key,TechnoList,2));
- memory.put(ActorA+0x6C,25);CHECK(captureWorldFrame(read,before,House,clock,worldframe::Combat));CHECK(memory.calls.size()==firstCalls&&worldFrame.key.serial==firstSerial);
+ memory.put(ActorA+0x6C,25);CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));CHECK(memory.calls.size()==firstCalls&&worldFrame.key.serial==firstSerial);
  {SampleReadScope scope;int hp=0;CHECK(scope&&readWorldSample(ActorA+0x6C,&hp,4)&&hp==100&&scope.complete());}
+ CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));
+ CHECK(memory.calls.size()==firstCalls&&worldFrame.key.serial==firstSerial);
+ uint32_t infantryID=0;
+ CHECK(!worldFrame.read(InactiveInfantry+0x10,&infantryID,4));
+ CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base|worldframe::Passengers));
+ CHECK(worldFrame.key.serial>firstSerial&&worldFrame.read(InactiveInfantry+0x10,&infantryID,4)&&infantryID==43);
  constexpr uint32_t extra=0x760100;memory.put(extra,0x12345678u);
+ const auto passengerSerial=worldFrame.key.serial;
  {SampleReadScope scope;uint32_t value=0;CHECK(scope&&!readWorldSample(extra,&value,4)&&!scope.complete());}
  CHECK(!runtimeWorldDemands.empty());
+ CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));
+ CHECK(worldFrame.key.serial>passengerSerial);
+ {SampleReadScope scope;uint32_t value=0;CHECK(scope&&readWorldSample(extra,&value,4)&&value==0x12345678u&&scope.complete());}
  for(int frame:{51,52}){memory.put(0xA8ED84,frame);before=worldlife::capture(read);snap.frame=frame;++clock;CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));SampleReadScope scope;uint32_t value=0;CHECK(scope&&readWorldSample(extra,&value,4)&&value==0x12345678u&&scope.complete());}
- CHECK(memory.requests(extra&~4095u,4096)==2); // Successful reads keep the page subscribed.
+ CHECK(memory.requests(extra&~4095u,4096)==3); // Successful reads keep the page subscribed.
+ constexpr uint32_t unavailable=0x770100;
+ memory.denied.push_back({unavailable,16});
+ {SampleReadScope scope;uint32_t value=0;CHECK(scope&&!readWorldSample(unavailable,&value,4)&&!scope.complete());}
+ CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));
+ const auto recoveryCalls=memory.calls.size();
+ CHECK(worldFrame.observed(unavailable+12,4));
+ {SampleReadScope scope;uint32_t value=0;CHECK(scope&&!readWorldSample(unavailable,&value,4)&&!scope.complete());}
+ {SampleReadScope scope;uint32_t value=0;CHECK(scope&&!readWorldSample(unavailable+12,&value,4)&&!scope.complete());}
+ CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));
+ CHECK(memory.calls.size()==recoveryCalls);
+ memory.denied.pop_back();
  ++snap.frame;{SampleReadScope wrongFrame;CHECK(!wrongFrame&&!wrongFrame.complete());}snap.frame=52;
  // Mutate an independently checked field after capture has begun. The raw
  // pages cannot certify their own frame/world/House binding.
@@ -1256,6 +1277,48 @@ void runtime(){
   memory.beforeRead={};
   retireWorldFrame();
 }
+void runtimeAreaPlan(){
+ using namespace assist;
+ currentPid=GamePid;clock=6000;retireWorldFrame();
+ Memory memory;setup(memory);Read live{&memory};
+ constexpr uint32_t cellA=0x740100,cellB=0x741100,link=0x742100;
+ memory.put(0x87F928,512*512);
+ memory.put(Cells+(40*512+40)*4,cellA);
+ memory.put(Cells+(100*512+100)*4,cellB);
+ memory.put(cellA+0xE4,link);
+ memory.put(link+0x30,ActorA);
+ memory.put(cellB+0xE4,ActorB);
+ const auto before=worldlife::capture(live);
+ snap.frame=before.frame;
+ worldframe::AreaCellPlan area;
+ area.revision=7;area.width=3;area.count=2;area.centers[0]={40,40};area.centers[1]={41,40};
+ CHECK(captureWorldFrame(live,before,House,clock,worldframe::Base));
+ CHECK(!worldFrame.find(cellA&~4095u));
+ CHECK(captureWorldFrame(live,before,House,clock,worldframe::Base,false,area));
+ const uint32_t firstAreaSerial=worldFrame.key.serial;
+ {
+  SampleReadScope scope;
+  CHECK(scope&&areaSampleCovers(7)&&!areaSampleCovers(8));
+  std::vector<uint32_t> found;
+  CHECK(worldframe::visitAreaOccupants(area,readAreaSample,[&](uint32_t p){found.push_back(p);return true;}));
+  CHECK((found==std::vector<uint32_t>{link,ActorA,Passenger}));
+  CHECK(scope.complete()&&runtimeWorldDemands.empty()&&!worldFrame.find(cellB&~4095u));
+ }
+ const auto firstAreaReads=memory.calls.size();
+ CHECK(captureWorldFrame(live,before,House,clock,worldframe::Base,false,area));
+ CHECK(worldFrame.key.serial==firstAreaSerial&&memory.calls.size()==firstAreaReads);
+ area.revision=8;area.count=1;area.centers[0]={100,100};
+ CHECK(captureWorldFrame(live,before,House,clock,worldframe::Base,false,area));
+ {
+  SampleReadScope scope;
+  CHECK(scope&&areaSampleCovers(8)&&!areaSampleCovers(7)&&worldFrame.key.serial>firstAreaSerial);
+  CHECK(!worldFrame.find(cellA&~4095u)&&worldFrame.find(cellB&~4095u));
+  uint32_t found=0;
+  CHECK(worldframe::visitAreaOccupants(area,readAreaSample,[&](uint32_t p){found=p;return false;})&&found==ActorB);
+ }
+ retireWorldFrame();clock=2400;
+ std::puts("PASS Runtime first area capture: cell and non-Techno links, new same-frame region, unchanged region reuse and no generic leases");
+}
 void displayLeaseTransition(){
  // An existing Host reader can change purpose without changing reader ID.
  // Command subscriptions must revoke the display-only marker immediately,
@@ -1294,13 +1357,13 @@ void displayLeaseTransition(){
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
  // Display profiles have independent expiry even with a continuous Base
  // or command subscription. They are never added to native command demand.
- subscriber->subscribe(80,worldframe::Visual|worldframe::HostVisualCombat);
- CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat));
+ subscriber->subscribe(80,worldframe::Visual|worldframe::HostVisualCombat|worldframe::HostVisualCrates);
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::HostVisualCrates));
  subscriber->subscribe(81,worldframe::Passengers);
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::Passengers));
- CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat));
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::HostVisualCrates));
  clock+=200;subscriber->subscribe(80,worldframe::Resources);
- CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::Resources));
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::Resources|worldframe::HostVisualCrates));
  clock+=51;subscriber->subscribe(80,worldframe::Resources);
  CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Resources));
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
@@ -1421,7 +1484,7 @@ void hostBoundaryCommandGuard(){
  currentPid=HostPid;gameMemory=nullptr;
  std::puts("PASS Host first-command guard: display-only source rejected, live fallbacks forbidden, full next publication accepted");
 }
-void platform(){transport();mappingBudgets();mappingFailures();mappingInterleavings();runtime();hostReads();hostIsolation();displayLeaseTransition();hostBoundaryCommandGuard();std::puts("PASS production transport/ProcessReader/Runtime: pinned publication, independent pause observation, required/optional failures, no live fallback, sustained demand, same-frame single capture, independent world/frame/House rejection");}
+void platform(){transport();mappingBudgets();mappingFailures();mappingInterleavings();runtime();runtimeAreaPlan();hostReads();hostIsolation();displayLeaseTransition();hostBoundaryCommandGuard();std::puts("PASS production transport/ProcessReader/Runtime: pinned publication, independent pause observation, required/optional failures, no live fallback, sustained demand, same-frame single capture, independent world/frame/House rejection");}
 #ifdef WORLD_FRAME_PRODUCT_DISPLAY_FIXTURE
 void canonicalDisplayTransport(){
  currentPid=HostPid;clock=3000;Memory memory;setup(memory);gameMemory=&memory;

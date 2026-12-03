@@ -34,6 +34,9 @@ int main(){
  assert(capturepolicy::needsNativeFlagWork(all,false));
  assert(!capturepolicy::passengerGraphNeeded(Capacity|AllTransports,true));
  assert(capturepolicy::passengerGraphNeeded(Capacity,false));
+ assert(capturepolicy::passengerGraphNeeded(0,true,AutoBoard));
+ assert(capturepolicy::passengerGraphNeeded(0,true,SmartUnload));
+ assert(!capturepolicy::passengerGraphNeeded(0,true,SelectType));
  for(uint32_t active:{AutoRepair,EjectAssist,AutoOreReturn,AdvancedInput,UnsafeTech,
                       CrateResults,AntiTheft,CustomCS,BuildAnywhere,NativeAirWaypoints}){
   assert(capturepolicy::needsNativeFlagWork(all|active,true));

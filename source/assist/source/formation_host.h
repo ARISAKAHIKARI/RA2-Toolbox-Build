@@ -72,16 +72,31 @@ static void updateImages(const external::Projection&projection,const nativeviewh
  Request request{pid,commandMatch(),now,projection,geometry,selection,transform};
  lastRequestAt=now;lastRequestRevision=geometry->revision;lastRequestTransform=transform;worker.submit(std::move(request));
 }
-struct Drawing {std::shared_ptr<const Frame> frame;std::shared_ptr<const formation::Preview> geometry;bool active=false;int mouse=0,cameraX=0,cameraY=0,width=0,height=0;std::wstring quickHint;nativeviewhost::Transform transform;};
+struct Drawing {std::shared_ptr<const Frame> frame;std::shared_ptr<const formation::Preview> geometry;bool active=false;int mouse=0,cameraX=0,cameraY=0,width=0,height=0;std::wstring quickHint;nativeviewhost::Transform transform;bool awaitingSlots=false;};
 static Drawing drawing(const nativeviewhost::Transform&transform,int cameraX,int cameraY,int width,int height){
  if(!visible())return {};
  external::Projection projection{cameraX,cameraY,transform.active?transform.logical.w:width,transform.active?transform.logical.h:height};
- updateImages(projection,transform);
- return {frame,geometry,true,int(extra.formationMouse),cameraX,cameraY,projection.width,projection.height,runtimeGestureDescription(moorders::QuickFormation),transform};
+ const bool slotsReady=std::any_of(geometry->slots,geometry->slots+geometry->count,
+  [](const formation::Slot&slot){return slot.valid!=0;});
+ if(slotsReady)updateImages(projection,transform);
+ return {slotsReady?frame:nullptr,geometry,true,int(extra.formationMouse),cameraX,cameraY,projection.width,projection.height,
+  runtimeGestureDescription(moorders::QuickFormation),transform,geometry->count>0&&!slotsReady};
 }
 static bool sameDrawing(const Drawing&a,const Drawing&b){
  return a.frame==b.frame&&a.geometry==b.geometry&&a.active==b.active&&a.mouse==b.mouse&&
   a.cameraX==b.cameraX&&a.cameraY==b.cameraY&&a.width==b.width&&a.height==b.height&&a.quickHint==b.quickHint&&a.transform==b.transform;
+}
+// Show the selected actors at their captured locations while Runtime
+// is still resolving the destination slots.
+template<class Mark>static void markerPositions(const Drawing&d,Mark mark){
+ external::Projection projection{d.cameraX,d.cameraY,d.width,d.height};
+ if(d.frame)projection.zScale=d.frame->projection.zScale;
+ for(int n=0;n<d.geometry->count;++n){
+  const auto&s=d.geometry->slots[n];const auto&u=d.geometry->units[n];
+  if(d.awaitingSlots?u.pointer<0x10000||!u.id:!s.valid)continue;
+  int x=0,y=0;
+  if(external::project(projection,d.awaitingSlots?u.x:s.x,d.awaitingSlots?u.y:s.y,d.awaitingSlots?u.z:s.z,x,y))mark(x,y);
+ }
 }
 template<class Include>static void bounds(const Drawing&d,Include include){
  if(!d.active||!d.geometry)return;
@@ -94,13 +109,10 @@ template<class Include>static void bounds(const Drawing&d,Include include){
   paddingX=std::max(paddingX,float(std::max(std::abs(i.x),std::abs(i.x+i.width)))/scale+2);
   paddingY=std::max(paddingY,float(std::max(std::abs(i.y),std::abs(i.y+i.height)))/scale+2);
  }
- external::Projection projection{d.cameraX,d.cameraY,d.width,d.height};if(d.frame)projection.zScale=d.frame->projection.zScale;
- for(int n=0;n<d.geometry->count;++n){
-  const auto&s=d.geometry->slots[n];int x=0,y=0;
-  if(!s.valid||!external::project(projection,s.x,s.y,s.z,x,y))continue;
+ markerPositions(d,[&](int x,int y){
   float left=x-paddingX,top=y-paddingY,right=x+paddingX,bottom=y+paddingY;
   if(nativeviewhost::localPoint(d.transform,left,top)&&nativeviewhost::localPoint(d.transform,right,bottom))include(left,top,right-left,bottom-top);
- }
+ });
 }
 static void draw(Graphics&g,const Drawing&d){
  if(!d.active||!d.geometry)return;
@@ -116,36 +128,47 @@ static void draw(Graphics&g,const Drawing&d){
   for(const auto&v:d.frame->visuals)if(v.image&&v.unitIndex>=0&&v.unitIndex<d.frame->preview->count)
    cached.emplace(d.frame->preview->units[v.unitIndex].id,&v);
   external::Projection projection{d.cameraX,d.cameraY,d.width,d.height};projection.zScale=d.frame->projection.zScale;
+  std::unordered_map<const external::voxel::Image*,external::voxel::Image> materialized;
+  std::vector<uint32_t> pixels;
   for(int n=0;n<d.geometry->count;++n){
    const auto&u=d.geometry->units[n];const auto&s=d.geometry->slots[n];auto found=cached.find(u.id);
    if(!s.valid||found==cached.end())continue;const auto&v=*found->second;
    const auto&prior=d.frame->preview->units[v.unitIndex];if(prior.pointer!=u.pointer||prior.type!=u.type)continue;
    int x=0,y=0;if(!external::project(projection,s.x,s.y,s.z,x,y))continue;
-   external::voxel::Image image;const int scale=std::max(1,v.image->rasterScale);
-   image.width=v.image->width;image.height=v.image->height;image.x=x*scale+v.image->x;image.y=y*scale+v.image->y;
-   external::camera::previewPixels(*v.image,v.light,Engine::PreviewOpacity,image.pixels);
+   const auto*image=v.image.get();
+   // A GPU pose can carry geometry without CPU pixels. Materialize it
+   // once per shared sprite before drawing it at the newer slot.
+   if(image->gpuRaster){
+    auto entry=materialized.try_emplace(image);
+    if(entry.second&&!external::gpuvoxel::materialize(*image,entry.first->second))entry.first->second={};
+    image=&entry.first->second;
+   }
+   if(image->width<1||image->height<1||image->pixels.size()!=size_t(image->width)*image->height)continue;
    // Image pixels are at native raster scale, anchors are logical pixels.
-   float l=float(x)+float(v.image->x)/scale,t=float(y)+float(v.image->y)/scale;
-   float right=l+float(image.width)/scale,bottom=t+float(image.height)/scale;
+   const int scale=std::max(1,image->rasterScale);
+   float l=float(x)+float(image->x)/scale,t=float(y)+float(image->y)/scale;
+   float right=l+float(image->width)/scale,bottom=t+float(image->height)/scale;
    if(!nativeviewhost::localPoint(d.transform,l,t)||!nativeviewhost::localPoint(d.transform,right,bottom))continue;
-   Bitmap bitmap(image.width,image.height,image.width*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(image.pixels.data()));
+   external::camera::previewPixels(*image,v.light,Engine::PreviewOpacity,pixels);
+   Bitmap bitmap(image->width,image->height,image->width*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(pixels.data()));
    auto saved=g.Save();if(d.transform.active){const auto area=d.transform.physical;g.SetClip(RectF(float(area.x),float(area.y),float(area.w),float(area.h)),CombineModeIntersect);}
-   g.DrawImage(&bitmap,RectF(l,t,right-l,bottom-t),0.f,0.f,float(image.width),float(image.height),UnitPixel,nullptr);g.Restore(saved);
+   g.DrawImage(&bitmap,RectF(l,t,right-l,bottom-t),0.f,0.f,float(image->width),float(image->height),UnitPixel,nullptr);g.Restore(saved);
   }
  }
  // Model loading is optional. A current formation remains visible using its
  // own slots even if every resource frame failed or the render is behind.
  if(!exact||!d.frame->composite||d.frame->missing){
-  external::Projection p{d.cameraX,d.cameraY,d.width,d.height};if(d.frame)p.zScale=d.frame->projection.zScale;
-  Pen edge(Color(200,165,225,255),1.5f);auto saved=g.Save();
+  Pen edge(d.awaitingSlots?Color(215,255,218,152):Color(200,165,225,255),1.5f);auto saved=g.Save();
   if(d.transform.active){const auto area=d.transform.physical;g.SetClip(RectF(float(area.x),float(area.y),float(area.w),float(area.h)),CombineModeIntersect);}
-  for(int n=0;n<d.geometry->count;++n){const auto&s=d.geometry->slots[n];int sx=0,sy=0;if(!s.valid||!external::project(p,s.x,s.y,s.z,sx,sy))continue;
-   float x=float(sx),y=float(sy);if(!nativeviewhost::localPoint(d.transform,x,y))continue;
-   g.DrawEllipse(&edge,x-6.f,y-3.f,12.f,6.f);
-  }g.Restore(saved);
+  markerPositions(d,[&](int sx,int sy){
+   float x=float(sx),y=float(sy);
+   if(nativeviewhost::localPoint(d.transform,x,y))g.DrawEllipse(&edge,x-6.f,y-3.f,12.f,6.f);
+  });
+  g.Restore(saved);
  }
  const wchar_t*names[]={L"矩形横队",L"分散横队",L"圆形聚集",L"扇形",L"正方形聚集",L"空心框聚集"};bool quick=d.geometry->shape==formation::quick::Shape;
  std::wstring text=L"队形 · "+std::wstring(quick?L"快速占位":names[std::clamp(d.geometry->shape,0,formation::Shapes-1)])+(quick?L" · "+d.quickHint+L" 点按聚集 / 拖线排位 · Esc 取消":d.mouse==1?L" · 左拖排列 / 左击提交预览 · Esc 取消":L" · 右拖排列 / 右击提交预览 · Esc 取消");
+ if(d.awaitingSlots)text+=L" · 等待目标格";
  drawText(g,text,18,44,12,Color(230,220,244,255));
 }
 static void shutdown(){worker.shutdown();frame.reset();warmFrame.reset();geometry.reset();}

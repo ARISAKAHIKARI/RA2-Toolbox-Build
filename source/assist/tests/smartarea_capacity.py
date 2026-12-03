@@ -19,6 +19,7 @@ def block(text,needle):
 
 def source(bridge,orders,body=None):
  text=mo.source();text=text[:text.index('static void begin(){')]
+ text=text.replace('static bool runtimeDirectActions=true;\n','',1)
  text=text.replace('#include <vector>','#include <vector>\n#include <functional>\n#include <cstdio>\n#include <array>')
  text=text.replace(block(text,'static int kind(uint32_t p)'),r'''static int kind(uint32_t p){uint32_t v=get<uint32_t>(p);return v==0x7F5C70?2:v==0x7EB058?1:v==0x7E3EBC?3:v==0x7E22A4?0:-1;}''')
  text=text.replace('static uint32_t typeOf(uint32_t p,int){return get<uint32_t>(p+0x6C4);}','static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4)):0;}')

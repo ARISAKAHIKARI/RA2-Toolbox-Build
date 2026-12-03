@@ -2,7 +2,9 @@
 #include "world_frame.h"
 #include "world_frame_recovery.h"
 #include "world_frame_page_sort.h"
+#include "world_frame_area.h"
 #include "../../external_reader/source/catalogue_stamp.h"
+#include "../../external_reader/source/crate_observation.h"
 #include <limits>
 
 namespace worldframe {
@@ -250,7 +252,7 @@ public:
   return working();
  }
  bool capture(uint32_t demand,const std::vector<uint32_t>&requests,
-              const RequestedSpan*exact=nullptr,size_t exactCount=0){
+              const RequestedSpan*exact=nullptr,size_t exactCount=0,const AreaCellPlan&area={}){
   if(!working())return false;
   demand_=demand|Base;const bool visuals=(demand_&Visual)!=0;
   // Only a confirmed miss records exact bytes. A full-page read may fail on a
@@ -351,6 +353,10 @@ public:
   // The map pointer inventory is shared; mutable Cell pages are selected by
   // actual consumer demand, not an unconditional per-frame whole-map sweep.
   if((demand_&(Visual|Ore))&&frame_.key.cellCount&&frame_.key.cellCount<=512u*512u)block(frame_.key.cells,size_t(frame_.key.cellCount)*4);
+  if((demand_&HostVisualCrates)&&(frame_.controlSource||displayGraphSource(frame_.key))){
+   const auto read=[&](uint32_t address,void*out,size_t bytes){return frame_.capture(live_,address,out,bytes);};
+   external::crates::visit(read,value<int>(0xA8ED84,frame_.key.frame),[](int,int,int,int){});
+  }
   if(demand_&Ore){
    for(uint32_t table:{0xA83CE0u,0xA83D80u,0xB0F4E8u}){
     if(!vector(table,4096,list))continue;
@@ -384,6 +390,11 @@ public:
   sortUniquePageAddresses(warm,scratch_->warmSortScratch);
   frame_.prefetchPages(live_,warm,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false,32);
   for(size_t i=0;i<scratch_->queue.size();++i){if(!working())return false;actor(scratch_->queue[i]);}
+  if((demand_&AreaCells)&&area.revision){
+   const auto read=[&](uint32_t at,void*out,size_t bytes){return frame_.capture(live_,at,out,bytes);};
+   visitAreaOccupants(area,read,[](uint32_t){return true;});
+   frame_.areaRevision=area.revision;
+  }
   if(!working())return false;
   // Required Host pages keep tighter 16-page fault isolation.
   frame_.prefetchPages(live_,requests,scratch_->pageScratch.data(),scratch_->pageScratch.size(),true,16);

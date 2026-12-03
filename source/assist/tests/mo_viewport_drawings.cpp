@@ -36,7 +36,13 @@ struct Graphics{
 };
 static void drawText(Graphics&g,const std::wstring&,float x,float y,int,Color){g.texts.push_back({x,y});}
 namespace external {
-namespace voxel {struct Image {int x=200,y=200,width=60,height=30,rasterScale=1;std::vector<uint32_t>pixels=std::vector<uint32_t>(1800,0xff000000);};}
+namespace voxel {struct Image {int x=200,y=200,width=60,height=30,rasterScale=1;std::vector<uint32_t>pixels=std::vector<uint32_t>(1800,0xff000000);bool gpuRaster=false;};}
+namespace gpuvoxel {
+static int materializations=0;
+static bool materialize(const voxel::Image&image,voxel::Image&out){
+ ++materializations;out=image;out.gpuRaster=false;out.pixels.assign(size_t(out.width)*out.height,0xff000000);return true;
+}
+}
 namespace camera {static void previewPixels(const voxel::Image&i,int,unsigned,std::vector<uint32_t>&out){out=i.pixels;}}
 }
 #include "../source/preview_overlay_draw.h"
@@ -62,7 +68,17 @@ int main(){
  auto mo=moordershost::drawing();check(mo.active&&mo.transform.generation==8);PointF q;check(moordershost::point(mo,{2560,2560,0},q)&&closeFloat(q.X,301.333333f)&&closeFloat(q.Y,149.333333f));Graphics mg;moordershost::draw(mg,mo);check(mg.lines.size()==2&&closeFloat(mg.lines[0][0],301.333333f)&&closeFloat(mg.lines[0][2],321.333333f));check(mg.texts.size()==1&&mg.texts[0].X==18&&mg.texts[0].Y==66);
  auto old=mo;++transform.generation;publish();mo=moordershost::drawing();check(mo.active&&!moordershost::sameDrawing(old,mo));shared->viewportSerial|=1;check(!moordershost::drawing().active);++shared->viewportSerial;
  auto preview=std::make_shared<formation::Preview>();preview->active=1;preview->count=1;preview->slots[0]={2560,2560,0,1};formationhost::geometry=preview;
+ preview->units[0]={7,0x200000,0x300000,0,0,2560,2560,0,2};
  auto formationDrawing=[&]{return formationhost::drawing(transform,-200,100,800,600);};
+ auto waiting=std::make_shared<formation::Preview>(*preview);
+ waiting->slots[0]={};
+ formationhost::geometry=waiting;
+ auto waitingDrawing=formationDrawing();Graphics waitingGraphics;
+ formationhost::draw(waitingGraphics,waitingDrawing);
+ int waitingBounds=0;
+ formationhost::bounds(waitingDrawing,[&](float,float,float,float){++waitingBounds;});
+ check(waitingDrawing.active&&waitingGraphics.images.empty()&&waitingGraphics.ellipses.size()==1&&waitingBounds==2);
+ formationhost::geometry=preview;
  Graphics fallback;auto first=formationDrawing();formationhost::draw(fallback,first);
  check(!first.frame&&first.active&&fallback.ellipses.size()==1&&closeFloat(fallback.ellipses[0][0],295.333333f));
  formationhost::frame=std::make_shared<formationhost::Frame>();formationhost::frame->transform=transform;formationhost::frame->projection={-200,100,948,852,.0866025403784};formationhost::frame->preview=preview;formationhost::frame->composite=std::make_shared<external::voxel::Image>();
@@ -72,6 +88,12 @@ int main(){
  auto newer=std::make_shared<formation::Preview>(*preview);newer->slots[0].x+=256;formationhost::geometry=newer;
  auto lagged=formationDrawing();Graphics pending;formationhost::draw(pending,lagged);
  check(!formationhost::sameDrawing(lagged,f)&&pending.images.empty()&&pending.ellipses.size()==1&&pending.ellipses[0][0]>fallback.ellipses[0][0]);
+ auto deferred=std::make_shared<external::voxel::Image>();
+ deferred->gpuRaster=true;deferred->pixels.clear();deferred->x=-30;deferred->y=-15;
+ formationhost::frame->visuals.push_back({deferred,0,0});
+ Graphics reused;formationhost::draw(reused,formationDrawing());
+ check(reused.images.size()==1&&external::gpuvoxel::materializations==1);
+ check(closeFloat(reused.images[0][0],301.333333f)&&closeFloat(reused.images[0][1],149.333333f));
  ++transform.generation;publish();check(!formationDrawing().frame);
  airway::Job job;job.points.push_back({10010,0});airway::jobs.push_back(job);auto lines=airway::lines();check(lines.size()==1&&lines[0].x==301&&lines[0].y==149);shared->viewportSerial|=1;check(airway::lines().empty());++shared->viewportSerial;
  printf("{\"passed\":true,\"checks\":%d,\"scope\":\"actual placement/MO/formation/air-path drawing and capture functions; recorded GDI+ calls and Shared snapshots; no Windows rendering acceptance\"}\n",checks);

@@ -27,6 +27,7 @@ class DisplayWorker {
    std::unique_ptr<DisplayCapture> capture;std::vector<uint32_t>requests;
    Server::DisplayRequestCursor requestCursor;
    uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0;
+   bool published=false;
    // Start at 40 Hz at most, with work duration naturally reducing the
    // rate. This clock does not follow monitor FPS or native command wakes.
    DWORD waitMs=100;
@@ -37,22 +38,26 @@ class DisplayWorker {
     const uint32_t owner=self->owner_.load(std::memory_order_acquire);
     const uint32_t epoch=self->epoch_.load(std::memory_order_acquire);
     const uint32_t now=GetTickCount();
-    if(owner!=lastOwner||epoch!=lastEpoch){writer.disconnect();requests.clear();requestCursor.valid=false;lastOwner=owner;lastEpoch=epoch;}
+    if(owner!=lastOwner||epoch!=lastEpoch){writer.disconnect();requests.clear();requestCursor.valid=false;published=false;lastOwner=owner;lastEpoch=epoch;}
     const auto current=[&]{return !self->stopping_.load(std::memory_order_acquire)&&
        owner==self->owner_.load(std::memory_order_acquire)&&epoch==self->epoch_.load(std::memory_order_acquire);};
     Key boundary{};
     const uint32_t profile=owner&&writer.wanted(owner,now)?writer.displayDemandMask():0;
     if(!profile||!writer.observedBoundary(boundary,now)||!current()){
      waitMs=100;
-     if(capture&&uint32_t(now-idleAt)>1000){writer.disconnect();capture.reset();requests.clear();requestCursor.valid=false;}
+     if(capture&&uint32_t(now-idleAt)>1000){writer.disconnect();capture.reset();requests.clear();requestCursor.valid=false;published=false;}
      continue;
     }
     idleAt=now;waitMs=25;
     if(!capture)capture=std::make_unique<DisplayCapture>();
+    const bool hadRequests=requestCursor.valid;
+    const LONG priorRequests=requestCursor.seq;
     writer.readDisplayRequests(boundary,requests,&requestCursor);
+    const bool sameRequests=hadRequests==requestCursor.valid&&(!hadRequests||priorRequests==requestCursor.seq);
+    if(published&&sameRequests&&capture->reusable(boundary,profile,now))continue;
     writer.announceDisplayCapture(boundary,profile);
     const auto*frame=capture->capture(boundary,profile,requests,readLocal,[]{return GetTickCount();},current);
-    const bool published=frame&&current()&&writer.observes(frame->key)&&
+    published=frame&&current()&&writer.observes(frame->key)&&
        uint32_t(GetTickCount()-frame->key.tick)<=150&&
        writer.publish(*frame,[&]{return current()&&writer.observes(frame->key)&&writer.displayDemandMask();});
     // On failure release Host immediately; on success the bounded lease

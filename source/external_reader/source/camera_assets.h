@@ -58,6 +58,11 @@ public:
   template<class R>static auto nullable(R&r,uint32_t p,void*out,size_t n,int)->decltype(r.readOptional(p,out,n)){return r.readOptional(p,out,n);}
   template<class R>static bool nullable(R&r,uint32_t p,void*out,size_t n,long){return r.readFresh(p,out,n);}
   bool optional(uint32_t p,void*out,size_t n)const{return nullable(*reader,p,out,n,0);}
+  template<class R,class Work>static auto isolate(R&r,Work work,int)->decltype(r.isolatedVisual(work)){return r.isolatedVisual(work);}
+  template<class R,class Work>static bool isolate(R&,Work work,long){return work();}
+  bool previewComponent(uint32_t p,void*out,size_t n)const{
+   return isolate(*reader,[&]{return (*this)(p,out,n);},0);
+  }
  };
  // Native resource bytes have their own resource/pointer revision and decoded
  // caches. They are not dynamic world facts and must never become per-frame
@@ -546,6 +551,11 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
 
  auto stem=sections.image;
  double sx=1,sy=1;const bool haveScaleX=read(type+0x360,&sx,8),haveScaleY=read(type+0x368,&sy,8);if(!std::isfinite(sx)||sx<=0||sx>8)sx=1;if(!std::isfinite(sy)||sy<=0||sy>8)sy=1;
+ // Keep requesting missing optional part pages without rejecting a verified
+ // body in the formation layer. Ordinary scene capture still requires parts.
+ const auto readPart=[&](uint32_t at,uint32_t&value){
+  return previewOnly?read.previewComponent(at,&value,sizeof value):read(at,&value,sizeof value);
+ };
  // ActorArt is immutable after capture and shared by all matching units.
  // A known-empty part is legal; an unreadable slot or nonempty resource is
  // not. Never retain a body-only model after a transient component failure.
@@ -555,9 +565,9 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
   const bool diskVoxel=!stem.empty()&&files.load(stem+suffix+".VXL",v);
   bool ok=diskVoxel&&files.load(stem+suffix+".HVA",h)&&external::assets::vxl(v,h,model,0,float(sx),float(sy));
   if(!ok){uint32_t vxl=0,hva=0;
-   if(!read(at,&vxl,4))return PartCapture::Unavailable;
+   if(!(turret?readPart(at,vxl):read(at,&vxl,4)))return PartCapture::Unavailable;
    if(!vxl&&!diskVoxel)return PartCapture::Absent;
-   if(!read(at+4,&hva,4))return PartCapture::Unavailable;
+   if(!(turret?readPart(at+4,hva):read(at+4,&hva,4)))return PartCapture::Unavailable;
    ok=external::voxel::capturePart(resourceRead,vxl,hva,model,0,float(sx),float(sy));
   }
   if(!ok)return PartCapture::Unavailable;
@@ -575,9 +585,9 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
    // Native 73B90E and 70DCF0 select ExtraBarrels/ExtraTurrets by
    // CurrentTurretNumber (+124), not CurrentWeaponNumber (+138).
    for(uint32_t at:{type+0xC8+uint32_t(variant)*8,type+0x158+uint32_t(variant)*8}){
-    uint32_t vxl=0,hva=0;if(!read(at,&vxl,4)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
+    uint32_t vxl=0,hva=0;if(!readPart(at,vxl)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
     if(!vxl)continue;
-    if(!read(at+4,&hva,4)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
+    if(!readPart(at+4,hva)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
     external::voxel::Model component;if(!external::voxel::capturePart(resourceRead,vxl,hva,component,0,float(sx),float(sy))){failure="actor-extra-voxel-resource";if(!previewOnly)return false;next.previewPartial=true;continue;}
     for(auto&f:component.faces){f.turret=true;f.part=at<type+0x158?1:2;}next.model.faces.insert(next.model.faces.end(),component.faces.begin(),component.faces.end());
    }

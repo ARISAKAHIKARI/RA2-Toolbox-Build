@@ -11,11 +11,17 @@ class DisplayCapture {
  CaptureScratch scratch_;
  uint32_t serial_=0;
 public:
- static constexpr uint32_t MaxDurationMs=120,MaxCalls=8192;
+ static constexpr uint32_t MaxDurationMs=120,MaxCalls=8192,SameFrameReuseMs=100;
  static constexpr size_t MaxBytes=64u*1024u*1024u;
  enum class Status {Idle,Ready,Cancelled,InvalidWorld,Budget,Incomplete};
  Status status=Status::Idle;
  uint32_t calls=0;size_t bytes=0;
+ // Reuse the advertised bytes for a short pause. The old tick and serial
+ // remain authoritative for display age and are never advanced here.
+ bool reusable(const Key&boundary,uint32_t profile,uint32_t now)const{
+  return status==Status::Ready&&frame_.key.sameFrame(boundary)&&
+   !(profile&~frame_.key.demand)&&uint32_t(now-frame_.key.tick)<SameFrameReuseMs;
+ }
  template<class Live,class Clock,class Current>
  const Snapshot* capture(Key boundary,uint32_t profile,const std::vector<uint32_t>&requests,
                          Live live,Clock clock,Current current){

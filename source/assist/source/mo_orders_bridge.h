@@ -1,9 +1,9 @@
-#include <bitset>
 // Explicit middle-button orders captured by the existing Runtime message
 // boundary. All native events use nativeMission / submitConstructed; no queue
 // copies, mission setters, native RNG, or private receiver hooks live here.
 #include "mo_orders.h"
 #include "mo_patrol_graph.h"
+#include "../../shared/source/world_frame_area.h"
 struct MoActor {uint32_t pointer=0,id=0,token=0;moorders::Point position{};int category=-1;bool engineer=false;};
 struct MoTarget {uint32_t pointer=0,id=0,type=0;moorders::Point position{};bool civilian=false,absorber=false;int assigned=0,reserved=0,pending=0;};
 struct MoQueued {MoActor actor;uint32_t target=0,targetPointer=0,targetType=0;int mission=0,entrySlots=0;};
@@ -12,6 +12,7 @@ static MoTarget moTargets[moorders::Targets];static int moTargetCount=0;
 static MoQueued moQueue[moorders::Actors];static int moQueueCount=0,moQueueAt=0;
 static moorders::Point moStroke[moorders::Nodes],moRoute[moorders::Waypoints];
 static moorders::Point moCurrent;
+static uint32_t moAreaRevision=1;
 static int moStrokeCount=0,moRouteCount=0,moMode=0,moStage=0,moNodeAt=0,moActorAt=0;
 static uint32_t moEpoch=0,moHouse=0,moStarted=0,moPreviewAt=0,moOutlineAt=0,moHover=0;
 static bool moOutlineDirty=false,moPreviewTargetRetry=false,moPreviewGraphWanted=false;
@@ -43,10 +44,28 @@ static bool moCapturedPolicy(bool captured=false);
 static moorders::Preview moPreview;
 static bool moOrdersPending(){return moHolding||moStage||moWaitingForTargets||moQueueAt<moQueueCount||moPlanningUI.draining;}
 static bool moOrdersNeedWorldSample(){
- // Area discovery reads sealed object and cell chains. Patrol drawing and
- // already prepared jobs use their captured inputs and live actor validation.
+ // Used only when the dispatcher needs a sealed area observation.
  return moWaitingForTargets||(moHolding&&sh&&moMode!=int(moorders::Patrol)&&
    (moPreviewGraphWanted||moPreviewTargetRetry||DWORD(sampleClock(sh)-moPreviewAt)>=400));
+}
+static worldframe::AreaCellPlan moAreaCellPlan(){
+ static_assert(moorders::Nodes+1<=worldframe::AreaCellPlan::MaxCenters,"area plan covers the full gesture");
+ worldframe::AreaCellPlan plan;
+ plan.revision=moAreaRevision;plan.width=int(moCapturedOptions.range);
+ const auto add=[&](moorders::Point point){plan.centers[plan.count++]={int16_t(point.x),int16_t(point.y)};};
+ add(moCurrent);
+ if(moMode==int(moorders::Area))for(int i=moStrokeCount-1;i>=0;--i){
+  if(moStroke[i].x!=moCurrent.x||moStroke[i].y!=moCurrent.y)add(moStroke[i]);
+ }
+ return plan;
+}
+static void moTrackAreaPoint(moorders::Point point,bool force=false){
+ const bool moved=point.x!=moCurrent.x||point.y!=moCurrent.y;
+ const bool updatesTail=force&&moStrokeCount==moorders::Nodes&&
+   (point.x!=moStroke[moStrokeCount-1].x||point.y!=moStroke[moStrokeCount-1].y);
+ if((moved||updatesTail)&&!++moAreaRevision)++moAreaRevision;
+ moCurrent=point;
+ moorders::sample(moStroke,moStrokeCount,point,force,moMode==int(moorders::Patrol)?int(moCapturedOptions.nodeStep):2);
 }
 static void moOrdersPublish(){
  if(!sh)return;moPreview.match=match;moPreview.tick=sampleClock(sh);double scale=0;if(read(0xB0CD48,&scale,8)&&std::isfinite(scale)&&scale>0&&scale<=1)moPreview.zScale=scale;
@@ -153,36 +172,34 @@ template<class Index>static void moAddTarget(const Index& roster,uint32_t p){
 }
 static bool moFindTargets(){
  moTargetCount=0;
- ObservationReadScope sample;
- const auto* roster=sample?sampledObjectIndex():nullptr;
- if(!roster)return false;
- for(int i=0;i<moActorCount;++i){
-  auto& actor=moActors[i];
-  if(!roster->contains(actor.pointer)||get<uint32_t>(actor.pointer+0x10)!=actor.id)return false;
-  actor.position=moCoords(actor.pointer);actor.category=kind(actor.pointer);actor.engineer=moEngineer(actor.pointer);
- }
- moAddTarget(*roster,moHover);
- // Discover cells and their occupants in one immutable sample. Missing
- // pages register demand with the canonical worker; they never mean empty.
- // The same cell chains preserve all infantry subcells and building footprints.
- static std::bitset<512*512> visited;visited.reset();
- for(int node=moStrokeCount;node>=0&&moTargetCount<moorders::Targets;--node){
-  if(moMode==int(moorders::Fuzzy)&&node!=moStrokeCount)break;
-  if(node<moStrokeCount&&moStroke[node].x==moCurrent.x&&moStroke[node].y==moCurrent.y)continue;
-  auto center=node==moStrokeCount?moCurrent:moStroke[node];
-  const int half=int(moCapturedOptions.range/2),end=int(moCapturedOptions.range)-half;
-  for(int radius=0;radius<=std::max(half,end-1);++radius)for(int y=-half;y<end;++y)for(int x=-half;x<end;++x){if(std::max(std::abs(x),std::abs(y))!=radius)continue;
-   const int cx=center.x+x,cy=center.y+y;
-   if(cx<=0||cy<=0||cx>=512||cy>=512||visited.test(size_t(cy*512+cx)))continue;
-   visited.set(size_t(cy*512+cx));
-   const uint32_t cell=readMapCell(cx,cy);if(!cell)continue;
-   uint32_t p=get<uint32_t>(cell+0xE4);for(int steps=0;p>=0x10000&&steps<256&&moTargetCount<moorders::Targets;++steps){
-    uint32_t next=0;if(!read(p+0x30,&next,sizeof next))break;moAddTarget(*roster,p);if(next==p)break;p=next;
-   }
+ const auto observe=[&](const auto&roster,auto readCells){
+  for(int i=0;i<moActorCount;++i){
+   auto&actor=moActors[i];
+   if(!roster.contains(actor.pointer)||get<uint32_t>(actor.pointer+0x10)!=actor.id)return false;
+   actor.position=moCoords(actor.pointer);actor.category=kind(actor.pointer);actor.engineer=moEngineer(actor.pointer);
   }
+  moAddTarget(roster,moHover);
+  return worldframe::visitAreaOccupants(moAreaCellPlan(),readCells,[&](uint32_t object){
+   moAddTarget(roster,object);
+   return moTargetCount<moorders::Targets;
+  });
+ };
+ bool complete=false;
+ if(runtimeDirectActions){
+  const auto readLive=[](uint32_t at,void*out,size_t bytes){return read(at,out,bytes);};
+  complete=commandRosterReady()&&observe(worldObjects,readLive);
+ }else{
+  ObservationReadScope sample;
+  if(!sample||!areaSampleCovers(moAreaRevision))return false;
+  if(const auto*roster=sampledObjectIndex()){
+   complete=observe(*roster,readAreaSample);
+  }else if(commandRosterReady()){
+   complete=observe(worldObjects,readAreaSample);
+  }
+  complete=complete&&sample.complete();
  }
- if(!sample.complete()){moTargetCount=0;return false;}
- return true;
+ if(!complete)moTargetCount=0;
+ return complete;
 }
 static moorders::Point moGround(moorders::Point p){bool valid=readMapCell(p.x,p.y)!=0;p.x=p.x*256+128;p.y=p.y*256+128;p.z=valid?call<int>(0x578080,0x87F7E8,&p):0;return p;}
 static void moLine(moorders::Point a,moorders::Point b){if(moPreview.count<moorders::Lines)moPreview.lines[moPreview.count++]={a,b};}
@@ -355,7 +372,7 @@ static void moBuildPreview(){
  moUpdateOutline();moPreviewAt=sampleClock(sh);moOrdersPublish();
 }
 static void moSamplePreview(moorders::Point point){
- moOutlineDirty|=moCurrent.x!=point.x||moCurrent.y!=point.y;moCurrent=point;moorders::sample(moStroke,moStrokeCount,point,false,moMode==int(moorders::Patrol)?int(moCapturedOptions.nodeStep):2);
+ moOutlineDirty|=moCurrent.x!=point.x||moCurrent.y!=point.y;moTrackAreaPoint(point);
  const DWORD now=sampleClock(sh);
  // Target legality/assignment is bounded separately from visual tracking.
  // Mouse movement requests a graph; the common dispatcher owns capture.
@@ -451,7 +468,7 @@ static bool moOrdersMessage(MSG*msg){
  if((moStage||moWaitingForTargets)&&keyDown&&msg->wParam==VK_ESCAPE){resetMoOrders();return swallow();}
  if(moHolding&&((keyDown&&msg->wParam==VK_ESCAPE)||(edge.down&&edge.button!=moGestureButton))){bool escape=keyDown&&msg->wParam==VK_ESCAPE;resetMoOrders();return escape?swallow():false;}
  if(edge.up&&edge.button==moGestureButton&&moHolding){
-  moSuppressedButton=0;moorders::Point p;if(moOrdersContext()&&moCapturedHold()&&moPoint(msg,p,&moHover)){moCurrent=p;moorders::sample(moStroke,moStrokeCount,p,true);moCommit();}else resetMoOrders();return swallow();
+  moSuppressedButton=0;moorders::Point p;if(moOrdersContext()&&moCapturedHold()&&moPoint(msg,p,&moHover)){moTrackAreaPoint(p,true);moCommit();}else resetMoOrders();return swallow();
  }
  if(moHolding&&(!moOrdersContext(true)||!moCapturedHold())){resetMoOrders();return false;}
  if(msg->message==WM_MOUSEMOVE&&moHolding){
@@ -474,7 +491,8 @@ static bool moOrdersMessage(MSG*msg){
  if(resolved.mode==moorders::Patrol&&!moFlightSelection()&&!moGraphEmpty()){sh->moOrderStatus=uint32_t(-17);moSuppressedButton=edge.button;return swallow();}
  if(resolved.mode==moorders::Patrol&&!moFlightSelection()&&!moPlanningCapture(msg)){sh->moOrderStatus=uint32_t(-15);moSuppressedButton=edge.button;return swallow();}
  moQueueCount=moQueueAt=moStage=0;moMode=int(resolved.mode);moHover=hover;moStrokeCount=0;moCapturedGestures=moRuntimeGestures;moCapturedOptions=moRuntimeOptions;moGestureButton=moSuppressedButton=edge.button;
- moCurrent=point;moorders::sample(moStroke,moStrokeCount,point);moReleaseWatch.clear();moHolding=true;moBuildPreview();return swallow();
+ if(!++moAreaRevision)++moAreaRevision;
+ moTrackAreaPoint(point);moReleaseWatch.clear();moHolding=true;moBuildPreview();return swallow();
 }
 static void moOrdersTick(uint32_t house,int frame,DWORD now,bool indexedWorkReady=true){
  moFlightTick(house,now);
@@ -490,12 +508,7 @@ static void moOrdersTick(uint32_t house,int frame,DWORD now,bool indexedWorkRead
   return;
  }
  if(frame<moStartFrame||DWORD(now-moStarted)>30000){sh->moOrderStatus=uint32_t(-7);resetMoOrders();return;}
- if(!indexedWorkReady){
-  // Seed the missing page requests even when the worker only has an
-  // observation candidate. Native acceptance still waits for strict proof.
-  if(moWaitingForTargets&&DWORD(now-moPreviewAt)>=80){moPreviewAt=now;moFindTargets();}
-  return;
- }
+ if(!indexedWorkReady)return;
  if(!moReadGestures())return; // Retry an incomplete policy read; never submit from its cache.
  if(moWaitingForTargets){
   if(!moAssignments(false))return;

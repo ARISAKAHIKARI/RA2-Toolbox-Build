@@ -295,8 +295,12 @@ static void update(POINT origin,const RECT&client,const external::display::State
   overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,0,0,false,false,informationFPS());
   suspend();progress=0;return;
  }
- // Refresh native radar holes before both fresh and retained-frame branches.
- if(!syncRadarExclusion(client)){suspend();overlaycompositor::host().suspend();progress=0;return;}
+ // Formation needs a verified viewport, even if radar geometry is in transition.
+ const bool radarReady=syncRadarExclusion(client);
+ if(!radarReady){
+  if(!formationhost::visible()){suspend();overlaycompositor::host().suspend();progress=0;return;}
+  suspendScene();sidebarhud::stop();
+ }
  nativeviewportprojection::Transform transform;
  if(!nativeviewhost::sampleTransform(shared,transform)){
   // A torn A/R publication is never an identity viewport or a grace lease.
@@ -309,8 +313,8 @@ static void update(POINT origin,const RECT&client,const external::display::State
   if(nativeviewhost::stable(shared,transform)&&viewLease.retain(uintptr_t(game),pid,match,client.right,client.bottom,viewNow,transform)){
    const auto&prior=viewLease.view();
    informationContext=overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,
-    prior.cameraX,prior.cameraY,true,false,informationFPS(),true,nativeviewhost::key(transform));
-   if(renderUpgradeEnabled){
+    prior.cameraX,prior.cameraY,true,false,informationFPS(),radarReady,nativeviewhost::key(transform));
+   if(renderUpgradeEnabled&&radarReady){
     auto held=groupLease.frame();
     if(held){
      Request current=held->request;current.generation=generation;current.pid=pid;current.match=match;current.view=prior;
@@ -356,8 +360,9 @@ static void update(POINT origin,const RECT&client,const external::display::State
  // out of its configured 4K mode.
  const auto renderPath=physicalpresentation::renderPath(physical,renderPhysicalOutput);
  auto context=overlaycompositor::host().configure(uintptr_t(game),pid,displayMatch(),client.right,client.bottom,
-  visible?view.cameraX:0,visible?view.cameraY:0,visible,false,informationFPS(),true,nativeviewhost::key(view.transform));
+  visible?view.cameraX:0,visible?view.cameraY:0,visible,false,informationFPS(),radarReady,nativeviewhost::key(view.transform));
  informationContext=context;
+ if(!radarReady){progress=0;return;}
  sidebarhud::update(pid,displayMatch(),view,context,harvesterCounterEnabled,powerDeltaEnabled);
  if(!sceneRequested){progress=0;return;}
  active=true;

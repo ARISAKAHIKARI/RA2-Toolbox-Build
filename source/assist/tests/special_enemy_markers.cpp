@@ -5,7 +5,7 @@
 #include <vector>
 #include <cstring>
 #include <iostream>
-struct Memory{std::vector<unsigned char> bytes=std::vector<unsigned char>(0xC00000);uint32_t reads=0,worldScans=0;template<class T>void put(uint32_t p,T x){memcpy(bytes.data()+p,&x,sizeof x);}void vec(uint32_t p,uint32_t a,std::initializer_list<uint32_t> items){put(p+4,a);put<int>(p+8,items.size());put<int>(p+16,items.size());for(auto x:items){put(a,x);a+=4;}}bool read(uint32_t a,void*out,size_t n){++reads;if(a==0xA8EC78+4)++worldScans;if(a<0x10000||uint64_t(a)+n>bytes.size())return false;memcpy(out,bytes.data()+a,n);return true;}};
+struct Memory{std::vector<unsigned char> bytes=std::vector<unsigned char>(0xC00000);uint32_t reads=0,worldScans=0,superScans=0;template<class T>void put(uint32_t p,T x){memcpy(bytes.data()+p,&x,sizeof x);}void vec(uint32_t p,uint32_t a,std::initializer_list<uint32_t> items){put(p+4,a);put<int>(p+8,items.size());put<int>(p+16,items.size());for(auto x:items){put(a,x);a+=4;}}bool read(uint32_t a,void*out,size_t n){++reads;if(a==0xA8EC78+4)++worldScans;if(a==0x400000+0x254+4)++superScans;if(a<0x10000||uint64_t(a)+n>bytes.size())return false;memcpy(out,bytes.data()+a,n);return true;}};
 struct Read{Memory*m;bool operator()(uint32_t a,void*out,size_t n)const{return m->read(a,out,n);}};
 struct SealedRead {
  Memory*memory;worldframe::Snapshot*source;bool*complete;
@@ -88,9 +88,9 @@ int main(){using namespace assist;Memory m;Read read{&m};constexpr uint32_t hous
   uint32_t missing=0;bool complete=true;
   external::TacticalSampler<IsolatedRead> split({&m,&missing,&complete});
   split.worldEpoch(77);split.unitPanelEnabled(true);
-  auto sample=[&](uint32_t tick,int frame){
-   m.put<int>(0xA8ED84,frame);m.worldScans=0;complete=true;
-   split.sample(tick,0,true,0,uint32_t(frame),false,true,true,true);
+  auto sample=[&](uint32_t tick,int frame,uint32_t flags=0,bool readSuperweapons=true){
+   m.put<int>(0xA8ED84,frame);m.worldScans=m.superScans=0;complete=true;
+   split.sample(tick,flags,true,0,uint32_t(frame),false,true,true,true,readSuperweapons);
    assert(complete&&m.worldScans==1);split.commitSample();
   };
   sample(200,110);
@@ -111,6 +111,38 @@ int main(){using namespace assist;Memory m;Read read{&m};constexpr uint32_t hous
   assert(split.enemyMarkersCurrent()&&split.enemyMarkers().frame==115&&split.enemyMarkers().count==1);
   assert(!split.specialEnemyMarkersCurrent()&&split.specialEnemyMarkers().frame==114&&split.specialEnemyMarkers().tick==470);
   missing=0;sample(490,116);assert(split.specialEnemyMarkersCurrent()&&split.specialEnemyMarkers().frame==116);
+  // A missing crate cell must not invalidate the unit and selection layers.
+  constexpr uint32_t cells=0x700000,cell=0x760000,overlay=0x770000;
+  constexpr uint32_t crate=0x87F7E8+344,cellSlot=cells+(40*512+40)*4;
+  m.put(0x87F7E8+316,cells);m.put<int>(0x87F7E8+320,512*512);m.put(cellSlot,cell);
+  m.put<int>(crate,110);m.put<int>(crate+8,200);m.put<int16_t>(crate+12,40);m.put<int16_t>(crate+14,40);
+  m.vec(0xA83D80,0x110400,{overlay});m.put<uint8_t>(overlay+0x2AA,1);
+  sample(500,117,Crates);assert(split.state().crateCount==1);
+  const auto originalCrate=split.state().crates[0];
+  m.put<int>(tactical+0xB0,-313);missing=cell+0x44;sample(510,118,Crates);
+  assert(split.enemyMarkersCurrent()&&split.enemyMarkers().frame==118&&split.selectionPanelCurrent());
+  assert(split.state().crateCount==1&&split.state().crates[0].x==originalCrate.x-7);
+  assert(split.crateDisplayCurrent(749)&&!split.crateDisplayCurrent(750));
+  missing=0x89E7C0;sample(520,118,Crates);assert(split.state().crateCount==1);
+  assert(!split.crateDisplayCurrent(750));
+  sample(750,119,Crates);assert(split.state().crateCount==0&&split.enemyMarkers().frame==119);
+  missing=0;sample(760,120,Crates);assert(split.state().crateCount==1);
+  m.put<uint32_t>(cellSlot,0);sample(770,121,Crates);assert(split.state().crateCount==0);
+  m.put(cellSlot,cell);sample(780,122,Crates);assert(split.state().crateCount==1);
+  split.worldEpoch(78);missing=cell+0x44;sample(790,123,Crates);
+  assert(!split.state().crateCount&&split.enemyMarkers().match==78);
+  // Read-only can enumerate verified supers. A gap affects just that list.
+  constexpr uint32_t super=0x780000,superType=0x790000;
+  m.vec(house+0x254,0x110500,{super});m.put(super+0x2C,house);
+  m.put<uint8_t>(super+0x6D,1);m.put(super+0x28,superType);
+  std::memcpy(m.bytes.data()+superType+0x24,"TESTSW",7);
+  missing=0;sample(800,124);assert(m.superScans==1&&split.state().swCount==1);
+  missing=super+0x2C;sample(810,125);
+  assert(m.superScans==1&&!split.state().swCount&&split.enemyMarkers().frame==125&&split.selectionPanelCurrent());
+  missing=0;sample(820,126);assert(split.state().swCount==1);
+  // The same logic frame can switch to or from Runtime ownership.
+  sample(830,126,0,false);assert(!m.superScans&&!split.state().swCount);
+  sample(840,126);assert(m.superScans==1&&split.state().swCount==1);
  }
- std::cout<<"PASS independent switch matrix, shared roster, publication membership, both-channel rollback/rebase/menu/reset; special-only markers: cloak/Mirage/spy, real allegiance, allies/neutral/dead/transport/permanent-invisible exclusions, same-frame setting/publication changes\n";
+ std::cout<<"PASS independent switch matrix, shared roster, publication membership, both-channel rollback/rebase/menu/reset; special-only markers and isolated crate/superweapon gaps, same-frame ownership changes\n";
 }
