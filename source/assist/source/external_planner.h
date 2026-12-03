@@ -222,10 +222,22 @@ public:
    }if(world.count)defenseCursor_=(defenseCursor_+visited)%world.count;
   }else defenseSent_.clear();
 
-  std::unordered_set<uint32_t> active;
+  std::unordered_set<uint32_t> active,suspended;
   if(useCombat){
    for(int i=0;i<world.intentCount;++i){const auto&intent=world.intents[i];const Actor* a=actor(intent.id);if(!intent.id||intent.mode>MagnetronMove||intent.cell%1000<=0||intent.cell%1000>=512||intent.cell/1000<=0||intent.cell/1000>=512)continue;bool mag=intent.mode==MagnetronMove;
-    if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(intent.global?2u:1u)))||!a||!positionValid(*a)||!(a->flags&Own)||a->manualVersion!=intent.token||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a)))continue;
+    if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(intent.global?2u:1u))))continue;
+    if(a&&(!(a->flags&Own)||a->manualVersion!=intent.token))continue;
+    if(!a||!positionValid(*a)||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a))){
+     // The Runtime intent is still authoritative. Preserve its existing
+     // calculation state, but never generate an order from missing data.
+     // Removal of the intent, a new token or changed mode still retires it.
+     auto previous=advanced_.find(intent.id);
+     if(intent.global&&previous!=advanced_.end()){
+      const auto&t=previous->second;
+      if(t.token==intent.token&&t.cell==intent.cell&&t.mode==intent.mode&&t.global)suspended.insert(intent.id);
+     }
+     continue;
+    }
     active.insert(intent.id);auto&task=advanced_[intent.id];
     if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=bool(intent.global)){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=intent.global!=0;task.progress.begin(a->x,a->y,world.frame);}
     if(intent.global&&mag)task.progress.hold=true;
@@ -332,7 +344,7 @@ public:
     if(task.progress.hold&&!task.stopped&&sent<MaxOrders&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
    }
   }
-  for(auto i=advanced_.begin();i!=advanced_.end();)if(!active.count(i->first))i=advanced_.erase(i);else ++i;
+  for(auto i=advanced_.begin();i!=advanced_.end();)if(!active.count(i->first)&&!suspended.count(i->first))i=advanced_.erase(i);else ++i;
   if(!useOre)return finishBatch(std::move(combat));
   for(auto i=ore_.begin();i!=ore_.end();){const Actor*a=actor(i->id),*refinery=actor(i->refinery);
    // A disappearing/invalid miner is NOT evidence that it unloaded.

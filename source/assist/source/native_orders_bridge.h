@@ -1125,6 +1125,17 @@ static void panelStanceTick(uint32_t house,int frame){
  panelStanceScan.advance(total,examined);
  (void)frame;
 }
+// A persistent preference belongs to a verified object identity, not its
+// current on-map / limbo / mission state. A temporary failed field read is
+// not evidence of death or ownership change. Execution still uses own/live.
+static bool persistentCombatIdentity(uint32_t p,uint32_t id,uint32_t house){
+ if(!p||!id)return false;
+ if(!commandRosterReady())return true;
+ if(worldByID(id)!=p)return false;
+ uint32_t uid=0,owner=0;int hp=0;
+ if(!read(p+0x10,&uid,4)||!read(p+0x21C,&owner,4)||!read(p+0x6C,&hp,4))return true;
+ return uid==id&&owner==house&&hp>0;
+}
 static void nativeOrdersTick(uint32_t house,int frame){
  if(frame==nativeFrame){
   if(queuedUnload.count&&queuedUnload.frame!=frame){
@@ -1138,26 +1149,46 @@ static void nativeOrdersTick(uint32_t house,int frame){
  }
  nativeFrame=frame;
  pruneMagnetronPauses(frame); // drop is independently enabled, even without NativeOrders
- unitModeOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&worldByID(e.unit.id)==e.unit.pointer&&own(e.unit.pointer,house)&&live(e.unit.pointer);});
+ // Do not retire a mode against an incomplete roster. Both magnetic and
+ // stance preferences survive transport / temporary off-map transitions.
+ unitModeOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&persistentCombatIdentity(e.unit.pointer,e.unit.id,house);});
  unitASWOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&worldByID(e.unit.id)==e.unit.pointer&&own(e.unit.pointer,house)&&live(e.unit.pointer);});
  unitDolphinOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&worldByID(e.unit.id)==e.unit.pointer&&own(e.unit.pointer,house)&&live(e.unit.pointer);});
  // Explicit directories are small in normal play; prune stance identities on
  // a wall-time cadence rather than repeating the entire list at high FPS.
  static DWORD lastStancePrune=0;const DWORD stanceNow=sampleClock(sh);
  if(unitStanceOverrides.size()&&(!lastStancePrune||DWORD(stanceNow-lastStancePrune)>=250)){
-  lastStancePrune=stanceNow;unitStanceOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&worldByID(e.unit.id)==e.unit.pointer&&own(e.unit.pointer,house)&&live(e.unit.pointer);});
+  lastStancePrune=stanceNow;unitStanceOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&persistentCombatIdentity(e.unit.pointer,e.unit.id,house);});
  }
  if(!(modeFlags()&NativeOrders)&&!unloadCount&&!queuedUnload.count){if(nativeCount)advancedObjects.clear();nativeCount=0;snap.advancedUnits=snap.unloadPending=0;return;}
  // Input interception is for advanced click / CS capture ONLY.  An input
  // hook error must not cancel an independently observed disembark/ejection:
  // those workers issue vanilla EventClass orders and need no code patch.
  // Interface readiness may recover next tick; retain explicit intents.
- for(int i=0;i<nativeCount;)if(!worldObjects.contains(nativeOrders[i].p)||get<uint32_t>(nativeOrders[i].p+0x10)!=nativeOrders[i].id||!((nativeOrders[i].global?modeFlags():sh->flags)&(nativeOrders[i].mode==planner::MagnetronMove?MagnetronInput:AdvancedInput))||!(nativeOrders[i].mode==planner::MagnetronMove?rawMagnetron(nativeOrders[i].p):featureObjectAllowed(featuretypes::AdvancedAttack,nativeOrders[i].p)))removeOrder(i);else ++i;
+ const bool typesReady=refreshFeatureTypes();
+ for(int i=0;i<nativeCount;){
+  const auto&o=nativeOrders[i];
+  const bool identity=o.global?persistentCombatIdentity(o.p,o.id,house):
+    worldObjects.contains(o.p)&&get<uint32_t>(o.p+0x10)==o.id;
+  bool retire=!identity||!((o.global?modeFlags():sh->flags)&(o.mode==planner::MagnetronMove?MagnetronInput:AdvancedInput));
+  // A seqlock writer can be in progress when the bounded worker runs.
+  // Never turn a failed refresh into a permanent task cancellation.
+  if(!retire&&typesReady&&featureConfigRevision==sh->featureConfigSeq&&own(o.p,house)){
+   const bool allowed=o.mode==planner::MagnetronMove?rawMagnetron(o.p):featureObjectAllowed(featuretypes::AdvancedAttack,o.p);
+   retire=!allowed&&featureConfigRevision==sh->featureConfigSeq;
+  }
+  if(retire)removeOrder(i);else ++i;
+ }
  // Global mode enrolls only idle magnets; manual movement/attacks are not
  // converted into automation. Existing explicit enhanced-click tasks survive.
  // An enrolled Attack may set its own destination while approaching. Only the
  // manual-input token cancels it; destination alone is not a manual command.
- for(int i=0;i<nativeCount;)if(nativeOrders[i].global&&(!effectiveGlobalOrder(nativeOrders[i])||manualVersions.get(nativeOrders[i].id)!=nativeOrders[i].token))removeOrder(i);else ++i;
+ for(int i=0;i<nativeCount;){
+  const auto&o=nativeOrders[i];
+  if(o.global&&(manualVersions.get(o.id)!=o.token||
+      (typesReady&&featureConfigRevision==sh->featureConfigSeq&&own(o.p,house)&&!effectiveGlobalOrder(o))))removeOrder(i);
+  else ++i;
+ }
  advancedObjects.clear();for(int i=0;i<nativeCount;++i)advancedObjects.add(nativeOrders[i].p,nativeOrders[i].id,uint32_t(i+1));
  nativeMagnetronResumeTick(house);
  panelStanceTick(house,frame);
@@ -1194,7 +1225,11 @@ static void nativeOrdersTick(uint32_t house,int frame){
 #endif
  // Advanced decisions use the selected shared Planner backend.
  // This state stores click intents and validates actor identities in either mode.
- for(int i=0;i<nativeCount;){auto&o=nativeOrders[i];if(!worldObjects.contains(o.p)||!own(o.p,house)||get<uint32_t>(o.p+0x10)!=o.id)removeOrder(i);else ++i;}
+ for(int i=0;i<nativeCount;){auto&o=nativeOrders[i];
+  const bool valid=o.global?persistentCombatIdentity(o.p,o.id,house):
+    worldObjects.contains(o.p)&&own(o.p,house)&&get<uint32_t>(o.p+0x10)==o.id;
+  if(!valid)removeOrder(i);else ++i;
+ }
  if(nativeCount||snap.advancedUnits){advancedObjects.clear();for(int i=0;i<nativeCount;++i)advancedObjects.add(nativeOrders[i].p,nativeOrders[i].id,uint32_t(i+1));}
  snap.advancedUnits=nativeCount;snap.unloadPending=queuedUnload.count;for(int i=0;i<unloadCount;++i)if(unloadPassengers[i].mode!=1)++snap.unloadPending;
 }

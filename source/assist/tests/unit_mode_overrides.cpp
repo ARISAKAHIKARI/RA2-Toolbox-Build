@@ -40,7 +40,7 @@ int main(){
  assert(!stanceIdle(1,-1,true,false)&&nativeStance(5,11)==AreaGuardStance);
  assert(stanceNativeAttack(1,-1,true)&&stanceNativeAttack(1,1,true));
  assert(!stanceNativeAttack(1,-1,false)&&!stanceNativeAttack(2,-1,true)&&!stanceNativeAttack(1,29,true));
- using namespace pointerinput;
+ using namespace assist::pointerinput;
  assert(observedDeselect(FollowNative,RightClick|PerFeatureMouse,true,false));
  assert(!observedDeselect(FollowNative,RightClick|PerFeatureMouse,false,false));
  assert(!observedDeselect(FollowNative,RightClick,true,true));

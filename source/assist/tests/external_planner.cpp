@@ -66,4 +66,25 @@ int main(){
  ++w.frame;w.count=2;w.intentCount=1;w.intents[0]={10,31031,1};w.actors[1].flags=Enemy|OffMap;a.destinationCell=31031;
  orders=planner.step(w,AdvancedInput,200,300,90);assert(orders.empty());
  std::cout<<"PASS: rank priority, neutral/cloaked exclusion, destination resume, stationary timeout and intent cancellation using snapshots only\n";
+ // A persistent combat intent may survive a missing/temporarily unavailable
+ // actor publication. No order is authorized while its observation is absent.
+ planner.reset();w.match=3;w.frame=100;w.count=1;w.intentCount=1;w.combatCount=0;
+ a={};a.id=10;a.kind=2;a.flags=Own;a.x=a.y=5000;a.mission=5;
+ a.range=1024;a.weapons[0]={1024,0,GroundWeapon,0x7ff};a.combatFirst=0;
+ w.intents[0]={10,30030,0,OrdinaryMove,1};
+ assert(planner.step(w,AdvancedInput,200,300,90).empty()&&planner.hasJobs());
+ w.count=0;++w.frame;
+ assert(planner.step(w,AdvancedInput,200,300,90).empty()&&planner.hasJobs());
+ w.count=1;a.flags=Own|Disabled;++w.frame;
+ assert(planner.step(w,AdvancedInput,200,300,90).empty()&&planner.hasJobs());
+ a.flags=Own|Limbo|OffMap;++w.frame;
+ assert(planner.step(w,AdvancedInput,200,300,90).empty()&&planner.hasJobs());
+ a.flags=Own;++w.frame;
+ assert(planner.step(w,AdvancedInput,200,300,90).empty()&&planner.hasJobs());
+ w.count=0;++w.frame;w.intents[0].token=1;
+ assert(planner.step(w,AdvancedInput,200,300,90).empty()&&!planner.hasJobs());
+ w.count=1;a.manualVersion=1;++w.frame;
+ assert(planner.step(w,AdvancedInput,200,300,90).empty()&&planner.hasJobs());
+ w.intentCount=0;++w.frame;
+ assert(planner.step(w,AdvancedInput,200,300,90).empty()&&!planner.hasJobs());
 }
