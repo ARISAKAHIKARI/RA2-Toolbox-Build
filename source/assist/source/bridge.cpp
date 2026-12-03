@@ -1473,6 +1473,21 @@ static int recurringBudget(EventLane lane){
  if(external)return 16;
  return 64-16*((lane!=EventLane::Repair&&repairs)+(lane!=EventLane::Boarding&&loading)+(lane!=EventLane::Unload&&unloading));
 }
+// Production diagnostics adapter: the portable planner-delivery fixture
+// need not emulate selection pointers or the live game's object directory.
+static void runtimePlannerTraceStep(uint32_t house,unsigned intents,unsigned orders){
+ const Vec selectedUnits=vec(0xA8ECB8,1024);
+ for(int n=0;n<selectedUnits.count&&n<8;++n){
+  const uint32_t p=item(selectedUnits,n);
+  if(p&&own(p,house)&&rawMagnetron(p)&&orderIndex(p)>=0)
+   magnetronTrace(p,0x68,(intents&0xffffu)|(uint32_t(orders)<<16));
+ }
+}
+static void runtimePlannerTraceOrder(uint32_t house,const planner::Order&o,int result){
+ if(o.purpose!=planner::MagnetronOrder)return;
+ const uint32_t p=worldByID(o.unit);
+ if(p&&own(p,house))magnetronTrace(p,result>0?0x69:result<0?0x6a:0x6b,unsigned(o.mission)|(uint32_t(snap.lastSubmitError&0xffff)<<8),o.target);
+}
 #include "runtime_planner_bridge.h"
 #include "planning_budget.h"
 static planningbudget::Budget sharedPlanningBudget;

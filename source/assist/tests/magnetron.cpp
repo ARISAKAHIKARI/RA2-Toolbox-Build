@@ -83,6 +83,23 @@ int main(){
   assert(!(m.flags&Selected));
   ++iw.frame;m.manualVersion=1;assert(step().empty()&&!idlePlanner.hasJobs());
  }
+ // Persistent Attack selected during movement. The intent exists but is
+ // suspended, then the first ready frame must acquire without a manual shot.
+ {
+  auto data=std::make_unique<World>();auto&sw=*data;Planner suspended;
+  sw.match=7;sw.frame=1;sw.count=2;sw.intentCount=1;
+  auto&m=sw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=2;
+  m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
+  auto&v=sw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
+  sw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|IntentSuspended};
+  for(int n=0;n<20;++n){assert(suspended.step(sw,MagnetronInput,200,300,90).empty());++sw.frame;}
+  m.mission=5;sw.intents[0].global=IntentGlobal;
+  auto first=suspended.step(sw,MagnetronInput,200,300,90);
+  assert(first.size()==1&&first[0].mission==1&&first[0].target==21);
+  suspended.accepted(first[0],sw.frame);
+  ++sw.frame;sw.intents[0].global|=IntentSuspended;
+  assert(suspended.step(sw,MagnetronInput,200,300,90).empty()&&suspended.hasJobs());
+ }
  // Single-target infinite rotation: no fixed avoidance after landing.
  // Exercise both explicit and global intent paths for three complete cycles.
  for(unsigned global:{0u,1u}){

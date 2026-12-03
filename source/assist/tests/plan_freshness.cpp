@@ -39,6 +39,8 @@ static int admitPlannerOrder(const planner::Order&order,uint32_t,uint32_t source
 // No per-unit overrides in this freshness-only fixture.
 static uint32_t modeFlags(){return sh->flags;}
 static bool modeDropDemand(){return sh->magnetronDrop!=0;}
+static void runtimePlannerTraceStep(uint32_t,unsigned,unsigned){}
+static void runtimePlannerTraceOrder(uint32_t,const planner::Order&,int){}
 #include "../source/runtime_planner_bridge.h"
 
 static void setup(){
