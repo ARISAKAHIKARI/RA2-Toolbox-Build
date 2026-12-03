@@ -6,6 +6,7 @@
 #include <cassert>
 #include <cstring>
 #include <iostream>
+#include <memory>
 #include <vector>
 struct EnemyMemory {
  std::vector<unsigned char> data=std::vector<unsigned char>(0xC00000);
@@ -58,7 +59,8 @@ struct EnemyFixture {
 };
 int main(){using F=EnemyFixture;using namespace assist;
  {
-  F f;f.sampler.unitPanelEnabled(true);f.mem.selectionFlagReads=0;
+  auto fixture=std::make_unique<F>();auto&f=*fixture;
+  f.sampler.unitPanelEnabled(true);f.mem.selectionFlagReads=0;
   f.sampler.sample(100,Capacity,true,0,1,false,false,false,true);
   assert(f.sampler.selectionPanelCurrent()&&f.sampler.selectionPanel().selected==1&&f.mem.selectionFlagReads==0);
   f.mem.vector(0xA8ECB8,0x850000,{});f.next();
@@ -66,7 +68,8 @@ int main(){using F=EnemyFixture;using namespace assist;
   assert(f.sampler.selectionPanelCurrent()&&f.sampler.selectionPanel().selected==0&&f.mem.selectionFlagReads==0);
  }
  {
-  F f;auto baseline=f.sample(false);assert(f.marks().count==0&&f.mem.mapReads==0);
+  auto fixture=std::make_unique<F>();auto&f=*fixture;
+  auto baseline=f.sample(false);assert(f.marks().count==0&&f.mem.mapReads==0);
   auto checksum=f.mem.hash();auto s=f.sample();assert(f.mem.hash()==checksum);assert(s.labels==baseline.labels&&s.transports==baseline.transports&&s.capacity==baseline.capacity);
   assert(f.marks().count==4&&f.has(2)&&f.has(5)&&f.has(6)&&f.has(7)&&!f.has(1)&&!f.has(3)&&!f.has(4));
   assert(f.mem.mapReads==0&&f.mem.freshReads>0);assert(f.marks().items[0].color==0xFFDC5046&&f.marks().items[0].player==1&&f.marks().items[0].name[0]==u'犀');
@@ -75,21 +78,31 @@ int main(){using F=EnemyFixture;using namespace assist;
   std::cout<<"PASS enemy units/buildings/infantry/aircraft without reading fog/cells; allies/neutrals excluded; setting isolated; same-frame coordinates and cached names\n";
  }
  {
-  F f;f.sample();uint32_t epoch=f.marks().match;
+  auto fixture=std::make_unique<F>();auto&f=*fixture;
+  f.sample();uint32_t epoch=f.marks().match;
   for(uint32_t at:{0xA8EDA0u,0xA8ED8Cu,0xA8E378u}){
    if(at==0xA8E378)f.mem.put<uint8_t>(at,0);else f.mem.put<int>(at,1);
    f.sample();assert(f.marks().count==0&&f.marks().match==epoch);
    if(at==0xA8E378)f.mem.put<uint8_t>(at,1);else f.mem.put<int>(at,0);
    f.sample();assert(f.marks().count==4&&f.marks().match==epoch);
   }
-  for(int guard=1;guard<=4;++guard){f.mem.guard=guard;f.sample();assert(f.marks().count==0);f.mem.guard=0;f.sample();assert(f.marks().count==4);}
+  for(int guard=1;guard<=4;++guard){
+   const auto verifiedTick=f.marks().tick;
+   f.mem.guard=guard;const auto&candidate=f.sample();
+   // A mismatched live house prevents camera admission before marker collection.
+   // The retained payload belongs to the previous verified presentation.
+   if(guard==2)assert(candidate.renderStatus==0&&f.marks().count==4&&f.marks().tick==verifiedTick);
+   else assert(f.marks().count==0);
+   f.mem.guard=0;f.sample();assert(f.marks().count==4);
+  }
   f.mem.fail=true;f.sample();assert(f.marks().count==0);f.mem.fail=false;f.sample();assert(f.marks().count==4);
   f.mem.put<uint8_t>(0xA8E9A0,0);f.sample();assert(f.marks().count==0);f.mem.put<uint8_t>(0xA8E9A0,1);f.next();f.sample();assert(f.marks().count==4);
   f.sampler.reset();assert(f.marks().count==0&&f.marks().tick==0);f.sample();assert(f.marks().count==4);
   std::cout<<"PASS menu/paused-frame restore, fresh frame/house/menu/end-game guards, read failure and reconnect clearing\n";
  }
  {
-  F f;f.sample();f.mem.put<uint32_t>(F::local+0x5788,1u|2u|4u);f.sample();assert(f.marks().count==0);
+  auto fixture=std::make_unique<F>();auto&f=*fixture;
+  f.sample();f.mem.put<uint32_t>(F::local+0x5788,1u|2u|4u);f.sample();assert(f.marks().count==0);
   f.mem.put<uint32_t>(F::local+0x5788,1u|4u);f.sample();assert(f.marks().count==4); // Empty cached set must rediscover a newly hostile house.
   f.mem.put<uint8_t>(0x781000+0x1A6,1);f.sample();assert(f.marks().count==0);f.mem.put<uint8_t>(0x781000+0x1A6,0);f.sample();assert(f.marks().count==4);
   f.mem.put(F::foe+0x21C,F::local);f.sample();assert(!f.has(2));f.mem.put(F::foe+0x21C,F::enemy);f.next();f.sample();assert(f.has(2));
@@ -105,7 +118,8 @@ int main(){using F=EnemyFixture;using namespace assist;
   std::cout<<"PASS alliance/neutral/ownership changes, recycled IDs/types, dead/off-map/limbo/transported units and invalid owner data\n";
  }
  {
-  F f;f.sample();f.mem.scans=0;visual::Motion normal,enemy;Snapshot enemyInput{};visual::LabelView normalViews[MaxLabels],enemyViews[MaxLabels];
+  auto fixture=std::make_unique<F>();auto&f=*fixture;
+  f.sample();f.mem.scans=0;visual::Motion normal,enemy;Snapshot enemyInput{};visual::LabelView normalViews[MaxLabels],enemyViews[MaxLabels];
   for(int i=0;i<1000;++i){
    if(i%8==0)f.next();int wx=42*256+(i%32)*8;f.mem.put<int>(F::foe+0x9C,wx);f.mem.put<int>(F::unit+0x9C,wx);
    const auto&s=f.sample();const auto&m=f.marks();assert(m.tick==s.sampledTick&&m.frame==s.frame&&m.count==4);
@@ -120,7 +134,8 @@ int main(){using F=EnemyFixture;using namespace assist;
   std::cout<<"PASS 1000 shared 2ms display samples: exact position/interpolation agreement with carrier labels; 125 frame scans; continuous camera movement at most 126 scans\n";
  }
  {
-  F f;const auto& initial=f.sample();int cx=initial.cameraX,cy=initial.cameraY;
+  auto fixture=std::make_unique<F>();auto&f=*fixture;
+  const auto& initial=f.sample();int cx=initial.cameraX,cy=initial.cameraY;
   const int enemyX=f.marks().items[0].x,enemyY=f.marks().items[0].y;
   const int labelX=initial.label[0].x,labelY=initial.label[0].y;
   f.mem.guard=5;f.mem.scans=0;
@@ -138,7 +153,8 @@ int main(){using F=EnemyFixture;using namespace assist;
   std::cout<<"PASS 1000 samples of a changed live camera: one refresh, no enemy gaps/rescan storm, same rebase as capacity labels\n";
  }
  {
-  F f;f.mem.put<int>(F::foe+0x9C,70*256);f.mem.put<int>(F::foe+0xA0,20*256);f.sample();assert(!f.has(2));f.mem.put<int>(0xB0CE30,1920);f.sample();assert(f.has(2));
+  auto fixture=std::make_unique<F>();auto&f=*fixture;
+  f.mem.put<int>(F::foe+0x9C,70*256);f.mem.put<int>(F::foe+0xA0,20*256);f.sample();assert(!f.has(2));f.mem.put<int>(0xB0CE30,1920);f.sample();assert(f.has(2));
   f.mem.put<int>(F::foe+0x9C,INT32_MIN);f.sample();assert(!f.has(2));
   assert(!external::enemies::onScreen(-1,10,1600,1000)&&!external::enemies::onScreen(1600,10,1600,1000)&&external::enemies::onScreen(1599,999,1600,1000));
   auto m=f.marks();assert(external::enemies::fresh(m,m.match,m.tick+249)&&!external::enemies::fresh(m,m.match,m.tick+250)&&!external::enemies::fresh(m,m.match+1,m.tick));
@@ -152,5 +168,6 @@ int main(){using F=EnemyFixture;using namespace assist;
   f.mem.put<int>(0xA8EC78+16,20000);f.next();f.sample();assert(f.marks().count==0);
   std::cout<<"PASS tactical viewport/sidebar bounds, invalid coordinates, freshness/epoch/wrap, 2048-marker limit, independent special capacity and corrupt object-array bounds\n";
  }
+ return 0;
 }
 
