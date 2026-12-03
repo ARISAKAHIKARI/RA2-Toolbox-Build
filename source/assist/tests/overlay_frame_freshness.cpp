@@ -11,9 +11,10 @@ static uint32_t statusOptions(){return options;}
 int main(int argc,char**argv){
  const bool fixed=argc>1&&std::string(argv[1])=="--fixed";
  EnemyFixture f;f.now=1000;f.mem.put<double>(EnemyFixture::unit+0x160,1.5);
- Snapshot source=f.sampler.sample(f.now,Capacity,true,3);
+ auto&externalSampler=f.sampler;
+ Snapshot source=externalSampler.sample(f.now,Capacity,true,3);
  const Snapshot*externalData=&source;
- auto statusFrame=f.sampler.unitStatuses();auto rawEnemyFrame=f.sampler.enemyMarkers();
+ auto statusFrame=externalSampler.unitStatuses();auto rawEnemyFrame=externalSampler.enemyMarkers();
  struct{bool enemyMarkers=true,enemySpecialOnly=false;int enemySpecialMode=0;}extra;bool externalSourceConfirmed=true;
  visual::Motion statusMotion,enemyMotion;
  visual::LabelView statusViews[MaxLabels],enemyViews[MaxLabels];

@@ -111,8 +111,16 @@ static compute::LoadInput loadSample;
 static int loadAcceptRoom[loading::MaxVehicles];
 static compute::FrameHistory<compute::LoadObservation> loadFrames;static compute::LoadObservation loadObservation;static compute::LoadResult loadResultCopy;
 static int autoLoad(uint32_t house,bool resume=false,bool candidateOnly=false,uint32_t pickup=0);
-static bool waitForMovingTransport(const loading::Infantry&passenger,const loading::Vehicle&vehicle){
- return passenger.kind==1&&manualVersions.trackable(passenger.id)&&loading::moving(loadingObservation(vehicle.object));
+static bool pickupPair(const loading::Infantry&passenger,const loading::Vehicle&vehicle,int carrierIndex){
+ return carrierIndex<loadPickupCount&&passenger.kind==1&&manualVersions.trackable(passenger.id)&&
+  manualVersions.trackable(vehicle.id)&&manualVersions.get(vehicle.id)==loadPickupTokens[carrierIndex];
+}
+static bool waitForBoarding(const loading::Infantry&passenger,const loading::Vehicle&vehicle,bool pickup=false){
+ if(passenger.kind!=1||!manualVersions.trackable(passenger.id))return false;
+ // A distant pair may first rendezvous. Its Enter still needs live native
+ // approval after the carrier moves, just like ordinary boarding retries.
+ return (pickup&&!loading::pickupNearby(passenger.x,passenger.y,vehicle.x,vehicle.y))||
+  loading::moving(loadingObservation(vehicle.object));
 }
 struct PickupWalk {
  uint32_t actor,method=0;int fromX,fromY,speed=0;
@@ -255,13 +263,12 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
      !loadingObject(p.object,house,p.kind)||!loadingPassengerMovable(p.object,p.kind)||!loadingObject(v.object,house,2)||incomingVehicle(p.object)||loadLedger.contains(p.id)||cooperativePendingActor(p.id)){
    ++snap.loadUnassigned;continue;
   }
-  const bool pickup=!candidateOnly&&j<loadPickupCount&&!pickupBusy[j]&&p.kind==1&&
-   manualVersions.get(v.id)==loadPickupTokens[j]&&manualVersions.trackable(v.id)&&manualVersions.trackable(p.id);
+  const bool pickup=!candidateOnly&&!pickupBusy[j]&&pickupPair(p,v,j);
   const auto initial=loadingObservation(p.object);
   if(loadVehicleOnly&&(!pickup||!idleForPickup(initial))){++snap.loadUnassigned;continue;}
   const bool canBoard=canEnter(p.object,v.object);
   if(loadQueryFailed)return -15;
-  if(!canBoard&&!waitForMovingTransport(p,v)){++snap.loadUnassigned;continue;}
+  if(!canBoard&&!waitForBoarding(p,v,pickup)){++snap.loadUnassigned;continue;}
   room[j]-=p.slots;
   // Saved source/target identities come from the frozen LoadInput cohort.
   // Never upgrade a delayed worker assignment to permission to Enter.
@@ -535,7 +542,7 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
   for(int n=0;n<loadFactCount;++n){const auto&fact=loadSelectionFacts[n];const auto&p=fact.unit;
    if(!fact.acceptable||p.object==in.vehicles[j].object||p.slots>loadAcceptRoom[j]||worldByID(p.id)!=p.object)continue;
    if(queryEnterAction(p.object,in.vehicles[j].object))knownCompatibleActor[j]=p.object;
-   if(knownCompatibleActor[j]||waitForMovingTransport(p,in.vehicles[j])){accepts[j]=true;break;}
+   if(knownCompatibleActor[j]||waitForBoarding(p,in.vehicles[j])){accepts[j]=true;break;}
   }
  if(loadQueryFailed)return -15;
  // Only accepted carriers exclude a selected actor. Preserve first
@@ -552,11 +559,14 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
  }
  if(!in.nv){snap.loadUnassigned+=in.ns;return 1;}
  faultContext.phase=runtimefault::LoadAssign;
+ bool pickupAvailable[MaxVehicles]{};
+ for(int j=0;j<loadPickupCount;++j)pickupAvailable[j]=in.vehicles[j].reserved==0;
  const auto compatible=[&](const Infantry&p,const Vehicle&v){
   int64_t dx=int64_t(p.x)-v.x,dy=int64_t(p.y)-v.y,limit=int64_t(in.radius)*256;
   const bool withinRange=coordinate(p.x)&&coordinate(p.y)&&coordinate(v.x)&&coordinate(v.y)&&dx*dx+dy*dy<=limit*limit;
+  const int j=int(&v-in.vehicles);
   return p.slots<=freeSlots(v)&&p.slots<=v.sizeLimit&&withinRange&&worldByID(p.id)==p.object&&worldByID(v.id)==v.object&&
-   (knownCompatibleActor[&v-in.vehicles]==p.object||queryEnterAction(p.object,v.object)||waitForMovingTransport(p,v));
+   (knownCompatibleActor[j]==p.object||queryEnterAction(p.object,v.object)||waitForBoarding(p,v,pickupAvailable[j]&&pickupPair(p,v,j)));
  };
  static int assignment[MaxInfantry];static Workspace workspace;
  if(loadPickupCount){

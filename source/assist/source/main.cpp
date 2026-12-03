@@ -2323,21 +2323,69 @@ static void submit(Job input){
  worker.submit(std::move(input));
 }
 static void invalidate(){overlaycompositor::host().hide(overlaycompositor::World);if(!submission.invalidate())return;worker.invalidate();displayed.reset();legacyPixels.reset();}
+static bool presentedMatches(const overlaycompositor::Context&context,const RECT&client,uint64_t projection){
+ return displayed&&displayed->pid==pid&&displayed->match==snap.match&&displayed->projection==projection&&
+  displayed->clientW==client.right&&displayed->clientH==client.bottom&&displayed->context.token==context.token;
+}
 static bool retainPresented(const overlaycompositor::Context&context,const RECT&client,uint64_t projection,int x,int y,DWORD now){
- if(!displayed||displayed->pid!=pid||displayed->match!=snap.match||displayed->projection!=projection||
-    displayed->clientW!=client.right||displayed->clientH!=client.bottom||displayed->context.token!=context.token||
+ if(!presentedMatches(context,client,projection)||
     !worldpresentation::cameraFrameCurrent(now,displayed->tick,displayedCameraX,displayedCameraY,x,y))return false;
  if(context.token)return overlaycompositor::host().touch(overlaycompositor::World,uintptr_t(game),pid);
  return IsWindowVisible(overlay)!=FALSE;
 }
+static bool publishFrame(const std::shared_ptr<const Frame>&frame,const overlaycompositor::Context&context,
+                         const overlaycomposition::Rect&area,const overlaycomposition::Rect&clip,int x,int y,DWORD now){
+ if(context.token){
+  auto pixels=std::shared_ptr<const std::vector<uint32_t>>(frame,&frame->pixels);
+  overlaycompositor::Surface layer{overlaycompositor::World,10,context,area,true,255,std::move(pixels),clip};
+  const bool accepted=renderUpgradeEnabled?overlaycompositor::host().publish(std::move(layer)):
+   overlaycompositor::host().replaceGroupAt(context,{overlaycompositor::World},{std::move(layer)});
+  if(accepted){recordPresented(frame);displayed=frame;displayedCameraX=x;displayedCameraY=y;}
+  return accepted;
+ }
+ overlaycompositor::host().hide(overlaycompositor::World);
+ // The compatibility HWND has no per-layer radar cutout. During the
+ // radar-only transition, keep it hidden until the compositor can mask it.
+ if((shared&&shared->sidebarStatus==3)||(extra.sidebarEnabled&&extra.sidebarMode==1)){hideWorldOverlay();return false;}
+ const auto crop=clip.w>0?overlaycomposition::intersection(area,clip):area;
+ POINT origin{};if(!ClientToScreen(game,&origin))return false;
+ origin.x+=crop.x;origin.y+=crop.y;
+ const overlaycomposition::Rect bounds{origin.x,origin.y,crop.w,crop.h};
+ const bool shown=frame==displayed&&IsWindowVisible(overlay);
+ if(shown&&bounds==legacyBounds&&displayedCameraX==x&&displayedCameraY==y)return true;
+ if(!shown&&DWORD(now-frame->tick)>500)return false;
+ if(frame!=legacyPixels){
+  legacyPixels.reset();
+  if(!surface.resize(frame->w,frame->h))return false;
+  memcpy(surface.bits,frame->pixels.data(),frame->pixels.size()*4);legacyPixels=frame;
+ }
+ POINT source{crop.x-area.x,crop.y-area.y};
+ SIZE size{crop.w,crop.h};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+ bool ok=UpdateLayeredWindow(overlay,nullptr,&origin,&size,surface.dc,&source,0,&blend,ULW_ALPHA)!=0;
+ overlayRecovery.submitted(ok);
+ if(ok){
+  recordPresented(frame);displayed=frame;displayedCameraX=x;displayedCameraY=y;legacyBounds=bounds;++displayCounters.uploads;
+  overlaystack::place(overlay,overlaystack::Layer::World,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+ }
+ return ok;
+}
 static void hold(){
- if(!displayed)return;
- const auto context=overlaycompositor::host().capture(uintptr_t(game),pid);
- RECT client{};int x=snap.cameraX,y=snap.cameraY;
- const auto&view=renderupgrade::informationContext;
- if(view.token){x=view.cameraX;y=view.cameraY;}
+ const auto frame=displayed;if(!frame)return;
+ const auto committed=overlaycompositor::host().capture(uintptr_t(game),pid);
+ const auto&context=committed.token&&!renderUpgradeEnabled?renderupgrade::informationContext:committed;
+ RECT client{};int x=snap.cameraX,y=snap.cameraY;const DWORD now=GetTickCount();
+ if(context.token){x=context.cameraX;y=context.cameraY;}
  else externalSampler.cameraPosition(x,y);
- if(GetClientRect(game,&client)&&retainPresented(context,client,nativeviewhost::key(externalSampler.sampledViewport()),x,y,GetTickCount()))return;
+ if(context.token==committed.token&&GetClientRect(game,&client)&&
+    presentedMatches(context,client,nativeviewhost::key(externalSampler.sampledViewport()))){
+  if(x==displayedCameraX&&y==displayedCameraY&&retainPresented(context,client,frame->projection,x,y,now))return;
+  // During a display-only read gap, scroll the already displayed map pixels
+  // within their original freshness bound. Fixed screen content stays put.
+  overlaycomposition::Rect area{frame->relative.x,frame->relative.y,frame->w,frame->h},clip;
+  if(worldpresentation::placeCameraFrame(area,clip,frame->scroll,now,frame->tick,
+                                         frame->context.cameraX,frame->context.cameraY,x,y)&&
+     publishFrame(frame,context,area,clip,x,y,now))return;
+ }
  ++cameraDiagnostics.holdDrop;hideWorldOverlay();
 }
 static void present(bool movable){auto frame=worker.get();
@@ -2361,38 +2409,7 @@ static void present(bool movable){auto frame=worker.get();
   if(context.token)++cameraDiagnostics.compositorDrop;else ++cameraDiagnostics.hwndDrop;
   hideWorldOverlay();return;
  }
- if(context.token){
-  auto pixels=std::shared_ptr<const std::vector<uint32_t>>(frame,&frame->pixels);
-  overlaycompositor::Surface layer{overlaycompositor::World,10,context,area,true,255,std::move(pixels),clip};
-  const bool accepted=renderUpgradeEnabled?overlaycompositor::host().publish(std::move(layer)):
-   overlaycompositor::host().replaceGroupAt(context,{overlaycompositor::World},{std::move(layer)});
-  if(accepted){recordPresented(frame);displayed=frame;displayedCameraX=x;displayedCameraY=y;}
-  return;
- }
- overlaycompositor::host().hide(overlaycompositor::World);
- // The compatibility HWND has no per-layer radar cutout. During the
- // radar-only transition, keep it hidden until the compositor can mask it.
- if((shared&&shared->sidebarStatus==3)||(extra.sidebarEnabled&&extra.sidebarMode==1)){hideWorldOverlay();return;}
- const auto crop=clip.w>0?overlaycomposition::intersection(area,clip):area;
- POINT origin{};if(!ClientToScreen(game,&origin))return;
- origin.x+=crop.x;origin.y+=crop.y;
- const overlaycomposition::Rect bounds{origin.x,origin.y,crop.w,crop.h};
- const bool shown=frame==displayed&&IsWindowVisible(overlay);
- if(shown&&bounds==legacyBounds&&displayedCameraX==x&&displayedCameraY==y)return;
- if(!shown&&DWORD(now-frame->tick)>500)return;
- if(frame!=legacyPixels){
-  legacyPixels.reset();
-  if(!surface.resize(frame->w,frame->h))return;
-  memcpy(surface.bits,frame->pixels.data(),frame->pixels.size()*4);legacyPixels=frame;
- }
- POINT source{crop.x-area.x,crop.y-area.y};
- SIZE size{crop.w,crop.h};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
- bool ok=UpdateLayeredWindow(overlay,nullptr,&origin,&size,surface.dc,&source,0,&blend,ULW_ALPHA)!=0;
- overlayRecovery.submitted(ok);
- if(ok){
-  recordPresented(frame);displayed=frame;displayedCameraX=x;displayedCameraY=y;legacyBounds=bounds;++displayCounters.uploads;
-  overlaystack::place(overlay,overlaystack::Layer::World,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
- }
+ publishFrame(frame,context,area,clip,x,y,now);
 }
 }
 namespace formationoverlay {

@@ -67,12 +67,12 @@ def production():
     add(function(coop, "static void captureCooperativeFrame("))
     add(function(coop, "static void serviceCooperativePlan("))
     load = source["autoload_bridge.h"]
-    add(load[load.index("static bool loadCalculationPending;"):load.index("static bool waitForMovingTransport(")])
+    add(load[load.index("static bool loadCalculationPending;"):load.index("static bool pickupPair(")])
     for signature in ("static bool loadingObject(", "static int loadingPassengerMobility(",
                       "static bool loadingPassengerMovable(", "static uint32_t incomingVehicle(",
                       "static loading::Observation loadingObservation(", "static int loadingFilterStatus(",
                       "static loading::ReservationView loadingReservationView(", "static int passengerSlots(",
-                      "static bool waitForMovingTransport("):
+                      "static bool pickupPair(", "static bool waitForBoarding("):
         add(function(load, signature))
     add("static bool loadQueryFailed;")
     add(function(load, "static bool queryEnterAction("))

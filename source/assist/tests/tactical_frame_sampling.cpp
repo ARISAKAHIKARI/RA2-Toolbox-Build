@@ -547,6 +547,28 @@ static void testPickup(){
  check(boardingOrders==decltype(boardingOrders){{20,10}}&&pickupMoves.empty(),
        "the original AutoBoard request should issue Enter once the transport is available");
 
+ auto stationary=setupPickup(true);
+ vectorAt(0xA8ECB8,0x820000,{stationary.carrier,stationary.first});
+ const auto boardingPair=(uint64_t(20)<<32)|10;
+ forbiddenEnter.insert(boardingPair);seal();
+ check(autoLoad(lastHouse)==1&&!loadLedger.count&&boardingOrders.empty()&&pickupMoves.empty(),
+       "ordinary AutoBoard should respect stationary carrier rejection");
+ check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==2&&loadLedger.count==1&&loadLedger.records[0].meeting,
+       "a distant paired passenger should reserve a rally before native Enter is available");
+ pickupTime();
+ check(pickupMoves.size()==1&&pickupMoves[0].first==10&&boardingOrders.empty(),
+       "the stationary carrier should receive a verified rally without queuing Enter");
+ arrived(loadLedger.records[0]);pickupTime();
+ check(loadLedger.count==1&&boardingOrders.empty(),"arrival does not override native Enter rejection");
+ forbiddenEnter.erase(boardingPair);pickupTime();
+ check(boardingOrders==decltype(boardingOrders){{20,10}},"native Enter should run when available after pickup");
+
+ stationary=setupPickup(true);
+ vectorAt(0xA8ECB8,0x820000,{stationary.carrier,stationary.first});
+ set<int>(stationary.first+0x9C,11*256);forbiddenEnter={boardingPair,(uint64_t(20)<<32)|11};seal();
+ check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==1&&!loadLedger.count&&pickupMoves.empty()&&boardingOrders.empty(),
+       "a rejected nearby pair does not benefit from an unnecessary rally");
+
  auto f=setupPickup(true);
  set<uint32_t>(f.first+0x2B4,f.other);set<uint32_t>(f.second+0x2B4,f.other);
  set<int>(f.carrier+0xAC,2);forbiddenEnter.insert((uint64_t(20)<<32)|10);forbiddenEnter.insert((uint64_t(21)<<32)|10);seal();
@@ -585,6 +607,7 @@ static void testPickup(){
  f=setupPickup(false);
  check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==1&&!loadLedger.count&&
        boardingOrders.empty()&&pickupMoves.empty(),"mixed pickup switch should not discover unselected infantry");
+ forbiddenEnter.insert(boardingPair);
  check(autoLoad(lastHouse,false,false,AutoBoardPickupVehiclesOnly)==2&&loadLedger.count==2,
        "vehicles-only mode did not find the two idle local unselected infantry");
  const auto first=loadLedger.records[0],second=loadLedger.records[1];
@@ -595,7 +618,7 @@ static void testPickup(){
  pickupTime();pickupTime();
  check(pickupMoves.size()==2&&pickupMoves[0].first==first.vehicleID&&pickupMoves[1].first==second.vehicleID&&boardingOrders.empty(),
        "only the selected carriers should move before pickup");
- arrived(loadLedger.records[0]);set<int>(first.vehicle+0xB4,2);manualVersions.change(second.vehicleID);
+ arrived(loadLedger.records[0]);forbiddenEnter.erase(boardingPair);set<int>(first.vehicle+0xB4,2);manualVersions.change(second.vehicleID);
  pickupTime();check(boardingOrders==decltype(boardingOrders){{first.id,first.vehicleID}}&&loadLedger.count==1&&pickupMoves.size()==2,
        "unselected infantry should board after arrival and honor a new manual vehicle order");
 
