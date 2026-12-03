@@ -240,6 +240,13 @@ inline bool render(const Model&model,double angle,const std::array<uint32_t,256>
 // means length-prefixed RLE rows (including flag 2 opaque rows). In particular,
 // real odd-width sprites pad their final transparent run past the crop width;
 // FA2 clips that run. It is not an invalid frame or a fixed-stride bitmap.
+template<class Read>int spriteFrameCount(Read read,uint32_t pointer){
+ uint8_t head[8]{};
+ if(!range(pointer,32)||!read(pointer,head,8))return 0;
+ if(u16(head)==65535){uint32_t decoded=0;if(!read(pointer+12,&decoded,4)||!range(decoded,32)||!read(decoded,head,8))return 0;pointer=decoded;}
+ const int w=u16(head+2),h=u16(head+4),n=u16(head+6);
+ return !u16(head)&&w>=1&&w<=2048&&h>=1&&h<=2048&&n>=1&&n<=8192&&range(pointer,8+size_t(n)*24)?n:0;
+}
 template<class Read>bool sprite(Read read,uint32_t pointer,const std::array<uint32_t,256>&pal,Image&out,int frameIndex=0,std::string*reason=nullptr,unsigned alpha=124){
  auto fail=[&](const std::string&s){if(reason)*reason=s;return false;};if(reason)reason->clear();
  uint8_t head[8];if(!range(pointer,32)||!read(pointer,head,8))return fail("header-read");if(u16(head)==65535){uint32_t decoded=0;if(!read(pointer+12,&decoded,4)||!range(decoded,32)||!read(decoded,head,8))return fail("reference-unloaded");pointer=decoded;}

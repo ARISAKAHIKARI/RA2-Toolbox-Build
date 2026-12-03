@@ -51,6 +51,27 @@ template<class Read>int previewFrame(GameView<Read>&g,uint32_t type,int kind,int
  if(kind==2&&g.template get<int>(type+0xE3C)==8){int dir=((body+2)/4+1)&7,stand=g.template get<int>(type+0xE1C);return stand>0?g.template get<int>(type+0xE28)+dir*stand:g.template get<int>(type+0xE2C)+dir*std::max(0,int(g.template get<int8_t>(type+0xE5C)));}
  return 0;
 }
+template<class Read>std::vector<int> previewSpriteFrames(GameView<Read>&g,uint32_t type,int kind,int heading){
+ std::vector<int> frames;
+ auto add=[&](int n){if(n>=0&&n<8192&&std::find(frames.begin(),frames.end(),n)==frames.end())frames.push_back(n);};
+ const unsigned body=previewBody(heading);
+ if(kind==1){
+  const uint32_t list=g.template get<uint32_t>(type+0xE3C);
+  if(list<0x10000||list>0xfffff000u)return frames;
+  // Ready, Guard, Walk: only declared nonempty sequences, not zero-filled
+  // entries masquerading as a valid frame zero.
+  for(int sequence:{0,1,2}){
+   int count=g.template get<int>(list+uint32_t(sequence)*36+4);
+   if(count>0&&count<=8192)add(infantryFrame(g,type,sequence,0,body));
+  }
+ }else if(kind==2){
+  add(previewFrame(g,type,kind,heading));
+  const int dir=g.template get<int>(type+0xE3C)==8?((body+2)/4+1)&7:0;
+  const int walk=g.template get<int8_t>(type+0xE5C);
+  if(walk>0)add(g.template get<int>(type+0xE2C)+dir*walk);
+ }else add(previewFrame(g,type,kind,heading));
+ return frames;
+}
 template<class Read>Pose pose(GameView<Read>&g,uint32_t p,uint32_t type,int kind,int frame){
  Pose out;out.voxel=kind!=1&&g.template get<uint32_t>(type+0xB0)!=0;out.rawBody=facing(g,p+0x388,frame);out.rawTurret=g.template get<uint8_t>(type+0xCA1)?facing(g,p+0x3A0,frame):out.rawBody;out.rawFacing=true;
  out.body=bucket(out.rawBody);out.turret=bucket(out.rawTurret);out.rawBarrel=facing(g,p+0x370,frame);out.gunFrame=g.template get<int>(p+0x148);

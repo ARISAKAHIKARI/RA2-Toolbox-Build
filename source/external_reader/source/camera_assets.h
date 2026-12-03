@@ -385,7 +385,7 @@ struct ActorArt {
  gpuvoxel::PacketCache::Geometry geometryIdentity;
  std::string filename;
  uint32_t object=0,id=0,owner=0,parent=0,parentId=0;bool paletteLive=false;uint64_t paletteRevision=1;std::string paletteFilename;
- uint32_t pointer=0,type=0;float turretOffset=0;bool voxel=false;int kind=-1,fw=1,fh=1,moveX=0,moveY=0,drawY=0,zAdjust=0;bool flat=false,shadow=true;
+ uint32_t pointer=0,type=0;float turretOffset=0;bool voxel=false;int kind=-1,fw=1,fh=1,moveX=0,moveY=0,drawY=0,zAdjust=0;bool flat=false,shadow=true,previewPartial=false;
  std::shared_ptr<const external::voxel::Image> depthMask;bool depthMaskBiased=false;
  std::array<BuildingPart,external::buildings::PartCount> buildingParts;
  struct Gun {std::shared_ptr<const voxel::Model>geometry;gpuvoxel::PacketCache::Geometry identity;int frames=1;};std::array<Gun,2>guns;int gunX=0,gunY=0,gunZ=0;float gunOffset=0;bool hasGuns()const{return bool(guns[0].geometry)||bool(guns[1].geometry);}
@@ -511,7 +511,7 @@ bool captureProjectile(uint32_t p,uint32_t type,uint32_t id,ActorArt&out){
  if(next.voxel)next.geometryIdentity=std::make_shared<const uint8_t>(0);
  failure.clear();out=std::move(next);return true;
 }
-bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const external::visual::Pose*expected=nullptr,int displayKind=-1,uint32_t displayOwner=0){
+bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const external::visual::Pose*expected=nullptr,int displayKind=-1,uint32_t displayOwner=0,bool previewOnly=false){
  failure.clear();if(word(p+0x10)!=id){failure="actor-identity";return false;}ActorArt next;external::GameView game(read);const int actualKind=game.kind(p);const uint32_t actualType=game.type(p,actualKind),actualOwner=word(p+0x21C);if(actualKind<0||(displayKind<0&&actualType!=type))return false;next.kind=displayKind<0?actualKind:displayKind;next.type=type;uint32_t owner=displayKind<0?actualOwner:displayOwner;next.object=p;next.id=id;next.owner=owner;
  bool commitBuildingMask=false;uint64_t nextMaskRevision=0;
  const auto sections=artSections(type);next.shadow=!rulesINI.yes(text(type+0x24,24),"NOSHADOW");next.flat=artYes(sections,"FLAT");
@@ -544,7 +544,7 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
   }
  }
 
- auto stem=text(type+0x1F8,25);if(stem.empty())stem=text(type+0x24,24);
+ auto stem=sections.image;
  double sx=1,sy=1;const bool haveScaleX=read(type+0x360,&sx,8),haveScaleY=read(type+0x368,&sy,8);if(!std::isfinite(sx)||sx<=0||sx>8)sx=1;if(!std::isfinite(sy)||sy<=0||sy>8)sy=1;
  // ActorArt is immutable after capture and shared by all matching units.
  // A known-empty part is legal; an unreadable slot or nonempty resource is
@@ -575,13 +575,18 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
    // Native 73B90E and 70DCF0 select ExtraBarrels/ExtraTurrets by
    // CurrentTurretNumber (+124), not CurrentWeaponNumber (+138).
    for(uint32_t at:{type+0xC8+uint32_t(variant)*8,type+0x158+uint32_t(variant)*8}){
-    uint32_t vxl=0,hva=0;if(!read(at,&vxl,4)){failure="actor-extra-voxel-slot";return false;}
+    uint32_t vxl=0,hva=0;if(!read(at,&vxl,4)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
     if(!vxl)continue;
-    if(!read(at+4,&hva,4)){failure="actor-extra-voxel-slot";return false;}
-    external::voxel::Model component;if(!external::voxel::capturePart(resourceRead,vxl,hva,component,0,float(sx),float(sy))){failure="actor-extra-voxel-resource";return false;}
+    if(!read(at+4,&hva,4)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
+    external::voxel::Model component;if(!external::voxel::capturePart(resourceRead,vxl,hva,component,0,float(sx),float(sy))){failure="actor-extra-voxel-resource";if(!previewOnly)return false;next.previewPartial=true;continue;}
     for(auto&f:component.faces){f.turret=true;f.part=at<type+0x158?1:2;}next.model.faces.insert(next.model.faces.end(),component.faces.begin(),component.faces.end());
    }
-  }else if(part("TUR",type+0xB8,true)==PartCapture::Unavailable||part("BARL",type+0xC0,true)==PartCapture::Unavailable){failure="actor-voxel-component";return false;}
+  }else{
+   const auto turret=part("TUR",type+0xB8,true);
+   if(turret==PartCapture::Unavailable&&!previewOnly){failure="actor-voxel-component";return false;}
+   const auto barrel=part("BARL",type+0xC0,true);
+   if(turret==PartCapture::Unavailable||barrel==PartCapture::Unavailable){failure="actor-voxel-component";if(!previewOnly)return false;next.previewPartial=true;}
+  }
  }else{
   bool buildup=next.kind==3&&(expected?expected->variant==-2:external::buildings::buildup(game,p));
   next.pointer=word(type+(buildup?0xE00:0xA4));std::string filename;bool loaded=false;
@@ -592,7 +597,12 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
   if(!loaded)filename=external::assets::shapeName(resourceRead,next.pointer);
   bool terrainPalette=next.kind==3&&(word(type+0x1702)&255);
   if(terrainPalette?!palette(true,next.colors):!spritePalette(type,filename,false,owner,next.colors))return false;next.paletteFilename=filename;next.paletteLive=lastPaletteLive_;
-  if(!loaded){external::voxel::Image check;if(!external::voxel::sprite(resourceRead,next.pointer,next.colors,check)){failure="sprite-not-found/unloaded:"+(filename.empty()?stem:filename);return false;}}
+  if(!loaded){
+   // The first SHP frame is not necessarily a usable standing frame.
+   // Validate the referenced resource header; the requested pose is
+   // decoded and validated separately.
+   if(!external::voxel::spriteFrameCount(resourceRead,next.pointer)){failure="sprite-not-found/unloaded:"+(filename.empty()?stem:filename);return false;}
+  }
  }
  if(next.kind==3){captureBuildingParts(type,next);
   if(game.template get<uint8_t>(type+0x16C5)){
@@ -610,6 +620,9 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
  // revision-wide absence, including failures after the resource was decoded.
  if(commitBuildingMask){buildingMask=next.depthMask;buildingMaskBiased=next.depthMaskBiased;maskRevision=nextMaskRevision;}
  out=std::move(next);return true;
+}
+bool capturePreviewActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out){
+ return captureActor(p,type,id,out,nullptr,-1,0,true);
 }
 template<class Capture>bool paletteActorCapture(const ActorArt&art,Capture capture){
  // These already-known object/type bindings are revalidated by capture. The
@@ -670,6 +683,22 @@ bool renderSharedActor(const ActorArt&art,const external::visual::Pose&pose,std:
   if(auto image=nativeimages::bank().get(key)){out=std::move(image);return true;}
  }
  external::voxel::Image image;if(!renderActor(art,pose,image))return false;external::camera::opaque(image);out=std::make_shared<const external::voxel::Image>(std::move(image));if(cacheable)nativeimages::bank().put(std::move(key),out);return true;
+}
+bool renderPreviewActor(const ActorArt&art,const external::visual::Pose&pose,std::shared_ptr<const external::voxel::Image>&out){
+ if(art.voxel)return renderSharedActor(art,pose,out);
+ external::GameView game(read);
+ const int heading=(int(pose.body)+24)&31;
+ const auto candidates=external::visual::previewSpriteFrames(game,art.type,art.kind,heading);
+ for(int frame:candidates){
+  auto selected=pose;selected.frame=frame;
+  std::shared_ptr<const external::voxel::Image> image;
+  if(renderSharedActor(art,selected,image)&&image&&!image->incomplete&&
+     std::any_of(image->pixels.begin(),image->pixels.end(),[](uint32_t p){return (p>>24)!=0;})){
+   out=std::move(image);return true;
+  }
+ }
+ failure="preview-sprite-no-visible-idle-frame:"+art.filename;
+ return false;
 }
 bool renderActor(const ActorArt&art,const external::visual::Pose&pose,external::voxel::Image&out){
  auto angle=external::visual::fineRadians(pose.bodyFine,pose.body),turret=external::visual::fineRadians(pose.turretFine,pose.turret);
