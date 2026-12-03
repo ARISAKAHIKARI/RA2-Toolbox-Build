@@ -33,6 +33,17 @@ template<class T>static T get(uint32_t address){
 }
 static bool read(uint32_t at,void*out,size_t size){
  if(missingRead&&at==missingRead)return false;
+ if(size==0x25&&(at&0xfff)==0x6C){
+  if(missingRead>=at&&missingRead-at<size)return false;
+  auto* state=static_cast<uint8_t*>(out);
+  std::memset(state,0,size);
+  const int health=get<int>(at);
+  std::memcpy(state,&health,sizeof health);
+  state[0x08]=get<uint8_t>(at+0x08);
+  state[0x15]=get<uint8_t>(at+0x15);
+  state[0x24]=get<uint8_t>(at+0x24);
+  return true;
+ }
  if(size==1){uint8_t v=get<uint8_t>(at);std::memcpy(out,&v,size);return true;}
  if(size==4){uint32_t v=get<uint32_t>(at);std::memcpy(out,&v,size);return true;}
  return false;

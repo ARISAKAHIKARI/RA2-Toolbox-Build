@@ -31,7 +31,10 @@ inline bool nativeAutomaticSource(int mission,int queued,int retained,bool activ
  return (mission==5||mission==11)&&(queued==-1||queued==mission);
 }
 inline bool combinedManualStillActive(int mission,int queued,int retained,bool attached,bool target){
- return mission==1||queued==1||mission==29||queued==29||retained==29||attached||target;
+ // A target pointer can remain after Guard resumes. Only a mission or
+ // an attachment keeps the manual episode after the input grace period.
+ return mission==1||queued==1||mission==29||queued==29||retained==29||attached||
+        (target&&(mission==2||queued==2));
 }
 // The verified native empty-graph representation is zero nodes and three
 // unset indices. Nonempty or inconsistent graphs retain native ownership.

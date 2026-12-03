@@ -256,11 +256,20 @@ public:
      }else{
       attackMadeProgress(*a,task,world.frame);
       int64_t tx=t?int64_t(a->x)-t->x:0,ty=t?int64_t(a->y)-t->y:0;
-      bool reachable=t&&(t->flags&Enemy)&&magneticAcquisition(*a,*t,tx*tx+ty*ty,rangePadding);
-      const bool stalledRange=reachable&&!canTarget(*a,*t,tx*tx+ty*ty,true)&&world.frame-task.attackProgress>=24;
+      const bool reachable=t&&(t->flags&Enemy)&&magneticAcquisition(*a,*t,tx*tx+ty*ty,rangePadding);
+      const bool inRange=reachable&&canTarget(*a,*t,tx*tx+ty*ty,true);
+      const bool sameTarget=a->target==task.target;
+      // A matching Attack can wait through the previous shot's rearm. The
+      // stalled-shot budget starts after that observed cooldown, not at send.
+      if(inRange&&sameTarget&&(a->mission==1||a->queued==1)&&
+         a->rearmStart>=0&&a->rearmStart<=world.frame&&cooldown(*a,world.frame)>0)
+       task.attackProgress=world.frame;
+      const bool targetUnobserved=!t&&sameTarget;
+      const bool stalledRange=reachable&&!inRange&&world.frame-task.attackProgress>=24;
       if(stalledRange){task.pendingShot=false;}
-      else if(!reachable||magnetcycle::shotStalled(world.frame,task.attackProgress,std::clamp(pathTimeout,45,900))||
-         (a->target!=task.target&&world.frame-task.sent>=12)){
+      else if((!reachable&&!targetUnobserved)||
+         magnetcycle::shotStalled(world.frame,task.attackProgress,std::clamp(pathTimeout,45,900))||
+         (!sameTarget&&world.frame-task.sent>=12)){
        ++magnetUnverified;task.pendingShot=false;task.retryShot=true;task.urgent=true;
       }
      }

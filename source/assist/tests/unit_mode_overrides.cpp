@@ -94,9 +94,11 @@ int main(){
  assert(committedPatrol(4,-1,3,1));
  assert(!committedPatrol(0,-1,0,-1)&&!committedPatrol(4,0,4,0)&&!committedPatrol(4,-1,2,0));
  assert(combinedManualStillActive(1,-1,-1,false,true));
+ assert(combinedManualStillActive(5,1,-1,false,false));
  assert(combinedManualStillActive(5,-1,-1,true,false));
  assert(combinedManualStillActive(2,-1,29,false,false));
- assert(!combinedManualStillActive(5,-1,-1,false,false));
+ assert(combinedManualStillActive(2,-1,-1,false,true));
+ assert(!combinedManualStillActive(5,-1,-1,false,true));
  assert(dropEnabled(Combined,false,nativeAutomaticSource(1,-1,29,true,false,true)));
  assert(!dropEnabled(Combined,false,nativeAutomaticSource(1,-1,29,true,false,false)));
  using R=ResumeAction;

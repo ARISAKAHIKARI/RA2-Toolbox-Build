@@ -88,6 +88,8 @@ static unsigned policyClears=0;static void publishReservationPolicy(std::initial
 static int lastReservation=-1;static unsigned reservationCalls=0;
 static unsigned removalCalls=0;static int removedTab=-1,removedRow=-1;static bool removedAll=false;
 static bool usable(){return true;}static void removeTop(bool){}static void removeVisibleRow(int tab,int row,bool all){++removalCalls;removedTab=tab;removedRow=row;removedAll=all;}static void removeItem(int,int,bool){}static void reserve(int index){lastReservation=index;++reservationCalls;}
+static uint32_t lastReservationType=0;
+static void reserveChoice(Choice choice){lastReservationType=choice.type;reserve(choice.index);}
 
 static uint32_t pid=1,house=0x500000,match=7,now=1000;static bool eligible=true;
 static uint32_t choicesHouse=house,choicesMatch=match,refreshed=1;
@@ -179,6 +181,16 @@ int main(){
   const int x=fixed.x-window->bounds.left,y=fixed.y-window->bounds.top;
   proc(window,WM_LBUTTONUP,0,LPARAM(uint32_t(x)|(uint32_t(y)<<16)));
   assert(reservationCalls==calls+1&&lastReservation==0);
+ }
+ if(paintedFrame){
+  const auto showing=paintedFrame->request.choices.front();
+  std::swap(choices[0],choices[1]);
+  requestPaint();
+  const unsigned calls=reservationCalls;
+  const int x=fixed.x-window->bounds.left,y=fixed.y-window->bounds.top;
+  proc(window,WM_LBUTTONUP,0,LPARAM(uint32_t(x)|(uint32_t(y)<<16)));
+  assert(reservationCalls==calls+1&&lastReservation==showing.index&&lastReservationType==showing.type);
+  std::swap(choices[0],choices[1]);
  }
  // Target the exposed strip of a non-top reservation through the actual WndProc.
  #ifdef TARGETED_STACK_CANCEL

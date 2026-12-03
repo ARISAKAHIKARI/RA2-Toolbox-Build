@@ -128,6 +128,31 @@ int main(){
   }
   assert(cycle.magnetShots==3);
  }
+ // A persistent Attack must survive a short target observation gap and wait
+ // through a native cooldown longer than the configured stalled-shot budget.
+ {
+  auto data=std::make_unique<World>();auto&frame=*data;Planner rearming;
+  frame.match=3;frame.frame=100;frame.count=2;frame.intentCount=1;
+  auto&magnet=frame.actors[0];magnet.id=10;magnet.flags=Own;magnet.kind=2;
+  magnet.x=magnet.y=5000;magnet.mission=5;magnet.range=2048;
+  magnet.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
+  frame.intents[0]={10,30030,0,MagnetronMove,IntentGlobal};
+  auto&enemy=frame.actors[1];enemy.id=21;enemy.flags=Enemy;
+  enemy.kind=2;enemy.x=5500;enemy.y=5000;
+  auto step=[&]{return rearming.step(frame,MagnetronInput,200,300,45);};
+  auto first=step();assert(first.size()==1&&first[0].target==21);
+  rearming.accepted(first[0],frame.frame);
+  magnet.target=21;magnet.mission=1;magnet.rearmStart=80;magnet.rearmDuration=140;
+  frame.count=1;++frame.frame;
+  assert(step().empty()&&rearming.magnetUnverified==0);
+  frame.count=2;
+  for(++frame.frame;frame.frame<=220;++frame.frame){
+   assert(step().empty()&&rearming.magnetUnverified==0);
+  }
+  magnet.liftTarget=21;magnet.liftHeight=1;enemy.flags|=Manipulated;
+  const auto release=step();
+  assert(rearming.magnetShots==1&&release.size()==1&&release[0].mission==5);
+ }
  // A queued Attack can stay active without a beam ever attaching. Prefer a
  // second viable target, or clear the stale native Attack before retrying.
  for(bool alternate:{false,true}){
@@ -139,6 +164,7 @@ int main(){
   auto step=[&]{return stalled.step(frame,MagnetronInput,200,300,90);};
   auto result=step();assert(result.size()==1&&result[0].target==21);stalled.accepted(result[0],frame.frame);
   magnet.target=21;magnet.mission=1;
+  magnet.rearmStart=-1;magnet.rearmDuration=140; // A stopped timer does not extend the retry budget.
   for(int i=0;i<89;++i){++frame.frame;assert(step().empty());}
   ++frame.frame;result=step();assert(result.size()==1&&stalled.magnetUnverified==1&&stalled.magnetShots==0);
   if(alternate){assert(result[0].mission==1&&result[0].target==22);continue;}

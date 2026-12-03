@@ -195,11 +195,19 @@ static bool submitMagnetronIdle(uint32_t house,uint32_t id,bool hazard){
 }
 static void nativeMagnetronResumeTick(uint32_t house){
  if(!nativeMagnetronPending()||!simulationReady()||snap.chat)return;
- const DWORD now=sampleClock(sh);unsigned examined=0;
- while(examined++<nativeorders::WorkPerFrame&&!nativebeam::episodes.empty()){
-  nativebeam::cursor%=unsigned(nativebeam::episodes.size());
-  const unsigned slot=nativebeam::cursor;const auto&e=nativebeam::episodes[slot];
-  const uint32_t p=e.pointer,id=e.id;
+ const DWORD now=sampleClock(sh);
+ const unsigned count=unsigned(nativebeam::episodes.size());
+ const unsigned limit=std::min<unsigned>(count,nativeorders::WorkPerFrame);
+ // Retirement swaps entries. Take the visit list before the first swap so
+ // one pending release cannot consume multiple visits in the same frame.
+ uint32_t ids[nativeorders::WorkPerFrame]{};
+ for(unsigned i=0;i<limit;++i)ids[i]=nativebeam::episodes[(nativebeam::cursor+i)%count].id;
+ nativebeam::cursor=(nativebeam::cursor+limit)%count;
+ for(unsigned i=0;i<limit;++i){
+  const uint32_t id=ids[i];const auto at=nativebeam::index.find(id);
+  if(at==nativebeam::index.end())continue;
+  const unsigned slot=at->second;const auto&e=nativebeam::episodes[slot];
+  const uint32_t p=e.pointer;
   bool finish=e.epoch!=match||e.house!=house||worldByID(id)!=p||!own(p,house)||!live(p)||
       manualVersions.get(id)!=e.manual||DWORD(now-e.tick)>3500;
   if(!finish){
@@ -229,7 +237,7 @@ static void nativeMagnetronResumeTick(uint32_t house){
     }
    }
   }
-  if(finish)nativebeam::erase(slot);else ++nativebeam::cursor;
+  if(finish)nativebeam::erase(slot);
  }
 }
 static void nativeMagnetronRotation(uint32_t p,uint32_t house){
@@ -1172,10 +1180,12 @@ static void panelStanceTick(uint32_t house,int frame){
 static bool persistentCombatIdentity(uint32_t p,uint32_t id,uint32_t house){
  if(!p||!id)return false;
  if(!commandRosterReady())return true;
- if(worldByID(id)!=p)return false;
+ if(worldObjects.byId(id)!=p)return false;
  uint32_t uid=0,owner=0;int hp=0;
- if(!read(p+0x10,&uid,4)||!read(p+0x21C,&owner,4)||!read(p+0x6C,&hp,4))return true;
- return uid==id&&owner==house&&hp>0;
+ if(!read(p+0x10,&uid,sizeof uid))return true;
+ if(uid!=id)return false;
+ if(read(p+0x21C,&owner,sizeof owner)&&owner!=house)return false;
+ return !read(p+0x6C,&hp,sizeof hp)||hp>0;
 }
 static void nativeOrdersTick(uint32_t house,int frame){
  if(frame==nativeFrame){

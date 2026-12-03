@@ -21,6 +21,7 @@ static void append(std::vector<airway::Line>&lines,const nativeviewhost::Transfo
     !read(p+0x218,&cell,4)||!nf::range(cell,0x144)||
     !read(cell,&vt,4)||vt!=0x7E4EEC)return;
  external::mainview::View view{};view.cameraX=snap.cameraX;view.cameraY=snap.cameraY;
+ const double zscale=external::projectionZScale(read);
  double x=0,y=0,tx=0,ty=0;
  if(!nf::actionPoint(read,p,view,zscale,x,y)||!nf::actionPoint(read,cell,view,zscale,tx,ty)||
     !read(p+0x218,&verify,4)||verify!=cell||
