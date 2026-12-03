@@ -60,8 +60,16 @@ void failedRetry(){
  m.put(0xA8EC78+16,-1);auto before=worldlife::capture(read);CHECK(!captureWorldFrame(read,before,House,fixture::clock,worldframe::Base));
  const auto reads=m.calls.size();m.put(0xA8EC78+16,3);fixture::clock+=15;CHECK(!captureWorldFrame(read,before,House,fixture::clock,worldframe::Base));CHECK(m.calls.size()==reads);
  ++fixture::clock;CHECK(captureWorldFrame(read,before,House,fixture::clock,worldframe::Base));CHECK(worldFrameReady&&worldFrame.key.frame==50&&worldFrame.key.tick==fixture::clock);
- const auto serial=worldFrame.key.serial;const auto after=m.calls.size();fixture::clock+=1000;CHECK(captureWorldFrame(read,before,House,fixture::clock,worldframe::Combat));CHECK(worldFrame.key.serial==serial&&m.calls.size()==after);
- std::puts("PASS failed capture: bounded same-frame retry, then successful publication stays immutable");
+ const auto serial=worldFrame.key.serial;const auto after=m.calls.size();fixture::clock+=1000;
+ CHECK(captureWorldFrame(read,before,House,fixture::clock,worldframe::Base));
+ CHECK(worldFrame.key.serial==serial&&m.calls.size()==after);
+ const uint32_t combat=worldframe::Base|worldframe::Combat;
+ CHECK(captureWorldFrame(read,before,House,fixture::clock,combat));
+ CHECK(worldFrame.key.serial!=serial&&worldFrame.key.frame==50&&worldFrame.key.tick==fixture::clock&&m.calls.size()>after);
+ const auto upgraded=worldFrame.key;const auto upgradedReads=m.calls.size();fixture::clock+=1000;
+ CHECK(captureWorldFrame(read,before,House,fixture::clock,combat));
+ CHECK(worldFrame.key.serial==upgraded.serial&&worldFrame.key.tick==upgraded.tick&&m.calls.size()==upgradedReads);
+ std::puts("PASS failed capture: bounded same-frame retry, immutable reuse and one capture for an upgraded demand");
 }
 void failureBackoff(){
  using namespace assist;currentPid=GamePid;fixture::clock=6000;retireWorldFrame();Memory m;setup(m);Read read{&m};snap.frame=50;

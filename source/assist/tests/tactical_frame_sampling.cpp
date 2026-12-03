@@ -143,16 +143,17 @@ static bool antiTheftBuilding(uint32_t,bool=false){return false;}static bool ant
 struct NativeOrder {
  uint32_t id=0,cell=0,token=0,mode=0;bool global=false;uint32_t p=0;
  uint32_t nearest=0;int gx=0,gy=0;nativeorders::Progress progress;bool attacking=false;
+ bool panelAttack=false,panelStarted=false,panelSuspended=false;
 };
 static NativeOrder nativeOrders[128];static int nativeCount=0;
 static ObjectIndex advancedObjects,globalMagnetronPauseIndex;
+static int globalMagnetronPauseOverflow=-1;
 static int orderIndex(uint32_t p){for(int n=0;n<nativeCount;++n)if(nativeOrders[n].p==p)return n;return -1;}
 static bool effectiveGlobalMagnetron(uint32_t){return sh->magnetronGlobal!=0;}
 static int unitMagnetronMode(uint32_t){return unitmodes::Mixed;}
 static void magnetronTrace(uint32_t,uint8_t,unsigned=0,uint32_t=0){}
 static bool nativeMagnetronPendingFor(uint32_t){return false;}
 static bool nativeRetainedAttackMove(uint32_t p){return get<int>(p+0x5C4)==29;}
-static bool nativePlannedPath(uint32_t p){return get<uint32_t>(p+0x514)>=0x10000;}
 static int dodgeCount=0,missileHoldCount=0,dodgeCancelled=0,dodgeObserved=0;
 static taskarbiter::LeaseArbiter<64> actorLeaseArbiter;
 static oreconfig::Config oreConfig{};static long oreConfigRevision=0;
@@ -920,15 +921,25 @@ static void testOrdinaryStanceAdmission(){
  panelStanceTick(lastHouse,snap.frame);
  check(nativeCount==1&&nativeOrders[0].global&&nativeOrders[0].mode==planner::OrdinaryMove&&stanceMissions.empty(),
        "native Guard acquired before ordinary stance admission");
+ check(panelAttackIntentFlags(nativeOrders[0],lastHouse)==planner::IntentGlobal,
+       "the first native Guard target should enter the active planner");
  nativeCount=0;advancedObjects.clear();manualVersions.change(20,actor,false);
  panelStanceTick(lastHouse,snap.frame);
  clockNow+=600;panelStanceTick(lastHouse,snap.frame+1);
- check(!nativeCount&&stance.manualWait&&stanceMissions.empty(),"manual Attack must survive grace expiry");
+ check(nativeCount==1&&stance.manualWait&&stanceMissions.empty()&&
+       (panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended),
+       "manual Attack must retain ownership after the grace period");
  set<int>(actor+0xB4,-1);set<uint32_t>(actor+0x2B4,0);
  set<int>(actor+0x5C4,29);panelStanceTick(lastHouse,snap.frame+2);
- check(!nativeCount&&stanceMissions.empty(),"retained route owns the unit as it becomes idle");
+ check(nativeCount==1&&stanceMissions.empty()&&
+       (panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended),
+       "retained route owns the unit as it becomes idle");
+ const uint32_t emptyToken=alloc();
+ set<uint32_t>(actor+0x514,emptyToken);set<uint32_t>(emptyToken,actor);
+ set<int>(emptyToken+0x8C,-1);set<int>(emptyToken+0x90,-1);set<int>(emptyToken+0x94,-1);
  set<int>(actor+0x5C4,-1);panelStanceTick(lastHouse,snap.frame+3);
- check(nativeCount==1&&nativeOrders[0].token==manualVersions.get(20)&&!stance.manualWait,
+ check(nativeCount==1&&nativeOrders[0].token==manualVersions.get(20)&&
+       panelAttackIntentFlags(nativeOrders[0],lastHouse)==planner::IntentGlobal&&!stance.manualWait,
        "ordinary Attack stance must resume with the new manual revision");
  nativeCount=0;advancedObjects.clear();
  const std::pair<int,int> passiveModes[]={{unitmodes::GuardStance,5},{unitmodes::AreaGuardStance,11},{unitmodes::HarmlessStance,23}};
@@ -995,10 +1006,17 @@ static void testLeasesNeedCompleteIdentityNotSecondLiveRead(){
  // readWorldByID may nevertheless fail between the producer and sweep.
  missingPage=p&~4095u;denyLivePage=true;
  check(!worldByID(20),"fixture did not reproduce double live UID failure");
+ check(persistentCombatIdentity(p,20,lastHouse),"failed live UID read erased the persistent stance");
  const unsigned attempted=liveReads;
  sweepActiveLeases(snap.frame);
  check(actorLeaseArbiter.find(20)>=0&&liveReads==attempted,"secondary UID failure released valid automatic lease or read live again");
  denyLivePage=false;missingPage=0;
+ set<uint32_t>(p+0x10,22);
+ check(!persistentCombatIdentity(p,20,lastHouse),"verified UID replacement retained the stance");
+ set<uint32_t>(p+0x10,20);
+ set<bool>(p+0x81,true);
+ check(persistentCombatIdentity(p,20,lastHouse),"temporary limbo erased the stance");
+ set<bool>(p+0x81,false);
  manualVersions.change(20,p,false);sweepActiveLeases(snap.frame);
  check(actorLeaseArbiter.find(20)<0,"explicit manual revision must still release lease");
  manualVersions.clear();check(actorLeaseArbiter.record(match,snap.frame,20,p,0,taskarbiter::Owner::Dodge,79),"cannot seed replacement lease");
