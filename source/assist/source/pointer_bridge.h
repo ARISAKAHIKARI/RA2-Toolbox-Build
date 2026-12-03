@@ -183,9 +183,9 @@ static void pointerTick(bool candidateEntry=false){
      // A native right release merely deselects. Do not invalidate a child lease.
      // The ChildBox route owns plain child left-click replacement after this ACK.
      const bool childObserver=i.operation==pointerinput::FollowNative&&childControlEnabled()&&
-      childControlIdentity(lastHouse,i.sources[n].id).valid()&&
       ((i.bindings&pointerinput::RightClick)||((i.bindings&pointerinput::LeftClick)&&
-       !(i.bindings&(pointerinput::NativeForced|pointerinput::Shift))&&childSelectionHas(i.sources[n].id,p)));
+       !(i.bindings&(pointerinput::NativeForced|pointerinput::Shift))))&&
+      childControlIdentity(lastHouse,i.sources[n].id).pointer==p;
      if(!cooperativeSingleInput(i.bindings)&&!childObserver)cancelNative(p,i.operation!=pointerinput::C4Test&&!(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::RightClick)));
      if(i.operation==pointerinput::FollowNative&&!childObserver){
       observeNativeOreIntent(p,pointerTarget,pointerCell,i.bindings);

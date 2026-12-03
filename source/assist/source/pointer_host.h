@@ -172,7 +172,15 @@ static void servicePointer(){
  bool selectionNeeded=false;for(int route=0;route<routeCount;++route)if(routes[route].operation!=pointerinput::Sell&&routes[route].operation!=pointerinput::PlayerSelect&&routes[route].operation!=pointerinput::ChildPick&&routes[route].operation!=pointerinput::ChildOrder&&routes[route].operation!=pointerinput::ChildBox)selectionNeeded=true;
  if(selectionNeeded&&e.operation==6&&(!leftCaptured||leftCapture.match!=in.match||leftCapture.inputSerial!=in.inputSerial)){submitChild();return;}
  if(selectionNeeded&&e.operation==6&&leftCaptured&&in.operation==pointerinput::FollowNative&&(std::abs(int64_t(in.x)-leftCapture.x)>5||std::abs(int64_t(in.y)-leftCapture.y)>5)){leftCaptured=false;submitChild();return;}
- if(selectionNeeded&&e.operation==6&&leftCaptured&&leftCapture.match==in.match&&leftCapture.inputSerial==in.inputSerial){in.count=leftCapture.count;memcpy(in.sources,leftCapture.sources,size_t(in.count)*sizeof(in.sources[0]));}
+ if(selectionNeeded&&e.operation==6&&leftCaptured&&leftCapture.match==in.match&&leftCapture.inputSerial==in.inputSerial){
+  in.count=leftCapture.count;memcpy(in.sources,leftCapture.sources,size_t(in.count)*sizeof(in.sources[0]));
+  if(normalChild&&childPending&&pendingChild.operation==pointerinput::ChildBox&&
+     pendingChild.bindings==pointerinput::ChildNativeClick&&pendingChild.tick==in.tick&&leftCapture.house==in.house&&
+     nativeviewportprojection::contains(viewport.physical,normalChildStart.x,normalChildStart.y)){
+   pendingChild.count=in.count;
+   memcpy(pendingChild.sources,in.sources,size_t(in.count)*sizeof(in.sources[0]));
+  }
+ }
  else if(selectionNeeded){
   if(!read(0xA8ECB8+16,&count,4)||count<0||count>pointerinput::MaxSources||!read(0xA8ECB8+4,&items,4))return;
   for(int i=0;i<count;++i){auto&src=in.sources[in.count];uint32_t owner=0;

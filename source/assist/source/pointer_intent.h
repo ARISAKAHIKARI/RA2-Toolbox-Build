@@ -144,8 +144,12 @@ struct Intent {
  Source sources[MaxSources];
 };
 // One host writer / one Runtime reader. Acknowledgement never comes from EXE.
-// ChildBox uses the otherwise empty sources[0] as the captured start x/y.
-// count remains zero; the end point is x/y, in the same viewport and camera.
+// A ChildBox rectangle stores its start x/y in sources[0] and has count zero.
+// A plain short click can carry the native selection captured on button-down.
+// In that case x/y is the click point and all sources are actor identities.
+inline bool childNativeSelectionClick(const Intent&i){
+ return i.operation==ChildBox&&i.bindings==ChildNativeClick&&i.count>0&&i.count<=MaxSources;
+}
 constexpr int ChildSelectionCapacity=128;
 struct Mailbox { volatile uint32_t request,ack,cancelSerial;Intent intent;int result,accepted,rejected;uint32_t resolvedCell,resolvedTarget;int resolvedZ;uint32_t sourceTokens[MaxSources],sourceAccepted[(MaxSources+31)/32]; };
 }}

@@ -2,22 +2,24 @@
 from pathlib import Path
 import subprocess,tempfile
 r=Path(__file__).resolve().parents[2]
-body=(r/'assist/source/pointer_host.h').read_text()
 program=r'''
 #include "protocol.h"
 #include "additional_settings.h"
+#include "child_control_policy.h"
 #include "pointer_batch.h"
+#include "../../shared/source/native_viewport_projection.h"
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 #include <cassert>
 #include <algorithm>
 #include <cstring>
-using namespace assist;using DWORD=uint32_t;using LONG=int32_t;
+using namespace assist;using DWORD=uint32_t;using LONG=int32_t;using WORD=uint16_t;
 struct RECT{int left,top,right,bottom;};struct POINT{int x,y;};
 constexpr int VK_SHIFT=16,VK_CONTROL=17,VK_MENU=18;
 static DWORD clockNow=1000,cancelSerial=3;static DWORD GetTickCount(){return clockNow;}
-static bool focused=true,visible=true,fresh=true;static int game=1,hook=2;
+static bool enabled=true,focused=true,visible=true,fresh=true;static int game=1,hook=2;static DWORD pid=77;
 static auto storage=std::make_unique<Shared>();static Shared*shared=storage.get();
 static Snapshot snap{},incoming{};static AdditionalSettings extra;static pointerinput::PendingMatches pointerMatches;
 static uint32_t settingsRevision=1,cooperativeDelivered=0;static bool retryCooperative=false;
@@ -27,22 +29,45 @@ static bool hookSmartUnload=false;static uint32_t unloadKey=0;
 static uint32_t featureFlags=AdvancedInput|CustomCS;static uint32_t flags(){return featureFlags;}
 static uint32_t commandMatch(){return 8;}static bool commandFresh(DWORD){return fresh;}
 static bool foregroundGame(){return focused;}static bool GetClientRect(int,RECT*r){*r={0,0,800,600};return true;}
+static bool GetCursorPos(POINT*p){*p={100,100};return true;}
+static int WindowFromPoint(POINT){return game;}
+static void GetWindowThreadProcessId(int,DWORD*out){*out=pid;}
+static bool ScreenToClient(int,POINT*){return true;}
+static short GetAsyncKeyState(int){return 0;}
 static void MemoryBarrier(){}template<class T>static void InterlockedIncrement(volatile T*p){++*p;}
 static void wakeGame(){++wakes;}static void notify(const std::wstring&){++notifications;}
-namespace external{namespace display{struct State{bool visible()const{return ::visible;}};template<class R>State inspect(R){return {};}}}
+static void critical(const std::wstring&){}
+namespace modernui{static std::wstring hotkeyName(WORD){return L"fixture";}}
+namespace external{namespace display{struct State{bool visible()const{return ::visible;}};template<class R>State inspectLive(R){return {};}}}
+namespace nativeviewhost{
+using Transform=nativeviewportprojection::Transform;
+static bool sampleTransform(Shared*,Transform&t){t={{0,0,640,560},{0,0,640,560},12,false};return true;}
+}
+namespace childdisplay{
+static std::vector<uint32_t> selected;static uint32_t selectionPid=0,selectionMatch=0,selectionHouse=0;
+static void clear(){selected.clear();}
+static void capture(const pointerinput::Mailbox&){}
+static void order(const pointerinput::Mailbox&,int){}
+}
 static std::map<uint32_t,uint32_t> memory;
 static struct{bool readFresh(uint32_t at,void*out,size_t n){auto i=memory.find(at);if(i==memory.end()||n!=4)return false;std::memcpy(out,&i->second,4);return true;}}externalReader;
 namespace gameinput{
-struct PointerPress{DWORD tick=0,serial=0;uint32_t match=0;int operation=0;POINT point{};int width=0,height=0;uint8_t keys[256]{};};
+struct PointerPress{DWORD tick=0,serial=0;uint32_t match=0,viewportGeneration=0;int operation=0;POINT point{};int width=0,height=0;uint8_t keys[256]{};};
 static PointerPress event;static bool queued=false;
-static void setPointerContext(int,uint32_t,bool){}static uint32_t pointerCancelSerial(int){return cancelSerial;}
+static void setPointerContext(int,uint32_t,bool,uint32_t){}static uint32_t pointerCancelSerial(int){return cancelSerial;}
+static void keySnapshot(int,uint8_t*keys,uint32_t* = nullptr,uint16_t* = nullptr,uint32_t* = nullptr){std::memset(keys,0,256);}
 static bool takePointer(int,PointerPress&e,DWORD&dropped){dropped=0;if(!queued)return false;e=event;queued=false;return true;}
 }
 namespace buildreserve{static bool nativePointer(const gameinput::PointerPress&){return false;}}
+static bool captureOfflineToolClick(const gameinput::PointerPress&,const nativeviewhost::Transform&){return false;}
 static bool formationInputOwns(){return false;}static uint32_t infantryEntryResultMatch=0;static std::wstring infantryEntryResult;
-namespace airway{template<class K>static bool held(const K&k){return k['Z']!=0;}static bool aircraft=false;static bool native(){return airpathpolicy::native(snap.session,extra.nativeAirWaypoints);}static bool active(){return airpathpolicy::events(snap.session,extra.airWaypoints,extra.nativeAirWaypoints);}static void capture(const pointerinput::Intent&,const pointerinput::Mailbox&){} static bool ended=false;static bool selectedAircraft(){return aircraft;}static void manual(const gameinput::PointerPress&){} }
-'''+body+r'''
-static void capture(){gameinput::event={};auto&e=gameinput::event;e.tick=clockNow;e.serial=cancelSerial;e.match=8;e.operation=1;e.point={100,100};e.width=800;e.height=600;gameinput::queued=true;}
+namespace airway{template<class K>static bool held(const K&k){return k['Z']!=0;}static bool aircraft=false;static bool native(){return airpathpolicy::native(snap.session,extra.nativeAirWaypoints,extra.nativeAirNetwork);}static bool active(){return airpathpolicy::events(snap.session,extra.airWaypoints,extra.nativeAirWaypoints,extra.nativeAirNetwork);}static void capture(const pointerinput::Intent&,const pointerinput::Mailbox&){} static bool ended=false;static bool selectedAircraft(){return aircraft;}static void manual(const gameinput::PointerPress&){} }
+#include "pointer_host.h"
+static void capture(int operation=1,POINT point={100,100}){
+ gameinput::event={};auto&e=gameinput::event;
+ e.tick=clockNow;e.serial=cancelSerial;e.match=8;e.viewportGeneration=12;
+ e.operation=operation;e.point=point;e.width=800;e.height=600;gameinput::queued=true;
+}
 static void ack(int accepted=1){shared->pointer.ack=shared->pointer.request;shared->pointer.result=1;shared->pointer.accepted=accepted;shared->pointer.rejected=0;}
 static void initialize(){
  pointerMatches.clear();extra.allHotkeys=true;for(auto&b:extra.mouseButtons)b=0;extra.mouseButtons[pointerinput::MouseAdvanced]=extra.mouseButtons[pointerinput::MouseCS]=1;
@@ -76,7 +101,7 @@ int main(){
  initialize();capture();servicePointer();ack();clockNow+=1501;request=shared->pointer.request;servicePointer();assert(!pointerMatches.active()&&shared->pointer.request==request);
  initialize();extra.allHotkeys=false;capture();servicePointer();assert(!(shared->pointer.intent.bindings&(pointerinput::BatchStart|pointerinput::BatchNext)));assert((shared->pointer.intent.bindings&7)==(pointerinput::Advanced|pointerinput::CS));ack();servicePointer();
  // A sale remains eligible without a selection when another matched route needs one.
- initialize();featureFlags=AdvancedInput|SellVehicles;extra.mouseButtons[pointerinput::MouseCS]=0;extra.mouseButtons[pointerinput::MouseSellVehicle]=1;extra.sellKey=0;memory[0xA8ECB8+16]=0;
+ initialize();featureFlags=AdvancedInput|SellVehicles;extra.mouseButtons[pointerinput::MouseCS]=0;extra.mouseButtons[pointerinput::MouseSellVehicle]=1;extra.sellVehicleKey=0;memory[0xA8ECB8+16]=0;
  capture();servicePointer();assert(shared->pointer.intent.count==0&&pointerMatches.active());ack(0);servicePointer();assert(shared->pointer.intent.operation==pointerinput::Sell);
  // Native right release still reaches Runtime with automation disabled.
  ack(0);servicePointer();initialize();featureFlags=0;
@@ -94,15 +119,44 @@ int main(){
   capture();gameinput::event.operation=7;servicePointer();requestBefore=shared->pointer.request;
   capture();gameinput::event.operation=6;gameinput::event.point={180,180};servicePointer();assert(shared->pointer.request==requestBefore);
  }
- // The same saved native preference uses native SP input and event MP input.
- extra.nativeAirWaypoints=true;airway::aircraft=true;snap.session=5;
+ // A confirmed plain left click carries the down-edge native actors even
+ // if the original game clears or changes its selection before release.
+ initialize();extra.childControlExperiment=true;
+ capture(7);servicePointer();memory[0xA8ECB8+16]=0;
+ capture(6);servicePointer();assert(shared->pointer.intent.operation==pointerinput::FollowNative);
+ ack();servicePointer();auto child=shared->pointer.intent;
+ assert(pointerinput::childNativeSelectionClick(child)&&child.count==1);
+ assert(child.sources[0].id==10&&child.sources[0].pointer==0x40000);
+ ack(0);servicePointer();
+
+ initialize();capture(7);servicePointer();
+ capture(6,{180,180});servicePointer();child=shared->pointer.intent;
+ assert(child.operation==pointerinput::ChildBox&&child.count==0);
+ assert(child.sources[0].id==100&&child.sources[0].pointer==100);
+ ack(0);servicePointer();
+
+ initialize();capture(7);gameinput::event.keys[VK_SHIFT]=1;servicePointer();
+ capture(6);gameinput::event.keys[VK_SHIFT]=1;servicePointer();
+ ack(0);servicePointer();child=shared->pointer.intent;
+ assert(child.operation==pointerinput::ChildBox&&child.count==0&&(child.bindings&pointerinput::Shift));
+ ack(0);servicePointer();
+
+ initialize();capture(7);servicePointer();capture(6);servicePointer();
+ ack(0);request=shared->pointer.request;++cancelSerial;servicePointer();
+ assert(shared->pointer.request==request);
+ extra.childControlExperiment=false;
+
+ // Native planning excludes the companion when the native mode owns the
+ // gesture. Switching to event mode routes it through the ordinary mailbox.
+ extra.nativeAirWaypoints=true;extra.nativeAirNetwork=1;airway::aircraft=true;snap.session=5;
  capture();gameinput::event.operation=4;gameinput::event.keys['Z']=1;request=shared->pointer.request;servicePointer();assert(shared->pointer.request==request);
- snap.session=3;capture();gameinput::event.operation=4;gameinput::event.keys['Z']=1;servicePointer();assert(shared->pointer.request==request+1&&shared->pointer.intent.operation==pointerinput::AirWaypoint);
+ extra.nativeAirWaypoints=false;extra.airWaypoints=true;snap.session=3;
+ capture();gameinput::event.operation=4;gameinput::event.keys['Z']=1;servicePointer();assert(shared->pointer.request==request+1&&shared->pointer.intent.operation==pointerinput::AirWaypoint);
 }
 '''
 with tempfile.TemporaryDirectory() as d:
  p=Path(d)/'host.cpp';exe=Path(d)/'host';p.write_text(program)
  subprocess.run(['g++','-std=c++17','-O2','-I',str(r/'assist/source'),str(p),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True)
-print('PASS: production pointer host serializes all matches, waits for cooperative consumption/ACK/retries, preserves capture/deadline, cancels on context/config/manual change; default-off and no-selection sale')
+print('PASS: production pointer host fanout, native child click capture, selection gestures and input cancellation')
 

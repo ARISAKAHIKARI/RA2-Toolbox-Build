@@ -9,11 +9,6 @@ static bool childVoicePending=false;static DWORD childSelectionChecked=0;static 
 static typekeys::TypeSet childTypeSeeds;static DWORD childTypeSeedAt=0;static bool childTypeSeeded=false;
 static void resetChildControl(){childSelection.clear();childTasks.clear();childMatch=childHouse=0;childVoicePending=false;childTypeSeeds.clear();childTypeSeeded=false;childSelectionCheckValid=false;}
 static bool childControlPending(){return childTasks.count!=0;}
-static bool childSelectionHas(uint32_t id,uint32_t p){
- if(childMatch!=match||childHouse!=lastHouse)return false;
- for(int n=0;n<childSelection.count;++n)if(childSelection.items[n].id==id&&childSelection.items[n].pointer==p)return true;
- return false;
-}
 static bool childControlEnabled(bool* stable=nullptr,bool taskOnly=false){
  if(stable)*stable=true;
  if(!sh||sh->stop||!readonly::commands(sh)||privateOutActive()||(!taskOnly&&!sh->foreground))return false;
@@ -24,26 +19,31 @@ static bool childControlEnabled(bool* stable=nullptr,bool taskOnly=false){
  return policy.match==match&&
   (taskOnly||policy.enabled)&&(policy.bindings.enabled&pointerinput::ChildControlEnabled);
 }
-static childcontrol::Identity childControlIdentity(uint32_t house,uint32_t id){
+static childcontrol::Identity childIdentify(uint32_t house,uint32_t p,uint32_t expectedID,bool visualOnly){
  using K=childcontrol::Kind;
- const uint32_t p=worldByID(id);
- if(!p||!own(p,house)||get<uint32_t>(p+0x10)!=id)return {};
- const int k=kind(p);
+ uint32_t vt=0,id=0,type=0,parent=0,parentID=0;
+ if(!readLiveWorld(p,&vt,sizeof vt))return {};
+ const int k=vt==0x7E22A4u?0:vt==0x7EB058u?1:-1;
  if(k!=0&&k!=1)return {};
- const uint32_t type=typeOf(p,k);
+ if(!readLiveWorld(p+0x10,&id,sizeof id)||!id||(expectedID&&expectedID!=id)||!own(p,house)||
+    !readLiveWorld(p+(k==0?0x6C4:0x6C0),&type,sizeof type)||type<0x10000)return {};
  char name[24]{};
- if(!type||!readLiveWorld(type+0x24,name,23))return {};
+ if(!readLiveWorld(type+0x24,name,23))return {};
  K child=K::None;
- if(k==0&&get<bool>(type+0xD54)){
+ if(k==0){
+  uint8_t spawned=0;
+  if(!readLiveWorld(type+0xD54,&spawned,sizeof spawned)||!spawned)return {};
   if(!strcmp(name,"HORNET"))child=K::CarrierAircraft;
   else if(!strcmp(name,"ASW"))child=K::AntiSubAircraft;
  }else if(k==1&&!strcmp(name,"SLAV"))child=K::Slave;
  if(child==K::None)return {};
- const uint32_t parent=get<uint32_t>(p+(k==0?0x2D4:0x2DC));
- if(!parent||!worldObjects.contains(parent)||!own(parent,house))return {};
- const uint32_t parentID=get<uint32_t>(parent+0x10);
- if(!parentID||worldByID(parentID)!=parent)return {};
+ if(!readLiveWorld(p+(k==0?0x2D4:0x2DC),&parent,sizeof parent)||!own(parent,house)||
+    !readLiveWorld(parent+0x10,&parentID,sizeof parentID)||!parentID||
+    (!visualOnly&&worldByID(parentID)!=parent))return {};
  return {match,house,id,p,parent,parentID,manualVersions.get(id),child};
+}
+static childcontrol::Identity childControlIdentity(uint32_t house,uint32_t id){
+ return childIdentify(house,worldByID(id),id,false);
 }
 // Checked identity admission shared by selection refresh and task service.
 // A missing observation does not authorize a new event.
@@ -271,13 +271,19 @@ static ChildAdmission childCohortAdmission(uint32_t house,bool attack,bool visua
  }
  return unknown?ChildAdmission::Unknown:ChildAdmission::Denied;
 }
-static bool childHasOrderActor(uint32_t house,bool attack){
- return childCohortAdmission(house,attack)==ChildAdmission::Allowed;
+static bool childNativeCursorCanOrder(uint32_t house,const Vec&selection){
+ uint32_t selected[pointerinput::MaxSources];
+ if(selection.count<=0||selection.count>pointerinput::MaxSources||selection.count>selection.capacity||
+    !readLiveWorld(selection.items,selected,size_t(selection.count)*sizeof selected[0]))return false;
+ for(int n=0;n<selection.count;++n){
+  if(childIdentify(house,selected[n],0,true).valid())return true;
+ }
+ return false;
 }
 static bool childVisibleCellTarget(uint32_t packed,uint32_t house,bool visualOnly,uint32_t& found);
 // Use the same visible, unambiguous native cell fallback for hover and click.
 static bool childResolveHit(uint32_t house,bool allowRecovery,bool visualOnly=false){
- if(!allowRecovery||!childHasSelection(house))return true;
+ if(!allowRecovery)return true;
  if(pointerTarget&&kind(pointerTarget)>=0){
   // A native Techno hit stays authoritative. A stale hit cannot become Move.
   return live(pointerTarget)&&(visualOnly||worldByID(pointerTargetID)==pointerTarget);
@@ -289,6 +295,7 @@ static bool childResolveHit(uint32_t house,bool allowRecovery,bool visualOnly=fa
  pointerTarget=recovered;pointerTargetID=id;
  return true;
 }
+static bool childEnemyHit(uint32_t house){return pointerTarget&&pointerTargetID&&nativeEnemy(pointerTarget,house);}
 // Visual query only: no full roster rebuild or command submission for hover.
 static long childCursorSeen=-1;
 static uint32_t childCursorSeenMatch=0;
@@ -302,21 +309,22 @@ static void childCursorPreview(uint32_t house,int frame,DWORD now){
  if(seq!=sh->childCursorPointSeq)return;
  childCursorSeen=seq;childCursorSeenMatch=match;int definition=-1;
  nativeviewportprojection::Transform view{};uint8_t tools[5]{};
- int nativeCount=-1;
- if(childControlEnabled()&&nativeReady()&&simulationReady()&&!snap.chat&&p.match==match&&p.house==house&&
+ Vec nativeSelection{};
+ if(childControlEnabled()&&eventdelivery::mayQueue(snap.session)&&nativeReady()&&simulationReady()&&!snap.chat&&p.match==match&&p.house==house&&
     p.frame>=0&&frame>=p.frame&&DWORD(now-p.tick)<=100&&nativeViewTransform(view)&&p.generation==view.generation&&
-    readLiveWorld(0xA8ECB8+16,&nativeCount,4)&&nativeCount==0&&
+    readLiveWorld(0xA8ECB8,&nativeSelection,sizeof nativeSelection)&&nativeSelection.count>=0&&
     readLiveWorld(0x87F7E8+0x11B0,tools,sizeof tools)&&!tools[0]&&!tools[1]&&!tools[2]&&!tools[3]&&!tools[4]){
   pointerinput::Intent i{};i.x=p.x;i.y=p.y;i.width=p.width;i.height=p.height;i.cameraX=p.cameraX;i.cameraY=p.cameraY;
   const auto oldCell=pointerCell,oldTarget=pointerTarget,oldID=pointerTargetID;const int oldZ=pointerGroundZ;
-  if(pointerLocation(i,nullptr,false)&&childResolveHit(house,true,true)){
+  const bool native=childNativeCursorCanOrder(house,nativeSelection);
+  const bool selected=native||childHasSelection(house);
+  if((!nativeSelection.count||selected)&&pointerLocation(i,nullptr,false)&&childResolveHit(house,selected,true)){
    const uint32_t hit=pointerTarget;
-   const bool ownHit=hit&&own(hit,house),enemyHit=hit&&nativeEnemy(hit,house);
-   const auto child=ownHit?childControlIdentity(house,pointerTargetID):childcontrol::Identity{};
-   const auto admission=childCohortAdmission(house,enemyHit,true);
-   const auto action=childcontrol::clickAction(child.valid()&&child.pointer==hit,ownHit,enemyHit,!hit,admission==ChildAdmission::Allowed,false);
-   definition=childcontrol::cursorDefinition(action,childHasSelection(house),enemyHit||!hit,admission==ChildAdmission::Denied);
-
+   const bool enemyHit=childEnemyHit(house);
+   const auto child=childIdentify(house,hit,pointerTargetID,true);
+   const auto admission=native?ChildAdmission::Allowed:childCohortAdmission(house,enemyHit,true);
+   const auto action=childcontrol::clickAction(child.valid(),false,enemyHit,!hit,admission==ChildAdmission::Allowed,false);
+   definition=childcontrol::cursorDefinition(action,selected,enemyHit||!hit,admission==ChildAdmission::Denied);
   }
   pointerCell=oldCell;pointerTarget=oldTarget;pointerTargetID=oldID;pointerGroundZ=oldZ;
  }
@@ -396,7 +404,7 @@ static bool childVisibleCellTarget(uint32_t packed,uint32_t house,bool visualOnl
  }
  return true;
 }
-static int childRegisterOrder(int frame,bool attack,bool nativeFollow=false);
+static int childRegisterOrder(const childcontrol::Selection& actors,int frame,bool attack,bool nativeFollow,bool capturedNative=false);
 static int childControlBox(const pointerinput::Intent&i,int frame){
  using namespace childcontrol;
  static_assert(childcontrol::Capacity==pointerinput::ChildSelectionCapacity,"selection ABI capacity");
@@ -405,17 +413,28 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
  if(!tactical||!nativeViewTransform(view)||!nativeDependencyReady(0x6D2140)||
     i.width!=get<int>(0x8A00A4)||i.height!=get<int>(0x8A00A8)||
     i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4))return -4;
- const int x0=i.operation==pointerinput::ChildBox?int(i.sources[0].id):i.x;
- const int y0=i.operation==pointerinput::ChildBox?int(i.sources[0].pointer):i.y;
+ const bool capturedNative=pointerinput::childNativeSelectionClick(i);
+ const bool rectangle=i.operation==pointerinput::ChildBox&&!capturedNative;
+ const int x0=rectangle?int(i.sources[0].id):i.x;
+ const int y0=rectangle?int(i.sources[0].pointer):i.y;
  if(!nativeviewportprojection::contains(view.physical,x0,y0)||!nativeviewportprojection::contains(view.physical,i.x,i.y)||
     nativeSidebarUIHit(x0,y0)||nativeSidebarUIHit(i.x,i.y))return -4;
  const int l=x0<i.x?x0:i.x,r=x0>i.x?x0:i.x,t=y0<i.y?y0:i.y,b=y0>i.y?y0:i.y;
  const bool click=r-l<=5&&b-t<=5;
  const bool ordinary=(i.bindings&pointerinput::ChildNativeClick)!=0;
+ const bool shift=(i.bindings&pointerinput::Shift)!=0;
  // No selection/order is derived from a build placement or an invalid hit.
  if(ordinary){uint8_t tools[5]{};if(!readLiveWorld(0x87F7E8+0x11B0,tools,sizeof tools)||tools[0]||tools[1]||tools[2]||tools[3]||tools[4])return -4;}
- if(ordinary&&click&&(!pointerLocation(i,nullptr,false)||
-    !childResolveHit(lastHouse,!(i.bindings&pointerinput::Shift))))return -4;
+ Selection nativeChildren;
+ if(capturedNative){
+  for(int n=0;n<i.count&&nativeChildren.count<childcontrol::Capacity;++n){
+   const auto actor=childControlIdentity(lastHouse,i.sources[n].id);
+   if(actor.pointer==i.sources[n].pointer)nativeChildren.add(actor);
+  }
+ }
+ const bool useNative=nativeChildren.count>0;
+ const bool hasChildren=useNative||childHasSelection(lastHouse);
+ if(ordinary&&click&&(!pointerLocation(i,nullptr,false)||!childResolveHit(lastHouse,!shift&&hasChildren)))return -4;
  const uint32_t hit=ordinary&&click&&pointerTarget&&kind(pointerTarget)>=0?pointerTarget:0;
  Selection next;int best=INT32_MAX;
  // Native Techno roster is scanned once per explicit box release, not per frame.
@@ -426,7 +445,7 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
    auto a=childControlIdentity(lastHouse,get<uint32_t>(hit+0x10));
    if(a.valid()&&a.pointer==hit)next.add(a);
   }
- }else if(!ordinary||!click||!childHasSelection(lastHouse)||(i.bindings&pointerinput::Shift)){
+ }else if(!ordinary||!click||!hasChildren||shift){
  const auto all=vec(0xA8EC78);
  for(int n=0;n<all.count;++n){
   const uint32_t p=item(all,n);
@@ -446,14 +465,18 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
  if(!nativeViewTransformUnchanged(view)||get<uint32_t>(0x887324)!=tactical||
     i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4))return -4;
  if(ordinary&&click){
-  const bool ownHit=hit&&own(hit,lastHouse),enemyHit=hit&&live(hit)&&nativeEnemy(hit,lastHouse);
+  const bool ownHit=hit&&own(hit,lastHouse),enemyHit=childEnemyHit(lastHouse);
   // Prefer the actual native object hit over an overlapping approximate air anchor.
   const bool childHit=next.count&&(!hit||hit==next.items[0].pointer);
-  const bool selected=childHasOrderActor(lastHouse,enemyHit);
+  const bool selected=useNative||childCohortAdmission(lastHouse,enemyHit)==ChildAdmission::Allowed;
   uint8_t nativeSelected=0;
   const bool selectedFriendly=ownHit&&readLiveWorld(hit+0x83,&nativeSelected,1)&&nativeSelected;
-  const auto action=clickAction(childHit,selectedFriendly,enemyHit,!hit,selected,(i.bindings&pointerinput::Shift)!=0);
-  if(action==ClickAction::Move||action==ClickAction::Attack)return childRegisterOrder(frame,action==ClickAction::Attack,true);
+  const auto action=clickAction(childHit,selectedFriendly,enemyHit,!hit,selected,shift);
+  if(action==ClickAction::Move||action==ClickAction::Attack){
+   if(useNative)return childRegisterOrder(nativeChildren,frame,action==ClickAction::Attack,true,true);
+   childRefreshSelection(lastHouse);
+   return childRegisterOrder(childSelection,frame,action==ClickAction::Attack,true);
+  }
   if(action==ClickAction::Ignore)return -4;
   if(action==ClickAction::Clear)next.clear();
  }
@@ -465,7 +488,8 @@ static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now)
  using namespace childcontrol;
  if(!childControlEnabled()||!eventdelivery::mayQueue(snap.session)||!simulationReady()||
     i.match!=match||i.house!=lastHouse||i.inputSerial!=sh->pointer.cancelSerial||
-    i.count!=0||!pointerinput::clickFresh(i.operation,i.bindings,false,false,i.tick,now,i.frame,frame))
+    (i.count!=0&&!pointerinput::childNativeSelectionClick(i))||
+    !pointerinput::clickFresh(i.operation,i.bindings,false,false,i.tick,now,i.frame,frame))
   return -7;
  if(i.operation==pointerinput::ChildClear){
   nativeviewportprojection::Transform view{};
@@ -475,26 +499,26 @@ static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now)
  if(!commandRosterReady())return -4;
  if(i.operation==pointerinput::ChildType)return childSelectType(i,now);
  if(i.operation==pointerinput::ChildBox||i.operation==pointerinput::ChildPick)return childControlBox(i,frame);
- if(!pointerLocation(i,nullptr,false)||childMatch!=match||childHouse!=lastHouse)return -4;
+ if(!pointerLocation(i,nullptr,false)||!childHasSelection(lastHouse))return -4;
  if(!childResolveHit(lastHouse,true))return -4;
- if(pointerTarget&&(!live(pointerTarget)||!nativeEnemy(pointerTarget,lastHouse)))return -4;
- return childRegisterOrder(frame,pointerTarget!=0);
+ if(pointerTarget&&!childEnemyHit(lastHouse))return -4;
+ childRefreshSelection(lastHouse);
+ return childRegisterOrder(childSelection,frame,pointerTarget!=0,false);
 }
-static int childRegisterOrder(int frame,bool attack,bool nativeFollow){
+static int childRegisterOrder(const childcontrol::Selection& actors,int frame,bool attack,bool nativeFollow,bool capturedNative){
  using namespace childcontrol;
  const uint32_t target=attack?pointerTargetID:pointerCell;
- if(!target||(attack&&(!pointerTarget||!live(pointerTarget)||!nativeEnemy(pointerTarget,lastHouse)||worldObjects.byId(target)!=pointerTarget)))return -4;
+ if(!target||(attack&&(!childEnemyHit(lastHouse)||worldByID(target)!=pointerTarget)))return -4;
  int accepted=0;
- childRefreshSelection(lastHouse);
- for(int n=0;n<childSelection.count;++n){
-  uint32_t type=0;const auto o=childObserveIdentity(lastHouse,childSelection.items[n],type);
+ for(int n=0;n<actors.count;++n){
+  uint32_t type=0;const auto o=childObserveIdentity(lastHouse,actors.items[n],type);
   if(!childOrderEligible(o,type,attack))continue;
   const auto a=o.identity;
   // The independent selection does not imply a native selected object.
   // Only an actual native selection permits the optional native lead.
   uint8_t nativeSelected=0;
-  const bool follows=nativeFollow&&readLiveWorld(a.pointer+0x83,&nativeSelected,1)&&nativeSelected!=0;
-  const int lead=nativeLeadFrames(follows,follows);
+  const bool selected=capturedNative||(nativeFollow&&readLiveWorld(a.pointer+0x83,&nativeSelected,1)&&nativeSelected!=0);
+  const int lead=nativeLeadFrames(nativeFollow,selected);
   if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame,lead)){
    sh->pointer.sourceTokens[2+accepted++]=a.id;
    for(auto&lease:childTasks.slots)if(lease.active()&&lease.actor.id==a.id){childTrace(lease,0x70,frame,-1,-1,unsigned(lead));break;}
@@ -504,7 +528,8 @@ static int childRegisterOrder(int frame,bool attack,bool nativeFollow){
  sh->pointer.resolvedCell=attack?0:pointerCell;sh->pointer.resolvedTarget=attack?pointerTargetID:0;
  sh->pointer.sourceTokens[0]=attack?pointerTarget:readMapCell(int(pointerCell%1000),int(pointerCell/1000));
  sh->pointer.sourceTokens[1]=attack?pointerTargetID:0;
- childVoicePending=true;
+ childMatch=match;childHouse=lastHouse;
+ childVoicePending=!capturedNative;
  // The ordinary tick services the group once, after mailbox acknowledgement.
  return accepted;
 }
