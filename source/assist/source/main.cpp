@@ -1896,11 +1896,13 @@ static void sampleExternal(DWORD now){
   // The tactical summary reads factory headers from Base and local sidebar
   // UI through the separate live UI path. Full product/queue discovery is
   // requested by actual resource consumers, not the high-rate main display.
+  const uint32_t displayFlags=flags();
   uint32_t displayDemand=worldframe::HostVisualBase;
-  if((flags()&(Capacity|AllTransports))||passengerOverlay||unitPanelEnabled)
+  if((displayFlags&(Capacity|AllTransports))||passengerOverlay||unitPanelEnabled)
    displayDemand|=worldframe::HostVisualPassengers;
   if(passengerOverlay||extra.enemyMarkers||extra.enemySpecialOnly)
    displayDemand|=worldframe::HostVisualCombat;
+  if(displayFlags&Crates)displayDemand|=worldframe::HostVisualCrates;
   externalReader.setWorldDemand(displayDemand);
   const uint32_t runtimeMatch=commandMatch();
   external::WorldFrameScope worldScope(externalReader,runtimeMatch);
@@ -1916,7 +1918,7 @@ static void sampleExternal(DWORD now){
   // Selection is part of the immutable publication. A live fingerprint
   // cannot change an already bound sample or justify projecting it twice.
   struct UIKey {uint32_t flags=0,status=0,viewport=0,specialMode=0;bool enemies=false,specialOnly=false,owned=false,panel=false,viewportKnown=false,readSuperweapons=false;};static UIKey previousUI,failedUI;static std::weak_ptr<const worldframe::Snapshot> failedVisual;
-  UIKey ui{flags(),statusOptions(),viewportTransform.generation,uint32_t(extra.enemySpecialMode),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers,unitPanelEnabled,viewportKnown,!runtimeMatch};
+  UIKey ui{displayFlags,statusOptions(),viewportTransform.generation,uint32_t(extra.enemySpecialMode),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers,unitPanelEnabled,viewportKnown,!runtimeMatch};
   const auto equivalentUI=[](const UIKey&a,const UIKey&b){return a.flags==b.flags&&a.status==b.status&&a.viewport==b.viewport&&a.enemies==b.enemies&&a.specialOnly==b.specialOnly&&a.specialMode==b.specialMode&&a.owned==b.owned&&a.panel==b.panel&&a.viewportKnown==b.viewportKnown&&a.readSuperweapons==b.readSuperweapons;};
   const bool sameUI=equivalentUI(ui,previousUI);
   externalSampler.worldEpoch(source->key.match);

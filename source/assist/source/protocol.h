@@ -2,6 +2,7 @@
 #include "mo_orders.h"
 #include "air_path_events.h"
 #include "../../shared/source/debug_entry_types.h"
+#include "../../shared/source/frame_timer.h"
 #include "player_test_policy.h"
 #include "formation.h"
 #include "air_path_policy.h"
@@ -335,10 +336,6 @@ struct Shared {
  volatile long childCursorHintSeq=0;offlinetools::Point childCursorHintPoint{};int childCursorHintDefinition=-1;
  volatile uint32_t longRangeASW=0,dolphinPierce=0;
 };
-inline int remaining(int start,int duration,int frame){
- if(duration<=0)return 0; if(start==-1)return duration;
- int64_t n=int64_t(duration)-(int64_t(frame)-start);return n<=0?0:n>duration?duration:int(n);
-}
 inline bool idleMission(int mission,int queued,bool target,bool deactivated){return !deactivated&&!target&&(queued==-1||queued==mission)&&(mission==0||mission==5||mission==11||mission==13);}
 inline bool canRepair(int hp,int max,bool active,bool repairing){return active&&!repairing&&hp>0&&max>hp;}
 inline bool queueAvailable(int count,int tail){return count>=0&&count<112&&tail>=0&&tail<128;}

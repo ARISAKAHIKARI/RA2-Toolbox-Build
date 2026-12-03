@@ -130,7 +130,7 @@ class Client {
  struct Lease {
   std::array<uint32_t,7>ticks{};uint32_t used=0;
   uint32_t displayAt=0,controlAt=0;
-  std::array<uint32_t,14>displayTicks{};uint32_t displayUsed=0;
+  std::array<uint32_t,15>displayTicks{};uint32_t displayUsed=0;
   bool everDisplay=false,everControl=false;
  };std::unordered_map<uintptr_t,Lease>leases_;
  std::unordered_map<uint32_t,uint32_t> wanted_;uint32_t publishedAt_=0,prunedAt_=0;

@@ -3,6 +3,7 @@
 #include "world_frame_recovery.h"
 #include "world_frame_page_sort.h"
 #include "../../external_reader/source/catalogue_stamp.h"
+#include "../../external_reader/source/crate_observation.h"
 #include <limits>
 
 namespace worldframe {
@@ -351,6 +352,10 @@ public:
   // The map pointer inventory is shared; mutable Cell pages are selected by
   // actual consumer demand, not an unconditional per-frame whole-map sweep.
   if((demand_&(Visual|Ore))&&frame_.key.cellCount&&frame_.key.cellCount<=512u*512u)block(frame_.key.cells,size_t(frame_.key.cellCount)*4);
+  if((demand_&HostVisualCrates)&&(frame_.controlSource||displayGraphSource(frame_.key))){
+   const auto read=[&](uint32_t address,void*out,size_t bytes){return frame_.capture(live_,address,out,bytes);};
+   external::crates::visit(read,value<int>(0xA8ED84,frame_.key.frame),[](int,int,int,int){});
+  }
   if(demand_&Ore){
    for(uint32_t table:{0xA83CE0u,0xA83D80u,0xB0F4E8u}){
     if(!vector(table,4096,list))continue;

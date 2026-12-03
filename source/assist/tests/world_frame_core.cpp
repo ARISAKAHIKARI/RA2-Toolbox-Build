@@ -1173,13 +1173,34 @@ void runtime(){
  CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(stale,TechnoList,3));
  CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(worldFrame.key,TechnoList+4,3));
  CHECK(!worldFrameCaptureScratch.capturedTechnoRoster(worldFrame.key,TechnoList,2));
- memory.put(ActorA+0x6C,25);CHECK(captureWorldFrame(read,before,House,clock,worldframe::Combat));CHECK(memory.calls.size()==firstCalls&&worldFrame.key.serial==firstSerial);
+ memory.put(ActorA+0x6C,25);CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));CHECK(memory.calls.size()==firstCalls&&worldFrame.key.serial==firstSerial);
  {SampleReadScope scope;int hp=0;CHECK(scope&&readWorldSample(ActorA+0x6C,&hp,4)&&hp==100&&scope.complete());}
+ CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));
+ CHECK(memory.calls.size()==firstCalls&&worldFrame.key.serial==firstSerial);
+ uint32_t infantryID=0;
+ CHECK(!worldFrame.read(InactiveInfantry+0x10,&infantryID,4));
+ CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base|worldframe::Passengers));
+ CHECK(worldFrame.key.serial>firstSerial&&worldFrame.read(InactiveInfantry+0x10,&infantryID,4)&&infantryID==43);
  constexpr uint32_t extra=0x760100;memory.put(extra,0x12345678u);
+ const auto passengerSerial=worldFrame.key.serial;
  {SampleReadScope scope;uint32_t value=0;CHECK(scope&&!readWorldSample(extra,&value,4)&&!scope.complete());}
  CHECK(!runtimeWorldDemands.empty());
+ CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));
+ CHECK(worldFrame.key.serial>passengerSerial);
+ {SampleReadScope scope;uint32_t value=0;CHECK(scope&&readWorldSample(extra,&value,4)&&value==0x12345678u&&scope.complete());}
  for(int frame:{51,52}){memory.put(0xA8ED84,frame);before=worldlife::capture(read);snap.frame=frame;++clock;CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));SampleReadScope scope;uint32_t value=0;CHECK(scope&&readWorldSample(extra,&value,4)&&value==0x12345678u&&scope.complete());}
- CHECK(memory.requests(extra&~4095u,4096)==2); // Successful reads keep the page subscribed.
+ CHECK(memory.requests(extra&~4095u,4096)==3); // Successful reads keep the page subscribed.
+ constexpr uint32_t unavailable=0x770100;
+ memory.denied.push_back({unavailable,16});
+ {SampleReadScope scope;uint32_t value=0;CHECK(scope&&!readWorldSample(unavailable,&value,4)&&!scope.complete());}
+ CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));
+ const auto recoveryCalls=memory.calls.size();
+ CHECK(worldFrame.observed(unavailable+12,4));
+ {SampleReadScope scope;uint32_t value=0;CHECK(scope&&!readWorldSample(unavailable,&value,4)&&!scope.complete());}
+ {SampleReadScope scope;uint32_t value=0;CHECK(scope&&!readWorldSample(unavailable+12,&value,4)&&!scope.complete());}
+ CHECK(captureWorldFrame(read,before,House,clock,worldframe::Base));
+ CHECK(memory.calls.size()==recoveryCalls);
+ memory.denied.pop_back();
  ++snap.frame;{SampleReadScope wrongFrame;CHECK(!wrongFrame&&!wrongFrame.complete());}snap.frame=52;
  // Mutate an independently checked field after capture has begun. The raw
  // pages cannot certify their own frame/world/House binding.
@@ -1294,13 +1315,13 @@ void displayLeaseTransition(){
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
  // Display profiles have independent expiry even with a continuous Base
  // or command subscription. They are never added to native command demand.
- subscriber->subscribe(80,worldframe::Visual|worldframe::HostVisualCombat);
- CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat));
+ subscriber->subscribe(80,worldframe::Visual|worldframe::HostVisualCombat|worldframe::HostVisualCrates);
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::HostVisualCrates));
  subscriber->subscribe(81,worldframe::Passengers);
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::Passengers));
- CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat));
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::HostVisualCrates));
  clock+=200;subscriber->subscribe(80,worldframe::Resources);
- CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::Resources));
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::Resources|worldframe::HostVisualCrates));
  clock+=51;subscriber->subscribe(80,worldframe::Resources);
  CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Resources));
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));

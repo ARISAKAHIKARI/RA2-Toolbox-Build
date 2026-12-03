@@ -30,11 +30,11 @@ inline bool needsNativeFlagWork(uint32_t flags,bool externalDisplay){
  // Runtime, so keep its original conservative capture admission.
  return (flags & ~(externalDisplay?PassiveVisualFlags:0u))!=0;
 }
-inline bool passengerGraphNeeded(uint32_t flags,bool externalDisplay){
+inline bool passengerGraphNeeded(uint32_t flags,bool externalDisplay,int command=None){
  // Capacity is purely a visual request with Host display. Passenger event
  // producers and automatic actions are NOT passive; keep their snapshots.
  constexpr uint32_t actions=AutoOreReturn|AdvancedEnter|AircraftSpread|EjectAssist|SmartUnloadOrders;
- return (flags & (actions|(externalDisplay?0u:Capacity)))!=0;
+ return command==AutoBoard||command==SmartUnload||(flags&(actions|(externalDisplay?0u:Capacity)))!=0;
 }
 static_assert((PassiveVisualFlags&(AutoRepair|EjectAssist|AutoOreReturn|AdvancedInput|UnsafeTech|AntiTheft))==0,
               "Command feature must never be classified as a Host visual-only flag");

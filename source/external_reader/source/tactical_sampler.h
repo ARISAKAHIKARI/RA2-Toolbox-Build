@@ -7,6 +7,7 @@
 #include <cstring>
 #include <unordered_set>
 #include "game_view.h"
+#include "crate_observation.h"
 #include "layout_probe.h"
 #include "catalogue_stamp.h"
 #include "display_state.h"
@@ -627,14 +628,13 @@ public:
    tryAircraft(house,frame,now,sourceSerial);
   }
   cratesComplete_=true;
-  if(flags&assist::Crates)featureRead(cratesComplete_,[&]{uint32_t cells=get<uint32_t>(0x87F7E8+316);int capacity=get<int>(0x87F7E8+320);auto overlays=vec(0xA83D80,4096);
-   if(cells>=0x10000&&capacity>0&&capacity<=512*512)for(int i=0;i<256&&state_.crateCount<assist::MaxCrates;++i){uint32_t c=0x87F7E8+344+i*16;int x=get<int16_t>(c+12),y=get<int16_t>(c+14);if(x<=0||y<=0||x>=512||y>=512||y*512+x>=capacity||!assist::remaining(get<int>(c),get<int>(c+8),frame))continue;
-    uint32_t cell=get<uint32_t>(cells+(y*512+x)*4);if(cell<0x10000)continue;
-    int overlay=get<int>(cell+0x44,-1);if(overlay<0||overlay>=int(overlays.size())||overlays[overlay]<0x10000||!get<uint8_t>(overlays[overlay]+0x2AA))continue;
-    int level=get<int8_t>(cell+0x11B),height=get<int>(0x89E7C0,104);if(height<=0||height>1024)height=104;int z=level*height,slope=get<uint8_t>(cell+0x11C);
-    if(slope>0&&slope<=19&&(get<uint8_t>(0x89E770)&7)==7){uint32_t a=0x81C900+(slope-1)*40;double scale=get<double>(0x89E740),extra=128*(get<double>(a)+get<double>(a+8))*scale+get<double>(a+16)+get<double>(a+32),maximum=get<double>(a+24);if(std::isfinite(extra)&&maximum>=0&&maximum<=4096)z+=int(std::clamp(extra,0.0,maximum));}
-    int sx,sy;if(!project(proj,x*256+128,y*256+128,z,sx,sy))continue;int preview=get<uint8_t>(cell+0x11E);state_.crates[state_.crateCount++]={x,y,sx,sy,preview<19?preview:-1};
-   }
+  if(flags&assist::Crates)featureRead(cratesComplete_,[&]{
+   const auto read=[&](uint32_t address,void*out,size_t bytes){return read_(address,out,bytes);};
+   crates::visit(read,frame,[&](int x,int y,int z,int preview){
+    int sx,sy;
+    if(state_.crateCount<assist::MaxCrates&&project(proj,x*256+128,y*256+128,z,sx,sy))
+     state_.crates[state_.crateCount++]={x,y,sx,sy,preview};
+   });
   });
   // Missing crate fields keep their page subscriptions and may be retried
   // with the next observation. A held marker never renews its original age.

@@ -68,7 +68,7 @@ class VisualCache {
  VisualStamp latestStamp_,failedBuildStamp_;
  uint64_t attemptedRevision_=0;uint32_t attemptedDemand_=0;bool failedBuild_=false;
  uint64_t revision_=0,builtRevision_=0,serial_=0;uint32_t builtDemand_=0,attemptedAt_=0;Token attempted_;
- static constexpr std::array<uint32_t,8> VisualGraphDemands{Base,Combat,Passengers,Ore,Bullets,Visual,Resources,MonitorStats};
+ static constexpr std::array<uint32_t,9> VisualGraphDemands{Base,Combat,Passengers,Ore,Bullets,Visual,Resources,MonitorStats,HostVisualCrates};
  std::array<uint32_t,VisualGraphDemands.size()>demandTicks_{};uint32_t demanded_=0;
 public:
  struct Statistics {

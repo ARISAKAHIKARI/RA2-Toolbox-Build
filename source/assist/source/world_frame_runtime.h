@@ -85,6 +85,7 @@ static std::array<uint64_t,8192>runtimeDemandBits{},worldFrameRequestBits{};
 static std::vector<uint32_t>runtimeWorldDemands;
 static bool runtimeDemandOverflow=false,runtimeDemandBufferPrepared=false,worldFrameRequestBufferPrepared=false;
 static worldframe::MissingReads runtimeMissingSpans;
+static bool syncCoverageMissing=false;
 static uint32_t lastRecoverySubmitAt=0;
 static bool worldFrameReady=false;
 static DWORD worldFrameCatalogueProbeAt=0;
@@ -98,6 +99,10 @@ static uint32_t failedCaptureAt=0,captureRetryDelay=0;
 static uint64_t worldProducerGeneration=0;
 static void rememberMissingWorldSpan(uint32_t at,size_t n){
  if(sampleWorldSource)runtimeMissingSpans.remember(at,n,sampleScopeTick);
+ // A missing part of the sealed read set can justify a same-frame capture.
+ // Bytes already attempted by the producer stay on the paced recovery path.
+ if(!syncCoverageMissing&&sampleWorldSource==&worldFrame&&!runtimeDemandOverflow&&
+    worldframe::range(at,n)&&!worldFrame.observed(at,n))syncCoverageMissing=true;
 }
 static void requestWorldRange(uint32_t at,size_t n){
  if(!worldframe::range(at,n)||runtimeDemandOverflow)return;
@@ -248,7 +253,7 @@ static void publishSamplingWorkerDiagnostics(uint32_t now){
 }
 #endif
 static void retireWorldFrame(){runtimeDirectActions=false;worldFrameCatalogueProbeAt=0;worldFrameCommandWorker.invalidate();commandRequestGate.reset();worldFrameCommandRoster.invalidate();worldFrameCandidateRoster.invalidate();worldFrameCandidateAvailable=false;worldFrameShadow.invalidate();worldFrameCapturedDemand=0;worldFrameCapturedRevision=0;worldFramePublication.invalidate();worldFrameBoundaryOnly=false;if(worldProducerGeneration&&++worldProducerGeneration==0)++worldProducerGeneration;worldFrameReady=false;haveCaptureAttempt=false;captureRetryDelay=0;worldFrameServer.retire();runtimeWorldDemands.clear();runtimeDemandLeases.clear();worldFrameCaptureRequests.clear();runtimeDemandBits.fill(0);worldFrameRequestBits.fill(0);runtimeDemandOverflow=false;
-runtimeMissingSpans.clear();lastRecoverySubmitAt=0;
+runtimeMissingSpans.clear();syncCoverageMissing=false;lastRecoverySubmitAt=0;
 }
 static worldframe::Key samplingKey(const worldlife::Sample&world,uint32_t house){
  worldframe::Key key{GetCurrentProcessId(),sh?sh->owner:0,match,0,GetTickCount(),0,world.scenario,world.cells,house,uint32_t(world.count),world.frame,world.session};
@@ -282,10 +287,12 @@ template<class Live>static bool captureWorldFrame(Live live,const worldlife::Sam
   }
  }
  // A sealed synchronous frame can be re-exported without rewriting its
- // observation heartbeat on every dispatcher wake. Never coalesce the
- // first full capture, a boundary-to-command upgrade, or async admission.
+ // observation heartbeat on every dispatcher wake. A newly required graph
+ // or a newly observed missing range needs a fresh acquisition. Renewing
+ // reads that already succeeded or were attempted does not.
  const bool reuseSync=!asyncCommand&&worldFrameReady&&haveCaptureAttempt&&
-    lastCaptureAttempt.sameFrame(key)&&!(worldFrameBoundaryOnly&&!boundaryOnly);
+    lastCaptureAttempt.sameFrame(key)&&(boundaryOnly||(!worldFrameBoundaryOnly&&
+    !(graphDemand&~worldFrameCapturedDemand)&&!syncCoverageMissing));
  worldFrameServer.observe(key,boundaryOnly||reuseSync);
  if(worldFrameServer.displayDemandMask())worldFramePublication.requestDisplay(key.owner);
 
@@ -329,9 +336,7 @@ template<class Live>static bool captureWorldFrame(Live live,const worldlife::Sam
 #endif
    return true;
   }
-  // A hotkey/manual order admitted in the same logic frame after a display
-  // boundary snapshot must not inherit that reduced read set. This one-way
-  // escalation is exceptional and publishes a new serial, never mixed bytes.
+  // Same-frame upgrades build a separate sealed observation and serial.
   // A failed attempt was never published. Retry transient failures even if
   // the game has paused, with bounded backoff rather than every worker wake.
   if(!asyncCommand&&uint32_t(key.tick-failedCaptureAt)<captureRetryDelay)return false;
@@ -586,10 +591,10 @@ template<class Live>static bool captureWorldFrame(Live live,const worldlife::Sam
   runtimeMissingSpans.confirmed(f);
  }
  queueRecovery();
- // A display boundary is not a command sample. Do not lose command ranges
- // that would be required by a later same-frame escalation.
- if(!boundaryOnly){runtimeWorldDemands.clear();runtimeDemandBits.fill(0);}
- worldFrameBoundaryOnly=boundaryOnly;
+ runtimeWorldDemands.clear();runtimeDemandBits.fill(0);
+ worldFrameCapturedDemand=graphDemand;
+ syncCoverageMissing=false;
+ worldFrameBoundaryOnly=false;
  worldFrameReady=true;worldFramePublication.publish(worldFrame,worldFrameServer);
  if(sh){InterlockedIncrement(&sh->worldSampleSeq);sh->worldSampleFrame=key.frame;sh->worldSamplePages=uint32_t(worldFrame.pages.size());sh->worldSampleReads=worldFrame.counters.calls;sh->worldSampleBytes=worldFrame.counters.bytes;sh->worldSampleRosters=worldFrame.counters.rosterCaptures;sh->worldSampleSerial=key.serial;MemoryBarrier();InterlockedIncrement(&sh->worldSampleSeq);}
  return true;
