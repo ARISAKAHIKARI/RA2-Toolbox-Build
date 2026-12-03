@@ -1,5 +1,6 @@
 #include "../source/unit_mode_policy.h"
 #include "../source/native_magnetron_policy.h"
+#include "../source/pointer_intent.h"
 #include <cassert>
 #include <iostream>
 int main(){
@@ -37,6 +38,15 @@ int main(){
  assert(stanceMission(AttackStance)==5&&stanceMission(AreaGuardStance)==11&&stanceMission(HarmlessStance)==23);
  assert(stanceIdle(5,-1,false,false)&&!stanceIdle(2,-1,false,true)&&!stanceIdle(5,29,false,false)&&!stanceIdle(25,-1,false,false));
  assert(!stanceIdle(1,-1,true,false)&&nativeStance(5,11)==AreaGuardStance);
+ assert(stanceNativeAttack(1,-1,true)&&stanceNativeAttack(1,1,true));
+ assert(!stanceNativeAttack(1,-1,false)&&!stanceNativeAttack(2,-1,true)&&!stanceNativeAttack(1,29,true));
+ using namespace pointerinput;
+ assert(observedDeselect(FollowNative,RightClick|PerFeatureMouse,true,false));
+ assert(!observedDeselect(FollowNative,RightClick|PerFeatureMouse,false,false));
+ assert(!observedDeselect(FollowNative,RightClick,true,true));
+ assert(!observedDeselect(FollowNative,RightClick|NativeForced,true,false));
+ assert(!observedDeselect(FollowNative,RightClick|Shift,true,false));
+ assert(!observedDeselect(Enhanced,RightClick,true,false));
  // A guard acquisition can already be queued or executing by the time
  // the persistent magnetic controller observes the actor.
  assert(magneticStanceAcquisition(5,-1,true,false));

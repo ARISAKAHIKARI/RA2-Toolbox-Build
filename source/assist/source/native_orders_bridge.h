@@ -1084,7 +1084,9 @@ static void panelStanceTick(uint32_t house,int frame){
    // Native Guard can acquire before the stance worker sees a target-free
    // frame. Enroll from that engagement without sending another Guard.
    const bool acquiring=target&&(!destination||destination==target)&&
-    unitmodes::stanceNativeAttack(mission,queued,e.force||e.waiting)&&
+    // Manual ownership was excluded above. An already-observed
+    // autonomous Attack is not limited to the first stance transition.
+    unitmodes::stanceNativeAttack(mission,queued,!e.manualWait)&&
     worldObjects.contains(target)&&nativeEnemy(target,house);
    if((idle&&mission==desired)||acquiring){
     if(nativeMagnetronPendingFor(p)||nativeRetainedAttackMove(p)||nativePlannedPath(p)||

@@ -167,6 +167,19 @@ static void pointerTick(bool candidateEntry=false){
      if(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::LeftClick)&&pointerTarget&&own(pointerTarget,lastHouse)&&!(i.bindings&pointerinput::NativeForced)){
       unsigned action=0;if(!GuardedEnterAction(get<uint32_t>(get<uint32_t>(p)+0x74),p,pointerTarget,&action)||action==0||action==2||action==7||action==8||action==30||action==31||action==32){pointerTokens[n]=manualVersions.get(i.sources[n].id);continue;}
      }
+     // Selection-only release is not a manual combat command. Preserve the
+     // persistent mode and its existing task/revision even if the unit is
+     // currently waiting for a valid enemy. Configured right orders and
+     // forced clicks continue through the ordinary hand-back route.
+     if(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::RightClick)){
+      uint8_t selected=0;const bool known=readLiveWorld(p+0x83,&selected,1);
+      const int stance=unitStanceMode(p);
+      if(pointerinput::observedDeselect(i.operation,i.bindings,known,selected!=0)&&
+         (stance==unitmodes::AttackStance||stance==unitmodes::AreaGuardStance||
+          (rawMagnetron(p)&&effectiveGlobalMagnetron(p)))){
+       pointerTokens[n]=manualVersions.get(i.sources[n].id);pointerDone[n]=1;continue;
+      }
+     }
      // A native right release merely deselects. Do not invalidate a child lease.
      // The ChildBox route owns plain child left-click replacement after this ACK.
      const bool childObserver=i.operation==pointerinput::FollowNative&&childControlEnabled()&&
