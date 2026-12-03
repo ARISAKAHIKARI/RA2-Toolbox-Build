@@ -48,7 +48,19 @@ static int orderIndex(uint32_t p);
 // tools/spatial_oracle/foot_attack_move.py, retained MegaMission +5C4,
 // MegaDestination +5C8, MegaTarget +5CC; Techno PlanningToken +514.
 static bool nativeRetainedAttackMove(uint32_t p){int mission=-1;return read(p+0x5C4,&mission,4)&&mission==29;}
-static bool nativePlannedPath(uint32_t p){uint32_t token=0;return read(p+0x514,&token,4)&&token>=0x10000;}
+// PlanningToken can remain allocated with an empty graph. Validate its owner
+// and scalar graph state directly on the admitted simulation thread. A failed
+// observation is not an empty route; preserve native ownership until known.
+static bool nativePlannedPath(uint32_t p){
+ uint32_t token=0;
+ if(!readLiveWorld(p+0x514,&token,4))return true;
+ if(!token)return false;
+ if(token<0x10000||token>=0x7fffff00u)return true;
+ uint32_t owner=0;int nodes=-1,states[3]{};
+ if(!readLiveWorld(token,&owner,4)||owner!=p||
+    !readLiveWorld(token+0x14,&nodes,4)||!readLiveWorld(token+0x8C,states,sizeof states))return true;
+ return unitmodes::planningPathBlocks(nodes,states[0],states[1],states[2]);
+}
 static bool automaticMagnetronSource(uint32_t p){
  const int index=orderIndex(p);
  const bool manual=globalMagnetronPauseIndex.contains(p)||globalMagnetronPauseOverflow>=0;
@@ -195,7 +207,7 @@ static void nativeMagnetronResumeTick(uint32_t house){
      const bool resumed=e.goal.id&&(e.goal.destination?dest==e.goal.pointer:target==e.goal.pointer);
      const bool idle=unitmodes::stanceIdle(mission,queued,target!=0,dest!=0);
      const auto action=unitmodes::decideNativeResume(released,nativebeam::goalValid(e.goal),same,other,resumed,
-       e.planned||plan>=0x10000,idle,nativebeam::reached(p,e.goal));
+       e.planned||nativePlannedPath(p),idle,nativebeam::reached(p,e.goal));
      if(action==unitmodes::ResumeAction::Finish)finish=true;
      else if(action==unitmodes::ResumeAction::Restore&&outgoingRoom()&&!stickyOwns(p)&&!formationOwns(id)){
       // Prefer retail RefreshMegaMission; only reconstruct its single saved

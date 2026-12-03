@@ -61,6 +61,14 @@ int main(){
  assert(!nativeAutomaticSource(2,-1,29,false,false));
  assert(nativeAutomaticSource(1,-1,29,true,false));
  assert(nativeAutomaticSource(1,-1,29,false,true,true));
+ // An allocated but empty PlanningToken must not disable persistent stance.
+ assert(!planningPathBlocks(0,-1,-1,-1));
+ assert(planningPathBlocks(4,0,-1,-1));
+ assert(planningPathBlocks(4,-1,3,1));
+ assert(planningPathBlocks(1,-1,-1,-1));
+ assert(planningPathBlocks(-1,-1,-1,-1));
+ assert(planningPathBlocks(0,0,-1,-1));
+ assert(planningPathBlocks(0,-1,1,0));
  assert(committedPatrol(4,-1,3,1));
  assert(!committedPatrol(0,-1,0,-1)&&!committedPatrol(4,0,4,0)&&!committedPatrol(4,-1,2,0));
  assert(combinedManualStillActive(1,-1,-1,false,true));

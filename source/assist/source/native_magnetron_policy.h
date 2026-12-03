@@ -33,6 +33,11 @@ inline bool nativeAutomaticSource(int mission,int queued,int retained,bool activ
 inline bool combinedManualStillActive(int mission,int queued,int retained,bool attached,bool target){
  return mission==1||queued==1||mission==29||queued==29||retained==29||attached||target;
 }
+// The verified native empty-graph representation is zero nodes and three
+// unset indices. Nonempty or inconsistent graphs retain native ownership.
+inline bool planningPathBlocks(int nodes,int pending,int length,int start){
+ return nodes!=0||pending!=-1||length!=-1||start!=-1;
+}
 inline bool committedPatrol(int nodes,int pending,int length,int start){
  return nodes>0&&nodes<=1024&&pending==-1&&start>=0&&start<nodes&&length>0&&length==nodes-start;
 }
