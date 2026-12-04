@@ -25,6 +25,13 @@ static LONG CALLBACK fixtureException(PEXCEPTION_POINTERS p){
 static wchar_t unitName[]=L"unit",price[]=L"power plant\n$800",withTime[]=L"power plant\n$800\n20 seconds";
 extern "C" void GuardedCursorResource(){}
 extern "C" void RuntimeFrameReady(){++readyCalls;}
+extern "C" void RuntimeScopedCall(void* context,void(__cdecl*body)(void*),void(__cdecl*cleanup)(void*)){
+ body(context);cleanup(context);
+}
+bool gameentry::validateCurrent(Client client,uint32_t module,uint32_t token){
+ return GetCurrentThreadId()==testThread&&module==moduleIdentity()&&depth&&
+  client==clients[depth-1]&&token==tokens[depth-1];
+}
 extern "C" unsigned GuardedBuildTimeTooltip(unsigned id,unsigned original){++appendCalls;return id==1000?unsigned(uintptr_t(withTime)):original;}
 extern "C" void __thiscall TestCursorRestore(void*self){++cursorRestoreCalls;++reinterpret_cast<LONG*>(self)[3];}
 extern "C" void __thiscall TestCursorHide(void*self){
