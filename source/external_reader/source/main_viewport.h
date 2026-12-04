@@ -28,12 +28,18 @@ inline bool sameViewport(const View&a,const View&b){
   a.cameraX==b.cameraX&&a.cameraY==b.cameraY&&a.screenW==b.screenW&&a.screenH==b.screenH&&
   a.x==b.x&&a.y==b.y&&a.width==b.width&&a.height==b.height&&a.transform==b.transform;
 }
-template<class Read>bool sample(Read read,View&out,const nativeviewportprojection::Transform&transform={}){
+template<class Read>bool sample(Read read,View&out,const nativeviewportprojection::Transform&transform={},
+ const display::State* presentation=nullptr){
+ if(presentation&&!presentation->visible())return false;
+ const auto pair=[&](uint32_t at,int&first,int&second){
+  int values[2]{};
+  if(presentation&&read(at,values,sizeof values)){first=values[0];second=values[1];return true;}
+  return read(at,&first,4)&&read(at+4,&second,4);
+ };
  View a;a.transform=transform;int rect[4]{};uint8_t running=0;
  if(!read(0xA8B230,&a.scenario,4)||!read(0xA83D4C,&a.house,4)||!read(0x887324,&a.tactical,4)||a.tactical<0x10000||
-  !read(0xA8ED84,&a.frame,4)||!read(0xA8E9A0,&running,1)||running!=1||!display::inspect(read).visible()||
-  !read(0x8A00A4,&a.screenW,4)||!read(0x8A00A8,&a.screenH,4)||
-  !read(a.tactical+0xB0,&a.cameraX,4)||!read(a.tactical+0xB4,&a.cameraY,4)||
+  !read(0xA8ED84,&a.frame,4)||!read(0xA8E9A0,&running,1)||running!=1||(!presentation&&!display::inspect(read).visible())||
+  !pair(0x8A00A4,a.screenW,a.screenH)||!pair(a.tactical+0xB0,a.cameraX,a.cameraY)||
   !read(0x886FA0,rect,sizeof rect))return false;
  a.x=rect[0];a.y=rect[1];a.width=rect[2];a.height=rect[3];
  if(!a.valid())return false;

@@ -278,7 +278,7 @@ static bool syncRadarExclusion(const RECT&client,renderpresentation::RadarLayout
  if(!(currentRadarLayout()==radarLayout)||(shared&&shared->viewZoomBusy))return false;
  overlaycompositor::host().setMapExclusion(excluded);return true;
 }
-static void update(POINT origin,const RECT&client,const external::display::State&displayState){
+static void update(POINT origin,const RECT&client,const external::display::State&displayState,nativeviewhost::PaintView&paintView){
  informationContext={};
  static const bool diagnostics=[](){overlaycompositor::host().setDiagnosticsSink(critical);return true;}();(void)diagnostics;
  if(!overlayvisibility::visible()){stop();return;}
@@ -305,8 +305,9 @@ static void update(POINT origin,const RECT&client,const external::display::State
  }
  const auto radarLayout=currentRadarLayout();
  const bool radarReady=syncRadarExclusion(client,radarLayout);
- external::mainview::View view;
- const bool viewReady=displayState.readable&&nativeviewhost::sample(shared,[](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);},view,transform);
+ const auto*observed=paintView.observe(shared,[](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);},displayState,transform);
+ const bool viewReady=observed!=nullptr;
+ external::mainview::View view=viewReady?*observed:external::mainview::View{};
  if(!viewReady||!radarReady){
   // A short read gap may keep the last verified scene and radar exclusion.
   // World, viewport and radar layout must still match the retained frame.
@@ -514,8 +515,9 @@ static void presentCompleted(){
  // Completion needs only the current viewport/input feedback. Do not repeat
  // the entire tactical information scan before exposing an already drawn frame.
  externalReader.begin();
- auto state=external::display::inspect([](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);});
+ auto state=external::display::inspectLive([](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);});
  RECT client{};POINT origin{};if(game){GetClientRect(game,&client);ClientToScreen(game,&origin);}
- update(origin,client,state);
+ nativeviewhost::PaintView paintView;
+ update(origin,client,state,paintView);
 }
 }

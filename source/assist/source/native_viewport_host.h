@@ -108,6 +108,19 @@ template<class Shared,class Read>bool sample(const Shared*s,Read read,external::
  out=view;return true;
 }
 template<class Shared,class Read>bool sample(const Shared*s,Read read,external::mainview::View&out){Transform transform;return sampleTransform(s,transform)&&sample(s,read,out,transform);}
+// One short-lived viewport observation shared by the consumers of a paint.
+// The transform is still checked before each consumer uses the result.
+class PaintView {
+ external::mainview::View view_{};
+ bool attempted_=false,ready_=false;
+public:
+ template<class Shared,class Read>const external::mainview::View* observe(const Shared*s,Read read,
+  const external::display::State&display,const Transform&transform){
+  if(!stable(s,transform))return nullptr;
+  if(!attempted_){attempted_=true;ready_=external::mainview::sample(read,view_,transform,&display);}
+  return ready_&&view_.transform==transform&&stable(s,transform)?&view_:nullptr;
+ }
+};
 inline uint64_t key(const Transform&t){
  if(!t.active&&!t.generation)return 0;
  uint64_t h=1469598103934665603ull;auto add=[&](uint32_t value){for(int n=0;n<4;++n){h^=uint8_t(value>>(n*8));h*=1099511628211ull;}};

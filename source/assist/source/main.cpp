@@ -1799,12 +1799,12 @@ static void updateEnemyDisplay(const Snapshot&source){
 // A rejected visual projection must not replace a valid presentation.
 // This lease is display-only, never renews command or panel freshness.
 static DWORD externalGoodAt=0;static bool externalProjectionHeld=false;
-static bool holdExternalProjection(DWORD now){
+static bool holdExternalProjection(DWORD now,const external::display::State* observedDisplay){
  if(!externalGoodAt||DWORD(now-externalGoodAt)>=500||!externalData||!externalWorldSource||!commandMatch()||
     externalData->status!=1||externalData->renderStatus!=1||externalWorldSource->key.match!=commandMatch()||
     externalWorldSource->key.pid!=externalReader.pid()||
     ((uint64_t(externalWorldSource->key.connectionHigh)<<32)|externalWorldSource->key.connectionLow)!=externalReader.generation())return false;
- const auto live=external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});
+ const auto live=observedDisplay?*observedDisplay:external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readLive(at,out,n);});
  if(live.readable&&!live.visible())return false;
  if(!externalProjectionHeld)critical(L"visual-projection hold: incomplete candidate; retaining verified same-match pixels");
  externalProjectionHeld=true;externalSourceConfirmed=false;return true;
@@ -1850,7 +1850,7 @@ static void mergeExternal(){
 #include "../../external_reader/source/attack_trace.h"
 #include "../../shared/source/pipeline_timing.h"
 static external::attacktrace::Recorder attackRecorder;
-static void sampleExternal(DWORD now){
+static void sampleExternal(DWORD now,const external::display::State* observedDisplay=nullptr){
  // No visual world refresh for an authenticated, minimized command session
  // with no secondary display consumer. Keep the Runtime heartbeat, command
  // receipts and automatic features on their existing independent path.
@@ -1917,7 +1917,7 @@ static void sampleExternal(DWORD now){
   external::WorldFrameScope worldScope(externalReader,runtimeMatch);
   if(!worldScope){
    if(externalWorldSource){
-    if(runtimeMatch){if(!holdExternalProjection(now))discardExternalWorld();}
+    if(runtimeMatch){if(!holdExternalProjection(now,observedDisplay))discardExternalWorld();}
     else{external::WorldFrameScope retained(externalReader,0,externalWorldSource);if(!retained)discardExternalWorld();}
    }
    if(shared)wakeGame();return;
@@ -1931,11 +1931,11 @@ static void sampleExternal(DWORD now){
   const auto equivalentUI=[](const UIKey&a,const UIKey&b){return a.flags==b.flags&&a.status==b.status&&a.viewport==b.viewport&&a.enemies==b.enemies&&a.specialOnly==b.specialOnly&&a.specialMode==b.specialMode&&a.owned==b.owned&&a.panel==b.panel&&a.viewportKnown==b.viewportKnown&&a.readSuperweapons==b.readSuperweapons;};
   const bool sameUI=equivalentUI(ui,previousUI);
   externalSampler.worldEpoch(source->key.match);
-  if(!viewportKnown&&holdExternalProjection(now))return;
+  if(!viewportKnown&&holdExternalProjection(now,observedDisplay))return;
   // Missing immutable bytes cannot be repaired by re-running the same
   // projection. A repaired/new token or changed UI demand may try again.
   if(failedVisual.lock()==source&&equivalentUI(ui,failedUI)){
-   if(!holdExternalProjection(now))discardExternalWorld();return;
+   if(!holdExternalProjection(now,observedDisplay))discardExternalWorld();return;
   }
   if(!externalProjectionHeld&&worldframe::sameObservation(externalWorldSource,source)&&sameUI){
    // The 100ms aircraft scan can precede the publication where play paused.
@@ -1943,7 +1943,12 @@ static void sampleExternal(DWORD now){
    // its source tick stays unchanged and never renews command freshness.
    if(!externalSampler.idleAircraftDisplay().current(source->key.match,externalSampler.state().frame,source->key.serial,GetTickCount(),true)){
     const bool aircraftReady=externalSampler.refreshAircraft(source->visualTick?source->visualTick:source->key.tick,source->key.serial);
-    if(!worldScope.complete()){externalSampler.invalidateSample(&externalPublished);return;}
+    if(!worldScope.complete()){
+     // An auxiliary aircraft scan can fail on an already committed frame.
+     // Keep that projection and let the scope report its missing pages.
+     if(!holdExternalProjection(now,observedDisplay))discardExternalWorld();
+     return;
+    }
     if(aircraftReady)externalSampler.commitAircraftSample();
    }
    externalSampler.refreshCamera(displayNow);
@@ -1968,9 +1973,9 @@ static void sampleExternal(DWORD now){
     static DWORD reportAt=0;const DWORD reportNow=GetTickCount();
     if(!reportAt||DWORD(reportNow-reportAt)>=500){reportAt=reportNow;
      critical(L"visual-projection reject: scope="+std::to_wstring(worldScope.complete())+L" ageOk="+std::to_wstring(visualAgeOk)+L" sourceFrame="+std::to_wstring(source->key.frame)+L" visualFrame="+std::to_wstring(source->visualFrame)+L" candidateFrame="+std::to_wstring(candidate.frame)+L" liveFrame="+std::to_wstring(liveVisualFrame)+L" missing="+std::to_wstring(externalReader.worldMissingReads)+L" unreadable="+std::to_wstring(externalReader.worldUnreadableReads)+L" invalid="+std::to_wstring(externalReader.worldInvalidReads)+L" firstAddress="+std::to_wstring(externalReader.worldFirstMissingAddress)+L" lastAddress="+std::to_wstring(externalReader.worldLastMissingAddress));}
-    externalSampler.invalidateSample(&externalPublished);if(!holdExternalProjection(now))discardExternalWorld();return;
+    externalSampler.invalidateSample(&externalPublished);if(!holdExternalProjection(now,observedDisplay))discardExternalWorld();return;
    }
-  if((candidate.status!=1||candidate.renderStatus!=1)&&holdExternalProjection(now)){
+  if((candidate.status!=1||candidate.renderStatus!=1)&&holdExternalProjection(now,observedDisplay)){
    externalSampler.invalidateSample(&externalPublished);return;
   }
   failedVisual.reset();externalProjectionHeld=false;externalGoodAt=candidate.status==1&&candidate.renderStatus==1?now:0;
@@ -2029,7 +2034,10 @@ static void sampleExternal(DWORD now){
   }
  }
  else if(displayActive){
-  if(externalProjectionHeld){if(!holdExternalProjection(now))discardExternalWorld();return;}
+  // Control polling shares graph acquisition. Only presentation needs the
+  // camera-only refresh between complete graph samples.
+  if(!observedDisplay)return;
+  if(externalProjectionHeld){if(!holdExternalProjection(now,observedDisplay))discardExternalWorld();return;}
   externalReader.begin();externalSampler.refreshCamera(displayNow);
   const auto&camera=externalSampler.state();
   // No new capture occurred. Do not copy MaxLabels/MaxTypes/etc. on a
@@ -2524,18 +2532,19 @@ static void paint(){
  hideEmptyUnitPanel(); // also during an information HOLD or missing viewport
  if(!overlayvisibility::visible()){formationoverlay::hide();unitpanelhost::panel.hide();renderupgrade::stop();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchhost::suspend();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
  formationhost::observe();
- {pipelineperf::Scope sample(timings,1);if(enabled||secondaryDisplayRequested())sampleExternal(GetTickCount());} // Display cadence is independent of command servicing.
+ const auto displayState=external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});
+ {pipelineperf::Scope sample(timings,1);if(enabled||secondaryDisplayRequested())sampleExternal(GetTickCount(),&displayState);} // Display cadence is independent of command servicing.
  // Hide a freshly confirmed empty selection before any viewport/HOLD gate.
  if(unitPanelDisplayConfirmedEmpty(GetTickCount())){
   panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();
  }
  {auto&d=cameraDiagnostics;if(snap.renderStatus==1){if(d.valid&&d.previousPid==pid&&d.previousMatch==snap.match&&(d.x!=snap.cameraX||d.y!=snap.cameraY))++d.observed;d.x=snap.cameraX;d.y=snap.cameraY;d.previousPid=pid;d.previousMatch=snap.match;d.valid=true;}else d.valid=false;logCameraDiagnostics(GetTickCount());}
- const auto displayState=external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});
+ nativeviewhost::PaintView paintView;
  RECT r{};GetClientRect(game,&r);POINT origin{};ClientToScreen(game,&origin);
  // The scene renderer validates its own live view. An unrelated information
  // scan can fail for one refresh without invalidating that completed scene.
  // Pass the readable/hidden distinction through before the legacy UI gates.
- {pipelineperf::Scope handoff(timings,2);renderupgrade::update(origin,r,displayState);}
+ {pipelineperf::Scope handoff(timings,2);renderupgrade::update(origin,r,displayState,paintView);}
  // The input publication and live viewport are sufficient for the preview.
  const bool independentFormation=formationoverlay::update();
  nativeviewhost::Transform viewportTransform;
@@ -2551,6 +2560,15 @@ static void paint(){
  auto onMap=[=](float x,float y){return !viewportTransform.active||nativeviewportprojection::contains(mapClip,int(std::floor(x)),int(std::floor(y)));};
  const auto passive=passiveDisplayState(displayState,r);
  if(passive==overlaydisplay::State::Hidden){unitpanelhost::panel.hide();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
+ const bool battlefield=displayState.visible();
+ const DWORD renderNow=sampleRenderClock(shared);
+ if(battlefield){
+  // These workers acquire their own world frames. Keep them eligible while
+  // the tactical text/marker projection waits for its next complete frame.
+  pipelineperf::Scope panels(timings,3);
+  minimap::update(origin,r,displayState,viewportTransform,paintView);
+  watchhost::update(renderNow);watchwindows::update(origin,r,battlefield);
+ }
  if(passive==overlaydisplay::State::Hold){
   // Retain existing pixels only. Do not rebuild from a failed information
   // sample, refresh an input authorization, or renew the read-failure lease.
@@ -2562,11 +2580,8 @@ static void paint(){
   panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.miss(displayMatch());
   overlaycompositor::host().touch(sidebaroverlay::Layer,uintptr_t(game),pid);return;
  }
- const bool battlefield=displayState.visible();
- const DWORD renderNow=sampleRenderClock(shared);
  {static worldpresentation::ContextRevision prior;auto c=overlaycompositor::host().capture(uintptr_t(game),pid);
   if(prior.changed(c.token,c.cameraX,c.cameraY,snap.cameraX,snap.cameraY))++paintRevision;}
- {pipelineperf::Scope panels(timings,3);minimap::update(origin,r,battlefield);watchhost::update(renderNow);watchwindows::update(origin,r,battlefield);}
  pipelineperf::Scope hud(timings,4);
  if(!enabled||!foregroundGame()||snap.chat){unitpanelhost::panel.hide();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();hideConstruction();clearPassengerDisplay();return;}
  if(!externalSampler.crateDisplayCurrent(GetTickCount()))snap.crateCount=0;

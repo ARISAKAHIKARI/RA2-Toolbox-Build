@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include "../source/native_badge_display.h"
+#include "../source/native_viewport_host.h"
 #include "../../external_reader/source/display_state.h"
 #include "../source/world_presentation.h"
 #include "../source/sidebar_presentation.h"
@@ -66,6 +67,38 @@ int main(){
  failureSize=0;put(0xA8ED8C,int32_t(2));calls=0;
  CHECK(!external::display::inspectLive(counted).visible()&&calls==2);
  put(0xA8ED8C,int32_t(0));
+ {
+  struct SharedView {
+   int32_t viewportSerial=0,viewZoomBusy=0,viewportPhysical[4]{},viewportLogical[4]{};
+   uint32_t viewportActive=0,viewportGeneration=0,viewportHostCapabilities=0;
+  } shared;
+  put(0xA8B230,0x30000u);put(0xA83D4C,0x40000u);put(0x887324,0x50000u);
+  put(0xA8ED84,35);put(0xA8E9A0,uint8_t(1));
+  put(0x8A00A4,800);put(0x8A00A8,600);put(0x500B0,-900);put(0x500B4,400);
+  put(0x886FA0,std::array<int,4>{{0,0,632,568}});
+  external::mainview::View original;
+  calls=0;
+  for(int i=0;i<3;++i)CHECK(external::mainview::sample(counted,original));
+  const unsigned separateReads=calls;
+  calls=0;
+  const auto display=external::display::inspectLive(counted);
+  assist::nativeviewhost::PaintView paint;
+  const auto*view=paint.observe(&shared,counted,display,{});
+  CHECK(view&&external::mainview::sameViewport(*view,original));
+  CHECK(paint.observe(&shared,counted,display,{})==view);
+  CHECK(paint.observe(&shared,counted,display,{})==view&&calls==15&&separateReads==54);
+  // The sample ends with this paint and still rejects a torn transform.
+  put(0x500B0,-850);
+  assist::nativeviewhost::PaintView next;
+  const auto*updated=next.observe(&shared,counted,display,{});
+  CHECK(updated&&updated->cameraX==-850);
+  shared.viewportSerial=1;
+  CHECK(!next.observe(&shared,counted,display,{}));
+  shared.viewportSerial=0;
+  assist::nativeviewhost::PaintView hidden;
+  const unsigned before=calls;
+  CHECK(!hidden.observe(&shared,counted,{true,1,1,0},{})&&calls==before);
+ }
  passengerSetup();external::Projection projection{0,0,640,480};
  auto good=external::passengers::sampleChecked(read,House,projection,true,false);
  CHECK(good.complete&&good.bubbles.size()==1&&good.bubbles[0].groups[0].count==1);
