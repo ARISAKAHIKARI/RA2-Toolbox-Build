@@ -15,14 +15,14 @@ int main(){
  assert(rearmRemaining(100,90,10)==0);
  assert(rearmRemaining(100,-1,3)==-1);
  assert(rearmRemaining(100,101,3)==-1);
- assert(!prepareWindow(4,true)&&!prepareWindow(3,false)&&!prepareWindow(-1,true));
+ assert(prepareWindow(4,true)&&prepareWindow(80,true)&&!prepareWindow(3,false)&&!prepareWindow(-1,true));
  assert(prepareWindow(3,true)&&prepareWindow(0,true));
- assert(cellFireAdmitted(3,3)&&!cellFireAdmitted(3,0)&&!cellFireAdmitted(8,3));
+ assert(cellFireAdmitted(3,3)&&cellFireAdmitted(3,80)&&!cellFireAdmitted(3,0)&&!cellFireAdmitted(8,3));
  const auto p=plan();Task t;auto o=observation(p);
  assert(t.queued(p)&&!t.queued(p));assert(t.observe(o)==Action::Wait);
  o.frame+=1000;assert(t.observe(o)==Action::Wait); // no elapsed-time fake acknowledgement
  o.targetPointer=p.cellPointer;o.stillCellAttack=true;o.cellReceipt=Receipt::Applied;
- assert(t.observe(o)==Action::Wait&&t.phase()==Phase::AwaitWave);
+ assert(t.observe(o)==Action::Reevaluate&&t.phase()==Phase::AwaitWave);
  o.wave=Wave::Matching;++o.frame;assert(t.observe(o)==Action::Wait&&t.phase()==Phase::WaveActive);
  o.enabled=false;o.targetValid=false;assert(t.observe(o)==Action::Wait); // do not cut off active wave
  o.wave=Wave::Unknown;assert(t.observe(o)==Action::Wait);
@@ -33,7 +33,8 @@ int main(){
  o=observation(p);assert(t.queued(p));o.cellReceipt=Receipt::Rejected;assert(t.observe(o)==Action::Finish);
  o=observation(p);assert(t.queued(p));o.stillCellAttack=true;o.targetPointer=p.cellPointer;o.cellReceipt=Receipt::Applied;
  o.wave=Wave::Matching;assert(t.observe(o)==Action::Wait);
- o.wave=Wave::None;++o.frame;assert(t.observe(o)==Action::RestoreIntent);
+ o.wave=Wave::None;++o.frame;o.rearm=60;assert(t.observe(o)==Action::Reevaluate);
+ assert(t.observe(o)==Action::Reevaluate);t.release();assert(t.observe(o)==Action::RestoreIntent);
  t.restoreQueued();o.restoreReceipt=Receipt::Rejected;assert(t.observe(o)==Action::RestoreIntent);
  t.restoreQueued();o.otherIntent=true;assert(t.observe(o)==Action::Cancel);
  o=observation(p);assert(t.queued(p));o.actor.id++;assert(t.observe(o)==Action::Cancel);

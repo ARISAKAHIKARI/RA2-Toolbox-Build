@@ -15,6 +15,7 @@ namespace dolphinruntime {
 struct Shot {
  uint32_t source=0,sourceID=0,target=0,targetID=0,weapon=0,house=0,epoch=0;
  int frame=-1,slot=-1,rearm=0;
+ uint32_t retainedCell=0;
  dolphinpierce::Coord muzzle{};
 };
 struct Prepared {
@@ -41,7 +42,9 @@ static bool dolphinShotCurrent(const dolphinruntime::Shot&s){
  if(unitDolphinOverrides.mode({s.source,s.sourceID},s.house,s.epoch)!=unitmodes::Infinite)return false;
  // Original object target must remain the same; never reinterpret a manually
  // chosen ground target or a hidden/unavailable object as a target.
- if(get<uint32_t>(s.source+0x2B4)!=s.target||get<uint32_t>(s.source+0x11C)||
+ uint32_t nativeTarget=0;
+ if(!readLiveWorld(s.source+0x2B4,&nativeTarget,4)||
+    (nativeTarget!=s.target&&(!s.retainedCell||nativeTarget!=s.retainedCell))||get<uint32_t>(s.source+0x11C)||
     get<uint32_t>(s.target+0x11C)||get<int>(s.target+0x220)!=0||
     get<bool>(s.source+0x1C8)||get<bool>(s.target+0x1C8))return false;
  const auto type=typeOf(s.source,2);
@@ -72,8 +75,8 @@ static bool dolphinLocation(uint32_t p,dolphinpierce::Coord&out){
  const auto canFire=[&](dolphinpierce::Cell c,dolphinpierce::Coord){
   if(!probedCell||readMapCell(c.x,c.y)!=probedCell||!dolphinShotCurrent(s))return false;
   int error=-1;
-  // Only FireError::OK is an immediate stationary shot. Facing/Range/
-  // Moving/etc. must fall back to the original shot, not queue a new mission.
+  // REARM permits staging a future native shot after the previous wave
+  // retires. Range, movement and other native failures are not bypassed.
   if(!GuardedSonicCellFireError(s.source,probedCell,s.slot,&error)||!dolphinevent::cellFireAdmitted(error,s.rearm))return false;
   chosenCell=probedCell;return true;
  };

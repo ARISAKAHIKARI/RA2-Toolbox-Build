@@ -1,7 +1,6 @@
 #pragma once
-// Game-thread native-event adapter. First integration is intentionally limited
-// to an existing object Attack with no retained route or planner owner.
-// The global featureavailability gate remains false until Windows/game tests.
+// Game-thread native-event adapter. Preserve original enemy identity across
+// successive native cell attacks; no changes to Wave or executable code.
 namespace dolphinorders {
 struct Entry {dolphinevent::Task task;uint32_t cellTicket=0,restoreTicket=0;};
 static std::vector<Entry> active;
@@ -56,6 +55,14 @@ static dolphinevent::Receipt receipt(uint32_t ticket,uint32_t actor){
  }
  return R::Unknown;
 }
+static bool prepare(uint32_t p,uint32_t id,uint32_t target,uint32_t tid,uint32_t house,int frame,int remaining,uint32_t retainedCell,dolphinruntime::Prepared&prepared){
+ if(!targetValid(target,tid,house)||!dolphinevent::prepareWindow(remaining,wave(p,0)==dolphinevent::Wave::None))return false;
+ const auto type=typeOf(p,2),weapon=rawWeapon(type,get<float>(p+0x150),0);
+ int xyz[3]{};if(!weapon||!GuardedSonicMuzzle(p,xyz))return false;
+ dolphinruntime::Shot s{};s.source=p;s.sourceID=id;s.target=target;s.targetID=tid;s.weapon=weapon;
+ s.house=house;s.epoch=match;s.frame=frame;s.slot=0;s.rearm=remaining;s.retainedCell=retainedCell;s.muzzle={xyz[0],xyz[1],xyz[2]};
+ return prepareDolphinShot(s,prepared);
+}
 static void service(uint32_t house,int frame){
  using namespace dolphinevent;
  for(unsigned i=0;i<active.size();){
@@ -65,12 +72,13 @@ static void service(uint32_t house,int frame){
   o.readable=true;
   o.enabled=enabled()&&unitDolphinOverrides.mode({p.actor.pointer,p.actor.id},house,match)==unitmodes::Infinite;
   if(o.sourceValid){
-   int missions[3]{};uint32_t target=0;
-   o.readable=readLiveWorld(p.actor.pointer+0xAC,missions,sizeof missions)&&readLiveWorld(p.actor.pointer+0x2B4,&target,4);
+   int missions[3]{};uint32_t target=0,dest=0;
+   o.readable=readLiveWorld(p.actor.pointer+0xAC,missions,sizeof missions)&&readLiveWorld(p.actor.pointer+0x2B4,&target,4)&&readLiveWorld(p.actor.pointer+0x5A4,&dest,4);
+   o.rearm=rearm(p.actor.pointer,frame);
    if(o.readable){
     o.targetPointer=target;o.stillCellAttack=(missions[0]==1||missions[2]==1)&&target==p.cellPointer;
     o.originalResumed=target==p.target.pointer&&(missions[0]==1||missions[2]==1);
-    o.otherIntent=!o.stillCellAttack&&!o.originalResumed&&target!=0;
+    o.otherIntent=!dolphinpierce::forwardStationary(missions[0],missions[2],dest)||stickyOwns(p.actor.pointer)||formationOwns(p.actor.id)||nativePlannedPath(p.actor.pointer)||nativeRetainedAttackMove(p.actor.pointer)||(!o.stillCellAttack&&!o.originalResumed&&target!=0&&target!=p.previousCell);
     o.targetValid=targetValid(p.target.pointer,p.target.id,house);
     o.wave=wave(p.actor.pointer,p.cellPointer);
     o.cellReceipt=receipt(e.cellTicket,p.actor.id);
@@ -82,7 +90,28 @@ static void service(uint32_t house,int frame){
     if(o.restoreReceipt==Receipt::Applied&&!o.originalResumed&&o.stillCellAttack)o.restoreReceipt=Receipt::Pending;
    }
   }
-  const auto action=e.task.observe(o);
+  auto action=e.task.observe(o);
+  if(action==Action::Reevaluate&&o.rearm>=0){
+   dolphinruntime::Prepared candidate{};
+   if(prepare(p.actor.pointer,p.actor.id,p.target.pointer,p.target.id,house,frame,o.rearm,p.cellPointer,candidate)){
+    const auto c=candidate.candidate.cell;
+    const uint32_t cellID=uint32_t(c.y*1000+c.x);
+    // Same retained cell: native Attack fires again without another event.
+    if(candidate.cell!=p.cellPointer&&outgoingRoom()&&nativeMission(house,p.actor.id,1,cellID,0,0,0,0,taskarbiter::Owner::Generic,&e.cellTicket,11))
+     e.task.retarget(candidate.cell,cellID,frame);
+   }else{
+    // Distinguish geometric invalidation from a failed read or temporary
+    // fire error. Do not retire a valid task solely on an incomplete sample.
+    dolphinpierce::Coord from{},to{};int range[2]{};
+    const auto type=typeOf(p.actor.pointer,2),weapon=rawWeapon(type,get<float>(p.actor.pointer+0x150),0);
+    if(weapon&&readLiveWorld(weapon+0xB4,range,sizeof range)&&range[0]>0&&
+       dolphinLocation(p.actor.pointer,from)&&dolphinLocation(p.target.pointer,to)&&
+       (dolphinpierce::distanceSquared(from,to)>dolphinpierce::square(std::min(range[0],dolphinpierce::RetailTrackingLimit))||
+        !dolphinpierce::activePathHits(from,{int(p.cellID%1000)*256+128,int(p.cellID/1000)*256+128,from.z},dolphinpierce::cellOf(to)))){
+     e.task.release();action=Action::RestoreIntent;
+    }
+   }
+  }
   if(action==Action::RestoreIntent||action==Action::StopCellAttack){
    if(outgoingRoom()){
     const bool restore=action==Action::RestoreIntent;
@@ -97,21 +126,20 @@ static bool start(const unitmodes::Entry&e,uint32_t house,int frame){
  const auto p=e.unit.pointer,id=e.unit.id;
  if(e.mode!=unitmodes::Infinite||e.match!=match||e.house!=house||
     !actorValid(p,id,house)||!rawDolphinUnit(p)||stickyOwns(p)||formationOwns(id)||
-    orderIndex(p)>=0||nativePlannedPath(p)||nativeRetainedAttackMove(p))return false;
+    (orderIndex(p)>=0&&!nativeOrders[orderIndex(p)].panelAttack)||nativePlannedPath(p)||nativeRetainedAttackMove(p))return false;
  for(const auto&t:active)if(t.task.plan().actor.id==id)return false;
- if(get<int>(p+0xAC)!=1||get<int>(p+0xB4)!=-1||get<uint32_t>(p+0x5A4))return false;
+ int missions[3]{};uint32_t dest=0,target=0;
+ if(!readLiveWorld(p+0xAC,missions,sizeof missions)||!readLiveWorld(p+0x5A4,&dest,4)||!readLiveWorld(p+0x2B4,&target,4)||
+    !dolphinpierce::forwardStationary(missions[0],missions[2],dest))return false;
+ // Adopt a native target while Guard/AreaGuard is still acquiring it;
+ // no need to wait for the engine to enter Attack or fire first.
  const int remaining=rearm(p,frame);
  if(!dolphinevent::prepareWindow(remaining,wave(p,0)==dolphinevent::Wave::None))return false;
- const auto target=get<uint32_t>(p+0x2B4);
  if(!target||!worldObjects.contains(target))return false;
  const auto tid=get<uint32_t>(target+0x10);
  if(!targetValid(target,tid,house))return false;
- const auto type=typeOf(p,2),weapon=rawWeapon(type,get<float>(p+0x150),0);
- int xyz[3]{};if(!GuardedSonicMuzzle(p,xyz))return false;
- dolphinruntime::Shot s{};s.source=p;s.sourceID=id;s.target=target;s.targetID=tid;s.weapon=weapon;
- s.house=house;s.epoch=match;s.frame=frame;s.slot=0;s.rearm=remaining;s.muzzle={xyz[0],xyz[1],xyz[2]};
  dolphinruntime::Prepared prepared;
- if(!prepareDolphinShot(s,prepared))return false;
+ if(!prepare(p,id,target,tid,house,frame,remaining,0,prepared))return false;
  const auto c=prepared.candidate.cell;
  dolphinevent::Plan plan{};plan.actor={p,id};plan.target={target,tid};plan.house=house;plan.epoch=match;
  plan.manual=manualVersions.get(id);plan.cellPointer=prepared.cell;plan.cellID=uint32_t(c.y*1000+c.x);plan.submittedFrame=frame;
