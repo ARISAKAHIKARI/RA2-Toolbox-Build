@@ -1,0 +1,118 @@
+name: Publish paired 1.0.53.4 pre-release (0ad7f47)
+on:
+  push:
+    branches: [release/1.0.53.4-pre.1-0ad7f47]
+    paths: [.github/workflows/publish-v1534-pre1-0ad7f47.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-v1534-pre1-0ad7f47
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: 0ad7f477b2d0f84275ff7a4843413aed03bbc8c2
+      TAG: v1.0.53.4-pre.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0ad7f477b2d0f84275ff7a4843413aed03bbc8c2
+      - name: Fetch pinned successful build and published full resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "Release already exists; refusing overwrite"; exit 1; fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then echo "Tag already exists; refusing overwrite"; exit 1; fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/47272778388" > run.json
+          jq -e --arg s "$SOURCE" '.head_sha==$s and .conclusion=="success" and .status=="completed"' run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15811398775/zip" > artifact.zip
+          echo '87953a285446c998b37fc9f1e4fdba6247f076990598f93c315a69beab9b32f2  artifact.zip' | sha256sum -c -
+          gh release download v1.0.53.1 --repo "$GITHUB_REPOSITORY" --pattern 'RA2Toolbox-1.0.53.1-x64-Full.zip'
+          echo '3ad2344aca653250372861cf37da6fa2d5190363bd080a0319291d476e6b0552  RA2Toolbox-1.0.53.1-x64-Full.zip' | sha256sum -c -
+      - name: Assemble and validate matching Full and Update
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, pathlib, zipfile, os
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          source=os.environ['SOURCE']
+          name='RA2Toolbox-1.0.53.4-0ad7f47-x64-Update.zip'
+          full='RA2Toolbox-1.0.53.4-0ad7f47-x64-Full.zip'
+          out=pathlib.Path('dist');out.mkdir()
+          with zipfile.ZipFile('artifact.zip') as z:
+              assert z.testzip() is None
+              assert name in z.namelist()
+              data=z.read(name)
+          assert sha(data)=='85ef8ba25706a51b19d9294d1b15f93c4c9dcf96db0141f3bb2dd58d75e881e1'
+          (out/name).write_bytes(data)
+          with zipfile.ZipFile(out/name) as z:
+              assert z.testzip() is None
+              update={n:z.read(n) for n in z.namelist() if not n.endswith('/')}
+          manifest=json.loads(update['UPDATE_SHA256_MANIFEST.json'])
+          assert manifest['commit']==source
+          for n,h in manifest['sha256'].items(): assert sha(update[n])==h,n
+          keep={'assets','profiles','licenses'}
+          d={}
+          with zipfile.ZipFile('RA2Toolbox-1.0.53.1-x64-Full.zip') as z:
+              assert z.testzip() is None
+              roots=[n[:-len('RA2Toolbox.exe')] for n in z.namelist() if n.endswith('RA2Toolbox.exe')]
+              assert len(roots)==1
+              root=roots[0]
+              for n in z.namelist():
+                  if n.endswith('/') or not n.startswith(root):continue
+                  rel=n[len(root):]
+                  p=pathlib.PurePosixPath(rel)
+                  assert not p.is_absolute() and '..' not in p.parts
+                  if p.parts[0] in keep:d[rel]=z.read(n)
+          for n in ('assets/original.sha','assets/groups.json','assets/palette.bgra','assets/pairs.txt'):
+              assert n in d,n
+          for profile in ('bibata-amber','bibata-ice','capitaine'):
+              for n in ('profile.ini','original.sha','groups.json','palette.bgra','pairs.txt'):
+                  assert f'profiles/{profile}/{n}' in d,(profile,n)
+          for n in ('dis_render.py','player-template.html','precompute.py','prepare_runtime.ps1','prepare_runtime.py','preview_builder.py','runtime-dependencies.json'):
+              d['engine/'+n]=pathlib.Path('source/engine',n).read_bytes()
+          for n,b in update.items():d[n]=b
+          d['README.txt']=('RA2 Toolbox 1.0.53.4 pre-release (0ad7f47)\n'
+              'Extract all files to a writable directory and run RA2Toolbox.exe.\n'
+              'Windows 10/11 x64; Microsoft Edge WebView2 Evergreen Runtime required.\n'
+              'Cursor preprocessing dependencies are downloaded on demand and hash verified.\n'
+              'Game and multiplayer behavior have not been tested. Other CI failures remain.\n').encode()
+          d['Start.cmd']=b'@echo off\r\nsetlocal\r\ncd /d "%~dp0"\r\nstart "" "%~dp0RA2Toolbox.exe"\r\n'
+          meta={'version':'1.0.53.4','commit':source,'type':'Full (on-demand dependencies)',
+                'source_update_sha256':sha(data),'resource_base':'v1.0.53.1','windows_tested':False,
+                'sha256':{n:sha(b) for n,b in sorted(d.items())}}
+          d['FULL_SHA256_MANIFEST.json']=(json.dumps(meta,indent=2)+'\n').encode()
+          with zipfile.ZipFile(out/full,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+              for n,b in sorted(d.items()):z.writestr(n,b)
+          with zipfile.ZipFile(out/full) as z:
+              assert z.testzip() is None
+              for n,h in meta['sha256'].items():assert sha(z.read(n))==h,n
+              for n,b in update.items():assert z.read(n)==b,n
+          (out/'SHA256SUMS.txt').write_text(''.join(f'{sha((out/n).read_bytes())}  {n}\n' for n in (full,name)))
+          print('Full and Update verified, all shared files identical.')
+          PY
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+      - name: Publish and verify pre-release without changing Latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'EOF'
+          Source: 0ad7f477b2d0f84275ff7a4843413aed03bbc8c2.
+          Full and Update share the exact successful Windows build artifact (run 47272778388).
+          Full includes base resources, three themes and on-demand dependency installation.
+          Windows compile and PE/ABI verification passed in the build workflow. Other CI failures remain; real gameplay and clean Windows installation have not been tested.
+          Test release only. Exit the game and Toolbox before updating; replace all binaries together. Latest remains unchanged.
+          EOF
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --prerelease --latest=false --title 'RA2 Toolbox 1.0.53.4 pre.1' --notes-file notes.md dist/*.zip dist/SHA256SUMS.txt
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft,isPrerelease,assets | tee receipt.json
+          jq -e '.isDraft==false and .isPrerelease==true and (.assets|length)==3' receipt.json
+          mkdir remote-check
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir remote-check
+          (cd remote-check && sha256sum -c ../dist/SHA256SUMS.txt)
