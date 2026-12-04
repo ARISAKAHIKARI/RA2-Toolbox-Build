@@ -66,6 +66,10 @@ assert all(reason in capture_reasons for reason in (
 ))
 assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);" in bridge
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
+intent_dispatch=bridge.split("FEATURE_MEASURE(Superweapon, superweaponGrantTick(house,frame,now));",1)[1].split("FEATURE_MEASURE(NativePlacement, nativePlacementTick(now));",1)[0]
+deferred=intent_dispatch.split("if(!deferIndexedWork)FEATURE_MEASURE(Input, consumeSubmittedIntents(house,frame,now));\n else{",1)[1]
+assert "selectionCommand(house,now,false)" in deferred and "expireDeferredPointer(frame,now)" in deferred
+assert "reservedSidebarTick(house,now)" in deferred
 direct_admission=bridge.split("const uint32_t directGraphBlockers=",1)[1].split(";",1)[0]
 policy=(root/"world_capture_admission.h").read_text(encoding="utf-8")
 assert "const bool directRuntime=directGraphBlockers==0;" in bridge

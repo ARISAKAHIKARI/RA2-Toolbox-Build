@@ -80,6 +80,8 @@ int main(){
  reset();sendSelection(-4,false,nullptr,999);reorder();selectionCommand(1,clockNow);check(selectedCalls==1&&selectedIndex==-4&&sh->selectObjectID==999,"aircraft UID independent of catalogue");
  reset();sendSelection(0,false);match=2;selectionCommand(1,clockNow);check(selectedCalls==0&&sh->selectResult==-7,"Runtime rejects other match");
  reset();sendSelection(0,false);clockNow+=1501;selectionCommand(1,clockNow);check(selectedCalls==0&&sh->selectResult==-7,"Runtime rejects expired intent");
+ reset();sendSelection(0,false);selectionCommand(1,clockNow,false);check(selectedCalls==0&&sh->selectAck!=sh->selectRequest,"fresh select waits while roster is unavailable");
+ clockNow+=1501;selectionCommand(1,clockNow,false);check(selectedCalls==0&&sh->selectAck==sh->selectRequest&&sh->selectResult==-7,"expired select releases its mailbox without a roster");
  reset();sendSelection(0,false);chat=true;selectionCommand(1,clockNow);check(selectedCalls==0&&sh->selectResult==-8,"Runtime rejects active chat");
  reset();focused=false;sendSelection(0,false);snap.match=2;focused=true;serviceSelection();check(!hasSelection&&sh->selectRequest==0,"Host rejects changed match");
  reset();focused=false;sendSelection(0,false);pid=88;focused=true;serviceSelection();check(!hasSelection&&sh->selectRequest==0,"Host rejects changed process");

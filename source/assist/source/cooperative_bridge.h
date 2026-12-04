@@ -477,12 +477,17 @@ static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t ho
 static std::vector<cooperative::Assignment> runtimeCoopOrders,runtimeCoopAccepted,runtimeCoopProcessed;
 static cooperative::Request runtimeCoopRequest;static size_t runtimeCoopAt;static DWORD runtimeCoopTick;static int runtimeCoopFrame;static bool runtimeCoopPending;
 static void resetRuntimeCooperative(){runtimeCoopOrders.clear();runtimeCoopAccepted.clear();runtimeCoopProcessed.clear();runtimeCoopRequest={};runtimeCoopAt=0;runtimeCoopPending=false;}
-static void runtimeCooperativeTick(uint32_t house,int frame,DWORD now){
+static void runtimeCooperativeTick(uint32_t house,int frame,DWORD now,bool rosterReady=true){
  const auto&request=sh->cooperativeRequest;
- bool internal=compute::inside(sh->computeApplied,request.mode==cooperative::Enter?compute::Enter:compute::Aircraft);
+ const bool internal=compute::inside(sh->computeApplied,request.mode==cooperative::Enter?compute::Enter:compute::Aircraft);
+ const bool currentRequest=internal&&request.serial&&request.match==match;
  const bool newRequest=request.serial!=runtimeCoopRequest.serial;
- if(!internal||!cooperative::valid(request)||request.match!=match||request.pointerRequest!=sh->pointer.request||(newRequest&&!freshness::intentAlive(request.tick,now))||get<bool>(0xA8BC60+25)){
-  if(runtimeCoopPending)sh->runtimeCoopDone=runtimeCoopRequest.serial;
+ if(!currentRequest||!cooperative::valid(request)||request.pointerRequest!=sh->pointer.request||(newRequest&&!freshness::intentAlive(request.tick,now))||get<bool>(0xA8BC60+25)){
+  const uint32_t retired=currentRequest?request.serial:runtimeCoopPending?runtimeCoopRequest.serial:0;
+  if(retired&&retired!=sh->runtimeCoopDone){
+   if(retired!=runtimeCoopRequest.serial)sh->runtimeCoopAccepted=sh->runtimeCoopRejected=0;
+   MemoryBarrier();sh->runtimeCoopDone=retired;notifyHost();
+  }
   // A valid request always has a nonzero serial. Idle callbacks must not
   // repeatedly clear its full MaxSources payload or retired vectors.
   if(runtimeCoopPending||runtimeCoopRequest.serial)resetRuntimeCooperative();
@@ -490,9 +495,9 @@ static void runtimeCooperativeTick(uint32_t house,int frame,DWORD now){
  }
  // The pointer mailbox adds selected identities across callbacks. Do not
  // freeze a partial cohort or mark it done before the original input seals.
- if(sh->pointer.ack!=request.pointerRequest)return;
+ if(sh->pointer.ack!=request.pointerRequest||sh->runtimeCoopDone==request.serial)return;
  if(newRequest){resetRuntimeCooperative();runtimeCoopRequest=request;sh->runtimeCoopAccepted=sh->runtimeCoopRejected=0;runtimeCoopPending=true;}
- if(!runtimeCoopPending)return;
+ if(!runtimeCoopPending||!rosterReady)return;
  bool recalc=runtimeCoopOrders.empty()||(cooperative::damageMode(request.mode)&&frame!=runtimeCoopFrame)||!freshness::valid(runtimeCoopRequest.match,match,runtimeCoopTick,runtimeCoopFrame,now,frame,freshness::Cooperative);
  if(recalc){
   auto remaining=runtimeCoopRequest;
@@ -553,13 +558,7 @@ static void serviceCooperativePlan(uint32_t house,int frame,DWORD now,bool candi
  // More than one small pass can run in a long simulation frame. Both the
  // shared event budget and native legality still use the actual game frame.
  uint32_t plan=sh->cooperativePlan;if(plan==sh->cooperativeAck)return;
- if(candidateOnly&&((cooperativeCandidateAt&&preciseNow-cooperativeCandidateAt<CooperativeCandidateIntervalUs)||
-                    sampleReadDepth||!candidateRosterReady()))return;
  MemoryBarrier();
- if(candidateOnly){
-  if(sh->cooperativeMode==cooperative::Enter&&!candidateEntryCohortReady())return;
-  cooperativeCandidateAt=preciseNow;
- }
  if(plan!=cooperativePlanSeen){cooperativePlanSeen=plan;cooperativeAt=0;sh->cooperativeAccepted=sh->cooperativeRejected=0;sh->cooperativeProcessed=0;sh->cooperativeResult=1;memset(sh->cooperativeAcceptedBits,0,sizeof sh->cooperativeAcceptedBits);}
  if(sh->cooperativeCount<0||sh->cooperativeCount>cooperative::MaxSources){sh->cooperativeRejected=sh->cooperativeCount>0?cooperative::MaxSources:0;sh->cooperativeResult=-4;MemoryBarrier();sh->cooperativeAck=plan;notifyHost();return;}
  bool enter=sh->cooperativeMode==cooperative::Enter;
@@ -567,6 +566,14 @@ static void serviceCooperativePlan(uint32_t house,int frame,DWORD now,bool candi
  auto expire=[&](){sh->cooperativeResult=-7;sh->cooperativeRejected+=sh->cooperativeCount-cooperativeAt;cooperativeAt=sh->cooperativeCount;};
  if(compute::inside(sh->computeApplied,enter?compute::Enter:compute::Aircraft)||!nativeReady()||sh->cooperativeSerial!=sh->cooperativeRequest.serial||sh->cooperativeMode!=sh->cooperativeRequest.mode||sh->cooperativeMode<cooperative::Enter||sh->cooperativeMode>cooperative::AirSingle||sh->cooperativeRequest.match!=match||sh->cooperativeRequest.pointerRequest!=sh->pointer.request||sh->pointer.request!=sh->pointer.ack||sh->cooperativeCount<0||sh->cooperativeCount>cooperative::MaxSources||!(sh->flags&(enter?AdvancedEnter:AircraftSpread))){sh->cooperativeResult=-4;sh->cooperativeRejected+=sh->cooperativeCount-cooperativeAt;cooperativeAt=sh->cooperativeCount;}
  if(cooperativeAt<sh->cooperativeCount&&!fresh())expire();
+ // Retire superseded plans without waiting for object evidence. Only live
+ // admission of the remaining actors needs the candidate and its budget.
+ if(cooperativeAt<sh->cooperativeCount&&candidateOnly){
+  if(!eventdelivery::isSingleplayer(snap.session)||sampleReadDepth||!candidateRosterReady()||
+     (cooperativeCandidateAt&&preciseNow-cooperativeCandidateAt<CooperativeCandidateIntervalUs)||
+     (enter&&!candidateEntryCohortReady()))return;
+  cooperativeCandidateAt=preciseNow;
+ }
  const auto*identities=enter&&!candidateOnly?nullptr:cooperativeCaptures.find({sh->cooperativeSerial,sh->cooperativeMatch,sh->cooperativeTick,sh->cooperativeFrame});
  if(cooperativeAt<sh->cooperativeCount&&(!enter||candidateOnly)&&!identities)expire();
  int budget=candidateOnly?(enter?1:4):cooperative::MaxSources;

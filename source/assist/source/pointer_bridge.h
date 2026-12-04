@@ -28,6 +28,20 @@ static void pointerFinish(int result){
  if(b.intent.operation==pointerinput::Sell)b.rejected=b.accepted?0:1;
  if(b.rejected<0)b.rejected=0;MemoryBarrier();b.ack=b.request;notifyHost();
 }
+static bool pointerBatchContinuation(const pointerinput::Intent&i,uint32_t request){
+ return (i.bindings&pointerinput::BatchNext)&&!(i.bindings&pointerinput::BatchStart)&&
+  pointerBatchValid&&request==pointerBatchRequest+1&&pointerinput::sameCapture(i,pointerBatchCapture);
+}
+static void expireDeferredPointer(int frame,DWORD now){
+ auto&b=sh->pointer;const uint32_t request=b.request;if(request==b.ack)return;
+ MemoryBarrier();const auto&i=b.intent;
+ const bool active=pointerActive&&request==pointerSeen;
+ const bool extended=active||pointerBatchContinuation(i,request)||i.operation==pointerinput::C4Test;
+ if(i.inputSerial==b.cancelSerial&&i.match==match&&i.house==lastHouse&&
+    pointerinput::clickFresh(i.operation,i.bindings,false,extended,i.tick,now,i.frame,frame))return;
+ if(!active){b.accepted=0;b.resolvedTarget=b.resolvedCell=0;}
+ pointerFinish(-7);
+}
 static bool pointerLocation(const pointerinput::Intent&i,bool* missingCandidate=nullptr,bool requireRoster=true){
  if(i.operation==pointerinput::AirWaypoint&&!nativeDependencyReady(0x578080))return false;
  if(nativeSidebarUIHit(i.x,i.y))return false;
@@ -129,7 +143,7 @@ static void pointerTick(bool candidateEntry=false){
     (i.operation==pointerinput::AirWaypoint&&!nativeDependencyReady(0x578080))){b.accepted=0;pointerFinish(-12);return;}
  if(!pointerActive||pointerSeen!=request){pointerActive=true;pointerSeen=request;pointerFeedback=0;pointerAt=0;b.accepted=b.rejected=0;memset(pointerDone,0,sizeof pointerDone);
   const bool next=(i.bindings&pointerinput::BatchNext)!=0,start=(i.bindings&pointerinput::BatchStart)!=0;
-  const bool continuation=next&&!start&&pointerBatchValid&&request==pointerBatchRequest+1&&pointerinput::sameCapture(i,pointerBatchCapture);
+  const bool continuation=pointerBatchContinuation(i,request);
   if(!nativeReady()||i.inputSerial!=b.cancelSerial||i.match!=match||i.house!=lastHouse||
      (next&&!continuation)||(next&&start)||!pointerinput::clickFresh(i.operation,i.bindings,local,continuation||i.operation==pointerinput::C4Test,i.tick,now,i.frame,frame)||
      i.count<0||i.count>pointerinput::MaxSources||i.operation<1||i.operation>9){pointerFinish(-7);return;}

@@ -146,8 +146,31 @@ static void sampleWaitDoesNotBlock(){
  receipt(CommandSelectionChanged,0);result();serviceCommandQueue(fakeNow);
  check(shared->request==5&&commandQueue.size==0);
 }
+static void panelSampleRetry(){
+ setup(ProduceReserved);commandQueue.clear();
+ send(ProduceReserved,0,100,0,false,51);
+ receipt(CommandAwaitingSample,0);result();
+ check(commandQueue.size==1&&commandQueue.slots[0].awaitingSample);
+ send(SetPanelStance,unitmodes::AreaGuardStance,0,0,false,73);
+ check(shared->request==2&&shared->command==SetPanelStance&&shared->requestToken==73);
+ receipt(CommandAwaitingSample,73);result();
+ check(commandQueue.size==2&&commandQueue.slots[0].command==SetPanelStance);
+ send(Cheer);check(shared->request==3&&shared->command==Cheer);
+ receipt(1,1);result();
+ fakeNow+=delivery::SampleRetryMs;shared->pointer.request=1;
+ serviceCommandQueue(fakeNow);check(shared->request==4&&shared->command==ProduceReserved);
+ receipt(1,1);result();shared->pointer.ack=1;
+ serviceCommandQueue(fakeNow);
+ check(shared->request==5&&shared->command==SetPanelStance&&shared->requestToken==73&&shared->requestTick==1000);
+ receipt(CommandAwaitingSample,73);result();
+ check(commandQueue.size==0);
+ send(SetPanelStance,unitmodes::HarmlessStance,0,0,false,74);
+ check(shared->request==6);
+ receipt(CommandAwaitingSample,74);result();fakeNow+=commandsampling::PanelFreshMs+1;
+ serviceCommandQueue(fakeNow);check(shared->request==6&&commandQueue.size==0);
+}
 int main(){
- if(!EXPECT_REGRESSION)sampleWaitDoesNotBlock();
+ if(!EXPECT_REGRESSION){sampleWaitDoesNotBlock();panelSampleRetry();}
  bool comma=false;int rejected=0,unsafe=0,controls=0;std::cout<<"{\"cases\":[";
  const char*names[]={"new_match_ready","new_match_busy","new_match_changed_catalogue","same_match_ready","same_match_busy","same_match_changed_catalogue","same_match_pid_changed","same_match_connection_changed","same_match_expired_during_snapshot"};
  for(int command:{ProduceDeferred,ProduceReserved})for(int mode=0;mode<9;++mode){

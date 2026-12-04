@@ -51,6 +51,10 @@ def production():
     add(function(source["bridge.cpp"], "static bool refreshWorldIndex("))
     add(function(source["bridge.cpp"], "static void sweepActiveLeases("))
     add(function(source["bridge.cpp"], "static gateway::MissionState observeMissionReceipt("))
+    add(function(source["bridge.cpp"], "enum class ObjectLife") + ";")
+    for signature in ("static ObjectLife readObjectLife(", "static int readSelectionReceipt(",
+                      "static int panelCohortResult(", "static int awaitCommandSample(", "static int admitCommand("):
+        add(function(source["bridge.cpp"], signature))
     add(function(source["harvester_defense_raw.h"], "static bool minerDefenseMiner("))
     add(function(source["harvester_defense_raw.h"], "static bool minerDefenseDock("))
     dodge = source["dodge_bridge.h"]

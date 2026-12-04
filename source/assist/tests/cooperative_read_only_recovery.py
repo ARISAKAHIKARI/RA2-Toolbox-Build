@@ -11,9 +11,8 @@ import argparse, hashlib, json, re, subprocess
 
 FIXTURE = Path(__file__).resolve().parent / 'fixtures/read_only_pre_cooperative/read_only_lifecycle.h'
 FIXTURE_SHA = '8bb040dd7ee9081d1ed0b1fbc09bf36445a173a22e19dd45d9934cb228281d87'
-CHECK_COUNT = 25
+CHECK_COUNT = 28
 EXPECTED = [
- 'FAIL completed old cooperative click must not be replayed after pause/resume',
  'FAIL unconsumed old cooperative click must be cancelled by pause',
 ]
 
@@ -148,8 +147,17 @@ def run(ROOT, OUT, old_header=None):
      check(submissions==2&&sh->runtimeCoopDone==5&&sh->runtimeCoopAccepted==1,
        "an already admitted request survives a long capacity wait");
      init();observedNow+=6000;observedFrame+=1500;
+     runtimeCooperativeTick(0x10000,observedFrame,observedNow,false);
+     check(submissions==0&&collects==0&&sh->runtimeCoopDone==5,"a stale unconsumed click releases the queue without the roster");
+     init();runtimeCooperativeTick(0x10000,observedFrame,observedNow,false);
+     check(runtimeCoopPending&&!submissions&&!collects&&!sh->runtimeCoopDone,"a verified pointer batch is staged without the roster");
+     observedNow+=6000;observedFrame+=1500;
      runtimeCooperativeTick(0x10000,observedFrame,observedNow);
-     check(submissions==0&&collects==0,"an unconsumed physical click still expires");
+     check(submissions==1&&sh->runtimeCoopDone==5,"an admitted batch survives a roster gap without replay");
+     init();admissionResult=-2;runtimeCooperativeTick(0x10000,observedFrame,observedNow);
+     sh->pointer.request=2;admissionResult=1;
+     runtimeCooperativeTick(0x10000,observedFrame,observedNow,false);
+     check(submissions==1&&sh->runtimeCoopDone==5,"a newer pointer retires the old batch without the roster");
      init();sh->computeApplied=0;
      const auto& request=sh->cooperativeRequest;
      check(!hostFrameCaptureWanted(7000),"an uncaptured Host request still expires");
@@ -198,7 +206,7 @@ def main():
         negative=run(args.root.resolve(),args.out/'negative-control',data)
         log=(args.out/'negative-control/run.log').read_text() if negative['compile_exit']==0 else ''
         observed=[line for line in log.splitlines() if line.startswith('FAIL ')]
-        ok=negative['compile_exit']==0 and negative.get('run_exit')==1 and negative.get('execution',{}).get('checks')==CHECK_COUNT and negative['execution']['failures']==2 and observed==EXPECTED
+        ok=negative['compile_exit']==0 and negative.get('run_exit')==1 and negative.get('execution',{}).get('checks')==CHECK_COUNT and negative['execution']['failures']==len(EXPECTED) and observed==EXPECTED
         report['negative_control']={'passed':ok,'fixture_sha256':FIXTURE_SHA,'fixture_provenance':'Public read-only helper captured before cooperative request retirement was added, 2026-11-09; not a released pre.5 source.', 'expected_failures':EXPECTED,'observed_failures':observed,'result':negative}
         report['sources'][str(FIXTURE.relative_to(args.root.resolve()))]=FIXTURE_SHA
         report['passed']=report['passed'] and ok

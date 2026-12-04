@@ -5,6 +5,12 @@ namespace assist { namespace commandsampling {
 enum class Sample { Exact, LocalCandidate, Missing };
 enum class DirectInput { Graph, Local, Roster };
 
+constexpr bool panelMode(int command){
+ return command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW||command==SetPanelDolphin;
+}
+constexpr uint32_t PanelFreshMs=150;
+constexpr uint32_t requestMaxAge(int command){return panelMode(command)||command==AttackOwnGround?PanelFreshMs:3500;}
+
 // Current House/sidebar state and current actor membership are independent
 // of the sealed world graph. Keep dispatch on the game thread in both cases.
 constexpr DirectInput directInput(int command){
@@ -23,10 +29,10 @@ constexpr DirectInput directInput(int command){
 
 inline bool selectionBound(int command){
  return command==SmartUnload||command==SelectVariant||command==StickyGuard||
-        command==CancelAdvanced||command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW||command==SetPanelDolphin||(command>=SetSleep&&command<=SetHarmless);
+        command==CancelAdvanced||panelMode(command)||(command>=SetSleep&&command<=SetHarmless);
 }
 inline bool canWait(int command){
- return command!=OpenTech&&command!=AttackOwnGround&&command!=SetPanelMagnetron&&command!=SetPanelStance&&command!=SetPanelASW&&command!=SetPanelDolphin&&command!=DestructPlayer&&
+ return command!=OpenTech&&command!=AttackOwnGround&&command!=DestructPlayer&&
         command!=PlaceCompletedBuilding;
 }
 inline bool canAttempt(int command,Sample sample){
@@ -46,6 +52,7 @@ inline bool canAttempt(int command,Sample sample){
 }
 
 struct SelectionMember {uint32_t pointer=0,id=0,manual=0;};
+enum class SelectionCheck { Current, Changed, Unavailable };
 struct SelectionReceipt {
  static constexpr int Capacity=64;
  SelectionMember members[Capacity]{};
@@ -59,6 +66,11 @@ struct SelectionReceipt {
    if(a.pointer!=b.pointer||a.id!=b.id||a.manual!=b.manual)return false;
   }
   return true;
+ }
+ SelectionCheck check(uint32_t expected,const SelectionMember* live,int size)const{
+  if(expected!=serial||count<0)return SelectionCheck::Changed;
+  if(size<0)return SelectionCheck::Unavailable;
+  return matches(live,size)?SelectionCheck::Current:SelectionCheck::Changed;
  }
  uint32_t capture(const SelectionMember* live,int size){
   if(size<0||size>Capacity)return 0;

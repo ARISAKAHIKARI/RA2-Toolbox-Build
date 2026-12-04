@@ -11,6 +11,7 @@
 #include <type_traits>
 #include "../source/protocol.h"
 #include "../source/object_index.h"
+#include "../source/pointer_batch.h"
 #ifdef NDEBUG
 #error Pointer projection fixture requires active assertions (-UNDEBUG).
 #endif
@@ -34,6 +35,7 @@ static void*memory(uint32_t at,size_t n){if(at>=0x700000&&uint64_t(at)+n<=0xC000
 template<class T>static void put(uint32_t at,T v){void*p=memory(at,sizeof v);assert(p);memcpy(p,&v,sizeof v);}
 template<class T>static T get(uint32_t at){T v{};void*p=memory(at,sizeof v);assert(p);memcpy(&v,p,sizeof v);return v;}
 static bool read(uint32_t at,void*out,size_t n){if(readMutation)readMutation(at);if(failRead&&at<=failRead&&uint64_t(at)+n>failRead)return false;if(at==0x692300&&n==8){memcpy(out,queryCode,8);return true;}void*p=memory(at,n);if(!p)return false;memcpy(out,p,n);return true;}
+static bool readLiveWorld(uint32_t at,void*out,size_t n){return read(at,out,n);}
 static uint32_t readMapCell(int x,int y){return mapCellPresent&&x==70&&y==71?Cell:0;}
 static int kind(uint32_t p){return p==Target?3:-1;}
 namespace gameentry {enum class Client{Assist};static bool active(Client){return lease;}}
@@ -48,6 +50,13 @@ extern "C" int __cdecl GuardedNativeViewQuery(void*point,void*cell,void*coord,vo
 template<class R,class...Args>static R call(uint32_t address,uint32_t self,Args...){
  static_assert(std::is_same<R,int>::value&&sizeof...(Args)==1,"only original ground-height read boundary");assert(address==0x578080&&self==0x87F7E8);++floorCount;if(floorMutation)floorMutation();return 96;
 }
+#ifndef _WIN32
+using DWORD=uint32_t;
+#endif
+static uint32_t match=7,lastHouse=0x20000,pointerSeen=0,pointerBatchRequest=0;
+static bool pointerActive=false,pointerBatchValid=false;
+static pointerinput::Intent pointerBatchCapture;
+static void pointerFinish(int result){sh->pointer.result=result;sh->pointer.ack=sh->pointer.request;pointerActive=false;}
 #include "pointer_location_extract.h"
 static bool owner(){return ownerOkay;}
 static void publish(bool active,int left=168,int top=16,int width=632,int height=568,int logicalX=0,int logicalY=0,int logicalWidth=948,int logicalHeight=852){
@@ -103,5 +112,16 @@ int main(){sh=new Shared{};unsigned checks=0;auto check=[&](bool v){if(!v)std::f
  check(pointerLocation(i,&missing)&&!missing&&pointerTargetID==77);
 #endif
  i=reset();failRead=0x886FA0;rejected(i);check(queryCount==0);
+#ifdef RA2_POINTER_EXPIRY_FIXTURE
+ i=reset();i.tick=1000;i.frame=41;i.house=lastHouse;i.match=match;i.inputSerial=9;
+ auto&box=sh->pointer;box.request=1;box.intent=i;box.cancelSerial=9;box.accepted=3;box.resolvedCell=123;
+ expireDeferredPointer(42,1150);check(box.ack==0&&queryCount==0);
+ expireDeferredPointer(42,1151);check(box.ack==1&&box.result==-7&&!box.accepted&&!box.resolvedCell&&queryCount==0);
+ box.request=2;box.intent.operation=pointerinput::ChildBox;++box.cancelSerial;
+ expireDeferredPointer(42,1001);check(box.ack==2&&box.result==-7);
+ box.request=3;box.cancelSerial=i.inputSerial;box.intent=i;pointerActive=true;pointerSeen=3;box.accepted=2;
+ expireDeferredPointer(44,1151);check(box.ack==2&&box.accepted==2);
+ expireDeferredPointer(44,2501);check(box.ack==3&&box.result==-7&&box.accepted==2&&queryCount==0);
+#endif
  std::printf("{\"schema\":\"ra2.pointer-location-projection.v1\",\"checks\":%u,\"assertions_active\":true,\"passed\":true,\"native_dependency_boundary\":\"synthetic\",\"game_process_tested\":false,\"windows_hooks_tested\":false}\n",checks);delete sh;
 }

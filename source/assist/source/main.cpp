@@ -1251,9 +1251,17 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
     shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack||shared->viewZoomBusy)){
   notify(L"自毁请求未提交：请先开启功能，并等待当前对局及命令连接就绪后重新执行。");return;
  }
- // A consumed request keeps its original world and catalogue identity.
- // readSnapshot/ensureBridge below may observe another match or mapping.
- if((command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW||command==SetPanelDolphin)&&(!((command==SetPanelASW||command==SetPanelDolphin)?(arg==0||arg==1):command==SetPanelStance?unitmodes::validStance(arg):unitmodes::validMode(arg))||!requestToken||fromQueue||retries||!shared||!inputMatch||!commandFocus()||!commandFresh(inputAt)||incoming.chat||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack))return;
+ const bool panelCommand=commandsampling::panelMode(command);
+ const DWORD panelInputAt=queuedIntent?queuedIntent->created:inputAt;
+ // Panel retries require a no-execution receipt for the original click.
+ // An unrelated reservation can keep waiting while the mailbox is free.
+ if(panelCommand){
+  const bool modeValid=command==SetPanelStance?unitmodes::validStance(arg):
+   command==SetPanelMagnetron?unitmodes::validMode(arg):arg==0||arg==1;
+  if(!modeValid||!requestToken||(fromQueue&&(!queuedIntent||!queuedIntent->awaitingSample))||retries||
+     !shared||!inputMatch||!commandFocus()||!commandFresh(inputAt)||incoming.chat||shared->request!=shared->ack||shared->ack!=ack||
+     (!fromQueue&&commandQueue.blocksPanelInput())||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
+ }
  const bool reservation=command==ProduceReserved||command==ProduceDeferred;
  const uint32_t intentPID=queuedIntent?queuedIntent->pid:inputPID;
  const uint32_t intentMatch=queuedIntent?queuedIntent->match:inputMatch;
@@ -1288,7 +1296,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
   else notify(L"等待期间对局或命令连接已改变，本次指令已取消。");
   return;
  }
- if((command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW||command==SetPanelDolphin)&&(pid!=inputPID||!inputMatch||commandMatch()!=inputMatch||shared!=inputConnection||DWORD(now-inputAt)>150))return;
+ if(panelCommand&&(pid!=inputPID||!inputMatch||commandMatch()!=inputMatch||shared!=inputConnection||DWORD(now-panelInputAt)>commandsampling::PanelFreshMs))return;
  if(command==AttackOwnGround&&(pid!=inputPID||!inputMatch||commandMatch()!=inputMatch||shared!=inputConnection||DWORD(now-inputAt)>150)){
   notify(L"攻击脚下未提交：输入已过期或对局已改变，请重新执行。");return;
  }
@@ -1306,9 +1314,9 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
                                                shared->request==ack&&shared->ack==ack);
  // Mode syncing must not enqueue automatically every 50ms.
  // Explicit gameplay commands are staged while the match is loading or bridge is busy.
- if(!connected||(!fromQueue&&userCommand(command)&&
+ if(!connected||(!fromQueue&&!panelCommand&&userCommand(command)&&
                  (commandQueue.nextReadyIndex(now)>=0||commandQueue.has(command)))){
-  if(command==SetPanelMagnetron||command==SetPanelStance||command==SetPanelASW||command==SetPanelDolphin)return;
+  if(panelCommand)return;
   if(command==AttackOwnGround){notify(L"攻击脚下未提交：连接正忙，请重新执行。");return;}
   if(command==DestructPlayer){notify(L"自毁请求未提交：游戏状态已改变，请重新选择所属方后点击。");return;}
   if(userCommand(command)&&queueCommand(command,arg,arg2,(reservation||queuedIntent)?intentMatch:commandMatch(),
@@ -1329,10 +1337,10 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
   diag(L"Tech request implementation="+std::to_wstring(techImplementation)+L" profile="+std::to_wstring(techProfile)+L" selected="+std::to_wstring(requested)+L" match="+std::to_wstring(snap.match));
  }
  inFlightMatch=(reservation||queuedIntent)?intentMatch:commandMatch();inFlightRetries=retries;sentAt=now;
- inFlightIntent=queuedIntent?*queuedIntent:delivery::Item{command,arg,arg2,pid,inFlightMatch,now,retries,0,requestToken,intentTypes};
+ inFlightIntent=queuedIntent?*queuedIntent:delivery::Item{command,arg,arg2,pid,inFlightMatch,panelCommand?panelInputAt:now,retries,0,requestToken,intentTypes};
  shared->requestTypeHash=intentTypes;
  shared->requestToken=requestToken;shared->command=command;shared->arg=arg;shared->arg2=arg2;
- shared->requestTick=now;shared->requestMatch=reservation?intentMatch:commandMatch();
+ shared->requestTick=panelCommand?panelInputAt:now;shared->requestMatch=reservation?intentMatch:commandMatch();
  MemoryBarrier();
  if(command==RevealMap)revealpermission::beforeRequest(shared->flags,extra.experimentalReveal,[&]{InterlockedIncrement((volatile LONG*)&shared->request);});
  else InterlockedIncrement((volatile LONG*)&shared->request);
@@ -2647,24 +2655,20 @@ static void paint(){
   else panelState={};
   unitpanelhost::panel.modePermissions(hookAdvanced,extra.magnetronGlobal,extra.magnetronDrop,extra.longRangeASW,featureavailability::DolphinPierce&&extra.dolphinPierce);
   unitpanelhost::panel.unitMode(panelModesVisible&&panelState.stanceCount==selectionModel.selected?panelState.commonStance:selectionModel.commonMode,[](int next){
-   if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
-      shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
-      shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
+   if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!foregroundGame()||snap.chat)return;
    if(unitmodes::stanceAllowed(next,hookAdvanced))send(SetPanelStance,next,0,0,false,panelMagnetronReceipt);
   });
   const int mode=panelState.magnetCount?panelState.commonMagnet:unitmodes::Hidden;
   unitpanelhost::panel.magnetronMode(mode,[](int next){
-   if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||
-      shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||
-      shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
+   if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!foregroundGame()||snap.chat)return;
    if(unitmodes::magnetronAllowed(next,extra.magnetronGlobal,extra.magnetronDrop))send(SetPanelMagnetron,next,0,0,false,panelMagnetronReceipt);
   });
   unitpanelhost::panel.aswMode(panelState.aswCount?panelState.commonASW:unitmodes::Hidden,[](int next){
-   if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
+   if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!foregroundGame()||snap.chat)return;
    if(unitmodes::specialAllowed(next,extra.longRangeASW))send(SetPanelASW,next,0,0,false,panelMagnetronReceipt);
   });
   unitpanelhost::panel.dolphinMode(panelState.dolphinCount?panelState.commonDolphin:unitmodes::Hidden,[](int next){
-   if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!enabled||!foregroundGame()||snap.chat||!shared||!commandFresh(GetTickCount())||shared->request!=shared->ack||shared->ack!=ack||commandQueue.size||hasSelection||shared->selectRequest!=shared->selectAck||shared->pointer.request!=shared->pointer.ack)return;
+   if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!foregroundGame()||snap.chat)return;
    if(unitmodes::specialAllowed(next,featureavailability::DolphinPierce&&extra.dolphinPierce))send(SetPanelDolphin,next,0,0,false,panelMagnetronReceipt);
   });
   unitpanelhost::panel.refreshCameos(selectionModel,
@@ -2879,15 +2883,15 @@ static void result(){if(!shared)return;uint32_t a=shared->ack;if(a==ack)return;M
  else diag(L"ack command="+std::to_wstring(c)+L" result="+std::to_wstring(r)+L" count="+std::to_wstring(n)+L" ack="+std::to_wstring(a));
  if(r==CommandAwaitingSample){
   const DWORD now=GetTickCount();
-  if(c==SetPanelMagnetron||c==SetPanelStance||c==SetPanelASW||c==SetPanelDolphin){notify(L"单位状态未修改：请重新选择并点击。");return;}
   if(c==OpenTech){lastTechSampleWait=now;return;}
   if(c==SelectType&&commandQueue.has(SelectType))return;
   if(sentAt&&inFlightIntent.command==c&&inFlightIntent.pid==pid&&inFlightIntent.match==commandMatch()&&
      inFlightIntent.match==shared->requestMatch&&commandQueue.park(inFlightIntent,now,uint32_t(n))){
-   if(!inFlightIntent.awaitingSample&&c!=ProduceReserved&&c!=ProduceDeferred&&c!=AirPathMove)
+   if(!inFlightIntent.awaitingSample&&!commandsampling::panelMode(c)&&c!=ProduceReserved&&c!=ProduceDeferred&&c!=AirPathMove)
     notify(L"指令已收到，正在等待所需样本。");
    return;
   }
+  if(commandsampling::panelMode(c)){notify(L"未能及时复核所选单位，本次状态切换已取消。");return;}
   if(c==ProduceReserved||c==ProduceDeferred){constructionResult(-7,0,uint32_t(shared->arg2),shared->requestToken);return;}
   if(c==AirPathMove){airPathResult(-7,0,uint32_t(shared->arg),shared->requestToken);return;}
   notify(L"当前样本不足，本次指令已取消。请重新执行。");return;
@@ -3000,7 +3004,8 @@ static void serviceCommandQueue(DWORD now){
     (shared->request==shared->ack||shared->command!=RevealMap))autoRevealMatch=0;
  if(expired){diag(L"discarded stale queued commands="+std::to_wstring(expired));notify(L"等待的命令已过期或对局改变，已取消，避免误操作。");}
  delivery::Item queued{};int index=0;
- if(commandQueue.peek(now,pid,activeMatch,activeMatch!=0,queued,&index)&&commandFocus()&&
+ const bool panelReady=!hasSelection&&shared->selectRequest==shared->selectAck&&shared->pointer.request==shared->pointer.ack;
+ if(commandQueue.peek(now,pid,activeMatch,activeMatch!=0,queued,&index,panelReady)&&commandFocus()&&
     delivery::bridgeReady(incoming.status,commandFresh(now),incoming.chat,shared->request==ack&&shared->ack==ack)){
   commandQueue.discard(index);
   if(typeIndexedCommand(queued.command,queued.arg)&&queued.typeHash!=typeListHash(snap.types,snap.typeCount)){

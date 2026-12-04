@@ -272,13 +272,15 @@ static uint32_t item(Vec v,int i){return i>=0&&i<v.count?get<uint32_t>(v.items+i
 // A pointer can be stale, truncated or point at a different allocation.
 // Read the life fields as one checked span; never let a speculative object
 // probe escape the Runtime callback as an unhandled access violation.
-static bool live(uint32_t p){
- if(p<0x10000||p>0x7ffffdffu)return false;
+enum class ObjectLife { Unavailable, Inactive, Live };
+static ObjectLife readObjectLife(uint32_t p){
+ if(p<0x10000||p>0x7ffffdffu)return ObjectLife::Inactive;
  uint8_t state[0x25]{};
- if(!read(p+0x6c,state,sizeof state))return false;
+ if(!read(p+0x6c,state,sizeof state))return ObjectLife::Unavailable;
  int health=0;memcpy(&health,state,sizeof health);
- return health>0&&state[0x08]&&!state[0x15]&&state[0x24];
+ return health>0&&state[0x08]&&!state[0x15]&&state[0x24]?ObjectLife::Live:ObjectLife::Inactive;
 }
+static bool live(uint32_t p){return readObjectLife(p)==ObjectLife::Live;}
 static int kind(uint32_t p){uint32_t v=get<uint32_t>(p);return v==0x7F5C70?2:v==0x7EB058?1:v==0x7E3EBC?3:v==0x7E22A4?0:-1;}
 static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4)):0;}
 static void name(uint32_t t,uint16_t*out,int n){uint32_t p=get<uint32_t>(t+0x60);int i=0;for(;i<n-1;++i){uint16_t c;if(!read(p+i*2,&c,2)||!c)break;out[i]=c;}out[i]=0;if(i==0)for(i=0;i<n-1&&i<23;++i){out[i]=get<unsigned char>(t+0x24+i);if(!out[i])break;}}
@@ -1598,12 +1600,13 @@ static int selectIdleAircraft(uint32_t house,uint32_t id){
  unselect();if(!selection(p))return 0;
  return 1; // Selecting an idle aircraft must not move the tactical camera.
 }
-static void selectionCommand(uint32_t house,DWORD now){
+static void selectionCommand(uint32_t house,DWORD now,bool rosterReady=true){
  uint32_t request=sh->selectRequest;if(request==sh->selectAck)return;MemoryBarrier();
  int result=0,count=0;
  if(sh->selectMatch!=match||DWORD(now-sh->selectTick)>1500)result=-7;
- else if((sh->selectIndex>=0||sh->selectIndex==-3)&&sh->selectTypeHash!=typeListHash(snap.types,snap.typeCount))result=-7;
  else if(get<bool>(0xA8BC60+25))result=-8;
+ else if(!rosterReady)return;
+ else if((sh->selectIndex>=0||sh->selectIndex==-3)&&sh->selectTypeHash!=typeListHash(snap.types,snap.typeCount))result=-7;
  else {count=sh->selectIndex==-4?selectIdleAircraft(house,sh->selectObjectID):sh->selectIndex==-2?selectVariant(house,sh->selectGlobal!=0):sh->selectIndex==-3?selectTypes(house,sh->selectTypes,sh->selectGlobal!=0):selectType(house,sh->selectIndex,sh->selectGlobal!=0);if(count<0){result=count;count=0;}else result=1;}
  sh->selectResult=result;sh->selectCount=count;MemoryBarrier();sh->selectAck=request;
 }
@@ -1824,6 +1827,7 @@ static unitmodes::PanelState captureUnitPanelState(DWORD now){
  if(!sh||!sh->unitPanelWanted||!simulationReady()||snap.chat)return state;
  commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
  const int count=readSelectionReceipt(members);if(count<0)return state;
+ const uint32_t receipt=selectionReceipt.capture(members,count);
  // A proven empty selection is an observation, not a missing receipt.
  if(!count){state.match=match;state.tick=now;return state;}
  for(int i=0;i<count;++i){
@@ -1841,25 +1845,36 @@ static unitmodes::PanelState captureUnitPanelState(DWORD now){
   state.commonMagnet=unitmodes::mergeMode(state.commonMagnet,mode,state.magnetCount++);
  }
  if(!state.magnetCount&&!state.stanceCount&&!state.aswCount&&!state.dolphinCount)return state;
- state.match=match;state.tick=now;state.receipt=selectionReceipt.capture(members,count);return state;
+ state.match=match;state.tick=now;state.receipt=receipt;return state;
 }
-static int setPanelMagnetron(uint32_t house,int mode){
+static int panelCohortResult(uint32_t house,const commandsampling::SelectionMember* members,int count){
+ if(count<=0)return CommandSelectionChanged;
+ for(int i=0;i<count;++i){
+  const auto&m=members[i];uint32_t owner=0;
+  if(!read(m.pointer+0x21C,&owner,4))return CommandAwaitingSample;
+  if(owner!=house)return CommandSelectionChanged;
+  const auto life=readObjectLife(m.pointer);
+  if(life==ObjectLife::Unavailable)return CommandAwaitingSample;
+  if(life!=ObjectLife::Live)return CommandSelectionChanged;
+  if(worldObjects.byId(m.id)!=m.pointer)return CommandAwaitingSample;
+ }
+ return 1;
+}
+static int setPanelMagnetron(uint32_t house,int mode,const commandsampling::SelectionMember* members,int count){
  if(!unitmodes::magnetronAllowed(mode,sh->magnetronGlobal!=0,sh->magnetronDrop!=0)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
- commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
- const int count=readSelectionReceipt(members);if(count<=0||!selectionReceipt.matches(members,count))return CommandSelectionChanged;
- uint32_t eligible[commandsampling::SelectionReceipt::Capacity]{};unsigned used=0,missing=0;
+ const int cohort=panelCohortResult(house,members,count);if(cohort<0)return cohort;
+ unsigned eligible[commandsampling::SelectionReceipt::Capacity]{},used=0,missing=0;
  for(int i=0;i<count;++i){const auto&m=members[i];const uint32_t p=m.pointer;
-  if(!worldObjects.contains(p)||worldByID(m.id)!=p||!own(p,house)||!live(p))return CommandSelectionChanged;
   if(!rawMagnetron(p)&&!rawMagnetron(p,featuretypes::MagnetronDrop))continue;
   if((mode==unitmodes::Infinite&&!rawMagnetron(p))||
      (mode==unitmodes::Drop&&!rawMagnetron(p,featuretypes::MagnetronDrop))||
      (mode==unitmodes::Combined&&(!rawMagnetron(p)||!rawMagnetron(p,featuretypes::MagnetronDrop))))return -4;
   if(!unitModeOverrides.find({p,m.id},house,match))++missing;
-  eligible[used++]=p;
+  eligible[used++]=unsigned(i);
  }
  if(!used)return 0;
  if(missing>unitModeOverrides.remaining())return -42;
- for(unsigned i=0;i<used;++i){const uint32_t p=eligible[i],id=get<uint32_t>(p+0x10);
+ for(unsigned i=0;i<used;++i){const auto&m=members[eligible[i]];const uint32_t p=m.pointer,id=m.id;
   if(!unitModeOverrides.set({p,id},house,match,mode))return -42;
   const int index=orderIndex(p);
   if(index>=0&&(nativeOrders[index].global||
@@ -1870,15 +1885,13 @@ static int setPanelMagnetron(uint32_t house,int mode){
  ++inputSerial;planningFrame=-1;
  return int(used);
 }
-static int setPanelASW(uint32_t house,int mode,bool dolphin=false){
+static int setPanelASW(uint32_t house,int mode,bool dolphin,const commandsampling::SelectionMember* members,int count){
  auto&overrides=dolphin?unitDolphinOverrides:unitASWOverrides;
  const bool enabled=dolphin?(featureavailability::DolphinPierce&&sh->dolphinPierce):sh->longRangeASW!=0;
  if(!unitmodes::specialAllowed(mode,enabled)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
- commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
- const int count=readSelectionReceipt(members);if(count<=0||!selectionReceipt.matches(members,count))return CommandSelectionChanged;
+ const int cohort=panelCohortResult(house,members,count);if(cohort<0)return cohort;
  unsigned eligible[commandsampling::SelectionReceipt::Capacity]{},used=0,missing=0;
  for(int i=0;i<count;++i){const auto&m=members[i];const auto p=m.pointer;
-  if(!worldObjects.contains(p)||worldByID(m.id)!=p||!own(p,house)||!live(p))return CommandSelectionChanged;
   if(dolphin?!rawDolphinUnit(p):!rawASWUnit(p))continue;
   if(!overrides.find({p,m.id},house,match))++missing;eligible[used++]=unsigned(i);
  }
@@ -1890,15 +1903,13 @@ static int setPanelASW(uint32_t house,int mode,bool dolphin=false){
  }
  ++inputSerial;planningFrame=-1;return int(used);
 }
-static int setPanelStance(uint32_t house,int stance){
+static int setPanelStance(uint32_t house,int stance,const commandsampling::SelectionMember* members,int count){
  if(!unitmodes::stanceAllowed(stance,(sh->flags&AdvancedInput)!=0)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
  if(!eventdelivery::mayQueue(get<int>(0xA8B238)))return -40;
- commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity]{};
- const int count=readSelectionReceipt(members);if(count<=0||!selectionReceipt.matches(members,count))return CommandSelectionChanged;
+ const int cohort=panelCohortResult(house,members,count);if(cohort<0)return cohort;
  unsigned eligible[commandsampling::SelectionReceipt::Capacity]{},used=0,missing=0;
  for(int i=0;i<count;++i){const auto&m=members[i];const uint32_t p=m.pointer;
-  if(!worldObjects.contains(p)||worldByID(m.id)!=p||!own(p,house)||!live(p))return CommandSelectionChanged;
-  if(!ownGroundEligible(p,house)||stickyOwns(p)||get<int>(p+0xAC)==6||get<int>(p+0xB4)==6)continue;
+  if(!groundOrderEligible(p)||stickyOwns(p)||get<int>(p+0xAC)==6||get<int>(p+0xB4)==6)continue;
   if(stance==unitmodes::AttackStance&&(!rawArmed(p)||(!featureObjectAllowed(featuretypes::AdvancedAttack,p)&&!rawMagnetron(p))))continue;
   if(!unitStanceOverrides.find({p,m.id},house,match))++missing;
   eligible[used++]=unsigned(i);
@@ -1917,11 +1928,6 @@ static int setPanelStance(uint32_t house,int stance){
  ++inputSerial;planningFrame=-1;
  return int(used);
 }
-static bool selectionReceiptMatches(uint32_t receipt){
- if(receipt!=selectionReceipt.serial)return false;
- commandsampling::SelectionMember live[commandsampling::SelectionReceipt::Capacity]{};
- return selectionReceipt.matches(live,readSelectionReceipt(live));
-}
 static int awaitCommandSample(int command,int& receipt){
  if(commandsampling::selectionBound(command)){
   if(sh->requestToken)receipt=int(sh->requestToken);
@@ -1932,28 +1938,42 @@ static int awaitCommandSample(int command,int& receipt){
  }
  return CommandAwaitingSample;
 }
+static int admitCommand(int c,int arg,DWORD now,commandsampling::Sample& sample,
+                        commandsampling::SelectionMember* members,int& memberCount,int& receipt){
+ if(sh->requestMatch!=match||DWORD(now-sh->requestTick)>commandsampling::requestMaxAge(c))return -7;
+ if(get<bool>(0xA8BC60+25))return -8;
+ // A graph command posted after direct-lane admission waits until a graph
+ // is requested. Even during that wait its terminal result can be delivered.
+ if(runtimeDirectActions){
+  const auto input=commandsampling::directInput(c);
+  if(input==commandsampling::DirectInput::Graph&&worldFrameBoundaryOnly)return 0;
+  // A late mailbox write can miss roster admission for this callback. Use
+  // the normal missing-sample receipt, including the intake-only commands.
+  if(input==commandsampling::DirectInput::Roster&&sample==commandsampling::Sample::Exact&&!commandRosterReady())sample=commandsampling::Sample::Missing;
+ }
+ if((enhancementChangedCatalogue||sh->requestTypeHash)&&typeIndexedCommand(c,arg)&&sh->requestTypeHash!=typeListHash(snap.types,snap.typeCount))return -7;
+ if(commandsampling::selectionBound(c)&&sh->requestToken){
+  memberCount=readSelectionReceipt(members);
+  const auto check=selectionReceipt.check(sh->requestToken,members,memberCount);
+  if(check==commandsampling::SelectionCheck::Changed)return CommandSelectionChanged;
+  if(check==commandsampling::SelectionCheck::Unavailable)return awaitCommandSample(c,receipt);
+ }
+ return commandsampling::canAttempt(c,sample)?1:awaitCommandSample(c,receipt);
+}
+static void finishCommand(uint32_t request,int result,int count){
+ sh->result=result;sh->count=count;pendingAck=request;pendingAckReady=true;
+}
 static void command(uint32_t house,DWORD now,commandsampling::Sample sample=commandsampling::Sample::Exact){
  const uint32_t req=sh->request;
  if(req==sh->ack||(pendingAckReady&&req==pendingAck))return;
  MemoryBarrier();
  const int c=sh->command,arg=sh->arg;
- // A command posted after direct-lane admission must wait for its own full
- // graph; never acknowledge an unmigrated command against a zero-page source.
- if(runtimeDirectActions&&worldFrameBoundaryOnly){
-  const auto input=commandsampling::directInput(c);
-  if(input==commandsampling::DirectInput::Graph||(input==commandsampling::DirectInput::Roster&&!commandRosterReady()))return;
- }
+ commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity];
+ int memberCount=0,n=0,result=admitCommand(c,arg,now,sample,members,memberCount,n);
+ if(!result)return;
+ if(result<0){finishCommand(req,result,n);return;}
  const bool candidateOnly=sample!=commandsampling::Sample::Exact;
- int result=1,n=0;
- if(sh->requestMatch!=match||DWORD(now-sh->requestTick)>3500){result=-7;}
- else if((c==AttackOwnGround||c==SetPanelMagnetron||c==SetPanelStance||c==SetPanelASW||c==SetPanelDolphin)&&DWORD(now-sh->requestTick)>150){result=-7;}
- else if((enhancementChangedCatalogue||sh->requestTypeHash)&&typeIndexedCommand(c,arg)&&sh->requestTypeHash!=typeListHash(snap.types,snap.typeCount)){result=-7;}
- else if(get<bool>(0xA8BC60+25)){result=-8;}
- else if(commandsampling::selectionBound(c)&&sh->requestToken&&!selectionReceiptMatches(sh->requestToken)){
-  result=CommandSelectionChanged;
- }
- else if(!commandsampling::canAttempt(c,sample)){result=awaitCommandSample(c,n);}
- else if(c==Repair){stageManualRepair(now);result=RepairStaged;}
+ if(c==Repair){stageManualRepair(now);result=RepairStaged;}
  else if(c==Cheer||c==Taunt){result=socialCommand(house,c,arg,now);n=result>0;}
  else if(c==DestructPlayer){result=destructPlayerCommand(uint32_t(arg),uint32_t(sh->arg2),sh->requestToken);n=result>0?1:0;}
  else if(c==PlaceCompletedBuilding){result=nativePlacementCommand(house,now);n=result>0?1:0;}
@@ -1966,9 +1986,11 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
   else if(sent<0)result=sent;
   else n=sent;
  }
- else if(c==SetPanelMagnetron){n=setPanelMagnetron(house,arg);if(n<0){result=n;n=0;}}
- else if(c==SetPanelStance){n=setPanelStance(house,arg);if(n<0){result=n;n=0;}}
- else if(c==SetPanelASW||c==SetPanelDolphin){n=setPanelASW(house,arg,c==SetPanelDolphin);if(n<0){result=n;n=0;}}
+ else if(commandsampling::panelMode(c)){
+  n=c==SetPanelStance?setPanelStance(house,arg,members,memberCount):
+    c==SetPanelMagnetron?setPanelMagnetron(house,arg,members,memberCount):setPanelASW(house,arg,c==SetPanelDolphin,members,memberCount);
+  if(n<0){result=n;n=result==CommandAwaitingSample?int(sh->requestToken):0;}
+ }
  else if(c==StickyGuard){n=stickyCommand(house);if(n<0){result=n;n=0;}}
  else if(c==AttackOwnGround||selectedmode::index(c)>=0){
   if(ownground::job.pending)result=-6;
@@ -2059,7 +2081,7 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
   }
  }
  else result=-4;
- sh->result=result;sh->count=n;pendingAck=req;pendingAckReady=true;
+ finishCommand(req,result,n);
 }
 static repairdelivery::Observation observePendingRepair(uint32_t id,uint32_t pointer,uint32_t house,bool exact){
  const uint32_t p=worldObjects.byId(id);
@@ -2236,7 +2258,7 @@ static void shiftScene(int dx,int dy){
 // the callback provider or write EventClass data themselves.
 static void consumeSubmittedIntents(uint32_t house,int frame,DWORD now){
  crcMapShadowTick();networkSenderTick(sh->networkHousePreserve!=0);nativeSellCursorTick();controlObjectOwnerTick();controlCommandOwnerTick();nativeMegaGatewayTick();
- if(!runtimeDirectActions||!worldFrameBoundaryOnly)selectionCommand(house,now);uiSoundCommand(now);
+ selectionCommand(house,now,!runtimeDirectActions||!worldFrameBoundaryOnly);uiSoundCommand(now);
  // Preserve the ordering of the known-good path: input observers first,
  // then command / planner / cooperative requests.
  uint32_t inputFlags=modeFlags()|((unloadCount||queuedUnload.count)?NativeOrders:0);
@@ -2737,9 +2759,10 @@ static void tick(){
  FEATURE_MEASURE(ViewZoom, viewZoomTick());FEATURE_MEASURE(SidebarView, sidebarViewTick());FEATURE_MEASURE(SmallMap, smallMapCameraTick());FEATURE_MEASURE(Radar, radarNavigationTick(now));if(nativePipJumpPending&&nativePipDemand())GuardedNativePipAction(4,0);FEATURE_MEASURE(Scroll, highScrollTick(preciseNow));
  // Only tick consumes feature requests; neither Hook callback can bypass
  // the shared game-thread intent/validation/event pipeline.
- if(!deferIndexedWork){FEATURE_MEASURE(Superweapon, superweaponGrantTick(house,frame,now));FEATURE_MEASURE(Input, consumeSubmittedIntents(house,frame,now));}
+ FEATURE_MEASURE(Superweapon, superweaponGrantTick(house,frame,now));
+ if(!deferIndexedWork)FEATURE_MEASURE(Input, consumeSubmittedIntents(house,frame,now));
  else{
-  uiSoundCommand(now);
+  selectionCommand(house,now,false);uiSoundCommand(now);expireDeferredPointer(frame,now);
   // Missing the exact frame at high FPS only delays work that needs a
   // complete current view. An already proposed local attack can be proved
   // against the two live objects, with the original manual revision.
@@ -2747,19 +2770,21 @@ static void tick(){
   // before a candidate arrives. Commands that need a parent UID still wait.
   ownGroundTick(house,frame,now,false);
   command(house,now,localCandidate?commandsampling::Sample::LocalCandidate:commandsampling::Sample::Missing);
+  if(!playerContextChanged)reservedSidebarTick(house,now);
   if(localCandidate){
    if(queuedUnload.count||unloadCount){
     int budget=recurringBudget(EventLane::Unload);
     FEATURE_MEASURE(UnloadAdmission, smartUnloadAdmissionTick(house,frame,budget,true));FEATURE_MEASURE(Unload, smartUnloadTick(house,frame,budget,true));
    }
    if(candidateInputFrame&&loadLedger.count)FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,true,inputSerial,uint32_t(sh->featureConfigSeq)));
-   if(sh->planRequest!=sh->planAck){
-    if(snap.nativeHookStatus!=1)nativeHooksTick(modeFlags());
-    FEATURE_MEASURE(NativeOrders, externalOrdersTick(house,frame,now,true));
-   }
-   if(sh->pointer.request!=sh->pointer.ack)pointerTick(true);
-   FEATURE_MEASURE(CooperativeDelivery, serviceCooperativePlan(house,frame,now,true,preciseNow));
   }
+  if(sh->planRequest!=sh->planAck){
+   if(localCandidate&&snap.nativeHookStatus!=1)nativeHooksTick(modeFlags());
+   FEATURE_MEASURE(NativeOrders, externalOrdersTick(house,frame,now,true));
+  }
+  if(localCandidate&&sh->pointer.request!=sh->pointer.ack)pointerTick(true);
+  runtimeCooperativeTick(house,frame,now,false);
+  FEATURE_MEASURE(CooperativeDelivery, serviceCooperativePlan(house,frame,now,true,preciseNow));
  }
  FEATURE_MEASURE(NativePlacement, nativePlacementTick(now));
  if(playerContextChanged){playerContextChanged=false;snap.commandStatus=activation::HouseChanged;publishSnapshot(now);return;}
