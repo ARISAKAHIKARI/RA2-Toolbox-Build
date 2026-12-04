@@ -60,7 +60,7 @@ inline const wchar_t* reason(Need need){
  case Need::ManualRate:return L"需先关闭自适应刷新率";
  case Need::Capacity:return L"需先开启载具载员信息";
  case Need::PassengerBubbles:return L"需先开启载员气泡";
- case Need::Advanced:return L"需先开启高级移动攻击";
+ case Need::Advanced:return L"需先开启「高级索敌与移动攻击」";
  case Need::C4:return L"需先开启步兵强制进入";
  case Need::Dodge:return L"需先开启自动躲避空袭与碾压";
  case Need::Construction:return L"需先开启生产预定";
