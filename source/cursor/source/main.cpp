@@ -981,10 +981,10 @@ static void draw(){
    const LONG err=shared->error;
    const bool initialRetry=!hideConfirmed&&(err==1||err==2);
    const DWORD delay=initialRetry?deferHideRetry(GetTickCount(),pid):0;
-   // Overlay mode must also stay on the stock cursor after a tooltip fallback.
-   if(err==8||(nativeGameRefresh&&!initialRetry))autoPaused=true;
+   // Pause native presentation when the paired Hide itself fails.
+   if(nativeGameRefresh&&!initialRetry)autoPaused=true;
    stop();
-   status(err==8?L"提示框恢复不稳定，已回退原鼠标指针。":L"HideCursor 未执行，错误码 "+std::to_wstring(err)+L"；没有强制绕过校验。"+(delay?L" 初始化重试退避 "+std::to_wstring(delay)+L" ms":L""));
+   status(L"HideCursor 未执行，错误码 "+std::to_wstring(err)+L"；没有强制绕过校验。"+(delay?L" 初始化重试退避 "+std::to_wstring(delay)+L" ms":L""));
    return;
   }
   if(shared->state==1&&!hideConfirmed){hideConfirmed=true;resetHideRetry();log(L"Hide bridge running on game GUI thread; frame sampled="+std::to_wstring(shared->sampledFrame));}

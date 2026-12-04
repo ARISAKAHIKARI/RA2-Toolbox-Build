@@ -13,6 +13,7 @@
 #include <vector>
 #include <utility>
 #include "../source/build_time_types.h"
+#include "../../shared/source/native_tooltip_client.h"
 using namespace assist;
 using DWORD=uint32_t;
 static_assert(sizeof(wchar_t)==2,"exercise UTF-16 buffer units");
@@ -30,6 +31,8 @@ static bool read(uint32_t at,void*out,size_t n){
  if(afterRead&&at==afterAddress){auto action=std::move(afterRead);afterRead={};action();}
  return true;
 }
+static unsigned sampleReadDepth=0;
+static bool readLiveWorld(uint32_t at,void*out,size_t n){return read(at,out,n);}
 template<class T>static T get(uint32_t at){T value{};check(read(at,&value,sizeof value));return value;}
 #include "production-bridge-helpers.inc"
 struct Shared {bool stop=false,buildTimeTooltip=true,foreground=true;uint32_t heartbeat=1000;int buildTimeTooltipStatus=0;} shared,*sh=&shared;
@@ -38,7 +41,9 @@ static bool fault=false,claimed=false;
 struct Snapshot {int status=1;uint32_t match=1;}snap;
 static DWORD sampleClock(Shared*){return now;}
 namespace singlefps {static unsigned custom=0;static unsigned activeRate(){return custom;}}
-extern "C" bool NativeTooltipBuildTime(bool wanted){claimed=wanted;return true;}
+using TooltipState=buildtimetooltip::State;
+static TooltipState installedState=TooltipState::Ready;
+extern "C" TooltipState NativeTooltipBuildTime(bool wanted){claimed=wanted;return wanted?installedState:TooltipState::Off;}
 constexpr uint32_t House=0x1100000,Factory=0x1180000,Product=0x1181000,OtherProduct=0x1182000,Original=0x11A0000,Sidebar=0x87F7E8;
 static const buildtime::TypeInfo* selected=nullptr;
 static uint32_t selectedType=0,strip=0,cameo=0;
@@ -64,7 +69,7 @@ static void original(const std::u16string&text){for(size_t i=0;i<=text.size();++
 static uint32_t typeAt(unsigned i){return 0x1110000+i*0x2000;}
 static void reset(int kind=7,int tab=0,int count=10,int row=0,int index=0){
  memory=pristine;readFailure=afterAddress=0;afterRead={};nativeMutation={};shared={};sh=&shared;snap={};match=1;lastHouse=House;fault=false;now=1000;
- buildTimeTooltipActive=true;buildTimeTooltipFailed=false;buildTimeTooltipFailedMatch=0;singlefps::custom=0;claimed=true;nativeCalls=0;nativeRaw=900;
+ buildTimeTooltipActive=true;buildTimeTooltipFailed=false;buildTimeTooltipFailedMatch=0;singlefps::custom=0;claimed=true;nativeCalls=0;nativeRaw=900;installedState=TooltipState::Ready;sampleReadDepth=0;
  debugentries::applyPolicy(debugentries::Config{});
  selected=buildtime::typeInfo(kind);selectedType=0;
  for(unsigned i=0;i<4;++i){const auto&t=buildtime::Types[i];const uint32_t items=0x1190000+i*0x100;Vec v{0,items,2,0,1,1};put(t.array,v);put(items,typeAt(i));put(typeAt(i),t.typeVtable);if(&t==selected)selectedType=typeAt(i);}
@@ -156,6 +161,17 @@ int main(int argc,char**argv){check(argc==2);loadImage(argv[1]);
  begin("feature guard");reset();shared.buildTimeTooltip=false;unchanged();
  begin("failure guard");reset();AssistBuildTimeTooltipFailed();unchanged();buildTimeTooltipTick();check(!buildTimeTooltipActive&&shared.buildTimeTooltipStatus==-3);
  begin("original compatibility and ownership");reset();buildTimeTooltipActive=false;buildTimeTooltipTick();check(buildTimeTooltipActive&&shared.buildTimeTooltipStatus==1&&claimed);shared.buildTimeTooltip=false;buildTimeTooltipTick();check(!buildTimeTooltipActive&&shared.buildTimeTooltipStatus==0&&!claimed);
- begin("existing incompatible entry gate");reset();buildTimeTooltipActive=false;put(0x6F47A0,uint8_t(0xE9));buildTimeTooltipTick();check(!buildTimeTooltipActive&&shared.buildTimeTooltipStatus==-2);
+ begin("layout conflict retains suffix dispatch");
+ reset();buildTimeTooltipActive=false;installedState=TooltipState::LayoutUnavailable;buildTimeTooltipTick();
+ check(buildTimeTooltipActive&&claimed&&shared.buildTimeTooltipStatus==int32_t(TooltipState::LayoutUnavailable));
+ check(AssistBuildTimeTooltip(1000,Original)!=Original&&nativeCalls==1);
+ now+=250;installedState=TooltipState::Ready;buildTimeTooltipTick();
+ check(buildTimeTooltipActive&&claimed&&shared.buildTimeTooltipStatus==int32_t(TooltipState::Ready));
+ begin("read-only sample scope skips native tooltip query");reset();sampleReadDepth=1;unchanged();
+ begin("query changes while text is installed");
+ reset();buildTimeTooltipActive=false;buildTimeTooltipTick();check(buildTimeTooltipActive&&claimed);
+ now+=250;put(0x6F47A0,uint8_t(0xE9));buildTimeTooltipTick();
+ check(!buildTimeTooltipActive&&!claimed&&shared.buildTimeTooltipStatus==int32_t(TooltipState::QueryUnavailable));
+ unchanged();
  std::printf("{\"passed\":true,\"checks\":%u,\"scenarios\":%u,\"native_call_seam_invocations\":%u,\"utf16_wchar_bytes\":%zu}\n",checks,scenarios,totalNativeCalls,sizeof(wchar_t));
 }
