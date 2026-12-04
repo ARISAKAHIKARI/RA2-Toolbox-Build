@@ -149,7 +149,9 @@ static bool maintain(bool allowInstall){
  CursorTooltipStatus(cursorWanted?(ready?1:-1):0);
  // Return actual byte ownership, not a possibly stale bool from the journal.
  // Build-time text must never report success if another hook owns the slot.
- return textReady;
+ // A native hidden cursor requires both callbacks. Text readiness alone
+ // is insufficient: OnToolTip can still reject the entire rectangle.
+ return textReady&&compatible()&&(!cursorWanted||ready);
 }
 }
 extern "C" bool NativeTooltipBuildTime(bool wanted){

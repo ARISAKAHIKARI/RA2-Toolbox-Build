@@ -25,6 +25,7 @@ parser.add_argument("--baseline", type=Path)
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1] / "source"
 probe = (root / "combat_probe_bridge.h").read_text()
+collector = probe[:probe.index("static bool advancedTargetInRange(")]
 if args.baseline:
     old = args.baseline.read_text()
     legacy = function(old, "static planner::CombatProbe probeCombatPair(") + "\n" + function(old, "static void collectCombatProbes(")
@@ -37,6 +38,7 @@ raw = raw.replace("planner::Actor& a,bool weapons,bool cached=false){", "planner
 code = r'''
 #include "protocol.h"
 #include "combat_query_policy.h"
+#include "unit_mode_policy.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -45,11 +47,17 @@ code = r'''
 #include <unordered_map>
 using namespace assist;
 static std::vector<unsigned char> memory(0xB00000);
-static uint32_t nextAddress=0x20000,match=1;
+static uint32_t nextAddress=0x20000,match=1,lastHouse=1;
 static uint64_t reads,sourceSamples,targetSamples,freshWeapons,nativeCalls;
-static struct{uint32_t nativeCombatQueries=0,advancedRangeCells=4;}shared;
+static struct{uint32_t nativeCombatQueries=0,advancedRangeCells=4,longRangeASW=0;}shared;
 static auto*sh=&shared;
+static bool runtimeDirectActions=false;
+static int sampleReadDepth=0;
+static unitmodes::Overrides unitASWOverrides;
+static int unitStanceMode(uint32_t){return unitmodes::Mixed;}
 template<class T>static T get(uint32_t at){++reads;assert(at+sizeof(T)<=memory.size());T v;std::memcpy(&v,memory.data()+at,sizeof v);return v;}
+static bool readLiveWorld(uint32_t at,void*out,size_t n){++reads;if(uint64_t(at)+n>memory.size())return false;std::memcpy(out,memory.data()+at,n);return true;}
+static bool read(uint32_t at,void*out,size_t n){return readLiveWorld(at,out,n);}
 template<class T>static void put(uint32_t at,T v){assert(at+sizeof(T)<=memory.size());std::memcpy(memory.data()+at,&v,sizeof v);}
 static uint32_t alloc(){auto p=nextAddress;nextAddress+=0x2000;assert(nextAddress<0xA00000);return p;}
 static int kind(uint32_t p){uint32_t v=get<uint32_t>(p);return v==0x7F5C70?2:v==0x7EB058?1:v==0x7E3EBC?3:v==0x7E22A4?0:-1;}
@@ -57,6 +65,7 @@ static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520
 static uint32_t rawObjectID(uint32_t p){return p>=0x10000?get<uint32_t>(p+0x10):0;}
 static bool featureTypeAllowed(featuretypes::Feature,uint32_t){return true;}
 static std::unordered_map<uint32_t,uint32_t> objects;
+struct Roster {bool contains(uint32_t p)const{auto at=objects.find(rawObjectID(p));return at!=objects.end()&&at->second==p;}} worldObjects;
 static std::vector<uint32_t> sources,targets;
 static uint32_t toggleNativeTarget,mutationType,mutationTarget,mutationWeapon;static int nativeStatus=1;
 static uint32_t worldByID(uint32_t id){
@@ -64,14 +73,14 @@ static uint32_t worldByID(uint32_t id){
  if(id==toggleNativeTarget)sh->nativeCombatQueries=1;
  return it->second;
 }
-static struct{int mode;}nativeOrders[128];
+static struct{int mode;bool panelSuspended;}nativeOrders[128];
 static int orderIndex(uint32_t p){for(unsigned n=0;n<sources.size();++n)if(sources[n]==p)return int(n);return -1;}
 static bool burstOwns(uint32_t){return false;}
 static bool dodgeOwns(uint32_t){return false;}
-static bool own(uint32_t,uint32_t){return true;}
-static bool nativeEnemy(uint32_t,uint32_t){return true;}
-struct Vec{int count;};static Vec vec(uint32_t){return {int(targets.size())};}
-static uint32_t item(Vec,int n){return targets[n];}
+static bool live(uint32_t p){return worldObjects.contains(p);}
+static uint32_t readMapCell(int,int){return 0;}
+static bool nativeDependencyReady(uint32_t){return false;}
+template<class T,class... Args>static T call(uint32_t,Args...){assert(false);return {};}
 @RAW@
 extern "C" int GuardedObjectAir(unsigned p,int*out){*out=rawObjectAirborne(p,kind(p));return 1;}
 extern "C" int GuardedCombatWeapon(unsigned p,unsigned q,unsigned*w,int*slot,int*close,int*air){
@@ -81,7 +90,7 @@ extern "C" int GuardedCombatWeapon(unsigned p,unsigned q,unsigned*w,int*slot,int
  *w=rawWeapon(typeOf(p,kind(p)),get<float>(p+0x150),0);*slot=0;*close=1;*air=rawObjectAirborne(q,kind(q));return nativeStatus;
 }
 #include "combat_query_bridge.h"
-#include "combat_probe_bridge.h"
+@COLLECTOR@
 @LEGACY@
 static void check(bool value,const char*why){if(!value){std::fprintf(stderr,"FAIL %s\n",why);std::exit(1);}}
 static uint32_t weapon(int range=4096,bool air=false,bool ground=true){
@@ -99,7 +108,7 @@ static uint32_t object(uint32_t type,int k,uint32_t id,int x,int y){
 }
 static planner::Actor actor(uint32_t p,bool source){
  planner::Actor a{};a.id=get<uint32_t>(p+0x10);a.type=typeOf(p,kind(p));a.x=get<int>(p+0x9C);a.y=get<int>(p+0xA0);
- a.flags=source?planner::Own:planner::Enemy;rawCombatInfo(p,a.type,kind(p),a,source,true);return a;
+ a.sourcePointer=p;a.flags=source?planner::Own:planner::Enemy;rawCombatInfo(p,a.type,kind(p),a,source,true);return a;
 }
 static void build(planner::World&w,int ns,int nt,int variant){
  memory.assign(memory.size(),0);nextAddress=0x20000;objects.clear();sources.clear();targets.clear();sh->nativeCombatQueries=0;
@@ -135,7 +144,7 @@ static void build(planner::World&w,int ns,int nt,int variant){
  // intentionally different. Reusing World.weapons would choose the wrong slot.
  if(variant==13)for(int n=0;n<11;++n)put<double>(primaryWH+0xA0+n*8,0.);
  if(variant==14)put<bool>(sources[0]+0x1C8,true);
- if(variant==15)put<uint32_t>(targets[0]+0x10,0xdeadbeef);
+ if(variant==15)put<uint32_t>(targets.back()+0x10,0xdeadbeef);
  if(variant==16){put<int>(primary+0xB4,32);put<int>(primary+0xB8,64);}
 }
 struct Counts{uint64_t read,source,target,fresh,native;};
@@ -152,14 +161,18 @@ int main(){
  for(int variant=0;variant<=16;++variant){
   build(*input,6,12,variant);*legacy=*input;*batched=*input;std::memcpy(cacheBefore,weaponCache,sizeof weaponCache);
   zeroCounts();legacyCollectCombatProbes(*legacy);auto before=counts();std::memcpy(weaponCache,cacheBefore,sizeof weaponCache);
-  zeroCounts();collectCombatProbes(*batched);auto after=counts();equal(*legacy,*batched);
+  zeroCounts();collectCombatProbes(*batched);auto after=counts();
+  if(variant==15){
+   check(!batched->combatCount,"unverifiable target must invalidate the source's partial probe list");
+   for(int n=0;n<6;++n)check(batched->actors[n].combatFirst==-1,"incomplete source must not publish empty coverage");
+  }else equal(*legacy,*batched);
   check(after.source<=6&&after.target<=12,"raw Actor capture repeated within one batch");
   if(variant==0)check(before.source==72&&before.target==72&&after.source==6&&after.target==12,"source/target sample counts");
   // A second publication must reacquire changed fields, including during the
   // same logic frame. No object sample is retained across collector calls.
   put<int>(targets[0]+0xA4,8000);*legacy=*input;*batched=*input;
   std::memcpy(weaponCache,cacheBefore,sizeof weaponCache);legacyCollectCombatProbes(*legacy);
-  std::memcpy(weaponCache,cacheBefore,sizeof weaponCache);collectCombatProbes(*batched);equal(*legacy,*batched);
+  std::memcpy(weaponCache,cacheBefore,sizeof weaponCache);collectCombatProbes(*batched);if(variant!=15)equal(*legacy,*batched);
  }
  std::puts("PASS 17 raw selector branches, stale metadata cache and recapture on every publication");
  build(*input,128,256,0);*legacy=*input;*batched=*input;std::memcpy(cacheBefore,weaponCache,sizeof weaponCache);
@@ -190,7 +203,7 @@ int main(){
  check(sourceSamples==2&&targetSamples==2,"standalone live probe must keep immediate collection");
  std::puts("PASS standalone live admission probe remains uncached");
 }
-'''.replace("@RAW@", raw).replace("@LEGACY@", legacy)
+'''.replace("@RAW@", raw).replace("@COLLECTOR@", collector).replace("@LEGACY@", legacy)
 with tempfile.TemporaryDirectory(prefix="combat-probe-sampling-") as tmp:
     cpp, exe = Path(tmp) / "test.cpp", Path(tmp) / "test"
     cpp.write_text(code)

@@ -28,6 +28,20 @@ static void pointerFinish(int result){
  if(b.intent.operation==pointerinput::Sell)b.rejected=b.accepted?0:1;
  if(b.rejected<0)b.rejected=0;MemoryBarrier();b.ack=b.request;notifyHost();
 }
+static bool pointerBatchContinuation(const pointerinput::Intent&i,uint32_t request){
+ return (i.bindings&pointerinput::BatchNext)&&!(i.bindings&pointerinput::BatchStart)&&
+  pointerBatchValid&&request==pointerBatchRequest+1&&pointerinput::sameCapture(i,pointerBatchCapture);
+}
+static void expireDeferredPointer(int frame,DWORD now){
+ auto&b=sh->pointer;const uint32_t request=b.request;if(request==b.ack)return;
+ MemoryBarrier();const auto&i=b.intent;
+ const bool active=pointerActive&&request==pointerSeen;
+ const bool extended=active||pointerBatchContinuation(i,request)||i.operation==pointerinput::C4Test;
+ if(i.inputSerial==b.cancelSerial&&i.match==match&&i.house==lastHouse&&
+    pointerinput::clickFresh(i.operation,i.bindings,false,extended,i.tick,now,i.frame,frame))return;
+ if(!active){b.accepted=0;b.resolvedTarget=b.resolvedCell=0;}
+ pointerFinish(-7);
+}
 static bool pointerLocation(const pointerinput::Intent&i,bool* missingCandidate=nullptr,bool requireRoster=true){
  if(i.operation==pointerinput::AirWaypoint&&!nativeDependencyReady(0x578080))return false;
  if(nativeSidebarUIHit(i.x,i.y))return false;
@@ -129,7 +143,7 @@ static void pointerTick(bool candidateEntry=false){
     (i.operation==pointerinput::AirWaypoint&&!nativeDependencyReady(0x578080))){b.accepted=0;pointerFinish(-12);return;}
  if(!pointerActive||pointerSeen!=request){pointerActive=true;pointerSeen=request;pointerFeedback=0;pointerAt=0;b.accepted=b.rejected=0;memset(pointerDone,0,sizeof pointerDone);
   const bool next=(i.bindings&pointerinput::BatchNext)!=0,start=(i.bindings&pointerinput::BatchStart)!=0;
-  const bool continuation=next&&!start&&pointerBatchValid&&request==pointerBatchRequest+1&&pointerinput::sameCapture(i,pointerBatchCapture);
+  const bool continuation=pointerBatchContinuation(i,request);
   if(!nativeReady()||i.inputSerial!=b.cancelSerial||i.match!=match||i.house!=lastHouse||
      (next&&!continuation)||(next&&start)||!pointerinput::clickFresh(i.operation,i.bindings,local,continuation||i.operation==pointerinput::C4Test,i.tick,now,i.frame,frame)||
      i.count<0||i.count>pointerinput::MaxSources||i.operation<1||i.operation>9){pointerFinish(-7);return;}
@@ -167,12 +181,25 @@ static void pointerTick(bool candidateEntry=false){
      if(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::LeftClick)&&pointerTarget&&own(pointerTarget,lastHouse)&&!(i.bindings&pointerinput::NativeForced)){
       unsigned action=0;if(!GuardedEnterAction(get<uint32_t>(get<uint32_t>(p)+0x74),p,pointerTarget,&action)||action==0||action==2||action==7||action==8||action==30||action==31||action==32){pointerTokens[n]=manualVersions.get(i.sources[n].id);continue;}
      }
+     // Selection-only release is not a manual combat command. Preserve the
+     // persistent mode and its existing task/revision even if the unit is
+     // currently waiting for a valid enemy. Configured right orders and
+     // forced clicks continue through the ordinary hand-back route.
+     if(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::RightClick)){
+      uint8_t selected=0;const bool known=readLiveWorld(p+0x83,&selected,1);
+      const int stance=unitStanceMode(p);
+      if(pointerinput::observedDeselect(i.operation,i.bindings,known,selected!=0)&&
+         (stance==unitmodes::AttackStance||stance==unitmodes::AreaGuardStance||
+          (rawMagnetron(p)&&effectiveGlobalMagnetron(p)))){
+       pointerTokens[n]=manualVersions.get(i.sources[n].id);pointerDone[n]=1;continue;
+      }
+     }
      // A native right release merely deselects. Do not invalidate a child lease.
      // The ChildBox route owns plain child left-click replacement after this ACK.
      const bool childObserver=i.operation==pointerinput::FollowNative&&childControlEnabled()&&
-      childControlIdentity(lastHouse,i.sources[n].id).valid()&&
       ((i.bindings&pointerinput::RightClick)||((i.bindings&pointerinput::LeftClick)&&
-       !(i.bindings&(pointerinput::NativeForced|pointerinput::Shift))&&childSelectionHas(i.sources[n].id,p)));
+       !(i.bindings&(pointerinput::NativeForced|pointerinput::Shift))))&&
+      childControlIdentity(lastHouse,i.sources[n].id).pointer==p;
      if(!cooperativeSingleInput(i.bindings)&&!childObserver)cancelNative(p,i.operation!=pointerinput::C4Test&&!(i.operation==pointerinput::FollowNative&&(i.bindings&pointerinput::RightClick)));
      if(i.operation==pointerinput::FollowNative&&!childObserver){
       observeNativeOreIntent(p,pointerTarget,pointerCell,i.bindings);

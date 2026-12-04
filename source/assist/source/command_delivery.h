@@ -12,6 +12,7 @@ constexpr uint32_t RetryAgeMs=5000; // In-flight commands have a separate clock 
 constexpr int Capacity=512; // queued requests, independent of native per-frame delivery
 struct Item {int command=0,arg=0,arg2=0;uint32_t pid=0,match=0,created=0;int retries=0;uint32_t notBefore=0,token=0;uint64_t typeHash=0;bool awaitingSample=false;};
 inline uint32_t maxAge(const Item& it){
+ if(commandsampling::panelMode(it.command))return commandsampling::PanelFreshMs;
  return it.command==SelectType||commandsampling::selectionBound(it.command)?SelectAgeMs:MaxAgeMs;
 }
 inline bool expired(const Item& it,uint32_t now,uint32_t pid,uint32_t match,bool active){
@@ -49,11 +50,21 @@ struct Queue {
    if(!selectionReceipt||(it.token&&it.token!=selectionReceipt))return false;
    it.token=selectionReceipt;
   }
+  if(commandsampling::panelMode(it.command)&&uint32_t(now-it.created)>maxAge(it)-SampleRetryMs)return false;
   it.awaitingSample=true;it.notBefore=now+SampleRetryMs;
   for(int j=size;j>0;--j)slots[j]=slots[j-1];
   slots[0]=it;++size;return true;
  }
  bool has(int command)const{for(int i=0;i<size;++i)if(slots[i].command==command)return true;return false;}
+ // A reservation awaiting its building proof cannot supersede the painted
+ // unit selection. Pending selection and actor orders still take precedence.
+ bool blocksPanelInput()const{
+  for(int i=0;i<size;++i){
+   const auto&it=slots[i];
+   if(!it.awaitingSample||(it.command!=ProduceReserved&&it.command!=ProduceDeferred))return true;
+  }
+  return false;
+ }
  void discard(int i){for(int j=i+1;j<size;++j)slots[j-1]=slots[j];--size;}
  // Drop old-session commands instead of leaking them into another match.
  int expire(uint32_t now,uint32_t pid,uint32_t activeMatch,bool active){
@@ -62,12 +73,12 @@ struct Queue {
    if(expired(it,now,pid,activeMatch,active)){discard(i);++dropped;}else ++i;
   }return dropped;
  }
- int nextReadyIndex(uint32_t now)const{
+ int nextReadyIndex(uint32_t now,bool panelReady=true)const{
   uint64_t blocked=0;
-  static_assert(AttackOwnGround<64,"Command mask width");
+  static_assert(SetPanelDolphin<64,"Command mask width");
   for(int i=0;i<size;++i){
    const auto& it=slots[i];
-   if(it.command<=None||it.command>AttackOwnGround)continue;
+   if(it.command<=None||it.command>SetPanelDolphin||(!panelReady&&commandsampling::panelMode(it.command)))continue;
    const uint64_t bit=uint64_t(1)<<it.command;
    if(blocked&bit)continue;
    if((it.notBefore||it.awaitingSample)&&int32_t(now-it.notBefore)<0){
@@ -77,9 +88,9 @@ struct Queue {
   }
   return -1;
  }
- bool peek(uint32_t now,uint32_t pid,uint32_t activeMatch,bool active,Item&out,int* index=nullptr){
+ bool peek(uint32_t now,uint32_t pid,uint32_t activeMatch,bool active,Item&out,int* index=nullptr,bool panelReady=true){
   expire(now,pid,activeMatch,active);if(!active)return false;
-  const int ready=nextReadyIndex(now);if(ready<0)return false;
+  const int ready=nextReadyIndex(now,panelReady);if(ready<0)return false;
   out=slots[ready];if(out.match==UnknownMatch)out.match=activeMatch;
   if(index)*index=ready;
   return true;

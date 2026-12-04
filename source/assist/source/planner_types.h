@@ -16,6 +16,9 @@ struct Actor {
  int liftHeight=0;
 };
 enum IntentMode { OrdinaryMove=0,MagnetronMove=1 };
+// Existing global word is a flags field; wire size and field offsets stay
+// unchanged. Suspended intents are persistent but cannot generate orders.
+enum IntentFlags:uint32_t {IntentGlobal=1u,IntentSuspended=2u};
 struct Intent {uint32_t id,cell,token,mode;uint32_t global=0;};
 struct WaitingCell {uint32_t cell,occupation;int land;};
 struct Refinery {uint32_t id;int cellX,cellY,dockStyleA,dockStyleB,count;WaitingCell waiting[MaxWaitingCells];};

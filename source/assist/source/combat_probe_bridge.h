@@ -108,13 +108,16 @@ static void collectCombatProbes(planner::World&w,bool rawOnly=false){
  // fits even at MaxActors; never publish half a candidate set as "no target".
  for(;visited<w.count&&sources<128;++visited){int index=(cursor+visited)%w.count;auto&a=w.actors[index];
   if(!(a.flags&planner::Own)||a.flags&(planner::Disabled|planner::Transported|planner::Limbo|planner::OffMap|planner::Manipulated))continue;
-  uint32_t p=worldByID(a.id);int order=p?orderIndex(p):-1;
-  if(order<0||nativeOrders[order].mode!=planner::OrdinaryMove||burstOwns(a.id)||dodgeOwns(a.id))continue;
+  uint32_t p=worldByID(a.id);int order=p&&p==a.sourcePointer?orderIndex(p):-1;
+  if(order<0||nativeOrders[order].mode!=planner::OrdinaryMove||nativeOrders[order].panelSuspended||burstOwns(a.id)||dodgeOwns(a.id))continue;
   if(rawOnly&&planner::spawnLauncher(a)&&unitStanceMode(p)==unitmodes::AttackStance)continue;
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount+enemies>planner::MaxCombatProbes)break;
   ++sources;const int first=w.combatCount;bool faulted=false;
   const bool asw=explicitASWSource(p,a);
-  for(int at=0;at<enemies;++at){const int n=enemyIndices[at];const auto&t=w.actors[n];if((t.flags&planner::Cloaked)&&!asw)continue;++queries;uint32_t q=worldByID(t.id);if(!q)continue;
+  for(int at=0;at<enemies;++at){const int n=enemyIndices[at];const auto&t=w.actors[n];if((t.flags&planner::Cloaked)&&!asw)continue;++queries;uint32_t q=worldByID(t.id);
+   // A missed UID in this publication leaves acquisition incomplete. Do not
+   // publish an empty candidate list that can interrupt an existing Attack.
+   if(!q||q!=t.sourcePointer){faulted=true;break;}
    auto probe=probeCombatPair(p,q,a,t,int(std::min(uint32_t(sh->advancedRangeCells),30u))*256,&batch,n,rawOnly);
    if(probe.flags&4){faulted=true;break;}
    if(probe.flags)w.combat[w.combatCount++]=probe;

@@ -28,7 +28,7 @@ def main():
                             'static void MemoryBarrier();\n'+features)
     fixture=fixture.replace('static bool antiTheftBuilding(uint32_t,bool=false){return false;}static bool antiTheftThreat(uint32_t,uint32_t){return false;}',
         '#define antiTheftBuilding actualAntiTheftBuilding\n#include "anti_theft_bridge.h"\n#undef antiTheftBuilding\nstatic bool antiTheftBuilding(uint32_t p,bool reuseType=false){if(countWork)++buildingChecks;return actualAntiTheftBuilding(p,reuseType);}')
-    _,scope,roster,_=production()
+    tactical,scope,roster,_=production()
     (out/'native_roster_production.h').write_text(roster)
     scope=scope.replace('static bool readWorldSample(', 'static bool readWorldSampleRaw(')
     scope+='\nstatic bool readWorldSample(uint32_t at,void*out,size_t n){if(countWork)++sampleReads;const bool ok=readWorldSampleRaw(at,out,n);if(readMutation){auto mutation=readMutation;mutation(at,n);}return ok;}\n'
@@ -50,7 +50,11 @@ def main():
         raw=(src/'harvester_defense_raw.h').read_text()
         parts += [function(raw,s) for s in ('static bool minerDefenseMiner(', 'static bool minerDefenseDock(')]
         parts+=['static bool dodgeOwns(uint32_t){return false;}\n#include "combat_query_bridge.h"\n#include "combat_probe_bridge.h"\n#include "planner_world_copy.h"']
-        if name=='current':parts+=['#include "anti_theft_sample_bridge.h"']
+        if name=='current':
+            parts+=['#include "anti_theft_sample_bridge.h"']
+            parts.extend(function(tactical, signature) for signature in (
+                'static bool pureMagnetronDrop(', 'static bool heldPureDrop(', 'static bool nativePlannedPath(',
+                'static unsigned panelAttackBlock(', 'static uint32_t panelAttackIntentFlags('))
         parts+=['static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial,planningWorldPublication;',function(orders,'static bool publishPlanningWorld(')]
         route='\n\n'.join(parts)+'\n';(directory/'production.h').write_text(route)
         cpp=directory/'fixture.cpp';cpp.write_text(fixture+'\n#include "production.h"\n#include "anti_theft_sample_cache.cpp"\n')

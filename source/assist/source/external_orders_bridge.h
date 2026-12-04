@@ -296,7 +296,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
    }
   }
  }
- for(int i=0;i<nativeCount&&w.intentCount<planner::MaxIntents;++i){const auto&o=nativeOrders[i];w.intents[w.intentCount++]={o.id,o.cell,o.token,o.mode,uint32_t(o.global)};}
+ for(int i=0;i<nativeCount&&w.intentCount<planner::MaxIntents;++i){auto&o=nativeOrders[i];w.intents[w.intentCount++]={o.id,o.cell,o.token,o.mode,panelAttackIntentFlags(o,house)};}
  // Launcher stance requires the original weapon selector even when the
  // general experimental query option is off. Defer the pass beyond capture.
  queryCombat=allowNativeRead&&advanced&&sh->nativeCombatQueries;
@@ -376,10 +376,11 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(burstOwns(o.unit)||dodgeOwns(o.unit)||minerDefenseOwns(o.unit))return false;
  if(o.purpose==planner::OreHarvestOrder)return oreHarvestOrderValid(o,house);
  if(o.purpose==planner::MagnetronDropOrder)return effectiveMagnetronDrop(unit)&&o.mission==13&&!o.target&&!o.destination&&!o.destinationTag&&!o.pursuit&&o.refinery&&rawMagnetronDrop(unit,worldByID(o.refinery),house);
- int globalIndex=orderIndex(unit);if(globalIndex>=0&&nativeOrders[globalIndex].global&&(!effectiveGlobalOrder(nativeOrders[globalIndex])||(o.mission==2&&!o.pursuit)))return false;
+ int globalIndex=orderIndex(unit);if(globalIndex>=0&&nativeOrders[globalIndex].global&&(!effectiveGlobalOrder(nativeOrders[globalIndex])||panelAttackBlock(nativeOrders[globalIndex],house)||(o.mission==2&&!o.pursuit)))return false;
  bool defense=o.purpose==planner::DefenseOrder,combat=o.purpose==1||o.purpose==3,mag=o.purpose==3;
  // Recheck every replacement Attack/Move/Idle, not just the explicit release.
- if(mag&&!rawMagnetronMayRelease(unit))return false;
+ if(mag&&(pureMagnetronDrop(unit)||!rawMagnetronMayRelease(unit)))return false;
+ if(combat&&!mag&&heldPureDrop(unit))return false;
  if(defense){if(!(sh->flags&AntiTheft)||!antiTheftBuilding(unit)||o.mission!=1||!o.target||o.destination||o.destinationTag||!antiTheftThreat(worldByID(o.target),house)||antiTheftCurrentTargetUsable(unit,house))return false;}
  if(combat){if(mag?!rawMagnetron(unit):!featureObjectAllowed(featuretypes::AdvancedAttack,unit))return false;int index=orderIndex(unit);if(index<0||!((nativeOrders[index].global?modeFlags():sh->flags)&(mag?MagnetronInput:AdvancedInput))||snap.nativeHookStatus!=1||nativeOrders[index].token!=o.token||nativeOrders[index].mode!=(mag?planner::MagnetronMove:planner::OrdinaryMove))return false;}
  else if(o.purpose==0||o.purpose==2||o.purpose==planner::OreYield){

@@ -26,9 +26,9 @@ inline bool coherentGesture(bool sameCamera,int x0,int y0,int x1,int y1){
 inline uint32_t stablePursuitCell(uint32_t previous,uint32_t candidate,int lastSend,int frame){
  return previous&&candidate&&lastSend>=0&&frame>=lastSend&&frame-lastSend<4?previous:candidate;
 }
-inline ClickAction clickAction(bool childHit,bool ownHit,bool enemyHit,bool ground,bool selected,bool shift){
+inline ClickAction clickAction(bool childHit,bool selectedFriendly,bool enemyHit,bool ground,bool selected,bool shift){
  if(childHit)return ClickAction::Select;
- if(ownHit)return shift?ClickAction::Ignore:ClickAction::Clear;
+ if(selectedFriendly)return shift?ClickAction::Ignore:ClickAction::Clear;
  if(shift||!selected)return ClickAction::Ignore;
  if(enemyHit)return ClickAction::Attack;
  if(ground)return ClickAction::Move;

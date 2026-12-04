@@ -96,6 +96,9 @@ static NativeOrder nativeOrders[1];static int nativeCount=0;
 // Ore-only fixture: never silently accept a magnetic order or mode query
 // for an unrelated unit. The existing real ore admission remains unchanged.
 static bool effectiveGlobalOrder(const NativeOrder&){assert(false);return false;}
+static unsigned panelAttackBlock(const NativeOrder&,uint32_t){assert(false);return 0;}
+static bool pureMagnetronDrop(uint32_t){assert(false);return false;}
+static bool heldPureDrop(uint32_t){assert(false);return false;}
 static bool rawMagnetronMayRelease(uint32_t){assert(false);return false;}
 static bool effectiveMagnetronDrop(uint32_t){assert(false);return false;}
 static bool submitMagnetronIdle(uint32_t,uint32_t,bool){assert(false);return false;}

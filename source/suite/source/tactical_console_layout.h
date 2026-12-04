@@ -18,7 +18,7 @@ struct Feature {
 // card, and only a primary control stays visible when its settings are folded.
 inline constexpr Feature Features[]={
  // Each gesture owns its shortcut / mouse choice under the same settings fold.
- {458,categories::Tactical,L"移动、攻击与操作手势",L"高级移动攻击",true,{458,450,729,787,818,802}},
+ {458,categories::Tactical,L"移动、攻击与操作手势",assist::featuretypes::AdvancedAttackTitle,true,{458,450,729,787,818,802}},
  {705,categories::Tactical,L"移动、攻击与操作手势",L"飞机分配攻击",true,{705,706,707,708,709,710,711,712,713,714,715,716,717,718,733,734,751,9195,9794,9795}},
  {459,categories::Entry,L"进驻、装卸与超武目标选择",L"智能卸载",true,{459,451,453}},
  {477,categories::Tactical,L"移动、攻击与操作手势",L"磁电轮换攻击",true,{477,478,730}},
@@ -96,7 +96,7 @@ inline const TypeScope* typeScope(int index){
   {Aircraft,L"飞机分配攻击",L"飞机分配攻击 · 飞机",L"飞机分配攻击 · 飞机类型 ID"},
   {Disk,L"飞碟主武器",L"飞碟主武器 · 飞碟",L"飞碟主武器 · 飞碟类型 ID"},
   {Magnetron,L"磁电轮换攻击",L"磁电轮换攻击 · 磁电",L"磁电轮换攻击 · 磁电类型 ID"},
-  {AdvancedAttack,L"高级移动攻击",L"高级移动攻击 · 参战单位",L"高级移动攻击 · 参战单位类型 ID"},
+  {AdvancedAttack,AdvancedAttackTitle,L"高级索敌与移动攻击 · 参战单位",L"高级索敌与移动攻击 · 参战单位类型 ID"},
   {LoadPassenger,L"自动装车",L"自动装车 · 乘员",L"自动装车 · 乘员类型 ID"},
   {LoadPassenger,L"自动装车",L"自动装车 · 载具",L"自动装车 · 载具类型 ID"},
   {EnterSource,L"高级进驻",L"高级进驻 · 参与单位",L"高级进驻 · 参与单位类型 ID"},
@@ -136,6 +136,8 @@ inline const wchar_t* label(int id){
   return scope?(id%2?scope->editor:scope->toggle):nullptr;
  }
  switch(id){
+ case 450:return L"高级移动攻击快捷键";
+ case 729:return L"高级移动攻击鼠标键";
  case 9494:return L"目标游戏帧率（0 = 原版）";
  case 9403:return L"高危：暂停与逐帧（仅单机）";
  case 9454:return L"暂停／恢复快捷键";

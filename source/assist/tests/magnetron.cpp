@@ -83,6 +83,23 @@ int main(){
   assert(!(m.flags&Selected));
   ++iw.frame;m.manualVersion=1;assert(step().empty()&&!idlePlanner.hasJobs());
  }
+ // Persistent Attack selected during movement. The intent exists but is
+ // suspended, then the first ready frame must acquire without a manual shot.
+ {
+  auto data=std::make_unique<World>();auto&sw=*data;Planner suspended;
+  sw.match=7;sw.frame=1;sw.count=2;sw.intentCount=1;
+  auto&m=sw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=2;
+  m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
+  auto&v=sw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
+  sw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|IntentSuspended};
+  for(int n=0;n<20;++n){assert(suspended.step(sw,MagnetronInput,200,300,90).empty());++sw.frame;}
+  m.mission=5;sw.intents[0].global=IntentGlobal;
+  auto first=suspended.step(sw,MagnetronInput,200,300,90);
+  assert(first.size()==1&&first[0].mission==1&&first[0].target==21);
+  suspended.accepted(first[0],sw.frame);
+  ++sw.frame;sw.intents[0].global|=IntentSuspended;
+  assert(suspended.step(sw,MagnetronInput,200,300,90).empty()&&suspended.hasJobs());
+ }
  // Single-target infinite rotation: no fixed avoidance after landing.
  // Exercise both explicit and global intent paths for three complete cycles.
  for(unsigned global:{0u,1u}){
@@ -111,6 +128,31 @@ int main(){
   }
   assert(cycle.magnetShots==3);
  }
+ // A persistent Attack must survive a short target observation gap and wait
+ // through a native cooldown longer than the configured stalled-shot budget.
+ {
+  auto data=std::make_unique<World>();auto&frame=*data;Planner rearming;
+  frame.match=3;frame.frame=100;frame.count=2;frame.intentCount=1;
+  auto&magnet=frame.actors[0];magnet.id=10;magnet.flags=Own;magnet.kind=2;
+  magnet.x=magnet.y=5000;magnet.mission=5;magnet.range=2048;
+  magnet.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
+  frame.intents[0]={10,30030,0,MagnetronMove,IntentGlobal};
+  auto&enemy=frame.actors[1];enemy.id=21;enemy.flags=Enemy;
+  enemy.kind=2;enemy.x=5500;enemy.y=5000;
+  auto step=[&]{return rearming.step(frame,MagnetronInput,200,300,45);};
+  auto first=step();assert(first.size()==1&&first[0].target==21);
+  rearming.accepted(first[0],frame.frame);
+  magnet.target=21;magnet.mission=1;magnet.rearmStart=80;magnet.rearmDuration=140;
+  frame.count=1;++frame.frame;
+  assert(step().empty()&&rearming.magnetUnverified==0);
+  frame.count=2;
+  for(++frame.frame;frame.frame<=220;++frame.frame){
+   assert(step().empty()&&rearming.magnetUnverified==0);
+  }
+  magnet.liftTarget=21;magnet.liftHeight=1;enemy.flags|=Manipulated;
+  const auto release=step();
+  assert(rearming.magnetShots==1&&release.size()==1&&release[0].mission==5);
+ }
  // A queued Attack can stay active without a beam ever attaching. Prefer a
  // second viable target, or clear the stale native Attack before retrying.
  for(bool alternate:{false,true}){
@@ -122,6 +164,7 @@ int main(){
   auto step=[&]{return stalled.step(frame,MagnetronInput,200,300,90);};
   auto result=step();assert(result.size()==1&&result[0].target==21);stalled.accepted(result[0],frame.frame);
   magnet.target=21;magnet.mission=1;
+  magnet.rearmStart=-1;magnet.rearmDuration=140; // A stopped timer does not extend the retry budget.
   for(int i=0;i<89;++i){++frame.frame;assert(step().empty());}
   ++frame.frame;result=step();assert(result.size()==1&&stalled.magnetUnverified==1&&stalled.magnetShots==0);
   if(alternate){assert(result[0].mission==1&&result[0].target==22);continue;}

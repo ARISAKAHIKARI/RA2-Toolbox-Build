@@ -17,6 +17,7 @@ int main(){
  assert(clickAction(false,false,false,true,true,false)==ClickAction::Move);
  assert(clickAction(false,false,false,true,false,false)==ClickAction::Ignore);
  assert(clickAction(false,false,false,true,true,true)==ClickAction::Ignore);
+ // A friendly hit with no confirmed native selection preserves the child cohort.
  assert(clickAction(false,false,false,false,true,false)==ClickAction::Ignore);
  // The visual hint must derive from the same admission decision as the click.
  assert(cursorDefinition(clickAction(true,true,false,false,false,false))==17);

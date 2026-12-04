@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include "protocol.h"
 // Decision-only policy. Visual flags never need the game thread to capture
 // a full unit graph when the Host has its own independent read-only VisualCache.
@@ -22,8 +23,20 @@ enum GraphBlocker : uint32_t {
  HostGraph=1u<<16,LocalPageDemand=1u<<17
 };
 constexpr uint32_t graphBlock(bool blocked,GraphBlocker reason){return blocked?uint32_t(reason):0u;}
-inline bool pointerNeedsGraph(uint32_t flags,uint32_t request,uint32_t ack){
- return request!=ack&&(flags&(DiskPrimary|SellDrained|SellVehicles));
+inline bool pointerNeedsGraph(uint32_t flags,const pointerinput::Mailbox& request){
+ if(request.request==request.ack)return false;
+ const auto&intent=request.intent;
+ if(intent.operation==pointerinput::Sell)return (flags&(SellDrained|SellVehicles))!=0;
+ return intent.operation==pointerinput::Enhanced&&(intent.bindings&pointerinput::Control)&&(flags&DiskPrimary);
+}
+using MailboxSerials=std::array<uint32_t,12>;
+inline MailboxSerials mailboxSerials(const Shared& shared){
+ return {shared.request,shared.selectRequest,shared.planRequest,shared.cooperativePlan,
+         shared.pointer.request,shared.pointer.cancelSerial,shared.uiSoundRequest,
+         shared.loadComputed,shared.repairComputed,shared.missileComputed,shared.dodgeComputed,shared.unloadComputed};
+}
+inline bool mailboxDue(int frame,int lastFrame,uint32_t elapsed,const MailboxSerials& current,const MailboxSerials& previous){
+ return frame!=lastFrame||elapsed>=4||current!=previous;
 }
 inline bool needsNativeFlagWork(uint32_t flags,bool externalDisplay){
  // A non-external legacy renderer still draws these overlays in the injected

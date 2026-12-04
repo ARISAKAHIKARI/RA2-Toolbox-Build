@@ -5,8 +5,8 @@ static bool serviceChildCursor(const uint8_t*keys){
  if(!extra.childControlExperiment||!shared||!readonly::commands(shared)||shared->viewZoomBusy||
     keys[VK_CONTROL]||keys[VK_MENU]||keys[VK_SHIFT]||keys[VK_LBUTTON]||keys[VK_RBUTTON])return false;
  auto read=[](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);};
- int nativeCount=-1;uint8_t tools[5]{};
- if(!read(0xA8ECB8+16,&nativeCount,4)||nativeCount!=0||!read(0x87F7E8+0x11B0,tools,sizeof tools)||
+ uint8_t tools[5]{};
+ if(!read(0x87F7E8+0x11B0,tools,sizeof tools)||
     tools[0]||tools[1]||tools[2]||tools[3]||tools[4])return false;
  POINT screen{},client{};RECT rect{};nativeviewhost::Transform view{};DWORD targetPID=0;
  if(!GetCursorPos(&screen)||!GetClientRect(game,&rect)||rect.right<=0||rect.bottom<=0||!nativeviewhost::sampleTransform(shared,view))return false;

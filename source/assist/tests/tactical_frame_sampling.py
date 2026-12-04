@@ -41,13 +41,20 @@ def production():
         add(function(orders, signature))
     add('#include "raw_combat.h"')
     add(function(source["bridge.cpp"], "static bool rawArmed("))
-    for signature in ("static bool registerHeldMagnetron(", "static bool enrollGlobalMagnetron(",
-                      "static void panelStanceTick("):
+    for signature in ("static bool pureMagnetronDrop(", "static bool heldPureDrop(",
+                      "static bool nativePlannedPath(", "static bool registerHeldMagnetron(",
+                      "static bool enrollGlobalMagnetron(", "static bool ensurePanelAttack(",
+                      "static unsigned panelAttackBlock(", "static uint32_t panelAttackIntentFlags(",
+                      "static void panelStanceTick(", "static bool persistentCombatIdentity("):
         add(function(source["native_orders_bridge.h"], signature))
     add(function(source["bridge.cpp"], "static void indexWorld("))
     add(function(source["bridge.cpp"], "static bool refreshWorldIndex("))
     add(function(source["bridge.cpp"], "static void sweepActiveLeases("))
     add(function(source["bridge.cpp"], "static gateway::MissionState observeMissionReceipt("))
+    add(function(source["bridge.cpp"], "enum class ObjectLife") + ";")
+    for signature in ("static ObjectLife readObjectLife(", "static int readSelectionReceipt(",
+                      "static int panelCohortResult(", "static int awaitCommandSample(", "static int admitCommand("):
+        add(function(source["bridge.cpp"], signature))
     add(function(source["harvester_defense_raw.h"], "static bool minerDefenseMiner("))
     add(function(source["harvester_defense_raw.h"], "static bool minerDefenseDock("))
     dodge = source["dodge_bridge.h"]

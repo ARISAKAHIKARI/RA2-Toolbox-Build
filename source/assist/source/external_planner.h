@@ -222,13 +222,26 @@ public:
    }if(world.count)defenseCursor_=(defenseCursor_+visited)%world.count;
   }else defenseSent_.clear();
 
-  std::unordered_set<uint32_t> active;
+  std::unordered_set<uint32_t> active,suspended;
   if(useCombat){
    for(int i=0;i<world.intentCount;++i){const auto&intent=world.intents[i];const Actor* a=actor(intent.id);if(!intent.id||intent.mode>MagnetronMove||intent.cell%1000<=0||intent.cell%1000>=512||intent.cell/1000<=0||intent.cell/1000>=512)continue;bool mag=intent.mode==MagnetronMove;
-    if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(intent.global?2u:1u)))||!a||!positionValid(*a)||!(a->flags&Own)||a->manualVersion!=intent.token||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a)))continue;
+    const bool global=(intent.global&IntentGlobal)!=0;
+    if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(global?2u:1u))))continue;
+    if(a&&(!(a->flags&Own)||a->manualVersion!=intent.token))continue;
+    if((intent.global&IntentSuspended)||!a||!positionValid(*a)||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a))){
+     // The Runtime intent is still authoritative. Preserve its existing
+     // calculation state, but never generate an order from missing data.
+     // Removal of the intent, a new token or changed mode still retires it.
+     auto previous=advanced_.find(intent.id);
+     if(global&&previous!=advanced_.end()){
+      const auto&t=previous->second;
+      if(t.token==intent.token&&t.cell==intent.cell&&t.mode==intent.mode&&t.global)suspended.insert(intent.id);
+     }
+     continue;
+    }
     active.insert(intent.id);auto&task=advanced_[intent.id];
-    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=bool(intent.global)){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=intent.global!=0;task.progress.begin(a->x,a->y,world.frame);}
-    if(intent.global&&mag)task.progress.hold=true;
+    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=global){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=global;task.progress.begin(a->x,a->y,world.frame);}
+    if(global&&mag)task.progress.hold=true;
     task.observedStart=a->rearmStart;task.observedX=a->x;task.observedY=a->y;
     if(mag&&task.pendingShot){const Actor* t=actor(task.target);
      const auto attachment=magnetcycle::attachment(task.target,a->liftTarget,t&&(t->flags&Manipulated));
@@ -243,11 +256,20 @@ public:
      }else{
       attackMadeProgress(*a,task,world.frame);
       int64_t tx=t?int64_t(a->x)-t->x:0,ty=t?int64_t(a->y)-t->y:0;
-      bool reachable=t&&(t->flags&Enemy)&&magneticAcquisition(*a,*t,tx*tx+ty*ty,rangePadding);
-      const bool stalledRange=reachable&&!canTarget(*a,*t,tx*tx+ty*ty,true)&&world.frame-task.attackProgress>=24;
+      const bool reachable=t&&(t->flags&Enemy)&&magneticAcquisition(*a,*t,tx*tx+ty*ty,rangePadding);
+      const bool inRange=reachable&&canTarget(*a,*t,tx*tx+ty*ty,true);
+      const bool sameTarget=a->target==task.target;
+      // A matching Attack can wait through the previous shot's rearm. The
+      // stalled-shot budget starts after that observed cooldown, not at send.
+      if(inRange&&sameTarget&&(a->mission==1||a->queued==1)&&
+         a->rearmStart>=0&&a->rearmStart<=world.frame&&cooldown(*a,world.frame)>0)
+       task.attackProgress=world.frame;
+      const bool targetUnobserved=!t&&sameTarget;
+      const bool stalledRange=reachable&&!inRange&&world.frame-task.attackProgress>=24;
       if(stalledRange){task.pendingShot=false;}
-      else if(!reachable||magnetcycle::shotStalled(world.frame,task.attackProgress,std::clamp(pathTimeout,45,900))||
-         (a->target!=task.target&&world.frame-task.sent>=12)){
+      else if((!reachable&&!targetUnobserved)||
+         magnetcycle::shotStalled(world.frame,task.attackProgress,std::clamp(pathTimeout,45,900))||
+         (!sameTarget&&world.frame-task.sent>=12)){
        ++magnetUnverified;task.pendingShot=false;task.retryShot=true;task.urgent=true;
       }
      }
@@ -332,7 +354,7 @@ public:
     if(task.progress.hold&&!task.stopped&&sent<MaxOrders&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
    }
   }
-  for(auto i=advanced_.begin();i!=advanced_.end();)if(!active.count(i->first))i=advanced_.erase(i);else ++i;
+  for(auto i=advanced_.begin();i!=advanced_.end();)if(!active.count(i->first)&&!suspended.count(i->first))i=advanced_.erase(i);else ++i;
   if(!useOre)return finishBatch(std::move(combat));
   for(auto i=ore_.begin();i!=ore_.end();){const Actor*a=actor(i->id),*refinery=actor(i->refinery);
    // A disappearing/invalid miner is NOT evidence that it unloaded.

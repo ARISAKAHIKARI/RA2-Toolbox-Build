@@ -2,20 +2,33 @@
 #include "../../shared/source/native_viewport_projection.h"
 // Host capture uses polling. Optional suppression lives only in the common Runtime message boundary.
 #include "control_mode_policy.h"
-static void servicePointer(){
+#include "activation_diagnostic.h"
+#include <optional>
+static void servicePointer(std::optional<external::display::State>* display=nullptr){
  static pointerinput::Intent leftCapture{};static bool leftCaptured=false;static uint32_t pointerCaptureGeneration=0;
  static pointerinput::KeyOnlyEdges keyOnly;
  static pointerinput::Intent normalChildStart{},pendingChild{};static bool normalChildArmed=false,childPending=false;static uint32_t normalChildGeneration=0,pendingChildGeneration=0;
  static uint32_t childTSerial=0,childTEpoch=0;static DWORD childTAt=0,childTLast=0;static bool childTReady=false,childTPending=false,childTGlobal=false,childTFirst=false;
+ static uint32_t readyPid=0,readyMatch=0,readyRevision=0;static DWORD readyAt=0;
  const DWORD capturedNow=GetTickCount();
  nativeviewportprojection::Transform viewport{};
- const bool eligible=enabled&&shared&&readonly::commands(shared)&&!shared->viewZoomBusy&&
-  foregroundGame()&&commandFresh(capturedNow)&&!incoming.chat;
+ const bool localEligible=enabled&&shared&&!shared->stop&&readonly::commands(shared)&&!shared->viewZoomBusy&&
+  foregroundGame()&&!incoming.chat;
+ const bool eligible=localEligible&&commandFresh(capturedNow);
+ // Let an existing capture keep its input serial during one transient
+ // read gap. The polling context and the intent still expire at 150 ms.
+ if(localEligible&&activation::observationDeferred(incoming.commandStatus)&&
+    readyPid==pid&&readyMatch&&readyMatch==commandMatch()&&readyRevision==settingsRevision&&DWORD(capturedNow-readyAt)<=150)return;
  const bool viewportStable=eligible&&nativeviewhost::sampleTransform(shared,viewport);
  // Never ask the target process for display facts when local admission
  // already excludes pointer input. Keep every actual input's live checks.
- const bool inputReady=viewportStable&&!formationInputOwns()&&!runtimeMiddleOwnsNow()&&
-  external::display::inspectLive([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);}).visible();
+ bool inputReady=false;
+ if(viewportStable&&!formationInputOwns()&&!runtimeMiddleOwnsNow()){
+  const auto state=external::display::inspectLive([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);});
+  if(display)*display=state;
+  inputReady=state.visible();
+ }
+ if(inputReady){readyPid=pid;readyMatch=commandMatch();readyRevision=settingsRevision;readyAt=capturedNow;}
  gameinput::setPointerContext(hook,commandMatch(),inputReady,viewport.generation);
  if(pointerMatches.active()&&(!inputReady||!extra.allHotkeys||pointerMatches.revision!=settingsRevision||
     pointerMatches.capture.match!=commandMatch()||pointerMatches.capture.inputSerial!=gameinput::pointerCancelSerial(hook)))pointerMatches.clear();
@@ -172,7 +185,15 @@ static void servicePointer(){
  bool selectionNeeded=false;for(int route=0;route<routeCount;++route)if(routes[route].operation!=pointerinput::Sell&&routes[route].operation!=pointerinput::PlayerSelect&&routes[route].operation!=pointerinput::ChildPick&&routes[route].operation!=pointerinput::ChildOrder&&routes[route].operation!=pointerinput::ChildBox)selectionNeeded=true;
  if(selectionNeeded&&e.operation==6&&(!leftCaptured||leftCapture.match!=in.match||leftCapture.inputSerial!=in.inputSerial)){submitChild();return;}
  if(selectionNeeded&&e.operation==6&&leftCaptured&&in.operation==pointerinput::FollowNative&&(std::abs(int64_t(in.x)-leftCapture.x)>5||std::abs(int64_t(in.y)-leftCapture.y)>5)){leftCaptured=false;submitChild();return;}
- if(selectionNeeded&&e.operation==6&&leftCaptured&&leftCapture.match==in.match&&leftCapture.inputSerial==in.inputSerial){in.count=leftCapture.count;memcpy(in.sources,leftCapture.sources,size_t(in.count)*sizeof(in.sources[0]));}
+ if(selectionNeeded&&e.operation==6&&leftCaptured&&leftCapture.match==in.match&&leftCapture.inputSerial==in.inputSerial){
+  in.count=leftCapture.count;memcpy(in.sources,leftCapture.sources,size_t(in.count)*sizeof(in.sources[0]));
+  if(normalChild&&childPending&&pendingChild.operation==pointerinput::ChildBox&&
+     pendingChild.bindings==pointerinput::ChildNativeClick&&pendingChild.tick==in.tick&&leftCapture.house==in.house&&
+     nativeviewportprojection::contains(viewport.physical,normalChildStart.x,normalChildStart.y)){
+   pendingChild.count=in.count;
+   memcpy(pendingChild.sources,in.sources,size_t(in.count)*sizeof(in.sources[0]));
+  }
+ }
  else if(selectionNeeded){
   if(!read(0xA8ECB8+16,&count,4)||count<0||count>pointerinput::MaxSources||!read(0xA8ECB8+4,&items,4))return;
   for(int i=0;i<count;++i){auto&src=in.sources[in.count];uint32_t owner=0;

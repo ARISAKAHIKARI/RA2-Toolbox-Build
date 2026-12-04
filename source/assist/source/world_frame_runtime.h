@@ -85,7 +85,7 @@ static std::array<uint64_t,8192>runtimeDemandBits{},worldFrameRequestBits{};
 static std::vector<uint32_t>runtimeWorldDemands;
 static bool runtimeDemandOverflow=false,runtimeDemandBufferPrepared=false,worldFrameRequestBufferPrepared=false;
 static worldframe::MissingReads runtimeMissingSpans;
-static bool syncCoverageMissing=false;
+static bool syncCoverageMissing=false,runtimeCoveragePending=false;
 static uint32_t runtimeAreaRevision=0;
 static uint32_t lastRecoverySubmitAt=0;
 static bool worldFrameReady=false;
@@ -100,6 +100,7 @@ static uint32_t failedCaptureAt=0,captureRetryDelay=0;
 static uint64_t worldProducerGeneration=0;
 static void rememberMissingWorldSpan(uint32_t at,size_t n){
  if(sampleWorldSource)runtimeMissingSpans.remember(at,n,sampleScopeTick);
+ if(sampleWorldSource==&worldFrame&&worldframe::range(at,n))runtimeCoveragePending=true;
  // A missing part of the sealed read set can justify a same-frame capture.
  // Bytes already attempted by the producer stay on the paced recovery path.
  if(!syncCoverageMissing&&sampleWorldSource==&worldFrame&&!runtimeDemandOverflow&&
@@ -262,7 +263,7 @@ static void publishSamplingWorkerDiagnostics(uint32_t now){
 }
 #endif
 static void retireWorldFrame(){runtimeDirectActions=false;worldFrameCatalogueProbeAt=0;worldFrameCommandWorker.invalidate();commandRequestGate.reset();worldFrameCommandRoster.invalidate();worldFrameCandidateRoster.invalidate();worldFrameCandidateAvailable=false;worldFrameShadow.invalidate();worldFrameCapturedDemand=0;worldFrameCapturedRevision=0;worldFramePublication.invalidate();worldFrameBoundaryOnly=false;if(worldProducerGeneration&&++worldProducerGeneration==0)++worldProducerGeneration;worldFrameReady=false;haveCaptureAttempt=false;captureRetryDelay=0;worldFrameServer.retire();runtimeWorldDemands.clear();runtimeDemandLeases.clear();worldFrameCaptureRequests.clear();runtimeDemandBits.fill(0);worldFrameRequestBits.fill(0);runtimeDemandOverflow=false;
-runtimeMissingSpans.clear();syncCoverageMissing=false;runtimeAreaRevision=0;lastRecoverySubmitAt=0;
+runtimeMissingSpans.clear();syncCoverageMissing=runtimeCoveragePending=false;runtimeAreaRevision=0;lastRecoverySubmitAt=0;
 }
 static worldframe::Key samplingKey(const worldlife::Sample&world,uint32_t house){
  worldframe::Key key{GetCurrentProcessId(),sh?sh->owner:0,match,0,GetTickCount(),0,world.scenario,world.cells,house,uint32_t(world.count),world.frame,world.session};
@@ -379,7 +380,7 @@ template<class Live>static bool captureWorldFrame(Live live,const worldlife::Sam
     worldFrame.key.serial=key.serial;
     worldFrame.key.demand=uint32_t(requestRevision>>32)&~worldframe::PublicationKeyFlags;
     lastCaptureAttempt=key;haveCaptureAttempt=true;captureRetryDelay=0;
-    runtimeWorldDemands.clear();runtimeDemandBits.fill(0);
+    runtimeWorldDemands.clear();runtimeDemandBits.fill(0);runtimeCoveragePending=false;
     if(!++runtimeDemandRevision)++runtimeDemandRevision;
     worldFrameCapturedDemand=graphDemand;
     worldFrameCapturedRevision=(requestRevision&0xffffffff00000000ull)|runtimeDemandRevision;
@@ -610,7 +611,7 @@ template<class Live>static bool captureWorldFrame(Live live,const worldlife::Sam
  queueRecovery();
  runtimeWorldDemands.clear();runtimeDemandBits.fill(0);
  worldFrameCapturedDemand=graphDemand;
- syncCoverageMissing=false;
+ syncCoverageMissing=runtimeCoveragePending=false;
  worldFrameBoundaryOnly=false;
  worldFrameReady=true;worldFramePublication.publish(worldFrame,worldFrameServer);
  if(sh){InterlockedIncrement(&sh->worldSampleSeq);sh->worldSampleFrame=key.frame;sh->worldSamplePages=uint32_t(worldFrame.pages.size());sh->worldSampleReads=worldFrame.counters.calls;sh->worldSampleBytes=worldFrame.counters.bytes;sh->worldSampleRosters=worldFrame.counters.rosterCaptures;sh->worldSampleSerial=key.serial;MemoryBarrier();InterlockedIncrement(&sh->worldSampleSeq);}

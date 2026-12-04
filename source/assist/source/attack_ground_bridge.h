@@ -11,10 +11,12 @@ static void finish(int result){
 }
 }
 static void resetOwnGround(){ownground::finish(-7);}
-static bool ownGroundEligible(uint32_t p,uint32_t house){
+static bool groundOrderEligible(uint32_t p){
  const int k=kind(p);
- return worldObjects.contains(p)&&own(p,house)&&live(p)&&(k==1||k==2)&&
-  !get<uint32_t>(p+0x11C)&&!get<uint32_t>(p+0x2B0)&&!get<bool>(p+0x1C8);
+ return (k==1||k==2)&&!get<uint32_t>(p+0x11C)&&!get<uint32_t>(p+0x2B0)&&!get<bool>(p+0x1C8);
+}
+static bool ownGroundEligible(uint32_t p,uint32_t house){
+ return worldObjects.contains(p)&&own(p,house)&&groundOrderEligible(p);
 }
 static void ownGroundTick(uint32_t house,int frame,DWORD now,bool rosterReady=true){
  auto&j=ownground::job;if(!j.pending)return;

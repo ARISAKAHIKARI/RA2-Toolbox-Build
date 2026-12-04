@@ -23,6 +23,9 @@ def main():
     if not a.portable and not a.zig:p.error('--zig is required unless --portable is selected')
     a.out=a.out.resolve();a.out.mkdir(parents=True,exist_ok=True)
     production=a.pointer_source.read_text(encoding='utf-8');extracted=function(production,'static bool pointerLocation(')
+    if 'static void expireDeferredPointer(' in production:
+        extracted='\n'.join((extracted, '#define RA2_POINTER_EXPIRY_FIXTURE',
+            function(production,'static bool pointerBatchContinuation('),function(production,'static void expireDeferredPointer(')))
     (a.out/'pointer_location_extract.h').write_text(extracted+'\n',encoding='utf-8')
     paths=[a.pointer_source,SRC/'native_viewport_query.h',SRC/'protocol.h',SRC.parents[1]/'shared/source/native_viewport_projection.h',HERE/'pointer_location_projection.cpp',Path(__file__).resolve()]
     hashes={str(path.resolve()):hashlib.sha256(path.read_bytes()).hexdigest()for path in paths}

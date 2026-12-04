@@ -27,7 +27,7 @@ public:
  unsigned size()const{return unsigned(entries_.size());}
  unsigned remaining()const{return Capacity-size();}
  bool hasMode(int mode)const{return validMode(mode)&&counts_[mode]!=0;}
- bool hasInfinite()const{return hasMode(Infinite)||hasMode(Drop)||hasMode(Combined);}
+ bool hasInfinite()const{return hasMode(Infinite)||hasMode(Combined);}
  bool hasDrop()const{return hasMode(Drop)||hasMode(Combined);}
  Entry& at(unsigned i){return entries_[i];}
  const Entry& at(unsigned i)const{return entries_[i];}
@@ -47,15 +47,31 @@ public:
  template<class Valid>void prune(Valid valid){for(unsigned i=0;i<size();)if(!valid(entries_[i]))eraseAt(i);else ++i;}
  void clear(){entries_.clear();indices_.clear();for(auto&count:counts_)count=0;}
 };
+// First acquisition requires no target/beam/Guard receipt. A passive
+// mission (including residual destination/target fields) can begin scanning;
+// an active manual move, native route or a newer input cannot be overridden.
+inline bool panelAttackMayExecute(int mission,int queued,bool manualWait,bool started){
+ const auto passive=[](int m){return m==-1||m==0||m==5||m==11||m==13||m==23;};
+ if(manualWait)return passive(mission)&&passive(queued);
+ const auto allowed=[&](int m){return passive(m)||m==1||(started&&m==2);};
+ return allowed(mission)&&allowed(queued);
+}
 inline bool stanceIdle(int mission,int queued,bool target,bool destination){
  return !target&&!destination&&(queued==-1||queued==mission)&&
   (mission==0||mission==5||mission==11||mission==13||mission==23);
 }
-inline bool stanceNativeAttack(int mission,int queued,bool transitioning){
+// Persistent authority, not the one-shot panel transition, permits
+// adopting an already executing native Attack after manual ownership ends.
+inline bool stanceNativeAttack(int mission,int queued,bool persistentAuthority){
  if(mission==5||mission==11)return queued==-1||queued==mission||queued==1;
- return transitioning&&mission==1&&(queued==-1||queued==1);
+ return persistentAuthority&&mission==1&&(queued==-1||queued==1);
 }
-inline bool infiniteEnabled(int mode,bool global){return mode==Mixed?global:mode==Infinite||mode==Drop||mode==Combined;}
+// A Drop preference authorizes hazard release only, never infinite rotation.
+// Inherited settings use the same Drop precedence as the panel display.
+inline bool pureDropMode(int mode,bool globalDrop){return mode==Drop||(mode==Mixed&&globalDrop);}
+inline bool infiniteEnabled(int mode,bool global,bool globalDrop=false){
+ return mode==Mixed?global&&!globalDrop:mode==Infinite||mode==Combined;
+}
 // Combined uses automatic rotation for tracked toolbox attacks and patrol;
 // native one-shot attacks retain hazard-drop behaviour.
 inline bool dropEnabled(int mode,bool global,bool automatic=false){return mode==Mixed?global:mode==Drop||(mode==Combined&&!automatic);}

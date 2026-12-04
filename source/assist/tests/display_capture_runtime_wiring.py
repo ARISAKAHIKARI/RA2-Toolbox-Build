@@ -56,7 +56,7 @@ idle=bridge.split("const bool idleWithoutGraph=",1)[1].split(";",1)[0]
 # Between catalogue deadlines the catalogue implementation is irrelevant.
 # A due graph refresh, pending tasks and any actual page demand still exclude idle.
 assert "nativeCatalogue" not in idle
-for condition in ("noCommandWork", "sh->externalDisplay", "!graphCatalogueDue", "worldDemand==uint32_t(worldframe::Base)", "!hostDemand", "runtimeWorldDemands.empty()", "!runtimeDemandOverflow"):
+for condition in ("noCommandWork", "sh->externalDisplay", "!graphCatalogueDue", "worldDemand==uint32_t(worldframe::Base)", "!hostDemand", "!localPageDemand"):
     assert condition in idle
 # A physical gesture can admit sampling before the next scheduled pulse.
 capture_reasons=bridge.split("else if(!idleWithoutGraph&&(",1)[1].split(")){",1)[0].split("||")
@@ -66,6 +66,10 @@ assert all(reason in capture_reasons for reason in (
 ))
 assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);" in bridge
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
+intent_dispatch=bridge.split("FEATURE_MEASURE(Superweapon, superweaponGrantTick(house,frame,now));",1)[1].split("FEATURE_MEASURE(NativePlacement, nativePlacementTick(now));",1)[0]
+deferred=intent_dispatch.split("if(!deferIndexedWork)FEATURE_MEASURE(Input, consumeSubmittedIntents(house,frame,now));\n else{",1)[1]
+assert "selectionCommand(house,now,false)" in deferred and "expireDeferredPointer(frame,now)" in deferred
+assert "reservedSidebarTick(house,now)" in deferred
 direct_admission=bridge.split("const uint32_t directGraphBlockers=",1)[1].split(";",1)[0]
 policy=(root/"world_capture_admission.h").read_text(encoding="utf-8")
 assert "const bool directRuntime=directGraphBlockers==0;" in bridge
@@ -90,7 +94,19 @@ assert all(job in no_command_work for job in ("!inputEdgeWork","!loadCalculation
 assert "commandsampling::directInput(sh->command)" in bridge and "commandsampling::directInput(c)" in bridge
 assert "graphBlock(graphCatalogueDue,capturepolicy::DueCatalogue)" in direct_admission
 assert "hostDemand!=uint32_t(worldframe::Base|worldframe::HostDisplayOnly)" in direct_admission
-assert "!hostDemand&&(!runtimeWorldDemands.empty()||runtimeDemandOverflow)" in direct_admission
+assert "const bool localPageDemand=runtimeCoveragePending||runtimeDemandOverflow;" in bridge
+assert "!hostDemand&&localPageDemand" in direct_admission
+assert "pointerNeedsGraph(sh->flags,sh->pointer)" in direct_admission
+assert "capturepolicy::mailboxDue(worldSample.frame,lastMailboxFrame,elapsed,mailboxes,lastMailboxes)" in bridge
+# Failed observations hold their prior jobs/publication and deny execution.
+# Complete lifecycle transitions still use the old retirement route.
+tick=bridge.split("static void tick(){",1)[1]
+for gate in ("WorldUnknown","AuthorityUnknown","DisplayUnknown"):
+    branch=next(line for line in tick.splitlines() if f"activation::{gate});return;" in line)
+    assert "deferObservation(now," in branch and "retireWorldFrame" not in branch
+deferred=bridge.split("static void deferObservation(",1)[1].split("static bool controllerExited",1)[0]
+assert "snap.commandStatus=reason;" in deferred and "publishSnapshot(now)" in deferred
+assert not any(call in deferred for call in ("resetChildControl(","pointerTick(","retireWorldFrame(","captureWorldFrame("))
 assert "if(graphCatalogueDue)worldDemand|=worldframe::TypeCatalogue;" in bridge
 isolated=bridge.split("if(nativeCatalogue&&catalogueDue){",1)[1].split("uint32_t worldDemand=",1)[0]
 assert "worldFramePublication.takeCatalogue(catalogueKey,catalogue)" in isolated

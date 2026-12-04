@@ -59,12 +59,12 @@ note(L"同时执行多项功能时，同一单位后收到的命令可能替代�
 
 heading(1,901,L"键鼠组合操作",L"按住配置键并点击目标；配置键留空时仅用鼠标。每项鼠标键可独立设置。");
 columnHeading(L"功能开关",20,210);columnHeading(L"按住键 / 自定义组合",240,258);columnHeading(L"鼠标键",510,115);next();
-hookChecks[0]=toggle(458,L"高级移动攻击",hookAdvanced,20,455);button(9606,L"展开设置",500,125);next();
+hookChecks[0]=toggle(458,featuretypes::AdvancedAttackTitle,hookAdvanced,20,455);button(9606,L"展开设置",500,125);next();
 activeFoldGroup=9606;
-label(L"按住键 / 鼠标键",20,210);advancedKeyEdit=key(450,advancedKey,240,258,true);mouse(pointerinput::MouseAdvanced);next();
-number(787,L"高级移动攻击检测频率 / 次每秒",advancedScanHz,L"1–60 · 默认 10");
-number(818,L"高级移动攻击额外索敌距离 / 格",advancedRangeCells,L"0–30 · 默认 2");
-label(L"高级移动攻击目标优先级",20,260);choices(combo(802),{L"单位价值优先",L"弹头伤害比例优先"},advancedTargetPriority);next();
+label(L"高级移动攻击快捷键",20,210);advancedKeyEdit=key(450,advancedKey,240,258,true);mouse(pointerinput::MouseAdvanced);next();
+number(787,L"索敌频率 / 次每秒",advancedScanHz,L"1–60 · 默认 10");
+number(818,L"额外索敌距离 / 格",advancedRangeCells,L"0–30 · 默认 2");
+label(L"目标优先级",20,260);choices(combo(802),{L"单位价值优先",L"弹头伤害比例优先"},advancedTargetPriority);next();
 note(L"索敌范围为单位射程加额外距离；忽略伤害比例不超过 2% 的目标。",44);
 activeFoldGroup=0;
 magnetronCheck=toggle(477,L"磁电轮换攻击",magnetronMode,20,210);magnetronKeyEdit=key(478,magnetronKey,240,258,true);mouse(pointerinput::MouseMagnetron);next();

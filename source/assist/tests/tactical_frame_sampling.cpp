@@ -1,6 +1,7 @@
 // Actual tactical collector functions are extracted by tactical_frame_sampling.py.
 // Memory/native seams are synthetic; no original game or Windows is executed.
 #include "protocol.h"
+#include "command_sampling.h"
 #include "unit_mode_policy.h"
 #include "event_delivery.h"
 #include "global_vehicle_scan_policy.h"
@@ -143,16 +144,17 @@ static bool antiTheftBuilding(uint32_t,bool=false){return false;}static bool ant
 struct NativeOrder {
  uint32_t id=0,cell=0,token=0,mode=0;bool global=false;uint32_t p=0;
  uint32_t nearest=0;int gx=0,gy=0;nativeorders::Progress progress;bool attacking=false;
+ bool panelAttack=false,panelStarted=false,panelSuspended=false;
 };
 static NativeOrder nativeOrders[128];static int nativeCount=0;
 static ObjectIndex advancedObjects,globalMagnetronPauseIndex;
+static int globalMagnetronPauseOverflow=-1;
 static int orderIndex(uint32_t p){for(int n=0;n<nativeCount;++n)if(nativeOrders[n].p==p)return n;return -1;}
 static bool effectiveGlobalMagnetron(uint32_t){return sh->magnetronGlobal!=0;}
 static int unitMagnetronMode(uint32_t){return unitmodes::Mixed;}
 static void magnetronTrace(uint32_t,uint8_t,unsigned=0,uint32_t=0){}
 static bool nativeMagnetronPendingFor(uint32_t){return false;}
 static bool nativeRetainedAttackMove(uint32_t p){return get<int>(p+0x5C4)==29;}
-static bool nativePlannedPath(uint32_t p){return get<uint32_t>(p+0x514)>=0x10000;}
 static int dodgeCount=0,missileHoldCount=0,dodgeCancelled=0,dodgeObserved=0;
 static taskarbiter::LeaseArbiter<64> actorLeaseArbiter;
 static oreconfig::Config oreConfig{};static long oreConfigRevision=0;
@@ -261,6 +263,8 @@ static bool commandRosterReady(){
         worldFrameCommandRoster.global==bool(sh&&sh->magnetronGlobal);
 }
 static void minerDefenseReindexManual(ManualVersions&){}
+static commandsampling::SelectionReceipt selectionReceipt;
+static bool enhancementChangedCatalogue=false;
 #include "tactical_frame_production.h"
 static void cancelDodge(uint32_t id){for(int i=0;i<dodgeCount;++i)if(dodgeJobs[i].id==id){dodgeJobs[i]=dodgeJobs[--dodgeCount];++dodgeCancelled;return;}}
 static void recordReceipt(const gateway::Receipt&){++dodgeObserved;}
@@ -366,6 +370,7 @@ static void testCooperative(){
 }
 static void testDelayedAircraftPlan(){
  reset();sh->computeApplied=0;cooperativeCaptures={};cooperativePlanSeen=cooperativeAt=0;cooperativeCandidateAt=0;cooperativeSubmitted=0;
+ snap.session=0;set<int>(0xA8B238,snap.session);
  uint32_t type=makeType(),target=object(type,2,30,0x30000);
  cooperative::CapturedIdentities identities;
  identities.stamp={1,match,clockNow,snap.frame};identities.house=lastHouse;
@@ -397,10 +402,23 @@ static void testDelayedAircraftPlan(){
  check(cooperativeSubmitted==6&&sh->cooperativeAcceptedBits[0]==111&&sh->cooperativeProcessed==7&&
        sh->cooperativeAccepted==6&&sh->cooperativeRejected==1&&sh->cooperativeAck==1,
        "next complete game observation must drain remaining actors once without replaying prefix");
- sh->cooperativePlan=2;sh->cooperativeMode=cooperative::Enter;
+ sh->cooperativePlan=2;
  ++snap.frame;set<int>(0xA8ED84,snap.frame);
  serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start+12000);
- check(sh->cooperativeAck==1,"capacity-dependent boarding used an aircraft-only candidate");
+ check(sh->cooperativeAck==1&&sh->cooperativeAccepted==4,"second plan must have a committed prefix");
+ candidateReadyForCooperative=false;
+ const int submitted=cooperativeSubmitted;
+ serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start+13000);
+ check(sh->cooperativeAck==1&&sh->cooperativeAccepted==4,"missing candidate alone must keep the live plan pending");
+ ++sh->pointer.request;
+ serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start+13000);
+ check(sh->cooperativeAck==2&&sh->cooperativeResult==-4&&sh->cooperativeAccepted==4&&sh->cooperativeRejected==3&&
+       cooperativeSubmitted==submitted,"superseded plan must release its mailbox without a candidate or replaying the accepted prefix");
+ sh->pointer.request=sh->pointer.ack=0;
+ sh->cooperativePlan=3;sh->cooperativeRequest.mode=sh->cooperativeMode=cooperative::Enter;sh->flags=AdvancedEnter;
+ candidateReadyForCooperative=true;
+ serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start+16000);
+ check(sh->cooperativeAck==2&&cooperativeSubmitted==submitted,"capacity-dependent boarding used an aircraft-only candidate");
  candidateReadyForCooperative=false;
  std::puts("PASS delayed aircraft admission uses frozen identity; UNKNOWN retains suffix, later 4ms pass accepts once");
 }
@@ -920,15 +938,25 @@ static void testOrdinaryStanceAdmission(){
  panelStanceTick(lastHouse,snap.frame);
  check(nativeCount==1&&nativeOrders[0].global&&nativeOrders[0].mode==planner::OrdinaryMove&&stanceMissions.empty(),
        "native Guard acquired before ordinary stance admission");
+ check(panelAttackIntentFlags(nativeOrders[0],lastHouse)==planner::IntentGlobal,
+       "the first native Guard target should enter the active planner");
  nativeCount=0;advancedObjects.clear();manualVersions.change(20,actor,false);
  panelStanceTick(lastHouse,snap.frame);
  clockNow+=600;panelStanceTick(lastHouse,snap.frame+1);
- check(!nativeCount&&stance.manualWait&&stanceMissions.empty(),"manual Attack must survive grace expiry");
+ check(nativeCount==1&&stance.manualWait&&stanceMissions.empty()&&
+       (panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended),
+       "manual Attack must retain ownership after the grace period");
  set<int>(actor+0xB4,-1);set<uint32_t>(actor+0x2B4,0);
  set<int>(actor+0x5C4,29);panelStanceTick(lastHouse,snap.frame+2);
- check(!nativeCount&&stanceMissions.empty(),"retained route owns the unit as it becomes idle");
+ check(nativeCount==1&&stanceMissions.empty()&&
+       (panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended),
+       "retained route owns the unit as it becomes idle");
+ const uint32_t emptyToken=alloc();
+ set<uint32_t>(actor+0x514,emptyToken);set<uint32_t>(emptyToken,actor);
+ set<int>(emptyToken+0x8C,-1);set<int>(emptyToken+0x90,-1);set<int>(emptyToken+0x94,-1);
  set<int>(actor+0x5C4,-1);panelStanceTick(lastHouse,snap.frame+3);
- check(nativeCount==1&&nativeOrders[0].token==manualVersions.get(20)&&!stance.manualWait,
+ check(nativeCount==1&&nativeOrders[0].token==manualVersions.get(20)&&
+       panelAttackIntentFlags(nativeOrders[0],lastHouse)==planner::IntentGlobal&&!stance.manualWait,
        "ordinary Attack stance must resume with the new manual revision");
  nativeCount=0;advancedObjects.clear();
  const std::pair<int,int> passiveModes[]={{unitmodes::GuardStance,5},{unitmodes::AreaGuardStance,11},{unitmodes::HarmlessStance,23}};
@@ -995,10 +1023,17 @@ static void testLeasesNeedCompleteIdentityNotSecondLiveRead(){
  // readWorldByID may nevertheless fail between the producer and sweep.
  missingPage=p&~4095u;denyLivePage=true;
  check(!worldByID(20),"fixture did not reproduce double live UID failure");
+ check(persistentCombatIdentity(p,20,lastHouse),"failed live UID read erased the persistent stance");
  const unsigned attempted=liveReads;
  sweepActiveLeases(snap.frame);
  check(actorLeaseArbiter.find(20)>=0&&liveReads==attempted,"secondary UID failure released valid automatic lease or read live again");
  denyLivePage=false;missingPage=0;
+ set<uint32_t>(p+0x10,22);
+ check(!persistentCombatIdentity(p,20,lastHouse),"verified UID replacement retained the stance");
+ set<uint32_t>(p+0x10,20);
+ set<bool>(p+0x81,true);
+ check(persistentCombatIdentity(p,20,lastHouse),"temporary limbo erased the stance");
+ set<bool>(p+0x81,false);
  manualVersions.change(20,p,false);sweepActiveLeases(snap.frame);
  check(actorLeaseArbiter.find(20)<0,"explicit manual revision must still release lease");
  manualVersions.clear();check(actorLeaseArbiter.record(match,snap.frame,20,p,0,taskarbiter::Owner::Dodge,79),"cannot seed replacement lease");
@@ -1348,6 +1383,38 @@ static void testDefenseIndex(){
  --planningWorld.frame;check(!minerDefenseIndexRefineries()&&minerDefenseLinkedRefinery.at(20)==30,"defense mixed prior planning world with a new frame");
  std::puts("PASS harvester-defense shared refinery/radio index, missing retention and frame identity");
 }
+static void testCommandAdmission(){
+ using namespace commandsampling;
+ reset();worldFrameCommandWorker.active=false;runtimeDirectActions=worldFrameBoundaryOnly=true;
+ const uint32_t actor=object(makeType(),2,71,lastHouse,25600,25600);
+ vectorAt(0xA8EC78,0x800000,{actor});vectorAt(0xA8ECB8,0x820000,{actor});
+ SelectionMember members[SelectionReceipt::Capacity]{};
+ const auto token=selectionReceipt.capture(members,readSelectionReceipt(members));
+ check(token&&!commandRosterReady(),"selected receipt should not require a world index");
+ sh->requestMatch=match;sh->requestTick=clockNow;sh->requestToken=token;
+ int count=0,receipt=0;Sample sample=Sample::Exact;
+ auto admit=[&](int cmd){sample=Sample::Exact;count=receipt=0;return admitCommand(cmd,0,clockNow,sample,members,count,receipt);};
+ check(admit(SmartUnload)==CommandAwaitingSample&&sample==Sample::Missing&&receipt==int(token),"missing direct roster must release the command mailbox with the original receipt");
+ check(admit(AutoBoard)==1&&sample==Sample::Missing&&admit(Repair)==1,"unrelated intake may proceed without a current roster");
+ check(admit(OpenTech)==0,"late graph command must wait for graph demand");
+ clockNow+=3501;check(admit(OpenTech)==-7&&admit(SmartUnload)==-7,"expired requests must finish even when evidence is missing");
+ sh->requestTick=clockNow;
+ check(refreshWorldIndex(snap.frame)&&commandRosterReady(),"current roster recovery");
+ missingPage=0x820000;denyLivePage=true;
+ check(admit(SetPanelStance)==CommandAwaitingSample&&receipt==int(token),"failed selection reread must retain its receipt for the retry");
+ denyLivePage=false;
+ check(admit(SetPanelStance)==1&&count==1&&panelCohortResult(lastHouse,members,count)==1,"same receipt should pass after the reread recovers");
+ missingPage=actor;denyLivePage=true;
+ check(panelCohortResult(lastHouse,members,count)==CommandAwaitingSample,"unreadable panel actor must wait before changing any modes");
+ denyLivePage=false;set<uint32_t>(actor+0x21C,0x30000);
+ check(panelCohortResult(lastHouse,members,count)==CommandSelectionChanged,"verified owner change must still reject the cohort");
+ manualVersions.change(71);
+ check(admit(SetPanelStance)==CommandSelectionChanged,"manual revision change must still reject the retry");
+ clockNow+=PanelFreshMs+1;
+ check(admit(SetPanelStance)==-7,"panel expiry retains the original click deadline");
+ runtimeDirectActions=worldFrameBoundaryOnly=false;
+ std::puts("PASS command admission releases blocked mailboxes and preserves the original valid selection");
+}
 #ifndef TACTICAL_FRAME_NO_MAIN
-int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testPickupStartRecovery();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
+int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testPickupStartRecovery();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();testCommandAdmission();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
 #endif

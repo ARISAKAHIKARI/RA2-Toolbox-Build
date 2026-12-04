@@ -8,6 +8,8 @@
 using namespace assist;
 static Shared options;
 static Shared* sh=&options;
+static bool runtimeDirectActions=false;
+static int sampleReadDepth=0;
 static planner::Actor shooter,victim;
 static int nativeWeaponCalls,nativeAirCalls;
 static constexpr uint32_t Shooter=0x100000,Victim=0x200000,WeaponPointer=0x300000;
@@ -79,5 +81,10 @@ int main(){
  check(objectAirQuery(Victim,&air)==1&&air==0&&nativeAirCalls==1);
  check(combatWeaponQuery(Shooter,0x400000,&weapon,&slot,&close,&air)==0&&nativeWeaponCalls==1);
  check(objectAirQuery(0x400000,&air)==0&&nativeAirCalls==1);
+ check(combatWeaponQuery(Shooter,Victim,&weapon,&slot,&close,&air,true)==0&&nativeWeaponCalls==1);
+ runtimeDirectActions=true;sampleReadDepth=1;
+ check(combatWeaponQuery(Shooter,Victim,&weapon,&slot,&close,&air,true)==0&&nativeWeaponCalls==1);
+ sampleReadDepth=0;
+ check(combatWeaponQuery(Shooter,Victim,&weapon,&slot,&close,&air,true)==1&&nativeWeaponCalls==2);
  std::printf("combat query policy: %d checks passed\n",checks);
 }
