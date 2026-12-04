@@ -364,17 +364,19 @@ int main(int argc,char**argv){
  assert(*(DWORD*)nativetooltip::Slot==textAdapter&&*(DWORD*)nativetooltip::LayoutSlot==layoutAdapter&&tooltip(0)==unitName);
  // A working text slot does not prove that the whole tooltip is visible.
  *(DWORD*)nativetooltip::LayoutSlot=0x12345678;
- assert(!buildTime(true)&&cursorState.tooltipState==-1&&tooltipFailurePending);
+ assert(!buildTime(true)&&cursorState.tooltipState==-1&&tooltipRecovery.unavailable);
  *(DWORD*)nativetooltip::LayoutSlot=layoutAdapter;
- NativeTooltipMaintain(true);assert(cursorState.tooltipState==1&&!tooltipFailurePending);
+ NativeTooltipMaintain(true);assert(cursorState.tooltipState==1&&!tooltipRecovery.shouldRestore(GetTickCount()));
  assert(buildTime(false));
- // A sustained unrepairable layout failure falls back to stock cursor.
+ // Repeated layout failure falls back even with a brief repair in between.
  owner=OpenProcess(SYNCHRONIZE,FALSE,GetCurrentProcessId());assert(owner);
  ownerId=cursorState.owner=GetCurrentProcessId();cursorState.heartbeat=GetTickCount();
  cursorState.command=0;cursorState.menuSuspend=0;lastSampleAt=0;
  *(DWORD*)nativetooltip::LayoutSlot=0x12345678;
- NativeTooltipMaintain(true);assert(tooltipFailurePending);
- tooltipFailureAt=GetTickCount()-751;
+ NativeTooltipMaintain(true);assert(tooltipRecovery.unavailable);
+ const DWORD now=GetTickCount();tooltipRecovery.reset();
+ tooltipRecovery.observe(false,now-1200);tooltipRecovery.observe(true,now-700);
+ tooltipRecovery.observe(false,now-300);
  {gameentry::Scope scope(gameentry::Client::Cursor);assert(scope);tick();}
  assert(!held&&cursorState.state==-1&&cursorState.error==8&&LONG(mouseObject[3])==0);
  assert(*(DWORD*)nativetooltip::LayoutSlot==0x12345678);

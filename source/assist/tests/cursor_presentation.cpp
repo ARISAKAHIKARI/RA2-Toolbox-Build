@@ -1,4 +1,5 @@
 #include "../../cursor/source/cursor_presentation.h"
+#include "../../cursor/source/hide_watch.h"
 #include <cstring>
 #include <cwchar>
 #include <iostream>
@@ -44,6 +45,19 @@ int main(){
  {t.group();auto i=fullscreen();i.mode=CanvasFullscreen;i.clipValid=false;i.client={std::numeric_limits<int>::max()-100,0,std::numeric_limits<int>::max(),100};i.point={i.client.left,0};t.identity(i,resolve(i),"source rectangle overflow rejected");}
  {t.group();auto i=fullscreen();i.client=i.monitor={0,0,3840,2160};i.gameW=320;i.gameH=200;i.clip={0,0,320,200};i.point={160,100};t.identity(i,resolve(i),"canvas with different aspect ratio needs explicit choice");}
  {t.group();auto i=fullscreen();i.mode=CanvasFullscreen;i.client=i.monitor=i.clip={0,0,2560,1440};auto r=resolve(i);t.identity(i,r,"explicit same-size identity stays unmarked");t.expect(!std::wcscmp(r.route,L"explicit-canvas-identity"),"explicit identity has distinct route");}
+ {
+  t.group();hidewatch::TooltipRecovery recovery;
+  recovery.observe(false,100);recovery.observe(true,550);
+  t.expect(!recovery.shouldRestore(700),"brief repair keeps the cursor visible path");
+  recovery.observe(false,1000);recovery.observe(false,1200);
+  t.expect(!recovery.shouldRestore(1299),"short failures only use their actual unavailable time");
+  t.expect(recovery.shouldRestore(1300),"alternating tooltip failures eventually restore stock cursor");
+  recovery.observe(true,1301);recovery.observe(false,2051);
+  t.expect(!recovery.shouldRestore(2800),"stable recovery resets the earlier failures");
+  t.expect(recovery.shouldRestore(2801),"continuous failure still restores stock cursor");
+  recovery.reset();recovery.observe(false,UINT32_MAX-400);
+  t.expect(recovery.shouldRestore(349),"failure timer tolerates Windows tick wrap");
+ }
  std::cout<<"{\"scenarios\":"<<t.scenarios<<",\"checks\":"<<t.checks<<",\"failed\":"<<t.failed<<"}\n";
  return t.failed?1:0;
 }

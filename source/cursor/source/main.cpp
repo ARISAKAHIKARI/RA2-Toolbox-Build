@@ -977,7 +977,18 @@ static void draw(){
    log(L"Game ShowCursor detected; conditional HideCursor reapplied: +"+std::to_wstring(rehide-lastRehideSeen)+L", total="+std::to_wstring(rehide)+L", ref="+std::to_wstring(shared->observedRef));
    lastRehideSeen=rehide;
   }
-  if(shared->state==-1){LONG err=shared->error;const bool initialRetry=!hideConfirmed&&(err==1||err==2);const DWORD delay=initialRetry?deferHideRetry(GetTickCount(),pid):0;if(nativeGameRefresh&&!initialRetry)autoPaused=true;stop();status(err==8?L"原生 Tooltip 恢复失败，已回退原鼠标指针以保留原生提示。":L"HideCursor 未执行，错误码 "+std::to_wstring(err)+L"；没有强制绕过校验。"+(delay?L" 初始化重试退避 "+std::to_wstring(delay)+L" ms":L""));return;}if(shared->state==1&&!hideConfirmed){hideConfirmed=true;resetHideRetry();log(L"Hide bridge running on game GUI thread; frame sampled="+std::to_wstring(shared->sampledFrame));}if(hideConfirmed&&shared->state==0&&shared->command==0&&!nativeMenuHold&&!shared->menuSuspend){stop();status(L"HideCursor 已恢复或看门狗超时，已停止外部显示。");return;}}
+  if(shared->state==-1){
+   const LONG err=shared->error;
+   const bool initialRetry=!hideConfirmed&&(err==1||err==2);
+   const DWORD delay=initialRetry?deferHideRetry(GetTickCount(),pid):0;
+   // Overlay mode must also stay on the stock cursor after a tooltip fallback.
+   if(err==8||(nativeGameRefresh&&!initialRetry))autoPaused=true;
+   stop();
+   status(err==8?L"提示框恢复不稳定，已回退原鼠标指针。":L"HideCursor 未执行，错误码 "+std::to_wstring(err)+L"；没有强制绕过校验。"+(delay?L" 初始化重试退避 "+std::to_wstring(delay)+L" ms":L""));
+   return;
+  }
+  if(shared->state==1&&!hideConfirmed){hideConfirmed=true;resetHideRetry();log(L"Hide bridge running on game GUI thread; frame sampled="+std::to_wstring(shared->sampledFrame));}
+  if(hideConfirmed&&shared->state==0&&shared->command==0&&!nativeMenuHold&&!shared->menuSuspend){stop();status(L"HideCursor 已恢复或看门狗超时，已停止外部显示。");return;}}
  if(!live()){stop();status(L"游戏已退出。透明版可点击恢复 SHA。");return;}
  HWND fg=GetForegroundWindow();DWORD fp=0;GetWindowThreadProcessId(fg,&fp);foregroundTransition(fg,fp);
  bool compatibleForeground=(fp==pid)||platformHostMatches(fg,fp);

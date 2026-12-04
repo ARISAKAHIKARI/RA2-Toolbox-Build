@@ -7,7 +7,8 @@ int main(){
  assert(!coherentGesture(false,100,100,110,100));
  assert(coherentGesture(true,100,100,110,100));
  assert(stablePursuitCell(1001,1002,10,11)==1001);
- assert(stablePursuitCell(1001,1002,10,14)==1002);
+ assert(stablePursuitCell(1001,1002,10,10+AttackRetryFrames-1)==1001);
+ assert(stablePursuitCell(1001,1002,10,10+AttackRetryFrames)==1002);
  assert(stablePursuitCell(1001,0,10,11)==0);
  assert(stablePursuitCell(0,1002,10,11)==1002);
  assert(clickAction(true,false,false,false,true,false)==ClickAction::Select);
@@ -46,19 +47,18 @@ int main(){
   assert(retry.begin(a,Intent::Attack,42,0x1234,10));
   assert(retry.observe(v,10)==Decision::Submit);retry.submitted(10);
   v.pending=true;
-  assert(retry.observe(v,11)==Decision::Wait&&!retry.everMatched);
-  assert(retry.observe(v,12)==Decision::Submit);retry.submitted(12);
-  assert(retry.observe(v,13)==Decision::Wait);
-  assert(retry.observe(v,14)==Decision::Submit);retry.submitted(14);
+  for(int f=11;f<10+AttackRetryFrames;++f)assert(retry.observe(v,f)==Decision::Wait&&!retry.everMatched);
+  const int retried=10+AttackRetryFrames;
+  assert(retry.observe(v,retried)==Decision::Submit);retry.submitted(retried);
   v.pending=false;v.matching=true;
-  assert(retry.observe(v,15)==Decision::Wait&&retry.everMatched);
-  v.matching=false;assert(retry.observe(v,16)==Decision::Submit);
-  v.available=false;assert(retry.observe(v,17)==Decision::Wait);
+  assert(retry.observe(v,retried+1)==Decision::Wait&&retry.everMatched);
+  v.matching=false;assert(retry.observe(v,retried+2)==Decision::Wait);
+  v.available=false;assert(retry.observe(v,retried+AttackRetryFrames)==Decision::Wait);
   v.available=true;v.eligible=false;v.temporarilyInactive=true;
-  assert(retry.observe(v,17)==Decision::Wait);
+  assert(retry.observe(v,retried+AttackRetryFrames)==Decision::Wait);
   v.eligible=true;v.temporarilyInactive=false;
-  assert(retry.observe(v,18)==Decision::Submit);
-  v.identity.manual++;assert(retry.observe(v,19)==Decision::Release&&retry.reason==ReleaseReason::Manual);
+  assert(retry.observe(v,retried+AttackRetryFrames+1)==Decision::Submit);
+  v.identity.manual++;assert(retry.observe(v,retried+AttackRetryFrames+2)==Decision::Release&&retry.reason==ReleaseReason::Manual);
  }
  // A conflicting queued parent order does not prove the current Attack
  // has stopped. Never restart its firing animation while it still executes.
@@ -70,7 +70,28 @@ int main(){
   assert(firing.observe(v,21)==Decision::Wait&&firing.everMatched);
   assert(firing.observe(v,22)==Decision::Wait&&firing.sends==1);
   v.executingAttack=false;
-  assert(firing.observe(v,23)==Decision::Submit);
+  assert(firing.observe(v,23)==Decision::Wait);
+  assert(firing.observe(v,20+AttackRetryFrames)==Decision::Submit);
+ }
+ // An executing Attack survives a brief range crossing and an unreadable
+ // observation. Sustained distance still resumes pursuit, then hands back
+ // immediately when the target enters firing range again.
+ {
+  Lease firing;Observation v=o;
+  assert(firing.begin(a,Intent::Attack,42,0x1234,50));
+  assert(firing.observe(v,50)==Decision::Submit);firing.submitted(50);
+  v.executingAttack=true;v.pursuitCell=1001;
+  assert(firing.observe(v,51)==Decision::Wait);
+  assert(firing.observe(v,51)==Decision::Wait);
+  v.available=false;assert(firing.observe(v,52)==Decision::Wait);
+  v.available=true;
+  for(unsigned i=0;i<Lease::PursuitConfirmations-1;++i)
+   assert(firing.observe(v,53+int(i))==Decision::Wait&&!firing.pursuitCell);
+  const int pursueAt=52+int(Lease::PursuitConfirmations);
+  assert(firing.observe(v,pursueAt)==Decision::Submit&&firing.pursuitCell==1001);
+  firing.submitted(pursueAt);
+  v.pursuitCell=0;
+  assert(firing.observe(v,pursueAt+1)==Decision::Wait&&!firing.pursuitCell);
  }
  // A toolbar-only selection cannot have issued a native click. Even an
  // identical parent-assigned mission must not suppress the explicit order.
@@ -99,16 +120,16 @@ int main(){
  o.matching=false;assert(l.observe(o,103)==Decision::Submit);
  l.clear();o.network=true;assert(l.begin(a,Intent::Attack,42,0x1234,200));
  assert(l.observe(o,200)==Decision::Submit);l.submitted(200);
- assert(l.observe(o,201)==Decision::Wait);
- assert(l.observe(o,202)==Decision::Submit);l.submitted(202);
- assert(l.observe(o,203)==Decision::Wait);
- assert(l.observe(o,204)==Decision::Submit);l.submitted(204);
- o.matching=true;assert(l.observe(o,205)==Decision::Wait);
- o.matching=false;assert(l.observe(o,206)==Decision::Submit);l.submitted(206);
- o.available=false;assert(l.observe(o,210)==Decision::Wait);
- o.available=true;assert(l.observe(o,210)==Decision::Submit);
- o.hasAmmo=false;assert(l.observe(o,211)==Decision::Wait&&l.active());o.hasAmmo=true;
- assert(l.observe(o,212)==Decision::Submit);
+ for(int f=201;f<200+AttackRetryFrames;++f)assert(l.observe(o,f)==Decision::Wait);
+ const int sentAt=200+AttackRetryFrames;
+ assert(l.observe(o,sentAt)==Decision::Submit);l.submitted(sentAt);
+ o.matching=true;assert(l.observe(o,sentAt+1)==Decision::Wait);
+ o.matching=false;assert(l.observe(o,sentAt+2)==Decision::Wait);
+ const int dueAt=sentAt+AttackRetryFrames;
+ o.available=false;assert(l.observe(o,dueAt)==Decision::Wait);
+ o.available=true;assert(l.observe(o,dueAt)==Decision::Submit);l.submitted(dueAt);
+ o.hasAmmo=false;assert(l.observe(o,dueAt+1)==Decision::Wait&&l.active());o.hasAmmo=true;
+ assert(l.observe(o,dueAt+2)==Decision::Submit);
  // The original attack target survives Move -> Attack, repeated parent
  // overwrites, and natural rearm. No second click or new lease is needed.
  {
@@ -122,13 +143,14 @@ int main(){
   chase.submitted(222);v.matching=true;
   assert(chase.observe(v,223)==Decision::Wait);
   v.matching=false;
-  assert(chase.observe(v,224)==Decision::Submit);
-  chase.submitted(224);v.hasAmmo=false;
-  assert(chase.observe(v,225)==Decision::Wait&&chase.active());
+  assert(chase.observe(v,224)==Decision::Wait);
+  const int due=222+AttackRetryFrames;
+  assert(chase.observe(v,due)==Decision::Submit);chase.submitted(due);
+  v.hasAmmo=false;assert(chase.observe(v,due+1)==Decision::Wait&&chase.active());
   v.hasAmmo=true;
-  assert(chase.observe(v,226)==Decision::Submit&&chase.target==42);
+  assert(chase.observe(v,due+2)==Decision::Submit&&chase.target==42);
   v.targetValid=false;
-  assert(chase.observe(v,227)==Decision::Release&&chase.reason==ReleaseReason::Target);
+  assert(chase.observe(v,due+3)==Decision::Release&&chase.reason==ReleaseReason::Target);
  }
  // A long, continuously observed rearm survives the old attack deadline;
  // a new target order can also wait while the same aircraft is docked.
@@ -172,13 +194,17 @@ int main(){
   for(int f=3000;f<6000;++f){
    v.matching=(f%2)!=0;
    const auto decision=sustained.observe(v,f);
-   if(v.matching)assert(decision==Decision::Wait);
-   else {assert(decision==Decision::Submit);sustained.submitted(f);}
+   if(!v.matching&&(sustained.lastSend<0||f-sustained.lastSend>=AttackRetryFrames)){
+    assert(decision==Decision::Submit);sustained.submitted(f);
+   }else assert(decision==Decision::Wait);
   }
   assert(sustained.active()&&sustained.sends>Lease::MaxSends&&sustained.lastProgressFrame==5999);
   v.matching=false;
-  for(int f=6000;f<6000+Lease::MaxSends;++f){assert(sustained.observe(v,f)==Decision::Submit);sustained.submitted(f);}
-  assert(sustained.observe(v,6000+Lease::MaxSends)==Decision::Release&&sustained.reason==ReleaseReason::SendLimit);
+  const int deadline=5999+Lease::MaxDurationFrames;
+  for(int f=6000;f<deadline;++f){
+   if(sustained.observe(v,f)==Decision::Submit)sustained.submitted(f);
+  }
+  assert(sustained.observe(v,deadline)==Decision::Release&&sustained.reason==ReleaseReason::Deadline);
   Lease missing;assert(missing.begin(a,Intent::Attack,42,0x1234,7000));
   assert(missing.observe(v,7000)==Decision::Submit);missing.submitted(7000);
   v.matching=true;assert(missing.observe(v,7100)==Decision::Wait);

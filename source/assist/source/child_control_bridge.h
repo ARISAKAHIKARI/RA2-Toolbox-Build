@@ -188,6 +188,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
        (!slave&&(!readLiveWorld(p+0x2FC,&ammo,4)||!readLiveWorld(type+0x684,&maximum,4))))o.available=false;
     else {
      o.hasAmmo=slave||maximum<0||ammo>0;
+     o.executingAttack=mission==1&&currentTarget==target&&target;
      if(o.targetAvailable&&o.targetValid&&o.hasAmmo)o.pursuitCell=stablePursuitCell(lease.pursuitCell,childAttackPursuitCell(p,type,target),lease.lastSend,frame);
      if(!o.targetAvailable||!o.targetValid||!o.hasAmmo){ /* no delivery observation */ }
      else if(o.pursuitCell){
@@ -199,7 +200,6 @@ static void childControlTick(uint32_t house,int frame,bool ready){
        o.pending=missionPending(mission,queued,2,dest==cell);
       }
      }else{
-      o.executingAttack=mission==1&&currentTarget==target&&target;
       o.matching=missionMatches(mission,queued,1,currentTarget==target&&target);
       o.pending=missionPending(mission,queued,1,currentTarget==target&&target);
      }
@@ -221,7 +221,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   const auto action=lease.observe(o,frame);
   if(action==Decision::Release){childTrace(lease,uint8_t(0x80u+uint8_t(lease.reason)),frame,mission,queued);childTasks.release(index);return false;}
   if(lease.pursuitCell!=previousPursuit)childTrace(lease,lease.pursuitCell?0x73:0x74,frame);
-  if(lease.matchedSinceSend&&!previouslyMatched)childTrace(lease,0x72,frame);
+  if(lease.matchedSinceSend&&!previouslyMatched)childTraceState(lease,0x72,frame,mission,queued);
   if(action!=Decision::Submit){
    const uint8_t state=!o.available?0x78:o.temporarilyInactive?0x79:lease.intent==Intent::Attack&&!o.hasAmmo?0x77:!o.targetAvailable?0x78:(o.matching||o.executingAttack)?0x72:o.pending?0x76:0x75;
    childTraceState(lease,state,frame,mission,queued);return false;

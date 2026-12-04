@@ -21,10 +21,11 @@ inline bool clickGesture(int x0,int y0,int x1,int y1){
 inline bool coherentGesture(bool sameCamera,int x0,int y0,int x1,int y1){
  return sameCamera||clickGesture(x0,y0,x1,y1);
 }
+constexpr int AttackRetryFrames=6;
 // A moving target changing cells must not restart the pending delivery
 // window every frame. Entry to firing range is never delayed.
 inline uint32_t stablePursuitCell(uint32_t previous,uint32_t candidate,int lastSend,int frame){
- return previous&&candidate&&lastSend>=0&&frame>=lastSend&&frame-lastSend<4?previous:candidate;
+ return previous&&candidate&&lastSend>=0&&frame>=lastSend&&frame-lastSend<AttackRetryFrames?previous:candidate;
 }
 inline ClickAction clickAction(bool childHit,bool selectedFriendly,bool enemyHit,bool ground,bool selected,bool shift){
  if(childHit)return ClickAction::Select;
@@ -72,15 +73,15 @@ inline bool missionPending(int current,int queued,int desired,bool sameTarget){
  return sameTarget&&current!=desired&&queued==desired;
 }
 struct Lease {
- // Reclaim on the first observed overwritten frame. Before an MP order has
- // been observed, use a short retry window instead of sending every frame.
- static constexpr int RetryFrames=1, NetworkUnobservedRetryFrames=4, AttackUnobservedRetryFrames=2, MaxDurationFrames=1200, MaxSends=256, MaxRearmFrames=3600;
+ static constexpr int RetryFrames=1, NetworkUnobservedRetryFrames=4, MaxDurationFrames=1200, MaxSends=256, MaxRearmFrames=3600;
+ static constexpr unsigned PursuitConfirmations=3;
  Identity actor{};Intent intent=Intent::Move;
  uint32_t target=0,targetPointer=0,pursuitCell=0;
  int startFrame=-1,lastCheck=-1,lastSend=-1,sends=0,initialLead=0;
  // Attack can span many successful sorties. Bound only a continuous period
  // without confirmed execution, not the lifetime of the player's target.
  int lastProgressFrame=-1,unverifiedSends=0,inactiveSince=-1;
+ unsigned outsideAttackObservations=0;
  bool matchedSinceSend=false,everMatched=false;
  uint8_t diagnosticState=0;int diagnosticFrame=-1;
  ReleaseReason reason=ReleaseReason::None;
@@ -98,7 +99,7 @@ struct Lease {
   if(frame<startFrame||frame<progressAnchor||frame-progressAnchor>=MaxDurationFrames)return release(ReleaseReason::Deadline);
   if(intent==Intent::Move&&sends>=MaxSends)return release(ReleaseReason::SendLimit);
   if(lastCheck==frame)return Decision::Wait;
-  if(!o.available)return Decision::Wait; // incomplete roster: no speculative send
+  if(!o.available){outsideAttackObservations=0;return Decision::Wait;}
   lastCheck=frame;
   if(!actor.sameSelection(o.identity))return release(ReleaseReason::Actor);
   if(actor.manual!=o.identity.manual)return release(ReleaseReason::Manual);
@@ -110,31 +111,43 @@ struct Lease {
   const bool rearming=intent==Intent::Attack&&actor.kind!=Kind::Slave&&
       (o.temporarilyInactive||!o.hasAmmo);
   if(rearming){
+   outsideAttackObservations=0;
    if(inactiveSince<0)inactiveSince=frame;
    if(frame-inactiveSince>=MaxRearmFrames)return release(ReleaseReason::Deadline);
    lastProgressFrame=frame;return Decision::Wait;
   }
   if(o.temporarilyInactive)return Decision::Wait;
-  if(intent==Intent::Attack&&(!o.hasAmmo||!o.targetAvailable))return Decision::Wait;
+  if(intent==Intent::Attack&&(!o.hasAmmo||!o.targetAvailable)){
+   outsideAttackObservations=0;return Decision::Wait;
+  }
   if(inactiveSince>=0){
    inactiveSince=-1;lastSend=-1;initialLead=0;matchedSinceSend=false;
    // Verified replenishment is a new delivery episode, not a failed retry.
    unverifiedSends=0;lastProgressFrame=frame;
   }
   if(intent==Intent::Attack&&pursuitCell!=o.pursuitCell){
+   // The range hint can cross the boundary as an aircraft circles. Let
+   // an executing Attack keep its target through brief out-of-range reads.
+   if(!pursuitCell&&sends&&o.executingAttack&&
+      ++outsideAttackObservations<PursuitConfirmations){
+    matchedSinceSend=everMatched=true;lastProgressFrame=frame;unverifiedSends=0;
+    return Decision::Wait;
+   }
    // Move/Attack are delivery phases of ONE target lease, not new clicks.
    pursuitCell=o.pursuitCell;lastSend=-1;initialLead=0;matchedSinceSend=false;
   }
+  outsideAttackObservations=0;
   if(intent==Intent::Move&&o.arrived)return release(ReleaseReason::Arrived);
   // Independent selection has no vanilla command to observe. Even if the
   // parent happens to have assigned the same mission, the explicit click
   // must first deliver our own event. Native lead is only for a real
   // native-selected actor that also received the original click.
-  if(lastSend<0&&!initialLead){
+  const bool stillAttacking=intent==Intent::Attack&&!pursuitCell&&o.executingAttack;
+  if(lastSend<0&&!initialLead&&(!sends||!stillAttacking)){
    if(intent==Intent::Attack&&unverifiedSends>=MaxSends)return release(ReleaseReason::SendLimit);
    return Decision::Submit;
   }
-  if(o.matching||(intent==Intent::Attack&&!pursuitCell&&o.executingAttack)){
+  if(o.matching||stillAttacking){
    matchedSinceSend=everMatched=true;
    if(intent==Intent::Attack){lastProgressFrame=frame;unverifiedSends=0;}
    return Decision::Wait;
@@ -143,8 +156,8 @@ struct Lease {
   if(lastSend<0&&frame-startFrame<(o.pending&&initialLead<NetworkUnobservedRetryFrames?NetworkUnobservedRetryFrames:initialLead))return Decision::Wait;
   // A queued native mission may still execute; give it a bounded window,
   // but do not treat it as observed execution or wait forever on it.
-  const int unobserved=intent==Intent::Attack?AttackUnobservedRetryFrames:NetworkUnobservedRetryFrames;
-  const int wait=o.pending||(o.network&&!matchedSinceSend)?unobserved:RetryFrames;
+  const int wait=intent==Intent::Attack?AttackRetryFrames:
+    (o.pending||(o.network&&!matchedSinceSend)?NetworkUnobservedRetryFrames:RetryFrames);
   if(lastSend>=0&&frame-lastSend<wait)return Decision::Wait;
   return Decision::Submit;
  }
