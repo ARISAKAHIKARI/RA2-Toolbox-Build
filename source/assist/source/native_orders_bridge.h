@@ -1080,13 +1080,14 @@ static bool ensurePanelAttack(unitmodes::Entry&e,uint32_t house){
 }
 // A blocked intent never authorizes an event. Re-evaluate at capture and
 // again at admission; native routes and manual ownership remain protected.
+namespace dolphinorders {static bool ownsAutoIntent(uint32_t id,uint32_t pointer);}
 static unsigned panelAttackBlock(const NativeOrder&o,uint32_t house){
  if(!o.panelAttack)return 0;
  const uint32_t p=o.p;
  if(worldByID(o.id)!=p||!own(p,house)||manualVersions.get(o.id)!=o.token)return 8;
  const auto*e=unitStanceOverrides.find({p,o.id},house,match);
  if(!e||e->mode!=unitmodes::AttackStance||unitStanceMode(p)!=unitmodes::AttackStance)return 8;
- if(featureavailability::DolphinForward&&sh->dolphinPierce&&unitDolphinOverrides.mode({p,o.id},house,match)==unitmodes::DolphinAhead)return 8;
+ if(dolphinorders::ownsAutoIntent(o.id,p)||(featureavailability::DolphinForward&&sh->dolphinPierce&&unitDolphinOverrides.mode({p,o.id},house,match)==unitmodes::DolphinAhead))return 8;
  unsigned block=0;
  if(nativeMagnetronPendingFor(p)||heldPureDrop(p))block|=1;
  int retained=-1;
@@ -1129,7 +1130,7 @@ static void panelStanceTick(uint32_t house,int frame){
   if(revision!=e.manual){e.manual=revision;e.force=e.waiting=false;e.manualWait=true;e.manualAt=now;}
   // Attack uses the persistent intent even while the actor is moving,
   // waiting for a manual command, or has an active native route.
-  if(featureavailability::DolphinForward&&sh->dolphinPierce&&unitDolphinOverrides.mode({p,id},house,match)==unitmodes::DolphinAhead)continue;
+  if(dolphinorders::ownsAutoIntent(id,p)||(featureavailability::DolphinForward&&sh->dolphinPierce&&unitDolphinOverrides.mode({p,id},house,match)==unitmodes::DolphinAhead))continue;
   if(e.mode==unitmodes::AttackStance){ensurePanelAttack(e,house);continue;}
   if(e.manualWait&&DWORD(now-e.manualAt)<500)continue;
   int mission=-1,queued=-1;

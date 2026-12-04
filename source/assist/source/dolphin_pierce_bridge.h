@@ -4,9 +4,7 @@
 #include "dolphin_event_policy.h"
 extern "C" int GuardedSonicMuzzle(unsigned,int*);
 
-// Candidate proof only. There is deliberately no FireAt hook, target rewrite,
-// extra attack event or wave pointer mutation here. A future owner must supply
-// the actual launch coordinate and original target from the native fire call.
+// Prove a cell candidate using the live actor, target and native muzzle.
 // VERA20k: Wave::update_geometry_and_cells compares owner TarCom with its own
 // target_ref; changing only FireAt's argument prematurely ends tracking.
 extern "C" int GuardedSonicCellCoords(unsigned,int*);
@@ -15,7 +13,7 @@ namespace dolphinruntime {
 struct Shot {
  uint32_t source=0,sourceID=0,target=0,targetID=0,weapon=0,house=0,epoch=0;
  int frame=-1,slot=-1,rearm=0;
- uint32_t retainedCell=0;
+ uint32_t expectedTarget=0;
  dolphinpierce::Coord muzzle{};
 };
 struct Prepared {
@@ -35,16 +33,15 @@ static bool rawDolphinUnit(uint32_t p){
 }
 static bool dolphinShotCurrent(const dolphinruntime::Shot&s){
  if(!featureavailability::DolphinPierce||!sh||!sh->dolphinPierce||sampleReadDepth||
-    !runtimeDirectActions||s.epoch!=match||s.frame!=get<int>(0xA8ED84)||
+    !gameentry::active(gameentry::Client::Assist)||s.epoch!=match||s.frame!=get<int>(0xA8ED84)||
     s.house!=lastHouse||s.house!=get<uint32_t>(0xA83D4C)||s.slot!=0)return false;
  if(!s.sourceID||!s.targetID||worldByID(s.sourceID)!=s.source||worldByID(s.targetID)!=s.target||
     !own(s.source,s.house)||!nativeEnemy(s.target,s.house)||!rawDolphinUnit(s.source))return false;
  if(unitDolphinOverrides.mode({s.source,s.sourceID},s.house,s.epoch)!=unitmodes::Infinite)return false;
- // Original object target must remain the same; never reinterpret a manually
- // chosen ground target or a hidden/unavailable object as a target.
+ // A new native target supersedes the candidate, including when the unit
+ // had no target and this shot came from local Guard acquisition.
  uint32_t nativeTarget=0;
- if(!readLiveWorld(s.source+0x2B4,&nativeTarget,4)||
-    (nativeTarget!=s.target&&(!s.retainedCell||nativeTarget!=s.retainedCell))||get<uint32_t>(s.source+0x11C)||
+ if(!readLiveWorld(s.source+0x2B4,&nativeTarget,4)||nativeTarget!=s.expectedTarget||get<uint32_t>(s.source+0x11C)||
     get<uint32_t>(s.target+0x11C)||get<int>(s.target+0x220)!=0||
     get<bool>(s.source+0x1C8)||get<bool>(s.target+0x1C8))return false;
  const auto type=typeOf(s.source,2);
@@ -55,9 +52,7 @@ static bool dolphinLocation(uint32_t p,dolphinpierce::Coord&out){
  int xyz[3]{};if(!readLiveWorld(p+0x9C,xyz,sizeof xyz))return false;
  out={xyz[0],xyz[1],xyz[2]};return dolphinpierce::validXY(out);
 }
-// Called only from a verified same-frame game-thread firing owner. Unused
-// until that owner is implemented; no periodic roster scan or scheduler.
-[[maybe_unused]] static bool prepareDolphinShot(const dolphinruntime::Shot&s,dolphinruntime::Prepared&out){
+static bool prepareDolphinShot(const dolphinruntime::Shot&s,dolphinruntime::Prepared&out){
  out={};
  if(!dolphinShotCurrent(s)||!dolphinpierce::validXY(s.muzzle))return false;
  dolphinpierce::Input input{};

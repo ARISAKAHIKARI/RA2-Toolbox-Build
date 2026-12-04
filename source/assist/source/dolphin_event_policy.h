@@ -9,14 +9,16 @@ namespace dolphinevent {
 struct Identity{uint32_t pointer=0,id=0;};
 inline bool same(Identity a,Identity b){return a.pointer==b.pointer&&a.id==b.id;}
 inline bool valid(Identity a){return a.pointer>=0x10000&&a.id!=0;}
-enum class Resume { Attack, Guard, AreaGuard, AttackMove };
+enum class Resume { Attack, Guard, AreaGuard };
+inline int resumeMission(Resume resume,bool targetValid){
+ if(resume==Resume::AreaGuard)return 11;
+ return resume==Resume::Attack&&targetValid?1:5;
+}
 struct Plan{
  Identity actor{},target{};
  uint32_t house=0,epoch=0,manual=0,cellPointer=0,cellID=0,previousCell=0;
  int submittedFrame=-1;
  Resume resume=Resume::Attack;
- uint32_t resumeTarget=0,resumeDestination=0;
- uint8_t resumeTargetTag=0,resumeDestinationTag=0;
  bool plannedPath=false;
 };
 inline bool validPlan(const Plan&p){
@@ -24,16 +26,20 @@ inline bool validPlan(const Plan&p){
    p.cellPointer>=0x10000&&p.cellID&&p.cellID%1000<512&&p.cellID/1000<512&&p.submittedFrame>=0&&
    !p.plannedPath;
 }
-// Retail Techno +2EC CDTimer, duration +2F4. A paused timer cannot
-// authorize early delivery. Negative/invalid values are not ready.
+// Retail Techno +2EC CDTimer, duration +2F4. A stopped, empty timer is
+// ready. A paused timer with time left does not authorize delivery.
 inline int rearmRemaining(int frame,int start,int duration){
- if(frame<0||start<0||start>frame||duration<0)return -1;
+ if(frame<0||start<-1||start>frame||duration<0)return -1;
+ if(start==-1)return duration==0?0:-1;
  const int64_t remaining=int64_t(duration)-(int64_t(frame)-start);
  return remaining>0?int(remaining):0;
 }
-constexpr int LeadFrames=3;
-inline bool prepareWindow(int remaining,bool waveAbsent){
- return waveAbsent&&remaining>=0;
+// Wave0 advances its front in the constructor and retires at the latest
+// on the 21st subsequent AI tick. See the Sonic timing research note.
+constexpr int SonicMaxFrames=21;
+inline bool prepareWindow(int remaining,int duration,bool waveAbsent){
+ return waveAbsent&&remaining>=0&&duration>=remaining&&
+   (remaining==0||duration-remaining>SonicMaxFrames);
 }
 inline bool cellFireAdmitted(int error,int remaining){
  // Caller has verified absence of an active wave; REARM is not a

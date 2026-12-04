@@ -52,7 +52,10 @@ int main(){
  assert(p::modeHeight(true,true)==2*p::ModePitch);
  assert(p::modeHit(30,70+p::ModePitch,30,70,true,false,false,true).row==3);
  assert(p::modeHit(30,70+3*p::ModePitch,30,70,true,true,true,true).row==3);
- assert(p::modeHit(30+2*(p::ModeW+p::ModeGap),70+p::ModePitch,30,70,true,false,false,true).row==-1);
+ const int forwardX=30+2*(p::ModeW+p::ModeGap),dolphinY=70+p::ModePitch;
+ const auto forward=p::modeHit(forwardX,dolphinY,30,70,true,false,false,true);
+ assert(forward.row==3&&forward.index==2);
+ assert(p::modeHit(forwardX+p::ModeW+p::ModeGap,dolphinY,30,70,true,false,false,true).row==-1);
  assert(p::modeHeight(true,false,false,true)==2*p::ModePitch);
  m.reset(200,21);m.selectedType(0x40000,2);m.observeMission(5,-1);assert(m.commonMode==1&&p::groundModes(m));
  const auto sig=m.visualSignature();m.observeMission(5,11);assert(m.commonMode==-1&&sig!=m.visualSignature());

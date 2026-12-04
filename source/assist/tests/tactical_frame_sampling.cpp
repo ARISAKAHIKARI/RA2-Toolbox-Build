@@ -35,7 +35,8 @@
 using namespace assist;
 using DWORD=uint32_t;
 static Shared*sh;static Snapshot snap;static uint32_t match=1,lastHouse=0x20000;
-static unitmodes::Overrides unitASWOverrides,unitStanceOverrides;
+static unitmodes::Overrides unitASWOverrides,unitStanceOverrides,unitDolphinOverrides;
+namespace dolphinorders {static bool ownsAutoIntent(uint32_t,uint32_t){return false;}}
 static globalvehicle::Cursor panelStanceScan;
 static bool fault=false,externalInputFrame=true;static DWORD clockNow=1000;
 static uint64_t readRequests=0;
@@ -306,7 +307,7 @@ static void seal(uint32_t omit=0,bool knownFailure=false){
 static void advance(uint32_t omit=0,bool failure=false){++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);seal(omit,failure);}
 static void reset(){
  check(!sampleReadDepth,"scope leaked between tests");memory.assign(memory.size(),0);::new(static_cast<void*>(sh)) Shared{};std::memset(&snap,0,sizeof snap);
- unitStanceOverrides.clear();panelStanceScan.reset();stanceMissions.clear();advancedObjects.clear();globalMagnetronPauseIndex.clear();
+ unitStanceOverrides.clear();unitDolphinOverrides.clear();panelStanceScan.reset();stanceMissions.clear();advancedObjects.clear();globalMagnetronPauseIndex.clear();
  nativeRosterDirectory.invalidate();worldFrameCommandWorker.active=true;liveTechnoItemReads=0;
  leaseChecks=0;leaseAllowed=true;worldObjects.unbind();worldObjects.clear();worldFrameCommandRoster.invalidate();worldFrameCandidateRoster.invalidate();worldFrameCandidateAvailable=false;indexedFrame=indexedCount=-1;indexedItems=0;globalVehicleCandidateCount=0;indexedGlobalVehicles=false;indexedVehicleHouse=0;manualVersions.clear();actorLeaseArbiter.clear();loadLedger.clear();nextAddress=0x100000;lastHouse=0x20000;++match;clockNow=1000;snap.status=snap.commandStatus=1;snap.frame=100;snap.session=3;snap.match=match;
  worldFrameReady=false;worldFrameCaptureScratch.reset();nativeCalls=hostNotifies=submissions=liveReads=liveRosterReads=0;missingPage=missingLiveReads=0;denyLivePage=false;nativeMutation={};airOverride.clear();forbiddenEnter.clear();assignments.clear();enterResult=3;nativeCount=dodgeCount=missileHoldCount=0;oreConfig={};oreConfigRevision=0;fault=false;
