@@ -65,11 +65,16 @@ static worldframe::Token sealWorld(bool missingObject=false){
  auto source=[](uint32_t a,void*out,size_t n){auto*b=(uint8_t*)out;for(size_t i=0;i<n;++i){auto p=memory.find(a+uint32_t(i));b[i]=p==memory.end()?0:p->second;}return true;};
  for(auto page:pages)if(!missingObject||page!=unit)assert(result->prefetch(source,page,4096));assert(result->seal());return result;
 }
-commandcursor::Mode mode(){clockNow+=33;if(!freezeWorld){int frame=0;for(unsigned i=0;i<4;++i)frame|=int(memory[0xA8ED84+i])<<(i*8);put(0xA8ED84,frame+1);latestWorld=sealWorld();}serviceCommandCursorHint();return commandcursor::read(pid,clockNow).mode;}
+commandcursor::Mode mode(const std::optional<external::display::State>& display={}){clockNow+=33;if(!freezeWorld){int frame=0;for(unsigned i=0;i<4;++i)frame|=int(memory[0xA8ED84+i])<<(i*8);put(0xA8ED84,frame+1);latestWorld=sealWorld();}serviceCommandCursorHint(display);return commandcursor::read(pid,clockNow).mode;}
 
 int main(){
  using namespace commandcursor;
  fixture();keys['G']=keys[18]=1;assert(mode()==Advanced);
+ // The cursor can use the pointer service's observation in the same host
+ // pass, including an unreadable sample, without a second fresh display read.
+ failLive=0xA8E378;assert(mode(external::display::State{true,1,0,0})==Advanced);
+ failLive=0;assert(mode(external::display::State{})==commandcursor::None);
+ assert(mode()==Advanced);
  advancedKey|=0x8000;assert(mode()==commandcursor::None);keys['G']=3;assert(mode()==Advanced);keys[18]=0;assert(mode()==commandcursor::None);keys[18]=1;advancedKey&=~0x8000;keys['G']=1;
  keys['G']=0;assert(mode()==commandcursor::None);keys['G']=1;assert(mode()==Advanced);
  fresh=false;assert(mode()==commandcursor::None);fresh=true;focused=false;assert(mode()==commandcursor::None);focused=true;

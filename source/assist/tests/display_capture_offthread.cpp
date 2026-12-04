@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <vector>
 struct Leases{
  unsigned retained=0,appended=0;
@@ -46,9 +47,37 @@ int main(){
  }
  assert(!capturepolicy::passengerGraphNeeded(AutoRepair,true));
  assert(capturepolicy::LocalDispatchFlags==(BuildAnywhere|ReserveConstruction|DiskPrimary|SellDrained|SellVehicles));
- assert(!capturepolicy::pointerNeedsGraph(capturepolicy::LocalDispatchFlags,4,4));
- assert(!capturepolicy::pointerNeedsGraph(BuildAnywhere|ReserveConstruction,5,4));
- for(uint32_t option:{DiskPrimary,SellDrained,SellVehicles})assert(capturepolicy::pointerNeedsGraph(option,5,4));
+ auto shared=std::make_unique<Shared>();
+ auto& click=shared->pointer;
+ click.request=click.ack=4;
+ const uint32_t options=DiskPrimary|SellDrained|SellVehicles;
+ assert(!capturepolicy::pointerNeedsGraph(options,click));
+ click.request=5;
+ for(int operation:{pointerinput::FollowNative,pointerinput::ChildBox,pointerinput::ChildOrder,pointerinput::AirWaypoint}){
+  click.intent.operation=operation;
+  assert(!capturepolicy::pointerNeedsGraph(options,click));
+ }
+ click.intent.operation=pointerinput::Enhanced;
+ click.intent.bindings=pointerinput::Advanced;
+ assert(!capturepolicy::pointerNeedsGraph(options,click));
+ click.intent.bindings=pointerinput::Control;
+ assert(capturepolicy::pointerNeedsGraph(options,click));
+ assert(!capturepolicy::pointerNeedsGraph(SellVehicles,click));
+ click.intent.operation=pointerinput::Sell;
+ assert(capturepolicy::pointerNeedsGraph(SellVehicles,click));
+ assert(!capturepolicy::pointerNeedsGraph(DiskPrimary,click));
+ auto serials=capturepolicy::mailboxSerials(*shared);
+ assert(!capturepolicy::mailboxDue(20,20,3,serials,serials));
+ assert(capturepolicy::mailboxDue(20,20,4,serials,serials));
+ assert(capturepolicy::mailboxDue(21,20,1,serials,serials));
+ ++click.request;
+ assert(capturepolicy::mailboxDue(20,20,1,capturepolicy::mailboxSerials(*shared),serials));
+ serials=capturepolicy::mailboxSerials(*shared);
+ ++click.cancelSerial;
+ assert(capturepolicy::mailboxDue(20,20,1,capturepolicy::mailboxSerials(*shared),serials));
+ serials=capturepolicy::mailboxSerials(*shared);
+ ++shared->unloadComputed;
+ assert(capturepolicy::mailboxDue(20,20,1,capturepolicy::mailboxSerials(*shared),serials));
  // A Host-only boundary consumes NO command dependency, even when hundreds
  // of thousands of subscribed display pages still live in the Host.
  std::vector<uint32_t> host,live,out;

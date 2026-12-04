@@ -262,17 +262,20 @@ static void retireSession(){
  worker.retire([]{worldPipeline.reset();renderer.reset();preparationMotion.reset();reader.close();assets.retire();process=epoch=0;hasFrameCompleteTime=false;});
 }
 static void shutdown(){stop();worker.shutdown();samplingWorker.shutdown();feedback::shutdown();sidebarhud::shutdown();overlaycompositor::host().shutdown();}
-static bool syncRadarExclusion(const RECT&client){
- int width=0,height=0;const int status=shared?shared->sidebarStatus:0;const uint32_t mode=shared?shared->sidebarMode:0;
- if(status==3&&(!externalReader.readFresh(0x8A00A4,&width,4)||!externalReader.readFresh(0x8A00A8,&height,4)))return false;
+static renderpresentation::RadarLayout currentRadarLayout(){
+ return {shared?shared->sidebarStatus:0,shared?shared->sidebarMode:0u};
+}
+static bool syncRadarExclusion(const RECT&client,renderpresentation::RadarLayout radarLayout){
+ int width=0,height=0;
+ if(radarLayout.status==3&&(!externalReader.readFresh(0x8A00A4,&width,4)||!externalReader.readFresh(0x8A00A8,&height,4)))return false;
  nativeviewportprojection::Rect radar{};
  if(!nativeviewhost::radarOcclusion(shared,[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);},width,height,radar))return false;
  overlaycomposition::Rect excluded{};
  if(radar.w>0&&radar.h>0){const int left=int(int64_t(radar.x)*client.right/width),top=int(int64_t(radar.y)*client.bottom/height);
   const int right=int((int64_t(radar.x+radar.w)*client.right+width-1)/width),bottom=int((int64_t(radar.y+radar.h)*client.bottom+height-1)/height);excluded={left,top,right-left,bottom-top};}
  int afterW=0,afterH=0;
- if(status==3&&(!externalReader.readFresh(0x8A00A4,&afterW,4)||!externalReader.readFresh(0x8A00A8,&afterH,4)||afterW!=width||afterH!=height))return false;
- if(shared&&(shared->sidebarStatus!=status||shared->sidebarMode!=mode||shared->viewZoomBusy))return false;
+ if(radarLayout.status==3&&(!externalReader.readFresh(0x8A00A4,&afterW,4)||!externalReader.readFresh(0x8A00A8,&afterH,4)||afterW!=width||afterH!=height))return false;
+ if(!(currentRadarLayout()==radarLayout)||(shared&&shared->viewZoomBusy))return false;
  overlaycompositor::host().setMapExclusion(excluded);return true;
 }
 static void update(POINT origin,const RECT&client,const external::display::State&displayState){
@@ -295,26 +298,24 @@ static void update(POINT origin,const RECT&client,const external::display::State
   overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,0,0,false,false,informationFPS());
   suspend();progress=0;return;
  }
- // Formation needs a verified viewport, even if radar geometry is in transition.
- const bool radarReady=syncRadarExclusion(client);
- if(!radarReady){
-  if(!formationhost::visible()){suspend();overlaycompositor::host().suspend();progress=0;return;}
-  suspendScene();sidebarhud::stop();
- }
  nativeviewportprojection::Transform transform;
  if(!nativeviewhost::sampleTransform(shared,transform)){
   // A torn A/R publication is never an identity viewport or a grace lease.
   viewLease.reset();overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,0,0,false,false,informationFPS());suspend();progress=0;return;
  }
+ const auto radarLayout=currentRadarLayout();
+ const bool radarReady=syncRadarExclusion(client,radarLayout);
  external::mainview::View view;
- if(!displayState.readable||!nativeviewhost::sample(shared,[](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);},view,transform)){
-  // Unknown is not known-hidden. A short torn read must not toggle the HWND
-  // or invalidate an in-flight job; known menus/focus/world changes do so above.
-  if(nativeviewhost::stable(shared,transform)&&viewLease.retain(uintptr_t(game),pid,match,client.right,client.bottom,viewNow,transform)){
+ const bool viewReady=displayState.readable&&nativeviewhost::sample(shared,[](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);},view,transform);
+ if(!viewReady||!radarReady){
+  // A short read gap may keep the last verified scene and radar exclusion.
+  // World, viewport and radar layout must still match the retained frame.
+  if(currentRadarLayout()==radarLayout&&(!shared||!shared->viewZoomBusy)&&nativeviewhost::stable(shared,transform)&&
+     viewLease.retain(uintptr_t(game),pid,match,client.right,client.bottom,viewNow,transform,radarLayout)){
    const auto&prior=viewLease.view();
    informationContext=overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,
-    prior.cameraX,prior.cameraY,true,false,informationFPS(),radarReady,nativeviewhost::key(transform));
-   if(renderUpgradeEnabled&&radarReady){
+    prior.cameraX,prior.cameraY,true,false,informationFPS(),true,nativeviewhost::key(transform));
+   if(renderUpgradeEnabled){
     auto held=groupLease.frame();
     if(held){
      Request current=held->request;current.generation=generation;current.pid=pid;current.match=match;current.view=prior;
@@ -331,10 +332,12 @@ static void update(POINT origin,const RECT&client,const external::display::State
    }
    if(statusCadence.due((generation<<4)|8,viewNow))statusText(L"渲染升级：等待完整视口采样");return;
   }
-  overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,0,0,false,false,informationFPS());
-  suspend();progress=0;return;
- }
- viewLease.observe(uintptr_t(game),pid,match,client.right,client.bottom,view,viewNow);
+  if(!viewReady||!formationhost::visible()){
+   overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,0,0,false,false,informationFPS());
+   suspend();progress=0;return;
+  }
+  suspendScene();sidebarhud::stop();
+ }else viewLease.observe(uintptr_t(game),pid,match,client.right,client.bottom,view,viewNow,radarLayout);
  physicalpresentation::Result physical{};
  static physicalpresentation::Result cachedPhysical{};
  static HWND cachedGame=nullptr;

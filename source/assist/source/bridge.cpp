@@ -2296,6 +2296,13 @@ static void suspendedSnapshot(DWORD now,bool render,int reason){
  if(!render&&riskRenderActive)riskRenderRedrawPending=true;
  pointerTick();publishSnapshot(now);
 }
+static void deferObservation(DWORD now,int reason){
+ // Only a confirmed lifecycle transition retires jobs and their world
+ // publication. The previous publication keeps its original timestamp.
+ snap.commandStatus=reason;
+ runtimeKeys.clear();
+ publishSnapshot(now);
+}
 static bool controllerExited(DWORD now){
  if(!sh||!sh->owner)return false;
  if(controllerPID!=sh->owner){if(controllerProcess)CloseHandle(controllerProcess);controllerProcess=nullptr;controllerPID=sh->owner;controllerCheckAt=0;}
@@ -2464,7 +2471,7 @@ static void tick(){
  const auto worldSample=worldlife::capture(readLiveWorld);const auto worldChange=hookWorld.observe(worldSample);
  if(sharedWorldWanted&&worldFrameReady&&worldSample.valid()&&worldSample.scenario==worldFrame.key.scenario&&worldSample.cells==worldFrame.key.cells&&uint32_t(worldSample.count)==worldFrame.key.cellCount&&worldSample.session==worldFrame.key.session){uint32_t currentHouse=0;if(readLiveWorld(0xA83D4C,&currentHouse,4)&&currentHouse==worldFrame.key.house){auto observed=worldFrame.key;observed.frame=worldSample.frame;worldFrameServer.observe(observed,observed.frame==worldFrame.key.frame||(worldFrameBoundaryOnly&&worldFrameServer.demandMask()==uint32_t(worldframe::Base|worldframe::HostDisplayOnly)));}}
  if(worldCleanupPending){reset();worldCleanupPending=!featureRestorationComplete();if(worldCleanupPending){snap.commandStatus=activation::CleanupPending;publishSnapshot(now);return;}}
- if(worldChange==worldlife::Change::Unknown){retireWorldFrame();snap.status=hookWorld.bound?1:0;snap.bridgeStatus=1;suspendedSnapshot(now,false,activation::WorldUnknown);return;}
+ if(worldChange==worldlife::Change::Unknown){snap.status=hookWorld.bound?1:0;snap.bridgeStatus=1;deferObservation(now,activation::WorldUnknown);return;}
  const uint32_t runtimeActionFlags=AutoRepair|EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AirWaypoints|AntiTheft;
  const bool runtimeActionDemand=dolphinorders::pending()||childControlPending()||(sh->flags&runtimeActionFlags)||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||
   sh->missileEnabled||sh->dodgeEnabled||
@@ -2501,8 +2508,16 @@ static void tick(){
  bool fastDue=sh->foreground&&(sh->dodgeEnabled||dodgeCount||burstCount)&&preciseNow-fastSampleAt>=2000;
  // Updating the display consumes its frame wake. Continue polling for a
  // pending strict capture on the existing 4 ms Host pulse.
- const bool indexRetryDue=indexedWorkDeferred&&DWORD(now-last)>=4;
- if(worldChange==worldlife::Change::Same&&!inputEdgeWork&&!cmd&&!resultsDue&&!soundPending&&!frameDue&&!refreshDue&&!fastDue&&!indexRetryDue&&!childCursorPending()&&DWORD(now-last)<period)return;last=now;fastSampleAt=preciseNow;
+ const DWORD elapsed=DWORD(now-last);
+ const bool indexRetryDue=indexedWorkDeferred&&elapsed>=4;
+ static capturepolicy::MailboxSerials lastMailboxes{};
+ static int lastMailboxFrame=-1;
+ const bool mailPending=cmd||resultsDue||soundPending;
+ const auto mailboxes=mailPending?capturepolicy::mailboxSerials(*sh):capturepolicy::MailboxSerials{};
+ const bool mailDue=mailPending&&capturepolicy::mailboxDue(worldSample.frame,lastMailboxFrame,elapsed,mailboxes,lastMailboxes);
+ const DWORD cadence=mailPending?std::max<DWORD>(period,4):period;
+ if(worldChange==worldlife::Change::Same&&!inputEdgeWork&&!mailDue&&!frameDue&&!refreshDue&&!fastDue&&!indexRetryDue&&!childCursorPending()&&elapsed<cadence)return;
+ lastMailboxes=mailboxes;lastMailboxFrame=worldSample.frame;last=now;fastSampleAt=preciseNow;
  indexedWorkDeferred=false;
  // Include admission and maintenance in game-thread timing.
  uint32_t house=0;const auto authority=worldlife::authority(read,house);const int frame=worldSample.frame,sessionMode=worldSample.session;
@@ -2514,7 +2529,7 @@ static void tick(){
  if(replaced){if(worldChange==worldlife::Change::Rewind)crcMapShadowRewind(sessionTracker.epoch+1);if(lastHouse)cancelCooperativePlan(-3);reset();worldCleanupPending=!featureRestorationComplete();sessionTracker.update(false,0,-1,-1);lastHouse=0;commandDormant=false;if(worldCleanupPending){snap.commandStatus=activation::CleanupPending;publishSnapshot(now);return;}}
  // A missing House/roster read is uncertainty within this confirmed world.
  // Keep both the command epoch and owned hooks until identity is readable.
- if(authority==worldlife::Authority::Unknown){snap.status=1;snap.bridgeStatus=1;snap.frame=frame;snap.session=sessionMode;suspendedSnapshot(now,false,activation::AuthorityUnknown);return;}
+ if(authority==worldlife::Authority::Unknown){snap.status=1;snap.bridgeStatus=1;snap.frame=frame;snap.session=sessionMode;deferObservation(now,activation::AuthorityUnknown);return;}
  auto matchTransition=sessionTracker.update(true,house,sessionMode,frame);
  const bool houseChanged=!replaced&&matchTransition==sessionepoch::Transition::HouseChanged;
  bool newMatch=replaced||matchTransition!=sessionepoch::Transition::None;
@@ -2533,6 +2548,7 @@ static void tick(){
  }
  if(!good){snap.commandStatus=3;publishSnapshot(now);return;}
  const auto display=external::display::inspect(read);
+ if(authority==worldlife::Authority::Command&&worldSample.running&&!display.readable){deferObservation(now,activation::DisplayUnknown);return;}
  active=authority==worldlife::Authority::Command&&worldSample.running&&display.visible();
  if(!active){
   resetOwnGround();
@@ -2629,6 +2645,7 @@ static void tick(){
  // retain their old path. Pointer admission is independent of visual publication.
  const bool directCommand=sh->request==sh->ack||
   commandsampling::directInput(sh->command)!=commandsampling::DirectInput::Graph;
+ const bool localPageDemand=runtimeCoveragePending||runtimeDemandOverflow;
  // A missing Host subscription is not a graph consumer either. Preserve
  // the existing direct-command eligibility and retain pending Runtime page
  // requests when no Host display boundary is available.
@@ -2638,13 +2655,13 @@ static void tick(){
   capturepolicy::graphBlock(worldFrameCommandWorker.enabled(),capturepolicy::CommandWorker)|
   capturepolicy::graphBlock(!sh->externalDisplay,capturepolicy::LegacyDisplay)|
   capturepolicy::graphBlock((sh->flags&~capturepolicy::NativeDirectFlags)!=0,capturepolicy::UnknownFlags)|
-  capturepolicy::graphBlock(capturepolicy::pointerNeedsGraph(sh->flags,sh->pointer.request,sh->pointer.ack),capturepolicy::PointerGraph)|
+  capturepolicy::graphBlock(capturepolicy::pointerNeedsGraph(sh->flags,sh->pointer),capturepolicy::PointerGraph)|
   capturepolicy::graphBlock(selectionPending||planPending||cooperativePending,capturepolicy::PendingMailbox)|
   capturepolicy::graphBlock(!directCommand,capturepolicy::GraphCommand)|
   capturepolicy::graphBlock(repairCalculationPending,capturepolicy::RepairResult)|
   capturepolicy::graphBlock(sh->computeApplied!=compute::All,capturepolicy::MixedCompute)|
   capturepolicy::graphBlock(hostDemand&&hostDemand!=uint32_t(worldframe::Base|worldframe::HostDisplayOnly),capturepolicy::HostGraph)|
-  capturepolicy::graphBlock(!hostDemand&&(!runtimeWorldDemands.empty()||runtimeDemandOverflow),capturepolicy::LocalPageDemand);
+  capturepolicy::graphBlock(!hostDemand&&localPageDemand,capturepolicy::LocalPageDemand);
  const bool directRuntime=directGraphBlockers==0;
  // Display-only demand publishes a zero-page world boundary. The Host
  // VisualCache independently samples the read-only display graph; it never
@@ -2656,8 +2673,7 @@ static void tick(){
  // An actual due graph catalogue still excludes this idle lane.
  const bool idleWithoutGraph=noCommandWork&&sh->externalDisplay&&!graphCatalogueDue&&
   worldDemand==uint32_t(worldframe::Base)&&
-  !hostDemand&&
-  runtimeWorldDemands.empty()&&!runtimeDemandOverflow;
+  !hostDemand&&!localPageDemand;
  if(hostDisplayOnly)
   FEATURE_MEASURE(WorldCapture, captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,true));
  else if(directRuntime&&!idleWithoutGraph)

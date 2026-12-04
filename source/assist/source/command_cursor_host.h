@@ -1,12 +1,13 @@
 // Enter is shown only for a compatible hovered destination with free capacity.
 // It uses the same key resolver, feature switches and type filters as clicks.
 #include "../../external_reader/source/shared_scene.h"
-static void serviceCommandCursorHint(){
+#include <optional>
+static void serviceCommandCursorHint(const std::optional<external::display::State>& inputDisplay={}){
  using namespace commandcursor;
  if(!enabled||!shared||!commandFresh(GetTickCount())||!foregroundGame()||incoming.chat){clear();return;}
  if(formationInputOwns()||runtimeMiddleOwnsNow()){clear();return;}
  auto freshRead=[](uint32_t at,void*p,size_t n){return external::radar::liveRead(externalReader,at,p,n);};
- if(!external::display::inspectLive(freshRead).visible()){clear();return;}
+ if(!(inputDisplay?*inputDisplay:external::display::inspectLive(freshRead)).visible()){clear();return;}
  if(serviceOfflineToolCursor())return;
  uint8_t keys[256]{};gameinput::keySnapshot(hook,keys);
  if(serviceChildCursor(keys))return;

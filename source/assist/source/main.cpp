@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <unordered_map>
 #include <unordered_set>
@@ -284,7 +285,7 @@ static uint32_t cooperativeDelivered=0,cooperativeReceipt=0;
 static cooperative::Request cooperativePending{},cooperativeSourcePool{};
 static std::vector<cooperative::Assignment> submittedCooperative,acceptedCooperative,processedCooperative;
 static bool retryCooperative=false;
-static bool saveAdditionalSettings();static uint32_t additionalFlags();static void syncAdditional();static void serviceCooperative();static void servicePointer();static void fillExtraTypes(bool force);
+static bool saveAdditionalSettings();static uint32_t additionalFlags();static void syncAdditional();static void serviceCooperative();static void servicePointer(std::optional<external::display::State>* display);static void fillExtraTypes(bool force);
 static void changedSetting();static void syncSecondaryLayoutControls();
 static void syncSettingDependencies(bool force=false,bool immediate=false);
 static void readSnapshot();static void syncTypeConfig();static void fillTypeBindings(bool force=false);static void typeBindingFields();
@@ -3449,7 +3450,9 @@ static void tick(){
   readSnapshot();hideEmptyUnitPanel();schedulerDiagnostic();performanceDiagnostic();
   HOST_FEATURE_MEASURE(HostSelection,serviceSelection());HOST_FEATURE_MEASURE(HostResult,result());HOST_FEATURE_MEASURE(HostCommand,serviceCommandQueue(GetTickCount()));
   HOST_FEATURE_MEASURE(HostCalculation,serviceCalculationTasks());HOST_FEATURE_MEASURE(HostPlanner,servicePlanner());
-  HOST_FEATURE_MEASURE(HostCooperative,serviceCooperative());HOST_FEATURE_MEASURE(HostPointer,servicePointer());HOST_FEATURE_MEASURE(HostPointer,serviceCommandCursorHint());
+  std::optional<external::display::State> pointerDisplay;
+  HOST_FEATURE_MEASURE(HostCooperative,serviceCooperative());HOST_FEATURE_MEASURE(HostPointer,servicePointer(&pointerDisplay));
+  HOST_FEATURE_MEASURE(HostPointer,serviceCommandCursorHint(pointerDisplay));
   HOST_FEATURE_MEASURE(HostHotkey,serviceHotkeyBatch());HOST_FEATURE_MEASURE(HostConstruction,serviceConstruction());HOST_FEATURE_MEASURE(HostAirPath,serviceAirPath());
   now=GetTickCount(); // snapshot/queue services may have advanced lastData/sentAt.
   const uint32_t runtimeActionFlags=AutoRepair|EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AirWaypoints|AntiTheft;

@@ -144,6 +144,21 @@ int main(){
  initialize();capture(7);servicePointer();capture(6);servicePointer();
  ack(0);request=shared->pointer.request;++cancelSerial;servicePointer();
  assert(shared->pointer.request==request);
+ for(int gap:{30,151}){
+  initialize();capture(7);servicePointer();capture(6);servicePointer();
+  request=shared->pointer.request;
+  ack(0);fresh=false;incoming.commandStatus=activation::WorldUnknown;
+  servicePointer();assert(shared->pointer.request==request);
+  clockNow+=gap;incoming.commandStatus=activation::Ready;fresh=true;servicePointer();
+  assert(shared->pointer.request==request+(gap==30?1:0));
+  if(gap==30){assert(pointerinput::childNativeSelectionClick(shared->pointer.intent));ack(0);servicePointer();}
+ }
+ initialize();capture(7);servicePointer();capture(6);servicePointer();
+ request=shared->pointer.request;
+ ack(0);fresh=false;incoming.commandStatus=activation::AuthorityUnknown;
+ ++settingsRevision;servicePointer();
+ incoming.commandStatus=activation::Ready;fresh=true;servicePointer();
+ assert(shared->pointer.request==request);
  extra.childControlExperiment=false;
 
  // Native planning excludes the companion when the native mode owns the

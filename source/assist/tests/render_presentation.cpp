@@ -55,6 +55,11 @@ int main(){
  lease.observe(101,77,8,4,3,request.view,1000);
  assert(lease.retain(101,77,8,4,3,1119)&&!lease.retain(101,77,8,4,3,1120));
  assert(!lease.retain(101,77,9,4,3,1010)&&!lease.retain(101,77,8,5,3,1010));
+ lease.observe(101,77,8,4,3,request.view,1000,{3,2});
+ assert(lease.retain(101,77,8,4,3,1010,request.view.transform,{3,2}));
+ assert(!lease.retain(101,77,8,4,3,1010,request.view.transform,{3,0}));
+ assert(!lease.retain(101,77,8,4,3,1010,request.view.transform,{0,2}));
+ assert(!lease.retain(101,77,8,4,3,1120,request.view.transform,{3,2}));
  lease.reset();assert(!lease.retain(101,77,8,4,3,1010));
  std::atomic<int> attempted{0};
  asyncwork::Latest<Request,Frame> worker([&](const Request&r)->std::shared_ptr<const Frame>{

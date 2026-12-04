@@ -22,7 +22,9 @@ void demandGap(bool paused=false){
  constexpr uint32_t extra=0x760100;m.put(extra,0x12345678u);
  auto capture=[&](int frame){m.put(0xA8ED84,frame);snap.frame=frame;fixture::clock+=16;return captureWorldFrame(read,worldlife::capture(read),House,fixture::clock,worldframe::Base);};
  CHECK(capture(50));{SampleReadScope scope;uint32_t value=0;CHECK(!readWorldSample(extra,&value,4));}
+ CHECK(runtimeCoveragePending);
  CHECK(capture(51));{SampleReadScope scope;uint32_t value=0;CHECK(readWorldSample(extra,&value,4)&&value==0x12345678u&&scope.complete());}
+ CHECK(!runtimeCoveragePending&&!runtimeWorldDemands.empty());
  if(paused)fixture::clock+=2000;
  CHECK(capture(52));CHECK(capture(53)); // A derived cache skips its raw reads.
  m.put(extra,0x55667788u);CHECK(capture(54));

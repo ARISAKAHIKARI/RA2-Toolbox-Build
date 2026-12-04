@@ -94,15 +94,20 @@ public:
  const std::vector<overlaycomposition::Surface>&layers()const{return layers_;}
  const std::shared_ptr<const Frame>&frame()const{return frame_;}
 };
+struct RadarLayout {
+ int status=0;uint32_t mode=0;
+ bool operator==(const RadarLayout& other)const{return status==other.status&&mode==other.mode;}
+};
 class ViewLease {
- overlaycomposition::Context key{};external::mainview::View view_{};uint32_t tick_=0;bool valid_=false;
+ overlaycomposition::Context key{};external::mainview::View view_{};
+ RadarLayout radar_{};uint32_t tick_=0;bool valid_=false;
 public:
  void reset(){valid_=false;}
- void observe(uintptr_t window,uint32_t pid,uint32_t match,int width,int height,const external::mainview::View&view,uint32_t now){
-  key={0,window,pid,match,width,height};view_=view;tick_=now;valid_=true;
+ void observe(uintptr_t window,uint32_t pid,uint32_t match,int width,int height,const external::mainview::View&view,uint32_t now,RadarLayout radar={}){
+  key={0,window,pid,match,width,height};view_=view;radar_=radar;tick_=now;valid_=true;
  }
- bool retain(uintptr_t window,uint32_t pid,uint32_t match,int width,int height,uint32_t now,const nativeviewportprojection::Transform&transform={})const{
-  return valid_&&key.window==window&&key.pid==pid&&key.match==match&&key.width==width&&key.height==height&&view_.transform==transform&&recent(now,tick_,ViewReadGrace);
+ bool retain(uintptr_t window,uint32_t pid,uint32_t match,int width,int height,uint32_t now,const nativeviewportprojection::Transform&transform={},RadarLayout radar={})const{
+  return valid_&&key.window==window&&key.pid==pid&&key.match==match&&key.width==width&&key.height==height&&view_.transform==transform&&radar_==radar&&recent(now,tick_,ViewReadGrace);
  }
  const external::mainview::View&view()const{return view_;}
 };
