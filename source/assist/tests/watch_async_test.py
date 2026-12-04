@@ -81,6 +81,18 @@ int main(){
  secondAvailable=false;watchhost::update(clockValue+=1);assert(watchhost::suspended&&!watchhost::views[2].shown&&watchhost::tracks[2].target==secondaryTrack&&!watchhost::worker.get());
  auto idleControls=watchhost::controls;watchhost::suspend();assert(watchhost::controls==idleControls);
  secondAvailable=true;watchhost::update(clockValue+=1);assert(!watchhost::suspended&&watchhost::epoch==secondaryEpoch&&watchhost::tracks[2].target==secondaryTrack);assert(awaitResult(watchhost::controls));
+ watchhost::update(++clockValue);assert(watchhost::views[2].shown);
+ const auto beforeGap=watchhost::views[2].pixels;
+ blockedAddress=0x87F924;
+ worldObservation.sampledTick=++clockValue;
+ watchhost::update(clockValue);
+ assert(!watchhost::suspended&&watchhost::views[2].shown&&watchhost::views[2].pixels==beforeGap);
+ clockValue+=120;watchhost::update(clockValue);
+ assert(watchhost::suspended&&!watchhost::views[2].shown&&watchhost::tracks[2].target==secondaryTrack);
+ blockedAddress=0;
+ clockValue+=16;watchhost::update(clockValue);assert(!watchhost::suspended);
+ assert(awaitResult(watchhost::controls));
+ std::puts("PASS watch holds a completed view during a short live-probe gap, expires it, and recovers the same source without losing the target");
  watchhost::shutdown();
  std::cout<<"PASS real async host: foreground-confirmed death rejects newly completed stale jobs, uncached boundary publication gate with unchanged control/frame, stable three-window layout during delayed renders, one-time result consumption, death and close while a job is blocked, obsolete completion rejection, auto-tracking toggle reset\n";
 }

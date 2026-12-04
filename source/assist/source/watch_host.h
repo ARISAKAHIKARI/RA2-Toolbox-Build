@@ -150,8 +150,10 @@ static void update(uint32_t now){
  if(!synchronizeWorld()){
   // Retain already displayed pixels through a brief unknown observation.
   // Never start a worker or extend the deadline using an unreadable world.
-  if(!lifetimeConfirmed||process!=pid||!externalData||externalData->match!=epoch||
-     uint32_t(GetTickCount()-lifetimeConfirmedAt)>=120)suspend();
+  const bool worldRecent=lifetimeConfirmed&&uint32_t(GetTickCount()-lifetimeConfirmedAt)<120;
+  const bool viewRecent=applied&&applied->pid==pid&&applied->match==epoch&&applied->control==controls&&
+   uint32_t(now-applied->tick)<120;
+  if(process!=pid||!externalData||externalData->match!=epoch||(!worldRecent&&!viewRecent))suspend();
   return;
  }
  if(pendingPin.pid){
