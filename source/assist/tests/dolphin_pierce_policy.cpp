@@ -30,5 +30,18 @@ int main(){
  assert(!choose(i,[](Cell c,Coord&out){out=centre({c.x+1,c.y});return true;}).found);
  // Player-chosen ground attacks never enter this object-target policy.
  assert(!activePathHits(centre({20,20}),centre({28,22}),{23,20}));
+ // No target object needed. Test all four main directions and diagonals.
+ const auto origin=centre({20,20});
+ auto forward=[&](uint16_t facing){return chooseForward(origin,origin,facing,8*CellSize,0,admit,[](Cell,Coord){return true;});};
+ assert(same(forward(0).cell,{20,12}));
+ assert(same(forward(0x4000).cell,{28,20}));
+ assert(same(forward(0x8000).cell,{20,28}));
+ assert(same(forward(0xC000).cell,{12,20}));
+ auto diagonal=forward(0x2000);assert(diagonal.found&&diagonal.cell.x>20&&diagonal.cell.y<20);
+ auto fallback=chooseForward(origin,origin,0x4000,8*CellSize,0,admit,[](Cell c,Coord){return c.x<28;});
+ assert(fallback.found&&fallback.cell.x==27);
+ assert(!chooseForward(origin,origin,0x4000,8*CellSize,0,admit,[](Cell,Coord){return false;}).found);
+ assert(forwardStationary(5,-1,0)&&forwardStationary(1,-1,0));
+ assert(!forwardStationary(2,-1,0)&&!forwardStationary(5,2,0)&&!forwardStationary(5,-1,1));
  std::puts("PASS sonic candidate strip, native rejection, range, reverse direction, target coverage and fallback");
 }

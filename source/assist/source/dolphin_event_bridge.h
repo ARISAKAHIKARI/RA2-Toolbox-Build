@@ -5,13 +5,21 @@
 namespace dolphinorders {
 struct Entry {dolphinevent::Task task;uint32_t cellTicket=0,restoreTicket=0;};
 static std::vector<Entry> active;
+// Only explicitly configured units are visited; no additional world scan.
+struct ForwardTrack {
+ uint32_t pointer=0,manual=0,cell=0,ticket=0;
+ int observed=-1;dolphinpierce::Coord origin{};
+ bool applied=false,stopping=false;
+};
+static std::unordered_map<uint32_t,ForwardTrack> forward;
 static unsigned cursor=0;
 static int lastFrame=-1;
 static uint32_t lastEpoch=0;
 static constexpr unsigned Budget=8,Capacity=128;
 static bool enabled(){return featureavailability::DolphinPierce&&sh&&sh->dolphinPierce;}
-static bool pending(){return !active.empty()||(enabled()&&unitDolphinOverrides.hasMode(unitmodes::Infinite));}
-static void clear(){active.clear();cursor=0;lastFrame=-1;lastEpoch=0;}
+static bool forwardEnabled(){return featureavailability::DolphinForward&&sh&&sh->dolphinPierce;}
+static bool pending(){return !active.empty()||!forward.empty()||(enabled()&&unitDolphinOverrides.hasMode(unitmodes::Infinite))||(forwardEnabled()&&unitDolphinOverrides.hasMode(unitmodes::DolphinAhead));}
+static void clear(){active.clear();forward.clear();cursor=0;lastFrame=-1;lastEpoch=0;}
 static int rearm(uint32_t p,int frame){
  int timer[3]{};
  if(!readLiveWorld(p+0x2EC,timer,sizeof timer))return -1;
@@ -113,14 +121,119 @@ static bool start(const unitmodes::Entry&e,uint32_t house,int frame){
  if(!nativeMission(house,id,1,plan.cellID,0,0,0,0,taskarbiter::Owner::Generic,&task.cellTicket,11))return false;
  active.push_back(task);return true;
 }
+// PrimaryFacing at Techno+0x388 (VERA20k; YRpp FacingStruct layout).
+// Avoid using the desired facing while a turn is in progress.
+static bool settledFacing(uint32_t p,int frame,uint16_t&heading){
+ struct Facing {uint16_t target,pad,initial,pad2;int start,clock,duration;int16_t rot;uint16_t pad3;} f{};
+ static_assert(sizeof(Facing)==24,"retail FacingClass");
+ if(!readLiveWorld(p+0x388,&f,sizeof f)||f.duration<0||f.start>frame)return false;
+ if(f.rot>0&&f.duration>0&&(f.start<0||int64_t(frame)-f.start<f.duration))return false;
+ heading=f.target;return true;
+}
+static void forwardTick(const unitmodes::Entry&e,uint32_t house,int frame){
+ using namespace dolphinpierce;
+ const uint32_t p=e.unit.pointer,id=e.unit.id;
+ const bool on=forwardEnabled()&&e.mode==unitmodes::DolphinAhead;
+ auto it=forward.find(id);
+ if(e.match!=match||e.house!=house||!actorValid(p,id,house)||!rawDolphinUnit(p)){
+  if(it!=forward.end())forward.erase(it);return;
+ }
+ if(it==forward.end()){
+  if(!on||forward.size()>=8192)return;
+  it=forward.emplace(id,ForwardTrack{}).first;
+ }
+ auto&state=it->second;
+ const auto manual=manualVersions.get(id);
+ if(state.pointer!=p||state.manual!=manual){
+  state={};state.pointer=p;state.manual=manual;
+ }
+ int missions[3]{};uint32_t target=0,dest=0;
+ Coord origin{};
+ if(!readLiveWorld(p+0xAC,missions,sizeof missions)||!readLiveWorld(p+0x2B4,&target,4)||
+    !readLiveWorld(p+0x5A4,&dest,4)||!dolphinLocation(p,origin))return;
+ const bool stationary=forwardStationary(missions[0],missions[2],dest);
+ // Explicit native routes, formation and manually held units win.
+ const int existing=orderIndex(p);
+ const bool protectedIntent=stickyOwns(p)||formationOwns(id)||nativePlannedPath(p)||nativeRetainedAttackMove(p)||
+    (existing>=0&&!nativeOrders[existing].panelAttack);
+ if(!stationary||protectedIntent){
+  state.observed=-1;
+  // The movement/route owns the new intent; never stop it to clear our cell.
+  if(state.cell&&target!=state.cell){state.cell=state.ticket=0;state.applied=state.stopping=false;}
+  if(!on&&!state.cell)forward.erase(it);
+  return;
+ }
+ if(state.cell){
+  const bool ownCell=target==state.cell&&(missions[0]==1||missions[2]==1);
+  if(ownCell){
+   state.applied=true;
+   // The native Attack mission continuously fires at its retained cell.
+   // No repeated attack event while the same target is installed.
+   if(on||state.stopping)return;
+   if(wave(p,state.cell)!=dolphinevent::Wave::None||!outgoingRoom())return;
+   if(nativeMission(house,id,5,0,0,0,0,0,taskarbiter::Owner::Generic,&state.ticket))state.stopping=true;
+   return;
+  }
+  if(!state.applied){
+   // A generic same-mission receipt is not proof of a cell attack.
+   // Never pile another event behind an unobserved delivery.
+   if(receipt(state.ticket,id)!=dolphinevent::Receipt::Rejected)return;
+  }
+  if(wave(p,state.cell)!=dolphinevent::Wave::None)return;
+  state.cell=state.ticket=0;state.applied=state.stopping=false;state.observed=-1;
+ }
+ if(!on){forward.erase(it);return;}
+ if(state.observed<0||!sameDolphinCoord(state.origin,origin)){
+  state.origin=origin;state.observed=frame;return;
+ }
+ if(frame<=state.observed)return;
+ uint16_t heading=0;
+ if(!settledFacing(p,frame,heading)||wave(p,0)!=dolphinevent::Wave::None)return;
+ const int remaining=rearm(p,frame);
+ if(!dolphinevent::prepareWindow(remaining,true))return;
+ const auto type=typeOf(p,2),weapon=rawWeapon(type,get<float>(p+0x150),0);
+ int ranges[2]{},xyz[3]{};
+ if(!weapon||!readLiveWorld(weapon+0xB4,ranges,sizeof ranges)||!GuardedSonicMuzzle(p,xyz))return;
+ uint32_t probed=0,chosen=0;
+ const auto result=chooseForward(origin,{xyz[0],xyz[1],xyz[2]},heading,ranges[0],ranges[1],
+  [&](Cell c,Coord&endpoint){
+   probed=readMapCell(c.x,c.y);int pos[3]{};
+   if(!probed||!GuardedSonicCellCoords(probed,pos))return false;
+   endpoint={pos[0],pos[1],pos[2]};return true;
+  },[&](Cell c,Coord){
+   int error=-1;
+   if(!probed||readMapCell(c.x,c.y)!=probed||!GuardedSonicCellFireError(p,probed,0,&error)||
+      !dolphinevent::cellFireAdmitted(error,remaining))return false;
+   chosen=probed;return true;
+  });
+ if(!result.found||!chosen||!outgoingRoom())return;
+ // Same-frame live recheck: no stale or partially read snapshot authorizes an event.
+ int nowMission[3]{};uint32_t nowDest=0;Coord nowOrigin{};uint16_t nowHeading=0;
+ if(!actorValid(p,id,house)||manualVersions.get(id)!=manual||
+    !readLiveWorld(p+0xAC,nowMission,sizeof nowMission)||!readLiveWorld(p+0x5A4,&nowDest,4)||
+    !forwardStationary(nowMission[0],nowMission[2],nowDest)||!dolphinLocation(p,nowOrigin)||
+    !sameDolphinCoord(origin,nowOrigin)||!settledFacing(p,frame,nowHeading)||nowHeading!=heading||
+    readMapCell(result.cell.x,result.cell.y)!=chosen)return;
+ const uint32_t cellID=uint32_t(result.cell.y*1000+result.cell.x);
+ if(nativeMission(house,id,1,cellID,0,0,0,0,taskarbiter::Owner::Generic,&state.ticket,11)){
+  state.cell=chosen;state.applied=state.stopping=false;
+ }
+}
 static void tick(uint32_t house,int frame,bool ready){
  if(lastEpoch!=match){clear();lastEpoch=match;}
  if(!pending()||!ready||!commandRosterReady()||!simulationReady()||snap.chat||frame==lastFrame)return;
  lastFrame=frame;service(house,frame);
- if(!enabled()||active.size()>=Capacity)return;
+ // Retire only entries whose explicit identity has actually been removed.
+ if((frame&63)==0){
+  for(auto i=forward.begin();i!=forward.end();){
+   if(!unitDolphinOverrides.find({i->second.pointer,i->first},house,match))i=forward.erase(i);else ++i;
+  }
+ }
  const unsigned count=unitDolphinOverrides.size(),limit=std::min(count,Budget);
- for(unsigned n=0;n<limit&&active.size()<Capacity;++n){
-  cursor%=count;start(unitDolphinOverrides.at(cursor++),house,frame);
+ for(unsigned n=0;n<limit;++n){
+  cursor%=count;const auto&e=unitDolphinOverrides.at(cursor++);
+  if(e.mode==unitmodes::DolphinAhead||forward.find(e.unit.id)!=forward.end())forwardTick(e,house,frame);
+  else if(enabled()&&active.size()<Capacity)start(e,house,frame);
  }
 }
 }

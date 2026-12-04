@@ -2653,7 +2653,7 @@ static void paint(){
   if(panelStateReady){lastPanelModes=panelState;panelMagnetronReceipt=panelState.receipt;panelMagnetronMatch=panelState.match;}
   else if(panelModesVisible)panelState=lastPanelModes;
   else panelState={};
-  unitpanelhost::panel.modePermissions(hookAdvanced,extra.magnetronGlobal,extra.magnetronDrop,extra.longRangeASW,featureavailability::DolphinPierce&&extra.dolphinPierce);
+  unitpanelhost::panel.modePermissions(hookAdvanced,extra.magnetronGlobal,extra.magnetronDrop,extra.longRangeASW,extra.dolphinPierce);
   unitpanelhost::panel.unitMode(panelModesVisible&&panelState.stanceCount==selectionModel.selected?panelState.commonStance:selectionModel.commonMode,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!foregroundGame()||snap.chat)return;
    if(unitmodes::stanceAllowed(next,hookAdvanced))send(SetPanelStance,next,0,0,false,panelMagnetronReceipt);
@@ -2669,7 +2669,7 @@ static void paint(){
   });
   unitpanelhost::panel.dolphinMode(panelState.dolphinCount?panelState.commonDolphin:unitmodes::Hidden,[](int next){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!foregroundGame()||snap.chat)return;
-   if(unitmodes::specialAllowed(next,featureavailability::DolphinPierce&&extra.dolphinPierce))send(SetPanelDolphin,next,0,0,false,panelMagnetronReceipt);
+   if(unitmodes::dolphinAllowed(next,extra.dolphinPierce))send(SetPanelDolphin,next,0,0,false,panelMagnetronReceipt);
   });
   unitpanelhost::panel.refreshCameos(selectionModel,
    [](uint32_t at,void*out,size_t n){return externalReader.readLive(at,out,n);},

@@ -1838,7 +1838,7 @@ static unitmodes::PanelState captureUnitPanelState(DWORD now){
    const int stance=unitmodes::stanceAllowed(saved,(sh->flags&AdvancedInput)!=0)?saved:unitmodes::nativeStance(get<int>(p+0xAC),get<int>(p+0xB4));
    state.commonStance=unitmodes::mergeMode(state.commonStance,stance,state.stanceCount++);
   }
-  if(rawDolphinUnit(p)){const int saved=unitDolphinOverrides.mode({p,m.id},lastHouse,match);state.commonDolphin=unitmodes::mergeMode(state.commonDolphin,unitmodes::gatedSpecial(saved,featureavailability::DolphinPierce&&sh->dolphinPierce),state.dolphinCount++);}
+  if(rawDolphinUnit(p)){const int saved=unitDolphinOverrides.mode({p,m.id},lastHouse,match);state.commonDolphin=unitmodes::mergeMode(state.commonDolphin,unitmodes::gatedDolphin(saved,sh->dolphinPierce!=0),state.dolphinCount++);}
   if(rawASWUnit(p)){const int saved=unitASWOverrides.mode({p,m.id},lastHouse,match);state.commonASW=unitmodes::mergeMode(state.commonASW,unitmodes::gatedSpecial(saved,sh->longRangeASW!=0,true),state.aswCount++);}
   if(!rawMagnetron(p)&&!rawMagnetron(p,featuretypes::MagnetronDrop))continue;
   const int mode=unitmodes::displayMode(unitmodes::gatedMagnetron(unitModeOverrides.mode({p,m.id},lastHouse,match),sh->magnetronGlobal!=0,sh->magnetronDrop!=0),sh->magnetronGlobal!=0,sh->magnetronDrop!=0);
@@ -1887,8 +1887,8 @@ static int setPanelMagnetron(uint32_t house,int mode,const commandsampling::Sele
 }
 static int setPanelASW(uint32_t house,int mode,bool dolphin,const commandsampling::SelectionMember* members,int count){
  auto&overrides=dolphin?unitDolphinOverrides:unitASWOverrides;
- const bool enabled=dolphin?(featureavailability::DolphinPierce&&sh->dolphinPierce):sh->longRangeASW!=0;
- if(!unitmodes::specialAllowed(mode,enabled)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
+ const bool enabled=dolphin?sh->dolphinPierce!=0:sh->longRangeASW!=0;
+ if(!(dolphin?unitmodes::dolphinAllowed(mode,enabled):unitmodes::specialAllowed(mode,enabled))||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
  const int cohort=panelCohortResult(house,members,count);if(cohort<0)return cohort;
  unsigned eligible[commandsampling::SelectionReceipt::Capacity]{},used=0,missing=0;
  for(int i=0;i<count;++i){const auto&m=members[i];const auto p=m.pointer;

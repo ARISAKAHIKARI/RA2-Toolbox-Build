@@ -13,6 +13,7 @@ int main(){
   assert(gatedMagnetron(Combined,inf,drop)==(inf&&drop?Combined:Normal));
  }
  assert(!stanceAllowed(AttackStance,false)&&stanceAllowed(AttackStance,true)&&stanceAllowed(GuardStance,false));
+ assert(dolphinAllowed(DolphinAhead,true)&&!dolphinAllowed(DolphinAhead,false)&&gatedDolphin(DolphinAhead,true)==DolphinAhead);
  assert(!specialAllowed(1,false)&&specialAllowed(1,true)&&specialAllowed(0,false));
  assert(gatedSpecial(1,false,true)==0&&gatedSpecial(Mixed,true,true)==1&&gatedSpecial(0,true,true)==0);
  Model m;m.reset(100,20);
