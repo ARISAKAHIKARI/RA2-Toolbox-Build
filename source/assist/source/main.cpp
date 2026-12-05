@@ -1319,7 +1319,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
   return;
  }
  if(snap.status<0){notify(L"游戏操作暂不可用，本次指令未执行。");return;}
- readSnapshot();now=GetTickCount();
+ {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::BridgeSnapshot);readSnapshot();}now=GetTickCount();
  if((reservation||queuedIntent)&&(pid!=intentPID||commandMatch()!=intentMatch||shared!=inputConnection||
     (queuedIntent&&delivery::expired(*queuedIntent,now,pid,commandMatch(),true)))){
   if(reservation)constructionResult(-13,0,uint32_t(arg2),requestToken);
@@ -2074,7 +2074,6 @@ static void logCommandReceipts(const Snapshot& s){
 }
 #include "activation_host.h"
 static void readSnapshot(){
- readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::BridgeSnapshot);
  static Snapshot candidate;
  if(shared)for(int tries=0;tries<2;++tries){uint32_t a=shared->seq;if(a&1)continue;if((!lastData&&!a)||a==snapshotSeq)break;
   MemoryBarrier();memcpy(&candidate,&shared->data,sizeof candidate);MemoryBarrier();if(a!=uint32_t(shared->seq))continue;
@@ -3354,7 +3353,7 @@ static bool serviceReadOnlyDisplays(DWORD now){
  if(!secondaryDisplayRequested()&&!enabled){if(shared)releaseBridge();return true;}
  if(!shared&&externalReader.canRead())ensureBridge();
  now=GetTickCount();maintainReadOnlyBridge(now);
- if(shared){readSnapshot();result();if(uninitializedBridgeTimedOut())releaseBridge();}
+ if(shared){{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::BridgeSnapshot);readSnapshot();}result();if(uninitializedBridgeTimedOut())releaseBridge();}
  sampleExternal(now);serviceReadOnlyWatchKeys();clockState(displayFrameRequested(),informationFPS());
  if(snap.renderStatus!=1){minimap::hide();watchwindows::hide();}
  return true;
@@ -3430,7 +3429,7 @@ static void tick(){
   const bool minimized=IsIconic(game);
   if(minimized)wakePeriod=std::max<DWORD>(wakePeriod,125);
   if(DWORD(now-lastPulse)>=wakePeriod)wakeGame();
-  readSnapshot();hideEmptyUnitPanel();schedulerDiagnostic();performanceDiagnostic();
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::BridgeSnapshot);readSnapshot();}hideEmptyUnitPanel();schedulerDiagnostic();performanceDiagnostic();
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Selection);HOST_FEATURE_MEASURE(HostSelection,serviceSelection());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandResult);HOST_FEATURE_MEASURE(HostResult,result());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandQueue);HOST_FEATURE_MEASURE(HostCommand,serviceCommandQueue(GetTickCount()));}
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Calculation);HOST_FEATURE_MEASURE(HostCalculation,serviceCalculationTasks());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Planner);HOST_FEATURE_MEASURE(HostPlanner,servicePlanner());}
   std::optional<external::display::State> pointerDisplay;
@@ -3804,7 +3803,29 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
   renderupgrade::presentCompleted();renderupgrade::readyPending=false;return 0;}
  case InputMessage:{shiftClickTick();InterlockedExchange(&inputPending,0);return 0;}
  case ControlMessage:{tick();InterlockedExchange(&controlPending,0);return 0;}
- case DataMessage:{if(shared&&wp==pid){InterlockedExchange(&shared->hostNotifyPending,0);readSnapshot();hideEmptyUnitPanel();if(!enabled||!readonly::commands(shared)){hasSelection=false;pointerMatches.clear();gameinput::setPointerContext(hook,commandMatch(),false);result();return 0;}serviceSelection();result();serviceCommandQueue(GetTickCount());serviceCalculationTasks();servicePlanner();serviceCooperative();servicePointer();serviceHotkeyBatch();serviceConstruction();serviceAirPath();}return 0;}
+ case DataMessage:{
+  if(shared&&wp==pid){
+   InterlockedExchange(&shared->hostNotifyPending,0);
+   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::BridgeSnapshot);readSnapshot();}
+   hideEmptyUnitPanel();
+   if(!enabled||!readonly::commands(shared)){
+    hasSelection=false;pointerMatches.clear();gameinput::setPointerContext(hook,commandMatch(),false);
+    {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandResult);result();}
+    return 0;
+   }
+   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Selection);serviceSelection();}
+   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandResult);result();}
+   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandQueue);serviceCommandQueue(GetTickCount());}
+   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Calculation);serviceCalculationTasks();}
+   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Planner);servicePlanner();}
+   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Cooperative);serviceCooperative();}
+   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Pointer);servicePointer();}
+   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Hotkeys);serviceHotkeyBatch();}
+   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Construction);serviceConstruction();}
+   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::AirPath);serviceAirPath();}
+  }
+  return 0;
+ }
  case WM_TIMER:if(wp==2){updateHoverHelp();return 0;}if(wp==AutoSaveTimer){flushAutoSettings();return 0;}tick();return 0;
  case WM_HOTKEY:if(!readOnlyWatchHotkey(wp,lp))handleHotkey(wp,lp);return 0;
  case WM_COMMAND:{int id=LOWORD(wp);
