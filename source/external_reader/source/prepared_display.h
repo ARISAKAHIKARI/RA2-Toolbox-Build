@@ -42,15 +42,33 @@ struct Cargo {
  void stamp(const assist::Snapshot&s){tick=s.sampledTick;frame=s.frame;cameraX=s.cameraX;cameraY=s.cameraY;}
  void unavailable(){count=tick=0;frame=-1;cameraX=cameraY=0;}
 };
+// Independent factory observation, committed only after publication.
+struct ProductionSample {
+ uint32_t match=0,tick=0;int frame=-1;
+ int factories=0,busy=0,paused=0,completed=0,tabsY=168;
+ uint32_t idleLines=0,pausedLines=0,activeTabs=0;
+ bool valid(const assist::Snapshot&s)const{return tick&&match==s.match&&frame>=0&&frame<=s.frame;}
+ void capture(const assist::Snapshot&s,uint32_t idle,uint32_t stopped,uint32_t active,int y){
+  match=s.match;tick=s.sampledTick;frame=s.frame;
+  factories=s.factories;busy=s.busyFactories;paused=s.pausedFactories;completed=s.completedFactories;
+  idleLines=idle;pausedLines=stopped;activeTabs=active;tabsY=y;
+ }
+ void apply(assist::Snapshot&s,uint32_t&idle,uint32_t&stopped,uint32_t&active,int&y)const{
+  s.factories=factories;s.busyFactories=busy;s.pausedFactories=paused;s.completedFactories=completed;
+  idle=idleLines;stopped=pausedLines;active=activeTabs;y=tabsY;
+ }
+};
 struct Tactical {
- enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,Statuses=16,Passengers=32};
+ enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,Statuses=16,Passengers=32,Production=64,Aircraft=128};
  Options options{};
  assist::Snapshot state{};
  enemies::Frame enemies{},special{},owned{};
  status::Frame statuses{};
  unitpanel::Model panel{};
  Cargo cargo{};
+ ProductionSample production{};
  aircraft::Sample aircraft{};
+ bool productionFailed=false,aircraftFailed=false;
  std::array<uint32_t,8192> aircraftIDs{};
  layout::Result probe{};
  display::State display{};
@@ -63,7 +81,7 @@ struct Tactical {
    (options.status?Statuses:0u)|
    ((options.features&(Options::InspectCargo|Options::WarnCargo))?Passengers:0u);
  }
- static constexpr uint32_t Groups=Enemies|Special|Owned|Panel|Statuses|Passengers;
+ static constexpr uint32_t Groups=Enemies|Special|Owned|Panel|Statuses|Passengers|Production|Aircraft;
  // Each requested group is fresh, a retained complete observation, or explicitly unavailable.
  void finishCargo(bool fresh,const Cargo*prior){
   complete&=~uint32_t(Passengers);unavailable=retained=0;
@@ -101,6 +119,19 @@ struct Tactical {
     panel=prior->panel;complete|=Panel;retained|=Panel;
    }else{panel={};unavailable|=Panel;}
   }
+ }
+ void finishAuxiliary(){
+  constexpr uint32_t bits=Production|Aircraft;
+  complete&=~bits;retained&=~bits;unavailable&=~bits;
+  if(production.valid(state)){
+   complete|=Production;
+   if(productionFailed||production.tick!=state.sampledTick||production.frame!=state.frame)retained|=Production;
+  }else{production={};int y=168;production.apply(state,idleLines,pausedLines,activeTabs,y);unavailable|=Production;}
+  if(aircraft.tick&&aircraft.match==state.match&&aircraft.frame>=0&&aircraft.frame<=state.frame&&
+     aircraft.count>=0&&aircraft.count<=aircraft.total&&aircraft.total<=8192){
+   complete|=Aircraft;
+   if(aircraftFailed||aircraft.tick!=state.sampledTick||aircraft.frame!=state.frame)retained|=Aircraft;
+  }else{aircraft={};unavailable|=Aircraft;}
  }
  bool ready()const{
   const uint32_t need=required();

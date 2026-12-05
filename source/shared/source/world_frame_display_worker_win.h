@@ -209,7 +209,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
        using Tactical=external::presentation::Tactical;
        prepared->options=options;
        const auto required=prepared->required()&~uint32_t(Tactical::Passengers);
-       health.missingGroups=required&~sampler->completedDisplayGroups();
+       health.missingGroups=(required&~sampler->completedDisplayGroups())|sampler->auxiliaryFailedGroups();
        cargoComplete=prepareCargo(prepared->cargo,state,options,reads,frame->key.house);
        if(!cargoComplete)health.missingGroups|=Tactical::Passengers;
        health.firstModelReadFailure=reads.firstFailure;health.modelMs=GetTickCount()-modelAt;
@@ -241,7 +241,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
       sampler->prepareDisplay(*prepared,options,true);
       const auto*prior=lastPrepared&&lastPrepared->options.compatible(options)?lastPrepared.get():nullptr;
       prepared->finishCargo(cargoComplete,prior&&(prior->complete&external::presentation::Tactical::Passengers)?&prior->cargo:nullptr);
-      prepared->finishGroups(prior);
+      prepared->finishGroups(prior);prepared->finishAuxiliary();
       if(prepared->ready())payload=prepared.get();
      }
      if(!needModel||payload)published=writer.publish(*frame,[&]{

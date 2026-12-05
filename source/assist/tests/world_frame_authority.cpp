@@ -62,6 +62,13 @@ void run(){
   trial->finishCargo(true,nullptr);trial->finishGroups(accepted.get());
   CHECK(trial->ready()&&(trial->retained&Tactical::Panel)&&(trial->retained&Tactical::Enemies));
   CHECK(trial->panel.frame==10&&trial->enemies.frame==10&&trial->enemies.tick==100&&trial->enemies.items[0].x==37);
+  trial->state.sampledTick=100;trial->state.factories=4;trial->state.busyFactories=2;
+  trial->production.capture(trial->state,3,0,1,168);
+  trial->aircraft={7,100,12,11,1,2};
+  trial->finishAuxiliary();CHECK(trial->ready()&&(trial->complete&Tactical::Production)&&(trial->complete&Tactical::Aircraft)&&!(trial->retained&Tactical::Production));
+  trial->state.sampledTick=200;trial->state.frame=12;trial->productionFailed=trial->aircraftFailed=true;
+  trial->finishAuxiliary();CHECK(trial->ready()&&(trial->retained&Tactical::Production)&&(trial->retained&Tactical::Aircraft)&&trial->production.tick==100&&trial->aircraft.tick==100);
+  trial->production={};trial->aircraft={};trial->finishAuxiliary();CHECK(trial->ready()&&(trial->unavailable&Tactical::Production)&&(trial->unavailable&Tactical::Aircraft)&&!trial->state.factories);
  }
  CHECK(displayWriter.publish(display,[]{return true;},prepared.get()));
  CHECK(channel()->active==commandSlot&&channel()->displayActive>=0);
