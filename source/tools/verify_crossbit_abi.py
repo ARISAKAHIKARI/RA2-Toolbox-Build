@@ -21,6 +21,7 @@ from pe32_image import Image
 ROOT = Path(__file__).resolve().parent.parent
 DECLARATIONS = (
     ('assist/source/protocol.h', 'Shared', 'assist::Shared'),
+    ('assist/source/protocol.h', 'SamplingDiagnostic', 'assist::Shared::SamplingDiagnostic'),
     ('shared/source/debug_entry_types.h', 'Config', 'debugentries::Config'),
     ('shared/source/debug_entry_types.h', 'Observation', 'debugentries::Observation'),
     ('shared/source/debug_entry_types.h', 'Snapshot', 'debugentries::Snapshot'),
@@ -66,6 +67,11 @@ PAYLOADS = (
     'neuralframe::Layout', 'assist::cooperative::Unit', 'assist::cooperative::Target',
     'assist::hardwareperf::Counters', 'assist::hardwareperf::Snapshot',
     'worldframe::Key', 'worldframe::Page', 'worldframe::Counters',
+    'assist::construction::NativeObservation', 'assist::construction::QueueView',
+    'assist::construction::ChoiceView', 'assist::construction::BadgeView',
+    'assist::construction::Edit', 'assist::airevents::Preview',
+    'worldframe::ViewportFrame', 'worldframe::ViewportSlot', 'worldframe::DisplayHealthSlot',
+    'external::childoverlay::Sample', 'external::production::Progress',
 )
 
 
@@ -87,11 +93,23 @@ def members(path, name):
     if depth:
         raise ValueError(f'{path}: unterminated struct {name}')
     result = []
-    for declaration in text[start:at - 1].split(';'):
+    body = text[start:at - 1]
+    # Keep the declared field of a named inline struct, while checking its
+    # nested layout separately. Reject unmatched braces rather than dropping it.
+    nested = re.compile(r'\bstruct\s+([A-Za-z_]\w*)\s*\{')
+    while (definition := nested.search(body)):
+        end, depth = definition.end(), 1
+        while depth and end < len(body):
+            depth += (body[end] == '{') - (body[end] == '}')
+            end += 1
+        if depth:
+            raise ValueError(f'{path}: unterminated nested wire type {definition.group(1)}')
+        body = body[:definition.start()] + definition.group(1) + ' ' + body[end:]
+    for declaration in body.split(';'):
         declaration = declaration.strip()
         if not declaration:
             continue
-        match = re.fullmatch(r'(?:(?:volatile|const)\s+)*[\w:]+\s+(.+)', declaration, re.S)
+        match = re.fullmatch(r'(?:alignas\([^)]*\)\s+)?(?:(?:volatile|const)\s+)*[\w:]+\s+(.+)', declaration, re.S)
         if not match:
             raise ValueError(f'Unsupported wire declaration: {name}: {declaration}')
         for item in match.group(1).split(','):
@@ -106,7 +124,8 @@ def members(path, name):
 
 def fixture():
     entries = [(name, name) for name in ('assist::Version', 'runtime::Version',
-                                       'gameentry::Version', 'runtimebroker::Version', 'neuralframe::Version', 'framesignal::Version')]
+                                       'gameentry::Version', 'runtimebroker::Version', 'neuralframe::Version', 'framesignal::Version',
+                                       'worldframe::TransportVersion')]
     for relative, name, cpp in DECLARATIONS:
         entries.extend(((f'sizeof({cpp})', f'sizeof({cpp})'),
                         (f'alignof({cpp})', f'alignof({cpp})')))
@@ -225,60 +244,76 @@ def main():
     differences = {name: {'x86': records['x86'].get(name), 'x64': records['x64'].get(name)}
                    for name in sorted(set(records['x86']) | set(records['x64']))
                    if records['x86'].get(name) != records['x64'].get(name)}
-    baseline = {'assist::Version': 109, 'runtime::Version': 4, 'gameentry::Version': 3,
-                'runtimebroker::Version': 1, 'sizeof(assist::Shared)': 23162720,
-                'assist::Shared.aircraftAllocationPolicy': 23125936,
-                'assist::Shared.nativeCombatQueries': 23125940,
-                'assist::Shared.singlePlayerFPS': 23154136,
-                'assist::Shared.singlePlayerFPSHits': 23154148,
-                'assist::Shared.minerDefenseEnabled': 23154152,
-                'assist::Shared.minerDefenseRangeCells': 23154156,
-                'assist::Shared.minerDefenseActive': 23154160,
-                'assist::Shared.minerDefenseAttacks': 23154164,
-                'assist::Shared.minerDefenseResumes': 23154168,
-                'assist::Shared.debugPolicySeq': 23154172,
-                'assist::Shared.debugPolicy': 23154176,
-                'assist::Shared.debugSnapshotSeq': 23155208,
-                'assist::Shared.debugSnapshot': 23155212,
-                'assist::Shared.debugVisible': 23162392,
-                'assist::Shared.hardwarePerfSeq': 23162396,
-                'assist::Shared.hardwarePerf': 23162400,
-                'assist::Shared.worldSampleSeq': 23162496,
-                'assist::Shared.worldSampleSerial': 23162500,
-                'assist::Shared.worldSampleFrame': 23162524,
-                'assist::Shared.selectTypeHash': 23162528,
-                'assist::Shared.missileManualOverflow': 23162536,
-                'assist::Shared.readOnly': 23162540,
-                'assist::Shared.readOnlyRequest': 23162544,
-                'assist::Shared.readOnlyAck': 23162548,
-                'assist::Shared.airEventSeq': 23162552,
-                'assist::Shared.airEventReport': 23162556,
-                'assist::Shared.bombBoardEnabled': 23162576,
-                'assist::Shared.bombBoardRangeCells': 23162580,
-                'assist::Shared.bombBoardActive': 23162584,
-                'assist::Shared.bombBoardIssued': 23162588,
-                'assist::Shared.bombBoardWaiting': 23162592,
-                'assist::Shared.keepInputUnlocked': 23162596,
-                'assist::Shared.inputUnlockCount': 23162600,
-                'assist::Shared.inputUnlockStatus': 23162604,
-                'assist::Shared.blockTriggerCamera': 23162608,
-                'assist::Shared.triggerInputBlocked': 23162612,
-                'assist::Shared.triggerCameraBlocked': 23162616,
-                'assist::Shared.triggerInputStatus': 23162620,
-                'assist::Shared.privateOutMode': 23162624,
-                'assist::Shared.privateOutPending': 23162628,
-                'assist::Shared.privateOutAccepted': 23162632,
-                'assist::Shared.privateOutSent': 23162636,
-                'assist::Shared.privateOutRejected': 23162640,
-                'assist::Shared.privateOutCancelled': 23162644,
-                'assist::Shared.privateOutStatus': 23162648,
-                'assist::Shared.sellDirectPending': 23162652,
-                'assist::Shared.sellDirectSent': 23162656,
-                'assist::Shared.sellDirectRejected': 23162660,
-                'assist::Shared.sellDirectStatus': 23162664,
-                'assist::Shared.techProductionCompatibility': 23162668,
-                'assist::Shared.techProductionFullPasses': 23162672,
-                'assist::Shared.techProductionEnhancePasses': 23162676,
+    baseline = {'assist::Version': 130, 'worldframe::TransportVersion': 19, 'runtime::Version': 4, 'gameentry::Version': 3,
+                'runtimebroker::Version': 1, 'sizeof(assist::Shared)': 23325144,
+                'assist::Shared.aircraftAllocationPolicy': 23269704,
+                'assist::Shared.nativeCombatQueries': 23269708,
+                'assist::Shared.singlePlayerFPS': 23297904,
+                'assist::Shared.singlePlayerFPSHits': 23297916,
+                'assist::Shared.minerDefenseEnabled': 23297920,
+                'assist::Shared.minerDefenseRangeCells': 23297924,
+                'assist::Shared.minerDefenseActive': 23297928,
+                'assist::Shared.minerDefenseAttacks': 23297932,
+                'assist::Shared.minerDefenseResumes': 23297936,
+                'assist::Shared.debugPolicySeq': 23297940,
+                'assist::Shared.debugPolicy': 23297944,
+                'assist::Shared.debugSnapshotSeq': 23298976,
+                'assist::Shared.debugSnapshot': 23298980,
+                'assist::Shared.debugVisible': 23306160,
+                'assist::Shared.hardwarePerfSeq': 23306164,
+                'assist::Shared.hardwarePerf': 23306168,
+                'assist::Shared.worldSampleSeq': 23306264,
+                'assist::Shared.worldSampleSerial': 23306268,
+                'assist::Shared.worldSampleFrame': 23306292,
+                'assist::Shared.selectTypeHash': 23306296,
+                'assist::Shared.missileManualOverflow': 23306304,
+                'assist::Shared.readOnly': 23306308,
+                'assist::Shared.readOnlyRequest': 23306312,
+                'assist::Shared.readOnlyAck': 23306316,
+                'assist::Shared.airEventSeq': 23306320,
+                'assist::Shared.airEventReport': 23306324,
+                'assist::Shared.bombBoardEnabled': 23306344,
+                'assist::Shared.bombBoardRangeCells': 23306348,
+                'assist::Shared.bombBoardActive': 23306352,
+                'assist::Shared.bombBoardIssued': 23306356,
+                'assist::Shared.bombBoardWaiting': 23306360,
+                'assist::Shared.keepInputUnlocked': 23306364,
+                'assist::Shared.inputUnlockCount': 23306368,
+                'assist::Shared.inputUnlockStatus': 23306372,
+                'assist::Shared.blockTriggerCamera': 23306376,
+                'assist::Shared.triggerInputBlocked': 23306380,
+                'assist::Shared.triggerCameraBlocked': 23306384,
+                'assist::Shared.triggerInputStatus': 23306388,
+                'assist::Shared.privateOutMode': 23306392,
+                'assist::Shared.privateOutPending': 23306396,
+                'assist::Shared.privateOutAccepted': 23306400,
+                'assist::Shared.privateOutSent': 23306404,
+                'assist::Shared.privateOutRejected': 23306408,
+                'assist::Shared.privateOutCancelled': 23306412,
+                'assist::Shared.privateOutStatus': 23306416,
+                'assist::Shared.sellDirectPending': 23306420,
+                'assist::Shared.sellDirectSent': 23306424,
+                'assist::Shared.sellDirectRejected': 23306428,
+                'assist::Shared.sellDirectStatus': 23306432,
+                'assist::Shared.techProductionCompatibility': 23306436,
+                'assist::Shared.techProductionFullPasses': 23306440,
+                'assist::Shared.techProductionEnhancePasses': 23306444,
+                'sizeof(assist::Shared::SamplingDiagnostic)': 144,
+                'assist::Shared.sampling': 23306496,
+                'assist::Shared.offlineToolMask': 23306640,
+                'assist::Shared.reserveNativeSeq': 23307728,
+                'assist::Shared.reserveNative': 23307732,
+                'assist::Shared.reserveQueueSeq': 23310168,
+                'assist::Shared.reserveQueue': 23310172,
+                'assist::Shared.reserveChoicesSeq': 23312364,
+                'assist::Shared.reserveChoices': 23312368,
+                'assist::Shared.reserveBadgesSeq': 23322636,
+                'assist::Shared.reserveBadges': 23322640,
+                'assist::Shared.reserveShowNativeUnits': 23325084,
+                'assist::Shared.reserveEditRequest': 23325088,
+                'assist::Shared.reserveEditAck': 23325092,
+                'assist::Shared.reserveEdit': 23325096,
+                'assist::Shared.reserveEditResult': 23325140,
                 'sizeof(assist::hardwareperf::Snapshot)': 96,
                 'sizeof(worldframe::Key)': 64, 'sizeof(worldframe::Page)': 5128,
                 'sizeof(worldframe::DataHeader)': 64, 'sizeof(worldframe::DataRef)': 8,
@@ -287,12 +322,15 @@ def main():
                 'sizeof(runtime::Control)': 176, 'sizeof(gameentry::Request)': 108,
                 'sizeof(runtimebroker::Packet)': 148,
                 'neuralframe::Version': 1, 'sizeof(neuralframe::Header)': 256}
-    baseline_matches = all(records['x86'].get(name) == value for name, value in baseline.items())
+    baseline_differences = {name: {'expected': value, 'actual': records['x86'].get(name)}
+                            for name, value in baseline.items() if records['x86'].get(name) != value}
+    baseline_matches = not baseline_differences
     result = {'protocol': records['x86']['assist::Version'],
               'native_pointer_bytes': {'x86': 4, 'x64': 8},
               'layout_entries': len(records['x86']), 'differences': differences,
               'layouts': records, 'pe_parser_negative_checks': 'pass',
               'wire_baseline': baseline, 'wire_baseline_matches': baseline_matches,
+              'wire_baseline_differences': baseline_differences,
               'passed': not differences and baseline_matches,
               'executed_windows_images': False,
               'fixture_sha256': hashlib.sha256(source.encode()).hexdigest()}
@@ -302,14 +340,13 @@ def main():
     if differences:
         print(json.dumps(differences, indent=2))
         raise SystemExit('FAIL: Windows x86/x64 shared-memory layouts differ')
-    # Protocol94 enlarges fixed task, cooperation and reservation capacities.
-    # Protocol95 appends the experimental permanent-grant switch and status.
-    # Protocol97 adds single-player FPS; Protocol98 adds miner-defense control/status.
-    # Protocol99 adds an independent SpiderDefense type filter.
-    # Protocol105-107 append trigger policy, private queue and production diagnostics.
-    # Lock the measured x86/x64 layout instead of accepting arbitrary growth.
-    assert baseline_matches, 'Protocol/version or deployed x86 wire baseline changed'
-    print(f'PASS: {len(records["x86"])} Windows x86/x64 wire size/alignment/field offsets match; protocol107 Shared23162680, Runtime176, manager108')
+    # Protocol130 extends reservation and diagnostic wire records. Pin the
+    # fixed-width layout in addition to comparing both real Windows targets.
+    if baseline_differences:
+        print(json.dumps(baseline_differences, indent=2))
+        raise SystemExit('FAIL: protocol/version or deployed x86 wire baseline changed')
+    print(f'PASS: {len(records["x86"])} Windows x86/x64 wire size/alignment/field offsets match; '
+          f'protocol{records["x86"]["assist::Version"]} Shared{records["x86"]["sizeof(assist::Shared)"]}')
     print('PASS: real PE32+/64-bit imports, ordinal bit, bounds and strict default x86 parser checks; no Windows image executed')
 
 
