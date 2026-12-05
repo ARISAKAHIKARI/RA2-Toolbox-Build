@@ -318,7 +318,13 @@ static void consumeNativeClick(){
 }
 static int nativeBadgeTab(){return nativeDisplay.tab();}
 static std::vector<construction::NativeBadge> nativeBadges(){
- std::vector<construction::NativeBadge> out;if(!displayReady()||get<uint32_t>(0xA83D4C)!=house){nativeDisplay.clear();return out;}
+ std::vector<construction::NativeBadge> out;
+ // The passive badge layer has no content without building reservations.
+ // Never probe native sidebar geometry just to produce an empty draw list.
+ if((books[0].items.empty()&&books[1].items.empty())||!displayReady()){nativeDisplay.clear();return out;}
+ construction::NativeObservation observation{};
+ if(!nativeObservation(observation)){nativeDisplay.clear();return out;}
+ if(observation.tab<0||observation.tab>1||books[observation.tab].items.empty()){nativeDisplay.clear();return out;}
  auto frame=nativeDisplay.sample([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);},
   {pid,commandMatch(),house,snap.width,snap.height},GetTickCount());
  if(!frame)return out;int tab=frame->tab;if(tab<0||tab>1)return out;auto&b=books[tab];if(b.match!=commandMatch()||b.house!=house)return out;

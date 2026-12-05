@@ -28,7 +28,10 @@ template<class Read>bool observeNativeSidebar(Read read,uint32_t match,uint32_t 
   auto&t=next.tabs[n];int32_t raw[75*13]{};
   if(!read(strip+84,&t.count,4)||t.count<0||t.count>75||
      (t.count&&!read(strip+88,raw,std::size_t(t.count)*52)))return false;
-  for(int j=0;j<t.count;++j)t.items[j]={raw[j*13],raw[j*13+1]};
+  for(int j=0;j<t.count;++j){
+   if(raw[j*13]<0||raw[j*13]>=4096)return false;
+   t.items[j]={raw[j*13],raw[j*13+1]};
+  }
  }
  for(unsigned n=0;n<next.tabs.size();++n){
   int32_t count=-1;

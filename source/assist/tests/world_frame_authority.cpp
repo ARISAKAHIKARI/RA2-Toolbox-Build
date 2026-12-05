@@ -4,6 +4,34 @@
 namespace authority {
 using namespace fixture;
 void run(){
+ // The independently published reservation facts must distinguish a
+ // successful empty tab from a failed read; no partial observation escapes.
+ {
+  using assist::construction::NativeObservation;
+  constexpr uint32_t owner=0x1100000;
+  int tab=1,frame=42,counts[4]={1,0,1,0};uint32_t liveOwner=owner;
+  bool fail=false,advance=false;
+  auto read=[&](uint32_t at,void*out,size_t size){
+   if(at==0xA83D4C&&size==4){memcpy(out,&liveOwner,4);return true;}
+   if(at==0xA8ED84&&size==4){memcpy(out,&frame,4);if(advance)++frame;return true;}
+   if(at==0x87F7E8+0x539C&&size==4){memcpy(out,&tab,4);return true;}
+   for(unsigned n=0;n<4;++n){
+    const uint32_t strip=0x87F7E8+0x1544+n*3988;
+    if(at==strip+84&&size==4){memcpy(out,&counts[n],4);return true;}
+    if(at==strip+88&&size==52){if(fail&&n==2)return false;
+     int32_t cameo[13]{};cameo[0]=int32_t(n+8);cameo[1]=n==2?16:7;memcpy(out,cameo,size);return true;}
+   }
+   return false;
+  };
+  NativeObservation observation{};
+  CHECK(assist::construction::observeNativeSidebar(read,7,owner,100,observation));
+  CHECK(observation.valid(7,owner)&&observation.tab==1&&observation.tabs[1].count==0&&observation.tabs[2].items[0].kind==16);
+  CHECK(!observation.valid(8,owner)&&!observation.valid(7,owner+4));
+  fail=true;CHECK(!assist::construction::observeNativeSidebar(read,7,owner,200,observation)&&observation.tick==100);
+  fail=false;advance=true;CHECK(!assist::construction::observeNativeSidebar(read,7,owner,200,observation)&&observation.tick==100);
+  advance=false;counts[0]=76;CHECK(!assist::construction::observeNativeSidebar(read,7,owner,200,observation)&&observation.tick==100);
+  counts[0]=0;counts[2]=0;CHECK(assist::construction::observeNativeSidebar(read,7,owner,300,observation)&&observation.tick==300&&observation.tabs[0].count==0);
+ }
  currentPid=HostPid;fixture::clock=2000;auto client=worldframe::acquireClient(GamePid,1);client->subscribe(1,worldframe::Base);
  currentPid=GamePid;worldframe::Server control;CHECK(control.wanted(HostPid,fixture::clock));worldframe::Server writer(worldframe::Server::Role::PublicationOnly);CHECK(writer.wanted(HostPid,fixture::clock));
  worldframe::Snapshot frame;fillPages(frame,4,1,1);control.observe(frame.key);CHECK(writer.observes(frame.key));CHECK(writer.publish(frame));currentPid=HostPid;auto first=client->acquire(7);CHECK(first);
