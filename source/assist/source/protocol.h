@@ -22,6 +22,7 @@
 #include "../../shared/source/unit_mode_wire.h"
 #include "construction_input.h"
 #include "construction_native_observation.h"
+#include "construction_queue_wire.h"
 #include "compute_policy.h"
 #include "compute_tasks.h"
 #include "compute_frame.h"
@@ -33,7 +34,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=127; // Runtime-published formation render identity and projection scale
+constexpr uint32_t Magic=0x41533130, Version=128; // Runtime-owned reservation FIFO and immutable panel queue
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {
@@ -338,6 +339,8 @@ struct Shared {
  volatile uint32_t longRangeASW=0,dolphinPierce=0;
  // Independent read-only reservation observation. No display lease or command grant.
  volatile long reserveNativeSeq=0;construction::NativeObservation reserveNative{};
+ volatile long reserveQueueSeq=0;construction::QueueView reserveQueue{};
+ volatile uint32_t reserveEditRequest=0,reserveEditAck=0;construction::Edit reserveEdit{};int32_t reserveEditResult=0;
 };
 inline bool idleMission(int mission,int queued,bool target,bool deactivated){return !deactivated&&!target&&(queued==-1||queued==mission)&&(mission==0||mission==5||mission==11||mission==13);}
 inline bool canRepair(int hp,int max,bool active,bool repairing){return active&&!repairing&&hp>0&&max>hp;}
