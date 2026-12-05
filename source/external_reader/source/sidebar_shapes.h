@@ -10,7 +10,7 @@ inline unsigned u16(const uint8_t*b){return unsigned(b[0])|(unsigned(b[1])<<8);}
 inline uint32_t u32(const uint8_t*b){return uint32_t(u16(b))|(uint32_t(u16(b+2))<<16);}
 // TAB00..03.SHP are already loaded by Sidebar at 6A593E. Read the actual
 // ShapeButton (stride 0x60), state frame and palette; never load/patch in-game.
-template<class Read> bool sample(Read read,int tab,int screenWidth,int screenHeight,Frame&out,int requestedFrame=-1){
+template<bool Decode=true,class Read> bool sample(Read read,int tab,int screenWidth,int screenHeight,Frame&out,int requestedFrame=-1){
  out={};if(tab<0||tab>3)return false;uint32_t button=0xB07C48+tab*0x60;uint8_t b[0x60]{};
  if(!read(button,b,sizeof b)||u32(b+0x24)!=unsigned(203+tab)||b[0x1E])return false;
  int x=int32_t(u32(b+0x0C)),y=int32_t(u32(b+0x10));
@@ -25,20 +25,27 @@ template<class Read> bool sample(Read read,int tab,int screenWidth,int screenHei
  if(width<1||height<1||left+width>w||top+height>h||offset<unsigned(8+24*frames)||offset>1024*1024||uint64_t(shp)+offset+256*1024>UINT32_MAX)return false;
  int mode=0;uint32_t paletteAt=0;uint16_t palette[256];
  if(converter<0x10000||!read(converter+4,&mode,4)||mode!=2||!read(converter+0x174,&paletteAt,4)||paletteAt<0x10000||!read(paletteAt,palette,sizeof palette))return false;
- std::vector<uint32_t> pixels(size_t(w)*h,0);uint32_t at=shp+offset;
+ std::vector<uint32_t> pixels;if constexpr(Decode)pixels.resize(size_t(w)*h,0);uint32_t at=shp+offset;
  for(int row=0;row<height;++row){uint8_t data[1024];unsigned bytes=width;
   if(compression>=2){uint16_t n=0;if(!read(at,&n,2)||n<2||n>1024)return false;bytes=n;}
-  if(!read(at,data,bytes))return false;at+=bytes;unsigned pos=compression>=2?2:0;int col=0;
+  if(!read(at,data,bytes))return false;at+=bytes;
+  if constexpr(Decode){unsigned pos=compression>=2?2:0;int col=0;
   while(pos<bytes){unsigned v=data[pos++];if(compression>=2&&!v){if(pos>=bytes)return false;unsigned run=data[pos++];col+=std::min(run,unsigned(width-col));continue;}
    if(col>=width)return false;
    if(v){unsigned rgb=palette[v],r=((rgb>>11)&31)*255/31,g=((rgb>>5)&63)*255/63,blue=(rgb&31)*255/31;
     pixels[(top+row)*w+left+col]=0xFF000000u|(r<<16)|(g<<8)|blue;
    }++col;
   }if(col!=width)return false;
+  }
  }
  // Reject pointer swaps while reading, e.g. sidebar faction/round changes.
  uint32_t after=0;if(!read(button+0x58,&after,4)||after!=u32(b+0x58))return false;
  out={x,y,w,h,std::move(pixels)};return true;
+}
+// Capture the identical raw input ranges without decoding or recoloring pixels.
+// Unavailable/hidden native buttons legitimately have no glyph to display.
+template<class Read>void captureDependencies(Read read,int w,int h){
+ for(int tab=0;tab<4;++tab){Frame unused;sample<false>(read,tab,w,h,unused);sample<false>(read,tab,w,h,unused,2);}
 }
 // Compare each tab to its OWN disabled frame (native ShapeButton frame 2).
 // Only red/gold glyph ink changes there. Shared strokes across different tabs

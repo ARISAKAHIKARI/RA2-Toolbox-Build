@@ -25,7 +25,14 @@ int main(){Memory m;auto read=[&](uint32_t p,void*out,size_t n){return m(p,out,n
   for(int f=0;f<3;++f){uint32_t q=shape+8+f*24;h(q+4,8);h(q+6,2);w(q+8,0);w(q+20,80+f*16);
    for(int k=0;k<16;++k)b(shape+80+f*16+k,(f!=2&&(k==i||k==12))?(f==1?3:1):(k==15?5:4));}
  }
+ // Producer collects the same raw dependencies without allocating pixels.
+ Frame raw;assert(sample<false>(read,0,2560,1440,raw)&&raw.pixels.empty());
+ std::vector<uint8_t> frozen(m.mem.size());
+ captureDependencies([&](uint32_t p,void*out,size_t n){if(!read(p,out,n))return false;memcpy(frozen.data()+p,out,n);return true;},2560,1440);
+ const auto decodeFrozen=[&](uint32_t p,void*out,size_t n){if(uint64_t(p)+n>frozen.size())return false;memcpy(out,frozen.data()+p,n);return true;};
+ Cache frozenCache;assert(frozenCache.update(decodeFrozen,1000,1,2,2560,1440,15)==15);
  Cache cache;assert(cache.update(read,1000,1,2,2560,1440,15)==15);int calls=m.reads;assert(cache.update(read,1001,1,2,2560,1440,15)==15&&m.reads==calls);assert(!cache.frames[1].pixels.empty()&&!cache.frames[2].pixels.empty());
+ for(int i=0;i<4;++i)assert(cache.frames[i].pixels==frozenCache.frames[i].pixels);
  assert(cache.frames[0].pixels[0]&&cache.frames[0].pixels[12]&&!cache.frames[0].pixels[15]&&!cache.frames[0].pixels[1]);auto yellow=cache.frames[0].pixels;assert(cache.update(read,1101,1,2,2560,1440,15,0)==15);assert(cache.frames[0].pixels!=yellow);
  assert(cache.update(read,1002,1,2,2560,1440,0)==0);assert(cache.update(read,1102,1,2,2560,1440,0)==0&&cache.frames[0].pixels.empty());
  auto rev=cache.revision;assert(cache.update(read,1200,1,3,2560,1440,9)==9&&cache.revision>rev);

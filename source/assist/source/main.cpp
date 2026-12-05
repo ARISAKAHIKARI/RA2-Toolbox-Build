@@ -2550,7 +2550,8 @@ static void paint(){
  uint32_t pausedTabs=0,idleTabs=0;
  if(flags()&Production)externalSampler.productionReminders(extra.productionReminderMask,idleTabs,pausedTabs);
  idleTabs|=pausedTabs;
- idleTabs=sidebarShapes.update([](uint32_t at,void*out,size_t size){return externalReader.readFresh(at,out,size);},renderNow,pid,commandMatch(),snap.width,snap.height,idleTabs,pausedTabs);
+ const auto sidebarSource=externalWorldSource;
+ idleTabs=sidebarShapes.update([&](uint32_t at,void*out,size_t size){return sidebarSource&&sidebarSource->read(at,out,size);},renderNow,pid,displayMatch(),snap.width,snap.height,idleTabs,pausedTabs);
  // Display the same completed tactical sample in a separate non-activating
  // click-owning HWND. The background overlay stays click-through and never
  // decodes a second selection/cargo list on its render thread.

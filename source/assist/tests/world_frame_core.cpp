@@ -1448,7 +1448,9 @@ void hostBoundaryCommandGuard(){
  CHECK(reader.beginWorldFrame(7));
  CHECK(!worldframe::displayGraphSource(reader.worldFrameToken()->key));
  reader.endWorldFrame();
- CHECK(channel()->demandRevision==commandRevision);
+ // Ordinary command leases may expire and advance their revision. The
+ // display-only miss must never be present in the surviving demand list.
+ for(uint32_t i=0;i<channel()->demandCount;++i)CHECK(channel()->demands[i]!=displayMiss);
  reader.close();currentPid=GamePid;displayWriter.disconnect();server.disconnect();
  currentPid=HostPid;gameMemory=nullptr;
  std::puts("PASS Host first-command guard: display-only source rejected, live fallbacks forbidden, full next publication accepted");

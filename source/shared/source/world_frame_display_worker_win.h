@@ -2,6 +2,7 @@
 #include "world_frame_display_capture.h"
 #include "world_frame_transport.h"
 #include "../../external_reader/source/tactical_sampler.h"
+#include "../../external_reader/source/sidebar_shapes.h"
 #include <atomic>
 #include <memory>
 
@@ -193,6 +194,12 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
        const auto required=prepared->required()&~uint32_t(Tactical::Passengers);
        if((sampler->completedDisplayGroups()&required)==required&&
           prepareCargo(prepared->cargo,state,options,reads,frame->key.house)){
+        // Production glyphs are optional native artwork, not part of the
+        // tactical command state. Capture raw dependencies, never decode pixels.
+        if(options.flags&assist::Production){
+         const auto read=[&](uint32_t at,void*out,size_t bytes){return frame->capture(checked,at,out,bytes);};
+         external::sidebar::captureDependencies(read,state.width,state.height);
+        }
         reads.clear();return true;
        }
       }
