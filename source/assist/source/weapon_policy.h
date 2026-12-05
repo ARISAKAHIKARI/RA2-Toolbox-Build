@@ -21,11 +21,15 @@ inline int weaponIndex(const Actor&s,const Actor&t){
  if((t.flags&Airborne)&&(q.flags&AirWeapon))return 1;
  return 0;
 }
-inline bool compatibleTarget(const Actor&s,const Actor&t,bool mag){
- if(t.armor<0||t.armor>10||(t.flags&(Protected|Transported|Cloaked|Limbo|OffMap))||(s.flags&OutOfAmmo))return false;
+// Explicit orders may wait for ammo and may target positive low-verses armor.
+// Automatic acquisition still applies its existing >2% effectiveness gate.
+// Neither path accepts an incompatible weapon domain or special effect.
+inline bool compatibleTarget(const Actor&s,const Actor&t,bool mag,bool explicitOrder=false){
+ if(t.armor<0||t.armor>10||(t.flags&(Protected|Transported|Cloaked|Limbo|OffMap))||(!explicitOrder&&(s.flags&OutOfAmmo)))return false;
  const auto&w=s.weapons[weaponIndex(s,t)];
- if(!validWeaponRange(w)||!(w.armorMask&(1u<<t.armor))||(w.flags&HealingWeapon))return false;
- if((w.flags&EffectivenessKnown)&&!(w.effectiveness[t.armor]>0.02f))return false;
+ const uint32_t mask=explicitOrder&&w.selectMask?w.selectMask:w.armorMask;
+ if(!validWeaponRange(w)||!(mask&(1u<<t.armor))||(w.flags&HealingWeapon))return false;
+ if((w.flags&EffectivenessKnown)&&!(w.effectiveness[t.armor]>(explicitOrder?0.f:0.02f)))return false;
  if(mag&&(!magnetic(w)||!magneticGroundTarget(t)))return false;
  if(magnetic(w)&&!magneticGroundTarget(t))return false;
  if((w.flags&MindControlWeapon)&&(t.flags&(PsionicImmune|Controlled)))return false;

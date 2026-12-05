@@ -202,6 +202,18 @@ int main(){
  build(*input,1,2,0);zeroCounts();for(int n=0;n<2;++n)probeCombatPair(sources[0],targets[n],input->actors[0],input->actors[n+1],0);
  check(sourceSamples==2&&targetSamples==2,"standalone live probe must keep immediate collection");
  std::puts("PASS standalone live admission probe remains uncached");
+ // A permanent flyer can be a Unit with no cached Air layer or falling bits.
+ build(*input,1,4,2);auto q=targets[2],qt=typeOf(q,2);auto p=sources[0];
+ put<bool>(q+0x134,false);put<int>(q+0x94,2);put<bool>(qt+0xD6A,true);
+ put<int>(qt+0x9C,0);put<bool>(qt+0xD97,false);put<int>(q+0xA4,0);
+ auto a=actor(p,true),b=actor(q,false);check(b.flags&planner::Airborne,"BalloonHover remains airborne even on a stale ground layer");
+ a.flags|=planner::FixedWeapon;check(!planner::compatibleTarget(a,b,true),"magnetron must reject BalloonHover");
+ check(!planner::compatibleTarget(a,b,false),"ground-only weapon must reject BalloonHover");
+ put<bool>(qt+0xD6A,false);put<bool>(qt+0xD94,true);b=actor(q,false);
+ check(!(b.flags&planner::Airborne),"grounded JumpJet alone is not airborne");
+ check(planner::compatibleTarget(a,b,true),"ground vehicle remains eligible for magnetic acquisition");
+ put<int>(q+0x94,3);b=actor(q,false);check(!planner::compatibleTarget(a,b,true),"air layer transition must invalidate magnetic target");
+ std::puts("PASS permanent flyer, grounded jumpjet, airborne transition and magnetic target exclusion");
 }
 '''.replace("@RAW@", raw).replace("@COLLECTOR@", collector).replace("@LEGACY@", legacy)
 with tempfile.TemporaryDirectory(prefix="combat-probe-sampling-") as tmp:

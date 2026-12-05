@@ -75,8 +75,10 @@ static int kind(uint32_t p){
 static uint32_t typeOf(uint32_t p,int){return get<uint32_t>(p+0x6C4);}
 static bool nativeEnemy(uint32_t p,uint32_t owner){return live(p)&&get<uint32_t>(p+0x21C)!=owner;}
 static uint32_t readMapCell(int x,int y){return x==5&&y==6?cell:0;}
-static void rawCombatInfo(uint32_t,uint32_t,int,planner::Actor&a,bool attacker,bool=false){
- if(attacker)a.weapons[0].range=3*256;
+static void rawCombatInfo(uint32_t p,uint32_t,int k,planner::Actor&a,bool attacker,bool=false){
+ a.kind=k;a.armor=0;
+ if(get<uint8_t>(p+0x134))a.flags|=planner::Airborne;
+ if(attacker){auto&w=a.weapons[0];w.range=3*256;w.armorMask=w.selectMask=1;w.flags=planner::GroundWeapon;}
 }
 template<class R,class... Args>static R call(uint32_t,uint32_t,Args...){return R{};}
 static void MemoryBarrier(){}
@@ -255,6 +257,11 @@ int main(){
  assert(childNativeAttackAt(point,frame)&&childVoicePending);
  assert(sh->pointer.resolvedTarget==oldTarget&&vec(0xA8ECB8).count==1&&item(vec(0xA8ECB8),0)==plane);
  assert(!get<uint8_t>(enemy+0x83));
+ // Ground-only child must neither advertise nor register a new attack on a flyer.
+ put<uint8_t>(enemy+0x134,1);assert(hover(enemy)!=commandcursor::ChildAttack);
+ clicked=enemy;assert(!childNativeAttackAt(point,frame));
+ childControlTick(house,frame++,true);assert(!childTasks.count); // target became airborne
+ put<uint8_t>(enemy+0x134,0);assert(hover(enemy)==commandcursor::ChildAttack);
  clicked=0;assert(!childNativeAttackAt(point,frame)); // native ground/drag remains native
  clicked=enemy;selectNative(2);assert(!childNativeAttackAt(point,frame)); // mixed selection remains native
  selectNative(0);assert(selection(plane));

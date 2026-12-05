@@ -3,7 +3,15 @@
 // and INI readers for Organic / BalloonHover. No virtual/game decision calls.
 #include "weapon_policy.h"
 #include "magnetron_cycle.h"
-static bool rawObjectAirborne(uint32_t p,int k){return k==0||get<bool>(p+0x134)||get<int>(p+0x94)==3||get<bool>(p+0x84)||get<bool>(p+0x8D);}
+// LastLayer can lag locomotor transitions. Type+D6A is the verified
+// BalloonHover flag: permanent flyers need not have Aircraft RTTI or Air layer.
+// JumpJet alone is not an air classification (landable helicopters/infantry).
+static bool rawObjectAirborne(uint32_t p,int k,uint32_t knownType=0){
+ if(k==0||get<bool>(p+0x134)||get<int>(p+0x94)==3||get<bool>(p+0x84)||get<bool>(p+0x8D))return true;
+ if(k!=1&&k!=2)return false;
+ const uint32_t type=knownType?knownType:typeOf(p,k);
+ return type>=0x10000&&get<bool>(type+0xD6A);
+}
 // Vera20k object_flight_height oracle: Object::GetHeight (5F5F40)
  // subtracts Map floor (578080) and the separate OnBridge deck (416).
  // Only call this native read outside an immutable observation scope.
@@ -75,7 +83,7 @@ static void rawCombatInfo(uint32_t p,uint32_t type,int k,planner::Actor& a,bool 
  if(get<uint32_t>(p+0x2C0)&&get<bool>(p+0x2C4))a.flags|=planner::Controlled;
  if(k!=3&&get<uint32_t>(p+0x694))a.flags|=planner::Infested;
  if(get<bool>(p+0x270)||get<uint32_t>(p+0x278))a.flags|=planner::TemporalTarget;
- if(rawObjectAirborne(p,k))a.flags|=planner::Airborne;
+ if(rawObjectAirborne(p,k,type))a.flags|=planner::Airborne;
  if(get<uint32_t>(p+0x2B0)||get<bool>(p+0x427)||get<uint32_t>(p+0x428)||(k!=3&&get<bool>(p+0x6AD)))a.flags|=planner::Manipulated;
  if(get<bool>(type+0xD97))a.flags|=planner::Organic;
  if(remaining(get<int>(p+0x18C),get<int>(p+0x194),get<int>(0xA8ED84))||get<bool>(type+0x233)||!get<bool>(type+0x231))a.flags|=planner::Protected;

@@ -86,5 +86,15 @@ int main(){
  check(combatWeaponQuery(Shooter,Victim,&weapon,&slot,&close,&air,true)==0&&nativeWeaponCalls==1);
  sampleReadDepth=0;
  check(combatWeaponQuery(Shooter,Victim,&weapon,&slot,&close,&air,true)==1&&nativeWeaponCalls==2);
+ // Explicit attack legality is independent of range and temporary ammo.
+ shooter={};victim={};shooter.kind=0;victim.kind=2;victim.armor=0;
+ auto&manual=shooter.weapons[0];manual.range=500;manual.armorMask=manual.selectMask=1;manual.flags=GroundWeapon|EffectivenessKnown;manual.effectiveness[0]=1.f;
+ shooter.flags=OutOfAmmo;victim.x=2000;
+ check(compatibleTarget(shooter,victim,false,true));check(!compatibleTarget(shooter,victim,false));
+ victim.flags=Airborne;check(!compatibleTarget(shooter,victim,false,true));
+ manual.flags|=AirWeapon;check(compatibleTarget(shooter,victim,false,true));
+ victim.flags=0;manual.effectiveness[0]=.01f;manual.armorMask=0;shooter.flags=0;
+ check(compatibleTarget(shooter,victim,false,true));check(!compatibleTarget(shooter,victim,false));
+ manual.effectiveness[0]=0.f;check(!compatibleTarget(shooter,victim,false,true));
  std::printf("combat query policy: %d checks passed\n",checks);
 }

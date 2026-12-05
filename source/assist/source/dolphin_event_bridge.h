@@ -49,7 +49,8 @@ static bool ownsAutoIntent(uint32_t id,uint32_t pointer){
  return false;
 }
 static bool targetValid(uint32_t p,uint32_t id,uint32_t house){
- return p&&id&&worldByID(id)==p&&live(p)&&nativeEnemy(p,house)&&get<int>(p+0x220)==0;
+ return p&&id&&worldByID(id)==p&&live(p)&&nativeEnemy(p,house)&&get<int>(p+0x220)==0&&
+        !get<uint32_t>(p+0x11C)&&!rawObjectAirborne(p,kind(p));
 }
 static dolphinevent::Receipt receipt(uint32_t ticket,uint32_t actor){
  using R=dolphinevent::Receipt;
@@ -67,8 +68,14 @@ static dolphinevent::Receipt receipt(uint32_t ticket,uint32_t actor){
 }
 static bool prepare(uint32_t p,uint32_t id,uint32_t target,uint32_t tid,uint32_t house,int frame,int remaining,uint32_t expectedTarget,dolphinruntime::Prepared&prepared){
  if(!targetValid(target,tid,house))return false;
- const auto type=typeOf(p,2),weapon=rawWeapon(type,get<float>(p+0x150),0);
- int xyz[3]{};if(!weapon||!GuardedSonicMuzzle(p,xyz))return false;
+ const auto type=typeOf(p,2);const int tk=kind(target);const auto targetType=typeOf(target,tk);
+ if(!type||!targetType)return false;
+ const auto weapon=rawWeapon(type,get<float>(p+0x150),0);
+ if(!weapon)return false;
+ planner::Actor source{},victim{};rawCombatInfo(p,type,2,source,true,true);rawCombatInfo(target,targetType,tk,victim,false);
+ source.flags|=planner::FixedWeapon;source.weapons[0]=rawWeaponInfo(weapon,true);
+ if(!planner::compatibleTarget(source,victim,false))return false;
+ int xyz[3]{};if(!GuardedSonicMuzzle(p,xyz))return false;
  dolphinruntime::Shot s{};s.source=p;s.sourceID=id;s.target=target;s.targetID=tid;s.weapon=weapon;
  s.house=house;s.epoch=match;s.frame=frame;s.slot=0;s.rearm=remaining;s.expectedTarget=expectedTarget;s.muzzle={xyz[0],xyz[1],xyz[2]};
  return prepareDolphinShot(s,prepared);

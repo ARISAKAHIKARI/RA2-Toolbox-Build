@@ -117,21 +117,27 @@ static void childTraceState(childcontrol::Lease&l,uint8_t code,int frame,int mis
  if(l.diagnosticState==code&&frame-l.diagnosticFrame<90)return;
  l.diagnosticState=code;l.diagnosticFrame=frame;childTrace(l,code,frame,mission,queued,detail);
 }
-static bool childAttackRange(uint32_t p,uint32_t type,uint32_t target,uint32_t&cell){
+enum class ChildWeaponStatus { Unknown, Denied, Allowed };
+static ChildWeaponStatus childAttackFacts(uint32_t p,uint32_t type,uint32_t target,planner::Actor&a,planner::Actor&b){
+ if(!p||!type||!target)return ChildWeaponStatus::Unknown;
+ const int sk=kind(p),tk=kind(target);
+ const uint32_t targetType=tk<0?0:typeOf(target,tk);
+ if(sk<0||!targetType)return ChildWeaponStatus::Unknown;
+ uint32_t transporter=0;int cloak=0;
+ if(!readLiveWorld(target+0x11C,&transporter,4)||!readLiveWorld(target+0x220,&cloak,4))return ChildWeaponStatus::Unknown;
+ rawCombatInfo(p,type,sk,a,true,true);
+ rawCombatInfo(target,targetType,tk,b,false);
+ if(transporter)b.flags|=planner::Transported;
+ if(cloak)b.flags|=planner::Cloaked;
+ return planner::compatibleTarget(a,b,false,true)?ChildWeaponStatus::Allowed:ChildWeaponStatus::Denied;
+}
+static ChildWeaponStatus childAttackCompatibility(uint32_t p,uint32_t type,uint32_t target){
+ planner::Actor a{},b{};return childAttackFacts(p,type,target,a,b);
+}
+static bool childAttackRange(uint32_t p,uint32_t target,const planner::Actor&a,const planner::Actor&b,uint32_t&cell){
  cell=0;
- if(!p||!type||!target)return false;
  int32_t source[2]{},dest[2]{};
  if(!readLiveWorld(p+0x9C,source,sizeof source)||!readLiveWorld(target+0x9C,dest,sizeof dest))return false;
- const int tk=kind(target);
- if(tk<0)return false;
- const uint32_t targetType=typeOf(target,tk);
- if(!targetType)return false;
- planner::Actor a{},b{};
- // Reuse the ordinary weapon metadata cache and weapon selector. This is
- // only a range hint: do not reject an ASW or special target by canTarget.
- rawCombatInfo(p,type,kind(p),a,true,true);
- rawCombatInfo(target,targetType,tk,b,false);
- a.x=source[0];a.y=source[1];b.x=dest[0];b.y=dest[1];
  const auto&w=a.weapons[planner::weaponIndex(a,b)];
  if(planner::unlimitedSpawnRange(w))return true;
  if(!planner::validWeaponRange(w))return false;
@@ -188,11 +194,15 @@ static void childControlTick(uint32_t house,int frame,bool ready){
      o.executingAttack=mission==1&&currentTarget==target&&target;
      if(o.targetAvailable&&o.targetValid&&o.hasAmmo){
       uint32_t candidate=0;
-      if(childAttackRange(p,type,target,candidate))
+      planner::Actor source{},victim{};
+      const auto weapon=childAttackFacts(p,type,target,source,victim);
+      if(weapon==ChildWeaponStatus::Unknown)o.available=false;
+      else if(weapon==ChildWeaponStatus::Denied)o.targetValid=false;
+      else if(childAttackRange(p,target,source,victim,candidate))
        o.pursuitCell=stablePursuitCell(lease.pursuitCell,candidate,lease.pursuitCellAt,frame);
       else o.pursuitCell=lease.pursuitCell;
      }
-     if(!o.targetAvailable||!o.targetValid||!o.hasAmmo){ /* no delivery observation */ }
+     if(!o.available||!o.targetAvailable||!o.targetValid||!o.hasAmmo){ /* no delivery observation */ }
      else if(o.pursuitCell){
       const uint32_t cell=readMapCell(int(o.pursuitCell%1000),int(o.pursuitCell/1000));
       uint32_t dest=0;
@@ -270,7 +280,7 @@ static childcontrol::Selection childCurrentSelection(bool* pure=nullptr){
  if(pure)*pure=current.count==native.count;
  return current;
 }
-static ChildAdmission childNativeCursorAdmission(uint32_t house,const Vec&selection,bool attack){
+static ChildAdmission childNativeCursorAdmission(uint32_t house,const Vec&selection,bool attack,uint32_t target=0){
  uint32_t selected[pointerinput::MaxSources];
  if(selection.count<=0||selection.count>pointerinput::MaxSources||selection.count>selection.capacity||
     !readLiveWorld(selection.items,selected,size_t(selection.count)*sizeof selected[0]))return ChildAdmission::Unknown;
@@ -281,7 +291,12 @@ static ChildAdmission childNativeCursorAdmission(uint32_t house,const Vec&select
   uint32_t type=0;
   const auto observation=childObserveIdentity(house,actor,type,true);
   const auto admission=childOrderAdmission(observation,attack);
-  if(admission==ChildAdmission::Allowed)return admission;
+  if(admission==ChildAdmission::Allowed){
+   if(!attack||!target)return admission;
+   const auto weapon=childAttackCompatibility(actor.pointer,type,target);
+   if(weapon==ChildWeaponStatus::Allowed)return admission;
+   unknown|=weapon==ChildWeaponStatus::Unknown;
+  }
   unknown|=admission==ChildAdmission::Unknown;
  }
  return unknown?ChildAdmission::Unknown:ChildAdmission::Denied;
@@ -339,7 +354,7 @@ static void childCursorPreview(uint32_t house,int frame,DWORD now){
    const uint32_t hit=pointerTarget;
    const bool enemyHit=childEnemyHit(house);
    const auto child=childIdentify(house,hit,pointerTargetID,true);
-   const auto nativeAdmission=enemyHit?native:childNativeCursorAdmission(house,nativeSelection,false);
+   const auto nativeAdmission=enemyHit?childNativeCursorAdmission(house,nativeSelection,true,hit):childNativeCursorAdmission(house,nativeSelection,false);
    const auto admission=nativeAdmission;
    const auto action=childcontrol::clickAction(child.valid(),false,enemyHit,!hit,admission==ChildAdmission::Allowed,false);
    definition=childcontrol::cursorDefinition(action,selected,enemyHit||!hit,admission==ChildAdmission::Denied);
@@ -553,6 +568,7 @@ static int childRegisterOrder(const childcontrol::Selection& actors,int frame,bo
   uint32_t type=0;const auto o=childObserveIdentity(lastHouse,actors.items[n],type);
   if(childOrderAdmission(o,attack)!=ChildAdmission::Allowed)continue;
   const auto a=o.identity;
+  if(attack&&childAttackCompatibility(a.pointer,type,pointerTarget)!=ChildWeaponStatus::Allowed)continue;
   // Only a native-selected child can have received the original click.
   // Recognize its executing mission immediately when it already matches.
   uint8_t nativeSelected=0;

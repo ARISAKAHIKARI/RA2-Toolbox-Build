@@ -1051,6 +1051,10 @@ static void clearPanelMagnetronPause(uint32_t p){
 // its persistent continuation with the *new* manual revision after cancelNative.
 static bool continueManualInfiniteAttack(uint32_t p,uint32_t target,uint32_t house){
  if(!p||!target||!rawMagnetron(p)||!nativeEnemy(target,house)||kind(target)!=2||rawObjectAirborne(target,2))return false;
+ const auto sourceType=typeOf(p,2),targetType=typeOf(target,2);
+ if(!sourceType||!targetType)return false;
+ planner::Actor source{},victim{};rawCombatInfo(p,sourceType,2,source,true,true);rawCombatInfo(target,targetType,2,victim,false);
+ if(!planner::compatibleTarget(source,victim,true,true))return false;
  const int mode=unitMagnetronMode(p);
  if(!(mode==unitmodes::Infinite||(mode==unitmodes::Mixed&&sh->magnetronGlobal&&!sh->magnetronDrop)))return false;
  if(!registerHeldMagnetron(p,house))return false;

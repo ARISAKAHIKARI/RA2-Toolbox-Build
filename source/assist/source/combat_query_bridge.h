@@ -5,15 +5,25 @@ extern "C" int GuardedObjectAir(unsigned,int*);
 static int objectAirQuery(uint32_t p,int*airborne){
  if(!p||!airborne)return 0;
  const int k=kind(p);if(k<0)return 0;
- if(sh&&sh->nativeCombatQueries)return GuardedObjectAir(p,airborne);
+ if(sh&&sh->nativeCombatQueries){
+  const int result=GuardedObjectAir(p,airborne);
+  if(result>0&&!*airborne&&(k==1||k==2)&&rawObjectAirborne(p,k))*airborne=1;
+  return result;
+ }
  *airborne=rawObjectAirborne(p,k);return 1;
 }
 static int combatWeaponQuery(uint32_t p,uint32_t q,uint32_t*weapon,int*selected,int*close,int*airborne,bool forceNative=false){
  if(!p||!q||!weapon||!selected||!close||!airborne)return 0;
  const int k=kind(p),tk=kind(q);const uint32_t type=typeOf(p,k),targetType=typeOf(q,tk);
  if(k<0||tk<0||!type||!targetType||get<bool>(p+0x1C8))return 0;
- if(forceNative){if(!runtimeDirectActions||sampleReadDepth)return 0;return GuardedCombatWeapon(p,q,weapon,selected,close,airborne);}
- if(sh&&sh->nativeCombatQueries)return GuardedCombatWeapon(p,q,weapon,selected,close,airborne);
+ if(forceNative||(sh&&sh->nativeCombatQueries)){
+  if(forceNative&&(!runtimeDirectActions||sampleReadDepth))return 0;
+  const int result=GuardedCombatWeapon(p,q,weapon,selected,close,airborne);
+  // Native IsInAir has a height threshold. Keep positive raw flight evidence
+  // for mobile non-Aircraft objects rather than admit an invalid ground shot.
+  if(result>0&&!*airborne&&(tk==1||tk==2)&&rawObjectAirborne(q,tk))*airborne=1;
+  return result;
+ }
  planner::Actor source{},target{};
  rawCombatInfo(p,type,k,source,true);rawCombatInfo(q,targetType,tk,target,false);
  source.x=get<int>(p+0x9C);source.y=get<int>(p+0xA0);
