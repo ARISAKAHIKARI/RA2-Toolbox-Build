@@ -581,7 +581,7 @@ void graphs(){
   // while full reservation/product data is requested only by its consumer.
   CHECK(worldframe::visualDemand(worldframe::HostVisualBase));
   CHECK(worldframe::runtimeDemand(worldframe::HostVisualBase)==worldframe::Base);
-  CHECK(worldframe::canonicalHostDemand(worldframe::HostVisualBase)==worldframe::Base);
+  CHECK(worldframe::canonicalHostDemand(worldframe::HostVisualBase)==(worldframe::Base|worldframe::HostVisualBase));
   CHECK(!worldframe::visualDemand(worldframe::HostVisualBase|worldframe::Combat));
   CHECK(worldframe::visualDemand(worldframe::HostVisualBase|worldframe::HostVisualPassengers));
   worldframe::VisualCache leanCache;
@@ -1113,45 +1113,25 @@ void hostReads(){
 void hostIsolation(){
  CHECK(mappedBytes==0);currentPid=HostPid;clock=10000;Memory m;setup(m);gameMemory=&m;
  external::ProcessReader reader;CHECK(reader.open(GamePid));reader.setWorldDemand(worldframe::Resources);CHECK(!reader.beginWorldFrame(7));
- currentPid=GamePid;worldframe::Server server;CHECK(server.wanted(HostPid,clock));auto raw=std::make_shared<worldframe::Snapshot>();auto k=key();k.tick=clock;k.generationLow=777;k.connectionLow=uint32_t(reader.generation());k.connectionHigh=uint32_t(reader.generation()>>32);raw->reset(k);
- Read live{&m};worldframe::CaptureGraph<Read>graph(*raw,live);CHECK(graph.capture(worldframe::Base,{}));CHECK(raw->seal());server.observe(raw->key);server.publish(*raw);
- currentPid=HostPid;CHECK(reader.beginWorldFrame(7));auto derived=reader.worldFrameToken();CHECK(derived&&derived->controlSource);
-  CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
- constexpr uint32_t extra=0x760100;m.put(extra,0x12345678u);uint32_t value=0;const auto before=rpmCalls;CHECK(!reader.read(extra,&value,4)&&rpmCalls==before&&!reader.worldFrameComplete());
- // Changing the next requested profile must not send this display miss
- // into the producer's dependency queue.
- reader.setWorldDemand(worldframe::Base);reader.endWorldFrame();
- CHECK(server.requests().empty());reader.setWorldDemand(worldframe::Resources);clock+=16;CHECK(reader.beginWorldFrame(7));derived=reader.worldFrameToken();CHECK(reader.read(extra,&value,4)&&value==0x12345678u);reader.endWorldFrame();CHECK(server.requests().empty());
- // A command scope unwraps the frozen authoritative source. It cannot read
- // an additional display page, nor can it fall back to live memory.
- reader.setWorldDemand(worldframe::Base);CHECK(reader.beginWorldFrame(7,derived));
-  CHECK(channel()->demandMask==worldframe::Base);
-  CHECK(!reader.worldFrameToken()->controlSource);const auto noFallback=rpmCalls;CHECK(!reader.read(extra,&value,4)&&rpmCalls==noFallback);reader.endWorldFrame();CHECK(server.requests().size()==1);
- currentPid=GamePid;const auto failures=channel()->publishFailures;server.publish(*derived);CHECK(channel()->publishFailures==failures+1&&channel()->publishError==uint32_t(worldframe::PublishError::Identity));
- // Block only a Host visual page. A separate transport mutex must permit
- // the producer to publish and an authoritative consumer to acquire it.
- currentPid=HostPid;auto client=worldframe::acquireClient(GamePid,reader.generation());client->requestVisual({0x770000},false);clock+=16;
- std::mutex mutex;std::condition_variable cv;bool blocked=false,release=false;
- auto readBlocked=[&](uint32_t at,void*out,size_t n){if(at<=0x770000&&uint64_t(at)+n>0x770000){std::unique_lock<std::mutex>lock(mutex);blocked=true;cv.notify_all();cv.wait(lock,[&]{return release;});}return m.read(at,out,n);};
- auto work=std::async(std::launch::async,[&]{return client->visual(worldframe::authoritative(derived),worldframe::Resources,readBlocked);});
- {std::unique_lock<std::mutex>lock(mutex);CHECK(cv.wait_for(lock,std::chrono::seconds(2),[&]{return blocked;}));}
- auto next=std::make_shared<worldframe::Snapshot>();auto nextKey=raw->key;++nextKey.serial;++nextKey.frame;CHECK(next->import(nextKey,raw->counters,raw->pages.data(),raw->pages.size()));
- currentPid=GamePid;server.observe(nextKey);server.publish(*next);currentPid=HostPid;
- auto consumer=std::async(std::launch::async,[&]{return client->acquire(7);});const bool independent=consumer.wait_for(std::chrono::seconds(2))==std::future_status::ready;
- // A slow capture must not block the Host diagnostics logger either.
- auto diagnostic=std::async(std::launch::async,[&]{
-  worldframe::VisualCache::Statistics counters{};
-  return client->tryVisualStatistics(counters);
- });
- const bool diagnosticIndependent=diagnostic.wait_for(std::chrono::seconds(2))==std::future_status::ready;
- {std::lock_guard<std::mutex>lock(mutex);release=true;}cv.notify_all();auto observed=consumer.get();auto display=work.get();
- CHECK(independent&&observed&&observed->key.serial==nextKey.serial&&display);
- CHECK(diagnosticIndependent&&!diagnostic.get());
- worldframe::VisualCache::Statistics counters{};
- CHECK(client->tryVisualStatistics(counters)&&counters.captures>0);
- CHECK(counters.buildInitial+counters.buildRevision+counters.buildProfile+counters.buildRefresh>=counters.captures);
- reader.close();client.reset();currentPid=GamePid;server.disconnect();currentPid=HostPid;gameMemory=nullptr;CHECK(mappedBytes==0);
- std::puts("PASS Host transport isolation: visual requests remain local, command scopes unwrap authoritative bytes, derived wire publication rejected; a blocked display reader does not block producer publication or control acquisition");
+ currentPid=GamePid;worldframe::Server server;CHECK(server.wanted(HostPid,clock));
+ auto raw=std::make_shared<worldframe::Snapshot>();auto k=key();k.tick=clock;k.generationLow=777;
+ k.connectionLow=uint32_t(reader.generation());k.connectionHigh=uint32_t(reader.generation()>>32);raw->reset(k);
+ Read live{&m};worldframe::CaptureGraph<Read> graph(*raw,live);
+ CHECK(graph.capture(worldframe::Base,{}));CHECK(raw->seal());server.observe(raw->key);CHECK(server.publish(*raw));
+ currentPid=HostPid;const auto before=rpmCalls;CHECK(!reader.beginWorldFrame(7));CHECK(rpmCalls==before);
+ CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
+ constexpr uint32_t extra=0x760100;m.put(extra,0x12345678u);
+ currentPid=GamePid;worldframe::Server display(worldframe::Server::Role::DisplayPublicationOnly);CHECK(display.wanted(HostPid,clock));
+ auto visual=std::make_shared<worldframe::Snapshot>();auto visualKey=k;
+ visualKey.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
+ CHECK(visual->import(visualKey,raw->counters,raw->pages.data(),raw->pages.size()));CHECK(display.publish(*visual));
+ currentPid=HostPid;CHECK(reader.beginWorldFrame(7));const auto pinned=reader.worldFrameToken();
+ uint32_t value=0;CHECK(!reader.read(extra,&value,4)&&rpmCalls==before&&!reader.worldFrameComplete());
+ reader.setWorldDemand(worldframe::Base);reader.endWorldFrame();CHECK(server.requests().empty());
+ CHECK(!reader.beginWorldFrame(7,pinned));CHECK(reader.beginWorldFrame(7));
+ CHECK(!reader.read(extra,&value,4)&&rpmCalls==before);reader.endWorldFrame();CHECK(server.requests().size()==1);
+ reader.close();currentPid=GamePid;display.disconnect();server.disconnect();currentPid=HostPid;gameMemory=nullptr;CHECK(mappedBytes==0);
+ std::puts("PASS Host transport isolation: visual scope consumes only Runtime display publications and sealed misses never read live memory");
 }
 
 void runtime(){
@@ -1358,12 +1338,12 @@ void displayLeaseTransition(){
  // Display profiles have independent expiry even with a continuous Base
  // or command subscription. They are never added to native command demand.
  subscriber->subscribe(80,worldframe::Visual|worldframe::HostVisualCombat|worldframe::HostVisualCrates);
- CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::HostVisualCrates));
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::HostVisualCrates|worldframe::HostVisualBase));
  subscriber->subscribe(81,worldframe::Passengers);
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::Passengers));
- CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::HostVisualCrates));
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::HostVisualCrates|worldframe::HostVisualBase));
  clock+=200;subscriber->subscribe(80,worldframe::Resources);
- CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::Resources|worldframe::HostVisualCrates));
+ CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Visual|worldframe::Combat|worldframe::Resources|worldframe::HostVisualCrates|worldframe::HostVisualBase));
  clock+=51;subscriber->subscribe(80,worldframe::Resources);
  CHECK(channel()->displayDemandMask==(worldframe::Base|worldframe::Resources));
  CHECK(channel()->demandMask==(worldframe::Base|worldframe::HostDisplayOnly));
@@ -1383,7 +1363,7 @@ void hostBoundaryCommandGuard(){
  k.demand=worldframe::BoundaryOnlyKeyBit;
  shallow->reset(k);Read read{&memory};
  // The real Runtime publishes ZERO source pages, not a second miniature
- // CaptureGraph. Host VisualCache must still decode its independent view.
+ // CaptureGraph. Only the independent Runtime display lane can provide drawing bytes.
  CHECK(shallow->seal()&&shallow->pages.size()==0&&shallow->counters.calls==0);
  server.observe(shallow->key);CHECK(server.publish(*shallow));
  // Repeated passive wakeups neither rewrite the observation sequence nor
@@ -1402,9 +1382,8 @@ void hostBoundaryCommandGuard(){
  CHECK(observation->observationSeq==firstSeq+6&&observation->observed.frame==shallow->key.frame);
  server.observe(shallow->key); // non-display observation is never throttled
  CHECK(observation->observationSeq==firstSeq+8);
- currentPid=HostPid;CHECK(reader.beginWorldFrame(7));
- CHECK(reader.worldFrameToken()->controlSource);
- reader.endWorldFrame();reader.setWorldDemand(worldframe::Base);
+ currentPid=HostPid;CHECK(!reader.beginWorldFrame(7));
+ reader.setWorldDemand(worldframe::Base);
  // This request revoked the display-only lease immediately. Even though
  // the old sealed bytes are still valid for drawing, Host native admission
  // must reject them and must never fall back to live RPM.

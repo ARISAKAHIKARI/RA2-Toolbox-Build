@@ -145,8 +145,7 @@ assert "worldFrameServer.retire()" in runtime
 # silently defeats the display-only boundary even if ProcessReader is correct.
 main=(root/"main.cpp").read_text(encoding="utf-8-sig")
 passenger=(root/"passenger_draw.h").read_text(encoding="utf-8-sig")
-display=main.split("uint32_t displayDemand=",1)[1].split("externalReader.setWorldDemand(displayDemand);",1)[0]
-assert display.startswith("worldframe::HostVisualBase;")
+display=main.split("uint32_t demand=worldframe::HostVisualBase;",1)[1].split("externalReader.setWorldDemand(demand);",1)[0]
 assert "worldframe::HostVisualPassengers" in display
 assert "worldframe::HostVisualCombat" in display
 assert "worldframe::Passengers" not in display
@@ -154,23 +153,22 @@ assert "worldframe::Combat" not in display
 assert "worldframe::Base" not in display
 air_path=(root/"air_path_host.h").read_text(encoding="utf-8")
 assert "externalReader.setWorldDemand(worldframe::HostVisualBase|worldframe::HostVisualCombat)" in air_path
-assert "source->read(0xA8ED84,&observedFrame,sizeof observedFrame)" in passenger
-assert "observedFrame!=externalData->frame" in passenger
-assert "source->key.tick!=externalData->sampledTick" in passenger
-
-assert "worldClient_->visual(frame,worldDemand_" in reader
-assert "if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisualExact(worldDemands_,worldMissingPages_,worldFrame_)" in reader
-assert "VisualCache visuals_" in transport
-assert "Token visual(" in transport
-assert "WORLD_FRAME_TEST_VISUAL_CACHE" not in reader
-assert "WORLD_FRAME_TEST_VISUAL_CACHE" not in transport
+assert "source->tacticalDisplay" in passenger
+assert "sampleChecked" not in passenger
+assert "Tactical::Passengers" in passenger
+worker=(shared/"world_frame_display_worker_win.h").read_text(encoding="utf-8")
+assert "prepareDisplay(*prepared,options)" in worker and "prepareCargo(*prepared,reads" in worker
+assert "externalSampler.adoptDisplay(*prepared)" in main
+assert "worldClient_->acquireDisplay(match,worldDemand_" in reader
+assert "worldClient_->visual(frame,worldDemand_" not in reader
+assert "reader_.beginWorldFrame" in reader
 assert runtime.index("++d.syncGraphAttempts") < runtime.index("worldframe::CaptureGraph<Live>capture(")
 assert runtime.index("++sh->sampling.boundaryAttempts") < runtime.index("++sh->sampling.boundaryCompleted")
 assert runtime.index("++sh->sampling.reuseHits") < runtime.index("++d.syncGraphAttempts")
 assert "sampling-admission pid=" in main
 for counter in ("syncGraphAttempts", "syncGraphCompleted", "boundaryAttempts", "boundaryCompleted", "reuseHits", "graphHostDemand", "graphDisplayOnly", "graphNoHost", "graphCatalogue", "graphRequestedPages"):
     assert counter in runtime and counter in main
-print("PASS production display split: Host VisualCache is live for display readers; passive overlays use boundary-only Runtime demand")
+print("PASS production display split: passive subscriptions request Runtime display frames; Host consumes completed presentation data")
 
 # A failed metadata stamp must not immediately rewalk the same type arrays.
 # Preserve only the same-epoch catalogue, and discard it on identity change.

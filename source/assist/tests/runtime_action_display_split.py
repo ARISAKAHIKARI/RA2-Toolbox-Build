@@ -1,4 +1,4 @@
-"""Source contract for Runtime-owned actions and Host-owned low-urgency display sampling."""
+"""Source contract for independent Runtime command and display publications."""
 from pathlib import Path
 
 source_root = Path(__file__).resolve().parents[2]
@@ -14,7 +14,7 @@ bridge = (assist / "bridge.cpp").read_text(encoding="utf-8")
 planner = (assist / "runtime_planner_bridge.h").read_text(encoding="utf-8")
 transport = (shared / "world_frame_transport.h").read_text(encoding="utf-8")
 reader = (external / "process_reader.h").read_text(encoding="utf-8")
-visual = (shared / "world_frame_visual.h").read_text(encoding="utf-8")
+display_worker = (shared / "world_frame_display_worker_win.h").read_text(encoding="utf-8")
 worker = (shared / "world_frame_command_worker_win.h").read_text(encoding="utf-8")
 
 # Every feature that can produce an order or mutate game state belongs to Runtime.
@@ -43,16 +43,12 @@ assert "No production synchronous full-graph path exists" not in runtime
 assert "if(boundaryOnly){" in runtime
 assert runtime.index("if(boundaryOnly){") < runtime.index("worldframe::CaptureGraph<Live>capture(")
 
-# Display readers use Host VisualCache even while command readers are active.
-# The Host path is deliberately read-only and has no per-object command authority.
-assert "worldClient_->visual(frame,worldDemand_" in reader
-assert "worldClient_->requestVisualExact(worldDemands_,worldMissingPages_,worldFrame_)" in reader
-assert "VisualCache visuals_" in transport
-assert "Token visual(" in transport
-assert "WORLD_FRAME_TEST_VISUAL_CACHE" not in reader
-assert "WORLD_FRAME_TEST_VISUAL_CACHE" not in transport
-assert "uint32_t(now-latest_->visualTick)<visualReuseWindow(latest_->pageCount())" in visual
-assert "pages<=256?10u:16u" in visual
-assert "uint32_t(now-attemptedAt_)<16" in visual
+# Display consumers only acquire independent Runtime publications.
+assert "worldClient_->acquireDisplay(match,worldDemand_" in reader
+assert "worldClient_->visual(frame,worldDemand_" not in reader
+assert "DisplaySlots=3" in transport
+assert "displayData_[active].pages()" in transport
+assert "writer.publishViewport(frame)" in display_worker
+assert "sampler->prepareDisplay(*prepared,options)" in display_worker
 
-print("PASS Runtime action / Host display split contract")
+print("PASS Runtime action / display publication split contract")

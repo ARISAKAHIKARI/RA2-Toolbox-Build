@@ -28,7 +28,10 @@ void run(){
  display.key=newer;display.key.serial=90;
  display.key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
  const LONG commandSlot=channel()->active;
- CHECK(!control.publish(display));CHECK(!displayWriter.publish(frame));CHECK(displayWriter.publish(display));
+ CHECK(!control.publish(display));CHECK(!displayWriter.publish(frame));
+ auto prepared=std::make_unique<external::presentation::Tactical>();
+ prepared->state.status=1;prepared->state.cameraX=42;
+ CHECK(displayWriter.publish(display,[]{return true;},prepared.get()));
  CHECK(channel()->active==commandSlot&&channel()->displayActive>=0);
  currentPid=HostPid;auto visual=client->acquireDisplay(7,worldframe::Resources,&displayStatus);
  CHECK(displayStatus==Display::Ready&&visual&&visual->key.serial==90&&visual->pages.size()==2&&client->accepts(visual));
@@ -37,13 +40,41 @@ void run(){
  CHECK(!client->acquireDisplay(8,worldframe::Resources,&displayStatus)&&displayStatus==Display::WrongWorld);
  CHECK(!client->acquireDisplay(7,worldframe::Base,&displayStatus)&&displayStatus==Display::NotRequested);
  CHECK(client->acquireDisplay(7,worldframe::Resources)==visual);
- fixture::clock+=151;CHECK(!client->acquireDisplay(7,worldframe::Resources,&displayStatus)&&displayStatus==Display::Expired&&!client->accepts(visual));
- CHECK(client->acquire(7)==third);fixture::clock=2000;
- currentPid=GamePid;displayWriter.disconnect();CHECK(channel()->observedTick==2000&&channel()->active==commandSlot);
+ CHECK(visual->tacticalDisplay&&visual->tacticalDisplay->state.cameraX==42);
+ fixture::clock+=3000;
+ CHECK(client->acquireDisplay(7,worldframe::Resources)==visual&&client->accepts(visual));
+ CHECK(!client->acquire(7)&&!client->accepts(third));
+ client->subscribe(2,worldframe::Resources);
+ worldframe::ViewportFrame viewport;viewport.world=newer;viewport.view.cameraX=111;
+ currentPid=GamePid;control.observe(newer);
+ worldframe::Server viewportWriter(worldframe::Server::Role::ViewportPublicationOnly);
+ CHECK(viewportWriter.wanted(HostPid,fixture::clock));
+ CHECK(viewportWriter.publishViewport(viewport));
+ currentPid=HostPid;worldframe::ViewportFrame viewportCopy;
+ CHECK(client->acquireViewport(7,viewportCopy)&&viewportCopy.view.cameraX==111);
+ currentPid=GamePid;const LONG initialSlot=channel()->displayActive;
+ for(int i=1;i<=6;++i){
+  fillPages(display,2,3,1,newer.generationLow);
+  display.key=newer;display.key.serial=90+i;
+  display.key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
+  prepared->state.cameraX=42+i;viewport.view.cameraX=111+i;
+  CHECK(displayWriter.publish(display,[]{return true;},prepared.get()));
+  CHECK(viewportWriter.publishViewport(viewport));
+  CHECK(channel()->displayActive==(initialSlot+i)%worldframe::DisplaySlots);
+ }
+ currentPid=HostPid;
+ uint32_t pinnedValue=0;
+ CHECK(visual->pages.size()==2&&visual->read(visual->pages[0].address,&pinnedValue,4));
+ CHECK(visual->key.serial==90&&visual->tacticalDisplay->state.cameraX==42&&viewportCopy.view.cameraX==111);
+ auto latest=client->acquireDisplay(7,worldframe::Resources);
+ CHECK(latest&&latest->key.serial==96&&latest->tacticalDisplay->state.cameraX==48);
+ CHECK(client->acquireViewport(7,viewportCopy)&&viewportCopy.view.cameraX==117);
+ currentPid=GamePid;control.observe(newer);
+ currentPid=GamePid;displayWriter.disconnect();CHECK(channel()->observedTick==fixture::clock&&channel()->active==commandSlot);
  currentPid=HostPid;
  // Retirement uses tick zero, including the first 500 ms after boot/wrap.
  fixture::clock=100;channel()->observedTick=0;CHECK(!client->unchanged(third,100)&&!client->accepts(third)&&!client->acquire(7));
- currentPid=GamePid;control.disconnect();currentPid=HostPid;CHECK(!client->acquire(7));
+ currentPid=GamePid;control.disconnect();currentPid=HostPid;CHECK(!client->acquire(7)&&!client->accepts(visual)&&!client->acquireViewport(7,viewportCopy));
  {
   namespace trace=external::readfallback;
   Memory memory;gameMemory=&memory;memory.partialPages.insert(0x12000);

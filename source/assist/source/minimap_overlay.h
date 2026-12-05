@@ -42,10 +42,10 @@ class Worker {
     external::radar::FrameScope worldScope(reader,r.match);
     if(worldScope){
     pipelineperf::Scope sample(timings,1);
-    auto fresh=[&](uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);};
+    auto captured=[&](uint32_t p,void*out,size_t n){return reader.read(p,out,n);};
     auto shared=external::radar::sharedScene(reader,r.pid,r.match,r.reveal,GetTickCount(),external::radar::SceneConsumer::Minimap,r.mode==1,r.selection.profile.particles,r.selection.profile.lasers);
     external::radar::FrameScope sceneScope(reader,r.match,shared?shared->sourceFrame:worldframe::Token{});
-    const bool ok=shared&&sceneScope&&external::radar::recentMarkers(*shared,external::radar::publicationContext(fresh),GetTickCount());
+    const bool ok=shared&&sceneScope&&external::radar::recentMarkers(*shared,external::radar::publicationContext(captured),GetTickCount());
     const auto sampleReads=reader.reads,samplePages=reader.prefetchedPages;
     sample.finish();
     if(ok&&(r.mode==1||previousScene.lock()!=shared)){
@@ -53,7 +53,7 @@ class Worker {
      bool reusedDiagram=false;
      if(r.mode==1){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&external::radar::reusableRealScene(*latest,data,r.width,r.height)){data.map=latest->map;data.scene=latest->scene;reusedDiagram=true;}}
      if(!reusedDiagram){pipelineperf::Scope diagramTime(timings,3);radarLayers.begin();data.map=external::sceneextras::decorateRadar(diagram.render(data.terrain,r.width,r.height),data,external::SharedReadView{&reader},assets,radarLayers);}
-     auto sampled=external::radar::publicationContext(fresh);
+     auto sampled=external::radar::publicationContext(captured);
      const bool same=external::radar::sameWorld(data,sampled);
      // Sampling may span several game ticks. Keep the last complete image
      // until this world's markers are fresh instead of publishing a frame in
@@ -93,12 +93,10 @@ class Worker {
       if(reader.worldFrameComplete()){next=std::make_shared<external::radar::Frame>(std::move(data));renderedScene=shared;}
      }else if(!same&&sampled.readable){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&!external::radar::sameWorld(*latest,sampled))retired=std::move(latest);}
     }
-    if(!ok){auto fresh=[&](uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);};auto observed=external::radar::publicationContext(fresh);
-     if(observed.readable){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&!external::radar::sameWorld(*latest,observed))retired=std::move(latest);}}
     }
    }else{std::lock_guard<std::mutex> lock(mutex);if(token==generation)retired=std::move(latest);}
-   auto fresh=[&](uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);};auto completed=external::radar::publicationContext(fresh);
-   {pipelineperf::Scope publish(timings,5);std::lock_guard<std::mutex> lock(mutex);if(token==generation&&next){if(external::radar::sameWorld(*next,completed)){latest.swap(next);previousScene=renderedScene;}else if(completed.readable&&latest&&!external::radar::sameWorld(*latest,completed))retired=std::move(latest);}}
+   const bool current=next&&reader.acceptsDisplayFrame(next->sourceFrame);
+   {pipelineperf::Scope publish(timings,5);std::lock_guard<std::mutex> lock(mutex);if(token==generation&&current){latest.swap(next);previousScene=renderedScene;}}
    next.reset();retired.reset();total.finish();
    {std::unique_lock<std::mutex> lock(mutex);cv.wait_until(lock,iterationStarted+std::chrono::microseconds(monitorrefresh::periodMicros(r.rate)),[&]{return stop||paused||generation!=token||request.rate!=r.rate;});if(stop)return;}
   }
@@ -211,11 +209,12 @@ static bool presentation(int width,int height,std::shared_ptr<const external::ra
  if(!frame||!frame->terrain||!frame->terrain->geo.valid()||width<3||height<3)return false;
  bool real=minimapMode==1&&bool(frame->scene);image=real?frame->scene:frame->map;if(!image)return false;
  const auto&g=frame->terrain->geo;
- external::mainview::View live;
+ worldframe::ViewportFrame viewport;
  if(!observed){
-  auto fresh=[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);};
-  if(!minimapview::sample(shared,fresh,g,live))return false;
-  observed=&live;
+  if(!externalReader.displayViewport(displayMatch(),viewport)||!viewport.display.visible()||
+     !viewport.view.valid()||!nativeviewhost::stable(shared,viewport.view.transform)||viewport.bounds!=g.bounds||
+     !frame->sourceFrame||!viewport.world.sameWorld(frame->sourceFrame->key))return false;
+  observed=&viewport.view;
  }
  visual={};visual.image=image;visual.width=width;visual.height=height;visual.real=real;
  // Diagram markers and radar feedback are already ordered by the worker.
@@ -323,11 +322,10 @@ static void update(POINT origin,const RECT&client,const external::display::State
  int height=std::max(primary?layout.destination.h:0,secondary?secondaryBox.h:0);
  worker.set({pid,displayMatch(),informationFPS(),uint32_t(extra.renderReveal||assist::shroudpolicy::fullPreview(extra.mapStrategy)),minimapMode,std::min(2048,width-2),std::min(2048,height-2),renderVulkanEnabled,external::presentation::settings().get()});
  frame=worker.get();if(!frame||!frame->terrain){cancelDrag();hidePrimary();hideSecondary();return;}if(dragging&&dragMatch!=commandMatch())cancelDrag();
- auto fresh=[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);};
- const auto*view=paintView.observe(shared,fresh,display,transform);
+ const auto*view=paintView.observe(shared,transform);
  const auto&geometry=frame->terrain->geo;
  if(!view)logViewportFallback(ViewportConsumer::Minimap,L"skip-update",external::mainview::readStatusName(paintView.readStatus()),GetTickCount());
- else if(view->house!=geometry.house||external::mapbounds::sample(fresh)!=geometry.bounds){
+ else if(view->house!=geometry.house||paintView.frame()->bounds!=geometry.bounds||!frame->sourceFrame||!paintView.frame()->world.sameWorld(frame->sourceFrame->key)){
   logViewportFallback(ViewportConsumer::Minimap,L"skip-update",L"map-geometry-mismatch",GetTickCount());view=nullptr;
  }
  if(primary){auto d=layout.destination;placePanel(false,origin.x+d.x,origin.y+d.y,d.w,d.h,view);}

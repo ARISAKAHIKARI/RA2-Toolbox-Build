@@ -9,8 +9,8 @@ struct View {external::watch::Frame frame;external::watch::Box box;bool shown=fa
 static View views[3];static external::watch::Track tracks[3];static bool autoSuppressed=false,shown=false,suspended=false;
 static uint32_t process=0,epoch=0,controls=0;static uint8_t trackingOptions=0xff;
 static watchworld::Lifetime lifetime;
-static uint32_t lifetimeSample=0,lifetimeProbeAt=0,lifetimeConfirmedAt=0;
-static bool lifetimeReady=false,lifetimeConfirmed=false;
+static worldframe::Token lifetimeSource;
+static bool lifetimeReady=false;
 static std::array<int,2> panelDemand[2][3]{};
 static void demand(int slot,bool second,int width,int height){if(slot>=0&&slot<3)panelDemand[second][slot]={std::clamp(width,0,2048),std::clamp(height,0,2048)};}
 struct Request {uint32_t pid,match,tick,control;int width,height;bool reveal,danger,suppressed;std::array<external::watch::Track,3> tracks;external::presentation::Selection selection;std::array<std::array<int,2>,3> outputSizes;};
@@ -31,7 +31,8 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
  const double workAt=watchpresentation::now();queue.add(watchpresentation::queueDelay(GetTickCount(),r.tick));
  if(renderer.process!=r.pid||renderer.epoch!=r.match){renderer.reset();renderReader.close();renderer.process=r.pid;renderer.epoch=r.match;}
  if(!renderReader.open(r.pid))return {};renderReader.begin();
- if(!external::display::inspect(external::SharedReadView{&renderReader}).visible())return {};
+ worldframe::ViewportFrame viewport;
+ if(!renderReader.displayViewport(r.match,viewport)||!viewport.display.visible())return {};
  renderer.width=r.width;renderer.height=r.height;renderer.revealMap=r.reveal;renderer.danger=r.danger;
  renderer.outputSizes=r.outputSizes;
  renderer.features(r.selection.profile);renderer.syncTracks(r.control,r.tracks,r.suppressed);const bool updated=renderer.update(GetTickCount());work.add(watchpresentation::now()-workAt,updated);
@@ -56,11 +57,7 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
   }
   out.shown=out.shown&&(bool(out.gpu)||bool(out.pixels));
  }
- // Normal sampling shares a page cache. A trigger can replace VisibleRect
- // while assets decode, so validate the completed batch against uncached
- // bounds before publishing. Dropping the batch preserves the UI's slots.
- auto bounds=external::mapbounds::sample([](uint32_t p,void*out,size_t n){return renderReader.readLive(p,out,n);});
- for(const auto&v:result->views)if(v.shown&&(!bounds.valid()||v.frame.bounds!=bounds))return {};
+ for(const auto&v:result->views)if(v.shown&&(!viewport.bounds.valid()||v.frame.bounds!=viewport.bounds))return {};
  return result;
 });
 static void arrange(){bool visible[3]{};external::watch::Box boxes[3]{};shown=false;for(int i=0;i<3;++i)shown|=visible[i]=views[i].shown;external::watch::arrange(visible,snap.width,snap.height,boxes);for(int i=0;i<3;++i)views[i].box=boxes[i];}
@@ -78,22 +75,22 @@ template<class Read,class Proof>static bool followTracks(Read read,Proof proof,i
  return changed;
 }
 template<class Read>static bool followTracks(Read read,int slot=-1){return followTracks(read,read,slot);}
-static void reset(){suspended=false;worker.invalidate();applied.reset();++controls;for(auto&t:tracks)t={};for(auto&v:views)v={};autoSuppressed=false;shown=false;lifetime.reset();lifetimeSample=lifetimeProbeAt=lifetimeConfirmedAt=0;lifetimeReady=lifetimeConfirmed=false;pendingPin={};}
+static void reset(){suspended=false;worker.invalidate();applied.reset();++controls;for(auto&t:tracks)t={};for(auto&v:views)v={};autoSuppressed=false;shown=false;lifetime.reset();lifetimeSource.reset();lifetimeReady=false;pendingPin={};}
 static void retireSession(){reset();process=epoch=0;worker.retire([]{renderer.reset();renderReader.close();renderAssets.retire();renderer.process=renderer.epoch=renderer.sourceTick=0;});}
 static void suspend(){if(suspended)return;suspended=true;worker.invalidate();applied.reset();++controls;for(auto&v:views)v.shown=false;shown=false;}
 static bool synchronizeWorld(){
- const uint32_t now=GetTickCount();
- const bool valid=externalData&&externalData->status==1&&externalData->sampledTick&&uint32_t(now-externalData->sampledTick)<2000;
- const uint32_t sampled=externalData?externalData->sampledTick:0,match=valid?externalData->match:0;
- // Retry an unknown live observation even while paused on the same token.
- if(process==pid&&sampled==lifetimeSample&&(!match||match==epoch)&&
-    (lifetimeReady||!valid||uint32_t(now-lifetimeProbeAt)<16))return lifetimeReady&&valid;
- auto next=lifetime;auto decision=next.observe(pid,match,assist::worldlife::capture([](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);}));
+ const auto source=externalWorldSource;
+ if(!source||!externalReader.acceptsDisplayFrame(source))return false;
+ if(source==lifetimeSource&&process==pid)return lifetimeReady;
+ const auto&key=source->key;
+ auto next=lifetime;
+ const assist::worldlife::Sample sample{key.scenario,key.cells,int(key.cellCount),key.frame,key.session,1,true};
+ auto decision=next.observe(pid,key.match,sample);
  if(decision.clear)reset();
  else if(decision.rebind){worker.invalidate();++controls;applied.reset();}
- lifetime=next;lifetimeSample=sampled;lifetimeProbeAt=now;lifetimeReady=decision.ready;process=pid;
- if(decision.ready){epoch=match;lifetimeConfirmedAt=now;lifetimeConfirmed=true;}
- return lifetimeReady&&valid;
+ lifetime=next;lifetimeSource=source;lifetimeReady=decision.ready;process=pid;
+ if(decision.ready)epoch=key.match;
+ return lifetimeReady;
 }
 static void close(int slot){
  if(slot<0||slot>=3)return;
@@ -142,18 +139,13 @@ static void update(uint32_t now){
  bool primary=enabled&&extra.watchEnabled&&foregroundGame()&&!snap.chat;
  bool secondary=extra.watchSecondary&&secondaryDisplayAvailable();
  uint8_t options=uint8_t(primary||secondary)|(uint8_t(bool(extra.watchDanger))<<1);
- if(options!=trackingOptions){trackingOptions=options;worker.invalidate();++controls;lifetimeConfirmed=false;}
+ if(options!=trackingOptions){trackingOptions=options;worker.invalidate();++controls;}
  if((!primary&&!secondary)||!extra.watchDanger)autoSuppressed=false;
  if((!primary&&!secondary)||snap.renderStatus!=1||snap.width<360||snap.height<320){suspend();return;}
  const bool tracking=std::any_of(std::begin(tracks),std::end(tracks),[](const auto&track){return bool(track);});
  if(!pendingPin.pid&&!tracking&&(!extra.watchDanger||autoSuppressed)){suspend();return;}
  if(!synchronizeWorld()){
-  // Retain already displayed pixels through a brief unknown observation.
-  // Never start a worker or extend the deadline using an unreadable world.
-  const bool worldRecent=lifetimeConfirmed&&uint32_t(GetTickCount()-lifetimeConfirmedAt)<120;
-  const bool viewRecent=applied&&applied->pid==pid&&applied->match==epoch&&applied->control==controls&&
-   uint32_t(now-applied->tick)<120;
-  if(process!=pid||!externalData||externalData->match!=epoch||(!worldRecent&&!viewRecent))suspend();
+  if(process!=pid||!externalData||externalData->match!=epoch)suspend();
   return;
  }
  if(pendingPin.pid){

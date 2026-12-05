@@ -54,13 +54,15 @@ static bool update(const Request&r,const std::shared_ptr<const Frame>&scene,int 
  const auto source=sourceFrame(*scene,0);
  if constexpr(external::radar::HasWorldFrame<std::decay_t<decltype(externalReader)>>::value)if(!source)return false;
  external::radar::FrameScope worldScope(externalReader,r.match,source,worldframe::Resources|worldframe::HostVisualPassengers);if(!worldScope)return false;
- auto fresh=[](uint32_t p,void*out,size_t n){return external::radar::liveRead(externalReader,p,out,n);};
+ auto fresh=[](uint32_t p,void*out,size_t n){return externalReader.read(p,out,n);};
  external::worldui::WorldRead<std::decay_t<decltype(externalReader)>> world{&externalReader};
- external::mainview::View before;
- if(!nativeviewhost::sample(shared,fresh,before)){unsafeView=unsafeWorld=true;return false;}
+ worldframe::ViewportFrame viewport;
+ if(!externalReader.displayViewport(r.match,viewport)||!viewport.display.visible()||!viewport.view.valid()||
+    !nativeviewhost::stable(shared,viewport.view.transform)||!viewport.world.sameWorld(source->key)){
+  unsafeView=unsafeWorld=true;return false;
+ }
+ const auto&before=viewport.view;
  if(!renderpresentation::sameProjection(before,r.view)||before.frame<r.view.frame){unsafeView=unsafeWorld=true;return false;}
- if(source&&(source->key.scenario!=before.scenario||source->key.house!=before.house||before.frame<source->key.frame||
-    (before.frame!=source->key.frame&&uint32_t(GetTickCount()-source->key.tick)>150))){unsafeView=unsafeWorld=true;return false;}
  external::worldui::Read read(world,fresh);if(!read.begin(scene->objects))return false;
  auto sampledView=r.view;if(source)sampledView.frame=source->key.frame;
  nf::Band band;std::vector<nf::Selected> selected;
@@ -74,9 +76,7 @@ static bool update(const Request&r,const std::shared_ptr<const Frame>&scene,int 
  const bool effectsOK=!nativeEffectsAligned||((!r.profile.lasers||independentLasers(*scene,0)||external::nativeeffects::beams(world,sampledView,r.width,r.height,cutouts))&&
   external::nativeeffects::mergeCutouts(cutouts,r.width,r.height));
  const double sx=double(r.width)/r.view.width,sy=double(r.height)/r.view.height;
- external::mainview::View after;
- if(!nativeviewhost::sample(shared,fresh,after)){unsafeView=unsafeWorld=true;return false;}
- if(!renderpresentation::sameProjection(before,after)||after.frame<before.frame){unsafeView=unsafeWorld=true;return false;}
+ const auto&after=before;
  // A failed native-effect mask must never retain an older transparent hole:
  // it could expose an unrelated pixel after the beam/animation has moved.
  if(!effectsOK){nativeCutouts.reset();return false;}

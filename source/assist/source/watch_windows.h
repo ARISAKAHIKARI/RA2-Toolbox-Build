@@ -48,7 +48,7 @@ static void cancelDrag(){
  if(!dragging)return;HWND held=dragWindow;dragging=false;dragWindow=nullptr;dragMonitor=nullptr;
  if(GetCapture()==held)ReleaseCapture();
 }
-static bool battlefield(){return pid&&snap.renderStatus==1&&external::display::inspect([](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);}).visible();}
+static bool battlefield(){worldframe::ViewportFrame frame;return pid&&snap.renderStatus==1&&externalReader.displayViewport(displayMatch(),frame)&&frame.display.visible();}
 static bool usable(){return enabled&&extra.watchEnabled&&foregroundGame()&&!snap.chat&&battlefield();}
 static bool secondaryUsable(){return extra.watchSecondary&&battlefield();}
 static void hidePrimary(){for(int i=0;i<3;++i){watchhost::demand(i,false,0,0);recovery[i].suspend();if(windows[i])ShowWindow(windows[i],SW_HIDE);}}

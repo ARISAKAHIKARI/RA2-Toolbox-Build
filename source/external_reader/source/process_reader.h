@@ -171,6 +171,22 @@ public:
  DWORD pid()const{return connection_?connection_->pid:0;}
  uint64_t generation()const{return connection_?connection_->generation:0;}
  std::shared_ptr<const ProcessConnection> connectionIdentity()const{return connection_;}
+ void configureDisplay(const presentation::Options&options){
+  if(!canRead())return;
+  if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
+  worldClient_->configureDisplay(options);
+ }
+ bool displayViewport(uint32_t match,worldframe::ViewportFrame&out){
+  if(!canRead())return false;
+  if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
+  return worldClient_->acquireViewport(match,out);
+ }
+ bool acceptsDisplayFrame(const worldframe::Token&frame){
+  return frame&&worldframe::displayGraphSource(frame->key)&&worldClient_&&worldClient_->accepts(frame);
+ }
+ bool displayFrameRetired(const worldframe::Token&frame){
+  return !frame||!worldClient_||worldClient_->displayRetired(frame);
+ }
  bool beginWorldFrame(uint32_t match,worldframe::Token frame={}){
   endWorldFrame();lastDisplayRead=worldframe::DisplayReadState::NotRequested;
   lastWorldBind=WorldBind::NoAccess;if(!canRead())return false;
@@ -178,36 +194,22 @@ public:
   if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
   worldClient_->subscribe(uintptr_t(this),worldDemand_);
   const bool display=worldframe::visualDemand(worldDemand_);
-  if(!frame){
-   if(display){
+  if(display){
+   if(!frame){
     frame=worldClient_->acquireDisplay(match,worldDemand_,&lastDisplayRead);
-    if(!frame)++displayMisses[unsigned(lastDisplayRead)];
-    if(!frame&&worldClient_->displayCapturePending(match,worldDemand_)){
-     lastWorldBind=WorldBind::PendingDisplay;
-     return false; // nonblocking: retain last complete view, retry next observation
+    if(!frame){
+     ++displayMisses[unsigned(lastDisplayRead)];
+     if(worldClient_->displayCapturePending(match,worldDemand_))lastWorldBind=WorldBind::PendingDisplay;
+     return false;
     }
+   }else if(!worldframe::displayGraphSource(frame->key)||!worldClient_->accepts(frame)){
+    lastWorldBind=WorldBind::RetainedRejected;return false;
    }
-   if(!frame)frame=worldClient_->acquire(match); // cold/failure compatibility
-  }else if(!worldClient_->accepts(frame)){lastWorldBind=WorldBind::RetainedRejected;return false;}
-  // No command reader may promote a display-only zero-page marker to its
-  // authoritative input, even if it arrived during same-frame hotkey demand.
-  if(frame&&!worldframe::visualDemand(worldDemand_)&&
-     (worldframe::boundaryOnlySource(worldframe::authoritative(frame)->key)||
-      worldframe::displayGraphSource(worldframe::authoritative(frame)->key)))return false;
-  if(worldframe::visualDemand(worldDemand_)){
-   // Prefer the independent, sealed Runtime display graph. Never extend
-   // it from a command snapshot or perform a second full Host capture.
-   if(frame&&worldframe::displayGraphSource(frame->key)){
-    if(!worldframe::displayGraphCovers(frame->key,worldDemand_)){lastWorldBind=WorldBind::ProfileMismatch;return false;}
-   }else if(frame&&!frame->controlSource){
-    frame=worldClient_->visual(frame,worldDemand_,[&](uint32_t at,void*out,size_t n){
-     return readLiveClassified(at,out,n,RemoteReadSource::VisualCapture,readfallback::Cause::HostVisualCapture);
-    });
-    if(!frame)lastWorldBind=WorldBind::HostCaptureFailed;
-   }
+   if(!worldframe::displayGraphCovers(frame->key,worldDemand_)){lastWorldBind=WorldBind::ProfileMismatch;return false;}
   }else{
+   if(!frame)frame=worldClient_->acquire(match);
+   else if(!worldClient_->accepts(frame)){lastWorldBind=WorldBind::RetainedRejected;return false;}
    frame=worldframe::authoritative(frame);
-   // A producer scene boundary is never a command input.
    if(frame&&(worldframe::boundaryOnlySource(frame->key)||worldframe::displayGraphSource(frame->key)))return false;
   }
   if(!frame)return false;
