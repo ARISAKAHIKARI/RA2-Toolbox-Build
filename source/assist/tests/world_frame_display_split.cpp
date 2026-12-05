@@ -100,6 +100,19 @@ static void plannedDisplayUI(){
 int main(){
  plannedCrates();
  plannedDisplayUI();
+ // A whole-page fault must not permanently hide an independently readable
+ // tactical field. Recovery is part of the next producer capture, not Host RPM.
+ {using namespace fixture;
+  Memory mem;setup(mem);constexpr uint32_t page=0xC12000,field=page+64;
+  mem.put(field,123u);mem.partialPages.insert(page);
+  worldframe::DisplayCapture worker;auto k=key();const auto clock=[] {return 104u;};
+  const auto current=[] {return true;};uint32_t value=0;
+  const auto* first=worker.capture(k,worldframe::Base,{page},Read{&mem},clock,current);
+  assert(first&&!first->read(field,&value,4));
+  const std::vector<worldframe::RequestedSpan> exact{{field,4,104}};
+  const auto* recovered=worker.capture(k,worldframe::Base,{page},Read{&mem},clock,current,exact);
+  assert(recovered&&recovered->read(field,&value,4)&&value==123);
+ }
  using namespace fixture;
  Memory memory;setup(memory);Read read{&memory};
  auto shallow=std::make_shared<worldframe::Snapshot>();

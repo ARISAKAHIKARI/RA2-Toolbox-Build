@@ -24,7 +24,8 @@ public:
  }
  template<class Live,class Clock,class Current>
  const Snapshot* capture(Key boundary,uint32_t profile,const std::vector<uint32_t>&requests,
-                         Live live,Clock clock,Current current){
+                         Live live,Clock clock,Current current,
+                         const std::vector<RequestedSpan>&exact={}){
   status=Status::Idle;calls=0;bytes=0;
   if(!profile||(profile&~DisplayCaptureProfile)||requests.size()>MaxPages||
      !boundary.pid||!boundary.owner||!boundary.match||boundary.frame<0){
@@ -52,14 +53,16 @@ public:
   frame_.key.frame=before.frame;frame_.key.tick=started;
   frame_.key.demand|=DisplayGraphKeyBit;
   CaptureGraph<decltype(checked)> graph(frame_,checked,scratch_);
-  const bool complete=graph.capture(profile|Base,requests);
+  // Each attempt advances the bounded exact-range recovery ring, even if
+  // the game logic frame is paused or an earlier attempt did not publish.
+  if(!++serial_)++serial_;
+  frame_.key.serial=serial_;
+  const bool complete=graph.capture(profile|Base,requests,exact.data(),exact.size());
   const auto after=visualStamp(checked,frame_);
   if(cancelled||!current()){status=Status::Cancelled;return nullptr;}
   if(exhausted||uint32_t(clock()-started)>MaxDurationMs){status=Status::Budget;return nullptr;}
   if(!before.sameWorld(after)||after.frame<before.frame){status=Status::InvalidWorld;return nullptr;}
   if(!complete||frame_.overflow()){status=Status::Incomplete;return nullptr;}
-  if(!++serial_)++serial_;
-  frame_.key.serial=serial_;
   frame_.key.demand=DisplayGraphKeyBit|ObservationOnlyKeyBit|
       ((profile&Visual)?SceneKeyBit:0u)|(profile|Base);
   if(!frame_.seal()){status=Status::Incomplete;return nullptr;}

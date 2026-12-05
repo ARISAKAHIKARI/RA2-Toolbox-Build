@@ -266,6 +266,7 @@ public:
   swap(indexFresh_,other.indexFresh_);
   swap(key,other.key);swap(counters,other.counters);pages.swap(other.pages);
   swap(catalogue,other.catalogue);swap(areaRevision,other.areaRevision);
+  tacticalDisplay.swap(other.tacticalDisplay);
   controlSource.swap(other.controlSource);
   visualBase_.swap(other.visualBase_);
   swap(addedVisualPages_,other.addedVisualPages_);

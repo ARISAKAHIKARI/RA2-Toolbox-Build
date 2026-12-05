@@ -51,6 +51,11 @@ void run(){
  CHECK(!client->acquireDisplay(7,worldframe::Base,&displayStatus)&&displayStatus==Display::NotRequested);
  CHECK(client->acquireDisplay(7,worldframe::Resources)==visual);
  CHECK(visual->tacticalDisplay&&visual->tacticalDisplay->state.cameraX==42);
+ // Exclusive Snapshot moves must transfer the prepared display with its key.
+ {worldframe::Snapshot a,b;a.key=visual->key;a.tacticalDisplay=visual->tacticalDisplay;
+  b.key=third->key;a.swap(b);
+  CHECK(!a.tacticalDisplay&&b.tacticalDisplay==visual->tacticalDisplay&&b.key.serial==90);
+  b.swap(a);CHECK(a.tacticalDisplay==visual->tacticalDisplay&&!b.tacticalDisplay&&a.key.serial==90);}
  fixture::clock+=3000;
  CHECK(client->acquireDisplay(7,worldframe::Resources)==visual&&client->accepts(visual));
  CHECK(!client->acquire(7)&&!client->accepts(third));

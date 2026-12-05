@@ -53,6 +53,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
  struct TacticalReads {
   const Snapshot*frame=nullptr;
   std::unordered_map<uint32_t,uint32_t> wanted;
+  std::unordered_map<uint64_t,RequestedSpan> exactWanted;
   uint32_t now=0;
   bool complete=false;
   void retain(uint32_t page){
@@ -60,13 +61,39 @@ template<bool ViewportOnly=false> class DisplayWorker {
    if(found!=wanted.end())found->second=now;
    else if(wanted.size()<DisplayPageLimit)wanted.emplace(page,now);
   }
+  // A discovered dependency stays warm while a consumer actually uses it.
+  // Preserve the missing byte range as well as the page: a partially
+  // readable page may never succeed as a whole, even though its field does.
+  void observe(uint32_t address,size_t size,bool ok){
+   if(!range(address,size)|| (ok&&wanted.empty()&&exactWanted.empty()))return;
+   for(uint32_t page=address&~4095u;page<uint64_t(address)+size;page+=4096){
+    if(!ok)retain(page);
+    else if(auto it=wanted.find(page);it!=wanted.end())it->second=now;
+   }
+   while(size){
+    const uint32_t count=uint32_t(std::min<size_t>({size,256,PageSize-(address&(PageSize-1))}));
+    const uint64_t key=(uint64_t(address)<<32)|count;
+    auto it=exactWanted.find(key);
+    if(it!=exactWanted.end())it->second.tick=now;
+    else if(!ok&&exactWanted.size()<DisplayPageLimit&&!frame->observed(address,count))
+     exactWanted.emplace(key,RequestedSpan{address,count,now});
+    else if(!ok&&exactWanted.size()<DisplayPageLimit){
+     // Observed failure is not readable coverage. Retry that field in the
+     // next unsealed acquisition, rather than reading live in this one.
+     uint8_t scratch[256];
+     if(!frame->read(address,scratch,count))exactWanted.emplace(key,RequestedSpan{address,count,now});
+    }
+    address+=count;size-=count;
+   }
+  }
+  void clear(){frame=nullptr;wanted.clear();exactWanted.clear();complete=false;}
   struct Read {
    TacticalReads*context;
    bool operator()(uint32_t address,void*out,size_t size)const{
-    if(context->frame->read(address,out,size))return true;
-    context->complete=false;
-    if(range(address,size))for(uint32_t page=address&~4095u;page<uint64_t(address)+size;page+=4096)context->retain(page);
-    return false;
+    const bool ok=context->frame->read(address,out,size);
+    context->observe(address,size,ok);
+    if(!ok)context->complete=false;
+    return ok;
    }
    void retainWorldPages(const std::vector<uint32_t>&pages)const{for(auto page:pages)context->retain(page);}
    template<class Work>bool isolatedVisual(Work work)const{
@@ -76,7 +103,13 @@ template<bool ViewportOnly=false> class DisplayWorker {
    }
   };
   void bind(const Snapshot&source){frame=&source;now=source.key.tick;complete=true;}
-  void appendRequests(std::vector<uint32_t>&pages,uint32_t tick){
+  void appendRequests(std::vector<uint32_t>&pages,std::vector<RequestedSpan>&exact,uint32_t tick){
+   exact.clear();
+   for(auto it=exactWanted.begin();it!=exactWanted.end();){
+    if(uint32_t(tick-it->second.tick)>500)it=exactWanted.erase(it);
+    else{exact.push_back(it->second);++it;}
+   }
+   std::sort(exact.begin(),exact.end(),[](const RequestedSpan&a,const RequestedSpan&b){return a.address!=b.address?a.address<b.address:a.bytes<b.bytes;});
    for(auto it=wanted.begin();it!=wanted.end();){
     if(uint32_t(tick-it->second)>500)it=wanted.erase(it);
     else{if(pages.size()<MaxPages)pages.push_back(it->first);++it;}
@@ -145,6 +178,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
   Key sampledWorld;
   Options publishedOptions;
   std::vector<uint32_t> requested,requests;
+  std::vector<RequestedSpan> exact;
   Server::DisplayRequestCursor requestCursor;
   uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0;
   bool published=false;
@@ -154,6 +188,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
    const uint32_t owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire),now=GetTickCount();
    if(owner!=lastOwner||epoch!=lastEpoch){
     writer.disconnect();requested.clear();requestCursor.valid=false;published=false;
+    sampler.reset();reads.clear();
     lastOwner=owner;lastEpoch=epoch;
    }
    Key boundary{};Options options;
@@ -163,7 +198,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
     wait=100;
     if(capture&&uint32_t(now-idleAt)>1000){
      writer.disconnect();capture.reset();sampler.reset();prepared.reset();
-     requested.clear();reads.wanted.clear();requestCursor.valid=false;published=false;
+     requested.clear();reads.clear();requestCursor.valid=false;published=false;
     }
     continue;
    }
@@ -171,18 +206,18 @@ template<bool ViewportOnly=false> class DisplayWorker {
    if(writer.viewportHidden(boundary)){wait=100;continue;}
    if(!capture)capture=std::make_unique<DisplayCapture>();
    if(!sampledWorld.sameWorld(boundary)){
-    sampledWorld=boundary;sampler.reset();reads.wanted.clear();published=false;
+    sampledWorld=boundary;sampler.reset();reads.clear();published=false;
    }
    const bool hadRequests=requestCursor.valid;
    const LONG priorRequests=requestCursor.seq;
    writer.readDisplayRequests(boundary,requested,&requestCursor);
    const bool sameRequests=hadRequests==requestCursor.valid&&(!hadRequests||priorRequests==requestCursor.seq);
    if(!(published&&sameRequests&&options==publishedOptions&&capture->reusable(boundary,profile,now))){
-    requests=requested;reads.appendRequests(requests,now);
+    requests=requested;reads.appendRequests(requests,exact,now);
     std::sort(requests.begin(),requests.end());
     requests.erase(std::unique(requests.begin(),requests.end()),requests.end());
     writer.announceDisplayCapture(boundary,profile);
-    const auto*frame=capture->capture(boundary,profile,requests,readLocal,[]{return GetTickCount();},current);
+    const auto*frame=capture->capture(boundary,profile,requests,readLocal,[]{return GetTickCount();},current,exact);
     published=false;
     if(frame&&current()&&writer.observes(frame->key)){
      const external::presentation::Tactical* payload=nullptr;
@@ -210,7 +245,11 @@ template<bool ViewportOnly=false> class DisplayWorker {
       }
       if(!payload)sampler->invalidateSample();
      }
-     published=writer.publish(*frame,[&]{return current()&&writer.observes(frame->key)&&writer.displayDemandMask();},payload);
+     published=writer.publish(*frame,[&]{
+      Options latest;
+      return current()&&writer.observes(frame->key)&&writer.displayDemandMask()&&
+       (!payload||(writer.displayOptions(latest)&&latest.compatible(options)));
+     },payload);
      // A missing tactical dependency can recover on the next capture, even
      // while the native logic frame remains paused.
      if((profile&HostVisualBase)&&(options.features&Options::ViewportReady)&&!payload)published=false;
