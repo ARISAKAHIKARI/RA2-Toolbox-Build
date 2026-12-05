@@ -1,5 +1,6 @@
 #pragma once
 #include "../../assist/source/protocol.h"
+#include "../../assist/source/superweapon_sidebar_model.h"
 #include "../../shared/source/native_viewport_projection.h"
 #include "display_state.h"
 #include "enemy_markers.h"
@@ -15,7 +16,7 @@ namespace external::presentation {
 // The Host requests presentation options. Both processes build this fixed
 // layout without addresses into local memory or architecture-sized fields.
 struct Options {
- enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,ReadSuperweapons=16,ViewportReady=32,InspectCargo=64,WarnCargo=128,OwnCargo=256,AllCargo=512,DangerousCargo=1024,AirportRally=2048};
+ enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,ReadSuperweapons=16,ViewportReady=32,InspectCargo=64,WarnCargo=128,OwnCargo=256,AllCargo=512,DangerousCargo=1024,AirportRally=2048,SuperweaponPanel=4096};
  uint32_t flags=0,status=0,features=0;
  nativeviewportprojection::Transform transform{};
  uint32_t stoppedCount=0;
@@ -64,8 +65,16 @@ struct RallySample {
  float x=0,y=0,tx=0,ty=0;
  bool valid(const assist::Snapshot&s)const{return tick&&match==s.match&&frame==s.frame;}
 };
+struct SuperweaponSample {
+ uint32_t match=0,tick=0,count=0;
+ int32_t frame=-1,screenW=0,screenH=0,mapRight=0;
+ std::array<swsidebar::Entry,256> entries{};
+ bool valid(const assist::Snapshot&s)const{
+  return tick&&match==s.match&&frame==s.frame&&count<=entries.size()&&screenW>=320&&screenH>=200&&mapRight>0;
+ }
+};
 struct Tactical {
- enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,Statuses=16,Passengers=32,Production=64,Aircraft=128,Rally=256};
+ enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,Statuses=16,Passengers=32,Production=64,Aircraft=128,Rally=256,Superweapons=512};
  Options options{};
  assist::Snapshot state{};
  enemies::Frame enemies{},special{},owned{};
@@ -74,6 +83,7 @@ struct Tactical {
  Cargo cargo{};
  ProductionSample production{};
  RallySample rally{};
+ SuperweaponSample superweapons{};
  aircraft::Sample aircraft{};
  bool productionFailed=false,aircraftFailed=false;
  std::array<uint32_t,8192> aircraftIDs{};
@@ -87,9 +97,10 @@ struct Tactical {
    ((options.features&Options::Panel)?Panel:0u)|
    (options.status?Statuses:0u)|
    ((options.features&(Options::InspectCargo|Options::WarnCargo))?Passengers:0u)|
-   ((options.features&Options::AirportRally)?Rally:0u);
+   ((options.features&Options::AirportRally)?Rally:0u)|
+   ((options.features&Options::SuperweaponPanel)?Superweapons:0u);
  }
- static constexpr uint32_t Groups=Enemies|Special|Owned|Panel|Statuses|Passengers|Production|Aircraft|Rally;
+ static constexpr uint32_t Groups=Enemies|Special|Owned|Panel|Statuses|Passengers|Production|Aircraft|Rally|Superweapons;
  // Each requested group is fresh, a retained complete observation, or explicitly unavailable.
  void finishCargo(bool fresh,const Cargo*prior){
   complete&=~uint32_t(Passengers);unavailable=retained=0;
@@ -129,7 +140,7 @@ struct Tactical {
   }
  }
  void finishAuxiliary(){
-  constexpr uint32_t bits=Production|Aircraft|Rally;
+  constexpr uint32_t bits=Production|Aircraft|Rally|Superweapons;
   complete&=~bits;retained&=~bits;unavailable&=~bits;
   if(production.valid(state)){
    complete|=Production;
@@ -144,6 +155,10 @@ struct Tactical {
    if(rally.valid(state))complete|=Rally;
    else{rally={};unavailable|=Rally;}
   }else rally={};
+  if(options.features&Options::SuperweaponPanel){
+   if(superweapons.valid(state))complete|=Superweapons;
+   else{superweapons={};unavailable|=Superweapons;}
+  }else superweapons={};
  }
  bool ready()const{
   const uint32_t need=required();

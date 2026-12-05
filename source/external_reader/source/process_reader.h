@@ -179,6 +179,7 @@ public:
   if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
   worldClient_->configureDisplay(options);
  }
+ void serviceIdleWorld(){if(worldClient_)worldClient_->serviceIdle();}
  bool displayProducerHealth(bool tactical,worldframe::DisplayHealth&out){return worldClient_&&worldClient_->displayHealth(tactical,out);}
   bool displayViewport(uint32_t match,worldframe::ViewportFrame&out){
   if(!canRead())return false;

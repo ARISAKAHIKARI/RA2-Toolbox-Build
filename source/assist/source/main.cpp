@@ -1897,7 +1897,7 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  const bool displayActive=(enabled&&foregroundGame())||secondaryDisplayAvailable();
  if(!externalReader.valid())return;
  if(!displayActive&&game&&IsIconic(game)&&shared&&commandMatch()&&commandFresh(now)){
-  externalAt=0;externalSourceConfirmed=false;return;
+  externalReader.serviceIdleWorld();externalAt=0;externalSourceConfirmed=false;return;
  }
  probeNativeViewportMapping();
  nativeviewhost::Transform transform;
@@ -1910,6 +1910,7 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  if(unitPanelEnabled)options.features|=Options::Panel;
  if(!match)options.features|=Options::ReadSuperweapons;
  if(shared&&match&&!snap.chat&&(shared->techEnhance&3u)==3u&&(snap.session==0||snap.session==5))options.features|=Options::AirportRally;
+ if(enabled&&match&&extra.superweaponPanel)options.features|=Options::SuperweaponPanel;
  if(viewportKnown)options.features|=Options::ViewportReady;
  if(enabled&&extra.passengerBubbles)options.features|=Options::InspectCargo;
  if(enabled&&extra.dangerPassengers)options.features|=Options::WarnCargo;
@@ -2268,7 +2269,10 @@ static void serviceSuperweaponPanel(){
  if(!overlayvisibility::visible()||!constructionDisplayVisible()){superweaponPanel.hide();return;}
  nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform)){superweaponPanel.hide();return;}
  superweaponOptions.enabled=enabled&&extra.superweaponPanel&&overlayvisibility::visible();
- superweaponPanel.update(game,pid,commandMatch(),enabled&&foregroundGame()&&!snap.chat&&commandFresh(GetTickCount())&&constructionDisplayFresh(),superweaponOptions,
+ const auto source=externalWorldSource;
+ const auto*model=source&&source->tacticalDisplay?source->tacticalDisplay.get():nullptr;
+ const auto*weapons=model&&(model->complete&external::presentation::Tactical::Superweapons)&&model->superweapons.valid(model->state)&&model->state.match==commandMatch()?&model->superweapons:nullptr;
+ superweaponPanel.update(game,pid,commandMatch(),enabled&&foregroundGame()&&!snap.chat&&commandFresh(GetTickCount())&&constructionDisplayFresh(),superweaponOptions,weapons,
   [](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);},
   [](int index,uint32_t instance,uint32_t type){send(SelectSuper,index,int(instance),0,false,type);},
   [](const swsidebar::Options&options){superweaponOptions=options;changedSetting();},transform.active?transform.physical.x+transform.physical.w:0,transform,buildreserve::occupiedRect());

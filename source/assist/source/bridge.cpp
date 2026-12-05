@@ -1808,6 +1808,7 @@ static int namedSuper(uint32_t house,int command){const char* id=command==Select
 #include "social_bridge.h"
 #include "native_placement_bridge.h"
 #include "superweapon_sidebar_bridge.h"
+#include "superweapon_sidebar_model.h"
 #include "superweapon_grant_bridge.h"
 static int readSelectionReceipt(commandsampling::SelectionMember* selected){
  Vec v{};
@@ -2030,8 +2031,11 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
  else if(c==SelectSuper){
   const int arg2=sh->arg2;
   if(arg==-1&&!arg2&&!sh->requestToken)result=cancelSuperSidebarSelection();
-  else if(arg2&&(!sh->requestToken||item(vec(house+0x254,256),arg)!=uint32_t(arg2)||get<uint32_t>(uint32_t(arg2)+0x28)!=sh->requestToken))result=-4;
-  else result=superSelect(house,arg);n=result>0;
+  else if(arg2){
+   swsidebar::Entry expected{};expected.house=house;expected.index=arg;expected.instance=uint32_t(arg2);expected.type=sh->requestToken;
+   if(!expected.type||!swsidebar::selectable([](uint32_t at,void*out,size_t size){return readLiveWorld(at,out,size);},expected))result=-4;
+   else result=superSelect(house,arg);
+  }else result=superSelect(house,arg);n=result>0;
  }
  else if(c==SelectIron||c==SelectChrono){result=namedSuper(house,c);n=result>0;}
  else if(c==AirPathMove){uint32_t id=uint32_t(arg),p=worldByID(id),cell=uint32_t(sh->arg2);

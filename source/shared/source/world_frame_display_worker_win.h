@@ -148,6 +148,23 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   if(ok)out=model;
   return ok;
  }
+ static bool prepareSuperweapons(external::presentation::SuperweaponSample&out,const assist::Snapshot&state,
+  const external::presentation::Options&options,TacticalReads&reads,uint32_t house){
+  out={};
+  if(!(options.features&external::presentation::Options::SuperweaponPanel))return true;
+  const typename TacticalReads::Read read{&reads};
+  std::vector<swsidebar::Entry> entries;
+  int w=0,h=0,right=0;
+  const bool ok=read.isolatedVisual([&]{
+   if(!swsidebar::sample(read,entries,w,h,right,options.transform)||entries.size()>out.entries.size())return false;
+   return std::all_of(entries.begin(),entries.end(),[&](const auto&e){return e.house==house;});
+  });
+  if(!ok)return false;
+  out.match=state.match;out.tick=state.sampledTick;out.frame=state.frame;
+  out.screenW=w;out.screenH=h;out.mapRight=right;out.count=uint32_t(entries.size());
+  std::copy(entries.begin(),entries.end(),out.entries.begin());
+  return true;
+ }
  static DWORD WINAPI run(void*opaque){
   auto*self=static_cast<DisplayWorker*>(opaque);
   SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
@@ -231,7 +248,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     ++health.attempts;health.stage=DisplayStage::Sampling;health.updated=now;health.profile=profile;health.frame=boundary.frame;
     health.modelMs=health.captureMs=health.publishMs=health.missingGroups=health.firstModelReadFailure=0;
     writer.reportDisplayHealth(health);
-    bool modelComplete=false,cargoComplete=false;external::presentation::RallySample rally{};const auto captureAt=GetTickCount();
+    bool modelComplete=false,cargoComplete=false;external::presentation::RallySample rally{};external::presentation::SuperweaponSample superweapons{};const auto captureAt=GetTickCount();
     writer.announceDisplayCapture(boundary,profile);
     const bool needModel=TacticalOnly&&(profile&HostVisualBase)&&(options.features&Options::ViewportReady);
     const auto prepare=[&](Snapshot&building,const auto&checked){
@@ -249,11 +266,12 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
        if(!prepared)prepared=std::make_unique<external::presentation::Tactical>();
        using Tactical=external::presentation::Tactical;
        prepared->options=options;
-       const auto required=prepared->required()&~uint32_t(Tactical::Passengers|Tactical::Rally);
+       const auto required=prepared->required()&~uint32_t(Tactical::Passengers|Tactical::Rally|Tactical::Superweapons);
        health.missingGroups=(required&~sampler->completedDisplayGroups())|sampler->auxiliaryFailedGroups();
        cargoComplete=prepareCargo(prepared->cargo,state,options,reads,frame->key.house);
        if(!cargoComplete)health.missingGroups|=Tactical::Passengers;
        if(!prepareRally(rally,state,options,reads,frame->key.house))health.missingGroups|=Tactical::Rally;
+       if(!prepareSuperweapons(superweapons,state,options,reads,frame->key.house))health.missingGroups|=Tactical::Superweapons;
        health.firstModelReadFailure=reads.firstFailure;health.modelMs=GetTickCount()-modelAt;
        reads.clear();modelComplete=true;return true;
       }
@@ -283,7 +301,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
       sampler->prepareDisplay(*prepared,options,true);
       const auto*prior=lastPrepared&&lastPrepared->options.compatible(options)?lastPrepared.get():nullptr;
       prepared->finishCargo(cargoComplete,prior&&(prior->complete&external::presentation::Tactical::Passengers)?&prior->cargo:nullptr);
-      prepared->finishGroups(prior);prepared->rally=rally;prepared->finishAuxiliary();
+      prepared->finishGroups(prior);prepared->rally=rally;prepared->superweapons=superweapons;prepared->finishAuxiliary();
       if(prepared->ready())payload=prepared.get();
      }
      if(!needModel||payload)published=writer.publish(*frame,[&]{

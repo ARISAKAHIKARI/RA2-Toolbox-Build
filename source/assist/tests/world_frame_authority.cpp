@@ -82,6 +82,12 @@ void run(){
   CHECK(trial->ready()&&(trial->unavailable&Tactical::Rally)&&!trial->rally.present);
   trial->options.features&=~uint32_t(external::presentation::Options::AirportRally);trial->finishAuxiliary();
   CHECK(trial->ready()&&!(trial->unavailable&Tactical::Rally)&&!(trial->complete&Tactical::Rally));
+  trial->options.features|=external::presentation::Options::SuperweaponPanel;
+  CHECK(!trial->ready());
+  trial->superweapons.match=7;trial->superweapons.tick=200;trial->superweapons.frame=13;
+  trial->superweapons.screenW=2560;trial->superweapons.screenH=1440;trial->superweapons.mapRight=2400;
+  trial->finishAuxiliary();CHECK(trial->ready()&&(trial->complete&Tactical::Superweapons)&&!trial->superweapons.count);
+  trial->superweapons.count=257;trial->finishAuxiliary();CHECK(trial->ready()&&(trial->unavailable&Tactical::Superweapons)&&!trial->superweapons.count);
  }
  CHECK(displayWriter.publish(display,[]{return true;},prepared.get()));
  CHECK(channel()->active==commandSlot&&channel()->displayActive>=0);
