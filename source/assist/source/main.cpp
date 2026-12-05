@@ -1936,7 +1936,7 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  }
  if(externalWorldSource&&!externalWorldSource->key.sameWorld(source->key))discardExternalWorld();
  externalProjectionHeld=false;
- externalSourceConfirmed=DWORD(now-source->key.tick)<=250;
+ externalSourceConfirmed=true; // a complete accepted display is not a timed lease
  if(source==externalWorldSource){if(rebase())mergeExternal();return;}
  externalSampler.adoptDisplay(*prepared);
  externalWorldSource=source;
@@ -2421,35 +2421,22 @@ static bool update(){
 #include "sidebar_overlay.h"
 #include "unit_info_panel_host.h"
 static void hideSidebarOverlay(){sidebaroverlay::invalidate();}
-static bool unitPanelLiveEmpty(){
- readtrace::Scope reads(externalReader.readFallback,readtrace::Site::Selection);
- int count=-1;
- return externalReader.readFresh(0xA8ECB8+16,&count,4)&&count==0;
-}
-static bool unitPanelConfirmedEmpty(){
- if(!shared||!enabled||!commandFresh(GetTickCount()))return false;
- const long seq=shared->seq;if(seq&1)return false;
- MemoryBarrier();const auto state=shared->unitPanelState;MemoryBarrier();
- return seq==shared->seq&&state.match==commandMatch()&&state.tick&&
-  DWORD(GetTickCount()-state.tick)<=300&&state.selection.count==0&&unitPanelLiveEmpty();
-}
-static void hideEmptyUnitPanel(){
- if(!unitPanelEnabled||!foregroundGame()||unitPanelConfirmedEmpty()){
-  panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();
- }
-}
-// Display-only confirmation is independent of viewport and command
-// readiness. Never infer empty selection from a failed/retained sample.
-static bool unitPanelDisplayConfirmedEmpty(DWORD now){
+// Presentation uses only the completed tactical selection model. Command
+// execution still has its independent freshness and native identity guards.
+static bool unitPanelDisplayConfirmedEmpty(){
  if(!unitPanelEnabled||!externalSourceConfirmed||!externalData||!externalWorldSource||
     externalData->status!=1||externalData->renderStatus!=1||
     externalWorldSource->key.pid!=pid||
     externalWorldSource->key.match!=externalData->match||
-    (commandMatch()&&commandMatch()!=externalData->match)||
-    DWORD(now-(externalWorldSource->visualTick?externalWorldSource->visualTick:externalWorldSource->key.tick))>150)return false;
+    (commandMatch()&&commandMatch()!=externalData->match))return false;
  const auto&model=externalSampler.selectionPanel();
  return externalSampler.selectionPanelCurrent()&&model.match==externalData->match&&model.frame==externalData->frame&&
-        model.selected==0&&externalData->selected==0&&unitPanelLiveEmpty();
+        model.selected==0&&externalData->selected==0;
+}
+static void hideEmptyUnitPanel(){
+ if(!unitPanelEnabled||!foregroundGame()||unitPanelDisplayConfirmedEmpty()){
+  panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();
+ }
 }
  #include "child_control_display.h"
 #include "airport_rally_display.h"
@@ -2465,7 +2452,7 @@ static void paint(){
  const auto displayState=viewportReady?viewport.display:external::display::State{};
  {pipelineperf::Scope sample(timings,1);if(enabled||secondaryDisplayRequested())sampleExternal(GetTickCount(),viewportReady?&viewport:nullptr);} // Display cadence is independent of command servicing.
  // Hide a freshly confirmed empty selection before any viewport/HOLD gate.
- if(unitPanelDisplayConfirmedEmpty(GetTickCount())){
+ if(unitPanelDisplayConfirmedEmpty()){
   panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();
  }
  {auto&d=cameraDiagnostics;if(snap.renderStatus==1){if(d.valid&&d.previousPid==pid&&d.previousMatch==snap.match&&(d.x!=snap.cameraX||d.y!=snap.cameraY))++d.observed;d.x=snap.cameraX;d.y=snap.cameraY;d.previousPid=pid;d.previousMatch=snap.match;d.valid=true;}else d.valid=false;logCameraDiagnostics(GetTickCount());}
@@ -2568,7 +2555,7 @@ static void paint(){
  // click-owning HWND. The background overlay stays click-through and never
  // decodes a second selection/cargo list on its render thread.
  const auto&selectionModel=externalSampler.selectionPanel();
- if(unitPanelConfirmedEmpty()||unitPanelDisplayConfirmedEmpty(GetTickCount())){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();}
+ if(unitPanelDisplayConfirmedEmpty()){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();}
  else if(unitPanelEnabled&&externalData&&externalSampler.selectionPanelCurrent()&&selectionModel.selected>0&&selectionModel.match==externalData->match&&
     selectionModel.frame==externalData->frame&&snap.width>0&&snap.height>0&&
     mapClip.w>0&&mapClip.h>0){

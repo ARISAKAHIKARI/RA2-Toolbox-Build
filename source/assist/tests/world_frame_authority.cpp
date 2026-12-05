@@ -105,6 +105,25 @@ void run(){
  currentPid=HostPid;auto tactical=client->acquireDisplay(7,worldframe::HostVisualBase);
  CHECK(tactical&&tactical->key.serial==201&&client->accepts(visual)&&client->accepts(tactical));
  CHECK(client->acquireDisplay(7,worldframe::Resources)==latest);
+ // Pause a scene import at the payload map boundary, then consume the
+ // independent tactical lane, viewport and subscription on the same client.
+ // The old global import lock deadlocked at this reentrant test seam.
+ client->subscribe(2,worldframe::Resources);
+ currentPid=GamePid;
+ fillPages(display,4,3,1,newer.generationLow);display.key=newer;display.key.serial=202;
+ display.key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
+ CHECK(displayWriter.publish(display));
+ currentPid=HostPid;
+ bool independent=false;
+ onConsumerMap=[&]{
+  client->subscribe(3,worldframe::HostVisualBase);
+  CHECK(client->acquireDisplay(7,worldframe::HostVisualBase)==tactical);
+  CHECK(client->acquireViewport(7,viewportCopy));
+  CHECK(client->accepts(tactical));
+  independent=true;
+ };
+ auto nextScene=client->acquireDisplay(7,worldframe::Resources);
+ CHECK(independent&&nextScene&&nextScene->key.serial==202&&client->accepts(latest));
  currentPid=GamePid;tacticalWriter.disconnect();
  currentPid=GamePid;control.observe(newer);
  currentPid=GamePid;displayWriter.disconnect();CHECK(channel()->observedTick==fixture::clock&&channel()->active==commandSlot);

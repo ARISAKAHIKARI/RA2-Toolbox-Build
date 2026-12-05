@@ -154,7 +154,10 @@ public:
 // reader. Long render jobs retain their exact source token while Runtime is
 // already producing later frames. Neither process waits for a reader lease.
 class Client {
- std::mutex mutex_;HANDLE mapping_=nullptr;Channel*channel_=nullptr;
+ // Connection initialization, subscriptions and heartbeat use the short control lock.
+ // A successfully opened mapping remains owned by this Client until destruction.
+ // Each importer has its own lock; no bulk copy may hold the control lock.
+ std::mutex mutex_,commandImportMutex_;HANDLE mapping_=nullptr;Channel*channel_=nullptr;
  std::mutex visualMutex_;VisualCache visuals_;
  std::shared_ptr<void> notification_;
  uint32_t pid_=0,owner_=0;Token latest_;uint32_t copiedSerial_=0;
@@ -164,7 +167,7 @@ class Client {
  std::array<DataView,CommandSlots>data_;DataRef copiedData_{};LONG copiedSlot_=-1;
  uint64_t generation_=0;
  // Display imports never displace the immutable command token or mappings.
- struct DisplayCopy {Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies;DataRef ref{};LONG slot=-1;};
+ struct DisplayCopy {std::mutex importMutex;Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies;DataRef ref{};LONG slot=-1;};
  DisplayCopy displayCopy_,tacticalCopy_;
  std::unordered_map<uint32_t,uint32_t> displayWanted_;Key displayRequestWorld_{};uint32_t displayPrunedAt_=0;
  struct Lease {
@@ -327,10 +330,14 @@ public:
  // Read both publication and observation seqlocks: a retired/replaced world
  // must never be hidden merely because a retained token has the same serial.
  bool unchanged(const Token&token,uint32_t now){
-  std::lock_guard<std::mutex>lock(mutex_);
+  std::unique_lock<std::mutex> control(mutex_);
+  if(!valid(channel_,pid_,owner_))return false;
+  control.unlock(); // stable mapping; no lane lock while holding control
   if(token&&displayGraphSource(token->key)){
    if(!valid(channel_,pid_,owner_))return false;
-   const bool tactical=tacticalDisplaySource(token->key);const auto&copy=tactical?tacticalCopy_:displayCopy_;
+   const bool tactical=tacticalDisplaySource(token->key);auto&copy=tactical?tacticalCopy_:displayCopy_;
+   std::unique_lock<std::mutex> lane(copy.importMutex,std::try_to_lock);
+   if(!lane.owns_lock())return false;
    if(token!=copy.latest)return false;
    const auto&activeSlot=tactical?channel_->tacticalActive:channel_->displayActive;
    const auto*slots=tactical?channel_->tacticalSlots:channel_->displaySlots;
@@ -340,6 +347,8 @@ public:
    return seq==s.seq&&active==activeSlot&&!std::memcmp(&key,&token->key,sizeof key)&&
     sameData(ref,copy.ref)&&acceptsObserved(token,now);
   }
+  std::unique_lock<std::mutex> lane(commandImportMutex_,std::try_to_lock);
+  if(!lane.owns_lock())return false;
   if(!token||token!=latest_||!valid(channel_,pid_,owner_)||!connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32)))return false;
   const LONG active=channel_->active;if(active<0||active>1||active!=copiedSlot_)return false;
   const auto&s=channel_->slots[active];const LONG seq=s.seq,observedSeq=channel_->observationSeq;if((seq|observedSeq)&1)return false;
@@ -350,8 +359,9 @@ public:
    tick&&key.sameFrame(observed)&&uint32_t(now-tick)<=500&&connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32));
  }
  Token acquire(uint32_t match){
-  std::lock_guard<std::mutex>lock(mutex_);if(!open())return {};
-  const uint32_t now=GetTickCount();heartbeat(now);
+  {std::lock_guard<std::mutex>control(mutex_);if(!open())return {};heartbeat(GetTickCount());}
+  std::lock_guard<std::mutex>lane(commandImportMutex_);
+  const uint32_t now=GetTickCount();
   for(int retry=0;retry<2;++retry){
    const LONG active=channel_->active;if(active<0||active>1){clearCopy();return {};}
    auto&s=channel_->slots[active];const LONG seq=s.seq;if(seq&1)continue;MemoryBarrier();const Key key=s.key;const uint32_t count=s.count;const DataRef ref=s.data;const Counters stats=s.counters;
@@ -407,10 +417,11 @@ public:
  Token acquireDisplay(uint32_t match,uint32_t demand,DisplayReadState*status=nullptr){
   const auto report=[&](DisplayReadState value){if(status)*status=value;};
   if(!visualDemand(demand)){report(DisplayReadState::NotRequested);return {};}
-  std::lock_guard<std::mutex>lock(mutex_);if(!open()){report(DisplayReadState::ChannelUnavailable);return {};}
-  const uint32_t now=GetTickCount();heartbeat(now);
+  {std::lock_guard<std::mutex>control(mutex_);if(!open()){report(DisplayReadState::ChannelUnavailable);return {};}heartbeat(GetTickCount());}
   const bool tactical=tacticalDisplayDemand(demand);
   auto&copy=tactical?tacticalCopy_:displayCopy_;
+  std::lock_guard<std::mutex>lane(copy.importMutex);
+  const uint32_t now=GetTickCount();
   auto&activeSlot=tactical?channel_->tacticalActive:channel_->displayActive;
   const auto*slots=tactical?channel_->tacticalSlots:channel_->displaySlots;
   const uint32_t slotOffset=CommandSlots+(tactical?DisplaySlots:0);

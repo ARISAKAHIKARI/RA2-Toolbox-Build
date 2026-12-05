@@ -169,6 +169,8 @@ assert "externalSampler.adoptDisplay(*prepared)" in main
 assert "externalSampler.sample(" not in main
 assert "worldClient_->acquireDisplay(match,worldDemand_" in reader
 assert "worldClient_->visual(frame,worldDemand_" not in reader
+assert "unitPanelLiveEmpty" not in main
+assert "externalSourceConfirmed=true;" in main
 assert "reader_.beginWorldFrame" in reader
 assert runtime.index("++d.syncGraphAttempts") < runtime.index("worldframe::CaptureGraph<Live>capture(")
 assert runtime.index("++sh->sampling.boundaryAttempts") < runtime.index("++sh->sampling.boundaryCompleted")
