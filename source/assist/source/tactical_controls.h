@@ -424,7 +424,6 @@ item(L"STATIC",L"操控私有队列：原实现",20,605,9751,0,65);next(65);
 toggle(9191,L"原生命令入口观察（已停用）",false);EnableWindow(GetDlgItem(ui,9191),FALSE);next();
 note(L"普通输入由公共消息入口与任务观察处理，不安装额外的命令观察 Hook。",65);
 item(L"STATIC",L"原生命令仲裁：等待对局",20,605,9192,0,44);next(44);
-toggle(9198,L"精确原生战斗查询（实验）",extra.nativeCombatQueries);next();
 note(L"使用游戏原生查询选择武器、检查射程和空中状态，供移动攻击、防空与飞机分配等功能使用。关闭时由工具箱读取字段计算。",85);
 toggle(860,L"高危：操控其他玩家单位",extra.controlAll,20,455);button(9612,L"展开设置",500,125);next();
 activeFoldGroup=9612;

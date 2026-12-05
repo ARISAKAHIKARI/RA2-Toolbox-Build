@@ -87,7 +87,7 @@ static void loadAdditionalSettings(){
  extra.nativeMegaGateway=false;
  extra.dolphinPierce=value(L"Experimental",L"DolphinPierce",0)!=0;
  extra.longRangeASW=value(L"Experimental",L"LongRangeASW",0)!=0;
- extra.nativeCombatQueries=value(L"Experimental",L"NativeCombatQueries",0)!=0;
+ extra.nativeCombatQueries=true; // Ignore old INI opt-out; native queries are a fixed capability.
  extra.controlCommandOwner=value(L"Experimental",L"ControlCommandOwner",0)!=0;
  // Slot 0 now selects hardware parameters; retain native slot 1 and legacy Master slot 2
  // and saved companion preferences, which remain suppressed in hardware/Master modes.
@@ -212,7 +212,7 @@ static bool saveAdditionalSettings(){
  write(L"Experimental",L"PrivateOutMode",extra.privateOutMode);
  write(L"Experimental",L"DolphinPierce",extra.dolphinPierce);
  write(L"Experimental",L"LongRangeASW",extra.longRangeASW);
- write(L"Experimental",L"NativeCombatQueries",extra.nativeCombatQueries);
+ write(L"Experimental",L"NativeCombatQueries",1); // Normalize legacy INI.
  write(L"Experimental",L"ControlCommandOwner",extra.controlCommandOwner);
  write(L"Experimental",L"ControlImplementation",extra.controlImplementation);
  write(L"Hotkeys",L"OverlayToggle",extra.overlayKey);
@@ -349,7 +349,7 @@ static void syncAdditional(){
  // Do not publish a command-interception request, even from stale UI settings.
  shared->nativeMegaGateway=0;shared->privateOutMode=0;
  shared->longRangeASW=extra.longRangeASW;shared->dolphinPierce=extra.dolphinPierce;
- shared->nativeCombatQueries=extra.nativeCombatQueries;
+ shared->nativeCombatQueries=1; // Fixed Host policy, independent of settings or old saved values.
  shared->controlCommandOwner=extra.commandOwnerRequested();
  InterlockedIncrement(&shared->formationPolicySeq);shared->formationPolicy.enabled=extra.formationEnabled;shared->formationPolicy.hold=extra.formationHold;shared->formationPolicy.mouse=extra.formationMouse;memcpy(shared->formationPolicy.keys,extra.formationKeys,sizeof extra.formationKeys);MemoryBarrier();InterlockedIncrement(&shared->formationPolicySeq);
  shared->missileReserve=extra.missileDefense&&extra.missileReserve;shared->lowDamageFilter=extra.lowDamageFilter;shared->lowDamageNetwork=extra.lowDamageFilter&&extra.lowDamageNetwork;syncRefreshRate();shared->magnetronDrop=extra.magnetronDrop;shared->dodgeEnabled=extra.dodgeEnabled;shared->dodgeMode=extra.dodgeMode;shared->burstEnabled=shared->burstHoldEnabled=shared->burstHeld=0;shared->missileScope=extra.missileScope;shared->missileAllocation=extra.missileAllocation;shared->magnetronGlobal=extra.magnetronGlobal;shared->missileEnabled=extra.missileDefense;shared->missileScanHz=extra.missileScanHz;shared->controlAll=extra.controlRequest();shared->switchPlayerEnabled=extra.switchPlayerEnabled;shared->computeRequested=compute::Fixed;shared->advancedScanHz=advancedScanHz;shared->advancedPriority=advancedTargetPriority;shared->c4Test=featureavailability::InfantryForcedEntry&&extra.c4Test;shared->renderReveal=extra.renderReveal;shared->loadMode=extra.loadMode;shared->loadRadius=extra.loadRadius;shared->enterKey=extra.enterKey;shared->airKey1=extra.airKey1;shared->airKey2=extra.airKey2;shared->aircraftAllocationPolicy=extra.aircraftAllocationPolicy;shared->aircraftDamageRadiusCells=uint32_t(extra.aircraftDamageRadiusCells);shared->aircraftDamageCoveragePercent=uint32_t(extra.aircraftDamageCoveragePercent);

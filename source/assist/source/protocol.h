@@ -234,7 +234,7 @@ struct Shared {
  volatile uint32_t crcMapShadow=0;volatile int32_t crcMapShadowStatus=0;
  uint32_t crcMapShadowTracked=0,crcMapShadowSubstitutions=0,crcMapShadowFaults=0;
  volatile uint32_t aircraftAllocationPolicy=0; // 0 quotas, 1 five-cell damage, 2 single-target damage/deselect
- volatile uint32_t nativeCombatQueries=0; // explicit experimental engine weapon/range queries; default raw observation
+ volatile uint32_t nativeCombatQueries=0; // Legacy ABI bit: production Host always publishes 1; zero remains for disconnected/test raw observation.
  // Frozen by the Host until the normal command acknowledgement. This request
  // is never staged across a reconnect or replayed by the generic queue.
  nativeplacement::Request placementRequest{};

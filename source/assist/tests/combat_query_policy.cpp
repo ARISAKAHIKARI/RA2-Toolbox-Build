@@ -72,6 +72,11 @@ int main(){
  check(combatWeaponQuery(Shooter,Victim,&weapon,&slot,&close,&air)==1);
  check(weapon==WeaponPointer+1&&slot==17&&close==0&&air==1&&nativeWeaponCalls==1);
  check(objectAirQuery(Victim,&air)==1&&nativeAirCalls==1);
+ // Always-enabled production policy must still honor the raw capture boundary.
+ sampleReadDepth=1;
+ check(objectAirQuery(Victim,&air)==0&&nativeAirCalls==1);
+ check(combatWeaponQuery(Shooter,Victim,&weapon,&slot,&close,&air)==0&&nativeWeaponCalls==1);
+ sampleReadDepth=0;
  check(combatWeaponQuery(Shooter,Victim,nullptr,&slot,&close,&air)==0&&nativeWeaponCalls==1);
  check(objectAirQuery(0,&air)==0&&nativeAirCalls==1);
  check(combatWeaponQuery(Shooter,0x400000,&weapon,&slot,&close,&air)==0&&nativeWeaponCalls==1);

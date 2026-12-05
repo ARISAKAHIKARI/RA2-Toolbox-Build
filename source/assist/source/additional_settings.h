@@ -30,7 +30,7 @@ struct AdditionalSettings {
  bool nativeMegaGateway=false; // Optional native observer; ordinary input uses the message path.
  bool dolphinPierce=false; // Master permission for explicitly selected dolphin modes.
  bool longRangeASW=false; // Explicit detected-submarine acquisition; off by default.
- bool nativeCombatQueries=false; // Explicit engine selector/range calls; raw observations are the default.
+ bool nativeCombatQueries=true; // Legacy settings mirror; production Host always enables native combat queries.
  bool techProductionCompatibility=false;
  bool techEnhance=false,techEnhanceCompareLevel=false,airportMissileExperiment=false;int techEnhanceImplementation=0;int placementImplementation=0;
  uint32_t placementEventKey='G'|(6<<8); // Explicit one-shot completed-building placement.
