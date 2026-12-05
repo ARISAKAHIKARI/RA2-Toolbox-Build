@@ -153,14 +153,16 @@ assert "worldframe::Combat" not in display
 assert "worldframe::Base" not in display
 air_path=(root/"air_path_host.h").read_text(encoding="utf-8")
 assert "externalReader.setWorldDemand(worldframe::HostVisualBase|worldframe::HostVisualCombat)" in air_path
-assert "passengerAttempt.lock()!=source" in passenger
-assert "sampleChecked" in passenger
+assert "source->tacticalDisplay" in passenger
+assert "sampleChecked" not in passenger
 worker=(shared/"world_frame_display_worker_win.h").read_text(encoding="utf-8")
 graph=(shared/"world_frame_capture.h").read_text(encoding="utf-8")
-assert "TacticalSampler" not in worker and "sampleChecked" not in worker
+assert "sampler->prepareDisplay(*prepared,options)" in worker
+assert "prepareCargo(prepared->cargo,state,options,reads" in worker
+assert "bool live(" not in worker
 assert "vector(0xA8ECB8,4096,list)" in graph and "vector(0xA8E390,8192,list)" in graph
-assert "TacticalSampler<external::DisplayReadView>" in main
-assert "externalSampler.sample(source->key.tick" in main
+assert "externalSampler.adoptDisplay(*prepared)" in main
+assert "externalSampler.sample(" not in main
 assert "worldClient_->acquireDisplay(match,worldDemand_" in reader
 assert "worldClient_->visual(frame,worldDemand_" not in reader
 assert "reader_.beginWorldFrame" in reader
