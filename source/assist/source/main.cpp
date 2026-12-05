@@ -1319,7 +1319,7 @@ static void send(int command,int arg=0,int arg2=0,int retries=0,bool fromQueue=f
   return;
  }
  if(snap.status<0){notify(L"游戏操作暂不可用，本次指令未执行。");return;}
- {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::BridgeSnapshot);readSnapshot();}now=GetTickCount();
+ readSnapshot();now=GetTickCount();
  if((reservation||queuedIntent)&&(pid!=intentPID||commandMatch()!=intentMatch||shared!=inputConnection||
     (queuedIntent&&delivery::expired(*queuedIntent,now,pid,commandMatch(),true)))){
   if(reservation)constructionResult(-13,0,uint32_t(arg2),requestToken);

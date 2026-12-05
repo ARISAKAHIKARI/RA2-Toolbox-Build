@@ -21,6 +21,12 @@ static uint32_t panelObservedAt=0;
 static construction::PanelBuffer panelBuffer,panelSpare;
 static construction::Layout paintedLayout;static bool paintReady=false;
 static void resetPaint();static void requestPaint();static void pumpPaint();static bool panelInputReady();
+static bool nativeObservation(construction::NativeObservation&out){
+ if(!shared||!commandMatch())return false;
+ const long seq=shared->reserveNativeSeq;if(!seq||(seq&1))return false;
+ MemoryBarrier();out=shared->reserveNative;MemoryBarrier();
+ return seq==shared->reserveNativeSeq&&out.valid(commandMatch(),house);
+}
 template<class T>static T get(uint32_t at,T fallback={}){T v{};return externalReader.readFresh(at,&v,sizeof v)?v:fallback;}
 static int encode(int kind,int index){return kind==7?index:(kind<<16)|index;}
 static int absKind(int index){return index<65536?7:index>>16;}
@@ -567,12 +573,14 @@ static void service(){
  static bool previous[4]{};uint8_t keys[256]{};nativekeyhost::down(keys);int requested=-1;
  const auto&bindings=nativekeyhost::current();
  for(int tab=0;tab<4;++tab){bool down=bindings.held(nativekeys::Command(tab),keys);if(extra.constructionQueue&&usable()&&down&&!previous[tab])requested=tab;previous[tab]=down;}
- const int nativeTab=displayReady()?get<int>(0x87F7E8+0x539C,-1):-1;
+ construction::NativeObservation observed{};
+ const bool nativeReady=displayReady()&&nativeObservation(observed);
+ const int nativeTab=nativeReady?observed.tab:-1;
  if(nativeTab>=0&&nativeTab<4&&nativeTab!=lastNativeTab){lastNativeTab=nativeTab;selectedTab=-1;refreshed=0;}
  if(requested>=0){selectedTab=requested;activeTab=requested;scroll=0;refreshed=0;}
  const int watchTab=selectedTab>=0?selectedTab:nativeTab;
- if(geometryReady&&watchTab>=0&&watchTab<4){
-  const int count=get<int>(0x87F7E8+0x1544+watchTab*3988+84,-1);
+ if(nativeReady&&geometryReady&&watchTab>=0&&watchTab<4){
+  const int count=observed.tabs[watchTab].count;
   if(count>=0&&count<=75&&nativeSidebarCount[watchTab]!=count){nativeSidebarCount[watchTab]=count;refreshed=0;}
  }
  consumeNativeClick();uint32_t now=GetTickCount();bool streaming=false;
@@ -674,10 +682,10 @@ static void service(){
  if(observedTab<0||observedTab>3){suspendPanelObservation(L"tab-unavailable");return;}
  activeTab=observedTab;
  bool context=current[0]||current[1];for(const auto&b:books)context=context||!b.items.empty();
- if(!context&&activeTab>=2){int visible=-1;if(!externalReader.readFresh(0x87F7E8+0x1544+activeTab*3988+84,&visible,4)||visible<0||visible>75){suspendPanelObservation(L"sidebar-count-unavailable");return;}context=visible>0;}
+ if(!context&&activeTab>=2){construction::NativeObservation latest{};if(!nativeObservation(latest)){suspendPanelObservation(L"sidebar-count-unavailable");return;}context=latest.tabs[activeTab].count>0;}
  if(!context){if(!buildingsReady){suspendPanelObservation(L"factory-observation-unavailable");return;}hide();return;}
 
- RECT client{};POINT origin{};int width=get<int>(0x8A00A4),height=get<int>(0x8A00A8);
+ RECT client{};POINT origin{};const int width=snap.width,height=snap.height;
  if(!GetClientRect(game,&client)||!ClientToScreen(game,&origin)||!layout.set(width,height,int(client.right-client.left),int(client.bottom-client.top),constructionScalePercent)){suspendPanelObservation(L"geometry-unavailable");return;}
  refreshChoices(); // Keep the panel while the last reserved product is still in production.
  static int oldW=0,oldH=0,oldCW=0,oldCH=0,oldScale=0;

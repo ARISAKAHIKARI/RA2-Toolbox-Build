@@ -21,6 +21,7 @@
 #include "offline_tool_policy.h"
 #include "../../shared/source/unit_mode_wire.h"
 #include "construction_input.h"
+#include "construction_native_observation.h"
 #include "compute_policy.h"
 #include "compute_tasks.h"
 #include "compute_frame.h"
@@ -32,7 +33,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=125; // Independent dolphin mode state; both components must match
+constexpr uint32_t Magic=0x41533130, Version=126; // Independent reservation native sidebar observation; paired Host/Runtime required
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {
@@ -335,6 +336,8 @@ struct Shared {
  volatile long childCursorPointSeq=0;offlinetools::Point childCursorPoint{};
  volatile long childCursorHintSeq=0;offlinetools::Point childCursorHintPoint{};int childCursorHintDefinition=-1;
  volatile uint32_t longRangeASW=0,dolphinPierce=0;
+ // Independent read-only reservation observation. No display lease or command grant.
+ volatile long reserveNativeSeq=0;construction::NativeObservation reserveNative{};
 };
 inline bool idleMission(int mission,int queued,bool target,bool deactivated){return !deactivated&&!target&&(queued==-1||queued==mission)&&(mission==0||mission==5||mission==11||mission==13);}
 inline bool canRepair(int hp,int max,bool active,bool repairing){return active&&!repairing&&hp>0&&max>hp;}

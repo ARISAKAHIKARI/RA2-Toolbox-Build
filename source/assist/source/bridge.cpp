@@ -706,7 +706,24 @@ static void publishDebugEntries(DWORD now){
  InterlockedIncrement(&sh->debugSnapshotSeq);
  debugentries::snapshot(sh->debugSnapshot,now);MemoryBarrier();InterlockedIncrement(&sh->debugSnapshotSeq);
 }
+static void publishReservationNative(DWORD now){
+ const bool wanted=sh&&(sh->flags&ReserveConstruction)&&snap.status==1&&match&&lastHouse&&!fault;
+ const auto&previous=sh->reserveNative;
+ if(!wanted){
+  if(previous.match){InterlockedIncrement(&sh->reserveNativeSeq);sh->reserveNative={};MemoryBarrier();InterlockedIncrement(&sh->reserveNativeSeq);}
+  return;
+ }
+ // UI tabs can change even while the simulation frame is paused. Observe
+ // independently of display demand, at most once per 32ms in the same world.
+ static uint32_t attemptedAt=0,attemptedMatch=0,attemptedHouse=0;
+ if(attemptedMatch==match&&attemptedHouse==lastHouse&&uint32_t(now-attemptedAt)<32)return;
+ attemptedAt=now;attemptedMatch=match;attemptedHouse=lastHouse;
+ construction::NativeObservation next{};
+ if(!construction::observeNativeSidebar(readLiveWorld,match,lastHouse,now,next))return;
+ InterlockedIncrement(&sh->reserveNativeSeq);sh->reserveNative=next;MemoryBarrier();InterlockedIncrement(&sh->reserveNativeSeq);
+}
 static void publishSnapshot(DWORD now){
+ publishReservationNative(now);
  const auto unitPanelState=captureUnitPanelState(now);
  sh->missileManualOverflow=missileManualOverflowed()?1u:0u;
  publishDebugEntries(now);
