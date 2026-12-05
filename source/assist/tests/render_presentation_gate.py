@@ -37,6 +37,8 @@ fixture = r'''
 #include "shared/source/overlay_group.h"
 #include "shared/source/native_viewport_projection.h"
 #include "assist/source/world_presentation.h"
+#include "external_reader/source/read_fallback_diagnostics.h"
+namespace readtrace=external::readfallback;
 using DWORD=uint32_t;
 struct RECT {int left=0,top=0,right=0,bottom=0;};
 struct POINT {int x=0,y=0;};
@@ -95,7 +97,7 @@ static struct {
 } externalSampler;
 static external::display::State received;
 struct {int renderStatus=1,width=1024,height=768,cameraX=0,cameraY=0;uint32_t match=8;bool chat=false;} snap;
-struct {bool readFresh(uint32_t,void*,size_t){return true;}} externalReader;
+struct {readtrace::Trace readFallback;bool readFresh(uint32_t,void*,size_t){return true;}} externalReader;
 struct {void suspend(){}void submitted(bool){}} overlayRecovery;
 struct {
  void*dc=nullptr,*bits=nullptr;

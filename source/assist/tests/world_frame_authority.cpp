@@ -19,6 +19,9 @@ void run(){
  currentPid=HostPid;CHECK(client->acquire(7)==third);
  // Independent display slots cannot overwrite command bytes or provenance.
  client->subscribe(2,worldframe::Resources);
+ using Display=worldframe::DisplayReadState;
+ Display displayStatus=Display::NotRequested;
+ CHECK(!client->acquireDisplay(7,worldframe::Resources,&displayStatus)&&displayStatus==Display::NoSlot);
  currentPid=GamePid;worldframe::Server displayWriter(worldframe::Server::Role::DisplayPublicationOnly);
  CHECK(displayWriter.wanted(HostPid,fixture::clock));
  worldframe::Snapshot display;fillPages(display,2,3,1,newer.generationLow);
@@ -27,17 +30,43 @@ void run(){
  const LONG commandSlot=channel()->active;
  CHECK(!control.publish(display));CHECK(!displayWriter.publish(frame));CHECK(displayWriter.publish(display));
  CHECK(channel()->active==commandSlot&&channel()->displayActive>=0);
- currentPid=HostPid;auto visual=client->acquireDisplay(7,worldframe::Resources);
- CHECK(visual&&visual->key.serial==90&&visual->pages.size()==2&&client->accepts(visual));
- CHECK(client->acquire(7)==third&&!client->acquireDisplay(7,worldframe::Visual)&&!client->acquireDisplay(7,worldframe::Base));
+ currentPid=HostPid;auto visual=client->acquireDisplay(7,worldframe::Resources,&displayStatus);
+ CHECK(displayStatus==Display::Ready&&visual&&visual->key.serial==90&&visual->pages.size()==2&&client->accepts(visual));
+ CHECK(client->acquire(7)==third);
+ CHECK(!client->acquireDisplay(7,worldframe::Visual,&displayStatus)&&displayStatus==Display::ProfileMismatch);
+ CHECK(!client->acquireDisplay(8,worldframe::Resources,&displayStatus)&&displayStatus==Display::WrongWorld);
+ CHECK(!client->acquireDisplay(7,worldframe::Base,&displayStatus)&&displayStatus==Display::NotRequested);
  CHECK(client->acquireDisplay(7,worldframe::Resources)==visual);
- fixture::clock+=151;CHECK(!client->acquireDisplay(7,worldframe::Resources)&&!client->accepts(visual));
+ fixture::clock+=151;CHECK(!client->acquireDisplay(7,worldframe::Resources,&displayStatus)&&displayStatus==Display::Expired&&!client->accepts(visual));
  CHECK(client->acquire(7)==third);fixture::clock=2000;
  currentPid=GamePid;displayWriter.disconnect();CHECK(channel()->observedTick==2000&&channel()->active==commandSlot);
  currentPid=HostPid;
  // Retirement uses tick zero, including the first 500 ms after boot/wrap.
  fixture::clock=100;channel()->observedTick=0;CHECK(!client->unchanged(third,100)&&!client->accepts(third)&&!client->acquire(7));
  currentPid=GamePid;control.disconnect();currentPid=HostPid;CHECK(!client->acquire(7));
+ {
+  namespace trace=external::readfallback;
+  Memory memory;gameMemory=&memory;memory.partialPages.insert(0x12000);
+  external::ProcessReader reader;CHECK(reader.open(GamePid));
+  uint32_t field=0;
+  const auto before=reader.totalRemoteCalls;
+  {
+   trace::Scope display(reader.readFallback,trace::Site::RenderHandoff);
+   CHECK(reader.readFresh(0x12000,&field,sizeof field));
+   {trace::Scope minimap(reader.readFallback,trace::Site::Minimap);
+    CHECK(reader.read(0x12000,&field,sizeof field));}
+   memory.denied.emplace_back(0x12000,sizeof field);
+   CHECK(!reader.readLive(0x12000,&field,sizeof field));
+  }
+  CHECK(reader.readFallback.site==trace::Site::Unattributed&&reader.totalRemoteCalls-before==4);
+  const auto line=trace::summarize(reader.readFallback.totals,{});
+  CHECK(line.find(L"render-handoff/no-world-scope=1/4/0")!=std::wstring::npos);
+  CHECK(line.find(L"minimap/page-cache-fallback=1/4/0")!=std::wstring::npos);
+  CHECK(line.find(L"render-handoff/explicit-live=1/4/1")!=std::wstring::npos);
+  CHECK(trace::summarize(reader.readFallback.totals,reader.readFallback.totals).empty());
+  gameMemory=nullptr;
+ }
+ std::puts("PASS fallbacks: display slot reasons, actual remote call attribution, nested scopes and window deltas");
  std::puts("PASS publication authority: independent writer, late commit after retirement rejected while fresh, old generation rejected, worker disconnect preserves game-owned observations and current frame");
 }
 }

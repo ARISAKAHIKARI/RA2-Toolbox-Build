@@ -113,13 +113,18 @@ template<class Shared,class Read>bool sample(const Shared*s,Read read,external::
 class PaintView {
  external::mainview::View view_{};
  bool attempted_=false,ready_=false;
+ external::mainview::ReadStatus status_=external::mainview::ReadStatus::NotAttempted;
 public:
  template<class Shared,class Read>const external::mainview::View* observe(const Shared*s,Read read,
   const external::display::State&display,const Transform&transform){
-  if(!stable(s,transform))return nullptr;
-  if(!attempted_){attempted_=true;ready_=external::mainview::sample(read,view_,transform,&display);}
-  return ready_&&view_.transform==transform&&stable(s,transform)?&view_:nullptr;
+  using Status=external::mainview::ReadStatus;
+  if(!stable(s,transform)){status_=Status::TransformUnstable;return nullptr;}
+  if(!attempted_){attempted_=true;ready_=external::mainview::sample(read,view_,transform,&display,&status_);}
+  if(!ready_)return nullptr;
+  if(view_.transform!=transform||!stable(s,transform)){status_=Status::TransformUnstable;return nullptr;}
+  status_=Status::Ready;return &view_;
  }
+ external::mainview::ReadStatus readStatus()const{return status_;}
 };
 inline uint64_t key(const Transform&t){
  if(!t.active&&!t.generation)return 0;

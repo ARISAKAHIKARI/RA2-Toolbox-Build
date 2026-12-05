@@ -109,7 +109,7 @@ using HMONITOR=void*;static RECT secondWork{-1920,-100,0,940};
 namespace secondarydisplay {struct Target{HMONITOR monitor=nullptr;RECT work{};bool available()const{return monitor&&work.right>work.left&&work.bottom>work.top;}};struct Monitor{void invalidate(){}Target get(HWND,HWND,DWORD){return secondAvailable?Target{reinterpret_cast<void*>(2),secondWork}:Target{};}};}
 namespace external{
 namespace display{struct State{bool visible()const{return battlefieldVisible;}};}
-namespace mainview{struct View{uint32_t house=1;int cameraX=0,cameraY=0;};}
+namespace mainview{inline const wchar_t* readStatusName(int){return L"fixture";}struct View{uint32_t house=1;int cameraX=0,cameraY=0;};}
 namespace mapbounds{
  struct NativeViewport{double width=0,height=0;};
  struct Bounds{bool operator!=(const Bounds&)const{return false;}};
@@ -119,11 +119,14 @@ namespace radar{
 struct Geometry{uint32_t house=1;mapbounds::Bounds bounds;int offsetX=0,offsetY=0;double rawWidth=10,rawHeight=10;bool same(const Geometry&o)const{return rawWidth==o.rawWidth&&rawHeight==o.rawHeight&&offsetX==o.offsetX&&offsetY==o.offsetY;}bool valid()const{return true;}mapbounds::NativeViewport nativeViewport()const{return {rawWidth*30,rawHeight*15};}};struct Terrain{Geometry geo;bool reveal=false;};struct Scene{int width=2,height=2;bool gpu=false;std::vector<uint32_t>pixels=std::vector<uint32_t>(4,0xff123456);};struct Marker{double u=0,v=0;uint32_t color=0;bool building=false;};struct Frame{std::shared_ptr<Terrain>terrain=std::make_shared<Terrain>();std::shared_ptr<Scene>scene,map=std::make_shared<Scene>();std::vector<Marker>markers;};
 }}
 static const void*shared=nullptr;
+enum class ViewportConsumer {Minimap};
+static void logViewportFallback(ViewportConsumer,const wchar_t*,const wchar_t*,DWORD){}
 namespace nativeviewhost{
  struct Transform{};
  static unsigned observed=0;
  struct PaintView{
   external::mainview::View view;
+  int readStatus()const{return 0;}
   template<class Read>const external::mainview::View*observe(const void*,Read,const external::display::State&,const Transform&){
    ++observed;view={1,snap.cameraX,snap.cameraY};return &view;
   }

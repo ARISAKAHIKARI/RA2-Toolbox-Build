@@ -95,9 +95,22 @@ int main(){
   shared.viewportSerial=1;
   CHECK(!next.observe(&shared,counted,display,{}));
   shared.viewportSerial=0;
+  using ViewStatus=external::mainview::ReadStatus;
   assist::nativeviewhost::PaintView hidden;
   const unsigned before=calls;
-  CHECK(!hidden.observe(&shared,counted,{true,1,1,0},{})&&calls==before);
+  CHECK(!hidden.observe(&shared,counted,{true,1,1,0},{})&&calls==before&&hidden.readStatus()==ViewStatus::DisplayHidden);
+  unsigned cameraReads=0;
+  auto rolling=[&](uint32_t at,void*out,size_t n){
+   if(at==0x500B0&&++cameraReads==2)put(0x500B0,-825);
+   return counted(at,out,n);
+  };
+  assist::nativeviewhost::PaintView scrolling;
+  CHECK(!scrolling.observe(&shared,rolling,display,{})&&scrolling.readStatus()==ViewStatus::CameraChanged);
+  CHECK(cameraReads==2);
+  failure=0x886FA0;failureSize=1;
+  assist::nativeviewhost::PaintView unreadable;
+  CHECK(!unreadable.observe(&shared,counted,display,{})&&unreadable.readStatus()==ViewStatus::GeometryUnreadable);
+  failureSize=0;
  }
  passengerSetup();external::Projection projection{0,0,640,480};
  auto good=external::passengers::sampleChecked(read,House,projection,true,false);

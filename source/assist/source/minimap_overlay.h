@@ -326,7 +326,10 @@ static void update(POINT origin,const RECT&client,const external::display::State
  auto fresh=[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);};
  const auto*view=paintView.observe(shared,fresh,display,transform);
  const auto&geometry=frame->terrain->geo;
- if(view&&(view->house!=geometry.house||external::mapbounds::sample(fresh)!=geometry.bounds))view=nullptr;
+ if(!view)logViewportFallback(ViewportConsumer::Minimap,L"skip-update",external::mainview::readStatusName(paintView.readStatus()),GetTickCount());
+ else if(view->house!=geometry.house||external::mapbounds::sample(fresh)!=geometry.bounds){
+  logViewportFallback(ViewportConsumer::Minimap,L"skip-update",L"map-geometry-mismatch",GetTickCount());view=nullptr;
+ }
  if(primary){auto d=layout.destination;placePanel(false,origin.x+d.x,origin.y+d.y,d.w,d.h,view);}
  if(secondary)placePanel(true,secondaryBox.x,secondaryBox.y,secondaryBox.w,secondaryBox.h,view);
 }

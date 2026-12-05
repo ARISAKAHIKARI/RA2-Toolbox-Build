@@ -300,6 +300,7 @@ static void update(POINT origin,const RECT&client,const external::display::State
  }
  nativeviewportprojection::Transform transform;
  if(!nativeviewhost::sampleTransform(shared,transform)){
+  logViewportFallback(ViewportConsumer::Render,L"drop",L"transform-unstable",viewNow);
   // A torn A/R publication is never an identity viewport or a grace lease.
   viewLease.reset();overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,0,0,false,false,informationFPS());suspend();progress=0;return;
  }
@@ -309,10 +310,12 @@ static void update(POINT origin,const RECT&client,const external::display::State
  const bool viewReady=observed!=nullptr;
  external::mainview::View view=viewReady?*observed:external::mainview::View{};
  if(!viewReady||!radarReady){
+  const auto reason=viewReady?L"radar-occlusion-unavailable":external::mainview::readStatusName(paintView.readStatus());
   // A short read gap may keep the last verified scene and radar exclusion.
   // World, viewport and radar layout must still match the retained frame.
   if(currentRadarLayout()==radarLayout&&(!shared||!shared->viewZoomBusy)&&nativeviewhost::stable(shared,transform)&&
      viewLease.retain(uintptr_t(game),pid,match,client.right,client.bottom,viewNow,transform,radarLayout)){
+   logViewportFallback(ViewportConsumer::Render,L"hold",reason,viewNow);
    const auto&prior=viewLease.view();
    informationContext=overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,
     prior.cameraX,prior.cameraY,true,false,informationFPS(),true,nativeviewhost::key(transform));
@@ -334,6 +337,7 @@ static void update(POINT origin,const RECT&client,const external::display::State
    if(statusCadence.due((generation<<4)|8,viewNow))statusText(L"渲染升级：等待完整视口采样");return;
   }
   if(!viewReady||!formationhost::visible()){
+   logViewportFallback(ViewportConsumer::Render,L"drop",reason,viewNow);
    overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,0,0,false,false,informationFPS());
    suspend();progress=0;return;
   }

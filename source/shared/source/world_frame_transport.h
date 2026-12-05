@@ -10,6 +10,17 @@
 namespace worldframe {
 constexpr uint32_t Magic=0x57465231u,TransportVersion=7,DataMagic=0x57464437u;
 constexpr size_t DisplayPageLimit=2048;
+enum class DisplayReadState : unsigned {
+ NotRequested,Ready,ChannelUnavailable,NoSlot,PublicationRace,BadHeader,WrongWorld,ProfileMismatch,
+ Expired,MappingUnavailable,ImportFailed,ObservationRejected,Count
+};
+inline const wchar_t* displayReadName(DisplayReadState state){
+ constexpr const wchar_t* names[]={L"not-requested",L"ready",L"channel-unavailable",L"no-slot",L"publication-race",
+  L"bad-header",L"wrong-world",L"profile-mismatch",L"expired",L"mapping-unavailable",L"import-failed",L"observation-rejected"};
+ static_assert(sizeof names/sizeof names[0]==unsigned(DisplayReadState::Count));
+ return names[unsigned(state)];
+}
+
 struct DataRef {uint32_t capacity=0,allocation=0;};
 struct Slot {
  volatile LONG seq=0;uint32_t count=0;Key key{};Counters counters{};
@@ -321,32 +332,48 @@ public:
  }
  // A display snapshot has its own slots and freshness limit. A profile
  // miss returns no token without changing the command reader's ownership.
- Token acquireDisplay(uint32_t match,uint32_t demand){
-  if(!visualDemand(demand))return {};
-  std::lock_guard<std::mutex>lock(mutex_);if(!open())return {};
+ Token acquireDisplay(uint32_t match,uint32_t demand,DisplayReadState*status=nullptr){
+  const auto report=[&](DisplayReadState value){if(status)*status=value;};
+  if(!visualDemand(demand)){report(DisplayReadState::NotRequested);return {};}
+  std::lock_guard<std::mutex>lock(mutex_);if(!open()){report(DisplayReadState::ChannelUnavailable);return {};}
   const uint32_t now=GetTickCount();heartbeat(now);
+  DisplayReadState failure=DisplayReadState::PublicationRace;
   for(unsigned retry=0;retry<2;++retry){
-   const LONG active=channel_->displayActive;if(active<0||active>1){clearDisplayCopy();return {};}
+   const LONG active=channel_->displayActive;
+   if(active<0||active>1){clearDisplayCopy();report(DisplayReadState::NoSlot);return {};}
    const auto&s=channel_->displaySlots[active];const LONG seq=s.seq;if(seq&1)continue;
    MemoryBarrier();const Key key=s.key;const uint32_t count=s.count;const DataRef ref=s.data;const Counters stats=s.counters;
    MemoryBarrier();if(seq!=s.seq||active!=channel_->displayActive)continue;
-   if(!displayGraphCovers(key,demand)||key.pid!=pid_||key.owner!=owner_||!key.match||key.frame<0||
-      (match&&key.match!=match)||!count||count>MaxPages||!dataCapacity(ref.capacity)||count>ref.capacity||!ref.allocation||
-      key.connectionLow!=uint32_t(generation_)||key.connectionHigh!=uint32_t(generation_>>32)||uint32_t(now-key.tick)>150)return {};
+   if(key.pid!=pid_||key.owner!=owner_||!key.match||(match&&key.match!=match)||
+      key.connectionLow!=uint32_t(generation_)||key.connectionHigh!=uint32_t(generation_>>32)){
+    report(DisplayReadState::WrongWorld);return {};
+   }
+   if(key.frame<0||!count||count>MaxPages||!dataCapacity(ref.capacity)||count>ref.capacity||!ref.allocation){
+    report(DisplayReadState::BadHeader);return {};
+   }
+   if(!displayGraphCovers(key,demand)){report(DisplayReadState::ProfileMismatch);return {};}
+   if(uint32_t(now-key.tick)>150){report(DisplayReadState::Expired);return {};}
    if(displayLatest_&&displayCopiedSlot_==active&&sameData(displayCopiedData_,ref)&&
       !std::memcmp(&displayLatest_->key,&key,sizeof key)&&displayLatest_->pages.size()==count){
-    if(seq==s.seq&&active==channel_->displayActive&&acceptsObserved(displayLatest_,now))return displayLatest_;
+    if(seq==s.seq&&active==channel_->displayActive){
+     if(acceptsObserved(displayLatest_,now)){report(DisplayReadState::Ready);return displayLatest_;}
+     failure=DisplayReadState::ObservationRejected;
+    }
     continue;
    }
-   if(!displayData_[active].open(key,uint32_t(active)+2,ref))return {};
+   if(!displayData_[active].open(key,uint32_t(active)+2,ref)){report(DisplayReadState::MappingUnavailable);return {};}
    if(!displayCopies_)displayCopies_=std::make_shared<SnapshotPool>();
    auto next=SnapshotPool::acquire(displayCopies_);const bool ok=next->import(key,stats,displayData_[active].pages(),count);
    MemoryBarrier();if(seq!=s.seq||active!=channel_->displayActive)continue;
-   if(!ok||!acceptsObserved(next,now))return {};
+   if(!ok){report(DisplayReadState::ImportFailed);return {};}
+   if(!acceptsObserved(next,now)){report(DisplayReadState::ObservationRejected);return {};}
    next->visualFrame=key.frame;next->visualTick=key.tick;next->visualSerial=key.serial;
-   displayLatest_=std::move(next);displayCopiedSlot_=active;displayCopiedData_=ref;return displayLatest_;
+   displayLatest_=std::move(next);displayCopiedSlot_=active;displayCopiedData_=ref;
+   report(DisplayReadState::Ready);return displayLatest_;
   }
-  return displayLatest_&&(!match||displayLatest_->key.match==match)&&displayGraphCovers(displayLatest_->key,demand)&&acceptsObserved(displayLatest_,now)?displayLatest_:Token{};
+  auto fallback=displayLatest_&&(!match||displayLatest_->key.match==match)&&displayGraphCovers(displayLatest_->key,demand)&&acceptsObserved(displayLatest_,now)?displayLatest_:Token{};
+  report(fallback?DisplayReadState::Ready:failure);
+  return fallback;
  }
  bool displayCapturePending(uint32_t match,uint32_t demand){
   if(!visualDemand(demand))return false;

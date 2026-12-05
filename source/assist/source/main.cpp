@@ -206,6 +206,7 @@ static DWORD lastTechSampleWait;
 static uint32_t inFlightMatch=0;static int inFlightRetries=0;static DWORD sentAt=0,lastStallLog=0;
 static DWORD commandLatency,selectionLatency,plannerMicros,lastProcessCheck;
 static external::ReadSession externalReader;
+namespace readtrace=external::readfallback;
 static external::TacticalSampler<external::SharedReadView> externalSampler(external::SharedReadView{&externalReader});
 static DWORD externalAt,bridgeRetryAt;static int bridgeAttempts;static bool bridgeBlocked;
 static const Snapshot* externalData;
@@ -573,6 +574,21 @@ static void logSamplingHealth(DWORD now){
   for(unsigned i=0;i<unsigned(external::RemoteReadSource::Count);++i){const auto&v=externalReader.remoteBySource[i];const auto&p=previous[i];
    line+=L" "+std::wstring(names[i])+L"Calls="+std::to_wstring(externalReset?0:v.calls-p.calls)+L" "+names[i]+L"Bytes="+std::to_wstring(externalReset?0:v.bytes-p.bytes)+L" "+names[i]+L"Failures="+std::to_wstring(externalReset?0:v.failures-p.failures);}
   previous=externalReader.remoteBySource;autolog::write(line+L" scope=externalReader-only");}
+ {static readtrace::Totals previous{};
+  static decltype(externalReader.displayMisses) previousDisplay{};
+  if(!externalReset){
+   const auto fields=readtrace::summarize(externalReader.readFallback.totals,previous);
+   const auto context=L" pid="+std::to_wstring(pid)+L" match="+std::to_wstring(input.match)+L" windowMs="+std::to_wstring(summary.periodMs);
+   if(!fields.empty())autolog::write(L"sampling-rpm-fallbacks"+context+L" format=calls/bytes/failures"+fields);
+   std::wstring misses;
+   for(unsigned i=0;i<unsigned(worldframe::DisplayReadState::Count);++i){
+    const uint64_t delta=externalReader.displayMisses[i]-previousDisplay[i];
+    if(delta)misses+=L" "+std::wstring(worldframe::displayReadName(static_cast<worldframe::DisplayReadState>(i)))+L"="+std::to_wstring(delta);
+   }
+   if(!misses.empty())autolog::write(L"sampling-display-misses"+context+misses);
+  }
+  previous=externalReader.readFallback.totals;previousDisplay=externalReader.displayMisses;}
+
  // Version 112: detailed failure reasons and worker throughput, again only
  // in the five-second Host summary. Counters can change independently while
  // the x86 worker is running, so deltas are approximate diagnostic evidence.
@@ -1799,14 +1815,33 @@ static void updateEnemyDisplay(const Snapshot&source){
 // A rejected visual projection must not replace a valid presentation.
 // This lease is display-only, never renews command or panel freshness.
 static DWORD externalGoodAt=0;static bool externalProjectionHeld=false;
-static bool holdExternalProjection(DWORD now,const external::display::State* observedDisplay){
- if(!externalGoodAt||DWORD(now-externalGoodAt)>=500||!externalData||!externalWorldSource||!commandMatch()||
-    externalData->status!=1||externalData->renderStatus!=1||externalWorldSource->key.match!=commandMatch()||
-    externalWorldSource->key.pid!=externalReader.pid()||
-    ((uint64_t(externalWorldSource->key.connectionHigh)<<32)|externalWorldSource->key.connectionLow)!=externalReader.generation())return false;
- const auto live=observedDisplay?*observedDisplay:external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readLive(at,out,n);});
- if(live.readable&&!live.visible())return false;
- if(!externalProjectionHeld)critical(L"visual-projection hold: incomplete candidate; retaining verified same-match pixels");
+static bool holdExternalProjection(DWORD now,const external::display::State* observedDisplay,const wchar_t* trigger){
+ if(!externalGoodAt||!externalData||!externalWorldSource)return false;
+ const auto& key=externalWorldSource->key;
+ const DWORD age=now-externalGoodAt;
+ const wchar_t* drop=nullptr;
+ if(age>=500)drop=L"hold-expired";
+ else if(!commandMatch()||externalData->status!=1||externalData->renderStatus!=1||key.match!=commandMatch()||
+    key.pid!=externalReader.pid()||((uint64_t(key.connectionHigh)<<32)|key.connectionLow)!=externalReader.generation())drop=L"context-changed";
+ else{
+  readtrace::Scope reads(externalReader.readFallback,readtrace::Site::DisplayGate);
+  const auto live=observedDisplay?*observedDisplay:external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readLive(at,out,n);});
+  if(live.readable&&!live.visible())drop=L"battlefield-hidden";
+ }
+ if(drop||!externalProjectionHeld){
+  static DWORD reportedAt=0;static uint32_t reportedMatch=0;static const wchar_t* lastDrop=nullptr;
+  if(!reportedAt||reportedMatch!=key.match||drop!=lastDrop||DWORD(now-reportedAt)>=250){
+   reportedAt=now;reportedMatch=key.match;lastDrop=drop;
+   critical(L"visual-projection fallback action="+std::wstring(drop?L"drop":L"hold")+L" trigger="+trigger+
+    L" disposition="+(drop?drop:L"retain-last-complete")+L" match="+std::to_wstring(key.match)+
+    L" retainedFrame="+std::to_wstring(externalData->frame)+L" heldAgeMs="+std::to_wstring(age)+
+    L" demand="+hex32(externalReader.worldDemand())+L" bind="+external::worldBindName(externalReader.lastWorldBind)+
+    L" displaySlot="+worldframe::displayReadName(externalReader.lastDisplayRead)+
+    L" missing="+std::to_wstring(externalReader.worldMissingReads)+L" unreadable="+std::to_wstring(externalReader.worldUnreadableReads)+
+    L" firstAddress="+hex32(externalReader.worldFirstMissingAddress)+L" lastAddress="+hex32(externalReader.worldLastMissingAddress));
+  }
+ }
+ if(drop)return false;
  externalProjectionHeld=true;externalSourceConfirmed=false;return true;
 }
 static void discardExternalWorld(){
@@ -1851,6 +1886,7 @@ static void mergeExternal(){
 #include "../../shared/source/pipeline_timing.h"
 static external::attacktrace::Recorder attackRecorder;
 static void sampleExternal(DWORD now,const external::display::State* observedDisplay=nullptr){
+ readtrace::Scope reads(externalReader.readFallback,readtrace::Site::Information);
  // No visual world refresh for an authenticated, minimized command session
  // with no secondary display consumer. Keep the Runtime heartbeat, command
  // receipts and automatic features on their existing independent path.
@@ -1917,7 +1953,7 @@ static void sampleExternal(DWORD now,const external::display::State* observedDis
   external::WorldFrameScope worldScope(externalReader,runtimeMatch);
   if(!worldScope){
    if(externalWorldSource){
-    if(runtimeMatch){if(!holdExternalProjection(now,observedDisplay))discardExternalWorld();}
+    if(runtimeMatch){if(!holdExternalProjection(now,observedDisplay,L"snapshot-bind"))discardExternalWorld();}
     else{external::WorldFrameScope retained(externalReader,0,externalWorldSource);if(!retained)discardExternalWorld();}
    }
    if(shared)wakeGame();return;
@@ -1931,11 +1967,11 @@ static void sampleExternal(DWORD now,const external::display::State* observedDis
   const auto equivalentUI=[](const UIKey&a,const UIKey&b){return a.flags==b.flags&&a.status==b.status&&a.viewport==b.viewport&&a.enemies==b.enemies&&a.specialOnly==b.specialOnly&&a.specialMode==b.specialMode&&a.owned==b.owned&&a.panel==b.panel&&a.viewportKnown==b.viewportKnown&&a.readSuperweapons==b.readSuperweapons;};
   const bool sameUI=equivalentUI(ui,previousUI);
   externalSampler.worldEpoch(source->key.match);
-  if(!viewportKnown&&holdExternalProjection(now,observedDisplay))return;
+  if(!viewportKnown&&holdExternalProjection(now,observedDisplay,L"viewport-transform"))return;
   // Missing immutable bytes cannot be repaired by re-running the same
   // projection. A repaired/new token or changed UI demand may try again.
   if(failedVisual.lock()==source&&equivalentUI(ui,failedUI)){
-   if(!holdExternalProjection(now,observedDisplay))discardExternalWorld();return;
+   if(!holdExternalProjection(now,observedDisplay,L"same-incomplete-source"))discardExternalWorld();return;
   }
   if(!externalProjectionHeld&&worldframe::sameObservation(externalWorldSource,source)&&sameUI){
    // The 100ms aircraft scan can precede the publication where play paused.
@@ -1946,7 +1982,7 @@ static void sampleExternal(DWORD now,const external::display::State* observedDis
     if(!worldScope.complete()){
      // An auxiliary aircraft scan can fail on an already committed frame.
      // Keep that projection and let the scope report its missing pages.
-     if(!holdExternalProjection(now,observedDisplay))discardExternalWorld();
+     if(!holdExternalProjection(now,observedDisplay,L"aircraft-dependency"))discardExternalWorld();
      return;
     }
     if(aircraftReady)externalSampler.commitAircraftSample();
@@ -1965,17 +2001,20 @@ static void sampleExternal(DWORD now,const external::display::State* observedDis
    const auto&candidate=externalSampler.sample(visualTick,ui.flags,ui.enemies,ui.status,source->key.serial,false,ui.specialOnly,ui.owned,sealedVisual,ui.readSuperweapons);
    // A coherent visual graph may be older than the current game frame, but
    // only use it within the existing visual freshness budget while advancing.
-   int liveVisualFrame=-1;const bool visualAgeOk=!sealedVisual||
-     (externalReader.readLive(0xA8ED84,&liveVisualFrame,4)&&liveVisualFrame>=candidate.frame&&
+   int liveVisualFrame=-1;
+   const bool liveFrameReadable=!sealedVisual||externalReader.readLive(0xA8ED84,&liveVisualFrame,4);
+   const bool visualAgeOk=!sealedVisual||(liveFrameReadable&&liveVisualFrame>=candidate.frame&&
       (liveVisualFrame==candidate.frame||DWORD(GetTickCount()-visualTick)<=150));
   if(!worldScope.complete()||!visualAgeOk){
     if(!worldScope.complete()&&(externalReader.worldMissingReads||externalReader.worldUnreadableReads)){failedVisual=source;failedUI=ui;}
+    const wchar_t* reason=!worldScope.complete()?L"sealed-read-incomplete":!liveFrameReadable?L"live-frame-unreadable":
+      liveVisualFrame<candidate.frame?L"frame-rewound":L"visual-frame-too-old";
     static DWORD reportAt=0;const DWORD reportNow=GetTickCount();
     if(!reportAt||DWORD(reportNow-reportAt)>=500){reportAt=reportNow;
-     critical(L"visual-projection reject: scope="+std::to_wstring(worldScope.complete())+L" ageOk="+std::to_wstring(visualAgeOk)+L" sourceFrame="+std::to_wstring(source->key.frame)+L" visualFrame="+std::to_wstring(source->visualFrame)+L" candidateFrame="+std::to_wstring(candidate.frame)+L" liveFrame="+std::to_wstring(liveVisualFrame)+L" missing="+std::to_wstring(externalReader.worldMissingReads)+L" unreadable="+std::to_wstring(externalReader.worldUnreadableReads)+L" invalid="+std::to_wstring(externalReader.worldInvalidReads)+L" firstAddress="+std::to_wstring(externalReader.worldFirstMissingAddress)+L" lastAddress="+std::to_wstring(externalReader.worldLastMissingAddress));}
-    externalSampler.invalidateSample(&externalPublished);if(!holdExternalProjection(now,observedDisplay))discardExternalWorld();return;
+     critical(L"visual-projection reject reason="+std::wstring(reason)+L" scope="+std::to_wstring(worldScope.complete())+L" ageOk="+std::to_wstring(visualAgeOk)+L" sourceFrame="+std::to_wstring(source->key.frame)+L" visualFrame="+std::to_wstring(source->visualFrame)+L" candidateFrame="+std::to_wstring(candidate.frame)+L" liveFrame="+std::to_wstring(liveVisualFrame)+L" missing="+std::to_wstring(externalReader.worldMissingReads)+L" unreadable="+std::to_wstring(externalReader.worldUnreadableReads)+L" invalid="+std::to_wstring(externalReader.worldInvalidReads)+L" firstAddress="+std::to_wstring(externalReader.worldFirstMissingAddress)+L" lastAddress="+std::to_wstring(externalReader.worldLastMissingAddress));}
+    externalSampler.invalidateSample(&externalPublished);if(!holdExternalProjection(now,observedDisplay,reason))discardExternalWorld();return;
    }
-  if((candidate.status!=1||candidate.renderStatus!=1)&&holdExternalProjection(now,observedDisplay)){
+  if((candidate.status!=1||candidate.renderStatus!=1)&&holdExternalProjection(now,observedDisplay,L"candidate-state")){
    externalSampler.invalidateSample(&externalPublished);return;
   }
   failedVisual.reset();externalProjectionHeld=false;externalGoodAt=candidate.status==1&&candidate.renderStatus==1?now:0;
@@ -2037,8 +2076,9 @@ static void sampleExternal(DWORD now,const external::display::State* observedDis
   // Control polling shares graph acquisition. Only presentation needs the
   // camera-only refresh between complete graph samples.
   if(!observedDisplay)return;
-  if(externalProjectionHeld){if(!holdExternalProjection(now,observedDisplay))discardExternalWorld();return;}
-  externalReader.begin();externalSampler.refreshCamera(displayNow);
+  if(externalProjectionHeld){if(!holdExternalProjection(now,observedDisplay,L"awaiting-complete-frame"))discardExternalWorld();return;}
+  externalReader.begin();
+  {readtrace::Scope cameraReads(externalReader.readFallback,readtrace::Site::Camera);externalSampler.refreshCamera(displayNow);}
   const auto&camera=externalSampler.state();
   // No new capture occurred. Do not copy MaxLabels/MaxTypes/etc. on a
   // stationary camera merely because the compositor requested another paint.
@@ -2251,6 +2291,16 @@ static void serviceAirPath(){serviceAirEventFeedback();airway::service();}
 static void resetAirPath(){airway::reset();}
 static void airPathResult(int r,int n,uint32_t id,uint32_t token){airway::result(r,n,id,token);}
 #include "aircraft_indicator.h"
+enum class ViewportConsumer : unsigned {Render,Minimap,Count};
+static void logViewportFallback(ViewportConsumer consumer,const wchar_t* action,const wchar_t* reason,DWORD now){
+ struct Previous {DWORD tick=0;uint32_t match=0;const wchar_t* action=nullptr;const wchar_t* reason=nullptr;};
+ static std::array<Previous,unsigned(ViewportConsumer::Count)> previous{};
+ auto& last=previous[unsigned(consumer)];const auto match=displayMatch();
+ if(last.tick&&last.match==match&&last.action==action&&last.reason==reason&&DWORD(now-last.tick)<500)return;
+ last={now,match,action,reason};
+ critical(L"viewport-fallback consumer="+std::wstring(consumer==ViewportConsumer::Render?L"render":L"minimap")+
+  L" action="+action+L" reason="+reason+L" match="+std::to_wstring(match)+L" frame="+std::to_wstring(snap.frame));
+}
 #include "minimap_overlay.h"
 #include "render_upgrade_host.h"
 static void requestReservationSound(){
@@ -2496,6 +2546,7 @@ static bool update(){
 #include "unit_info_panel_host.h"
 static void hideSidebarOverlay(){sidebaroverlay::invalidate();}
 static bool unitPanelLiveEmpty(){
+ readtrace::Scope reads(externalReader.readFallback,readtrace::Site::Selection);
  int count=-1;
  return externalReader.readFresh(0xA8ECB8+16,&count,4)&&count==0;
 }
@@ -2527,12 +2578,15 @@ static bool unitPanelDisplayConfirmedEmpty(DWORD now){
  #include "child_control_display.h"
 #include "airport_rally_display.h"
 static void paint(){
+ readtrace::Scope reads(externalReader.readFallback,readtrace::Site::Hud);
  static pipelineperf::Window timings(L"host-paint",{L"total",L"information",L"world-handoff",L"panels",L"hud"});pipelineperf::Scope total(timings,0,critical);
  ++displayCounters.paints;
  hideEmptyUnitPanel(); // also during an information HOLD or missing viewport
  if(!overlayvisibility::visible()){formationoverlay::hide();unitpanelhost::panel.hide();renderupgrade::stop();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchhost::suspend();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
  formationhost::observe();
- const auto displayState=external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});
+ external::display::State displayState;
+ {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::DisplayGate);
+  displayState=external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);});}
  {pipelineperf::Scope sample(timings,1);if(enabled||secondaryDisplayRequested())sampleExternal(GetTickCount(),&displayState);} // Display cadence is independent of command servicing.
  // Hide a freshly confirmed empty selection before any viewport/HOLD gate.
  if(unitPanelDisplayConfirmedEmpty(GetTickCount())){
@@ -2544,7 +2598,8 @@ static void paint(){
  // The scene renderer validates its own live view. An unrelated information
  // scan can fail for one refresh without invalidating that completed scene.
  // Pass the readable/hidden distinction through before the legacy UI gates.
- {pipelineperf::Scope handoff(timings,2);renderupgrade::update(origin,r,displayState,paintView);}
+ {pipelineperf::Scope handoff(timings,2);readtrace::Scope probe(externalReader.readFallback,readtrace::Site::RenderHandoff);
+  renderupgrade::update(origin,r,displayState,paintView);}
  // The input publication and live viewport are sufficient for the preview.
  const bool independentFormation=formationoverlay::update();
  nativeviewhost::Transform viewportTransform;
@@ -2566,8 +2621,10 @@ static void paint(){
   // These workers acquire their own world frames. Keep them eligible while
   // the tactical text/marker projection waits for its next complete frame.
   pipelineperf::Scope panels(timings,3);
-  minimap::update(origin,r,displayState,viewportTransform,paintView);
-  watchhost::update(renderNow);watchwindows::update(origin,r,battlefield);
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Minimap);
+   minimap::update(origin,r,displayState,viewportTransform,paintView);}
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Watch);
+   watchhost::update(renderNow);watchwindows::update(origin,r,battlefield);}
  }
  if(passive==overlaydisplay::State::Hold){
   // Retain existing pixels only. Do not rebuild from a failed information
@@ -3468,12 +3525,12 @@ static void tick(){
   if(minimized)wakePeriod=std::max<DWORD>(wakePeriod,125);
   if(DWORD(now-lastPulse)>=wakePeriod)wakeGame();
   readSnapshot();hideEmptyUnitPanel();schedulerDiagnostic();performanceDiagnostic();
-  HOST_FEATURE_MEASURE(HostSelection,serviceSelection());HOST_FEATURE_MEASURE(HostResult,result());HOST_FEATURE_MEASURE(HostCommand,serviceCommandQueue(GetTickCount()));
-  HOST_FEATURE_MEASURE(HostCalculation,serviceCalculationTasks());HOST_FEATURE_MEASURE(HostPlanner,servicePlanner());
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Selection);HOST_FEATURE_MEASURE(HostSelection,serviceSelection());}HOST_FEATURE_MEASURE(HostResult,result());{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandQueue);HOST_FEATURE_MEASURE(HostCommand,serviceCommandQueue(GetTickCount()));}
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Calculation);HOST_FEATURE_MEASURE(HostCalculation,serviceCalculationTasks());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Planner);HOST_FEATURE_MEASURE(HostPlanner,servicePlanner());}
   std::optional<external::display::State> pointerDisplay;
-  HOST_FEATURE_MEASURE(HostCooperative,serviceCooperative());HOST_FEATURE_MEASURE(HostPointer,servicePointer(&pointerDisplay));
-  HOST_FEATURE_MEASURE(HostPointer,serviceCommandCursorHint(pointerDisplay));
-  HOST_FEATURE_MEASURE(HostHotkey,serviceHotkeyBatch());HOST_FEATURE_MEASURE(HostConstruction,serviceConstruction());HOST_FEATURE_MEASURE(HostAirPath,serviceAirPath());
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Cooperative);HOST_FEATURE_MEASURE(HostCooperative,serviceCooperative());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Pointer);HOST_FEATURE_MEASURE(HostPointer,servicePointer(&pointerDisplay));}
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandCursor);HOST_FEATURE_MEASURE(HostPointer,serviceCommandCursorHint(pointerDisplay));}
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Hotkeys);HOST_FEATURE_MEASURE(HostHotkey,serviceHotkeyBatch());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Construction);HOST_FEATURE_MEASURE(HostConstruction,serviceConstruction());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::AirPath);HOST_FEATURE_MEASURE(HostAirPath,serviceAirPath());}
   now=GetTickCount(); // snapshot/queue services may have advanced lastData/sentAt.
   const uint32_t runtimeActionFlags=AutoRepair|EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AirWaypoints|AntiTheft;
   const bool runtimeActionSampling=(shared->flags&runtimeActionFlags)||shared->magnetronGlobal||shared->magnetronDrop||
@@ -3836,7 +3893,9 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
  case WM_MOUSEWHEEL:{int amount=pagewheel::delta(w,wp,84);if(amount)scrollTo(scrollY-amount);return 0;}
 
  case FrameMessage:{if(enabled||secondaryDisplayRequested())paint();InterlockedExchange(&framePending,0);return 0;}
- case renderupgrade::ReadyMessage:{renderupgrade::presentCompleted();renderupgrade::readyPending=false;return 0;}
+ case renderupgrade::ReadyMessage:{
+  readtrace::Scope reads(externalReader.readFallback,readtrace::Site::RenderCompletion);
+  renderupgrade::presentCompleted();renderupgrade::readyPending=false;return 0;}
  case InputMessage:{shiftClickTick();InterlockedExchange(&inputPending,0);return 0;}
  case ControlMessage:{tick();InterlockedExchange(&controlPending,0);return 0;}
  case DataMessage:{if(shared&&wp==pid){InterlockedExchange(&shared->hostNotifyPending,0);readSnapshot();hideEmptyUnitPanel();if(!enabled||!readonly::commands(shared)){hasSelection=false;pointerMatches.clear();gameinput::setPointerContext(hook,commandMatch(),false);result();return 0;}serviceSelection();result();serviceCommandQueue(GetTickCount());serviceCalculationTasks();servicePlanner();serviceCooperative();servicePointer();serviceHotkeyBatch();serviceConstruction();serviceAirPath();}return 0;}
