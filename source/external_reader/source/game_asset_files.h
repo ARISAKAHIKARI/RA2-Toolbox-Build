@@ -40,8 +40,8 @@ public:
  }
  size_t count()const{return directory.count();}
  uint64_t revision()const{return fingerprint^(metadataFingerprint*0x9e3779b97f4a7c15ull)^(uint64_t(process)<<32)^epoch;}
- bool load(const std::string&nm,std::vector<uint8_t>&out){
-  if(root.empty()||!safe(nm))return false;
+ ArchiveByteBank::Bytes pin(const std::string&nm){
+  if(root.empty()||!safe(nm))return {};
   const auto loose=size(nm);
   const ArchiveByteBank::Key key{root,fingerprint,name(nm)};
   // Loose overrides are intentionally re-read; archive data is immutable
@@ -50,9 +50,14 @@ public:
   const auto readFile=[&](auto&file,uint64_t at,void*p,size_t n){return read(file,at,p,n);};
   if(!loose&&fingerprint){
    auto data=archiveBytes().load(key,[&](std::vector<uint8_t>&bytes){return directory.load(nm,bytes,readFile,0);});
-   if(!data)return false;out=*data;return true;
+   return data;
   }
-  return directory.load(nm,out,readFile,loose);
+  auto data=std::make_shared<std::vector<uint8_t>>();
+  if(!directory.load(nm,*data,readFile,loose))return {};
+  return data;
  }
+ bool load(const std::string&nm,SharedBytes&out){auto bytes=pin(nm);if(!bytes)return false;out=SharedBytes(std::move(bytes));return true;}
+ // Legacy callers that require an owned/mutable buffer opt into a copy.
+ bool load(const std::string&nm,std::vector<uint8_t>&out){auto bytes=pin(nm);if(!bytes)return false;out=*bytes;return true;}
 };
 }}

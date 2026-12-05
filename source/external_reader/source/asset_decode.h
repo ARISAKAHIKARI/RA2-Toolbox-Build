@@ -8,13 +8,32 @@ struct Memory {
  bool operator()(uint32_t p,void*out,size_t n)const{if(p<Base||uint64_t(p-Base)+n>bytes.size())return false;memcpy(out,bytes.data()+p-Base,n);return true;}
  uint32_t append(const void*p,size_t n){if(bytes.size()+n>voxel::MaxBytes)return 0;uint32_t at=Base+bytes.size();bytes.resize(bytes.size()+n);if(n)memcpy(bytes.data()+at-Base,p,n);return at;}
 };
-inline bool tmp(std::vector<uint8_t> bytes,unsigned sub,const std::array<uint32_t,256>&pal,voxel::Image&out,std::string*reason=nullptr){
+// A synchronous decoder can read immutable file bytes directly. TMP's
+// directory offsets are translated on access instead of rewriting a copy.
+struct MemoryView {
+ const std::vector<uint8_t>&bytes;
+ bool operator()(uint32_t p,void*out,size_t n)const{
+  if(p<Memory::Base||uint64_t(p-Memory::Base)+n>bytes.size())return false;
+  memcpy(out,bytes.data()+p-Memory::Base,n);return true;
+ }
+};
+inline bool tmp(const std::vector<uint8_t>&bytes,unsigned sub,const std::array<uint32_t,256>&pal,voxel::Image&out,std::string*reason=nullptr){
  if(reason)*reason="directory bytes="+std::to_string(bytes.size());
- if(bytes.size()<20)return false;uint32_t cols=word(bytes.data()),rows=word(bytes.data()+4);if(!cols||!rows||cols>64||rows>64||16+cols*rows*4>bytes.size())return false;
- for(unsigned i=0;i<cols*rows;++i){uint32_t p=word(bytes.data()+16+i*4);if(p){if(p>=bytes.size()||p<16+cols*rows*4)return false;p+=Memory::Base;memcpy(bytes.data()+16+i*4,&p,4);}}
- Memory memory{std::move(bytes)};return terrain::tile(memory,Memory::Base,sub,pal,out,reason);
+ if(bytes.size()<20)return false;uint32_t cols=word(bytes.data()),rows=word(bytes.data()+4);
+ if(!cols||!rows||cols>64||rows>64||16+cols*rows*4>bytes.size())return false;
+ const uint32_t end=16+cols*rows*4;
+ for(unsigned i=0;i<cols*rows;++i){uint32_t p=word(bytes.data()+16+i*4);if(p&&(p>=bytes.size()||p<end||p>UINT32_MAX-Memory::Base))return false;}
+ const MemoryView view{bytes};
+ const auto relocated=[&](uint32_t at,void*dest,size_t n){
+  if(!view(at,dest,n))return false;
+  if(at>=Memory::Base+16&&at<Memory::Base+end&&n==4&&!(at&3)){
+   uint32_t p=0;memcpy(&p,dest,4);if(p){p+=Memory::Base;memcpy(dest,&p,4);}
+  }
+  return true;
+ };
+ return terrain::tile(relocated,Memory::Base,sub,pal,out,reason);
 }
-inline bool shp(std::vector<uint8_t> bytes,int frame,const std::array<uint32_t,256>&pal,voxel::Image&out){Memory m{std::move(bytes)};return voxel::sprite(m,Memory::Base,pal,out,frame);}
+inline bool shp(const std::vector<uint8_t>&bytes,int frame,const std::array<uint32_t,256>&pal,voxel::Image&out){return voxel::sprite(MemoryView{bytes},Memory::Base,pal,out,frame);}
 inline bool pal(const std::vector<uint8_t>&bytes,std::array<uint32_t,256>&out,
                 pixelupgrade::PaletteRange range=pixelupgrade::PaletteRange::OriginalDAC){
  return pixelupgrade::decodePalette(bytes.data(),bytes.size(),out,range);

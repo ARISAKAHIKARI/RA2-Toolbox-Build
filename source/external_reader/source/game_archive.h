@@ -66,6 +66,22 @@ public:
  }
 };
 inline ArchiveByteBank& archiveBytes(){static ArchiveByteBank bank;return bank;}
+// A retained source owns a read-only pin rather than a private byte vector.
+// Clearing or replacing a pin never modifies bytes held by another reader.
+class SharedBytes {
+ ArchiveByteBank::Bytes bytes_;
+public:
+ SharedBytes()=default;
+ explicit SharedBytes(ArchiveByteBank::Bytes bytes):bytes_(std::move(bytes)){}
+ SharedBytes&operator=(std::vector<uint8_t> bytes){
+  bytes_=bytes.empty()?ArchiveByteBank::Bytes{}:std::make_shared<const std::vector<uint8_t>>(std::move(bytes));return *this;
+ }
+ const std::vector<uint8_t>&view()const{static const std::vector<uint8_t>empty;return bytes_?*bytes_:empty;}
+ const uint8_t*data()const{return view().data();}
+ size_t size()const{return view().size();}
+ bool empty()const{return view().empty();}
+ void clear(){bytes_.reset();}
+};
 inline std::string name(std::string s){for(auto&c:s)if(c>='a'&&c<='z')c-=32;return s;}
 inline bool safe(const std::string&s){return !s.empty()&&s.size()<128&&s.find_first_of("/\\:")==std::string::npos&&s!="."&&s!="..";}
 // MIX node names may include the game's installation path. Use only the

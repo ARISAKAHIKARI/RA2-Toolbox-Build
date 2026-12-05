@@ -304,7 +304,8 @@ int main(int argc,char**argv){
  for(int i=0;i<50;++i)assert(gameassets::files.load("CUSTOMTEM.PAL",bytes));assert(fileReads==reads);
  // Separate renderer contexts must reuse the same already loaded archive bytes.
  {gameassets::Context second(externalReader);second.identity(pid,commandMatch());const int before=fileReads;
-  std::vector<uint8_t> shared;assert(second.files.load("CUSTOMTEM.PAL",shared)&&shared==bytes&&fileReads==before);}
+  std::vector<uint8_t> shared;assert(second.files.load("CUSTOMTEM.PAL",shared)&&shared==bytes&&fileReads==before);
+  auto a=gameassets::files.pin("CUSTOMTEM.PAL"),b=second.files.pin("CUSTOMTEM.PAL");assert(a&&a==b&&fileReads==before);}
  // Separate make art, native stage and selling reverse order.
  memcpy(memory.data()+buildingType+0xE5C,"CAOILDMK",9);memory[buildingType+0x237]=1;word(memory,buildingType+0xF04,0);word(memory,buildingType+0xF08,12);word(memory,buildingType+0xA0,100);word(memory,building+0x534,0);word(memory,building+0xF8,3);word(memory,building+0xAC,18);
  disk["CTOILDMK.SHP"]=shp;assert(gameassets::captureActor(building,buildingType,501,art)&&art.filename=="CTOILDMK.SHP");
@@ -343,7 +344,9 @@ int main(int argc,char**argv){
  // Native DrawObject draws each shadow after its color, even for a door which
  // does not write depth. Offset the roof shadow beyond the body to exercise a
  // foreground depth edge, rather than merely checking stored metadata.
- auto shadowArt=factoryArt;shadowArt.shadow=true;half(shadowArt.buildingParts[external::buildings::RoofDeploy].shape,8+(fp.frame+16)*24,2);
+ auto shadowArt=factoryArt;shadowArt.shadow=true;
+ auto&shadowShape=shadowArt.buildingParts[external::buildings::RoofDeploy].shape;
+ auto modified=shadowShape.view();half(modified,8+(fp.frame+16)*24,2);shadowShape=std::move(modified);
  assert(gameassets::renderActor(shadowArt,fp,image)&&image.attachments.size()==4&&image.shadowsAfter);assert(image.attachments[0].shadow&&image.attachments[0].depthBias==2);
  for(size_t i=1;i<image.attachments.size();++i){const auto&part=image.attachments[i];assert(part.attachments.size()==1&&part.attachments[0].shadow&&part.attachments[0].depthBias==2&&part.shadowsAfter);assert(part.attachments[0].writeDepth==part.writeDepth);}
  assert(composite.reset(24,12));composite.color[3*24+4]=0xffe0c080;composite.depth[3*24+4]=25;composite.blit(image,3,3,1,1,30,{},2);assert(composite.color[3*24+3]==image.pixels[0]&&composite.color[3*24+4]==0xffe0c080);
