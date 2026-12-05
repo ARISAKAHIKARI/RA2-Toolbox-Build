@@ -8,9 +8,9 @@
 namespace assist { namespace loading {
 constexpr int MaxInfantry=1024, MaxVehicles=256, GraceFrames=90;
 constexpr uint32_t FirstRetryMs=133,RetryIntervalMs=500,NoProgressMs=2000,RetryBackoffMs=100;
-constexpr uint32_t PickupWindowMs=12000,StationaryPickupWindowMs=30000,PickupStartMs=750;
+constexpr uint32_t PickupWindowMs=12000,StationaryPickupWindowMs=30000,PickupStartMs=750,PickupStallMs=2000;
 constexpr uint8_t PickupRallyAttempts=3;
-enum class PickupTrace : uint8_t { NoCell=0x90, MoveDeferred, MoveQueued, NoStart };
+enum class PickupTrace : uint8_t { NoCell=0x90, MoveDeferred, MoveQueued, NoStart, RallyStalled, BoardQueued, BoardDeferred };
 constexpr uint32_t BoardingStallMs=12000;
 constexpr int RetryInspectBudget=64,CandidateInspectBudget=4;
 inline int retryInspectCount(int count,bool candidateOnly){return std::min(count,candidateOnly?CandidateInspectBudget:RetryInspectBudget);}
@@ -169,6 +169,8 @@ inline bool idleForDeploymentPickup(const Observation&state,PassengerMobility mo
 }
 struct Reservation {uint32_t object,id,vehicle,vehicleID;int slots,frame;int lastSent=-1,x=0,y=0,progress=0,lastAttempt=-1,attempts=0;Observation initial{};bool enterObserved=false;int kind=1;uint32_t ticket=0,queuedAt=0,manualToken=0,lastSentAt=0,progressAt=0,retryAfterAt=0;
  bool pickup=false,stationaryPickup=false,approachAttempted=false,rallyDeferredReported=false;
+ bool rallyMoved=false,boardDeferredReported=false;
+ int rallyX=0,rallyY=0;uint32_t rallyProgressAt=0;
  uint8_t rallyAttempts=0;
  uint32_t pickupAt=0,vehicleManual=0,meeting=0,meetingAddress=0,meetingAt=0,approachAddress=0;
  bool deploymentWait=false,deploymentParticipant=false,undeployQueued=false;
@@ -287,7 +289,7 @@ inline bool takenOver(Reservation&r,const Observation&now,uint32_t incoming){
  // move changes the manual revision before this check is reached.
  if(!incoming&&r.pickup&&!r.stationaryPickup&&r.approachAddress&&(!now.target||now.target==r.initial.target)){
   if(now.destination==r.approachAddress&&(moving(now)||now.mission==0||now.mission==5))return false;
-  if(!r.enterObserved&&now.queued==2)return false;
+  if(!r.enterObserved&&(now.queued==2||(now.mission==2&&!now.destination)))return false;
  }
  if(now.queued>=0&&now.queued!=7&&now.queued!=r.initial.queued)return true;
  if(incoming==r.vehicle&&(now.mission==7||now.queued==7)){r.enterObserved=true;return false;}
@@ -314,12 +316,29 @@ inline bool pickupArrived(uint32_t meeting,int vx,int vy){
  const int x=int(meeting%1000)*256+128,y=int(meeting/1000)*256+128;
  return std::max(std::abs(int64_t(vx)-x),std::abs(int64_t(vy)-y))<=256;
 }
+inline void observePickupProgress(Reservation&r,const ReservationView&v,uint32_t now){
+ if(!r.pickup||!r.meetingAddress||!coordinate(v.vehicleX)||!coordinate(v.vehicleY))return;
+ if(v.vehicleX!=r.rallyX||v.vehicleY!=r.rallyY){r.rallyMoved=true;r.rallyProgressAt=now;r.rallyX=v.vehicleX;r.rallyY=v.vehicleY;}
+}
+inline bool pickupStalled(const Reservation&r,uint32_t now){
+ return r.meetingAddress&&r.rallyProgressAt&&elapsed(now,r.rallyProgressAt,PickupStallMs);
+}
 inline bool freeToBoardPickup(const Reservation&r,const ReservationView&v){
  return pickupNearby(v.x,v.y,v.vehicleX,v.vehicleY)||(r.meetingAddress&&pickupArrived(r.meeting,v.vehicleX,v.vehicleY));
 }
+// After a real partial trip, a stopped/stalled carrier is a valid handoff
+// candidate even if native pathfinding parked it short of the planned cell.
+// Vehicle-only pickup still limits how far the unselected passenger may walk.
+inline bool pickupHandoff(const Reservation&r,const ReservationView&v,uint32_t now){
+ if(freeToBoardPickup(r,v))return true;
+ if(!r.rallyMoved||(moving(v.transport)&&!pickupStalled(r,now)))return false;
+ return !r.stationaryPickup||(coordinate(v.x)&&coordinate(v.y)&&coordinate(v.vehicleX)&&coordinate(v.vehicleY)&&
+   std::max(std::abs(v.x/256-v.vehicleX/256),std::abs(v.y/256-v.vehicleY/256))<=4);
+}
 // Do not replace the approach with Enter while the owned rally is moving.
 inline bool pickupRallyPending(const Reservation&r,const ReservationView&v,uint32_t now,uint32_t destination){
- if(!r.meetingAddress||pickupArrived(r.meeting,v.vehicleX,v.vehicleY))return false;
+ if(!r.meetingAddress||pickupArrived(r.meeting,v.vehicleX,v.vehicleY)||pickupStalled(r,now))return false;
+ if(r.rallyMoved&&!moving(v.transport))return false;
  if(v.transport.queued==2)return true;
  if(v.transport.mission==2&&destination==r.meetingAddress)return true;
  return !freeToBoardPickup(r,v)&&!elapsed(now,r.meetingAt,PickupStartMs);
@@ -401,7 +420,7 @@ template<class Compatible> int assign(const Infantry*p,int ns,Vehicle*v,int nv,i
 // The fixed rendezvous is shared by all passengers assigned to this carrier.
 // For an even group, the axiswise median interval may contain the carrier.
 // Keeping the center closest to the carrier avoids favoring one side.
-template<class Walkable> uint32_t meetingCell(int vx,int vy,int*x,int*y,int count,bool carrierMoving,Walkable walkable,bool stationary=false){
+template<class Walkable> uint32_t meetingCell(int vx,int vy,int*x,int*y,int count,bool carrierMoving,Walkable walkable,bool stationary=false,bool force=false){
  if(count<=0||count>MaxInfantry||!coordinate(vx)||!coordinate(vy))return 0;
  const auto median=[count](int*values,int origin){
   const int half=count/2;
@@ -412,7 +431,7 @@ template<class Walkable> uint32_t meetingCell(int vx,int vy,int*x,int*y,int coun
  const int mx=median(x,vx),my=median(y,vy);
  if(!coordinate(mx)||!coordinate(my))return 0;
  const int dx=mx-vx,dy=my-vy,distance=std::max(std::abs(dx),std::abs(dy));
- if(!carrierMoving&&(stationary?pickupNearby(mx,my,vx,vy):distance<2*256))return 0;
+ if(!force&&!carrierMoving&&(stationary?pickupNearby(mx,my,vx,vy):distance<2*256))return 0;
  const int step=stationary?distance:std::min(distance*2/3,PickupTravelCells*256);
  const int cx=distance?(vx+int(int64_t(dx)*step/distance))/256:vx/256;
  const int cy=distance?(vy+int(int64_t(dy)*step/distance))/256:vy/256;

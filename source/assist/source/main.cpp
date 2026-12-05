@@ -2047,8 +2047,8 @@ static void logCommandReceipts(const Snapshot& s){
  for(uint32_t j=0;j<available;++j){
   const auto& e=s.recentReceipts[(lastReceiptWrite+j)%RecentReceiptCapacity];
   if(!e.serial||e.match!=s.match)continue;
-  if(e.owner==uint8_t(taskarbiter::Owner::AutoLoad)&&e.flags>=uint8_t(loading::PickupTrace::NoCell)&&e.flags<=uint8_t(loading::PickupTrace::NoStart)){
-   static constexpr const wchar_t* stages[]={L"no-rally-cell",L"move-deferred",L"move-queued",L"rally-abandoned"};
+  if(e.owner==uint8_t(taskarbiter::Owner::AutoLoad)&&e.flags>=uint8_t(loading::PickupTrace::NoCell)&&e.flags<=uint8_t(loading::PickupTrace::BoardDeferred)){
+   static constexpr const wchar_t* stages[]={L"no-rally-cell",L"move-deferred",L"move-queued",L"rally-abandoned",L"rally-stalled",L"enter-queued",L"enter-deferred"};
    critical(L"autoload-pickup frame="+std::to_wstring(e.queuedAt)+L" vehicle="+std::to_wstring(e.unit)+
     L" mode="+(e.failure?L"vehicle-only":L"paired")+L" stage="+stages[e.flags-uint8_t(loading::PickupTrace::NoCell)]+
     L" cell="+std::to_wstring(e.target)+L" attempt="+std::to_wstring(e.phase)+L" submitError="+std::to_wstring(e.observedAt));continue;

@@ -125,6 +125,13 @@ jobs:
           diagnostics/console-browser/choice_descriptions
           node source/suite/tests/choice_help_test.mjs
           node source/suite/tests/console_composition_test.mjs
+      - name: Verify AutoBoard assignment, movement recovery and tactical Runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O1 -UNDEBUG source/assist/tests/autoload_reservation_state.cpp -o diagnostics/console-browser/autoload-reservation-state
+          diagnostics/console-browser/autoload-reservation-state | tee diagnostics/console-browser/autoload-reservation-state.log
+          python3 source/assist/tests/tactical_frame_sampling.py --out diagnostics/console-browser/tactical-frame-sampling
       - name: Install the pinned browser fixture dependencies
         shell: bash
         run: |

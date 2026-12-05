@@ -742,7 +742,19 @@ static void testPickupStartRecovery(){
  pickupTime(loading::PickupStartMs);pickupTime(loading::PickupStartMs);
  check(carrierMoves()==3&&boardingOrders.empty()&&!loadLedger.count,
        "vehicle-only pickup must finish without ordering the unselected infantry when the carrier never starts");
- std::puts("PASS carrier first Move recovery, alternate rally, observed Move dedupe and bounded retry");
+ // Accepted Move can stay queued/executing without changing the carrier position.
+ for(bool paired:{false,true}){
+  const auto f=setupPickup(paired);
+  vectorAt(0xA8ECB8,0x820000,paired?std::vector<uint32_t>{f.carrier,f.first}:std::vector<uint32_t>{f.carrier});seal();
+  check(autoLoad(lastHouse,false,false,paired?AutoBoardPickupSelected:AutoBoardPickupVehiclesOnly)==2,"stall setup");
+  pickupTime();const auto firstCell=loadLedger.records[0].meeting;
+  set<int>(f.carrier+0xAC,2);set<uint32_t>(f.carrier+0x5A4,loadLedger.records[0].meetingAddress);
+  pickupTime(loading::PickupStallMs);check(carrierMoves()==2&&loadLedger.records[0].meeting!=firstCell,"stalled native Move replans instead of waiting forever");
+  set<int>(f.carrier+0xAC,5);set<int>(f.carrier+0xB4,-1);
+  set<int>(f.carrier+0x9C,(paired?16:19)*256);set<uint32_t>(f.carrier+0x5A4,0);
+  pickupTime();check(boardingOrders==decltype(boardingOrders){{20,10}},"partial trip hands off using actual stopped position");
+ }
+ std::puts("PASS carrier first Move recovery, alternate rally, observed Move dedupe, stalled native Move and partial-arrival handoff");
 }
 static void testBoardingLedgerUnknown(){
  setupLoad(0);const uint32_t passenger=get<uint32_t>(0x820000),carrier=get<uint32_t>(0x800000),passengerID=get<uint32_t>(passenger+0x10),carrierID=get<uint32_t>(carrier+0x10);

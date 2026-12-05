@@ -130,6 +130,13 @@ int main(){
  test(!loading::pickupRallyPending(r,v,2000,Other),"confirmed arrival permits Enter despite the lingering rally mission");
  v.vehicleX=26*256;
  v.transport={5,-1,0,0};test(!loading::pickupRallyPending(r,v,2000,0),"stopped nearby carrier may board");
+ r=make();r.pickup=true;r.meeting=30030;r.meetingAddress=Other;r.meetingAt=r.rallyProgressAt=1000;r.rallyX=10*256;r.rallyY=30*256;
+ v={};v.x=30*256;v.y=30*256;v.vehicleX=r.rallyX;v.vehicleY=r.rallyY;v.transport={2,2,0,Other};
+ test(loading::pickupRallyPending(r,v,2999,Other)&&!loading::pickupRallyPending(r,v,3000,Other),"queued or executing Move without physical progress must not hold forever");
+ v.vehicleX=25*256;loading::observePickupProgress(r,v,3100);test(r.rallyMoved&&r.rallyProgressAt==3100&&loading::pickupRallyPending(r,v,4000,Other),"real movement renews rally progress");
+ v.transport={5,-1,0,0};test(loading::pickupHandoff(r,v,4000)&&!loading::pickupRallyPending(r,v,4000,0),"partial paired trip hands off at actual stop");
+ r.stationaryPickup=true;test(!loading::pickupHandoff(r,v,4000),"vehicle-only may not drag distant unselected infantry");
+ v.vehicleX=27*256;test(loading::pickupHandoff(r,v,4000),"vehicle-only short parking may hand off within four cells");
  r=make();put<int>(Passenger+0xAC,7);put<int>(Passenger+0xB4,-1);put<uint32_t>(Passenger+0x500,Other);put<uint32_t>(Passenger+0x5A4,Carrier);
  test(sample(r).incoming==Carrier,"executing Enter ignores stale queued movement destination");
  test(loading::retryInspectCount(1024,false)==64&&loading::retryInspectCount(1024,true)==4&&loading::retryInspectCount(3,false)==3,"bounded retry traversal");

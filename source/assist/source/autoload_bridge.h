@@ -124,7 +124,7 @@ static bool waitForBoarding(const loading::Infantry&passenger,const loading::Veh
  if(passenger.kind!=1||!manualVersions.trackable(passenger.id))return false;
  // A distant pair may first rendezvous. Its Enter still needs live native
  // approval after the carrier moves, just like ordinary boarding retries.
- return (pickup&&!loading::pickupNearby(passenger.x,passenger.y,vehicle.x,vehicle.y))||
+ return (pickup&&(loadVehicleOnly||!loading::pickupNearby(passenger.x,passenger.y,vehicle.x,vehicle.y)))||
   loading::moving(loadingObservation(vehicle.object));
 }
 static void tracePickup(const loading::Reservation&r,loading::PickupTrace stage,uint32_t key,unsigned error=0){
@@ -179,13 +179,15 @@ static void planPickupRallies(uint32_t house,const loading::Vehicle*vehicles,int
   for(int n=groups.first[j];n>=0;n=groups.next[n])loadLedger.records[n].meeting=meeting;
  }
 }
-static bool startPickupRally(uint32_t house,loading::Reservation&r,const loading::ReservationView&view,DWORD now){
+static bool startPickupRally(uint32_t house,loading::Reservation&r,const loading::ReservationView&view,DWORD now,bool force=false){
  const auto rows=loadLedger.targetRows(r.vehicleID);
  const auto samePickup=[&](const loading::Reservation&job){
   return job.pickup&&job.lastSent<0&&job.vehicle==r.vehicle&&job.vehicleManual==r.vehicleManual;
  };
  const PickupWalk walk(r.vehicle,view.vehicleX,view.vehicleY);
- uint32_t key=r.meeting,cell=key?walk(int(key%1000),int(key/1000)):0;
+ const bool retry=r.meetingAddress!=0;
+ uint32_t key=r.meeting,cell=!retry&&key?walk(int(key%1000),int(key/1000)):0;
+ if(retry)tracePickup(r,loading::PickupTrace::RallyStalled,r.meeting);
  if(!cell){
   // A missing or newly blocked cell does not discard the original pairing.
   // Recompute only this carrier's rally from the retained passenger group.
@@ -198,7 +200,7 @@ static bool startPickupRally(uint32_t house,loading::Reservation&r,const loading
    const uint32_t candidate=uint32_t(ty*1000+tx),address=readMapCell(tx,ty);
    if(!address||candidate==r.meeting||occupied.occupied(candidate,address))return false;
    return (cell=walk(tx,ty))!=0;
-  },r.stationaryPickup);
+  },r.stationaryPickup,force);
  }
  const bool sent=cell&&pickupMove(house,r.vehicleID,r.vehicle,r.vehicleManual,key);
  const bool reportDeferred=cell&&!sent&&!r.rallyDeferredReported;
@@ -207,7 +209,9 @@ static bool startPickupRally(uint32_t house,loading::Reservation&r,const loading
   if(!samePickup(job))continue;
   job.rallyDeferredReported=cell&&!sent;
   if(sent||!cell)++job.rallyAttempts;
-  if(sent){job.meeting=key;job.meetingAddress=cell;job.meetingAt=now;}
+  if(sent){job.meeting=key;job.meetingAddress=cell;job.meetingAt=now;
+    job.rallyX=view.vehicleX;job.rallyY=view.vehicleY;job.rallyProgressAt=now;job.rallyMoved=false;
+    job.approachAttempted=false;job.boardDeferredReported=false;}
   else job.retryAfterAt=now+(cell?loading::RetryBackoffMs:loading::RetryIntervalMs);
  }
  if(sent)tracePickup(r,loading::PickupTrace::MoveQueued,key);
@@ -711,6 +715,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
    finishLoadingReservation(r,match,frame,boarded);loadLedger.erase(i);continue;
   }
   const uint32_t incoming=view.incoming;
+  loading::observePickupProgress(r,view,now);
   if(view.x!=r.x||view.y!=r.y){r.x=view.x;r.y=view.y;r.progress=frame;r.progressAt=now;}
   if((r.deploymentWait&&r.undeployQueued&&loading::elapsed(now,r.undeployAt,loading::UndeployTimeoutMs))||loading::boardingStalled(r,now)){
    finishLoadingReservation(r,match,frame,false);++snap.loadUnassigned;loadLedger.erase(i);continue;
@@ -730,7 +735,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
    bool approaching=false;
    if(r.pickup&&r.lastSent<0&&!incoming){
     approaching=r.meetingAddress&&pickupVehicleApproaching(r,view,now);
-    const bool canBoardNow=loading::freeToBoardPickup(r,view);
+    const bool canBoardNow=loading::pickupHandoff(r,view,now);
     if(!approaching&&!canBoardNow&&r.rallyAttempts<loading::PickupRallyAttempts){
      if(candidateOnly){complete=false;++i;continue;}
      if(startPickupRally(house,r,view,now))--budget;
@@ -783,16 +788,30 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
     const executionproof::Ticket proof{match,house,0,
        {r.id,r.object,r.manualToken}, {},{r.vehicleID,r.vehicle}};
     if(enterEvent(house,r.id,r.vehicleID,proof,&ticket)){
-     if(r.lastSent<0){++snap.loadIssued;r.progress=frame;r.progressAt=now;}
+     if(r.lastSent<0){++snap.loadIssued;r.progress=frame;r.progressAt=now;
+       if(r.pickup)tracePickup(r,loading::PickupTrace::BoardQueued,r.meeting);}
      finishLoadingReservation(r,match,frame,false);
      r.ticket=ticket;r.queuedAt=now;r.lastSent=frame;r.lastSentAt=now;r.retryAfterAt=now+loading::RetryIntervalMs;r.attempts=0;--budget;
     }else{
      if(r.attempts<10)++r.attempts;
      r.retryAfterAt=now+loading::RetryBackoffMs*uint32_t(r.attempts);
     }
-   }else r.retryAfterAt=now+loading::RetryBackoffMs;
-  }
-  if(loadQueryFailed){
+   }else{
+     r.retryAfterAt=now+loading::RetryBackoffMs;
+     if(r.pickup&&r.lastSent<0&&!loadQueryFailed&&!r.boardDeferredReported){
+      tracePickup(r,loading::PickupTrace::BoardDeferred,r.meeting);r.boardDeferredReported=true;
+     }
+     // A stopped carrier can be tried immediately via the native Enter
+     // predicate. If rejected away from the intended point, plan an alternate
+     // approach rather than waiting indefinitely on the previous route.
+     if(!candidateOnly&&r.pickup&&r.lastSent<0&&!incoming&&!loadQueryFailed&&
+        !approaching&&r.rallyAttempts<loading::PickupRallyAttempts&&
+        (!loading::freeToBoardPickup(r,view)||(r.stationaryPickup&&!r.meetingAddress))){
+      if(startPickupRally(house,r,view,now,true))--budget;
+     }
+    }
+   }
+   if(loadQueryFailed){
    // A failed native predicate is not a negative legality result. Preserve
    // the reservation and its accepted receipt, back off this actor only,
    // and allow a later valid observation to resolve it. Do not spin here.
