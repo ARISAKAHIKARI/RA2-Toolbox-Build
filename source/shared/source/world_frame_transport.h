@@ -11,7 +11,7 @@
 #include <unordered_map>
 
 namespace worldframe {
-constexpr uint32_t Magic=0x57465231u,TransportVersion=12,DataMagic=0x57464440u;
+constexpr uint32_t Magic=0x57465231u,TransportVersion=13,DataMagic=0x57464440u;
 constexpr LONG CommandSlots=2,DisplaySlots=3;
 enum class DisplayReadState : unsigned {
  NotRequested,Ready,ChannelUnavailable,NoSlot,PublicationRace,BadHeader,WrongWorld,ProfileMismatch,
@@ -39,6 +39,26 @@ struct ViewportFrame {
  bool radarReady=false;
 };
 struct ViewportSlot {volatile LONG seq=0;ViewportFrame frame{};};
+// Independent single-writer diagnostic records; never used for admission.
+enum class DisplayStage:uint32_t {Idle,Boundary,Options,Hidden,ViewportPending,Sampling,Cancelled,World,Budget,Model,Graph,Transport,Ready};
+inline const wchar_t* displayStageName(DisplayStage s){
+ constexpr const wchar_t*names[]={L"idle",L"boundary",L"options",L"hidden",L"viewport-pending",L"sampling",L"cancelled",L"world",L"budget",L"model",L"graph",L"transport",L"ready"};
+ const auto n=uint32_t(s);return n<sizeof names/sizeof names[0]?names[n]:L"unknown";
+}
+struct DisplayHealth {
+ uint32_t match=0,connectionLow=0,connectionHigh=0,updated=0,firstAttempt=0,lastSuccess=0;
+ uint32_t attempts=0,captured=0,published=0,failures=0,consecutive=0,maxConsecutive=0,maxGapMs=0,blocked=0;
+ DisplayStage stage=DisplayStage::Idle;
+ uint32_t calls=0,readBytes=0,pages=0,captureMs=0,modelMs=0,publishMs=0,budgetLevel=0;
+ uint32_t missingGroups=0,firstModelReadFailure=0,profile=0;
+ int32_t frame=-1;
+ void finish(DisplayStage result,uint32_t now){
+  stage=result;updated=now;
+  if(result==DisplayStage::Ready){++published;consecutive=0;lastSuccess=now;}
+  else{++failures;++consecutive;maxConsecutive=std::max(maxConsecutive,consecutive);}
+ }
+};
+struct DisplayHealthSlot {volatile LONG seq=0;DisplayHealth value{};};
 struct Channel {
  uint32_t magic=0,version=0,bytes=0,pid=0,owner=0;
  volatile LONG active=-1;volatile uint32_t heartbeat=0;
@@ -58,6 +78,7 @@ struct Channel {
  // waits for the producer.
  volatile LONG displayCaptureSeq=0;Key displayCapture{};
  volatile LONG tacticalCaptureSeq=0;Key tacticalCapture{};
+ DisplayHealthSlot displayHealth[2];
 };
 // The 32-bit game maps only this small control object until a real publication
 // needs payload storage. Each payload buffer grows geometrically and is reused
@@ -80,15 +101,15 @@ inline uint32_t dataBytes(uint32_t capacity,uint32_t slot=0){
 inline bool sameData(const DataRef&a,const DataRef&b){return a.capacity==b.capacity&&a.allocation==b.allocation;}
 inline void appendNumber(wchar_t*out,size_t&i,uint32_t n){wchar_t digits[10];unsigned at=0;do{digits[at++]=wchar_t(L'0'+n%10);n/=10;}while(n);while(at)out[i++]=digits[--at];}
 inline void name(wchar_t*out,uint32_t pid,uint32_t owner){
- const wchar_t*prefix=L"Local\\RA2WorldFrame_v012_";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldFrame_v013_";size_t i=0;while(*prefix)out[i++]=*prefix++;
  appendNumber(out,i,pid);out[i++]=L'_';appendNumber(out,i,owner);out[i]=0;
 }
 inline void notificationName(wchar_t*out,uint32_t pid,uint32_t owner,uint64_t connection){
- const wchar_t*prefix=L"Local\\RA2WorldReady_v012";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldReady_v013";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{pid,owner,uint32_t(connection),uint32_t(connection>>32)}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline void dataName(wchar_t*out,const Key&key,uint32_t slot,uint32_t allocation){
- const wchar_t*prefix=L"Local\\RA2WorldData_v012";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldData_v013";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{key.pid,key.owner,key.generationLow,key.generationHigh,key.connectionLow,key.connectionHigh,slot,allocation}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline bool valid(const Channel*c,uint32_t pid,uint32_t owner){return c&&c->magic==Magic&&c->version==TransportVersion&&c->bytes==sizeof(Channel)&&c->pid==pid&&c->owner==owner;}
@@ -446,7 +467,15 @@ public:
   report(fallback?DisplayReadState::Ready:failure);
   return fallback;
  }
- bool displayCapturePending(uint32_t match,uint32_t demand){
+ bool displayHealth(bool tactical,DisplayHealth&out){
+   std::lock_guard<std::mutex>lock(mutex_);if(!valid(channel_,pid_,owner_))return false;
+   const auto&slot=channel_->displayHealth[tactical?1:0];const LONG seq=slot.seq;if(seq&1)return false;
+   MemoryBarrier();const auto value=slot.value;MemoryBarrier();
+   if(seq!=slot.seq||!value.updated||!connectionMatches(channel_,value.connectionLow,value.connectionHigh)||
+      value.connectionLow!=uint32_t(generation_)||value.connectionHigh!=uint32_t(generation_>>32))return false;
+   out=value;return true;
+  }
+  bool displayCapturePending(uint32_t match,uint32_t demand){
   if(!visualDemand(demand))return false;
   std::lock_guard<std::mutex>lock(mutex_);if(!open())return false;
   const uint32_t now=GetTickCount();
@@ -597,7 +626,12 @@ public:
  bool hasPublication()const{const LONG active=channel_?channel_->active:-1;return active>=0&&active<2;}
  uint32_t demandMask()const{return clientAlive(GetTickCount())?uint32_t(channel_->demandMask):0;}
  uint32_t displayDemandMask()const{return clientAlive(GetTickCount())?uint32_t(channel_->displayDemandMask):0;}
- uint32_t displayLaneDemand()const{return clientAlive(GetTickCount())?uint32_t(tacticalRole()?channel_->tacticalDemandMask:channel_->sceneDemandMask):0;}
+ void reportDisplayHealth(DisplayHealth value){
+   if(!displayRole()||!channel_||!connectionMatches(channel_,uint32_t(connection_),uint32_t(connection_>>32)))return;
+   value.connectionLow=uint32_t(connection_);value.connectionHigh=uint32_t(connection_>>32);
+   auto&slot=channel_->displayHealth[tacticalRole()?1:0];InterlockedIncrement(&slot.seq);slot.value=value;MemoryBarrier();InterlockedIncrement(&slot.seq);
+  }
+  uint32_t displayLaneDemand()const{return clientAlive(GetTickCount())?uint32_t(tacticalRole()?channel_->tacticalDemandMask:channel_->sceneDemandMask):0;}
  uint64_t connection()const{return connection_;}
  // The display thread reads only the latest game-owned identity descriptor.
  // Refresh request time from the observation heartbeat, not the old

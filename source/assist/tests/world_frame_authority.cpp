@@ -103,6 +103,9 @@ void run(){
  worldframe::Server tacticalWriter(worldframe::Server::Role::TacticalPublicationOnly);
  CHECK(tacticalWriter.wanted(HostPid,fixture::clock));
  CHECK(tacticalWriter.displayLaneDemand()&worldframe::HostVisualBase);
+ worldframe::DisplayHealth health;health.match=7;health.attempts=2;health.finish(worldframe::DisplayStage::Budget,fixture::clock);health.finish(worldframe::DisplayStage::Ready,fixture::clock);
+ tacticalWriter.reportDisplayHealth(health);
+ currentPid=HostPid;worldframe::DisplayHealth copyHealth;CHECK(client->displayHealth(true,copyHealth)&&copyHealth.published==1&&copyHealth.failures==1&&copyHealth.consecutive==0&&copyHealth.maxConsecutive==1);CHECK(!client->displayHealth(false,copyHealth));currentPid=GamePid;
  display.key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::TacticalLaneKeyBit|worldframe::Base|worldframe::HostVisualBase;
  display.key.serial=201;
  CHECK(!displayWriter.publish(display));CHECK(tacticalWriter.publish(display,[]{return true;},prepared.get()));

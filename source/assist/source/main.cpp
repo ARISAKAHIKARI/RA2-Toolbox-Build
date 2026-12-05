@@ -488,6 +488,21 @@ static void logLoadedGameModules(){
  }while(Module32NextW(snapshot,&entry));CloseHandle(snapshot);autolog::write(line);
 }
 static void logSamplingHealth(DWORD now){
+ static DWORD producerLogAt=0;
+ if(pid&&(!producerLogAt||DWORD(now-producerLogAt)>=5000)){
+  producerLogAt=now;
+  for(bool tactical:{false,true}){worldframe::DisplayHealth h;if(!externalReader.displayProducerHealth(tactical,h))continue;
+   autolog::write(L"display-producer lane="+std::wstring(tactical?L"tactical":L"scene")+L" pid="+std::to_wstring(pid)+
+    L" match="+std::to_wstring(h.match)+L" stage="+worldframe::displayStageName(h.stage)+L" frame="+std::to_wstring(h.frame)+
+    L" attempts="+std::to_wstring(h.attempts)+L" captured="+std::to_wstring(h.captured)+L" published="+std::to_wstring(h.published)+
+    L" failures="+std::to_wstring(h.failures)+L" consecutive="+std::to_wstring(h.consecutive)+L" maxConsecutive="+std::to_wstring(h.maxConsecutive)+
+    L" blocked="+std::to_wstring(h.blocked)+L" lastSuccessAgoMs="+std::to_wstring(h.lastSuccess?DWORD(now-h.lastSuccess):0)+L" neverPublished="+std::to_wstring(!h.lastSuccess)+
+    L" maxGapMs="+std::to_wstring(h.maxGapMs)+L" updatedAgoMs="+std::to_wstring(DWORD(now-h.updated))+
+    L" captureMs="+std::to_wstring(h.captureMs)+L" modelMs="+std::to_wstring(h.modelMs)+L" publishMs="+std::to_wstring(h.publishMs)+
+    L" calls="+std::to_wstring(h.calls)+L" readBytes="+std::to_wstring(h.readBytes)+L" pages="+std::to_wstring(h.pages)+L" budgetLevel="+std::to_wstring(h.budgetLevel)+
+    L" missingGroups="+hex32(h.missingGroups)+L" firstModelReadFailure="+hex32(h.firstModelReadFailure)+L" profile="+hex32(h.profile));
+  }
+ }
  // Host only: no game-memory I/O, no file write on the native callback,
  // no per-frame strings or sampling-thread mutex. Seqlock ensures the
  // sampleFrame/pages/reads/bytes/serial fields describe one publication.
