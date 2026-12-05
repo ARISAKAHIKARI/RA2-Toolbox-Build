@@ -117,9 +117,24 @@ static worldframe::Token observeProductionDisplay(bool&buildingsReady){
 static void queueLog(int tab,const wchar_t*reason){const auto&b=books[tab];critical(L"Construction queue: "+std::wstring(reason)+L" tab="+std::to_wstring(tab)+L" match="+std::to_wstring(b.match)+L" parent="+std::to_wstring(b.id)+L" stage="+std::to_wstring(b.stage)+L" head="+std::to_wstring(b.head())+L" count="+std::to_wstring(b.items.size()));}
 static bool placed(uint32_t p){return !get<uint8_t>(p+0x81,1)&&get<uint8_t>(p+0x90)&&get<uint8_t>(p+0x74);}
 static void hide(){publishReservationPolicy({});geometryReady=panelObservationReady=false;panelObservedAt=0;nativeFrame={};nativeAt=0;nativeDisplay.clear();resetPaint();if(window)ShowWindow(window,SW_HIDE);}
-static void suspendPanelObservation(){
+static void suspendPanelObservation(const wchar_t*reason){
  publishReservationPolicy({});panelObservationReady=false;
- if(panelObservedAt&&uint32_t(GetTickCount()-panelObservedAt)>=550)hide();
+ // An incomplete observation is not a new world. Keep already committed
+ // pixels without renewing input authorization or consulting an age limit.
+ // Actual identity changes must still discard the old presentation.
+ const auto match=commandMatch();
+ const bool sameWorld=lastPID==pid&&match&&choicesMatch==match&&choicesHouse==house&&house;
+ const bool retain=sameWorld&&geometryReady&&paintReady;
+ static DWORD loggedAt=0;
+ const DWORD now=GetTickCount();
+ if(!loggedAt||DWORD(now-loggedAt)>=1000){
+  loggedAt=now;
+  critical(L"Construction observation: "+std::wstring(reason)+L" retain="+std::to_wstring(retain)+
+   L" match="+std::to_wstring(match)+L" catalogueMatch="+std::to_wstring(choicesMatch)+
+   L" tab="+std::to_wstring(activeTab)+L" catalogueTab="+std::to_wstring(choicesTab)+
+   L" choicesIncomplete="+std::to_wstring(choicesIncomplete)+L" paintReady="+std::to_wstring(paintReady));
+ }
+ if(!retain&&geometryReady)hide();
 }
 static void cancel(int tab){auto&b=books[tab];for(int i=0;i<commandQueue.size;)if((commandQueue.slots[i].command==ProduceReserved||commandQueue.slots[i].command==ProduceDeferred)&&commandQueue.slots[i].token==b.token)commandQueue.discard(i);else ++i;b={};}
 static void reset(){for(int tab=0;tab<4;++tab){cancel(tab);current[tab]=currentID[tab]=0;}resetUnitBudgets();choices.clear();choicesTab=-1;choicesIncomplete=false;
@@ -545,7 +560,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
  return DefWindowProcW(w,msg,wp,lp);
 }
 static void service(){
- if(extra.constructionQueue&&geometryReady&&!constructionDisplayFresh())suspendPanelObservation();
+ if(extra.constructionQueue&&geometryReady&&!constructionDisplayFresh())suspendPanelObservation(L"display-not-ready");
  pumpPaint();
  // Observe every service tick, before the slower catalogue refresh. Native
  // unavailable tabs may ignore the key, but the reservation tab still follows.
@@ -564,9 +579,9 @@ static void service(){
  for(int tab=2;tab<4;++tab){const auto&b=books[tab];if(!b.items.empty()&&((b.streaming&&!b.stage&&int32_t(now-b.retry)>=0)||(b.stage==2&&!b.confirmationWarned)))streaming=true;}
  if(refreshed&&uint32_t(now-refreshed)<(choicesIncomplete?32u:100u)&&!streaming)return;refreshed=now;
  if(!extra.constructionQueue){reset();return;}if(!displayReady()){hide();return;}
- if(!constructionDisplayFresh()||snap.renderStatus!=1){suspendPanelObservation();return;}
+ if(!constructionDisplayFresh()||snap.renderStatus!=1){suspendPanelObservation(L"display-or-render-not-ready");return;}
  uint32_t observedHouse=0;
- if(!externalReader.readFresh(0xA83D4C,&observedHouse,4)||observedHouse<0x10000){suspendPanelObservation();return;}
+ if(!externalReader.readFresh(0xA83D4C,&observedHouse,4)||observedHouse<0x10000){suspendPanelObservation(L"house-unavailable");return;}
  house=observedHouse;
  if(lastPID!=pid){reset();lastPID=pid;wchar_t image[32768]{};DWORD length=32768;if(externalReader.imagePath(image,&length))icons.open(image,std::filesystem::path(root)/L"cache"/L"icons");}
  bool buildingsReady=false;const auto production=observeProductionDisplay(buildingsReady);
@@ -656,14 +671,14 @@ static void service(){
  // continues to submit and acknowledge native orders while displays are off.
  if(!overlayvisibility::visible()){hide();return;}
  const int observedTab=selectedTab>=0?selectedTab:nativeTab;
- if(observedTab<0||observedTab>3){suspendPanelObservation();return;}
+ if(observedTab<0||observedTab>3){suspendPanelObservation(L"tab-unavailable");return;}
  activeTab=observedTab;
  bool context=current[0]||current[1];for(const auto&b:books)context=context||!b.items.empty();
- if(!context&&activeTab>=2){int visible=-1;if(!externalReader.readFresh(0x87F7E8+0x1544+activeTab*3988+84,&visible,4)||visible<0||visible>75){suspendPanelObservation();return;}context=visible>0;}
- if(!context){if(!buildingsReady){suspendPanelObservation();return;}hide();return;}
+ if(!context&&activeTab>=2){int visible=-1;if(!externalReader.readFresh(0x87F7E8+0x1544+activeTab*3988+84,&visible,4)||visible<0||visible>75){suspendPanelObservation(L"sidebar-count-unavailable");return;}context=visible>0;}
+ if(!context){if(!buildingsReady){suspendPanelObservation(L"factory-observation-unavailable");return;}hide();return;}
 
  RECT client{};POINT origin{};int width=get<int>(0x8A00A4),height=get<int>(0x8A00A8);
- if(!GetClientRect(game,&client)||!ClientToScreen(game,&origin)||!layout.set(width,height,int(client.right-client.left),int(client.bottom-client.top),constructionScalePercent)){suspendPanelObservation();return;}
+ if(!GetClientRect(game,&client)||!ClientToScreen(game,&origin)||!layout.set(width,height,int(client.right-client.left),int(client.bottom-client.top),constructionScalePercent)){suspendPanelObservation(L"geometry-unavailable");return;}
  refreshChoices(); // Keep the panel while the last reserved product is still in production.
  static int oldW=0,oldH=0,oldCW=0,oldCH=0,oldScale=0;
  if(width!=oldW||height!=oldH||layout.clientWidth!=oldCW||layout.clientHeight!=oldCH||oldScale!=constructionScalePercent){oldW=width;oldH=height;oldCW=layout.clientWidth;oldCH=layout.clientHeight;oldScale=constructionScalePercent;
@@ -674,7 +689,7 @@ static void service(){
  if(window){
   // A valid geometry does not prove that the new choice catalogue exists.
   // Keep the previous painted buffer, but do not authorize clicks on it.
-  if(choicesIncomplete||choicesTab!=activeTab||choicesMatch!=commandMatch()||choicesHouse!=house){suspendPanelObservation();return;}
+  if(choicesIncomplete||choicesTab!=activeTab||choicesMatch!=commandMatch()||choicesHouse!=house){suspendPanelObservation(L"catalogue-incomplete");return;}
   geometryReady=panelObservationReady=true;panelObservedAt=now;requestPaint();pumpPaint();resizePanel();
  }
 }
