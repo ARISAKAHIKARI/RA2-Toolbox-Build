@@ -11,9 +11,8 @@
 #include <unordered_map>
 
 namespace worldframe {
-constexpr uint32_t Magic=0x57465231u,TransportVersion=11,DataMagic=0x57464440u;
+constexpr uint32_t Magic=0x57465231u,TransportVersion=12,DataMagic=0x57464440u;
 constexpr LONG CommandSlots=2,DisplaySlots=3;
-constexpr size_t DisplayPageLimit=2048;
 enum class DisplayReadState : unsigned {
  NotRequested,Ready,ChannelUnavailable,NoSlot,PublicationRace,BadHeader,WrongWorld,ProfileMismatch,
  MappingUnavailable,ImportFailed,ObservationRejected,Count
@@ -55,8 +54,6 @@ struct Channel {
  volatile uint32_t sceneDemandMask=0,tacticalDemandMask=0;
  volatile LONG viewportActive=-1;ViewportSlot viewportSlots[DisplaySlots];
  volatile LONG displayOptionsSeq=0;external::presentation::Options displayOptions{};
- volatile LONG displayRequestSeq=0;Key displayRequestWorld{};uint32_t displayRequestCount=0;
- uint32_t displayRequests[DisplayPageLimit];
  // Single display producer announces an in-flight observation. Host never
  // waits for the producer.
  volatile LONG displayCaptureSeq=0;Key displayCapture{};
@@ -83,15 +80,15 @@ inline uint32_t dataBytes(uint32_t capacity,uint32_t slot=0){
 inline bool sameData(const DataRef&a,const DataRef&b){return a.capacity==b.capacity&&a.allocation==b.allocation;}
 inline void appendNumber(wchar_t*out,size_t&i,uint32_t n){wchar_t digits[10];unsigned at=0;do{digits[at++]=wchar_t(L'0'+n%10);n/=10;}while(n);while(at)out[i++]=digits[--at];}
 inline void name(wchar_t*out,uint32_t pid,uint32_t owner){
- const wchar_t*prefix=L"Local\\RA2WorldFrame_v011_";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldFrame_v012_";size_t i=0;while(*prefix)out[i++]=*prefix++;
  appendNumber(out,i,pid);out[i++]=L'_';appendNumber(out,i,owner);out[i]=0;
 }
 inline void notificationName(wchar_t*out,uint32_t pid,uint32_t owner,uint64_t connection){
- const wchar_t*prefix=L"Local\\RA2WorldReady_v011";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldReady_v012";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{pid,owner,uint32_t(connection),uint32_t(connection>>32)}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline void dataName(wchar_t*out,const Key&key,uint32_t slot,uint32_t allocation){
- const wchar_t*prefix=L"Local\\RA2WorldData_v011";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldData_v012";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{key.pid,key.owner,key.generationLow,key.generationHigh,key.connectionLow,key.connectionHigh,slot,allocation}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline bool valid(const Channel*c,uint32_t pid,uint32_t owner){return c&&c->magic==Magic&&c->version==TransportVersion&&c->bytes==sizeof(Channel)&&c->pid==pid&&c->owner==owner;}
@@ -169,7 +166,6 @@ class Client {
  // Display imports never displace the immutable command token or mappings.
  struct DisplayCopy {std::mutex importMutex;Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies;DataRef ref{};LONG slot=-1;};
  DisplayCopy displayCopy_,tacticalCopy_;
- std::unordered_map<uint32_t,uint32_t> displayWanted_;Key displayRequestWorld_{};uint32_t displayPrunedAt_=0;
  struct Lease {
   std::array<uint32_t,7>ticks{};uint32_t used=0;
   uint32_t displayAt=0,controlAt=0;
@@ -244,27 +240,12 @@ class Client {
   channel_->displayDemandMask=displayCombined|tacticalCombined;
   demandCheckedAt_=now;demandAfter_=next;demandDirty_=false;
  }
- bool pruneDisplayRequests(uint32_t now){
-  if(displayWanted_.empty()||uint32_t(now-displayPrunedAt_)<100)return false;
-  displayPrunedAt_=now;bool changed=false;
-  for(auto it=displayWanted_.begin();it!=displayWanted_.end();)
-   if(uint32_t(now-it->second)>250){it=displayWanted_.erase(it);changed=true;}else ++it;
-  return changed;
- }
- void publishDisplayRequests(){
-  InterlockedIncrement(&channel_->displayRequestSeq);
-  channel_->displayRequestWorld=displayRequestWorld_;uint32_t count=0;
-  for(const auto&entry:displayWanted_)channel_->displayRequests[count++]=entry.first;
-  channel_->displayRequestCount=count;MemoryBarrier();InterlockedIncrement(&channel_->displayRequestSeq);
- }
  void heartbeat(uint32_t now){
   channel_->heartbeat=now;refreshDemand(now);
   // Polling/another remaining reader does not renew an old visual page set.
   // Idle sweeps are bounded; successful request() calls renew individual pages.
   if(wantedDirty_||!havePruned_||uint32_t(now-prunedAt_)>250)pruneRequests(now);
   publishRequests(now);
-  // A surviving reader must not keep retired display dependencies alive.
-  if(pruneDisplayRequests(now))publishDisplayRequests();
  }
  bool open(){
   if(channel_)return valid(channel_,pid_,owner_)&&connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32));wchar_t path[100];name(path,pid_,owner_);
@@ -283,7 +264,6 @@ class Client {
   // the last local reader closed. Its predecessor's demands are not its own.
   InterlockedIncrement(&channel_->demandSeq);channel_->demandCount=0;++channel_->demandRevision;
   MemoryBarrier();InterlockedIncrement(&channel_->demandSeq);channel_->demandMask=0;channel_->displayDemandMask=0;channel_->sceneDemandMask=0;channel_->tacticalDemandMask=0;
-  InterlockedIncrement(&channel_->displayRequestSeq);channel_->displayRequestCount=0;channel_->displayRequestWorld={};MemoryBarrier();InterlockedIncrement(&channel_->displayRequestSeq);
   InterlockedIncrement(&channel_->displayOptionsSeq);channel_->displayOptions={};MemoryBarrier();InterlockedIncrement(&channel_->displayOptionsSeq);
   wantedDirty_=!wanted_.empty();havePublished_=havePruned_=false;expiryAfter_=0;demandDirty_=true;demandAfter_=0;return true;
  }
@@ -500,24 +480,6 @@ public:
  void requestVisualExact(const std::vector<uint32_t>&pages,const std::vector<uint32_t>&missing,const Token&reported){
   std::lock_guard<std::mutex>lock(visualMutex_);visuals_.request(pages,GetTickCount(),!missing.empty(),reported,&missing);
  }
- // Retain only dependencies not covered by the default graph, plus
- // already leased pages which a live reader still consumes. No display
- // request can enlarge the command page set or its revision.
- void requestDisplay(const std::vector<uint32_t>&pages,const Token&reported){
-  std::lock_guard<std::mutex>lock(mutex_);const uint32_t now=GetTickCount();
-  if(!reported||!displayGraphSource(reported->key)||!open()||!acceptsObserved(reported,now))return;
-  bool changed=false;
-  if(!displayRequestWorld_.sameWorld(reported->key)){
-   displayWanted_.clear();displayRequestWorld_=reported->key;changed=true;
-  }
-  changed=pruneDisplayRequests(now)||changed;
-  for(uint32_t page:pages)if(!(page&4095u)&&range(page,PageSize)){
-   auto found=displayWanted_.find(page);if(found!=displayWanted_.end()){found->second=now;continue;}
-   const auto*covered=reported->find(page);
-   if((!covered||!covered->full)&&displayWanted_.size()<DisplayPageLimit){displayWanted_.emplace(page,now);changed=true;}
-  }
-  if(changed)publishDisplayRequests();
- }
  void subscribe(uintptr_t reader,uint32_t demand){
   const bool display=visualDemand(demand);
   const uint32_t displayProfile=display?canonicalHostDemand(demand):0;
@@ -665,30 +627,6 @@ public:
   InterlockedIncrement(&slot.seq);slot.frame=frame;MemoryBarrier();InterlockedIncrement(&slot.seq);
   if(!observes(key)||!connectionMatches(channel_,key.connectionLow,key.connectionHigh))return false;
   InterlockedExchange(&channel_->viewportActive,next);return true;
- }
- // Worker-owned destination; a torn request or a different world must
- // not import old addresses into this display capture.
- struct DisplayRequestCursor {
-  Key world{};LONG seq=0;bool valid=false;
- };
- bool readDisplayRequests(const Key&world,std::vector<uint32_t>&out,DisplayRequestCursor*cursor=nullptr)const{
-  const auto reject=[&]{out.clear();if(cursor)cursor->valid=false;return false;};
-  if(!channel_||!clientAlive(GetTickCount()))return reject();
-  const LONG seq=channel_->displayRequestSeq;if(seq&1)return reject();
-  MemoryBarrier();const auto key=channel_->displayRequestWorld;const uint32_t count=channel_->displayRequestCount;
-  if(count>DisplayPageLimit||!key.sameWorld(world))return reject();
-  // A stable descriptor already copied and validated by this worker does
-  // not need another list traversal. Never reuse across a world/epoch
-  // change, a torn descriptor or a failed validation.
-  const bool reuse=cursor&&cursor->valid&&cursor->seq==seq&&
-   cursor->world.sameWorld(world)&&out.size()==count;
-  if(!reuse){out.resize(count);if(count)std::memcpy(out.data(),channel_->displayRequests,size_t(count)*4);}
-  MemoryBarrier();if(seq!=channel_->displayRequestSeq||!connectionMatches(channel_,world.connectionLow,world.connectionHigh))return reject();
-  if(!reuse){
-   for(uint32_t p:out)if((p&4095u)||!range(p,PageSize))return reject();
-   if(cursor){cursor->world=world;cursor->seq=seq;cursor->valid=true;}
-  }
-  return true;
  }
  // Announce only an actual capture attempt, not an idle worker heartbeat.
  // Readers can report that a new display publication is being captured.

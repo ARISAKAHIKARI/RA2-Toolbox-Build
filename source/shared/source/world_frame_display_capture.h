@@ -24,19 +24,18 @@ public:
    !(profile&~frame_.key.demand)&&uint32_t(now-frame_.key.tick)<SameFrameReuseMs;
  }
  template<class Live,class Clock,class Current>
- const Snapshot* capture(Key boundary,uint32_t profile,const std::vector<uint32_t>&requests,
-                         Live live,Clock clock,Current current){
-  return capturePrepared(boundary,profile,requests,live,clock,current,
+ const Snapshot* capture(Key boundary,uint32_t profile,Live live,Clock clock,Current current){
+  return capturePrepared(boundary,profile,live,clock,current,
    [](Snapshot&,const auto&){return true;});
  }
  // A producer model is built inside the original, budgeted acquisition.
  // The callback can discover object dependencies through the same mutable
  // snapshot. No missing-page queue or second pass on a sealed token.
  template<class Live,class Clock,class Current,class Prepare>
- const Snapshot* capturePrepared(Key boundary,uint32_t profile,const std::vector<uint32_t>&requests,
+ const Snapshot* capturePrepared(Key boundary,uint32_t profile,
                          Live live,Clock clock,Current current,Prepare prepare,bool tacticalLane=false){
   status=Status::Idle;calls=0;bytes=0;
-  if(!profile||(profile&~DisplayCaptureProfile)||requests.size()>MaxPages||
+  if(!profile||(profile&~DisplayCaptureProfile)||
      !boundary.pid||!boundary.owner||!boundary.match||boundary.frame<0){
    status=Status::Incomplete;return nullptr;
   }
@@ -67,7 +66,7 @@ public:
   // Read the precise model fields before broad graph warmup can mark a
   // partly readable page unavailable. Both traversals share this capture.
   const bool modelComplete=prepare(frame_,checked);
-  const bool complete=modelComplete&&graph.capture(profile|Base,requests);
+  const bool complete=modelComplete&&graph.capture(profile|Base,{});
   const auto after=visualStamp(checked,frame_);
   if(cancelled||!current()){status=Status::Cancelled;return nullptr;}
   if(exhausted||uint32_t(clock()-started)>MaxDurationMs){status=Status::Budget;return nullptr;}

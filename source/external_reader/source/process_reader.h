@@ -232,11 +232,9 @@ public:
  bool tryVisualStatistics(worldframe::VisualCache::Statistics&out){return worldClient_&&worldClient_->tryVisualStatistics(out);}
  std::shared_ptr<void> worldPublicationSignal(){return worldClient_?worldClient_->publicationSignal():std::shared_ptr<void>{};}
  void endWorldFrame(){
-  if(worldClient_&&!worldDemands_.empty()){
-   // The requested profile may have changed before the current scope ends.
-   // Route dependencies by the immutable sample that actually supplied them.
-   if(worldFrame_&&worldframe::displayGraphSource(worldFrame_->key)){/* diagnostics only */}
-   else if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisualExact(worldDemands_,worldMissingPages_,worldFrame_);
+  if(worldClient_&&!worldDemands_.empty()&&(!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key))){
+   // Only the legacy/command acquisition paths own address requests.
+   if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisualExact(worldDemands_,worldMissingPages_,worldFrame_);
   else worldClient_->request(worldDemands_,!worldComplete_);
   }
   for(uint32_t page:worldDemands_){const uint32_t index=page>>12;worldDemandBits_[index>>6]=0;}
@@ -245,7 +243,7 @@ public:
  // Renew dependencies of a still-active derived cache without rereading or
  // certifying their values. Actual reads remain bound to the sealed token.
  void retainWorldPages(const std::vector<uint32_t>&pages){
-  if(!worldFrame_)return;
+  if(!worldFrame_||worldframe::displayGraphSource(worldFrame_->key))return;
   for(uint32_t page:pages)if(!(page&4095u)&&worldframe::range(page,worldframe::PageSize))requestWorldPage(page);
  }
  // Borrow a fully observed page from this exact scope and renew its demand.

@@ -199,7 +199,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
       reads.clear();return false;
      }
     };
-    const auto*frame=capture->capturePrepared(boundary,profile,{},readLocal,[]{return GetTickCount();},current,prepare,TacticalOnly);
+    const auto*frame=capture->capturePrepared(boundary,profile,readLocal,[]{return GetTickCount();},current,prepare,TacticalOnly);
     published=false;
     if(frame&&current()&&writer.observes(frame->key)){
      const external::presentation::Tactical* payload=nullptr;

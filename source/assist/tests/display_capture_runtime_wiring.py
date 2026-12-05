@@ -164,6 +164,11 @@ assert "capture->capturePrepared(" in worker
 assert "frame->capture(live,address,out,size)" in worker
 assert "exactWanted" not in worker and "appendRequests(" not in worker
 assert "readDisplayRequests(" not in worker
+transport=(shared/"world_frame_transport.h").read_text(encoding="utf-8")
+assert "readDisplayRequests(" not in transport
+assert "displayRequestCount" not in transport
+assert "displayWanted_" not in transport
+assert "void requestDisplay(" not in transport
 assert "vector(0xA8ECB8,4096,list)" in graph and "vector(0xA8E390,8192,list)" in graph
 assert "externalSampler.adoptDisplay(*prepared)" in main
 assert "externalSampler.sample(" not in main

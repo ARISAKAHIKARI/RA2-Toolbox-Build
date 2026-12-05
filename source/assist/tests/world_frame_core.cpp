@@ -1437,25 +1437,18 @@ void hostBoundaryCommandGuard(){
  constexpr uint32_t displayMiss=0xEC0000;CHECK(!reader.read(displayMiss,&hp,4));
  const auto commandRevision=channel()->demandRevision;reader.endWorldFrame();
  CHECK(channel()->demandRevision==commandRevision);
- currentPid=GamePid;std::vector<uint32_t>pages;
- worldframe::Server::DisplayRequestCursor cursor;
- CHECK(!displayWriter.readDisplayRequests(dk,pages,&cursor)&&pages.empty()&&!cursor.valid);
- const auto acceptedSequence=channel()->displayRequestSeq;
  currentPid=HostPid;reader.setWorldDemand(worldframe::Base);
  CHECK(!reader.beginWorldFrame(7,displayToken));CHECK(reader.beginWorldFrame(7));
  CHECK(!worldframe::displayGraphSource(reader.worldFrameToken()->key));
  CHECK(rpmCalls==beforeDisplayRPM);
  reader.endWorldFrame();
- // No display reader reports another dependency. A surviving command
- // subscriber still drives heartbeat maintenance and retires the old page.
+ // Display misses are diagnostic only. Subsequent command acquisitions
+ // must not inherit a display address, even after maintenance.
  clock+=351;
  CHECK(reader.beginWorldFrame(7));
  CHECK(!worldframe::displayGraphSource(reader.worldFrameToken()->key));
  reader.endWorldFrame();
- currentPid=GamePid;
- CHECK(!displayWriter.readDisplayRequests(dk,pages,&cursor)&&pages.empty()&&!cursor.valid);
- CHECK(channel()->displayRequestSeq==acceptedSequence);
- currentPid=HostPid;
+ CHECK(channel()->demandRevision==commandRevision);
  reader.close();currentPid=GamePid;displayWriter.disconnect();server.disconnect();
  currentPid=HostPid;gameMemory=nullptr;
  std::puts("PASS Host first-command guard: display-only source rejected, live fallbacks forbidden, full next publication accepted");

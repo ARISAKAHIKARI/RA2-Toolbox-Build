@@ -61,9 +61,9 @@ static void plannedCrates(){
  worldframe::DisplayCapture worker;
  const auto clock=[] {return 104u;};
  const auto current=[] {return true;};
- const auto* base=worker.capture(k,worldframe::Base,{},live,clock,current);
+ const auto* base=worker.capture(k,worldframe::Base,live,clock,current);
  assert(base&&!base->find(height&~4095u)&&!worldframe::displayGraphCovers(base->key,request));
- const auto* crates=worker.capture(k,worldframe::canonicalHostDemand(request),{},live,clock,current);
+ const auto* crates=worker.capture(k,worldframe::canonicalHostDemand(request),live,clock,current);
  assert(crates&&worldframe::displayGraphCovers(crates->key,request));
  verify(*crates);
  auto boundary=std::make_shared<worldframe::Snapshot>();
@@ -86,9 +86,9 @@ static void plannedDisplayUI(){
  const auto clock=[] {return 104u;};
  const auto current=[] {return true;};
  worldframe::DisplayCapture worker;
- const auto* base=worker.capture(key(),worldframe::Base,{},Read{&memory},clock,current);
+ const auto* base=worker.capture(key(),worldframe::Base,Read{&memory},clock,current);
  assert(base&&!base->find(selection)&&!base->find(aircraft));
- const auto* display=worker.capture(key(),worldframe::Base|worldframe::HostVisualBase,{},Read{&memory},clock,current);
+ const auto* display=worker.capture(key(),worldframe::Base|worldframe::HostVisualBase,Read{&memory},clock,current);
  assert(display);
  uint32_t selected=0,plane=0;
  int count=0;
@@ -108,18 +108,18 @@ int main(){
   mem.put(Cells+(3*512+4)*4,cell);mem.put(Cells,unused);
   mem.put(cell+0xEC,5);mem.put(cell+0x38,-1);mem.put(cell+0x44,-1);mem.put(cell+0x48,-1);
   worldframe::DisplayCapture worker;const auto clock=[] {return 104u;};
-  const auto* frame=worker.capture(k,worldframe::Base|worldframe::Visual,{},Read{&mem},clock,[]{return true;});
+  const auto* frame=worker.capture(k,worldframe::Base|worldframe::Visual,Read{&mem},clock,[]{return true;});
   int land=0;assert(frame&&frame->read(cell+0xEC,&land,4)&&land==5&&!frame->find(unused));
   assert(frame->find(0x7F4000)&&worker.terrainPlanBuilds()==1);
   // Same topology does not mean same data. Refresh all dynamic Cell bytes.
   mem.put(cell+0xEC,8);mem.put(cell+0x12C,uint8_t(0x10));
-  frame=worker.capture(k,worldframe::Base|worldframe::Visual,{},Read{&mem},clock,[]{return true;});
+  frame=worker.capture(k,worldframe::Base|worldframe::Visual,Read{&mem},clock,[]{return true;});
   uint8_t fog=0;assert(frame&&frame->read(cell+0xEC,&land,4)&&land==8&&frame->read(cell+0x12C,&fog,1)&&fog==0x10);
   assert(worker.terrainPlanBuilds()==1);
   constexpr uint32_t replacement=0xC16000;
   mem.put(Cells+(3*512+4)*4,replacement);mem.put(replacement+0xEC,9);
   mem.put(replacement+0x38,-1);mem.put(replacement+0x44,-1);mem.put(replacement+0x48,-1);
-  frame=worker.capture(k,worldframe::Base|worldframe::Visual,{},Read{&mem},clock,[]{return true;});
+  frame=worker.capture(k,worldframe::Base|worldframe::Visual,Read{&mem},clock,[]{return true;});
   assert(frame&&frame->read(replacement+0xEC,&land,4)&&land==9&&!frame->find(cell)&&worker.terrainPlanBuilds()==2);
  }
  // A precise model dependency is obtained during the FIRST acquisition,
@@ -134,10 +134,10 @@ int main(){
    uint32_t a=0,b=0;
    return building.capture(live,field,&a,4)&&building.capture(live,field,&b,4)&&a==123&&b==a;
   };
-  const auto* first=worker.capturePrepared(k,worldframe::Base,{},Read{&mem},clock,current,build);
+  const auto* first=worker.capturePrepared(k,worldframe::Base,Read{&mem},clock,current,build);
   assert(first&&first->sealed()&&first->read(field,&value,4)&&value==123);
   assert(models==1&&mem.requests(field,4)==1);
-  assert(!worker.capturePrepared(k,worldframe::Base,{},Read{&mem},clock,current,
+  assert(!worker.capturePrepared(k,worldframe::Base,Read{&mem},clock,current,
    [](worldframe::Snapshot&,const auto&){return false;}));
   assert(worker.status==worldframe::DisplayCapture::Status::Incomplete);
  }
@@ -219,7 +219,7 @@ int main(){
  worldframe::DisplayCapture producer;uint32_t tick=230;
  const auto clock=[&]{return tick;};const auto current=[] {return true;};
  boundaryKey.tick=220;
- auto observation=producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,current);
+ auto observation=producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,read,clock,current);
  assert(observation&&observation->sealed()&&worldframe::displayGraphSource(observation->key));
  assert(worldframe::observationOnlySource(observation->key)&&!worldframe::boundaryOnlySource(observation->key));
  assert(worldframe::displayGraphCovers(observation->key,worldframe::Resources));
@@ -239,19 +239,19 @@ int main(){
  for(tick=255;tick<630;tick+=25){
   boundaryKey.tick=tick;
   if(producer.reusable(boundaryKey,worldframe::Resources,tick))continue;
-  assert(producer.capture(boundaryKey,worldframe::Resources,{},read,clock,current));++captures;
+  assert(producer.capture(boundaryKey,worldframe::Resources,read,clock,current));++captures;
  }
  assert(captures==4);
  boundaryKey.tick=tick;
- assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,[]{return false;}));
+ assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,read,clock,[]{return false;}));
  assert(producer.status==worldframe::DisplayCapture::Status::Cancelled);
  assert(!producer.reusable(boundaryKey,worldframe::Resources,tick));
  memory.put(0xA83D4C,House+0x10000);
- assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,current));
+ assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,read,clock,current));
  assert(producer.status==worldframe::DisplayCapture::Status::InvalidWorld);
  memory.put(0xA83D4C,House);
  auto slow=[&](uint32_t at,void*out,size_t n){tick+=130;return read(at,out,n);};
- assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},slow,clock,current));
+ assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,slow,clock,current));
  assert(producer.status==worldframe::DisplayCapture::Status::Budget);
  std::puts("PASS independent display capture provenance, paused reuse (4/16 captures), profile coverage, cancellation, world change and time budget");
  std::printf("PASS display/control separation: game-thread %u reads/%u bytes/%zu pages vs full %u reads/%u bytes/%zu pages; Host recovered actor and Type without mutating command source\n",
