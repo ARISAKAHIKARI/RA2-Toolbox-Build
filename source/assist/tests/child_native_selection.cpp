@@ -5,6 +5,7 @@
 #include "../source/weapon_policy.h"
 #include "../../shared/source/command_cursor_hint.h"
 #include "../../shared/source/native_viewport_projection.h"
+#include "../../external_reader/source/main_viewport.h"
 #include <cassert>
 #include <cstring>
 #include <map>
@@ -74,7 +75,9 @@ static int kind(uint32_t p){
 static uint32_t typeOf(uint32_t p,int){return get<uint32_t>(p+0x6C4);}
 static bool nativeEnemy(uint32_t p,uint32_t owner){return live(p)&&get<uint32_t>(p+0x21C)!=owner;}
 static uint32_t readMapCell(int x,int y){return x==5&&y==6?cell:0;}
-static void rawCombatInfo(uint32_t,uint32_t,int,planner::Actor&,bool,bool=false){}
+static void rawCombatInfo(uint32_t,uint32_t,int,planner::Actor&a,bool attacker,bool=false){
+ if(attacker)a.weapons[0].range=3*256;
+}
 template<class R,class... Args>static R call(uint32_t,uint32_t,Args...){return R{};}
 static void MemoryBarrier(){}
 static void InterlockedIncrement(volatile long* seq){++*seq;}
@@ -122,9 +125,20 @@ static void GetWindowThreadProcessId(int,DWORD* owner){*owner=pid;}
 static bool ScreenToClient(int,POINT*){return true;}
 namespace nativeviewhost {
 using Transform=nativeviewportprojection::Transform;
-static bool sampleTransform(Shared*,Transform& view){return nativeViewTransform(view);}
+static bool stable(Shared*,const Transform&view){Transform current;return nativeViewTransform(current)&&view==current;}
 }
-static struct {bool readFresh(uint32_t p,void* out,size_t n){return readLiveWorld(p,out,n);}} externalReader;
+namespace worldframe {
+struct ViewportFrame {external::mainview::View view{};external::display::State display{};};
+}
+static struct {
+ bool displayViewport(uint32_t epoch,worldframe::ViewportFrame&out){
+  if(epoch!=match)return false;
+  out.display.readable=true;out.display.tactical=1;
+  out.view.scenario=options;out.view.house=house;out.view.tactical=tactical;out.view.frame=frame;
+  out.view.screenW=800;out.view.screenH=600;out.view.width=640;out.view.height=560;
+  return nativeViewTransform(out.view.transform);
+ }
+} externalReader;
 #include "../source/child_cursor_host.h"
 
 static void actor(uint32_t p,uint32_t id,uint32_t vt,uint32_t owner){
@@ -151,6 +165,7 @@ static int order(uint32_t target,bool native,uint32_t pointer=plane){
  sh->pointer.resolvedCell=sh->pointer.resolvedTarget=0;
  pointerinput::Intent intent{};
  intent.match=match;intent.house=house;intent.tick=now;intent.frame=frame;
+ sh->pointerViewportGeneration=7;
  intent.operation=pointerinput::ChildBox;intent.bindings=pointerinput::ChildNativeClick;
  intent.x=screen.x;intent.y=screen.y;intent.width=800;intent.height=600;
  intent.sources[0]={uint32_t(intent.x),uint32_t(intent.y)};
@@ -159,7 +174,8 @@ static int order(uint32_t target,bool native,uint32_t pointer=plane){
 }
 static void dispatch(){
  const size_t before=submitted.size();
- for(int i=0;i<2;++i){childControlTick(house,frame++,true);assert(submitted.size()==before);}
+ childControlTick(house,frame,true);
+ assert(submitted.size()==before+1);
  childControlTick(house,frame++,true);
  assert(submitted.size()==before+1);
 }
@@ -168,6 +184,8 @@ int main(){
  actor(regular,15,0x7F5C70,house);actor(enemy,enemyID,0x7F5C70,enemyHouse);
  actor(secondEnemy,24,0x7F5C70,enemyHouse);
  put(plane+0x2D4,parent);put(plane+0x6C4,planeType);put(plane+0x2FC,1);
+ put(enemy+0x6C4,planeType);put(enemy+0x9C,5*256+128);put(enemy+0xA0,6*256+128);
+ put(plane+0x9C,4*256+128);put(plane+0xA0,6*256+128);
  const char typeName[23]="HORNET";
  for(unsigned n=0;n<sizeof typeName;++n)put<uint8_t>(planeType+0x24+n,typeName[n]);
  put<uint8_t>(planeType+0xD54,1);put(planeType+0x684,1);
@@ -203,6 +221,9 @@ int main(){
  assert(hover(0)==commandcursor::ChildAttack);
  assert(order(0,true)==1&&sh->pointer.resolvedTarget==enemyID);
  put(cell+0xE8,secondEnemy);
+ assert(hover(enemy)==commandcursor::ChildAttack);
+ assert(order(0,true)==1&&sh->pointer.resolvedTarget==enemyID);
+ childAttackHover={};
  assert(hover(0)==commandcursor::None);
  assert(order(0,true)<0&&sh->pointer.resolvedCell==0);
  put<uint64_t>(cell+0xE4,0);
@@ -215,4 +236,23 @@ int main(){
  assert(order(plane,false)==1&&childSelection.count==1);
  assert(hover(enemy)==commandcursor::ChildAttack);
  assert(order(enemy,false)==1&&childVoicePending);
+
+ // An out-of-range enemy still gets Attack feedback and a target lease.
+ // Reaching weapon range changes the delivery phase without another click.
+ put(plane+0x9C,1*256+128);
+ assert(hover(enemy)==commandcursor::ChildAttack);
+ assert(order(enemy,false)==1&&sh->pointer.resolvedTarget==enemyID);
+ dispatch();
+ assert(submitted.back().mission==2&&submitted.back().cell==destination);
+ put(plane+0x9C,4*256+128);
+ dispatch();
+ assert(submitted.back().mission==1&&submitted.back().target==enemyID);
+ put(plane+0xAC,1);put(plane+0x2B4,enemy);put(plane+0xB4,2);
+ const auto count=submitted.size();
+ childControlTick(house,frame++,true);
+ assert(submitted.size()==count&&childTasks.count==1);
+ // Clearing the independent selection leaves the running order intact.
+ childPublishSelection(childcontrol::Selection{});
+ assert(childTasks.count==1);
+
 }

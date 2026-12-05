@@ -3,6 +3,7 @@
 #include "world_frame_transport.h"
 #include "../../external_reader/source/tactical_sampler.h"
 #include "../../external_reader/source/sidebar_shapes.h"
+#include "../../external_reader/source/child_overlay_sample.h"
 #include "../../external_reader/source/feedback_orders.h"
 #include <atomic>
 #include <memory>
@@ -30,7 +31,8 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    return elapsed<period?period-elapsed:1;
   }
  };
- template<class Current>static void sampleViewport(Server&writer,const Key&boundary,const external::presentation::Options&options,Current current){
+ template<class Current>static void sampleViewport(Server&writer,const Key&boundary,const external::presentation::Options&options,
+                                                   ViewportFrame&prior,Current current){
   using external::mainview::ReadStatus;
   ViewportFrame frame;frame.world=boundary;
   frame.display=external::display::inspectLive(readLocal);
@@ -47,10 +49,24 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     frame.radarReady=readLocal(0x7F5BF8,&w,4)&&readLocal(0x886F94,&h,4)&&readLocal(0xA8EB7C,&side,1)&&
      w>=64&&w<=512&&h>=32&&h<=512&&w<=frame.view.screenW&&h+5<=frame.view.screenH;
     if(frame.radarReady)frame.radar={side?frame.view.screenW-w:0,0,w,h+5};
+    if(options.children.count&&
+       !external::childoverlay::sample(readLocal,options.children,frame.view,boundary.match,frame.children)&&
+       prior.world.sameWorld(boundary)&&prior.children.valid(options.children))
+     frame.children=prior.children;
    }
   }else frame.status=ReadStatus::DisplayHidden;
+  if(options.flags&assist::UnsafeTech){
+   const auto now=GetTickCount();
+   if(prior.world.sameWorld(boundary)&&prior.productionProgress.valid(boundary.match,boundary.house)){
+    frame.productionProgress=prior.productionProgress;
+   }
+   if(!frame.productionProgress.tick||uint32_t(now-frame.productionProgress.tick)>=150)
+    external::production::sampleProgress(readLocal,boundary.match,boundary.house,now,frame.productionProgress);
+  }
   external::presentation::Options verified;
-  if(current()&&writer.displayOptions(verified)&&verified.compatible(options))writer.publishViewport(frame);
+  if(!current()||!writer.displayOptions(verified)||!verified.compatible(options))return;
+  if(!verified.children.same(options.children))frame.children={};
+  if(writer.publishViewport(frame))prior=frame;
  }
  struct TacticalReads {
   Snapshot*frame=nullptr;
@@ -181,6 +197,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
  }
  void publishViewports(){
   Server writer(Server::Role::ViewportPublicationOnly);
+  ViewportFrame prior{};
   Cadence cadence;
   DWORD wait=100;
   while(poll(wait)){
@@ -190,7 +207,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
       !writer.observedBoundary(boundary,now)||!writer.displayOptions(options)||!running(owner,epoch)){
     wait=100;continue;
    }
-   sampleViewport(writer,boundary,options,[&]{return running(owner,epoch);});
+   sampleViewport(writer,boundary,options,prior,[&]{return running(owner,epoch);});
    wait=cadence.next(now);
   }
  }
@@ -206,7 +223,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   std::unique_ptr<external::presentation::Tactical> lastPrepared;
   DisplayHealth health;
 
-  uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0;
+  uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0,gapSince=0;
   bool published=false;
   Cadence cadence;
   DWORD wait=100;
@@ -215,18 +232,28 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    if(owner!=lastOwner||epoch!=lastEpoch){
     writer.disconnect();published=false;
     sampler.reset();reads.clear();lastPrepared.reset();
-    lastOwner=owner;lastEpoch=epoch;health={};
+    lastOwner=owner;lastEpoch=epoch;health={};gapSince=0;
    }
    Key boundary{};Options options;
    const uint32_t profile=owner&&writer.wanted(owner,now)?writer.displayLaneDemand():0;
    const auto current=[&]{return running(owner,epoch);};
    const bool boundaryReady=profile&&writer.observedBoundary(boundary,now);
    const bool optionsReady=boundaryReady&&writer.displayOptions(options);
+   const auto observeGap=[&](uint32_t at){
+    if(gapSince)health.maxGapMs=std::max(health.maxGapMs,uint32_t(at-gapSince));
+   };
    const auto blocked=[&](DisplayStage stage){
     health.stage=stage;health.updated=GetTickCount();++health.blocked;health.profile=profile;
-    if(health.firstAttempt)health.maxGapMs=std::max(health.maxGapMs,uint32_t(health.updated-(health.lastSuccess?health.lastSuccess:health.firstAttempt)));
+    observeGap(health.updated);
     writer.reportDisplayHealth(health);
    };
+   if(!profile){
+    gapSince=0;
+    if(health.stage!=DisplayStage::Idle){
+     health.stage=DisplayStage::Idle;health.updated=now;health.profile=0;health.consecutive=0;
+     writer.reportDisplayHealth(health);
+    }
+   }else if(!gapSince||health.profile!=profile)gapSince=now;
    if(!profile||!boundaryReady||!optionsReady||!current()){
     if(profile)blocked(!boundaryReady?DisplayStage::Boundary:!optionsReady?DisplayStage::Options:DisplayStage::Cancelled);
     wait=100;
@@ -237,10 +264,10 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     continue;
    }
    idleAt=now;
-   if(writer.viewportHidden(boundary)){blocked(DisplayStage::Hidden);wait=100;continue;}
+   if(writer.viewportHidden(boundary)){gapSince=0;blocked(DisplayStage::Hidden);wait=100;continue;}
    if(!capture)capture=std::make_unique<DisplayCapture>();
    if(!sampledWorld.sameWorld(boundary)){
-    sampledWorld=boundary;sampler.reset();reads.clear();lastPrepared.reset();published=false;health={};health.match=boundary.match;
+    sampledWorld=boundary;sampler.reset();reads.clear();lastPrepared.reset();published=false;health={};health.match=boundary.match;gapSince=now;
    }
    if(TacticalOnly&&(profile&HostVisualBase)&&!(options.features&Options::ViewportReady)){blocked(DisplayStage::ViewportPending);wait=16;continue;}
    if(!(published&&options==publishedOptions&&capture->reusable(boundary,profile,now))){
@@ -319,7 +346,8 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     }
     health.publishMs=GetTickCount()-publishAt;
     const auto finishedAt=GetTickCount();
-    health.maxGapMs=std::max(health.maxGapMs,uint32_t(finishedAt-(health.lastSuccess?health.lastSuccess:health.firstAttempt)));
+    observeGap(finishedAt);
+    if(published)gapSince=finishedAt;
     using CaptureStatus=DisplayCapture::Status;
     const auto reason=published?DisplayStage::Ready:frame?DisplayStage::Transport:
      capture->status==CaptureStatus::Cancelled?DisplayStage::Cancelled:
@@ -333,6 +361,10 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      if(needModel&&sampler)sampler->discardDisplayCandidate();
      writer.clearDisplayCapture();
     }
+   }else if(health.stage!=DisplayStage::Ready){
+    // A still-reusable publication can immediately satisfy returning demand.
+    health.stage=DisplayStage::Ready;health.updated=now;health.profile=profile;
+    gapSince=now;writer.reportDisplayHealth(health);
    }
    wait=cadence.next(now);
   }

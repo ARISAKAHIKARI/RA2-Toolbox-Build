@@ -7,6 +7,7 @@ from mo_orders_bridge_test import source as mo_source
 
 def source():
     text=mo_source().split('int main(){',1)[0]
+    text=text.replace('static bool runtimeDirectActions=true;', 'static bool runtimeDirectActions=false;')
     text=text.replace('#include "constructor_adapter.h"', '#include "constructor_adapter.h"\n#include "air_path_policy.h"\n#include "air_path_events.h"')
     text=text.replace('static bool validateMoSubmission(const intent::EventOrder&,bool=true);','static bool validateMoSubmission(const intent::EventOrder&,bool=true);\nstatic bool validateDirectAirSubmission(const intent::EventOrder&);\nstatic bool validateBombBoardSubmission(const intent::EventOrder&,bool=true);\nstatic void(*beforeSubmit)()=nullptr;')
     text=text.replace('static int kind(uint32_t p){return worldObjects.contains(p)?1:0;}', 'static std::map<uint32_t,int> kinds;static int kind(uint32_t p){return kinds.count(p)?kinds[p]:1;}')
@@ -57,7 +58,6 @@ static uint32_t incomingVehicle(uint32_t p){return get<uint32_t>(p+0x5A4);}
 static int fixtureAutoPendingSeats(uint32_t target,uint32_t ignore){int n=0;for(int i=0;i<loadLedger.count;++i){auto&r=loadLedger.records[i];if(r.id!=ignore&&r.vehicle==target&&incomingVehicle(r.object)!=target)n+=r.slots;}return n;}
 static bool loadQueryFailed=false;static std::set<uint32_t> illegal;
 static bool canEnter(uint32_t,uint32_t target){return !illegal.count(target);}
-static bool runtimeDirectActions=false;
 #include "object_index.h"
 #define ASSIST_FIXTURE_ROSTER_READER
 #include "tactical_frame_read.h"
@@ -158,6 +158,7 @@ int main(){
  check(events.size()==1&&posted==0&&!directAirPending());
  // Null, unmapped and freed selections must be rejected without raw pointer dereferences.
  airBegin();selected[0]=0;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
+ check(sh->airEventReport.status==airevents::Invalid&&sh->airEventReport.rejected==uint32_t(airevents::InputFailure::Actor));
  airBegin();selected[0]=0xFFFFFFF0u;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
  airBegin();check(airMessage(WM_LBUTTONDOWN));check(airMessage(WM_LBUTTONUP));
  held['Z']=false;check(airMessage(WM_KEYUP,'Z'));failAt=actors[0];airStep();

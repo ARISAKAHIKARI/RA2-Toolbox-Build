@@ -1,6 +1,7 @@
 #define WORLD_FRAME_PLATFORM_FIXTURE
 #define WORLD_FRAME_FIXTURE_ONLY
 #include "world_frame_core.cpp"
+#include "../../external_reader/source/shared_reader.h"
 namespace authority {
 using namespace fixture;
 void run(){
@@ -137,14 +138,29 @@ void run(){
  CHECK(client->acquireDisplay(7,worldframe::Resources)==visual&&client->accepts(visual));
  CHECK(!client->acquire(7)&&!client->accepts(third));
  client->subscribe(2,worldframe::Resources);
+ external::presentation::Options viewportOptions{};
+ client->configureDisplay(viewportOptions);
+ const auto priorOptions=viewportOptions;
+ viewportOptions.children.match=newer.match;viewportOptions.children.house=newer.house;
+ viewportOptions.children.revision=1;viewportOptions.children.count=1;
+ viewportOptions.children.selected[0]={33,0xA0000};
+ CHECK(viewportOptions==priorOptions); // tactical graph reuse does not depend on this group
+ client->configureDisplay(viewportOptions);
  worldframe::ViewportFrame viewport;viewport.world=newer;viewport.world.frame+=3;viewport.view.cameraX=111;
  currentPid=GamePid;control.observe(newer);
  worldframe::Server viewportWriter(worldframe::Server::Role::ViewportPublicationOnly);
  CHECK(viewportWriter.wanted(HostPid,fixture::clock));
+ external::presentation::Options received{};
+ CHECK(viewportWriter.displayOptions(received)&&received.children.same(viewportOptions.children));
+ CHECK(received.children.selected[0].id==33&&received.children.selected[0].pointer==0xA0000);
+ viewport.children.match=newer.match;viewport.children.house=newer.house;viewport.children.revision=1;
+ viewport.children.frame=viewport.world.frame;viewport.children.memberCount=viewport.children.count=1;
+ viewport.children.members[0]=33;viewport.children.units[0].id=33;
  CHECK(viewportWriter.publishViewport(viewport));
  auto backward=viewport;--backward.world.frame;CHECK(!viewportWriter.publishViewport(backward));
  currentPid=HostPid;worldframe::ViewportFrame viewportCopy;
  CHECK(client->acquireViewport(7,viewportCopy)&&viewportCopy.view.cameraX==111);
+ CHECK(viewportCopy.children.valid(viewportOptions.children)&&viewportCopy.children.units[0].id==33);
  currentPid=GamePid;const LONG initialSlot=channel()->displayActive;
  for(int i=1;i<=6;++i){
   fillPages(display,2,3,1,newer.generationLow);
@@ -222,22 +238,47 @@ void run(){
   namespace trace=external::readfallback;
   Memory memory;gameMemory=&memory;memory.partialPages.insert(0x12000);
   external::ProcessReader reader;CHECK(reader.open(GamePid));
+  trace::CallSites sites;reader.readFallback.callSites=&sites;
+  external::SharedReadView view{&reader};
   uint32_t field=0;
   const auto before=reader.totalRemoteCalls;
+  unsigned untaggedLine=0;
   {
+   trace::EventScope tick(reader.readFallback,trace::Event::ControlTick);
+   untaggedLine=__LINE__+1;
+   CHECK(view.fresh(0x12000,&field,sizeof field));
    trace::Scope display(reader.readFallback,trace::Site::RenderHandoff);
    CHECK(reader.readFresh(0x12000,&field,sizeof field));
    {trace::Scope minimap(reader.readFallback,trace::Site::Minimap);
+    trace::EventScope notification(reader.readFallback,trace::Event::RuntimeNotify);
+    reader.prefetch({0x14000,0x15000},4);
     CHECK(reader.read(0x12000,&field,sizeof field));}
    memory.denied.emplace_back(0x12000,sizeof field);
    CHECK(!reader.readLive(0x12000,&field,sizeof field));
   }
-  CHECK(reader.readFallback.site==trace::Site::Unattributed&&reader.totalRemoteCalls-before==4);
+  CHECK(reader.readFallback.site==trace::Site::Unattributed&&reader.readFallback.event==trace::Event::Other&&reader.totalRemoteCalls-before==6);
+  CHECK(!reader.readFresh(0,&field,sizeof field)&&reader.totalRemoteCalls-before==6);
   const auto line=trace::summarize(reader.readFallback.totals,{});
   CHECK(line.find(L"render-handoff/no-world-scope=1/4/0")!=std::wstring::npos);
   CHECK(line.find(L"minimap/page-cache-fallback=1/4/0")!=std::wstring::npos);
+  CHECK(line.find(L"minimap/page-fill=1/4096/1")!=std::wstring::npos);
+  CHECK(line.find(L"minimap/prefetch=1/8192/0")!=std::wstring::npos);
   CHECK(line.find(L"render-handoff/explicit-live=1/4/1")!=std::wstring::npos);
   CHECK(trace::summarize(reader.readFallback.totals,reader.readFallback.totals).empty());
+  const auto breakdown=sites.summarize();
+  CHECK(breakdown.find(L"calls=6 unattributedCalls=1 listedCalls=6 otherCalls=0 overflow=0/0/0")!=std::wstring::npos);
+  CHECK(breakdown.find(L"control-tick/unattributed/no-world-scope/world_frame_authority.cpp:"+
+   std::to_wstring(untaggedLine)+L"=1/4/0")!=std::wstring::npos);
+  CHECK(breakdown.find(L"runtime-notify/minimap/page-fill/")!=std::wstring::npos);
+  CHECK(breakdown.find(L"control-tick/render-handoff/explicit-live/")!=std::wstring::npos);
+  sites.reset();CHECK(sites.summarize().empty());
+  // Force a full probe chain. Overflow must still appear in the window
+  // counts, and neither absolute build paths nor pointer values are reported.
+  for(unsigned i=0;i<10;++i)sites.record({"/build/private/test.cpp",1+128*i},trace::Site::Unattributed,
+   trace::Cause::NoWorldScope,trace::Event::Other,4,false);
+  const auto full=sites.summarize();
+  CHECK(full.find(L"calls=10 unattributedCalls=10 listedCalls=8 otherCalls=0 overflow=2/8/2")!=std::wstring::npos);
+  CHECK(full.find(L"/build/private/")==std::wstring::npos&&full.find(L"/test.cpp:")!=std::wstring::npos);
   gameMemory=nullptr;
  }
  std::puts("PASS fallbacks: display slot reasons, actual remote call attribution, nested scopes and window deltas");

@@ -61,6 +61,7 @@ static void occlude(Graphics&g){
 }
 static void navigate(int slot){
  if(slot<0||slot>=3||!enabled||!foregroundGame()||snap.chat||(!extra.watchEnabled&&!extra.watchSecondary)||!battlefield()||!shared||!commandFresh(GetTickCount()))return;
+ readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::WatchNavigate);
  external::radar::FrameScope source(externalReader,watchhost::epoch,{},worldframe::Resources|worldframe::HostVisualPassengers);
  if(!source)return;
  auto sampled=[](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);};

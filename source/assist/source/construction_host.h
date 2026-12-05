@@ -74,7 +74,10 @@ static std::wstring nameOf(int index){int slot=typeSlot(index);return slot>=0?st
 // uses the Host command mailbox for production.
 static void result(int,int,uint32_t,uint32_t){}
 static void collectChoices(){
- if(choicesMatch!=commandMatch()||choicesHouse!=house||choicesTab!=activeTab){choices.clear();choicesTab=-1;choiceRevision=0;}
+ if(choicesMatch!=commandMatch()||choicesHouse!=house||choicesTab!=activeTab){
+  choices.clear();choiceRevision=0;
+  choicesMatch=commandMatch();choicesHouse=house;choicesTab=activeTab;
+ }
  choicesIncomplete=true;
  if(!shared||activeTab<0||activeTab>3)return;
  const long seq=shared->reserveChoicesSeq;if(!seq||(seq&1))return;
@@ -103,23 +106,34 @@ static assist::panelplacement::Rect occupiedRect(){
  return {paintedLayout.left(),paintedLayout.top(),paintedLayout.width(),paintedLayout.height()};
 }
 static bool usable();
-static bool displayReady(){return extra.constructionQueue&&enabled&&foregroundGame()&&constructionDisplayVisible();}
+static overlaydisplay::State reservationDisplay(worldframe::ViewportFrame* published=nullptr){
+ if(!extra.constructionQueue||!enabled||!foregroundGame()||snap.chat)return overlaydisplay::State::Hidden;
+ const auto match=commandMatch();
+ worldframe::ViewportFrame frame{};
+ if(!match||!externalReader.displayViewport(match,frame)||!frame.display.readable)return overlaydisplay::State::Hold;
+ if(!frame.display.visible())return overlaydisplay::State::Hidden;
+ if(!frame.view.valid()||frame.view.house!=house||!nativeviewhost::stable(shared,frame.view.transform))
+  return overlaydisplay::State::Hold;
+ if(published)*published=frame;
+ return overlaydisplay::State::Ready;
+}
+static bool displayReady(){return reservationDisplay()==overlaydisplay::State::Ready;}
 static void refreshChoices(){
  collectChoices();layout.content(activeTab>=0&&activeTab<4?int(books[activeTab].items.size()):0,int(choices.size()));
  int maximum=std::max(0,(int(choices.size())+1)/2-layout.rows)*2;scroll=std::clamp(scroll,0,maximum);
 }
-static bool usable(){return extra.constructionQueue&&enabled&&foregroundGame()&&snap.renderStatus==1&&!snap.chat&&commandFresh(GetTickCount())&&constructionDisplayFresh();}
+static bool usable(){return displayReady()&&commandFresh(GetTickCount());}
 static bool sendEdit(construction::Edit edit){
  if(!usable()||!shared||shared->reserveEditRequest!=shared->reserveEditAck)return false;
  edit.match=commandMatch();edit.house=house;edit.tick=GetTickCount();edit.revision=queueRevision;
  shared->reserveEdit=edit;MemoryBarrier();InterlockedIncrement((volatile LONG*)&shared->reserveEditRequest);wakeGame();return true;
 }
-static void reserveChoice(Choice c,bool=false,bool=false){
- if(!usable()||activeTab<0||activeTab>3||c.tab!=activeTab)return;
- construction::Edit e{};e.operation=1;e.tab=c.tab;e.index=c.index;e.parent=current[c.tab];e.parentID=currentID[c.tab];
+static void reserveChoice(Choice c,uint32_t parent,uint32_t parentId){
+ if(choicesIncomplete||!usable()||activeTab<0||activeTab>3||c.tab!=activeTab||
+    parent!=current[activeTab]||parentId!=currentID[activeTab])return;
+ construction::Edit e{};e.operation=1;e.tab=c.tab;e.index=c.index;e.parent=parent;e.parentID=parentId;
  if(!sendEdit(e))notify(L"预定请求尚未确认，请稍后重试。");
 }
-static void reserve(int item){if(item>=0&&item<int(choices.size()))reserveChoice(choices[item]);}
 static bool badgeObservation(construction::BadgeView&view){
  if(!shared)return false;const long seq=shared->reserveBadgesSeq;if(!seq||(seq&1))return false;
  MemoryBarrier();view=shared->reserveBadges;MemoryBarrier();
@@ -161,7 +175,7 @@ static std::vector<construction::NativeBadge> nativeBadges(){
 }
 static external::ReadSession paintReader;static external::cameraassets::Context<external::ReadSession> paintAssets(paintReader);
 static bool loadPanelAsset(const char*n,std::vector<uint8_t>&b){return paintAssets.cameo(n,b);}
-struct PaintRequest {uint32_t pid,match,tick,house;int activeTab,scroll,hoverChoice,hoverQueue,width,height;construction::Layout layout;construction::Book book;std::vector<Choice> choices;std::map<int,assist::Type> types;std::map<int,uint32_t> pointers;LOGFONTW font{};std::vector<uint8_t> visual,input;};
+struct PaintRequest {uint32_t pid,match,tick,house,parent,parentId;int activeTab,scroll,hoverChoice,hoverQueue,width,height;construction::Layout layout;construction::Book book;std::vector<Choice> choices;std::map<int,assist::Type> types;std::map<int,uint32_t> pointers;LOGFONTW font{};std::vector<uint8_t> visual,input;};
 struct Painted {PaintRequest request;std::vector<uint32_t> pixels;bool incomplete=false;};
 struct PanelPainter {
  const PaintRequest&request;construction::Layout layout;external::ReadSession&externalReader;external::cameraassets::Context<external::ReadSession>&assets;bool&incomplete;
@@ -199,8 +213,6 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
  // This worker paints only immutable Host-selected choices, names and icon
  // assets. It never authorizes production. A missing WorldFrame must not
  // block painting newly available technology or a changed reservation FIFO.
- uint32_t observedHouse=0;
- if(!paintReader.readLive(0xA83D4C,&observedHouse,4)||observedHouse!=request.house)return {};
  int width=request.width,height=request.height;if(width<1||height<1||uint64_t(width)*height>4*1024*1024)return {};
  auto out=std::make_shared<Painted>();out->request=request;out->pixels.resize(size_t(width)*height);
  BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
@@ -247,9 +259,7 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
    if(!numbers.empty()){RECT badge=painter.rect(x,y+30,x+60,y+48);HBRUSH tag=CreateSolidBrush(RGB(77,88,55));FillRect(dc,&badge,tag);DeleteObject(tag);SetTextColor(dc,RGB(228,238,185));DrawTextW(dc,numbers.c_str(),-1,&badge,DT_CENTER|DT_VCENTER|DT_SINGLELINE);}
   }SelectObject(dc,previous);const bool ready=GdiFlush()!=FALSE;
  if(ready)memcpy(out->pixels.data(),bits,out->pixels.size()*4);SelectObject(dc,old);DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);
- uint32_t finishedHouse=0;
- return ready&&paintReader.readLive(0xA83D4C,&finishedHouse,4)&&finishedHouse==request.house?
-  out:std::shared_ptr<const Painted>{};
+ return ready?out:std::shared_ptr<const Painted>{};
 });
 // A complete frame and its matching geometry are promoted together. Pending
 // worker results never clear the visible HWND, and no active hit test can use
@@ -263,7 +273,7 @@ static void resetPaint(){
  paintedFrame.reset();requestedPaint.reset();requestedAt=paintRetryAt=0;paintReady=false;panelBuffer.clear();panelSpare.clear();
 }
 static PaintRequest capturePaint(){
- PaintRequest request{pid,commandMatch(),GetTickCount(),house,activeTab,scroll,hoverChoice,hoverQueue,layout.width(),layout.height(),layout,books[activeTab],choices,{},{},{},{},{}};
+ PaintRequest request{pid,commandMatch(),GetTickCount(),house,current[activeTab],currentID[activeTab],activeTab,scroll,hoverChoice,hoverQueue,layout.width(),layout.height(),layout,books[activeTab],choices,{},{},{},{},{}};
  GetObjectW(panelFont?panelFont:font,sizeof request.font,&request.font);
  auto add=[&](int index){int slot=typeSlot(index);if(slot>=0){
   const auto choice=std::find_if(choices.begin(),choices.end(),[&](const Choice&c){return c.index==index;});
@@ -274,7 +284,7 @@ static PaintRequest capturePaint(){
  auto bytes=[&](const void*at,size_t n){const auto*b=static_cast<const uint8_t*>(at);request.input.insert(request.input.end(),b,b+n);};
  auto value=[&](const auto&v){bytes(&v,sizeof v);};
  for(int n:{request.activeTab,request.scroll,request.width,request.height,layout.gameWidth,layout.gameHeight,layout.clientWidth,layout.clientHeight,layout.scalePercent,layout.rows,layout.queueCount,layout.choiceCount})value(n);
- value(layout.zoom);value(request.book.stage);value(request.book.items.size());for(int n:request.book.items)value(n);
+ value(layout.zoom);value(request.parent);value(request.parentId);value(request.book.stage);value(request.book.items.size());for(int n:request.book.items)value(n);
  value(request.choices.size());for(const auto&c:request.choices){value(c.slot);value(c.index);value(c.tab);value(c.type);value(c.future);}
  for(const auto&item:request.types){value(item.first);const auto&t=item.second;bytes(t.id,sizeof t.id);bytes(t.name,sizeof t.name);value(t.kind);value(t.index);value(t.naval);value(request.pointers.at(item.first));}
  request.visual=request.input;auto visual=[&](const void*at,size_t n){const auto*b=static_cast<const uint8_t*>(at);request.visual.insert(request.visual.end(),b,b+n);};
@@ -282,7 +292,7 @@ static PaintRequest capturePaint(){
  return request;
 }
 static void requestPaint(){
- if(!geometryReady||!window||activeTab<0||activeTab>3||!constructionDisplayFresh())return;
+ if(!geometryReady||!window||activeTab<0||activeTab>3||!displayReady())return;
  if((paintedFrame&&!samePaintWorld(paintedFrame->request))||(requestedPaint&&!samePaintWorld(*requestedPaint))){resetPaint();ShowWindow(window,SW_HIDE);}
  if(choicesTab!=activeTab||choicesMatch!=commandMatch()||choicesHouse!=house)return;
  // Read-only panel composition can proceed from the already verified Host
@@ -299,13 +309,13 @@ static void requestPaint(){
  requestedAt=request->tick;requestedPaint=request;paintWorker.submit(*request);
 }
 static bool panelInputReady(){
- RECT client{};return panelObservationReady&&constructionDisplayFresh()&&paintReady&&paintedFrame&&requestedPaint&&choicesTab==activeTab&&
+ RECT client{};return panelObservationReady&&displayReady()&&paintReady&&paintedFrame&&requestedPaint&&choicesTab==activeTab&&
   paintedFrame->request.activeTab==activeTab&&requestedPaint->activeTab==activeTab&&samePaintWorld(paintedFrame->request)&&
   paintedFrame->request.input==requestedPaint->input&&GetClientRect(window,&client)&&
   client.right-client.left==paintedFrame->request.width&&client.bottom-client.top==paintedFrame->request.height;
 }
 static void pumpPaint(){
- if(!geometryReady||!window||!requestedPaint||!constructionDisplayFresh())return;
+ if(!geometryReady||!window||!requestedPaint||!displayReady())return;
  if(paintRetryAt&&int32_t(GetTickCount()-paintRetryAt)>=0){paintRetryAt=0;InvalidateRect(window,nullptr,FALSE);}
  auto completed=paintWorker.get();
  if(!completed||completed==paintedFrame||completed->request.activeTab!=activeTab||!samePaintWorld(completed->request)||completed->request.input!=requestedPaint->input||
@@ -346,7 +356,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
       client.bottom-client.top!=paintedFrame->request.height)return 0;
    const auto&shown=paintedFrame->request;
    const int n=paintedLayout.choiceAt(x,y,shown.scroll,int(shown.choices.size()));
-   if(n>=0&&n<int(shown.choices.size()))reserveChoice(shown.choices[n]);
+   if(n>=0&&n<int(shown.choices.size()))reserveChoice(shown.choices[n],shown.parent,shown.parentId);
    return 0;
   }
   if(!panelInputReady())return 0;
@@ -360,7 +370,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
  return DefWindowProcW(w,msg,wp,lp);
 }
 static void service(){
- if(extra.constructionQueue&&geometryReady&&!constructionDisplayFresh())suspendPanelObservation(L"display-not-ready");
+ if(extra.constructionQueue&&geometryReady&&!displayReady())suspendPanelObservation(L"display-not-ready");
  pumpPaint();
  // Observe every service tick, before the slower catalogue refresh. Native
  // unavailable tabs may ignore the key, but the reservation tab still follows.
@@ -386,8 +396,10 @@ static void service(){
  static uint32_t editAck=0;static const void*editMapping=nullptr;
  if(editMapping!=shared){editMapping=shared;editAck=shared->reserveEditAck;}
  if(editAck!=shared->reserveEditAck){editAck=shared->reserveEditAck;if(shared->reserveEditResult>0)requestReservationSound();else notify(L"预定请求已拒绝，队列未改变。");refreshed=0;}
- if(!displayReady()){hide();return;}
- if(!constructionDisplayFresh()||snap.renderStatus!=1){suspendPanelObservation(L"display-or-render-not-ready");return;}
+ worldframe::ViewportFrame viewport{};
+ const auto display=reservationDisplay(&viewport);
+ if(display==overlaydisplay::State::Hidden){hide();return;}
+ if(display!=overlaydisplay::State::Ready){suspendPanelObservation(L"viewport-unavailable");return;}
  if(refreshed&&uint32_t(now-refreshed)<(choicesIncomplete?32u:100u))return;refreshed=now;
  // A hidden overlay closes only the Host presentation; Runtime owns the FIFO.
  if(!overlayvisibility::visible()){hide();return;}
@@ -396,9 +408,9 @@ static void service(){
  activeTab=observedTab;
  bool context=current[0]||current[1];for(const auto&b:books)context=context||!b.items.empty();
  if(!context&&activeTab>=2){construction::NativeObservation latest{};if(!nativeObservation(latest)){suspendPanelObservation(L"sidebar-count-unavailable");return;}context=latest.tabs[activeTab].count>0;}
- if(!context){if(!buildingsReady){suspendPanelObservation(L"factory-observation-unavailable");return;}hide();return;}
+ if(!context){hide();return;}
 
- RECT client{};POINT origin{};const int width=snap.width,height=snap.height;
+ RECT client{};POINT origin{};const int width=viewport.view.screenW,height=viewport.view.screenH;
  if(!GetClientRect(game,&client)||!ClientToScreen(game,&origin)||!layout.set(width,height,int(client.right-client.left),int(client.bottom-client.top),constructionScalePercent)){suspendPanelObservation(L"geometry-unavailable");return;}
  refreshChoices(); // Keep the panel while the last reserved product is still in production.
  static int oldW=0,oldH=0,oldCW=0,oldCH=0,oldScale=0;
@@ -408,9 +420,7 @@ static void service(){
  int desired=std::max(8,layout.y(13));if(!panelFont||fontHeight!=desired){HFONT next=CreateFontW(-desired,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");if(next){if(panelFont)DeleteObject(panelFont);panelFont=next;fontHeight=desired;}}
  if(!window){WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpfnWndProc=proc;cls.lpszClassName=L"RA2ConstructionReserve110";cls.hCursor=LoadCursorW(nullptr,IDC_HAND);RegisterClassW(&cls);window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST|WS_EX_LAYERED,cls.lpszClassName,L"建筑预定",WS_POPUP,0,0,layout.width(),layout.height(),nullptr,nullptr,cls.hInstance,nullptr);if(window)SetLayeredWindowAttributes(window,0,construction::PanelOpacity,LWA_ALPHA);}
  if(window){
-  // A valid geometry does not prove that the new choice catalogue exists.
-  // Keep the previous painted buffer, but do not authorize clicks on it.
-  if(choicesIncomplete||choicesTab!=activeTab||choicesMatch!=commandMatch()||choicesHouse!=house){suspendPanelObservation(L"catalogue-incomplete");return;}
+  // Tabs and queued entries use the current FIFO even while prediction is pending.
   geometryReady=panelObservationReady=true;panelObservedAt=now;requestPaint();pumpPaint();resizePanel();
  }
 }

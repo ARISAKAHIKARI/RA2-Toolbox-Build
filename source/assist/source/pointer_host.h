@@ -81,11 +81,13 @@ static void servicePointer(std::optional<external::display::State>* display=null
   // the last committed selection remains authoritative until its own successor
   // is acknowledged. A newer click may be Move rather than a selection.
   if(pointerinput::childSelectionOperation(box.intent.operation)&&!childOrderReceipt){
-   critical(L"child-selection op="+std::to_wstring(box.intent.operation)+L" result="+std::to_wstring(box.result)+L" accepted="+std::to_wstring(box.accepted)+L" prior="+std::to_wstring(childdisplay::selected.size())+L" x="+std::to_wstring(box.intent.x)+L" y="+std::to_wstring(box.intent.y));
+   critical(L"child-selection op="+std::to_wstring(box.intent.operation)+L" result="+std::to_wstring(box.result)+L" accepted="+std::to_wstring(box.accepted)+L" prior="+std::to_wstring(childdisplay::selected.size())+L" nativeSources="+std::to_wstring(box.intent.count)+
+    L" reject="+childcontrol::inputRejectName(box.result<0?box.sourceTokens[0]:0)+L" x="+std::to_wstring(box.intent.x)+L" y="+std::to_wstring(box.intent.y));
    if(box.result>0&&enabled&&extra.childControlExperiment&&box.intent.match==commandMatch()){
    childdisplay::capture(box);if(box.intent.operation!=pointerinput::ChildType){childTPending=childTFirst=false;}
   }}
-  if(childOrderReceipt){critical(L"child-order frame="+std::to_wstring(box.intent.frame)+L" result="+std::to_wstring(box.result)+L" accepted="+std::to_wstring(box.accepted)+L" cell="+std::to_wstring(box.resolvedCell)+L" target="+std::to_wstring(box.resolvedTarget));if(box.result>0&&box.intent.match==commandMatch()&&box.intent.inputSerial==box.cancelSerial)childdisplay::order(box,incoming.frame);notify(box.result>0?L"已登记 "+std::to_wstring(box.accepted)+L" 个子单位的任务，等待原生事件执行。":L"子单位命令未登记，请重新指定对象。");}
+  if(childOrderReceipt){critical(L"child-order frame="+std::to_wstring(box.intent.frame)+L" result="+std::to_wstring(box.result)+L" accepted="+std::to_wstring(box.accepted)+L" cell="+std::to_wstring(box.resolvedCell)+L" target="+std::to_wstring(box.resolvedTarget)+
+    L" reject="+childcontrol::inputRejectName(box.result<0?box.sourceTokens[0]:0));if(box.result>0&&box.intent.match==commandMatch()&&box.intent.inputSerial==box.cancelSerial)childdisplay::order(box,incoming.frame);notify(box.result>0?L"已登记 "+std::to_wstring(box.accepted)+L" 个子单位的任务，等待原生事件执行。":L"子单位命令未登记，请重新指定对象。");}
   if(pointerMatches.active()){
    pointerMatches.accepted+=std::max(0,box.accepted);pointerMatches.rejected+=std::max(0,box.rejected);
    if(box.result==-7){pointerMatches.clear();notify(L"匹配组合已失效，未提交的操作已取消。");}

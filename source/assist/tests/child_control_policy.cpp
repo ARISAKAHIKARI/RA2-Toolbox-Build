@@ -47,8 +47,7 @@ int main(){
   assert(retry.observe(v,10)==Decision::Submit);retry.submitted();
   v.pending=true;
   for(int f=11;f<=14;++f){
-   assert(retry.observe(v,f)==Decision::Submit&&!retry.everMatched);
-   retry.submitted();
+   assert(retry.observe(v,f)==Decision::Wait&&!retry.everMatched);
    assert(retry.observe(v,f)==Decision::Wait);
   }
   v.pending=false;v.matching=true;
@@ -105,8 +104,21 @@ int main(){
   assert(independent.begin(a,Intent::Move,1001,0,40));
   assert(independent.observe(v,40)==Decision::Submit&&!independent.everMatched);
   independent.submitted();
-  assert(independent.observe(v,41)==Decision::Submit&&!independent.everMatched);independent.submitted();
-  assert(independent.observe(v,42)==Decision::Submit);
+  for(int f=41;f<41+Lease::PendingFrames;++f)
+   assert(independent.observe(v,f)==Decision::Wait&&!independent.everMatched);
+  assert(independent.observe(v,41+Lease::PendingFrames)==Decision::Submit);
+ }
+ // An Attack that begins during pursuit gets time to execute against the
+ // same target, even while the range hint still points to the pursuit cell.
+ {
+  Lease chase;Observation v=o;v.pursuitCell=1001;
+  assert(chase.begin(a,Intent::Attack,42,0x1234,150));
+  assert(chase.observe(v,150)==Decision::Submit);chase.submitted();
+  v.executingAttack=true;
+  assert(chase.observe(v,151)==Decision::Wait&&chase.pursuitCell==1001);
+  assert(chase.observe(v,152)==Decision::Wait&&chase.sends==1);
+  v.pursuitCell=0;
+  assert(chase.observe(v,153)==Decision::Wait&&chase.pursuitCell==0&&chase.target==42);
  }
  Lease l;
  assert(l.begin(a,Intent::Move,1001,0,90,true));

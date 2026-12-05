@@ -13,6 +13,7 @@ extern "C" int GuardedWaypointAction(unsigned,unsigned,unsigned,int,int,unsigned
 static uint32_t epoch=0,house=0,started=0,button=0,accepted=0;
 static uint32_t lastProgress=0,releasedAt=0;
 static bool down=false,submitting=false,committing=false;static NativePlanningInput planning;
+using InputFailure=airevents::InputFailure;
 // Prefer the actual native editor. A local gesture is a fallback only when
 // the original planning key did not open it.
 static unsigned localKey=0;static bool localReleased=false,localReady=false;
@@ -38,8 +39,9 @@ static void report(int status,unsigned rejected=0){
  if(!sh)return;InterlockedIncrement(&sh->airEventSeq);MemoryBarrier();
  sh->airEventReport={match,status,pointCount,accepted,rejected};MemoryBarrier();InterlockedIncrement(&sh->airEventSeq);notifyHost();
 }
-static void reset(int status=airevents::Cancelled){
- if(count||down)report(accepted?airevents::Partial:status);
+static void reject(InputFailure reason){report(airevents::Invalid,uint32_t(reason));}
+static void reset(int status=airevents::Cancelled,InputFailure reason=InputFailure::None){
+ if(count||down)report(accepted?airevents::Partial:status,uint32_t(reason));
  if(preview.active||pointCount)publishPreview(true);preview={};previewAt=0;graphFailure=lastGraphFailure=0;
  down=submitting=false;count=pointCount=nodeAt=actorAt=button=accepted=0;lastProgress=releasedAt=graphProbeAt=0;localKey=0;localReleased=localReady=committing=false;loopStart=-1;connectAt=0;connecting=false;planning.reset();
 }
@@ -125,11 +127,22 @@ static bool validate(const intent::EventOrder&o){
   o.domain==vanilla::Domain::MegaMission&&o.appendWaypoint&&o.player==get<int>(lastHouse+0x30)&&uint32_t(o.a)==actors[actorAt].id&&
   o.tagA==0x34&&orders[nodeAt].matches(o.mission,uint32_t(o.b),o.tagB,uint32_t(o.c),o.tagC,uint32_t(o.d),o.nearestTag);
 }
+static unsigned selectedAircraftPointers(uint32_t(&pointers)[airevents::MaxActors]){
+ const Vec list=vec(0xA8ECB8);
+ if(list.count<=0||list.count>int(airevents::MaxActors)||
+    !readLiveWorld(list.items,pointers,size_t(list.count)*sizeof pointers[0]))return 0;
+ return unsigned(list.count);
+}
 static bool sameSelection(){
- Vec selected=vec(0xA8ECB8);if(selected.count!=int(count))return false;
- for(unsigned i=0;i<count;++i){if(!valid(actors[i]))return false;bool found=false;
-  for(int j=0;j<selected.count;++j)found|=item(selected,j)==actors[i].pointer;if(!found)return false;}
- return true;
+ uint32_t selected[airevents::MaxActors]{},captured[airevents::MaxActors]{};
+ if(selectedAircraftPointers(selected)!=count||!count)return false;
+ for(unsigned i=0;i<count;++i){
+  if(!valid(actors[i]))return false;
+  captured[i]=actors[i].pointer;
+ }
+ if(std::equal(selected,selected+count,captured))return true;
+ std::sort(selected,selected+count);std::sort(captured,captured+count);
+ return std::equal(selected,selected+count,captured);
 }
 static bool held(){
  uint8_t keys[256]{};for(unsigned k=0;k<256;++k)keys[k]=(GetKeyState(int(k))&0x8000)!=0;
@@ -144,22 +157,25 @@ static unsigned planningPrimary(unsigned pressed=0){
   (pressed?planning.nativeHeld(keys,binding):nativekeys::Bindings::matchesWithExtraModifiers(binding,keys)))return binding&255;
  return 0;
 }
-static bool capture(MSG*msg,unsigned independentKey=0){
- Vec selected=vec(0xA8ECB8);if(selected.count<=0||selected.count>int(airevents::MaxActors))return false;
- uint32_t ids[airevents::MaxActors]{};
- for(int i=0;i<selected.count;++i){uint32_t p=item(selected,i),id=0;
-  if(!aircraftState(p,id)||!manualVersions.trackable(id))return false;
-  ids[i]=id;
+static InputFailure capture(MSG*msg,unsigned independentKey){
+ uint32_t selected[airevents::MaxActors]{},ids[airevents::MaxActors]{};
+ const unsigned selectedCount=selectedAircraftPointers(selected);
+ if(!selectedCount)return InputFailure::Selection;
+ for(unsigned i=0;i<selectedCount;++i){
+  if(!aircraftState(selected[i],ids[i]))return InputFailure::Actor;
+  if(!manualVersions.trackable(ids[i]))return InputFailure::ManualToken;
  }
- uint8_t editor=0;if(!read(PlanningActive,&editor,1)||editor!=(independentKey?0:1)||!planning.capture(msg,true,PlanningActive))return false;
- if(!independentKey&&!planning.native){planning.reset();return false;}
- if(independentKey)planning.native=false; // no vanilla editor release to replay
+ uint8_t editor=0;
+ if(!read(PlanningActive,&editor,1)||editor!=(independentKey?0:1)||!planning.capture(msg,true,PlanningActive))
+  return InputFailure::Editor;
+ if(!independentKey&&!planning.native){planning.reset();return InputFailure::Key;}
+ if(independentKey)planning.native=false;
  localKey=independentKey;localReleased=localReady=false;graphProbeAt=0;
  epoch=match;house=lastHouse;started=lastProgress=sampleClock(sh);releasedAt=0;pointCount=nodeAt=actorAt=accepted=0;
- count=unsigned(selected.count);preview={};lastGraphFailure=0;
- int32_t xyz[3]{};if(readLiveWorld(item(selected,0)+0x9C,xyz,sizeof xyz)){preview.startX=xyz[0];preview.startY=xyz[1];preview.startZ=xyz[2];}
- for(unsigned i=0;i<count;++i){uint32_t p=item(selected,int(i));if(!localKey)cancelNative(p,false);actors[i]={p,ids[i],manualVersions.get(ids[i])};}
- return true;
+ count=selectedCount;preview={};lastGraphFailure=0;
+ int32_t xyz[3]{};if(readLiveWorld(selected[0]+0x9C,xyz,sizeof xyz)){preview.startX=xyz[0];preview.startY=xyz[1];preview.startZ=xyz[2];}
+ for(unsigned i=0;i<count;++i){const uint32_t p=selected[i];if(!localKey)cancelNative(p,false);actors[i]={p,ids[i],manualVersions.get(ids[i])};}
+ return InputFailure::None;
 }
 static void releaseLocal(DWORD now){
  if(localReleased)return;
@@ -208,9 +224,9 @@ static bool message(MSG*msg){
  if(pending()&&(!enabled()||!moOrdersContext(true)||epoch!=match||house!=lastHouse)){reset();return false;}
  if(down&&edge.up&&edge.button==button){
   down=false;int x=0,y=0,px=0,py=0,z=0;uint32_t hover=0;
-  if(!sameSelection()){reset(airevents::Invalid);return swallow();}
-  if(!moOrdersContext(true)){report(airevents::Invalid,count);return swallow();}
-  if(!formationPoint(msg,x,y,px,py,nullptr,&hover,&z)){report(airevents::Invalid,count);return swallow();}
+  if(!sameSelection()){reset(airevents::Invalid,InputFailure::Selection);return swallow();}
+  if(!moOrdersContext(true)){reject(InputFailure::Context);return swallow();}
+  if(!formationPoint(msg,x,y,px,py,nullptr,&hover,&z)){reject(InputFailure::Viewport);return swallow();}
   const uint32_t cell=uint32_t(y/256*1000+x/256);
   if(loopStart>=0){report(airevents::Recorded);return swallow();}
   // Closing a captured ground Move node takes precedence over another Move.
@@ -221,10 +237,10 @@ static bool message(MSG*msg){
    }
   }
   mopatrol::NodeOrder order;
-  if(!typedClick(cell,hover,order)){report(airevents::Invalid,count);return swallow();}
+  if(!typedClick(cell,hover,order)){reject(InputFailure::Action);return swallow();}
   if(pointCount&&orders[pointCount-1].matches(order.mission,order.target,order.targetTag,order.destination,order.destinationTag,order.nearest,order.nearestTag)){report(airevents::Recorded);return swallow();}
   // Retail 638CE0: a ground Attack is continual and may not have a successor.
-  if(pointCount&&orders[pointCount-1].mission==1&&orders[pointCount-1].targetTag==11){report(airevents::Invalid,count);return swallow();}
+  if(pointCount&&orders[pointCount-1].mission==1&&orders[pointCount-1].targetTag==11){reject(InputFailure::AttackTail);return swallow();}
   if(pointCount>=airevents::NativePoints){report(airevents::Full,count);return swallow();}
   targetPointers[pointCount]=hover;preview.points[pointCount]={x,y,z,order.mission==1?(order.targetTag==11?2:1):0};orders[pointCount++]=order;started=sampleClock(sh);publishPreview();report(airevents::Recorded);return swallow();
  }
@@ -234,7 +250,7 @@ static bool message(MSG*msg){
  if(!edge.down||(edge.button!=4&&edge.button!=6)||!enabled()||localReleased||!editing)return false;
  if(!moOrdersContext(true)||moOrdersPending()||formationView.active){
   // An already-owned gesture must not leak into vanilla on a busy frame.
-  if(count){report(airevents::Invalid,count);return swallow();}
+  if(count){reject(InputFailure::Context);return swallow();}
   return false;
  }
  int x=0,y=0,px=0,py=0;uint32_t hover=0;
@@ -242,8 +258,15 @@ static bool message(MSG*msg){
  // Unlike the patrol gesture, this used to leak the click to vanilla UI
  // whenever the world index missed the exact input frame. Capture the
  // physical selection now; defer indexed command admission until Runtime tick.
- uint8_t editor=0;if(!read(PlanningActive,&editor,1)||editor>1)return false;
- if(count?!sameSelection():!capture(msg,editor?0:planningPrimary())){report(airevents::Invalid);return count?swallow():false;}
+ if(count){
+  if(!sameSelection()){reject(InputFailure::Selection);return swallow();}
+ }else{
+  uint8_t editor=0;
+  if(!read(PlanningActive,&editor,1)||editor>1){reject(InputFailure::Editor);return false;}
+  const unsigned key=editor?0:planningPrimary();
+  if(!editor&&!key){reject(InputFailure::Key);return false;}
+  if(const auto failure=capture(msg,key);failure!=InputFailure::None){reject(failure);return false;}
+ }
  down=true;button=edge.button;return swallow();
 }
 static bool finishNativeRelease(uint32_t currentHouse){
@@ -296,7 +319,7 @@ static void tick(uint32_t currentHouse,int frame,DWORD now,bool indexed=true){
  // selection size; key-up and final commit still validate the whole cohort.
  while(nodeAt<pointCount&&outgoingRoom()>0){
   auto&a=actors[actorAt];const auto&order=orders[nodeAt];
-  if(!targetCurrent(nodeAt)){reset(airevents::Invalid);return;}
+  if(!targetCurrent(nodeAt)){reset(airevents::Invalid,InputFailure::Target);return;}
   bool sent=false;runtimeunwind::run([&]{submitting=true;sent=nativeMission(currentHouse,a.id,order.mission,order.target,order.destination,order.destinationTag,order.nearest,order.nearestTag,taskarbiter::Owner::Generic,nullptr,order.targetTag,OrderAuthority::Local,true);},[&]{submitting=false;});
   if(!sent){if(!valid(a)){reset();return;}break;}
   lastProgress=now;++accepted;if(!actorAt)inputFeedback(a.pointer,0,false); // once per clicked node, never on arrival

@@ -5,5 +5,16 @@ namespace external {
 // actual Runtime-produced immutable read set shared across every session.
 using ReadSession=ProcessReader;
 using SharedProcessReader=ReadSession; // compatibility for external consumers
-struct SharedReadView {static constexpr bool SealedWorldReads=true;ReadSession*reader;bool operator()(uint32_t p,void*out,size_t n)const{return reader->read(p,out,n);}bool fresh(uint32_t p,void*out,size_t n)const{return reader->readFresh(p,out,n);}bool live(uint32_t p,void*out,size_t n)const{return reader->readLive(p,out,n);}bool optional(uint32_t p,void*out,size_t n)const{return reader->readOptional(p,out,n);}template<class Work>bool isolatedVisual(Work work)const{return reader->isolatedVisual(work);}void retainWorldPages(const std::vector<uint32_t>&pages)const{reader->retainWorldPages(pages);}void prefetch(const std::vector<uint32_t>&addresses,size_t span)const{reader->prefetch(addresses,span);}};
+struct SharedReadView {
+ static constexpr bool SealedWorldReads=true;
+ using Location=readfallback::Location;
+ ReadSession*reader;
+ bool operator()(uint32_t p,void*out,size_t n,Location site=Location::current())const{return reader->read(p,out,n,site);}
+ bool fresh(uint32_t p,void*out,size_t n,Location site=Location::current())const{return reader->readFresh(p,out,n,site);}
+ bool live(uint32_t p,void*out,size_t n,Location site=Location::current())const{return reader->readLive(p,out,n,site);}
+ bool optional(uint32_t p,void*out,size_t n,Location site=Location::current())const{return reader->readOptional(p,out,n,site);}
+ template<class Work>bool isolatedVisual(Work work)const{return reader->isolatedVisual(work);}
+ void retainWorldPages(const std::vector<uint32_t>&pages)const{reader->retainWorldPages(pages);}
+ void prefetch(const std::vector<uint32_t>&addresses,size_t span,Location site=Location::current())const{reader->prefetch(addresses,span,site);}
+};
 }

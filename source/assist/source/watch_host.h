@@ -27,9 +27,18 @@ static external::ReadSession renderReader;
 static external::cameraassets::Context<external::ReadSession> renderAssets(renderReader);
 static watchscene::Renderer<external::ReadSession,decltype(renderAssets)> renderer(renderReader,renderAssets);
 static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared_ptr<const Result>{
- static watchpresentation::Metric queue,work,sampling,preparation,draws[3];static uint64_t reused=0,missing=0,unreadable=0,invalid=0;static std::array<uint64_t,decltype(renderer)::Timings::FailureCount> reasons{};static uint32_t firstMissing=0,lastMissing=0,reported=GetTickCount();
+ static watchpresentation::Metric queue,work,sampling,preparation,draws[3];static uint64_t reused=0,missing=0,unreadable=0,invalid=0;static std::array<uint64_t,decltype(renderer)::Timings::FailureCount> reasons{};static uint32_t firstMissing=0,lastMissing=0,reported=0;
+ static readtrace::Counts previousRemote{};
+ static uint64_t previousLive=0,previousSealedHits=0;
+ const auto liveCalls=[] {return renderReader.remoteBySource[unsigned(external::RemoteReadSource::ExplicitLive)].calls;};
+ const auto beginWindow=[&](uint32_t at){
+  reported=at;queue=work=sampling=preparation={};for(auto&d:draws)d={};
+  reused=missing=unreadable=invalid=0;reasons={};firstMissing=lastMissing=0;
+  previousRemote={renderReader.totalRemoteCalls,renderReader.totalRemoteRequestedBytes,renderReader.totalRemoteFailures};
+  previousLive=liveCalls();previousSealedHits=renderReader.totalSealedHits;
+ };
+ if(renderer.process!=r.pid||renderer.epoch!=r.match){renderer.reset();renderReader.close();renderer.process=r.pid;renderer.epoch=r.match;beginWindow(GetTickCount());}
  const double workAt=watchpresentation::now();queue.add(watchpresentation::queueDelay(GetTickCount(),r.tick));
- if(renderer.process!=r.pid||renderer.epoch!=r.match){renderer.reset();renderReader.close();renderer.process=r.pid;renderer.epoch=r.match;}
  if(!renderReader.open(r.pid))return {};renderReader.begin();
  worldframe::ViewportFrame viewport;
  if(!renderReader.displayViewport(r.match,viewport)||!viewport.display.visible())return {};
@@ -45,7 +54,14 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
   (unsigned long long)work.count,(unsigned long long)work.failed,directViews,renderer.sharedSource,(unsigned long long)reused,watchpresentation::queueDelay(finished,renderer.sourceTick),queue.average(),queue.maximum,sampling.average(),preparation.average(),(unsigned long long)preparation.failed,draws[0].average(),draws[1].average(),draws[2].average(),work.average(),work.maximum,
   (unsigned long long)reasons[1],(unsigned long long)reasons[2],(unsigned long long)reasons[3],(unsigned long long)reasons[4],(unsigned long long)reasons[5],(unsigned long long)reasons[6],(unsigned long long)reasons[7],(unsigned long long)reasons[8],(unsigned long long)reasons[9],bool(renderer.automatic),(unsigned long long)missing,(unsigned long long)unreadable,(unsigned long long)invalid,firstMissing,lastMissing);
   // Log on the worker even during a continuous run of rejected frames.
-  critical(std::wstring(line,line+std::strlen(line)));reported=finished;queue=work=sampling=preparation={};for(auto&d:draws)d={};reused=missing=unreadable=invalid=0;reasons={};firstMissing=lastMissing=0;
+  critical(std::wstring(line,line+std::strlen(line))+L" pid="+std::to_wstring(r.pid)+L" match="+std::to_wstring(r.match)+
+   L" windowMs="+std::to_wstring(uint32_t(finished-reported))+L" scope=watch-reader"+
+   L" rpmCalls="+std::to_wstring(renderReader.totalRemoteCalls-previousRemote.calls)+
+   L" rpmBytes="+std::to_wstring(renderReader.totalRemoteRequestedBytes-previousRemote.bytes)+
+   L" rpmFailures="+std::to_wstring(renderReader.totalRemoteFailures-previousRemote.failures)+
+   L" explicitLiveCalls="+std::to_wstring(liveCalls()-previousLive)+
+   L" sealedHits="+std::to_wstring(renderReader.totalSealedHits-previousSealedHits));
+  beginWindow(finished);
  }
  if(!updated)return {};
  auto result=std::make_shared<Result>();result->pid=r.pid;result->match=r.match;result->control=r.control;result->tick=r.tick;result->suppressed=renderer.autoSuppressed;std::copy(std::begin(renderer.tracks),std::end(renderer.tracks),result->tracks.begin());
@@ -98,6 +114,7 @@ static void close(int slot){
  worker.invalidate();++controls;tracks[slot]={};views[slot]={};arrange();++paintRevision;
 }
 static void acceptPin(uint32_t key,external::watch::Track next){
+ readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::WatchPin);
  if(!next){notify(L"请先选中单位，或将鼠标放到单位上。");return;}
  // Deferred input can only target the exact same object, never a recycled pointer.
  uint32_t liveId=0;
@@ -115,6 +132,7 @@ static void acceptPin(uint32_t key,external::watch::Track next){
 static void pin(uint32_t key){
  if((!enabled||!extra.watchEnabled)&&!extra.watchSecondary)return;
  if(!foregroundGame()||snap.chat||formationInputOwns())return;
+ readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::WatchPin);
  const bool ready=synchronizeWorld();
  external::radar::FrameScope source(externalReader,epoch,{},worldframe::Resources|worldframe::HostVisualPassengers);
  auto sampled=[&](uint32_t p,void*out,size_t n){return source&&externalReader.readFresh(p,out,n);};

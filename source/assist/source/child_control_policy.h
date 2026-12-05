@@ -9,6 +9,11 @@ enum class Decision : uint8_t { Wait, Submit, Release };
 enum class ReleaseReason : uint8_t { None, Session, Deadline, SendLimit, Actor, Manual, Ammo, Target, Arrived };
 // Selection and orders are mutually exclusive on one native left release.
 enum class ClickAction { Ignore, Select, Clear, Move, Attack };
+enum class InputReject : uint8_t { None, Policy, Viewport, Roster, NativeTool, Hit, NoOrder, Actors, Target };
+inline const wchar_t* inputRejectName(uint32_t value){
+ constexpr const wchar_t* names[]={L"none",L"policy",L"viewport",L"roster",L"native-tool",L"hit-unavailable",L"no-order",L"actor-unavailable",L"target"};
+ return value<sizeof names/sizeof names[0]?names[value]:L"unknown";
+}
 // Click coordinates belong to the release view. A drag rectangle, unlike a
 // click, must have a coherent camera transform on both edges.
 inline bool clickGesture(int x0,int y0,int x1,int y1){
@@ -70,14 +75,14 @@ inline bool missionPending(int current,int queued,int desired,bool sameTarget){
  return sameTarget&&current!=desired&&queued==desired;
 }
 struct Lease {
- static constexpr int MaxDurationFrames=1200, MaxSends=256, MaxRearmFrames=3600;
+ static constexpr int MaxDurationFrames=1200, MaxSends=256, MaxRearmFrames=3600, PendingFrames=4;
  static constexpr unsigned PursuitConfirmations=3;
  Identity actor{};Intent intent=Intent::Move;
  uint32_t target=0,targetPointer=0,pursuitCell=0;
  int startFrame=-1,lastCheck=-1,pursuitCellAt=-1,sends=0;
  // Attack can span many successful sorties. Bound only a continuous period
  // without confirmed execution, not the lifetime of the player's target.
- int lastProgressFrame=-1,inactiveSince=-1;
+ int lastProgressFrame=-1,inactiveSince=-1,pendingSince=-1;
  unsigned outsideAttackObservations=0;
  bool nativeClick=false,matchedSinceSend=false,everMatched=false;
  uint8_t diagnosticState=0;int diagnosticFrame=-1;
@@ -96,7 +101,7 @@ struct Lease {
   if(frame<startFrame||frame<progressAnchor||frame-progressAnchor>=MaxDurationFrames)return release(ReleaseReason::Deadline);
   if(intent==Intent::Move&&sends>=MaxSends)return release(ReleaseReason::SendLimit);
   if(lastCheck==frame)return Decision::Wait;
-  if(!o.available){outsideAttackObservations=0;return Decision::Wait;}
+  if(!o.available){outsideAttackObservations=0;pendingSince=-1;return Decision::Wait;}
   lastCheck=frame;
   if(!actor.sameSelection(o.identity))return release(ReleaseReason::Actor);
   if(actor.manual!=o.identity.manual)return release(ReleaseReason::Manual);
@@ -108,28 +113,28 @@ struct Lease {
   const bool rearming=intent==Intent::Attack&&actor.kind!=Kind::Slave&&
       (o.temporarilyInactive||!o.hasAmmo);
   if(rearming){
-   outsideAttackObservations=0;
+   outsideAttackObservations=0;pendingSince=-1;
    if(inactiveSince<0)inactiveSince=frame;
    if(frame-inactiveSince>=MaxRearmFrames)return release(ReleaseReason::Deadline);
    lastProgressFrame=frame;return Decision::Wait;
   }
   if(o.temporarilyInactive)return Decision::Wait;
   if(intent==Intent::Attack&&(!o.hasAmmo||!o.targetAvailable)){
-   outsideAttackObservations=0;return Decision::Wait;
+   outsideAttackObservations=0;pendingSince=-1;return Decision::Wait;
   }
   if(inactiveSince>=0){
    inactiveSince=-1;matchedSinceSend=false;lastProgressFrame=frame;
   }
+  // Matching native Attack can appear while following a pursuit cell.
+  // Give the firing/approach mission the same range grace in either phase.
+  if(intent==Intent::Attack&&o.pursuitCell&&(sends||nativeClick)&&o.executingAttack&&
+     ++outsideAttackObservations<PursuitConfirmations){
+   matchedSinceSend=everMatched=true;lastProgressFrame=frame;pendingSince=-1;
+   return Decision::Wait;
+  }
   if(intent==Intent::Attack&&pursuitCell!=o.pursuitCell){
-   // The range hint can cross the boundary as an aircraft circles. Let
-   // an executing Attack keep its target through brief out-of-range reads.
-   if(!pursuitCell&&(sends||nativeClick)&&o.executingAttack&&
-      ++outsideAttackObservations<PursuitConfirmations){
-    matchedSinceSend=everMatched=true;lastProgressFrame=frame;
-    return Decision::Wait;
-   }
    // Move/Attack are delivery phases of ONE target lease, not new clicks.
-   pursuitCell=o.pursuitCell;pursuitCellAt=frame;matchedSinceSend=false;
+   pursuitCell=o.pursuitCell;pursuitCellAt=frame;matchedSinceSend=false;pendingSince=-1;
   }
   outsideAttackObservations=0;
   if(intent==Intent::Move&&o.arrived)return release(ReleaseReason::Arrived);
@@ -139,15 +144,19 @@ struct Lease {
   // native-selected actor that also received the original click.
   const bool stillAttacking=intent==Intent::Attack&&!pursuitCell&&o.executingAttack;
   if((sends||nativeClick)&&(o.matching||stillAttacking)){
-   matchedSinceSend=everMatched=true;
+   matchedSinceSend=everMatched=true;pendingSince=-1;
    if(intent==Intent::Attack)lastProgressFrame=frame;
    return Decision::Wait;
   }
-  // The parent can replace a queued command before it ever executes.
-  // A readable mismatch is eligible for one delivery in this logic frame.
+  // A matching queued mission is neither execution nor a confirmed
+  // overwrite. Let the receiver consume it before repeating the event.
+  if((sends||nativeClick)&&o.pending){
+   if(pendingSince<0)pendingSince=frame;
+   if(frame-pendingSince<PendingFrames)return Decision::Wait;
+  }else pendingSince=-1;
   return Decision::Submit;
  }
- void submitted(){++sends;matchedSinceSend=false;}
+ void submitted(){++sends;matchedSinceSend=false;pendingSince=-1;}
 };
 constexpr int Capacity=128, FrameAttempts=16;
 struct Selection {

@@ -5,8 +5,7 @@
 // procedural_drawing_oracle/unit_health.meta.json (6F64A0).
 namespace childdisplay {
 namespace nf=external::nativefeedback;
-struct Ref {uint32_t id=0,pointer=0;DWORD failedAt=0;bool failed=false;};
-struct Actor {Ref ref;int x=0,y=0,z=0,hp=0,strength=0,delta=0,kind=0;DWORD observedAt=0;};
+using Ref=external::childoverlay::Ref;
 struct Raster {int x=0,y=0,w=0,h=0;std::shared_ptr<const std::vector<uint32_t>> pixels;};
 struct Bar {int x=0,y=0,w=0,h=0,sourceW=0,sourceH=0;std::shared_ptr<const std::vector<uint32_t>> pixels;
  bool operator==(const Bar&b)const{return x==b.x&&y==b.y&&w==b.w&&h==b.h&&sourceW==b.sourceW&&sourceH==b.sourceH&&pixels==b.pixels;}
@@ -17,20 +16,19 @@ struct Drawing {
  bool operator==(const Drawing&b)const{return bars==b.bars&&lines==b.lines&&bands==b.bands&&clip.x==b.clip.x&&clip.y==b.clip.y&&clip.w==b.clip.w&&clip.h==b.clip.h;}
 };
 static std::vector<Ref> selected;
-static std::vector<Actor> actors;
 static std::vector<uint32_t> ordered;
 static uint32_t selectionMatch=0,selectionHouse=0,selectionPid=0,feedbackTarget=0,feedbackID=0;
 static int feedbackFrame=-1;
-static DWORD sampledAt=0,metadataAt=0,typeCacheAt=0;
-static bool metadataReady=false,typeCacheReady=false;
-struct TypeInfo{int strength=0,delta=0;};
-static std::map<uint32_t,TypeInfo> typeCache;
+static uint32_t selectionRevision=0;
+static void childDisplayChanged(){if(!++selectionRevision)++selectionRevision;}
 static bool dragging=false;
 static pointerinput::Intent dragStart{};
 static uint32_t dragGeneration=0;
 static void endDrag(){dragging=false;}
 static void clear(){
- selected.clear();actors.clear();ordered.clear();selectionMatch=selectionHouse=selectionPid=feedbackTarget=feedbackID=0;feedbackFrame=-1;sampledAt=metadataAt=typeCacheAt=0;metadataReady=typeCacheReady=false;typeCache.clear();endDrag();
+ if(!selected.empty()||feedbackTarget)childDisplayChanged();
+ selected.clear();ordered.clear();selectionMatch=selectionHouse=selectionPid=feedbackTarget=feedbackID=0;
+ feedbackFrame=-1;endDrag();
 }
 static void beginDrag(const pointerinput::Intent&i,uint32_t generation){dragStart=i;dragGeneration=generation;dragging=true;}
 static void capture(const pointerinput::Mailbox&b){
@@ -38,11 +36,21 @@ static void capture(const pointerinput::Mailbox&b){
  const int n=std::clamp(b.accepted,0,pointerinput::ChildSelectionCapacity);
  for(int i=0;i<n;++i)if(b.sourceTokens[i]&&b.sourceTokens[i+pointerinput::ChildSelectionCapacity])
   selected.push_back({b.sourceTokens[i],b.sourceTokens[i+pointerinput::ChildSelectionCapacity]});
+ childDisplayChanged();
 }
 static void order(const pointerinput::Mailbox&b,int frame){
  if(selectionMatch!=b.intent.match||selectionHouse!=b.intent.house||selectionPid!=pid)return;
  feedbackTarget=b.sourceTokens[0];feedbackID=b.sourceTokens[1];feedbackFrame=frame;
  ordered.clear();for(int i=0;i<std::clamp(b.accepted,0,pointerinput::ChildSelectionCapacity);++i)ordered.push_back(b.sourceTokens[2+i]);
+ childDisplayChanged();
+}
+static void configure(external::presentation::Options&options){
+ if(!extra.childControlExperiment||selectionPid!=pid||selectionMatch!=commandMatch()||selected.empty())return;
+ auto&request=options.children;
+ request.match=selectionMatch;request.house=selectionHouse;request.revision=selectionRevision;
+ request.count=uint32_t(selected.size());std::copy(selected.begin(),selected.end(),request.selected.begin());
+ request.target=feedbackTarget;request.targetId=feedbackID;request.orderFrame=feedbackFrame;
+ request.orderedCount=uint32_t(ordered.size());std::copy(ordered.begin(),ordered.end(),request.ordered.begin());
 }
 static bool read(uint32_t at,void*out,size_t bytes){return nf::range(at,bytes)&&externalReader.readFresh(at,out,bytes);}
 struct Assets {
@@ -89,76 +97,7 @@ struct Assets {
  }
 };
 static Assets art;
-static double yellow=.5,red=.25,zscale=external::Projection{}.zScale;
-static int nativeRect[4]{};
-// Keep only a short-lived visual observation on a failed read; a successfully
-// read dead/reused object is removed immediately. No retained data is used by Runtime.
-static constexpr DWORD DisplayGraceMs=100, UnreadableRefExpiryMs=1000;
-static void sample(DWORD now){
- // Small cohorts can follow the high-refresh overlay without multiplying
- // full-roster work. Large groups retain a bounded observation cadence.
- const DWORD interval=selected.size()<=8?6:selected.size()<=16?12:selected.size()<=32?20:33;
- if(sampledAt&&DWORD(now-sampledAt)<interval)return;
- sampledAt=now;
- auto expire=[&](){actors.erase(std::remove_if(actors.begin(),actors.end(),[&](const Actor&a){return DWORD(now-a.observedAt)>DisplayGraceMs;}),actors.end());};
- uint32_t house=0,rules=0;double conditions[2]{};int rect[4]{};
- if(!read(0xA83D4C,&house,4)){expire();return;}
- if(house!=selectionHouse){clear();return;}
- // Rules and projection geometry change much less frequently than position.
- // Refresh transactionally; an unsuccessful refresh does not publish partial
- // metadata or renew the lifetime of the previous successful observation.
- if(!metadataReady||DWORD(now-metadataAt)>=100){
-  if(!read(0x8871E0,&rules,4)||!nf::range(rules,0x1710)||!read(rules+0x1700,conditions,sizeof conditions)||
-     !std::isfinite(conditions[0])||!std::isfinite(conditions[1])||conditions[1]<0||conditions[0]>1||conditions[1]>conditions[0]||
-     !read(0x886FA0,rect,sizeof rect)||rect[2]<=0||rect[3]<=0){expire();return;}
-  memcpy(nativeRect,rect,sizeof rect);
-  yellow=conditions[0];red=conditions[1];zscale=external::projectionZScale(read);
-  metadataAt=now;metadataReady=true;
- }
- if(!typeCacheReady||DWORD(now-typeCacheAt)>=250){
-  typeCache.clear();typeCacheAt=now;typeCacheReady=true;
- }
- // Retain both vector capacities across samples instead of allocating and
- // freeing one cohort buffer at each render cadence.
- static std::vector<Actor> next;next.clear();next.reserve(selected.size());
- auto keep=[&](const Ref&ref){
-  for(const auto&a:actors)if(a.ref.id==ref.id&&a.ref.pointer==ref.pointer&&DWORD(now-a.observedAt)<=DisplayGraceMs){next.push_back(a);break;}
- };
- size_t retained=0;
- for(size_t n=0;n<selected.size();++n){
-  Ref ref=selected[n];
-  // One bounded contiguous selected-object observation, no roster scan.
-  std::array<uint8_t,0x6C8> raw{};
-  if(!read(ref.pointer,raw.data(),raw.size())){
-   if(!ref.failed){ref.failed=true;ref.failedAt=now;}
-   selected[retained++]=ref;keep(ref); // unknown read: retain identity, not stale pixels
-   continue;
-  }
-  ref.failed=false;ref.failedAt=0;
-  auto word=[&](size_t n){uint32_t v=0;memcpy(&v,raw.data()+n,4);return v;};
-  const uint32_t vt=word(0),id=word(0x10),owner=word(0x21C);
-  const int kind=vt==0x7E22A4?0:vt==0x7EB058?1:-1;
-  if(kind<0||id!=ref.id||owner!=house||int32_t(word(0x6C))<=0||!raw[0x90])continue;
-  selected[retained++]=ref;
-  if(!word(kind?0x2DC:0x2D4))continue; // temporarily detached, not a selection cancellation
-  // Off-map/limbo is not destruction: keep the selection, hide the bar.
-  // Native selected objects already have their own bar.
-  if(!raw[0x74]||raw[0x81]||raw[0x83])continue;
-  uint32_t type=word(kind?0x6C0:0x6C4);
-  auto found=typeCache.find(type);
-  if(found==typeCache.end()){
-   TypeInfo t;
-   if(!nf::range(type,0x3E4)||!read(type+0xA0,&t.strength,4)||!read(type+0x3E0,&t.delta,4)){keep(ref);continue;}
-   if(t.strength<=0||t.delta<-2048||t.delta>2048)continue;
-   found=typeCache.emplace(type,t).first;
-  }
-  const auto&t=found->second;
-  next.push_back({ref,int32_t(word(0x9C)),int32_t(word(0xA0)),int32_t(word(0xA4)),int32_t(word(0x6C)),t.strength,t.delta,kind,now});
- }
- selected.resize(retained);
- actors.swap(next);
-}
-static Drawing drawing(const nativeviewhost::Transform&transform){
+static Drawing drawing(const nativeviewhost::Transform&transform,const worldframe::ViewportFrame*viewport){
  Drawing out;
  if(!extra.childControlExperiment||!shared||!enabled){clear();return out;}
  const uint32_t epoch=commandMatch();
@@ -175,37 +114,44 @@ static Drawing drawing(const nativeviewhost::Transform&transform){
    for(auto q:strips){q=nf::intersect(q,{clip.x,clip.y,clip.w,clip.h});if(q.valid())out.bands.push_back({q,0xffffffffu});}
   }}
  }
- if(selected.empty())return out;
- sample(GetTickCount());
- if(actors.empty())return out;
+ if(selected.empty()||!viewport||!viewport->display.visible()||!viewport->view.valid()||
+    viewport->view.transform!=transform||viewport->world.match!=epoch)return out;
+ if(viewport->view.house!=selectionHouse){clear();return out;}
+ const auto&sample=viewport->children;
+ if(sample.match!=epoch||sample.house!=selectionHouse||sample.revision!=selectionRevision||
+    sample.frame<0||sample.frame>viewport->view.frame||sample.count>sample.memberCount||
+    sample.memberCount>selected.size())return out;
+ const auto members=sample.members.begin()+sample.memberCount;
+ if(sample.memberCount!=selected.size()){
+  selected.erase(std::remove_if(selected.begin(),selected.end(),[&](const Ref&ref){
+   return std::find(sample.members.begin(),members,ref.id)==members;
+  }),selected.end());
+ }
+ if(!sample.count)return out;
  const bool barsReady=art.prepare(pid,epoch);
- auto rect=transform.active?transform.physical:nativeviewportprojection::Rect{nativeRect[0],nativeRect[1],nativeRect[2],nativeRect[3]};
+ const auto rect=viewport->view.physical();
  if(!nativeviewportprojection::valid(rect))return out;
  out.clip={rect.x,rect.y,rect.w,rect.h};
  const auto logical=transform.active?transform.logical:rect;
  const double sx=double(rect.w)/logical.w,sy=double(rect.h)/logical.h;
- external::Projection projection{snap.cameraX,snap.cameraY,logical.w,logical.h,zscale};
- const bool showLines=feedbackTarget&&feedbackFrame>=0&&incoming.frame>=feedbackFrame&&incoming.frame-feedbackFrame<25;
- double tx=0,ty=0;uint32_t lineColor=0,verify=0;uint8_t linesEnabled=0;
- external::mainview::View nativeView{};nativeView.cameraX=snap.cameraX;nativeView.cameraY=snap.cameraY;
- const bool endpoint=showLines&&read(0x843108,&linesEnabled,1)&&linesEnabled==1&&
-  (!feedbackID||(read(feedbackTarget+0x10,&verify,4)&&verify==feedbackID))&&
-  nf::actionPoint(read,feedbackTarget,nativeView,zscale,tx,ty)&&nf::actionColor(read,feedbackID?8:3,lineColor);
- for(const auto&a:actors){
-  int x=0,y=0;if(!external::project(projection,a.x,a.y,a.z,x,y))continue;
-  const double ratio=double(a.hp)/a.strength;const int max=a.kind==1?8:17;
-  const int filled=std::clamp(int(std::min(1.,ratio)*max),1,max),color=ratio<=red?2:ratio<=yellow?1:0;
-  if(barsReady){
-  const auto&r=art.bar(a.kind==1,color,filled);
-  if(r.pixels){
-   const int l=rect.x+int(std::floor((x+r.x)*sx)),t=rect.y+int(std::floor((y+a.delta+r.y)*sy));
-   const int rr=rect.x+int(std::ceil((x+r.x+r.w)*sx)),bb=rect.y+int(std::ceil((y+a.delta+r.y+r.h)*sy));
-   if(nf::intersect({l,t,rr-l,bb-t},{rect.x,rect.y,rect.w,rect.h}).valid())out.bars.push_back({l,t,rr-l,bb-t,r.w,r.h,r.pixels});
+ const auto&v=viewport->view;
+ external::Projection projection{v.cameraX,v.cameraY,logical.w,logical.h,sample.zScale};
+ const bool endpoint=sample.lineColor&&feedbackFrame>=0&&v.frame>=feedbackFrame&&v.frame-feedbackFrame<25;
+ const double tx=sample.endpointX-v.cameraX,ty=sample.endpointY-v.cameraY;
+ for(unsigned n=0;n<sample.count;++n){
+  const auto&a=sample.units[n];int x=0,y=0;
+  if(!external::project(projection,a.x,a.y,a.z,x,y))continue;
+  if(barsReady&&a.filled>=1&&a.filled<=(a.infantry?8:17)&&a.color<=2){
+   const auto&r=art.bar(a.infantry!=0,a.color,a.filled);
+   if(r.pixels){
+    const int l=rect.x+int(std::floor((x+r.x)*sx)),t=rect.y+int(std::floor((y+a.delta+r.y)*sy));
+    const int rr=rect.x+int(std::ceil((x+r.x+r.w)*sx)),bb=rect.y+int(std::ceil((y+a.delta+r.h)*sy));
+    if(nf::intersect({l,t,rr-l,bb-t},{rect.x,rect.y,rect.w,rect.h}).valid())out.bars.push_back({l,t,rr-l,bb-t,r.w,r.h,r.pixels});
+   }
   }
-  }
-  if(endpoint&&std::find(ordered.begin(),ordered.end(),a.ref.id)!=ordered.end()){
+  if(endpoint&&a.order){
    double x0=x*sx,y0=y*sy,x1=tx*sx,y1=ty*sy;
-   if(nf::clipStroke(x0,y0,x1,y1,rect.w,rect.h))out.lines.push_back({rect.x+int(std::lround(x0)),rect.y+int(std::lround(y0)),rect.x+int(std::lround(x1)),rect.y+int(std::lround(y1)),lineColor});
+   if(nf::clipStroke(x0,y0,x1,y1,rect.w,rect.h))out.lines.push_back({rect.x+int(std::lround(x0)),rect.y+int(std::lround(y0)),rect.x+int(std::lround(x1)),rect.y+int(std::lround(y1)),sample.lineColor});
   }
  }
  return out;

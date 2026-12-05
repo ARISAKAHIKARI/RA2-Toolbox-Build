@@ -207,6 +207,7 @@ static uint32_t inFlightMatch=0;static int inFlightRetries=0;static DWORD sentAt
 static DWORD commandLatency,selectionLatency,plannerMicros,lastProcessCheck;
 static external::ReadSession externalReader;
 namespace readtrace=external::readfallback;
+static readtrace::CallSites hostReadSites;
 static external::TacticalSampler<external::SharedReadView> externalSampler(external::SharedReadView{&externalReader});
 static DWORD externalAt,bridgeRetryAt;static int bridgeAttempts;static bool bridgeBlocked;
 static const Snapshot* externalData;
@@ -529,27 +530,32 @@ static void logSamplingHealth(DWORD now){
  if(!coherent)return; // IPC publication is currently incomplete; retry later.
  input.failures=shared->worldSampleFailures;
  samplinglog::Summary summary{};
- if(!monitor.observe(input,summary))return;
  // These are cumulative counters of this one Host ProcessReader session.
  // Other independent Host tasks have their own sessions and are not counted.
- static DWORD externalCountPid=0;
- static uint32_t externalCountMatch=0;
  static uint64_t previousRemoteCalls=0,previousRemoteBytes=0,
                  previousRemoteFailures=0,previousSealedHits=0;
- const bool externalReset=externalCountPid!=pid||externalCountMatch!=input.match;
- const uint64_t hostRPMCalls=externalReset?0:
-       externalReader.totalRemoteCalls-previousRemoteCalls;
- const uint64_t hostRPMBytes=externalReset?0:
-       externalReader.totalRemoteRequestedBytes-previousRemoteBytes;
- const uint64_t hostRPMFailures=externalReset?0:
-       externalReader.totalRemoteFailures-previousRemoteFailures;
- const uint64_t hostSealedHits=externalReset?0:
-       externalReader.totalSealedHits-previousSealedHits;
- externalCountPid=pid;externalCountMatch=input.match;
- previousRemoteCalls=externalReader.totalRemoteCalls;
- previousRemoteBytes=externalReader.totalRemoteRequestedBytes;
- previousRemoteFailures=externalReader.totalRemoteFailures;
- previousSealedHits=externalReader.totalSealedHits;
+ static decltype(externalReader.remoteBySource) previousSources{};
+ static readtrace::Totals previousSites{};
+ static decltype(externalReader.displayMisses) previousDisplay{};
+ const auto beginReaderWindow=[&]{
+  previousRemoteCalls=externalReader.totalRemoteCalls;
+  previousRemoteBytes=externalReader.totalRemoteRequestedBytes;
+  previousRemoteFailures=externalReader.totalRemoteFailures;
+  previousSealedHits=externalReader.totalSealedHits;
+  previousSources=externalReader.remoteBySource;
+  previousSites=externalReader.readFallback.totals;
+  previousDisplay=externalReader.displayMisses;
+  hostReadSites.reset();
+ };
+ const auto priorWindow=monitor.windowRevision();
+ if(!monitor.observe(input,summary)){
+  if(monitor.windowRevision()!=priorWindow)beginReaderWindow();
+  return;
+ }
+ const uint64_t hostRPMCalls=externalReader.totalRemoteCalls-previousRemoteCalls;
+ const uint64_t hostRPMBytes=externalReader.totalRemoteRequestedBytes-previousRemoteBytes;
+ const uint64_t hostRPMFailures=externalReader.totalRemoteFailures-previousRemoteFailures;
+ const uint64_t hostSealedHits=externalReader.totalSealedHits-previousSealedHits;
  const uint64_t rateMilliHz=summary.periodMs?
    uint64_t(summary.publications)*1000000ull/summary.periodMs:0;
  autolog::write(L"sampling-health pid="+std::to_wstring(pid)+
@@ -583,26 +589,26 @@ static void logSamplingHealth(DWORD now){
   L" reasonBreakdown=sampling-work");
  // Attribute the same physical RPM totals to disjoint acquisition paths.
  // This is diagnostic only; no additional read or game-thread request.
- {static decltype(externalReader.remoteBySource) previous{};
+ {
   const wchar_t*names[]={L"visual",L"pageFill",L"prefetch",L"fresh",L"explicitLive"};
   std::wstring line=L"sampling-rpm-sources pid="+std::to_wstring(pid)+L" match="+std::to_wstring(input.match)+L" windowMs="+std::to_wstring(summary.periodMs);
-  for(unsigned i=0;i<unsigned(external::RemoteReadSource::Count);++i){const auto&v=externalReader.remoteBySource[i];const auto&p=previous[i];
-   line+=L" "+std::wstring(names[i])+L"Calls="+std::to_wstring(externalReset?0:v.calls-p.calls)+L" "+names[i]+L"Bytes="+std::to_wstring(externalReset?0:v.bytes-p.bytes)+L" "+names[i]+L"Failures="+std::to_wstring(externalReset?0:v.failures-p.failures);}
-  previous=externalReader.remoteBySource;autolog::write(line+L" scope=externalReader-only");}
- {static readtrace::Totals previous{};
-  static decltype(externalReader.displayMisses) previousDisplay{};
-  if(!externalReset){
-   const auto fields=readtrace::summarize(externalReader.readFallback.totals,previous);
+  for(unsigned i=0;i<unsigned(external::RemoteReadSource::Count);++i){const auto&v=externalReader.remoteBySource[i];const auto&p=previousSources[i];
+   line+=L" "+std::wstring(names[i])+L"Calls="+std::to_wstring(v.calls-p.calls)+L" "+names[i]+L"Bytes="+std::to_wstring(v.bytes-p.bytes)+L" "+names[i]+L"Failures="+std::to_wstring(v.failures-p.failures);}
+  autolog::write(line+L" scope=externalReader-only");}
+ {
+   const auto fields=readtrace::summarize(externalReader.readFallback.totals,previousSites);
    const auto context=L" pid="+std::to_wstring(pid)+L" match="+std::to_wstring(input.match)+L" windowMs="+std::to_wstring(summary.periodMs);
    if(!fields.empty())autolog::write(L"sampling-rpm-fallbacks"+context+L" format=calls/bytes/failures"+fields);
+   const auto callSites=hostReadSites.summarize();
+   if(!callSites.empty())autolog::write(L"sampling-rpm-callsites"+context+callSites);
    std::wstring misses;
    for(unsigned i=0;i<unsigned(worldframe::DisplayReadState::Count);++i){
     const uint64_t delta=externalReader.displayMisses[i]-previousDisplay[i];
     if(delta)misses+=L" "+std::wstring(worldframe::displayReadName(static_cast<worldframe::DisplayReadState>(i)))+L"="+std::to_wstring(delta);
    }
    if(!misses.empty())autolog::write(L"sampling-display-misses"+context+misses);
-  }
-  previous=externalReader.readFallback.totals;previousDisplay=externalReader.displayMisses;}
+ }
+ beginReaderWindow();
 
  // Version 112: detailed failure reasons and worker throughput, again only
  // in the five-second Host summary. Counters can change independently while
@@ -756,6 +762,7 @@ static void logSamplingHealth(DWORD now){
    L" imageBankMisses="+std::to_wstring(imageStats.misses));
  }
 static void logBridgeHealth(bool force=false){
+ readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::BridgeDiagnostics);
  // Independent five-second interval, even when bridge-health logs more often
  // for command changes. File I/O happens on this Host caller only.
  logSamplingHealth(GetTickCount());logResourcePressure(L"periodic");
@@ -939,6 +946,7 @@ static UINT modifiers(WORD key){BYTE f=HIBYTE(key);return MOD_NOREPEAT|((f&HOTKE
 static std::wstring keyText(WORD key){return keygesture::describe(key,modernui::hotkeyName(key));}
 static bool foregroundGame(){if(!game||!IsWindow(game)||IsIconic(game))return false;HWND fg=GetForegroundWindow();if(fg==game)return true;DWORD fgPid=0;GetWindowThreadProcessId(fg,&fgPid);return fgPid&&fgPid==pid;}
 static void pollOverlayVisibility(){
+ readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::OverlayHotkey);
  const uint32_t binding=extra.overlayKey;
  const bool down=(GetAsyncKeyState(int(binding&255))&0x8000)!=0;
  const unsigned modifiers=((GetAsyncKeyState(VK_SHIFT)&0x8000)?HOTKEYF_SHIFT:0)|
@@ -1759,12 +1767,15 @@ static bool attach(const external::discovery::Scan&scan,DWORD scanMs,uint64_t ex
   if(!valid){externalReader.close();logDiscovery(scan,ERROR_NOT_FOUND,scanMs);setStatus(L"所选进程已退出或发生变化，请刷新进程列表后重新选择。");return false;}
  }
  logDiscovery(scan,0,scanMs);
- pid=c.pid;gameThread=c.thread;game=external::discovery::resolveYrppWindow(externalReader,pid,c.window,&gameThread,&gameWindowFromYrpp);
+ pid=c.pid;gameThread=c.thread;
+ {readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::GameWindow);
+  game=external::discovery::resolveYrppWindow(externalReader,pid,c.window,&gameThread,&gameWindowFromYrpp);}
  {const auto process=externalReader.connectionIdentity();FILETIME created{},exited{},kernel{},user{};
   const uint64_t creation=process&&GetProcessTimes(process->handle,&created,&exited,&kernel,&user)?(uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime:0;
   nativeviewhost::bindProcess(pid,creation);}
  critical(L"read-attached pid="+std::to_wstring(pid)+L" hwnd="+std::to_wstring(uintptr_t(game))+L" tid="+std::to_wstring(gameThread)+(gameWindowFromYrpp?L" windowSource=YRpp-0xB73550":L" windowSource=validated-fallback-or-none"));
- critical(gamebuild::describe([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);}));
+ {readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::BridgeDiagnostics);
+  critical(gamebuild::describe([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);}));}
  wchar_t imagePath[32768]{};DWORD pathLength=32768;
  if(externalReader.imagePath(imagePath,&pathLength))critical(std::wstring(L"game-image path=")+imagePath);
  logLoadedGameModules();
@@ -1891,6 +1902,7 @@ static void mergeExternal(){
 #include "../../external_reader/source/attack_trace.h"
 #include "../../shared/source/pipeline_timing.h"
 static external::attacktrace::Recorder attackRecorder;
+namespace childdisplay {static void configure(external::presentation::Options&options);}
 static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nullptr){
  readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::Information);
  using Options=external::presentation::Options;
@@ -1920,6 +1932,7 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  const auto&stopped=plannerState.stopped;
  options.stoppedCount=uint32_t(std::min(stopped.size(),options.stopped.size()));
  std::copy_n(stopped.begin(),options.stoppedCount,options.stopped.begin());
+ childdisplay::configure(options);
  externalReader.configureDisplay(options);
  const auto rebase=[&]{
   if(!viewport||!viewport->view.valid()||!externalWorldSource||
@@ -2482,6 +2495,7 @@ static void hideEmptyUnitPanel(){
  #include "child_control_display.h"
 #include "airport_rally_display.h"
 static void paint(){
+ readtrace::EventScope event(externalReader.readFallback,readtrace::Event::Paint);
  readtrace::Scope reads(externalReader.readFallback,readtrace::Site::Hud);
  static pipelineperf::Window timings(L"host-paint",{L"total",L"information",L"world-handoff",L"panels",L"hud"});pipelineperf::Scope total(timings,0,critical);
  ++displayCounters.paints;
@@ -2581,7 +2595,7 @@ static void paint(){
  const auto specialDrawing=specialoverlayhost::drawing();
  const auto moDrawing=moordershost::drawing();
  const auto placementDrawing=placementdrawing::capture();
- const auto childDrawing=[&]{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::ChildDisplay);return childdisplay::drawing(viewportTransform);}();
+ const auto childDrawing=[&]{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::ChildDisplay);return childdisplay::drawing(viewportTransform,viewportReady?&viewport:nullptr);}();
  auto opaquePanels=overlaystack::opaqueBoxes(game,snap.width,snap.height);
  static std::vector<RECT> priorOpaquePanels;if(priorOpaquePanels.size()!=opaquePanels.size()||(!opaquePanels.empty()&&memcmp(priorOpaquePanels.data(),opaquePanels.data(),opaquePanels.size()*sizeof(RECT)))){priorOpaquePanels=opaquePanels;++paintRevision;}
  auto passengerBubbles=passengerView(renderNow,viewportTransform,externalWorldSource);
@@ -3183,19 +3197,23 @@ static void updateModeStatus(DWORD now){
  }
  SetWindowTextW(GetDlgItem(ui,813),(L"步兵强制进入建筑（暂不可用）："+(extra.c4Test&&snap.c4TestStatus==1&&!phase&&infantryEntryResultMatch==commandMatch()&&!infantryEntryResult.empty()?infantryEntryResult:riskText(extra.c4Test,snap.c4TestStatus))).c_str());
  std::wstring progress=snap.techError==-44?L"高危 · 科技规则数据尚未完成应用或恢复，不能视为已关闭；请查看日志。\n":snap.techError==-43?L"当前科技模式仍生效；请完成并放置或取消相应生产后等待切换。\n":
-  snap.techOpen==5?L"实验性 · 原生面板参数拦截（不改指令／规则）：":snap.techOpen==4?L"高危 · 原生面板规则数据模式：":snap.techOpen>0?L"高危旧模式 · 生产进度：":techMode&&techImplementation==buildingmodes::TechParameters?L"等待参数拦截模式就绪：":techMode&&techImplementation==buildingmodes::TechData?L"高危 · 等待规则数据模式就绪：":L"生产进度：";uint32_t owner=0;
+  snap.techOpen==5?L"实验性 · 原生面板参数拦截（不改指令／规则）：":snap.techOpen==4?L"高危 · 原生面板规则数据模式：":snap.techOpen>0?L"高危旧模式 · 生产进度：":techMode&&techImplementation==buildingmodes::TechParameters?L"等待参数拦截模式就绪：":techMode&&techImplementation==buildingmodes::TechData?L"高危 · 等待规则数据模式就绪：":L"生产进度：";
  if(shared&&(techImplementation==buildingmodes::TechParameters||snap.techOpen==5)){
   const int state=shared->techParameterStatus;const wchar_t*label=state==1?L"已安装":state==2?L"等待安装／恢复":state==-1?L"原生查询不兼容":state==-2?L"没有空闲硬件断点":state==-3?L"Windows 线程操作失败":state==-4?L"断点状态已被其他工具改变":state==-5?L"线程归属不匹配":L"关闭";
   progress+=std::wstring(L"\n参数拦截：")+label+L" · 命中 "+std::to_wstring(shared->techParameterExceptions)+L" 次";
   if(extra.techProductionCompatibility)progress+=L" · 额外许可放行 "+std::to_wstring(shared->techProductionFullPasses)+L" 次";
   if(state<0)progress+=L" · 错误 "+std::to_wstring(shared->techParameterError);progress+=L"\n";
  }
- if(techMode&&commandFresh(now)&&externalReader.readFresh(0xA83D4C,&owner,4)&&owner>=0x10000){
-  const int offsets[]={0x53BC,0x53CC,0x53B0,0x53B4,0x53B8,0x53AC};const wchar_t* names[]={L"建筑",L"防御",L"步兵",L"战车",L"舰船",L"飞机"};
-  for(int j=0;j<6;++j){uint32_t f=0,p=0,own=0;int step=0;bool valid=externalReader.readFresh(owner+offsets[j],&f,4);
+ worldframe::ViewportFrame productionViewport{};
+ if(techMode&&commandFresh(now)&&externalReader.displayViewport(commandMatch(),productionViewport)&&
+    productionViewport.productionProgress.valid(commandMatch(),productionViewport.world.house)){
+  const wchar_t* names[]={L"建筑",L"防御",L"步兵",L"战车",L"舰船",L"飞机"};
+  for(unsigned j=0;j<productionViewport.productionProgress.step.size();++j){
+   const int step=productionViewport.productionProgress.step[j];
    progress+=names[j];progress+=L" ";
-   if(valid&&f>=0x10000&&externalReader.readFresh(f+0x6C,&own,4)&&own==owner&&externalReader.readFresh(f+0x58,&p,4)&&externalReader.readFresh(f+0x24,&step,4))progress+=p?std::to_wstring(std::clamp(step,0,54)*100/54)+L"%":L"空闲";
-   else progress+=L"—";progress+=(j==1?L"\n":L"   ");
+   if(step>=0)progress+=std::to_wstring(step*100/54)+L"%";
+   else progress+=step==external::production::Progress::Idle?L"空闲":L"—";
+   progress+=(j==1?L"\n":L"   ");
   }
  }else progress+=L"未启用 / 等待游戏";
  SetWindowTextW(GetDlgItem(ui,815),progress.c_str());
@@ -3357,7 +3375,11 @@ static bool serviceReadOnlyDisplays(DWORD now){
  if(!secondaryDisplayRequested()&&!enabled){if(shared)releaseBridge();return true;}
  if(!shared&&externalReader.canRead())ensureBridge();
  now=GetTickCount();maintainReadOnlyBridge(now);
- if(shared){{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::BridgeSnapshot);readSnapshot();}result();if(uninitializedBridgeTimedOut())releaseBridge();}
+ if(shared){
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::BridgeSnapshot);readSnapshot();}
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandResult);result();}
+  if(uninitializedBridgeTimedOut())releaseBridge();
+ }
  sampleExternal(now);serviceReadOnlyWatchKeys();clockState(displayFrameRequested(),informationFPS());
  if(snap.renderStatus!=1){minimap::hide();watchwindows::hide();}
  return true;
@@ -3366,8 +3388,30 @@ static void tick(){
 #if defined(RA2_UNIFIED) && defined(RA2_CONSOLE_WEBVIEW2)
  if(consoleClosePrepared)return;
 #endif
- serviceGameTargetPreference();reapBridges();logBridgeHealth();updateDebugEntries();DWORD now=GetTickCount();static DWORD lastControl;if(lastControl&&DWORD(now-lastControl)<8)return;static pipelineperf::Window timings(L"host-control",{L"total"});pipelineperf::Scope total(timings,0,critical);lastControl=now;pollOverlayVisibility();syncSettingDependencies();syncInformationRate();if(!displayFrameRequested()){minimap::hide();watchwindows::hide();watchhost::suspend();}else if(!secondaryDisplayAvailable()){minimap::hideSecondary();watchwindows::hideSecondary();}updateModeStatus(now);updatePlayerTestUI();if(registeredHotkeyMode!=desiredHotkeyMode())registerKeys();if(!enabled&&!secondaryDisplayRequested()){if(pid||shared)detach(L"host-disabled");clockState(false,informationFPS());return;}
+ enum Stage {Total,Entry,Settings,Target,ReadOnly,Sampling,RuntimeSync,Commands,RuntimeCadence,AfterCommands,Display,Panels};
+ static pipelineperf::Window timings(L"host-control",{L"total",L"entry",L"settings",L"target",L"read-only",L"world-sample",
+  L"runtime-sync",L"command-services",L"runtime-cadence",L"after-commands",L"display-gates",L"panels"});
+ readtrace::EventScope event(externalReader.readFallback,readtrace::Event::ControlTick);
+ {
+  pipelineperf::Scope phase(timings,Entry);
+  serviceGameTargetPreference();reapBridges();logBridgeHealth();updateDebugEntries();
+ }
+ DWORD now=GetTickCount();static DWORD lastControl;
+ if(lastControl&&DWORD(now-lastControl)<8)return;
+ pipelineperf::Scope total(timings,Total,critical);
+ lastControl=now;
+ {
+  pipelineperf::Scope phase(timings,Settings);
+  pollOverlayVisibility();syncSettingDependencies();syncInformationRate();
+  if(!displayFrameRequested()){minimap::hide();watchwindows::hide();watchhost::suspend();}
+  else if(!secondaryDisplayAvailable()){minimap::hideSecondary();watchwindows::hideSecondary();}
+  updateModeStatus(now);updatePlayerTestUI();
+  if(registeredHotkeyMode!=desiredHotkeyMode())registerKeys();
+  if(!enabled&&!secondaryDisplayRequested()){if(pid||shared)detach(L"host-disabled");clockState(false,informationFPS());return;}
+ }
+ pipelineperf::Scope targetTiming(timings,Target);
  if(pid&&DWORD(now-lastProcessCheck)>=250){lastProcessCheck=now;
+  readtrace::Scope probe(externalReader.readFallback,readtrace::Site::GameWindow);
   if(!externalReader.alive()){detach(L"target-exited");lastFind=now-2000;}
   else {DWORD nextThread=0;bool authoritative=false;
    HWND next=external::discovery::resolveYrppWindow(externalReader,pid,boundGameAlive()?game:nullptr,&nextThread,&authoritative);
@@ -3382,6 +3426,7 @@ static void tick(){
   }
  }
  if(!game){commandcursor::clear();minimap::hide();watchwindows::hide();
+  readtrace::Scope probe(externalReader.readFallback,readtrace::Site::GameWindow);
   clockState(false,informationFPS());
   if(pid&&externalReader.valid()){
    // Read-only attachment is independent of the window/WH_GETMESSAGE bridge.
@@ -3411,12 +3456,18 @@ static void tick(){
   pollAutomaticDiscovery(now);
   return;
  }
+ targetTiming.finish();
  if(diagEnabled)hostFeatureDiag.begin(GetTickCount(),snap.match,snap.frame);else hostFeatureDiag.stop();
- if(serviceReadOnlyDisplays(now)){featureDiagnostic(GetTickCount());return;}
+ {
+  pipelineperf::Scope phase(timings,ReadOnly);
+  if(serviceReadOnlyDisplays(now)){featureDiagnostic(GetTickCount());return;}
+ }
  // The shared-world consumer needs Runtime to publish its first frame.
  // A readable enabled session is demand by itself; waiting for externalData
  // here creates a cold-start cycle hidden by old enabled-hook settings.
- HOST_FEATURE_MEASURE(HostSample,sampleExternal(now));uint32_t configured=flags();
+ {pipelineperf::Scope phase(timings,Sampling);HOST_FEATURE_MEASURE(HostSample,sampleExternal(now));}
+ pipelineperf::Scope bridgeTiming(timings,RuntimeSync);
+ uint32_t configured=flags();
  bool needsBridge=(enabled&&externalReader.canRead())||debugPageActive||runtimeFeatureDemand(configured,extra,techMode,buildTimeTooltipEnabled)||(shared&&shared->minerDefenseActive)||(externalData&&externalData->status==1)||commandQueue.size||hasSelection||externalSampler.flashCount;
  if(needsBridge&&!shared)ensureBridge();
  now=GetTickCount(); // ensureBridge may have created attachAt after tick entry.
@@ -3434,12 +3485,17 @@ static void tick(){
   if(minimized)wakePeriod=std::max<DWORD>(wakePeriod,125);
   if(DWORD(now-lastPulse)>=wakePeriod)wakeGame();
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::BridgeSnapshot);readSnapshot();}hideEmptyUnitPanel();schedulerDiagnostic();performanceDiagnostic();
+  bridgeTiming.finish();
+  {
+  pipelineperf::Scope phase(timings,Commands);
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Selection);HOST_FEATURE_MEASURE(HostSelection,serviceSelection());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandResult);HOST_FEATURE_MEASURE(HostResult,result());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandQueue);HOST_FEATURE_MEASURE(HostCommand,serviceCommandQueue(GetTickCount()));}
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Calculation);HOST_FEATURE_MEASURE(HostCalculation,serviceCalculationTasks());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Planner);HOST_FEATURE_MEASURE(HostPlanner,servicePlanner());}
   std::optional<external::display::State> pointerDisplay;
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Cooperative);HOST_FEATURE_MEASURE(HostCooperative,serviceCooperative());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Pointer);HOST_FEATURE_MEASURE(HostPointer,servicePointer(&pointerDisplay));}
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandCursor);HOST_FEATURE_MEASURE(HostPointer,serviceCommandCursorHint(pointerDisplay));}
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Hotkeys);HOST_FEATURE_MEASURE(HostHotkey,serviceHotkeyBatch());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Construction);HOST_FEATURE_MEASURE(HostConstruction,serviceConstruction());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::AirPath);HOST_FEATURE_MEASURE(HostAirPath,serviceAirPath());}
+  }
+  pipelineperf::Scope cadenceTiming(timings,RuntimeCadence);
   now=GetTickCount(); // snapshot/queue services may have advanced lastData/sentAt.
   const uint32_t runtimeActionFlags=AutoRepair|EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AirWaypoints|AntiTheft;
   const bool runtimeActionSampling=(shared->flags&runtimeActionFlags)||shared->magnetronGlobal||shared->magnetronDrop||
@@ -3460,6 +3516,8 @@ static void tick(){
    wakeGame();
   }
  }else simulationRate={};
+ bridgeTiming.finish();
+ pipelineperf::Scope afterTiming(timings,AfterCommands);
  featureDiagnostic(GetTickCount());
  updateModeStatus(now);
  // A responsive overlay is not proof that a command was consumed.
@@ -3480,23 +3538,28 @@ static void tick(){
   diag(L"submit "+submitDiagnostic()+L" entryThread="+std::to_wstring(snap.entryThread)+L" entries="+std::to_wstring(snap.entryCalls)+L" reentrant="+std::to_wstring(snap.entryReentrant)+L" contended="+std::to_wstring(snap.entryContended)+L" wrongThread="+std::to_wstring(snap.entryWrongThread));
  }
  if(lastData&&snap.inputPatchMask!=lastLoggedPatchMask){lastLoggedPatchMask=snap.inputPatchMask;diag(L"hook patches installed mask="+std::to_wstring(lastLoggedPatchMask));}
+ afterTiming.finish();
+ pipelineperf::Scope displayTiming(timings,Display);
  if(!shared||!shared->foreground||!formationDisplayRequested()){
+  readtrace::Scope probe(externalReader.readFallback,readtrace::Site::FormationDisplay);
   formationhost::observe();if(!formationhost::visible())formationoverlay::hide();
  }
  clockState(displayFrameRequested(),informationFPS());
  const bool passiveVisible=snap.renderStatus==1||passiveDisplayState()!=overlaydisplay::State::Hidden;
  if(!passiveVisible){overlayRecovery.suspend();hideWorldOverlay();hideSidebarOverlay();hideAircraftButton();minimap::hide();watchwindows::hide();hideConstruction();}
  else if(!foregroundGame()||snap.chat){overlayRecovery.suspend();hideWorldOverlay();hideSidebarOverlay();hideAircraftButton();minimap::hidePrimary();watchwindows::hidePrimary();hideConstruction();}
+ displayTiming.finish();
+ pipelineperf::Scope panelTiming(timings,Panels);
  if(snap.status==-2){setStatus(L"游戏操作异常，指令功能已暂停；信息显示仍可使用。");if(!passiveVisible)hideWorldOverlay();return;}
  if(snap.status==-1){setStatus(L"当前游戏版本不兼容，指令功能已暂停；信息显示仍可使用。");if(!passiveVisible)hideWorldOverlay();return;}
  if(snap.status!=1){
-  if(!activeToast(now)){const auto p=externalSampler.probe();
+  if(!activeToast(now)){readtrace::Scope probe(externalReader.readFallback,readtrace::Site::StatusProbe);externalSampler.probe();
    setStatus(L"正在读取当前对局；若长时间未恢复，请查看日志。");
   }
   if(!passiveVisible)hideWorldOverlay();return;
  }
  if(snap.bridgeStatus==1&&snap.readStatus!=1&&!activeToast(now)){
-  const auto p=externalSampler.probe();
+  readtrace::Scope probe(externalReader.readFallback,readtrace::Site::StatusProbe);externalSampler.probe();
   setStatus(L"游戏已连接，正在更新单位信息。");
  }
  if(snap.match!=oldMatch){diag(L"match changed "+std::to_wstring(oldMatch)+L" -> "+std::to_wstring(snap.match));oldMatch=snap.match;notice=snap.noticeSerial;techEnabled=false;resetPlacementEvent();toastUntil=0;toastActive=false;fillTech(true);typeTap.clear();fillTypeBindings(true);autoRevealMatch=autoRevealDone=0;}
@@ -3803,15 +3866,24 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
 
  case FrameMessage:{if(enabled||secondaryDisplayRequested())paint();InterlockedExchange(&framePending,0);return 0;}
  case renderupgrade::ReadyMessage:{
+  readtrace::EventScope event(externalReader.readFallback,readtrace::Event::RenderReady);
   readtrace::Scope reads(externalReader.readFallback,readtrace::Site::RenderCompletion);
   renderupgrade::presentCompleted();renderupgrade::readyPending=false;return 0;}
- case InputMessage:{shiftClickTick();InterlockedExchange(&inputPending,0);return 0;}
+ case InputMessage:{
+  readtrace::EventScope event(externalReader.readFallback,readtrace::Event::InputPoll);
+  readtrace::Scope reads(externalReader.readFallback,readtrace::Site::ShiftClick);
+  shiftClickTick();InterlockedExchange(&inputPending,0);return 0;}
  case ControlMessage:{tick();InterlockedExchange(&controlPending,0);return 0;}
  case DataMessage:{
   if(shared&&wp==pid){
+   readtrace::EventScope event(externalReader.readFallback,readtrace::Event::RuntimeNotify);
+   static pipelineperf::Window timings(L"host-data",{L"total",L"snapshot",L"command-services"});
+   pipelineperf::Scope total(timings,0,critical);
    InterlockedExchange(&shared->hostNotifyPending,0);
-   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::BridgeSnapshot);readSnapshot();}
-   hideEmptyUnitPanel();
+   {pipelineperf::Scope snapshotTiming(timings,1);
+    {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::BridgeSnapshot);readSnapshot();}
+    hideEmptyUnitPanel();}
+   pipelineperf::Scope commandsTiming(timings,2);
    if(!enabled||!readonly::commands(shared)){
     hasSelection=false;pointerMatches.clear();gameinput::setPointerContext(hook,commandMatch(),false);
     {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandResult);result();}
@@ -3831,8 +3903,10 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
   return 0;
  }
  case WM_TIMER:if(wp==2){updateHoverHelp();return 0;}if(wp==AutoSaveTimer){flushAutoSettings();return 0;}tick();return 0;
- case WM_HOTKEY:if(!readOnlyWatchHotkey(wp,lp))handleHotkey(wp,lp);return 0;
- case WM_COMMAND:{int id=LOWORD(wp);
+ case WM_HOTKEY:{
+  readtrace::EventScope event(externalReader.readFallback,readtrace::Event::WindowHotkey);
+  if(!readOnlyWatchHotkey(wp,lp))handleHotkey(wp,lp);return 0;}
+ case WM_COMMAND:{readtrace::EventScope event(externalReader.readFallback,readtrace::Event::UiCommand);int id=LOWORD(wp);
  if(id==9770&&HIWORD(wp)==BN_CLICKED){
   if(updatingControls)return 0;
   unitPanelEnabled=SendDlgItemMessageW(w,9770,BM_GETCHECK,0,0)==BST_CHECKED;
@@ -4029,6 +4103,7 @@ if(id==991){wchar_t query[128]{};GetWindowTextW(featureSearch,query,128);std::ws
 int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){SetProcessDPIAware();HANDLE single=CreateMutexW(nullptr,FALSE,L"Local\\RA2Assist_v013_Host");if(GetLastError()==ERROR_ALREADY_EXISTS){MessageBoxW(nullptr,L"战术助手已在运行。",L"尤里战术助手",MB_OK);return 0;}
  wchar_t p[2048];GetModuleFileNameW(nullptr,p,2048);root=p;root.resize(root.find_last_of(L"\\/"));autolog::initialize(root);autolog::write(L"host-start criticalLog=automatic rotation=2MiB+2 backups; verbose Debug.Diagnostics is independent");loadAdditionalSettings();
  megaQueueMode=value(L"Orders",L"MegaMissionBackend",0)==1?1u:0u;
+ externalReader.readFallback.callSites=&hostReadSites;
  objectQueueMode=value(L"Orders",L"ObjectEventBackend",0)==1?1u:0u;
  schedulerMode=0;schedulerTarget=0; // Message manager is the only entry.
  infoAdaptive=value(L"Display",L"AdaptiveFPS",0)!=0;

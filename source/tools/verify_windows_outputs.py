@@ -39,10 +39,10 @@ SYSTEM = {'kernel32.dll', 'user32.dll', 'gdi32.dll', 'winmm.dll', 'gdiplus.dll',
           'msvcrt.dll', 'ucrtbase.dll', 'ntdll.dll', 'version.dll', 'ws2_32.dll',
           'shlwapi.dll', 'oleaut32.dll', 'imm32.dll'}
 NEURAL_SYSTEM = SYSTEM | {'d3d12.dll', 'dxgi.dll', 'wintrust.dll', 'crypt32.dll'}
-ASSIST_PROTOCOL = 125
-# Exact v125 ABI, including independent dolphin mode state. Both Host and
+ASSIST_PROTOCOL = 130
+# Exact v130 ABI, including the Runtime reservation badge view. Both Host and
 # Game Runtime exports must match this pinned protocol and Shared byte size.
-ASSIST_SHARED_BYTES = 23295432
+ASSIST_SHARED_BYTES = 23325144
 ASSIST_MAPPING = f'Local\\RA2Assist_v{ASSIST_PROTOCOL}_'
 ENTRY_PROTOCOL = 3
 ENTRY_REQUEST_BYTES = 108

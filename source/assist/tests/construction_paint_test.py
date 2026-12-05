@@ -88,8 +88,11 @@ static unsigned policyClears=0;static void publishReservationPolicy(std::initial
 static int lastReservation=-1;static unsigned reservationCalls=0;
 static unsigned removalCalls=0;static int removedTab=-1,removedRow=-1;static bool removedAll=false;
 static bool usable(){return true;}static void removeTop(bool){}static void removeVisibleRow(int tab,int row,bool all){++removalCalls;removedTab=tab;removedRow=row;removedAll=all;}static void removeItem(int,int,bool){}static void reserve(int index){lastReservation=index;++reservationCalls;}
-static uint32_t lastReservationType=0;
-static void reserveChoice(Choice choice){lastReservationType=choice.type;reserve(choice.index);}
+static uint32_t lastReservationType=0,current[4]{},currentID[4]{};
+static void reserveChoice(Choice choice,uint32_t parent,uint32_t parentId){
+ if(parent!=current[choice.tab]||parentId!=currentID[choice.tab])return;
+ lastReservationType=choice.type;reserve(choice.index);
+}
 
 static uint32_t pid=1,house=0x500000,match=7,now=1000;static bool eligible=true;
 static uint32_t choicesHouse=house,choicesMatch=match,refreshed=1;
@@ -140,11 +143,11 @@ int main(){
   const int x=paintedLayout.width()*(2*tab+1)/8,y=paintedLayout.pointY(12);
   proc(window,WM_LBUTTONUP,0,LPARAM(uint32_t(x)|(uint32_t(y)<<16)));
  };
- tabClick(2);assert(activeTab==2&&selectedTab==2&&refreshed==0&&policyClears==1&&!panelInputReady());
+ tabClick(2);assert(activeTab==2&&selectedTab==2&&refreshed==0&&!panelInputReady());
  requestPaint();assert(paintWorker.submitted==submissions);
  proc(window,WM_LBUTTONUP,0,LPARAM(uint32_t(paintedLayout.pointY(35))<<16));assert(reservationCalls==0);
- tabClick(3);assert(activeTab==3&&!panelInputReady()&&policyClears==2);
- tabClick(0);assert(activeTab==0&&panelInputReady()&&policyClears==3);
+ tabClick(3);assert(activeTab==3&&!panelInputReady());
+ tabClick(0);assert(activeTab==0&&panelInputReady());
  // A changed tab/scroll/queue cannot erase the old frame; input closes until
  // the new complete pixels and geometry have both been promoted.
  activeTab=choicesTab=1;books[1].items={2};layout.content(1,8);requestPaint();assert(!panelInputReady());paint();assert(visible.pixels==first&&positions==1);
@@ -191,6 +194,9 @@ int main(){
   proc(window,WM_LBUTTONUP,0,LPARAM(uint32_t(x)|(uint32_t(y)<<16)));
   assert(reservationCalls==calls+1&&lastReservation==showing.index&&lastReservationType==showing.type);
   std::swap(choices[0],choices[1]);
+  ++currentID[0];
+  proc(window,WM_LBUTTONUP,0,LPARAM(uint32_t(x)|(uint32_t(y)<<16)));
+  assert(reservationCalls==calls+1);
  }
  // Target the exposed strip of a non-top reservation through the actual WndProc.
  #ifdef TARGETED_STACK_CANCEL

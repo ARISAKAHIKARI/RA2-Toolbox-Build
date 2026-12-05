@@ -17,7 +17,7 @@
 namespace external {
 // Read-only handle. No allocation, injection, protection or write API for the game.
 enum class RemoteReadSource : unsigned { VisualCapture, PageFill, Prefetch, Fresh, ExplicitLive, Count };
-struct RemoteReadCounters {uint64_t calls=0,bytes=0,failures=0;};
+using RemoteReadCounters=readfallback::Counts;
 enum class WorldBind : unsigned {NotAttempted,Ready,NoAccess,PendingDisplay,NoWorld,RetainedRejected,ProfileMismatch,HostCaptureFailed,InvalidToken};
 inline const wchar_t* worldBindName(WorldBind state){
  constexpr const wchar_t* names[]={L"not-attempted",L"ready",L"no-access",L"pending-display",L"no-world",
@@ -35,8 +35,11 @@ struct ReaderDiagnostics {
  // Per-session only: never claim these represent other Host task sessions.
  uint64_t totalRemoteCalls=0,totalRemoteRequestedBytes=0,totalRemoteFailures=0,totalSealedHits=0,totalSealedPageCacheHits=0;
  std::array<RemoteReadCounters,unsigned(RemoteReadSource::Count)> remoteBySource{};
- void countRemote(RemoteReadSource source,size_t bytes){++totalRemoteCalls;totalRemoteRequestedBytes+=bytes;auto&v=remoteBySource[unsigned(source)];++v.calls;v.bytes+=bytes;}
- void countRemoteFailure(RemoteReadSource source){++totalRemoteFailures;++remoteBySource[unsigned(source)].failures;}
+ void recordRemote(RemoteReadSource source,readfallback::Cause cause,readfallback::Location location,size_t bytes,bool ok){
+  ++totalRemoteCalls;totalRemoteRequestedBytes+=bytes;totalRemoteFailures+=!ok;
+  remoteBySource[unsigned(source)].add(bytes,ok);
+  readFallback.record(cause,location,bytes,ok);
+ }
  uint32_t reads=0,errors=0,pageHits=0,pageMisses=0,pageFallbacks=0,prefetchedPages=0,prefetchMisses=0,pageEvictions=0,pageCurrentEvictions=0,pageBudgetDenials=0,pageAllocationFailures=0,emergencyPageReads=0,pagePressureRetired=0;
  // Read-only diagnostics: do not change access rights or game memory.
  uint32_t worldMissingReads=0,worldUnreadableReads=0,worldInvalidReads=0,worldFirstMissingAddress=0,worldLastMissingAddress=0;
@@ -142,17 +145,18 @@ class ProcessReader : public ReaderDiagnostics {
   *slot=page;node.key()=page;node.mapped().epoch=0;return pages_.insert(std::move(node)).position;
  }
  void current(Page&cached){cached.epoch=epoch_;pageOrder_.splice(pageOrder_.end(),pageOrder_,cached.order);}
- const Page* cachedPage(uint32_t page){
+ const Page* cachedPage(uint32_t page,readfallback::Location location){
   auto it=pages_.find(page);if(it!=pages_.end()&&it->second.epoch==epoch_){++pageHits;return &it->second;}
   if(emergency_.epoch==epoch_&&emergencyAddress_==page){++pageHits;return &emergency_;}
   ++pageMisses;if(failedPages_.count(page))return nullptr;
   if(it==pages_.end())it=storage(page);
-  const bool pooled=it!=pages_.end();auto&cached=pooled?it->second:emergency_;cached.epoch=0;SIZE_T got=0;++reads;countRemote(RemoteReadSource::PageFill,cached.bytes.size());
+  const bool pooled=it!=pages_.end();auto&cached=pooled?it->second:emergency_;cached.epoch=0;SIZE_T got=0;++reads;
   if(!pooled)++emergencyPageReads;
-  if(ReadProcessMemory(connection_->handle,(void*)(uintptr_t)page,cached.bytes.data(),cached.bytes.size(),&got)&&got==cached.bytes.size()){
+  const bool ok=ReadProcessMemory(connection_->handle,(void*)(uintptr_t)page,cached.bytes.data(),cached.bytes.size(),&got)&&got==cached.bytes.size();
+  recordRemote(RemoteReadSource::PageFill,readfallback::Cause::PageFill,location,cached.bytes.size(),ok);
+  if(ok){
    if(pooled)current(cached);else{cached.epoch=epoch_;emergencyAddress_=page;}return &cached;
   }
-  countRemoteFailure(RemoteReadSource::PageFill);
   if(!failedTrackingBlocked_&&failedPages_.size()<readpages::SessionPages)try{failedPages_.insert(page);}catch(const std::bad_alloc&){failedTrackingBlocked_=true;}
   return nullptr;
  }
@@ -280,7 +284,7 @@ public:
  size_t pageBufferAllocations()const{return pageAllocations_;}
  // Adjacent actor pages enter this epoch in one bounded RPM call. A failed
  // speculative span poisons no page: normal per-page/field fallback remains.
- void prefetch(const std::vector<uint32_t>&addresses,size_t span){
+ void prefetch(const std::vector<uint32_t>&addresses,size_t span,readfallback::Location location=readfallback::Location::current()){
   if(worldFrame_)return; // Producer already owns the physical read set.
   if(!canRead()||!span||span>4096)return;auto&wanted=prefetchPages_;wanted.clear();
   const size_t count=std::min<size_t>(addresses.size(),65536);wanted.reserve(count*2);
@@ -298,14 +302,15 @@ public:
    if(growthBlocked_&&end-first>pages_.size())end=first+pages_.size();
    // Isolated pages are already optimal in the ordinary lazy reader.
    if(end-first>1){SIZE_T got=0;++reads;size_t n=(end-first)*4096;
-    countRemote(RemoteReadSource::Prefetch,n);
-    if(ReadProcessMemory(connection_->handle,(void*)(uintptr_t)wanted[first],bytes.data(),n,&got)&&got==n){
+    const bool ok=ReadProcessMemory(connection_->handle,(void*)(uintptr_t)wanted[first],bytes.data(),n,&got)&&got==n;
+    recordRemote(RemoteReadSource::Prefetch,readfallback::Cause::Prefetch,location,n,ok);
+    if(ok){
      for(size_t i=first;i<end;++i){auto found=storage(wanted[i]);if(found==pages_.end())continue;auto&cached=found->second;std::memcpy(cached.bytes.data(),bytes.data()+(i-first)*4096,4096);current(cached);++prefetchedPages;}
-    }else{++prefetchMisses;countRemoteFailure(RemoteReadSource::Prefetch);}
+    }else ++prefetchMisses;
    }first=end;
   }
  }
- bool read(uint32_t address,void*out,size_t size){
+ bool read(uint32_t address,void*out,size_t size,readfallback::Location location=readfallback::Location::current()){
   if(worldFrame_)return frameRead(address,out,size);
   if(!canRead()||!out||address<0x10000||!size||size>4*1024*1024||uint64_t(address)+size>0x80000000ull){
    ++errors;lastReadError=!valid()?ERROR_INVALID_HANDLE:!canRead()?ERROR_ACCESS_DENIED:ERROR_INVALID_PARAMETER;
@@ -313,43 +318,48 @@ public:
   }
   const uint32_t page=address&~4095u;
   if(size<=4096){
-   if(const auto*first=cachedPage(page)){
+   if(const auto*first=cachedPage(page,location)){
     const size_t part=std::min<size_t>(size,4096-(address&4095));
     std::memcpy(out,first->bytes.data()+(address&4095),part);
     if(part==size)return true;
     // A <=4 KiB object block may straddle two prefetched pages. Copy the
     // first before looking up the next: bounded storage may evict it.
-    if(const auto*second=cachedPage(page+4096)){
+    if(const auto*second=cachedPage(page+4096,location)){
      std::memcpy(static_cast<unsigned char*>(out)+part,second->bytes.data(),size-part);return true;
     }
    }
    ++pageFallbacks;
   }
   return readLiveClassified(address,out,size,RemoteReadSource::Fresh,
-    size<=4096?readfallback::Cause::PageCacheFallback:readfallback::Cause::LargeUncachedRead);
+    size<=4096?readfallback::Cause::PageCacheFallback:readfallback::Cause::LargeUncachedRead,location);
  }
  // Immediate dynamic fields bypass page caching. Preserve the cursor's existing
  // 32 MiB resource limit, without increasing the normal cached read limit.
- bool readFresh(uint32_t address,void*out,size_t size){
+ bool readFresh(uint32_t address,void*out,size_t size,readfallback::Location location=readfallback::Location::current()){
   if(worldFrame_)return frameRead(address,out,size);
-  return readLiveClassified(address,out,size,RemoteReadSource::Fresh,readfallback::Cause::NoWorldScope);
+  return readLiveClassified(address,out,size,RemoteReadSource::Fresh,readfallback::Cause::NoWorldScope,location);
  }
- bool readOptional(uint32_t address,void*out,size_t size){return worldFrame_?frameRead(address,out,size,true):read(address,out,size);}
+ bool readOptional(uint32_t address,void*out,size_t size,readfallback::Location location=readfallback::Location::current()){
+  return worldFrame_?frameRead(address,out,size,true):read(address,out,size,location);
+ }
  // Explicit non-sample domain: current permission/UI guards and immutable
  // resource decoders. World consumers never use this as a missing-page fallback.
- bool readLive(uint32_t address,void*out,size_t size){return readLiveClassified(address,out,size,RemoteReadSource::ExplicitLive,readfallback::Cause::ExplicitLive);}
+ bool readLive(uint32_t address,void*out,size_t size,readfallback::Location location=readfallback::Location::current()){
+  return readLiveClassified(address,out,size,RemoteReadSource::ExplicitLive,readfallback::Cause::ExplicitLive,location);
+ }
 private:
- bool readLiveClassified(uint32_t address,void*out,size_t size,RemoteReadSource source,readfallback::Cause cause){
+ bool readLiveClassified(uint32_t address,void*out,size_t size,RemoteReadSource source,readfallback::Cause cause,readfallback::Location location){
   if(!canRead()||!out||address<0x10000||!size||size>32*1024*1024||uint64_t(address)+size>0x80000000ull){
    ++errors;lastReadError=!valid()?ERROR_INVALID_HANDLE:!canRead()?ERROR_ACCESS_DENIED:ERROR_INVALID_PARAMETER;
    lastFailedAddress=address;lastFailedSize=size;lastBytesRead=0;lastRegionQueried=false;return false;
   }
-  SIZE_T got=0;++reads;countRemote(source,size);auto&detail=readFallback.count(cause,size);
+  SIZE_T got=0;++reads;
   BOOL success=ReadProcessMemory(connection_->handle,(void*)(uintptr_t)address,out,size,&got);
   DWORD error=success?ERROR_SUCCESS:GetLastError();
   bool ok=success&&got==size;
+  recordRemote(source,cause,location,size,ok);
   if(!ok){
-   ++errors;countRemoteFailure(source);++detail.failures;lastReadError=error?error:ERROR_PARTIAL_COPY;
+   ++errors;lastReadError=error?error:ERROR_PARTIAL_COPY;
    lastFailedAddress=address;lastFailedSize=size;lastBytesRead=got;
    MEMORY_BASIC_INFORMATION mbi{};
    // The region-query privilege is optional, acquired only after a failed

@@ -3,6 +3,12 @@
 namespace assist { namespace airevents {
 enum Status : int32_t { Idle=0, Recorded=1, Sending=2, Committed=3,
  WaitingGraph=4, Released=5, Invalid=-4, Cancelled=-7, Full=-8, Partial=-16 };
+enum class InputFailure : uint32_t { None, Selection, Actor, ManualToken, Editor, Key, Context, Viewport, Action, AttackTail, Target };
+inline const wchar_t* inputFailureName(uint32_t value){
+ constexpr const wchar_t*names[]={L"unknown",L"selection",L"aircraft-state",L"manual-token",L"editor-capture",L"planning-key",
+  L"context",L"viewport",L"native-action",L"attack-tail",L"target"};
+ return value<sizeof names/sizeof names[0]?names[value]:L"unknown";
+}
 struct Report {uint32_t match=0;int32_t status=0;uint32_t points=0,accepted=0,rejected=0;};
 constexpr unsigned MaxActors=1024,MaxPoints=64,NativePoints=16;
 // Presentation only; no pointer, event authority or second route scheduler.

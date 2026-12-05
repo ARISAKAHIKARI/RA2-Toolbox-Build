@@ -3,6 +3,7 @@
 #include "../../assist/source/superweapon_sidebar_model.h"
 #include "../../shared/source/native_viewport_projection.h"
 #include "display_state.h"
+#include "child_overlay_wire.h"
 #include "enemy_markers.h"
 #include "idle_aircraft.h"
 #include "layout_probe.h"
@@ -21,6 +22,7 @@ struct Options {
  nativeviewportprojection::Transform transform{};
  uint32_t stoppedCount=0;
  std::array<uint32_t,assist::MaxLabels> stopped{};
+ childoverlay::Request children{}; // consumed only by the independent viewport producer
  bool compatible(const Options&b)const{
   return flags==b.flags&&status==b.status&&features==b.features&&transform==b.transform;
  }

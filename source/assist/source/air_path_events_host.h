@@ -20,7 +20,8 @@ static void serviceAirEventFeedback(){
  long seq=shared->airEventSeq;if((seq&1)||seq==seen)return;MemoryBarrier();auto r=shared->airEventReport;MemoryBarrier();
  if(seq!=shared->airEventSeq||r.match!=current)return;seen=seq;
  std::wstring text;
- critical(L"air-plan status="+std::to_wstring(r.status)+L" points="+std::to_wstring(r.points)+L" accepted="+std::to_wstring(r.accepted)+L" detail="+std::to_wstring(r.rejected)+L" match="+std::to_wstring(r.match));
+ critical(L"air-plan status="+std::to_wstring(r.status)+L" points="+std::to_wstring(r.points)+L" accepted="+std::to_wstring(r.accepted)+L" detail="+std::to_wstring(r.rejected)+L" match="+std::to_wstring(r.match)+
+  (r.status==airevents::Invalid?std::wstring(L" reject=")+airevents::inputFailureName(r.rejected):L""));
  if(r.status==airevents::WaitingGraph)text=L"飞机路径等待原生节点确认："+std::to_wstring(r.rejected);
  else if(r.status==airevents::Released)text=L"已松开路径点键，正在确认并提交路线。";
  else if(r.status==airevents::Recorded)text=L"飞机路径点已记录："+std::to_wstring(r.points)+L" 个；松开游戏路径点键提交。";

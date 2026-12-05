@@ -25,6 +25,7 @@ class Monitor {
  Input first_{},last_{};
  uint32_t publicationSeenAt_=0,controlPeak_=0,scanPeak_=0,worldPeak_=0;
  uint32_t overBudget_=0,scanOverBudget_=0,observations_=0;
+ uint32_t windowRevision_=0;
  int32_t maxLag_=-1;
  bool active_=false,publicationSeen_=false;
  static int32_t lag(const Input&i){
@@ -32,12 +33,14 @@ class Monitor {
   return i.controlFrame-i.sampleFrame;
  }
  void begin(const Input&i){
+  ++windowRevision_;
   first_=last_=i;active_=true;publicationSeen_=i.sampleFrame>=0&&i.serial!=0;
   publicationSeenAt_=i.tick;controlPeak_=scanPeak_=worldPeak_=0;
   overBudget_=scanOverBudget_=observations_=0;maxLag_=-1;
  }
 public:
  void reset(){active_=false;publicationSeen_=false;}
+ uint32_t windowRevision()const{return windowRevision_;}
  bool observe(const Input&i,Summary&out,uint32_t intervalMs=5000){
   if(!i.pid||!i.match){reset();return false;}
   if(!active_||first_.pid!=i.pid||first_.match!=i.match||
