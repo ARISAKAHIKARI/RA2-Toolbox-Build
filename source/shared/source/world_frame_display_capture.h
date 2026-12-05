@@ -24,8 +24,16 @@ public:
  }
  template<class Live,class Clock,class Current>
  const Snapshot* capture(Key boundary,uint32_t profile,const std::vector<uint32_t>&requests,
-                         Live live,Clock clock,Current current,
-                         const std::vector<RequestedSpan>&exact={}){
+                         Live live,Clock clock,Current current){
+  return capturePrepared(boundary,profile,requests,live,clock,current,
+   [](Snapshot&,const auto&){return true;});
+ }
+ // A producer model is built inside the original, budgeted acquisition.
+ // The callback can discover object dependencies through the same mutable
+ // snapshot. No missing-page queue or second pass on a sealed token.
+ template<class Live,class Clock,class Current,class Prepare>
+ const Snapshot* capturePrepared(Key boundary,uint32_t profile,const std::vector<uint32_t>&requests,
+                         Live live,Clock clock,Current current,Prepare prepare){
   status=Status::Idle;calls=0;bytes=0;
   if(!profile||(profile&~DisplayCaptureProfile)||requests.size()>MaxPages||
      !boundary.pid||!boundary.owner||!boundary.match||boundary.frame<0){
@@ -53,11 +61,12 @@ public:
   frame_.key.frame=before.frame;frame_.key.tick=started;
   frame_.key.demand|=DisplayGraphKeyBit;
   CaptureGraph<decltype(checked)> graph(frame_,checked,scratch_);
-  // Each attempt advances the bounded exact-range recovery ring, even if
-  // the game logic frame is paused or an earlier attempt did not publish.
   if(!++serial_)++serial_;
   frame_.key.serial=serial_;
-  const bool complete=graph.capture(profile|Base,requests,exact.data(),exact.size());
+  // Read the precise model fields before broad graph warmup can mark a
+  // partly readable page unavailable. Both traversals share this capture.
+  const bool modelComplete=prepare(frame_,checked);
+  const bool complete=modelComplete&&graph.capture(profile|Base,requests);
   const auto after=visualStamp(checked,frame_);
   if(cancelled||!current()){status=Status::Cancelled;return nullptr;}
   if(exhausted||uint32_t(clock()-started)>MaxDurationMs){status=Status::Budget;return nullptr;}

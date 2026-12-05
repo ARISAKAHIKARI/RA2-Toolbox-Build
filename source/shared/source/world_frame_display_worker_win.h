@@ -51,70 +51,37 @@ template<bool ViewportOnly=false> class DisplayWorker {
   if(current()&&writer.displayOptions(verified)&&verified.compatible(options))writer.publishViewport(frame);
  }
  struct TacticalReads {
-  const Snapshot*frame=nullptr;
-  std::unordered_map<uint32_t,uint32_t> wanted;
-  std::unordered_map<uint64_t,RequestedSpan> exactWanted;
-  uint32_t now=0;
+  Snapshot*frame=nullptr;
+  const void*source=nullptr;
+  bool (*readSource)(const void*,uint32_t,void*,size_t)=nullptr;
   bool complete=false;
-  void retain(uint32_t page){
-   auto found=wanted.find(page);
-   if(found!=wanted.end())found->second=now;
-   else if(wanted.size()<DisplayPageLimit)wanted.emplace(page,now);
+  template<class Live>void bind(Snapshot&snapshot,const Live&live){
+   frame=&snapshot;source=&live;complete=true;
+   readSource=[](const void*opaque,uint32_t address,void*out,size_t size){
+    return (*static_cast<const Live*>(opaque))(address,out,size);
+   };
   }
-  // A discovered dependency stays warm while a consumer actually uses it.
-  // Preserve the missing byte range as well as the page: a partially
-  // readable page may never succeed as a whole, even though its field does.
-  void observe(uint32_t address,size_t size,bool ok){
-   if(!range(address,size)|| (ok&&wanted.empty()&&exactWanted.empty()))return;
-   for(uint32_t page=address&~4095u;page<uint64_t(address)+size;page+=4096){
-    if(!ok)retain(page);
-    else if(auto it=wanted.find(page);it!=wanted.end())it->second=now;
-   }
-   while(size){
-    const uint32_t count=uint32_t(std::min<size_t>({size,256,PageSize-(address&(PageSize-1))}));
-    const uint64_t key=(uint64_t(address)<<32)|count;
-    auto it=exactWanted.find(key);
-    if(it!=exactWanted.end())it->second.tick=now;
-    else if(!ok&&exactWanted.size()<DisplayPageLimit&&!frame->observed(address,count))
-     exactWanted.emplace(key,RequestedSpan{address,count,now});
-    else if(!ok&&exactWanted.size()<DisplayPageLimit){
-     // Observed failure is not readable coverage. Retry that field in the
-     // next unsealed acquisition, rather than reading live in this one.
-     uint8_t scratch[256];
-     if(!frame->read(address,scratch,count))exactWanted.emplace(key,RequestedSpan{address,count,now});
-    }
-    address+=count;size-=count;
-   }
-  }
-  void clear(){frame=nullptr;wanted.clear();exactWanted.clear();complete=false;}
+  void clear(){frame=nullptr;source=nullptr;readSource=nullptr;complete=false;}
   struct Read {
    TacticalReads*context;
    bool operator()(uint32_t address,void*out,size_t size)const{
-    const bool ok=context->frame->read(address,out,size);
-    context->observe(address,size,ok);
+    if(!context->frame||!context->readSource){context->complete=false;return false;}
+    const auto live=[&](uint32_t at,void*dest,size_t bytes){
+     return context->readSource(context->source,at,dest,bytes);
+    };
+    const bool ok=context->frame->capture(live,address,out,size);
     if(!ok)context->complete=false;
     return ok;
    }
-   void retainWorldPages(const std::vector<uint32_t>&pages)const{for(auto page:pages)context->retain(page);}
+   // Cached catalogue metadata is a model, not a lease on raw game pages.
+   // The current model's actual reads join the current acquisition.
+   void retainWorldPages(const std::vector<uint32_t>&)const{}
    template<class Work>bool isolatedVisual(Work work)const{
     const bool prior=context->complete;context->complete=true;
     const bool ok=work()&&context->complete;
     context->complete=prior;return ok;
    }
   };
-  void bind(const Snapshot&source){frame=&source;now=source.key.tick;complete=true;}
-  void appendRequests(std::vector<uint32_t>&pages,std::vector<RequestedSpan>&exact,uint32_t tick){
-   exact.clear();
-   for(auto it=exactWanted.begin();it!=exactWanted.end();){
-    if(uint32_t(tick-it->second.tick)>500)it=exactWanted.erase(it);
-    else{exact.push_back(it->second);++it;}
-   }
-   std::sort(exact.begin(),exact.end(),[](const RequestedSpan&a,const RequestedSpan&b){return a.address!=b.address?a.address<b.address:a.bytes<b.bytes;});
-   for(auto it=wanted.begin();it!=wanted.end();){
-    if(uint32_t(tick-it->second)>500)it=wanted.erase(it);
-    else{if(pages.size()<MaxPages)pages.push_back(it->first);++it;}
-   }
-  }
  };
  static bool prepareCargo(external::presentation::Cargo&out,const assist::Snapshot&state,
   const external::presentation::Options&options,TacticalReads&reads,uint32_t house){
@@ -177,8 +144,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
   TacticalReads reads;
   Key sampledWorld;
   Options publishedOptions;
-  std::vector<uint32_t> requested,requests;
-  std::vector<RequestedSpan> exact;
+  std::vector<uint32_t> requested;
   Server::DisplayRequestCursor requestCursor;
   uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0;
   bool published=false;
@@ -213,49 +179,53 @@ template<bool ViewportOnly=false> class DisplayWorker {
    writer.readDisplayRequests(boundary,requested,&requestCursor);
    const bool sameRequests=hadRequests==requestCursor.valid&&(!hadRequests||priorRequests==requestCursor.seq);
    if(!(published&&sameRequests&&options==publishedOptions&&capture->reusable(boundary,profile,now))){
-    requests=requested;reads.appendRequests(requests,exact,now);
-    std::sort(requests.begin(),requests.end());
-    requests.erase(std::unique(requests.begin(),requests.end()),requests.end());
     writer.announceDisplayCapture(boundary,profile);
-    const auto*frame=capture->capture(boundary,profile,requests,readLocal,[]{return GetTickCount();},current,exact);
-    published=false;
-    if(frame&&current()&&writer.observes(frame->key)){
-     const external::presentation::Tactical* payload=nullptr;
-     if((profile&HostVisualBase)&&(options.features&Options::ViewportReady)){
+    const bool needModel=(profile&HostVisualBase)&&(options.features&Options::ViewportReady);
+    const auto prepare=[&](Snapshot&building,const auto&checked){
+     if(!needModel)return true;
+     auto*frame=&building;
+     {
       if(!sampler)sampler=std::make_unique<external::TacticalSampler<typename TacticalReads::Read>>(typename TacticalReads::Read{&reads});
-      reads.bind(*frame);sampler->worldEpoch(frame->key.match);
+      reads.bind(*frame,checked);sampler->worldEpoch(frame->key.match);
       sampler->viewport(options.transform);sampler->displayStopped(options);
       sampler->unitPanelEnabled(options.features&Options::Panel);
       const auto&state=sampler->sample(frame->key.tick,options.flags,options.features&Options::Enemies,options.status,
        frame->key.serial,false,options.features&Options::Special,options.features&Options::Owned,true,options.features&Options::ReadSuperweapons,options.features&Options::ReadSuperweapons);
-      uint32_t house=0,scenario=0;
-      if(reads.complete&&state.status==1&&state.renderStatus==1&&
-         readLocal(0xA83D4C,&house,4)&&house==frame->key.house&&
-         readLocal(0xA8B230,&scenario,4)&&scenario==frame->key.scenario){
+      if(reads.complete&&state.status==1&&state.renderStatus==1){
        if(!prepared)prepared=std::make_unique<external::presentation::Tactical>();
        using Tactical=external::presentation::Tactical;
        prepared->options=options;
        const auto required=prepared->required()&~uint32_t(Tactical::Passengers);
        if((sampler->completedDisplayGroups()&required)==required&&
           prepareCargo(prepared->cargo,state,options,reads,frame->key.house)){
-        sampler->commitSample();sampler->prepareDisplay(*prepared,options);
-        prepared->complete|=Tactical::Passengers;
-        if(prepared->ready())payload=prepared.get();
+        reads.clear();return true;
        }
       }
-      if(!payload)sampler->invalidateSample();
+      reads.clear();return false;
      }
-     published=writer.publish(*frame,[&]{
+    };
+    const auto*frame=capture->capturePrepared(boundary,profile,requested,readLocal,[]{return GetTickCount();},current,prepare);
+    published=false;
+    if(frame&&current()&&writer.observes(frame->key)){
+     const external::presentation::Tactical* payload=nullptr;
+     if(needModel){
+      sampler->commitSample();sampler->prepareDisplay(*prepared,options);
+      prepared->complete|=external::presentation::Tactical::Passengers;
+      if(prepared->ready())payload=prepared.get();
+     }
+     if(!needModel||payload)published=writer.publish(*frame,[&]{
       Options latest;
       return current()&&writer.observes(frame->key)&&writer.displayDemandMask()&&
        (!payload||(writer.displayOptions(latest)&&latest.compatible(options)));
      },payload);
-     // A missing tactical dependency can recover on the next capture, even
-     // while the native logic frame remains paused.
-     if((profile&HostVisualBase)&&(options.features&Options::ViewportReady)&&!payload)published=false;
      publishedOptions=options;
     }
-    if(!published)writer.clearDisplayCapture();
+    // Never replace an accepted tactical model with an unfinished one.
+    // Ordinary cadence continues; there is no dependency feedback loop.
+    if(!published){
+     if(needModel&&sampler)sampler->invalidateSample();
+     writer.clearDisplayCapture();
+    }
    }
    wait=cadence.next(now);
   }

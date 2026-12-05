@@ -100,18 +100,24 @@ static void plannedDisplayUI(){
 int main(){
  plannedCrates();
  plannedDisplayUI();
- // A whole-page fault must not permanently hide an independently readable
- // tactical field. Recovery is part of the next producer capture, not Host RPM.
+ // A precise model dependency is obtained during the FIRST acquisition,
+ // even when the containing page cannot be read as a whole.
  {using namespace fixture;
   Memory mem;setup(mem);constexpr uint32_t page=0xC12000,field=page+64;
   mem.put(field,123u);mem.partialPages.insert(page);
   worldframe::DisplayCapture worker;auto k=key();const auto clock=[] {return 104u;};
-  const auto current=[] {return true;};uint32_t value=0;
-  const auto* first=worker.capture(k,worldframe::Base,{page},Read{&mem},clock,current);
-  assert(first&&!first->read(field,&value,4));
-  const std::vector<worldframe::RequestedSpan> exact{{field,4,104}};
-  const auto* recovered=worker.capture(k,worldframe::Base,{page},Read{&mem},clock,current,exact);
-  assert(recovered&&recovered->read(field,&value,4)&&value==123);
+  const auto current=[] {return true;};uint32_t value=0;unsigned models=0;
+  const auto build=[&](worldframe::Snapshot&building,const auto&live){
+   ++models;assert(!building.sealed());
+   uint32_t a=0,b=0;
+   return building.capture(live,field,&a,4)&&building.capture(live,field,&b,4)&&a==123&&b==a;
+  };
+  const auto* first=worker.capturePrepared(k,worldframe::Base,{},Read{&mem},clock,current,build);
+  assert(first&&first->sealed()&&first->read(field,&value,4)&&value==123);
+  assert(models==1&&mem.requests(field,4)==1);
+  assert(!worker.capturePrepared(k,worldframe::Base,{},Read{&mem},clock,current,
+   [](worldframe::Snapshot&,const auto&){return false;}));
+  assert(worker.status==worldframe::DisplayCapture::Status::Incomplete);
  }
  using namespace fixture;
  Memory memory;setup(memory);Read read{&memory};
