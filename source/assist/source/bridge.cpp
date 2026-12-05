@@ -811,8 +811,8 @@ static bool simulationReady(bool allowNewerFrame=false,bool allowDisplayHidden=f
  }).visible();
 }
 #include "sell_single_bridge.h"
-static bool enqueue(Event&e,const intent::EventOrder& order,OrderAuthority authority,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr){
- if(!simulationReady()||get<bool>(0xA8BC60+25)){++snap.commandRejected;return false;}
+static bool enqueue(Event&e,const intent::EventOrder& order,OrderAuthority authority,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr,bool hiddenReservation=false){
+ if(!simulationReady(false,hiddenReservation)||get<bool>(0xA8BC60+25)){++snap.commandRejected;return false;}
  if(!validateMoSubmission(order,false)||!validateBombBoardSubmission(order,false)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
  if(!validateNativePlacement(order,placement)||!nativePlacementPacket(e,order)){
   snap.lastSubmitError=43;++snap.commandRejected;return false;
@@ -832,7 +832,7 @@ static bool enqueue(Event&e,const intent::EventOrder& order,OrderAuthority autho
  if(!gameSendTiming(timing)){snap.lastSubmitError=9;++snap.queueTimingFailure;return false;}
  // The native timer is an external call boundary. Recheck identity/frame before
  // copying the packet; never route a constructed event into a changed session.
- if(!simulationReady()||get<bool>(0xA8BC60+25)){++snap.commandRejected;return false;}
+ if(!simulationReady(false,hiddenReservation)||get<bool>(0xA8BC60+25)){++snap.commandRejected;return false;}
  if(!validateMoSubmission(order)||!validateBombBoardSubmission(order)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
  if(!validateNativePlacement(order,placement)||!nativePlacementPacket(e,order)){
   snap.lastSubmitError=43;++snap.commandRejected;return false;
@@ -900,11 +900,11 @@ static bool enqueue(Event&e,const intent::EventOrder& order,OrderAuthority autho
  if(authority==OrderAuthority::PlayerTest&&sh->controlCommandOwner)++sh->controlCommandOwnerAccepted;
  snap.lastSubmitError=0;--outgoingBudget;++snap.queueSent;++snap.queuedEvents;return true;
 }
-static entrygate::Snapshot currentEntryBoundary(){
+static entrygate::Snapshot currentEntryBoundary(bool hiddenReservation=false){
  const DWORD confirmedGameThread=DWORD(InterlockedCompareExchange(&messageGameThread,0,0));
  const int session=get<int>(0xA8B238);
  return entrygate::Snapshot{match,match,session,
-  simulationReady(),
+  simulationReady(false,hiddenReservation),
   get<bool>(0xA8BC60+25),
   confirmedGameThread&&GetCurrentThreadId()==confirmedGameThread&&gameentry::active(gameentry::Client::Assist),
   outgoingRoom()>0};
@@ -912,14 +912,17 @@ static entrygate::Snapshot currentEntryBoundary(){
 // ENTRY: the only ordinary EventClass construction-and-submit channel.
 // Caller / planner supplies a semantic intent, never a raw address or packet.
 // This does not replace the two separately verified high-level append backends.
-static bool submitConstructed(const intent::EventOrder& order,OrderAuthority authority=OrderAuthority::Local,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr){
+static bool submitConstructed(const intent::EventOrder& order,OrderAuthority authority=OrderAuthority::Local,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr,bool hiddenReservation=false){
+ // Only a Runtime-owned production reservation may bypass display visibility.
+ // All world, House, session, simulation, thread and room checks still apply.
+ if(hiddenReservation&&(authority!=OrderAuthority::Local||order.domain!=vanilla::Domain::Production||order.eventKind!=vanilla::EventType::Produce||!sh||!(sh->flags&ReserveConstruction)))return false;
  // Check the order and live identities before the constructor. Capacity
  // has already been checked by the dispatcher and must be proved again
  // only at the final queue write after the native timing callback.
  if(!validateMoSubmission(order,false)||!validateBombBoardSubmission(order,false)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
  if(!authorizePlayerOrder(order,authority)){++snap.commandRejected;return false;}
  if(!validateNativePlacement(order,placement)){snap.lastSubmitError=43;++snap.commandRejected;return false;}
- const entrygate::Snapshot boundary=currentEntryBoundary();
+ const entrygate::Snapshot boundary=currentEntryBoundary(hiddenReservation);
  const auto gate=entrygate::admit(boundary);
  if(gate!=entrygate::Outcome::Pass){
   snap.lastSubmitError=gate==entrygate::Outcome::Stale?1:
@@ -941,12 +944,12 @@ static bool submitConstructed(const intent::EventOrder& order,OrderAuthority aut
  Event packet{};
  if(order.domain==vanilla::Domain::Object&&order.eventKind==0x16){
   if(!sellpacket::event(packet,order.player,uint32_t(order.a),uint32_t(snap.frame)))return false;
-  return enqueue(packet,order,authority,placement,responded);
+  return enqueue(packet,order,authority,placement,responded,hiddenReservation);
  }
  const auto state=constructors::fill(packet,order,
   [](uint32_t address,uint32_t self,auto... args){call<void>(address,self,args...);});
  if(state!=constructors::Verdict::Ready){snap.lastSubmitError=8;++snap.commandRejected;return false;}
- return enqueue(packet,order,authority,placement,responded); // SP DoList / MP OutList, timing and receipt centrally.
+ return enqueue(packet,order,authority,placement,responded,hiddenReservation); // SP DoList / MP OutList, timing and receipt centrally.
 }
 // Original game QueueMegaMission verified in two user-provided 32-bit EXEs.
 // x86 __fastcall ABI (NOT the EventClass ctor):
@@ -1246,7 +1249,7 @@ static bool nativeObjectEvent(int houseIndex,int eventType,uint32_t objectId,Ord
  return acceptedObject();
 }
 #include "construction_sidebar_bridge.h"
-static bool nativeProduceEvent(uint32_t house,const Type&t,bool nativeCameo=false,int eventKind=0x0E){
+static bool nativeProduceEvent(uint32_t house,const Type&t,bool nativeCameo=false,int eventKind=0x0E,bool hiddenReservation=false){
  const int mode=get<int>(0xA8B238);
  if(!house||!eventdelivery::mayQueue(mode))return false;
  // Technology Beta uses native cameos and UI-only eligibility gates.
@@ -1266,7 +1269,7 @@ static bool nativeProduceEvent(uint32_t house,const Type&t,bool nativeCameo=fals
  const int frame=get<int>(0xA8ED84);
  actorFrameArbiter.begin(match,frame);
  if(!actorFrameArbiter.canIssue(synthActor,0)){++snap.commandRejected;return false;}
- if(!submitConstructed(order))return false;
+ if(!submitConstructed(order,OrderAuthority::Local,nullptr,nullptr,hiddenReservation))return false;
  actorFrameArbiter.record(synthActor,0,taskarbiter::Owner::Production);
  recordReceipt(gateway::makeQueuedReceipt(missionObserver.nextSerial,prodIntent,submittedAt,taskarbiter::Owner::Production));
  return true;
@@ -2337,6 +2340,7 @@ static void suspendedSnapshot(DWORD now,bool render,int reason){
  snap.commandStatus=reason;snap.chat=!chatKnown||chat!=0;runtimeKeys.clear();
  // Already accepted commands do not depend on the tactical window being visible.
  if(reason==activation::DisplayHidden&&privateOutPending()&&simulationReady(false,true)&&prepareWorldIndex(snap.frame))servicePrivateOut();
+ if(reason==activation::DisplayHidden&&simulationReady(false,true)){reservationQueueTick(lastHouse,snap.frame,now,true);reservedSidebarTick(lastHouse,now);}
  if(render&&good&&chatKnown){pauseViewTick();buildTimeTooltipTick();renderRevealTick();viewZoomTick();sidebarViewTick();smallMapCameraTick();radarNavigationTick(now);highScrollTick(preciseclock::micros());}
  if(!render&&riskRenderActive)riskRenderRedrawPending=true;
  pointerTick();publishSnapshot(now);

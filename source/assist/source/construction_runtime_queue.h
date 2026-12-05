@@ -71,7 +71,7 @@ static bool forecast(int s,bool&possible){
  }
  if(!catalogue.load(owner,future))return false;
  size_t at[2]{};
- for(int pass=0;pass<2*Capacity;++pass){bool progress=false;
+ for(int pass=0;pass<2*assist::construction::Capacity;++pass){bool progress=false;
   for(int tab=0;tab<2;++tab)if(at[tab]<books[tab].items.size()){
    int bslot=slot(books[tab].items[at[tab]]);
    if(bslot>=0&&catalogue.append(snap.types[bslot].index,technology(bslot))){++at[tab];progress=true;}
@@ -91,7 +91,7 @@ static int edit(const Edit&e,bool native=false){
   if(!hasCameo(snap.types[s].kind,snap.types[s].index)){
    bool possible=false;if(native||!forecast(s,possible)||!possible)return -9;
   }
-  if(!b.add(e.index,e.tab<2?Capacity:UnitReservationCapacity))return -4;
+  if(!b.add(e.index,e.tab<2?assist::construction::Capacity:UnitReservationCapacity))return -4;
   if(b.items.size()==1){b.match=epoch;b.house=owner;b.source=products[e.tab];b.id=identities[e.tab];}
   changed();return 1;
  }
@@ -115,29 +115,29 @@ static void publish(DWORD now,bool observed){
  }
  InputPolicy p{};
  int tab=-1;readLiveWorld(0x87F7E8+0x539C,&tab,4);
- if(observed&&sh->foreground&&tab>=0&&tab<2&&products[tab]&&!books[tab].stage){
-  const auto&b=books[tab];p={epoch,owner,products[tab],identities[tab],now,tab,uint32_t(Capacity-b.items.size())};
+ if(observed&&snap.commandStatus==1&&sh->foreground&&tab>=0&&tab<2&&products[tab]&&!books[tab].stage){
+  const auto&b=books[tab];p={epoch,owner,products[tab],identities[tab],now,tab,uint32_t(assist::construction::Capacity-b.items.size())};
   p.count=int(b.items.size());std::copy(b.items.begin(),b.items.end(),p.queued);
  }
  InterlockedIncrement(&sh->reservePolicySeq);sh->reservePolicy=p;MemoryBarrier();InterlockedIncrement(&sh->reservePolicySeq);
 }
-static void tick(uint32_t house,int frame,DWORD now){
+static void tick(uint32_t house,int frame,DWORD now,bool hidden){
  if(!(sh->flags&ReserveConstruction)){if(epoch)reset();return;}
  if(epoch!=match||owner!=house){
   // Retire old-world books but do not drop a newly submitted same-world
   // edit: the controller first needs a valid publication before editing.
   reset();epoch=match;owner=house;
  }
- if(!simulationReady()||get<bool>(0xA8BC60+25))return;
+ if(!simulationReady(false,hidden)||get<bool>(0xA8BC60+25))return;
  const bool observed=observeBuildings();if(!observed){publish(now,false);return;}
- if(sh->reserveEditRequest!=sh->reserveEditAck){
+ if(!hidden&&sh->reserveEditRequest!=sh->reserveEditAck){
   uint32_t serial=sh->reserveEditRequest;MemoryBarrier();auto e=sh->reserveEdit;MemoryBarrier();
   if(serial==sh->reserveEditRequest){
    sh->reserveEditResult=DWORD(now-e.tick)<=1500?edit(e):-4;
    MemoryBarrier();sh->reserveEditAck=serial;
   }
  }
- if(sh->reserveInput!=sh->reserveConsumed){
+ if(!hidden&&sh->reserveInput!=sh->reserveConsumed){
   uint32_t serial=sh->reserveInput;MemoryBarrier();auto c=sh->reserveClick;MemoryBarrier();
   if(serial==sh->reserveInput){
    if(DWORD(now-c.tick)<=1500){Edit e{};e.match=c.match;e.house=c.house;e.tab=c.tab;e.index=c.index;e.operation=c.operation;e.all=c.all;e.parent=c.parent;e.parentID=c.parentID;edit(e,true);}
@@ -185,7 +185,7 @@ static void tick(uint32_t house,int frame,DWORD now){
    if(tab>=2){b.unitLane=lane(t);b.unitType=typePointers[s];
     if(b.unitLane<0||issuedFrame[b.unitLane]==frame||!unitProduction(b.unitLane,b.unitType,b.unitBefore)||b.unitBefore.occupancy()>=UnitCapacity)continue;
    }else{uint32_t f=0,product=0;int count=0;if(!factory(tab?0x53CC:0x53BC,f,product,count)||product||count)continue;}
-   if(!nativeProduceEvent(house,t,true)){b.retry=now+250;continue;}
+   if(!nativeProduceEvent(house,t,true,0x0E,hidden)){b.retry=now+250;continue;}
    if(!++nextToken)++nextToken;b.token=nextToken;b.stage=2;b.sent=now;changed();
    if(tab>=2)issuedFrame[b.unitLane]=frame;else watchReservedSidebar(house,t.index,tab,b.id,now);
   }
@@ -194,4 +194,4 @@ static void tick(uint32_t house,int frame,DWORD now){
 }
 }
 static void resetReservationQueue(){reservationruntime::reset();}
-static void reservationQueueTick(uint32_t house,int frame,DWORD now){reservationruntime::tick(house,frame,now);}
+static void reservationQueueTick(uint32_t house,int frame,DWORD now,bool hidden=false){reservationruntime::tick(house,frame,now,hidden);}

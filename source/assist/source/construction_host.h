@@ -50,11 +50,14 @@ static bool observeRuntimeQueue(){
  const long seq=shared->reserveQueueSeq;if(!seq||(seq&1))return false;
  construction::QueueView view{};MemoryBarrier();view=shared->reserveQueue;MemoryBarrier();
  if(seq!=shared->reserveQueueSeq||!view.valid(commandMatch()))return false;
+ const bool queueChanged=house!=view.house||queueRevision!=view.revision||books[0].match!=view.match;
  house=view.house;queueRevision=view.revision;
- for(int tab=0;tab<4;++tab){auto&b=books[tab];const auto&v=view.books[tab];
-  b={};b.match=view.match;b.house=view.house;b.source=v.source;b.id=v.id;b.token=v.token;
-  b.stage=v.stage;b.confirmationWarned=v.warned!=0;
-  b.items.assign(v.items.begin(),v.items.begin()+v.count);
+ for(int tab=0;tab<4;++tab){
+  if(queueChanged){auto&b=books[tab];const auto&v=view.books[tab];
+   b={};b.match=view.match;b.house=view.house;b.source=v.source;b.id=v.id;b.token=v.token;
+   b.stage=v.stage;b.confirmationWarned=v.warned!=0;
+   b.items.assign(v.items.begin(),v.items.begin()+v.count);
+  }
   current[tab]=view.products[tab];currentID[tab]=view.identities[tab];
  }
  return true;
