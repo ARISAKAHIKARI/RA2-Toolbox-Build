@@ -7,7 +7,10 @@ using namespace assist::construction;
 static Book books[4];
 static uint32_t epoch=0,owner=0,revision=0,nextToken=0;
 static int issuedFrame[4]={-1,-1,-1,-1},lastFrame=-1;
-static DWORD lastForecast=0;
+static DWORD lastForecast=0,lastChoicesAt=0;
+static uint32_t choiceSerial=0,lastChoiceQueueRevision=0,lastChoicePreference=0;
+static bool choicesPublished=false;
+static uint32_t lastChoiceProducts[2]{},lastChoiceIdentities[2]{};
 static uint32_t products[4]{},identities[4]{};
 static constexpr uint32_t unitOffsets[]={0x53B0,0x53B4,0x53B8,0x53AC};
 static void changed(){if(!++revision)++revision;}
@@ -15,8 +18,9 @@ static void clear(int tab){books[tab]={};changed();}
 static void reset(){
  for(auto&b:books)b={};
  std::fill_n(products,4,0);std::fill_n(identities,4,0);std::fill_n(issuedFrame,4,-1);
- epoch=owner=0;lastFrame=-1;lastForecast=0;changed();
- if(sh){InterlockedIncrement(&sh->reserveQueueSeq);sh->reserveQueue={};MemoryBarrier();InterlockedIncrement(&sh->reserveQueueSeq);
+ epoch=owner=0;lastFrame=-1;lastForecast=lastChoicesAt=0;choicesPublished=false;changed();
+ if(sh){InterlockedIncrement(&sh->reserveChoicesSeq);sh->reserveChoices={};MemoryBarrier();InterlockedIncrement(&sh->reserveChoicesSeq);
+  InterlockedIncrement(&sh->reserveQueueSeq);sh->reserveQueue={};MemoryBarrier();InterlockedIncrement(&sh->reserveQueueSeq);
   InterlockedIncrement(&sh->reservePolicySeq);sh->reservePolicy={};MemoryBarrier();InterlockedIncrement(&sh->reservePolicySeq);
   sh->reserveConsumed=sh->reserveInput;sh->reserveEditResult=-4;MemoryBarrier();sh->reserveEditAck=sh->reserveEditRequest;}
 }
@@ -60,12 +64,15 @@ static Technology technology(int s){
  const auto&t=snap.types[s];return {techGate(typePointers[s],owner)||techParameterReservationAllowed(typePointers[s],owner),
   sh->techEnhance&&sh->techEnhanceImplementation==1,sh->techEnhanceCompareLevel!=0,t.index};
 }
-// Read-only forecast; a failed observation is unknown, not a negative result.
-static bool forecast(int s,bool&possible){
- bool complete=true;auto read=[&](uint32_t at,void*out,size_t n){bool ok=readLiveWorld(at,out,n);complete&=ok;return ok;};
- Catalogue<decltype(read)> catalogue(read,true);std::vector<int> future;
+// One bounded, game-thread read-only observation; one catalogue serves
+// every candidate and both prerequisite chains. No native engine calls
+// are made by the catalogue itself.
+template<class C,class Read>static bool loadForecast(C&catalogue,Read read){
+ std::vector<int> future;
  for(int tab=0;tab<2;++tab)if(products[tab]){
-  uint32_t type=0;int index=-1;
+  uint32_t type=0;int index=-1;uint8_t limbo=0,onMap=0,alive=0;
+  if(!read(products[tab]+0x81,&limbo,1)||!read(products[tab]+0x90,&onMap,1)||!read(products[tab]+0x74,&alive,1))return false;
+  if(!limbo&&onMap&&alive)continue;
   if(!read(products[tab]+0x520,&type,4)||type<0x10000||!read(type+0xDF8,&index,4))return false;
   if(index>=0)future.push_back(index);
  }
@@ -78,8 +85,74 @@ static bool forecast(int s,bool&possible){
   }
   if(!progress)break;
  }
+ return true;
+}
+static bool forecast(int s,bool&possible){
+ bool complete=true;auto read=[&](uint32_t at,void*out,size_t n){bool ok=readLiveWorld(at,out,n);complete&=ok;return ok;};
+ Catalogue<decltype(read)> catalogue(read,true);
+ if(!loadForecast(catalogue,read))return false;
  const auto&t=snap.types[s];possible=catalogue.possible(typePointers[s],t.kind,t.naval!=0,true,technology(s));
  return complete;
+}
+static bool nativeRank(const NativeObservation&obs,int tab,int kind,int index,int&rank){
+ rank=obs.tabs[tab].count;
+ for(int n=0;n<rank;++n){const auto&c=obs.tabs[tab].items[n];
+  if(c.index==index&&canonicalKind(c.kind)==kind){rank=n;return true;}
+ }
+ return false;
+}
+static void publishChoices(DWORD now){
+ if(!catalogueReady||snap.typeCount<=0||snap.typeCount>ChoiceCapacity)return;
+ const uint32_t preference=sh->reserveShowNativeUnits?1u:0u;
+ const bool changedInputs=!choicesPublished||lastChoiceQueueRevision!=revision||lastChoicePreference!=preference||
+  !std::equal(products,products+2,lastChoiceProducts)||!std::equal(identities,identities+2,lastChoiceIdentities);
+ if(lastChoicesAt&&DWORD(now-lastChoicesAt)<(changedInputs?50u:250u))return;
+ lastChoicesAt=now;
+ NativeObservation obs{};
+ if(!observeNativeSidebar(readLiveWorld,epoch,owner,now,obs))return;
+ bool complete=true;auto read=[&](uint32_t at,void*out,size_t n){bool ok=readLiveWorld(at,out,n);complete&=ok;return ok;};
+ Catalogue<decltype(read)> catalogue(read,true);
+ bool attempted=false,forecastReady=false;
+ bool busy[2]{};
+ for(int tab=0;tab<2;++tab)if(products[tab]){
+  uint32_t f=0,p=0;int count=0,state=-1;
+  if(!factory(tab?0x53CC:0x53BC,f,p,count)||p!=products[tab]||!f||!read(f+0x24,&state,4))return;
+  busy[tab]=state==54;
+ }
+ struct Ranked{ChoiceEntry entry;int rank;};
+ std::vector<Ranked> choices;choices.reserve(snap.typeCount);
+ for(int s=0;s<snap.typeCount;++s){
+  const auto&t=snap.types[s];const uint32_t type=typePointers[s];if(type<0x10000)continue;
+  int tab=-1;
+  if(t.kind==7){int category=-1;if(!read(type+0xE08,&category,4))return;tab=category==5?1:0;}
+  else if(t.kind==16)tab=2;else if(t.kind==3||t.kind==40)tab=3;else continue;
+  const int index=encode(t.kind,t.index);int rank=0;const bool native=nativeRank(obs,tab,t.kind,t.index,rank);
+  const bool queued=std::find(books[tab].items.begin(),books[tab].items.end(),index)!=books[tab].items.end();
+  bool future=false;
+  if(!native&&!queued){
+   if(!attempted){forecastReady=loadForecast(catalogue,read);attempted=true;}
+   if(!forecastReady)return;
+   const auto tech=technology(s);
+   future=catalogue.possible(type,t.kind,t.naval!=0,true,tech)&&!catalogue.possible(type,t.kind,t.naval!=0,false,tech);
+  }
+  if(showReservationChoice(tab,native,queued,future,tab<2&&busy[tab],preference!=0))
+   choices.push_back({{index,tab,s,type,native?0u:1u},rank});
+ }
+ if(!complete)return;
+ uint32_t confirmedHouse=0;int confirmedFrame=-1;
+ if(!readLiveWorld(0xA83D4C,&confirmedHouse,4)||confirmedHouse!=owner||
+    !readLiveWorld(0xA8ED84,&confirmedFrame,4)||confirmedFrame!=obs.frame)return;
+ std::stable_sort(choices.begin(),choices.end(),[](const Ranked&a,const Ranked&b){
+  return a.entry.tab<b.entry.tab||(a.entry.tab==b.entry.tab&&a.rank<b.rank);
+ });
+ ChoiceView out{};out.match=epoch;out.house=owner;out.tick=now;out.queueRevision=revision;
+ out.showNativeUnits=preference;out.count=int32_t(choices.size());
+ for(int n=0;n<out.count;++n)out.items[n]=choices[n].entry;
+ if(!++choiceSerial)++choiceSerial;out.revision=choiceSerial;
+ if(!out.valid(epoch,owner))return;
+ InterlockedIncrement(&sh->reserveChoicesSeq);sh->reserveChoices=out;MemoryBarrier();InterlockedIncrement(&sh->reserveChoicesSeq);
+ choicesPublished=true;lastChoiceQueueRevision=revision;lastChoicePreference=preference;
+ std::copy_n(products,2,lastChoiceProducts);std::copy_n(identities,2,lastChoiceIdentities);
 }
 static int edit(const Edit&e,bool native=false){
  if(e.match!=epoch||e.house!=owner||e.tab<0||e.tab>3||e.index<0)return -4;
@@ -191,6 +264,7 @@ static void tick(uint32_t house,int frame,DWORD now,bool hidden){
   }
  }
  publish(now,true);
+ if(!hidden&&sh->foreground)publishChoices(now);
 }
 }
 static void resetReservationQueue(){reservationruntime::reset();}

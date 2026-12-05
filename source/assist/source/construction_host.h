@@ -1,5 +1,5 @@
 #include "panel_placement.h"
-#include "construction_catalog.h"
+#include "construction_queue_wire.h"
 #include "native_cameos.h"
 #include "native_badge_display.h"
 #include "construction_buffer.h"
@@ -8,10 +8,9 @@
 // Host owns only an immutable copy of the Runtime FIFO for display.
 namespace buildreserve {
 struct Choice {int slot=0,index=0,tab=0;uint32_t type=0;bool future=false;};
-static uint32_t queueRevision=0;
+static uint32_t queueRevision=0,choiceRevision=0;
 static construction::Book books[4];static std::vector<Choice> choices;static HWND window;
-static uint32_t current[4],currentID[4],lastPID=0,house,refreshed=0,nextToken=0;static int choicesTab=-1;
-static uint32_t productionMatch=0,productionHouse=0;
+static uint32_t current[4],currentID[4],lastPID=0,house,refreshed=0;static int choicesTab=-1;
 static uint32_t choicesMatch=0,choicesHouse=0;static bool choicesIncomplete=false;
 static int nativeSidebarCount[4]={-1,-1,-1,-1};
 static int activeTab=-1,selectedTab=-1,lastNativeTab=-1,scroll=0,hoverChoice=-1,hoverQueue=-1;static um::IconCache& icons=um::sharedIconCache();static construction::Layout layout;
@@ -28,23 +27,8 @@ static bool nativeObservation(construction::NativeObservation&out){
  MemoryBarrier();out=shared->reserveNative;MemoryBarrier();
  return seq==shared->reserveNativeSeq&&out.valid(commandMatch(),house);
 }
-template<class T>static T get(uint32_t at,T fallback={}){T v{};return externalReader.readFresh(at,&v,sizeof v)?v:fallback;}
-static int encode(int kind,int index){return kind==7?index:(kind<<16)|index;}
 static int absKind(int index){return index<65536?7:index>>16;}
 static int typeIndex(int index){return index&65535;}
-static uint32_t typeArray(int index){switch(absKind(index)){case 7:return 0xA83C68;case 16:return 0xA8E348;case 40:return 0xA83CE0;case 3:return 0xA8B218;default:return 0;}}
-static uint32_t typePointer(int index){uint32_t a=typeArray(index),v=get<uint32_t>(a+4);int count=get<int>(a+16,-1),i=typeIndex(index);return a&&v>=0x10000&&count>0&&count<=4096&&i<count?get<uint32_t>(v+i*4):0;}
-static uint32_t factoryOffset(int index,int tab){int kind=absKind(index);return kind==3?0x53AC:kind==16?0x53B0:kind==40?(get<uint8_t>(typePointer(index)+0xCCE)?0x53B8:0x53B4):(tab?0x53CC:0x53BC);}
-static void resetUnitBudgets(){}
-static uint32_t factory(int tab){return get<uint32_t>(house+(tab?0x53CC:0x53BC));}
-static uint32_t product(int tab){uint32_t f=factory(tab);return f>=0x10000&&get<uint32_t>(f+0x6C)==house?get<uint32_t>(f+0x58):0;}
-static bool readNativeCameo(int index,int tab,bool&present){
- construction::NativeObservation observed{};if(tab<0||tab>3||!nativeObservation(observed))return false;
- const auto&t=observed.tabs[tab];present=false;
- for(int i=0;i<t.count;++i)if(t.items[i].index==typeIndex(index)&&t.items[i].kind==absKind(index)){present=true;break;}
- return true;
-}
-static bool nativeCameo(int index,int tab){bool present=false;return readNativeCameo(index,tab,present)&&present;}
 static bool observeRuntimeQueue(){
  if(!shared||!commandMatch())return false;
  const long seq=shared->reserveQueueSeq;if(!seq||(seq&1))return false;
@@ -62,8 +46,6 @@ static bool observeRuntimeQueue(){
  }
  return true;
 }
-static void queueLog(int tab,const wchar_t*reason){const auto&b=books[tab];critical(L"Construction queue: "+std::wstring(reason)+L" tab="+std::to_wstring(tab)+L" match="+std::to_wstring(b.match)+L" parent="+std::to_wstring(b.id)+L" stage="+std::to_wstring(b.stage)+L" head="+std::to_wstring(b.head())+L" count="+std::to_wstring(b.items.size()));}
-static bool placed(uint32_t p){return !get<uint8_t>(p+0x81,1)&&get<uint8_t>(p+0x90)&&get<uint8_t>(p+0x74);}
 static void hide(){geometryReady=panelObservationReady=false;panelObservedAt=0;nativeFrame={};nativeAt=0;nativeDisplay.clear();resetPaint();if(window)ShowWindow(window,SW_HIDE);}
 static void suspendPanelObservation(const wchar_t*reason){
  panelObservationReady=false;
@@ -84,95 +66,28 @@ static void suspendPanelObservation(const wchar_t*reason){
  }
  if(!retain&&geometryReady)hide();
 }
-static void cancel(int tab){auto&b=books[tab];for(int i=0;i<commandQueue.size;)if((commandQueue.slots[i].command==ProduceReserved||commandQueue.slots[i].command==ProduceDeferred)&&commandQueue.slots[i].token==b.token)commandQueue.discard(i);else ++i;b={};}
-static void reset(){for(int tab=0;tab<4;++tab){cancel(tab);current[tab]=currentID[tab]=0;}resetUnitBudgets();choices.clear();choicesTab=-1;choicesIncomplete=false;
+static void reset(){for(int tab=0;tab<4;++tab){books[tab]={};current[tab]=currentID[tab]=0;}choices.clear();choicesTab=-1;choicesIncomplete=false;choiceRevision=0;
  for(auto&count:nativeSidebarCount)count=-1;
  activeTab=selectedTab=lastNativeTab=-1;refreshed=0;queueRevision=0;hide();}
 static int typeSlot(int index){for(int i=0;i<snap.typeCount;++i)if(snap.types[i].kind==absKind(index)&&snap.types[i].index==typeIndex(index))return i;return -1;}
-// A requested full-technology whitelist also protects a reservation while the
-// Runtime is installing/restoring that mode. Only Runtime authorizes production.
-static construction::Technology technologyRequested(int index,int knownSlot=-1){
- const int slot=knownSlot>=0?knownSlot:typeSlot(index);
- return {techMode&&slot>=0&&slot<snap.typeCount&&techAllowed(snap.types[slot]),
-  extra.techEnhance&&extra.techEnhanceImplementation==1,extra.techEnhanceCompareLevel,typeIndex(index)};
-}
 static std::wstring nameOf(int index){int slot=typeSlot(index);return slot>=0?std::wstring((const wchar_t*)snap.types[slot].name):L"未知类型";}
 // Old delivery receipts can occur during teardown; the Runtime FIFO never
 // uses the Host command mailbox for production.
 static void result(int,int,uint32_t,uint32_t){}
-template<class C>static bool loadForecast(C&catalogue){
- std::vector<int> building;
- for(int tab=0;tab<2;++tab){uint32_t p=product(tab);if(p&&!placed(p)){int i=get<int>(get<uint32_t>(p+0x520)+0xDF8,-1);if(i>=0)building.push_back(i);}}
- if(!catalogue.load(house,building))return false;
- // FIFO prerequisites may cross building/defense tabs; only extend reachable
- // chains. Never count a blocked reservation as its own prerequisite.
- size_t at[2]{};for(int pass=0;pass<2*construction::Capacity;++pass){bool changed=false;
-  for(int tab=0;tab<2;++tab){auto&b=books[tab];if(b.match!=commandMatch()||b.house!=house)continue;
-   if(at[tab]<b.items.size()&&catalogue.append(b.items[at[tab]],technologyRequested(b.items[at[tab]]))){++at[tab];changed=true;}}
-  if(!changed)break;
- }return true;
-}
 static void collectChoices(){
- if(choicesMatch!=commandMatch()||choicesHouse!=house||choicesTab!=activeTab){choices.clear();choicesTab=-1;}
+ if(choicesMatch!=commandMatch()||choicesHouse!=house||choicesTab!=activeTab){choices.clear();choicesTab=-1;choiceRevision=0;}
  choicesIncomplete=true;
- if(activeTab<0||activeTab>3)return;
- externalReader.setWorldDemand(worldframe::Resources);
- external::WorldFrameScope source(externalReader,commandMatch());if(!source)return;
- if(externalReader.worldFrameToken()->key.house!=house)return;
- auto read=[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);};
- // Read the sidebar first so a forecast miss can still retire duplicate icons.
- construction::NativeObservation observed{};if(!nativeObservation(observed))return;
- const auto&nativeTab=observed.tabs[activeTab];const int count=nativeTab.count;
- // Index native cameos once; repeated O(typeCount * 75) lookups made each
- // forecast redraw more expensive than the sealed catalogue traversal.
- // Fixed 75-slot array avoids heap work during 32ms incomplete-page retries.
- std::array<uint64_t,75> nativeKeys{};
- auto nativeKey=[](int kind,int index){return (uint64_t(uint32_t(kind))<<32)|uint32_t(index);};
- for(int i=0;i<count;++i)nativeKeys[i]=nativeKey(nativeTab.items[i].kind,nativeTab.items[i].index);
- std::sort(nativeKeys.begin(),nativeKeys.begin()+count);
- auto nativeHere=[&](int kind,int index){
-  return std::binary_search(nativeKeys.begin(),nativeKeys.begin()+count,nativeKey(kind,index));
- };
- if(activeTab>=2&&!extra.constructionShowNativeUnits){
-  // Never suppress a user's queued reservation, even after its native cameo appears.
-  const auto&book=books[activeTab];
-  choices.erase(std::remove_if(choices.begin(),choices.end(),[&](const Choice&c){
-   return nativeHere(absKind(c.index),typeIndex(c.index))&&
-    std::find(book.items.begin(),book.items.end(),c.index)==book.items.end();
-  }),choices.end());
+ if(!shared||activeTab<0||activeTab>3)return;
+ const long seq=shared->reserveChoicesSeq;if(!seq||(seq&1))return;
+ construction::ChoiceView view{};MemoryBarrier();view=shared->reserveChoices;MemoryBarrier();
+ if(seq!=shared->reserveChoicesSeq||!view.valid(commandMatch(),house)||
+    view.queueRevision!=queueRevision||view.showNativeUnits!=uint32_t(extra.constructionShowNativeUnits!=0))return;
+ if(choiceRevision!=view.revision||choicesTab!=activeTab){
+  std::vector<Choice> next;
+  for(int n=0;n<view.count;++n){const auto&c=view.items[n];if(c.tab==activeTab)next.push_back({c.slot,c.index,c.tab,c.type,c.future!=0});}
+  choices=std::move(next);choiceRevision=view.revision;
  }
- auto previous=std::move(choices);choices.clear();
- construction::Catalogue<decltype(read)> catalogue(read,true);
- bool forecastAttempted=false,previewReady=false;auto&b=books[activeTab];
- const bool busyBuilding=activeTab<2&&product(activeTab)&&get<int>(factory(activeTab)+0x24)==54;
- for(int slot=0;slot<snap.typeCount;++slot){const auto&t=snap.types[slot];
-  if((activeTab<2&&t.kind!=7)||(activeTab==2&&t.kind!=16)||(activeTab==3&&t.kind!=3&&t.kind!=40))continue;
-  int index=encode(t.kind,t.index);uint32_t type=typePointer(index);if(type<0x10000)continue;
-  int tab=t.kind==7?(get<int>(type+0xE08,-1)==5?1:0):t.kind==16?2:(t.kind==40||t.kind==3)?3:-1;
-  if(tab!=activeTab)continue;
-  const bool native=nativeHere(t.kind,t.index);
-  const bool queued=std::find(b.items.begin(),b.items.end(),index)!=b.items.end();
-  bool future=false;
-  if(!native&&!queued){
-   if(!forecastAttempted){previewReady=loadForecast(catalogue);forecastAttempted=true;}
-   const auto tech=technologyRequested(index,slot);
-   future=previewReady&&catalogue.possible(type,t.kind,t.naval!=0,true,tech)&&
-    !catalogue.possible(type,t.kind,t.naval!=0,false,tech);
-  }
-  if(construction::showReservationChoice(tab,native,queued,future,busyBuilding,extra.constructionShowNativeUnits))
-   choices.push_back({slot,index,tab,type,!native});
- }
- if(!source.complete()||(forecastAttempted&&!previewReady)){choices=std::move(previous);return;}
- // Preserve the engine's Cameo order, not the type catalogue order. Future
- // choices have no native rank yet; keep their stable catalogue order after
- // the known native entries. Never reorder the actual reservation FIFO.
- auto nativeRank=[&](const Choice&c){
-  for(int i=0;i<count;++i)
-   if(nativeTab.items[i].index==typeIndex(c.index)&&nativeTab.items[i].kind==absKind(c.index))return i;
-  return count;
- };
- std::stable_sort(choices.begin(),choices.end(),[&](const Choice&a,const Choice&b){return nativeRank(a)<nativeRank(b);});
- choicesTab=activeTab;choicesMatch=commandMatch();choicesHouse=house;choicesIncomplete=false;
+ choicesTab=activeTab;choicesMatch=view.match;choicesHouse=view.house;choicesIncomplete=false;
 }
 static void resizePanel(){
  if(!window||!geometryReady||!paintReady)return;POINT origin{};RECT previous{};
@@ -372,12 +287,9 @@ static void requestPaint(){
  if(choicesTab!=activeTab||choicesMatch!=commandMatch()||choicesHouse!=house)return;
  // Read-only panel composition can proceed from the already verified Host
  // choices even while an unrelated command snapshot is being rebuilt.
- // Verify the live house on both sides; the UI publication also checks match.
- uint32_t owner=0,ownerAfter=0;
- if(!externalReader.readLive(0xA83D4C,&owner,4)||owner!=house)return;
+ // The Runtime's queue/choice identity is the source of truth.
  auto request=std::make_shared<PaintRequest>(capturePaint());
- if(!externalReader.readLive(0xA83D4C,&ownerAfter,4)||ownerAfter!=owner||
-    request->pid!=pid||request->match!=commandMatch()||request->house!=house)return;
+ if(!samePaintWorld(*request))return;
  if(requestedPaint&&samePaintWorld(*requestedPaint)&&requestedPaint->visual==request->visual){
   // Failed/missing icons retry without making the ordinary stable panel a
   // permanent 10Hz raster job. A failed worker gets the same bounded retry.
@@ -420,7 +332,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
   if(msg==WM_LBUTTONUP&&paintReady&&paintedFrame&&samePaintWorld(paintedFrame->request)&&
      y>=0&&y<paintedLayout.pointY(24)&&x>=0&&x<paintedLayout.width()){
    selectedTab=std::min(3,int(int64_t(x)*4/paintedLayout.width()));activeTab=selectedTab;scroll=0;hoverChoice=hoverQueue=-1;
-   refreshed=0;publishReservationPolicy({});return 0;
+   refreshed=0;return 0;
   }
   // A left click addresses the immutable pixels the player actually sees,
   // not an unpublished layout. Queue count changes may be waiting for paint;

@@ -34,7 +34,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=128; // Runtime-owned reservation FIFO and immutable panel queue
+constexpr uint32_t Magic=0x41533130, Version=129; // Runtime-owned reservation choice catalogue publication
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {
@@ -340,6 +340,8 @@ struct Shared {
  // Independent read-only reservation observation. No display lease or command grant.
  volatile long reserveNativeSeq=0;construction::NativeObservation reserveNative{};
  volatile long reserveQueueSeq=0;construction::QueueView reserveQueue{};
+ volatile long reserveChoicesSeq=0;construction::ChoiceView reserveChoices{};
+ volatile uint32_t reserveShowNativeUnits=0;
  volatile uint32_t reserveEditRequest=0,reserveEditAck=0;construction::Edit reserveEdit{};int32_t reserveEditResult=0;
 };
 inline bool idleMission(int mission,int queued,bool target,bool deactivated){return !deactivated&&!target&&(queued==-1||queued==mission)&&(mission==0||mission==5||mission==11||mission==13);}

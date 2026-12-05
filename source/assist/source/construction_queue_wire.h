@@ -18,6 +18,24 @@ struct QueueView {
   return true;
  }
 };
+constexpr int ChoiceCapacity=512;
+struct ChoiceEntry {
+ int32_t index=0,tab=0,slot=0;
+ uint32_t type=0,future=0;
+};
+struct ChoiceView {
+ uint32_t match=0,house=0,tick=0,queueRevision=0,revision=0,showNativeUnits=0;
+ int32_t count=0;
+ std::array<ChoiceEntry,ChoiceCapacity> items{};
+ bool valid(uint32_t epoch,uint32_t owner)const{
+  if(!epoch||match!=epoch||house!=owner||house<0x10000||!tick||!revision||
+     count<0||count>ChoiceCapacity||showNativeUnits>1)return false;
+  for(int n=0;n<count;++n){const auto&e=items[n];
+   if(e.index<0||e.tab<0||e.tab>3||e.slot<0||e.slot>=ChoiceCapacity||e.type<0x10000||e.future>1)return false;
+  }
+  return true;
+ }
+};
 struct Edit {
  uint32_t match=0,house=0,tick=0,revision=0,operation=0,all=0,parent=0,parentID=0;
  int32_t tab=-1,index=-1,row=-1;
