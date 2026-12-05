@@ -528,6 +528,11 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  }
  if(!in.nv)return typeFactsComplete;
  const VehicleLookup byPointer(in.vehicles,in.nv),byID(in.vehicles,in.nv,true);
+ int pickupRejectReports=0;
+ const auto rejectPickup=[&](uint32_t uid,unsigned reason){
+  if(!candidateOnly&&pickupRejectReports++<8){Reservation diagnostic{};diagnostic.vehicleID=uid;diagnostic.stationaryPickup=true;
+   tracePickup(diagnostic,PickupTrace::CandidateRejected,0,reason);}
+ };
  // The original incoming roster is shared with every other collector; this
  // capacity observation is independent of the later live submit revalidation.
  for(int n=0;n<rosterCount(directory,all);++n){
@@ -535,7 +540,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   const int k=rosterKind(directory,n,p);
   if((k!=1&&k!=2)||!observedLoading(directory,n,p,k))continue;
   const uint32_t target=incomingVehicle(p,directory,n);
-  if(loadVehicleOnly&&k==1&&!target&&loadFactCount<MaxInfantry&&idle(directory,n,p,PassengerMobility::Deployed)){
+  if(loadVehicleOnly&&k==1&&!target&&loadFactCount<MaxInfantry){
    LoadSelectionFact fact{};const uint32_t uid=get<uint32_t>(p+0x10);
    passengerFact(p,1,manualVersions.get(uid),fact,directory,n);
    if(uid&&fact.candidate&&fact.acceptable&&!fact.waiting&&idle(directory,n,p,fact.mobility)){
@@ -544,7 +549,8 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
      return dx*dx+dy*dy<=limit*limit;
     });
     if(j>=0)loadSelectionFacts[loadFactCount++]=fact;
-   }
+    else rejectPickup(uid,4); // distance or free capacity
+   }else rejectPickup(uid,!uid||!fact.candidate||!fact.acceptable?1:fact.waiting?2:3);
   }
   if(!target)continue;
   const int j=byPointer.find(target);
@@ -593,6 +599,19 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
   loadPickupCount=0;loadVehicleOnly=false;
   snap.loadUnits=snap.loadVehicles=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;
   if(!captureLoadSelection())return -4;
+  // A repeated explicit vehicle-only request may recover an unstarted old
+  // reservation. Preserve progressing moves, issued Enter and undeploys.
+  if(!candidateOnly&&(loadPickupOptions&AutoBoardPickupVehiclesOnly)){
+   bool vehiclesOnly=loadSelectionCount>0;std::unordered_set<uint32_t> selected;
+   for(int n=0;n<loadSelectionCount;++n){const auto&member=loadSelection[n];vehiclesOnly&=kind(member.pointer)==2;selected.insert(member.id);}
+   if(vehiclesOnly)for(int n=0;n<loadLedger.count;){auto&r=loadLedger.records[n];
+    if(!r.stationaryPickup||r.lastSent>=0||r.undeployQueued||!selected.count(r.vehicleID)||!r.rallyAttempts){++n;continue;}
+    const auto view=loadingReservationView(r,house,frame);const auto now=sampleClock(sh);
+    if(view.state==ReservationState::Active&&!view.incoming){observePickupProgress(r,view,now);
+     if(!r.meetingAddress||pickupStalled(r,now)){finishLoadingReservation(r,match,frame,false);loadLedger.erase(n);continue;}}
+    ++n;
+   }
+  }
  }
  if(!loadSelectionCount)return 1;
  // Freeze the actual press even when neither strict nor observation pages

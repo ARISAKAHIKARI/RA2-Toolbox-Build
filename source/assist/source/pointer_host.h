@@ -8,7 +8,6 @@ static void servicePointer(std::optional<external::display::State>* display=null
  static pointerinput::Intent leftCapture{};static bool leftCaptured=false;static uint32_t pointerCaptureGeneration=0;
  static pointerinput::KeyOnlyEdges keyOnly;
  static pointerinput::Intent normalChildStart{},pendingChild{};static bool normalChildArmed=false,childPending=false;static uint32_t normalChildGeneration=0,pendingChildGeneration=0;
- static uint32_t childTSerial=0,childTEpoch=0;static DWORD childTAt=0,childTLast=0;static bool childTReady=false,childTPending=false,childTGlobal=false,childTFirst=false;
  static uint32_t readyPid=0,readyMatch=0,readyRevision=0;static DWORD readyAt=0;
  const DWORD capturedNow=GetTickCount();
  nativeviewportprojection::Transform viewport{};
@@ -32,7 +31,7 @@ static void servicePointer(std::optional<external::display::State>* display=null
  gameinput::setPointerContext(hook,commandMatch(),inputReady,viewport.generation);
  if(pointerMatches.active()&&(!inputReady||!extra.allHotkeys||pointerMatches.revision!=settingsRevision||
     pointerMatches.capture.match!=commandMatch()||pointerMatches.capture.inputSerial!=gameinput::pointerCancelSerial(hook)))pointerMatches.clear();
- // Input suspension cancels gestures, not the independent selection.
+ // Input suspension cancels only captured gestures, never native selection.
  if(!inputReady){normalChildArmed=childPending=false;}
  if(!extra.childControlExperiment||!enabled||!shared||
     (childdisplay::selectionPid&&childdisplay::selectionPid!=pid)||
@@ -47,7 +46,7 @@ static void servicePointer(std::optional<external::display::State>* display=null
  if(featureFlags&AircraftSpread)allowed|=pointerinput::AirFirst|pointerinput::AirSecond;
  if(featureFlags&DiskPrimary)allowed|=256;
  if(featureFlags&(SellDrained|SellVehicles|SellEnemy))allowed|=512;
- pointerinput::Bindings bindings{advancedKey,magnetronKey,csHoldKey,extra.enterKey,extra.airKey1,extra.airKey2,extra.diskKey,pointerinput::packedSellKeys(extra.sellKey,extra.sellVehicleKey),pointerinput::bindingOptions(allowed|pointerinput::IndependentSellKeys|(extra.childControlExperiment?pointerinput::ChildControlEnabled:0u)|(extra.childControlExperiment&&!childdisplay::selected.empty()?pointerinput::ChildSelectionActive:0u),extra.attackMoveKey)};
+ pointerinput::Bindings bindings{advancedKey,magnetronKey,csHoldKey,extra.enterKey,extra.airKey1,extra.airKey2,extra.diskKey,pointerinput::packedSellKeys(extra.sellKey,extra.sellVehicleKey),pointerinput::bindingOptions(allowed|pointerinput::IndependentSellKeys|(extra.childControlExperiment?pointerinput::ChildControlEnabled:0u),extra.attackMoveKey)};
  InterlockedIncrement(&shared->pointerPolicySeq);shared->pointerPolicy={};shared->pointerPolicy.match=commandMatch();shared->pointerPolicy.enabled=inputReady;shared->pointerPolicy.overrideNative=extra.overrideNative;shared->pointerPolicy.bindings=bindings;memcpy(shared->pointerPolicy.buttons,extra.mouseButtons,sizeof extra.mouseButtons);MemoryBarrier();InterlockedIncrement(&shared->pointerPolicySeq);
  auto&box=shared->pointer;box.cancelSerial=gameinput::pointerCancelSerial(hook);static uint32_t ack=0;
  uint32_t saleEnabled=0;
@@ -56,11 +55,7 @@ static void servicePointer(std::optional<external::display::State>* display=null
  // Reuse the one existing input sample; do not generate native mouse events.
  uint8_t keyboard[256]{};uint32_t keySerials[256]{};
  bool wantsKeyOnly=false;for(unsigned i=0;i<pointerinput::MouseCount;++i)if(!extra.mouseButtons[i]){wantsKeyOnly=true;break;}
- const bool childTActive=inputReady&&extra.childControlExperiment&&!childdisplay::selected.empty()&&childdisplay::selectionMatch==commandMatch();
- uint16_t chords[256]{};uint32_t keyTimes[256]{};
- if(inputReady&&(wantsKeyOnly||childTActive))gameinput::keySnapshot(hook,keyboard,keySerials,chords,keyTimes);
- if(!childTActive||!childTReady||childTEpoch!=commandMatch()){childTPending=childTFirst=false;childTSerial=keySerials['T'];childTEpoch=commandMatch();childTReady=childTActive;}
- else if(childTSerial!=keySerials['T']){childTSerial=keySerials['T'];if(chords['T']=='T'&&DWORD(capturedNow-keyTimes['T'])<=150){childTPending=true;childTAt=keyTimes['T'];childTGlobal=childTFirst&&DWORD(childTAt-childTLast)<=keygesture::Window;childTFirst=!childTGlobal;childTLast=childTAt;}}
+ if(inputReady&&wantsKeyOnly)gameinput::keySnapshot(hook,keyboard,keySerials);
  pointerinput::MouseRoute keyboardRoutes[pointerinput::MouseCount+1]{};
  const int keyboardCount=keyOnly.resolve(keyboard,keySerials,extra.mouseButtons,bindings,saleEnabled,extra.allHotkeys,
    inputReady&&wantsKeyOnly,commandMatch(),settingsRevision,keyboardRoutes);
@@ -77,14 +72,13 @@ static void servicePointer(std::optional<external::display::State>* display=null
   }
   if(box.intent.operation==pointerinput::AirWaypoint)airway::capture(box.intent,box);
   const bool childOrderReceipt=box.intent.operation==pointerinput::ChildOrder||(box.intent.operation==pointerinput::ChildBox&&(box.intent.bindings&pointerinput::ChildNativeClick)&&(box.resolvedCell||box.resolvedTarget));
-  // The mailbox is serialized: even if a newer physical click is queued,
-  // the last committed selection remains authoritative until its own successor
-  // is acknowledged. A newer click may be Move rather than a selection.
+  // Acknowledgements report native selection changes; there is no Host-owned
+  // cohort to replay or use for rendering.
   if(pointerinput::childSelectionOperation(box.intent.operation)&&!childOrderReceipt){
    critical(L"child-selection op="+std::to_wstring(box.intent.operation)+L" result="+std::to_wstring(box.result)+L" accepted="+std::to_wstring(box.accepted)+L" prior="+std::to_wstring(childdisplay::selected.size())+L" nativeSources="+std::to_wstring(box.intent.count)+
     L" reject="+childcontrol::inputRejectName(box.result<0?box.sourceTokens[0]:0)+L" x="+std::to_wstring(box.intent.x)+L" y="+std::to_wstring(box.intent.y));
    if(box.result>0&&enabled&&extra.childControlExperiment&&box.intent.match==commandMatch()){
-   childdisplay::capture(box);if(box.intent.operation!=pointerinput::ChildType){childTPending=childTFirst=false;}
+   childdisplay::clear();
   }}
   if(childOrderReceipt){critical(L"child-order frame="+std::to_wstring(box.intent.frame)+L" result="+std::to_wstring(box.result)+L" accepted="+std::to_wstring(box.accepted)+L" cell="+std::to_wstring(box.resolvedCell)+L" target="+std::to_wstring(box.resolvedTarget)+
     L" reject="+childcontrol::inputRejectName(box.result<0?box.sourceTokens[0]:0));if(box.result>0&&box.intent.match==commandMatch()&&box.intent.inputSerial==box.cancelSerial)childdisplay::order(box,incoming.frame);notify(box.result>0?L"已登记 "+std::to_wstring(box.accepted)+L" 个子单位的任务，等待原生事件执行。":L"子单位命令未登记，请重新指定对象。");}
@@ -115,16 +109,6 @@ static void servicePointer(std::optional<external::display::State>* display=null
   shared->pointerViewportGeneration=pendingChildGeneration;box.intent=pendingChild;MemoryBarrier();InterlockedIncrement((volatile LONG*)&box.request);wakeGame();return true;
  };
  if(submitChild())return;
- if(childTPending){
-  childTPending=false;
-  if(childTActive&&DWORD(capturedNow-childTAt)<=150){
-   pointerinput::Intent i{};i.operation=pointerinput::ChildType;i.bindings=childTGlobal?uint32_t(pointerinput::ChildTypeGlobal):0;i.tick=childTAt;i.match=commandMatch();i.inputSerial=box.cancelSerial;
-   auto read=[](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);};uint32_t tactical=0;
-   if(read(0xA83D4C,&i.house,4)&&i.house==childdisplay::selectionHouse&&read(0xA8ED84,&i.frame,4)&&read(0x887324,&tactical,4)&&tactical>=0x10000&&read(tactical+0xB0,&i.cameraX,4)&&read(tactical+0xB4,&i.cameraY,4)&&read(0x8A00A4,&i.width,4)&&read(0x8A00A8,&i.height,4)){
-    shared->pointerViewportGeneration=viewport.generation;box.intent=i;MemoryBarrier();InterlockedIncrement((volatile LONG*)&box.request);wakeGame();return;
-   }
-  }
- }
  gameinput::PointerPress e{};DWORD dropped=0;
  const bool hasMouse=gameinput::takePointer(hook,e,dropped);
  if(dropped)notify(L"输入过密，部分增强请求未接收。");
@@ -180,9 +164,6 @@ static void servicePointer(std::optional<external::display::State>* display=null
    pendingChild=in;pendingChild.operation=pointerinput::ChildBox;pendingChild.bindings=pointerinput::ChildNativeClick|(e.keys[VK_SHIFT]?uint32_t(pointerinput::Shift):0);pendingChild.sources[0]={uint32_t(normalChildStart.x),uint32_t(normalChildStart.y)};pendingChildGeneration=e.viewportGeneration;childPending=true;
   }
   normalChildArmed=false;
- }
- if(normalChild&&e.operation==4&&!e.keys[VK_SHIFT]&&!childdisplay::selected.empty()){
-  pendingChild=in;pendingChild.operation=pointerinput::ChildClear;pendingChild.bindings=0;pendingChildGeneration=e.viewportGeneration;childPending=true;
  }
  bool selectionNeeded=false;for(int route=0;route<routeCount;++route)if(routes[route].operation!=pointerinput::Sell&&routes[route].operation!=pointerinput::PlayerSelect&&routes[route].operation!=pointerinput::ChildPick&&routes[route].operation!=pointerinput::ChildOrder&&routes[route].operation!=pointerinput::ChildBox)selectionNeeded=true;
  if(selectionNeeded&&e.operation==6&&(!leftCaptured||leftCapture.match!=in.match||leftCapture.inputSerial!=in.inputSerial)){submitChild();return;}

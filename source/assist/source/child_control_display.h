@@ -1,6 +1,6 @@
 #pragma once
-// Independent child selection. Original mobile DrawHealthBar geometry and
-// resident SHP resources; never touch CurrentObjects or native Selected flags.
+// Legacy child display helpers. Native selection now owns selection feedback;
+// no synthetic child bar request is published.
 // VERA20k 3d42426b: ui_overlays.rs 1050..1055, 1320..1393;
 // procedural_drawing_oracle/unit_health.meta.json (6F64A0).
 namespace childdisplay {
@@ -32,11 +32,9 @@ static void clear(){
 }
 static void beginDrag(const pointerinput::Intent&i,uint32_t generation){dragStart=i;dragGeneration=generation;dragging=true;}
 static void capture(const pointerinput::Mailbox&b){
- clear();selectionMatch=b.intent.match;selectionHouse=b.intent.house;selectionPid=pid;
- const int n=std::clamp(b.accepted,0,pointerinput::ChildSelectionCapacity);
- for(int i=0;i<n;++i)if(b.sourceTokens[i]&&b.sourceTokens[i+pointerinput::ChildSelectionCapacity])
-  selected.push_back({b.sourceTokens[i],b.sourceTokens[i+pointerinput::ChildSelectionCapacity]});
- childDisplayChanged();
+ // Native selection and redraw now own this state. A mailbox acknowledgement
+ // is not a second selection or a reason to draw synthetic health bars.
+ (void)b;clear();
 }
 static void order(const pointerinput::Mailbox&b,int frame){
  if(selectionMatch!=b.intent.match||selectionHouse!=b.intent.house||selectionPid!=pid)return;
@@ -45,12 +43,9 @@ static void order(const pointerinput::Mailbox&b,int frame){
  childDisplayChanged();
 }
 static void configure(external::presentation::Options&options){
- if(!extra.childControlExperiment||selectionPid!=pid||selectionMatch!=commandMatch()||selected.empty())return;
- auto&request=options.children;
- request.match=selectionMatch;request.house=selectionHouse;request.revision=selectionRevision;
- request.count=uint32_t(selected.size());std::copy(selected.begin(),selected.end(),request.selected.begin());
- request.target=feedbackTarget;request.targetId=feedbackID;request.orderFrame=feedbackFrame;
- request.orderedCount=uint32_t(ordered.size());std::copy(ordered.begin(),ordered.end(),request.ordered.begin());
+ // Retire the child-specific display request; the normal game renderer owns
+ // native Selected flags, model visibility, bars, and selection bands.
+ options.children={};
 }
 static bool read(uint32_t at,void*out,size_t bytes){return nf::range(at,bytes)&&externalReader.readFresh(at,out,bytes);}
 struct Assets {

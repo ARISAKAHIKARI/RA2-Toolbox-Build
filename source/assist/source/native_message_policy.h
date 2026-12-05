@@ -56,9 +56,9 @@ extern "C" int AssistFilterMessage(void* raw){
  recordRuntimeGesture(msg,keyContext,match,sampleClock(sh));
  if(directair::forwardPlanningRelease(msg))return 0;
  // The ordinary native T remains available for a mixed/native selection.
- // Only a pure independent child selection owns this unmodified key pair.
- if(pair.key=='T'&&pair.down&&((pair.repeat&&pair.prior)||(keyContext&&childSelection.count&&childControlEnabled()&&
-    (sh->pointerPolicy.bindings.enabled&pointerinput::ChildSelectionActive)&&vec(0xA8ECB8).count==0&&!(GetKeyState(VK_CONTROL)&0x8000)&&!(GetKeyState(VK_MENU)&0x8000)&&!(GetKeyState(VK_SHIFT)&0x8000)))){
+ // A pure child cohort uses the native selection API for type expansion.
+ if(pair.key=='T'&&pair.down&&((pair.repeat&&pair.prior)||(keyContext&&!pair.repeat&&
+    !(GetKeyState(VK_CONTROL)&0x8000)&&!(GetKeyState(VK_MENU)&0x8000)&&!(GetKeyState(VK_SHIFT)&0x8000)&&childNativeTypeKey(sampleClock(sh))))){
   msg->message=WM_NULL;msg->wParam=msg->lParam=0;return 1;
  }
  if(nativePipMessage(msg))return 1;
@@ -86,7 +86,24 @@ extern "C" int AssistFilterMessage(void* raw){
  if(!sh||fault||sh->stop||!nativeReady()||!sh->foreground||DWORD(sampleClock(sh)-sh->heartbeat)>150)return 0;
  DWORD foreground=0;GetWindowThreadProcessId(GetForegroundWindow(),&foreground);if(foreground!=GetCurrentProcessId())return 0;
  auto seq=sh->pointerPolicySeq;if(seq&1)return 0;pointerinput::NativePolicy policy;MemoryBarrier();memcpy(&policy,&sh->pointerPolicy,sizeof policy);MemoryBarrier();
- if(seq!=sh->pointerPolicySeq||!policy.enabled||!policy.overrideNative||policy.match!=match)return 0;
+ if(seq!=sh->pointerPolicySeq||!policy.enabled||policy.match!=match)return 0;
+ // Child attacks own their physical pair even when enhanced movement's
+ // override switch is off. Resolve on DOWN in the game thread; the common
+ // owned-release path below prevents the original engine selecting the enemy.
+ if(left&&(policy.bindings.enabled&pointerinput::ChildControlEnabled)&&
+    !(GetKeyState(VK_CONTROL)&0x8000)&&!(GetKeyState(VK_MENU)&0x8000)&&!(GetKeyState(VK_SHIFT)&0x8000)){
+  const uint32_t tactical=get<uint32_t>(0x887324);RECT client{};
+  if(tactical>=0x10000&&GetClientRect(msg->hwnd,&client)&&client.right>0&&client.bottom>0){
+   pointerinput::Intent point{};point.match=match;point.house=lastHouse;point.tick=sampleClock(sh);point.frame=get<int>(0xA8ED84);
+   point.width=get<int>(0x8A00A4);point.height=get<int>(0x8A00A8);point.cameraX=get<int>(tactical+0xB0);point.cameraY=get<int>(tactical+0xB4);
+   point.x=int(int64_t(short(LOWORD(msg->lParam)))*point.width/client.right);point.y=int(int64_t(short(HIWORD(msg->lParam)))*point.height/client.bottom);
+   if(childNativeAttackAt(point,point.frame)){
+    blockedButtons|=bit;blockedOrigins[slot]={match,point.tick,physical,point.x,point.y};sh->suppressedClick=blockedOrigins[slot];
+    msg->message=WM_NULL;msg->wParam=msg->lParam=0;return 1;
+   }
+  }
+ }
+ if(!policy.overrideNative)return 0;
  // Native tool input is observed, never swallowed by either extension.
  if(sh->offlineToolMask&&offlinetools::current(readLiveWorld)!=offlinetools::None)return 0;
  uint8_t keys[256]{};for(unsigned n=0;n<256;++n)keys[n]=(GetKeyState(n)&0x8000)!=0;runtimeKeys.decorate(keys);
@@ -130,8 +147,10 @@ static bool gestureWantsColdAdmission(const MSG*msg){
  if(!key&&!edge.down&&!edge.up)return false;
  const bool formation=sh->formationPolicy.enabled||formationView.active||formationButton||formationFollow.down;
  const bool air=directair::enabled()||directAirPending();
- const bool pointer=(sh->flags&(AdvancedInput|MagnetronInput|CustomCS|AdvancedEnter|AircraftSpread))!=0;
- return hookpolicy::inputEdgeDemand(key,edge.down||edge.up,formation,air,(sh->moFeatures&7u)||moOrdersPending(),pointer);
+ const bool children=childControlEnabled();
+ const bool pointer=(sh->flags&(AdvancedInput|MagnetronInput|CustomCS|AdvancedEnter|AircraftSpread))!=0||children;
+ const bool childType=children&&key&&(unsigned(msg->wParam)&255u)=='T';
+ return childType||hookpolicy::inputEdgeDemand(key,edge.down||edge.up,formation,air,(sh->moFeatures&7u)||moOrdersPending(),pointer);
 }
 static bool gestureWantsInputSample(const MSG*msg){
  if(!msg||!sh||!sh->foreground)return false;

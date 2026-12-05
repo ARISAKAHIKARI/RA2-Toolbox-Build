@@ -2047,7 +2047,11 @@ static void logCommandReceipts(const Snapshot& s){
  for(uint32_t j=0;j<available;++j){
   const auto& e=s.recentReceipts[(lastReceiptWrite+j)%RecentReceiptCapacity];
   if(!e.serial||e.match!=s.match)continue;
-  if(e.owner==uint8_t(taskarbiter::Owner::AutoLoad)&&e.flags>=uint8_t(loading::PickupTrace::NoCell)&&e.flags<=uint8_t(loading::PickupTrace::BoardDeferred)){
+  if(e.owner==uint8_t(taskarbiter::Owner::AutoLoad)&&e.flags>=uint8_t(loading::PickupTrace::NoCell)&&e.flags<=uint8_t(loading::PickupTrace::CandidateRejected)){
+   if(e.flags==uint8_t(loading::PickupTrace::CandidateRejected)){
+    static constexpr const wchar_t* reasons[]={L"unknown",L"type-or-state",L"reserved",L"active-mission",L"range-or-capacity"};
+    critical(L"autoload-candidate unit="+std::to_wstring(e.unit)+L" reject="+reasons[e.observedAt<5?e.observedAt:0]);continue;
+   }
    static constexpr const wchar_t* stages[]={L"no-rally-cell",L"move-deferred",L"move-queued",L"rally-abandoned",L"rally-stalled",L"enter-queued",L"enter-deferred"};
    critical(L"autoload-pickup frame="+std::to_wstring(e.queuedAt)+L" vehicle="+std::to_wstring(e.unit)+
     L" mode="+(e.failure?L"vehicle-only":L"paired")+L" stage="+stages[e.flags-uint8_t(loading::PickupTrace::NoCell)]+

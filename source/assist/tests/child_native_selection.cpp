@@ -113,6 +113,15 @@ static bool nativeMission(uint32_t owner,uint32_t id,int mission,uint32_t target
 }
 static int voices=0;
 static void inputFeedback(uint32_t,uint32_t,bool){++voices;}
+static void unselect(){
+ auto v=vec(0xA8ECB8);for(int n=0;n<v.count;++n)put<uint8_t>(item(v,n)+0x83,0);
+ v.count=0;put(0xA8ECB8,v);
+}
+static bool selection(uint32_t p){
+ auto v=vec(0xA8ECB8);for(int n=0;n<v.count;++n)if(item(v,n)==p)return true;
+ if(v.count>=v.capacity)return false;
+ put(v.items+uint32_t(v.count++)*4,p);put(0xA8ECB8,v);put<uint8_t>(p+0x83,1);return true;
+}
 #include "../source/child_control_bridge.h"
 
 static int game=1;
@@ -148,6 +157,8 @@ static void actor(uint32_t p,uint32_t id,uint32_t vt,uint32_t owner){
  put<uint8_t>(p+0x74,1);put<uint8_t>(p+0x90,1);put(p+0xB4,-1);
 }
 static void selectNative(int count){
+ put(selectionItems,regular);put(selectionItems+4,plane);
+ put<uint8_t>(regular+0x83,count>=1);put<uint8_t>(plane+0x83,count>=2);
  put(0xA8ECB8,Vec{0,selectionItems,2,0,count,0});
 }
 static commandcursor::Mode hover(uint32_t target){
@@ -210,11 +221,11 @@ int main(){
  assert(order(enemy,true)==1&&sh->pointer.resolvedTarget==enemyID);
  dispatch();
  assert(submitted.back().id==planeID&&submitted.back().mission==1&&submitted.back().target==enemyID);
- assert(childSelection.count==0&&voices==0);
+ assert(childCurrentSelection().count==0&&voices==0);
  assert(order(0,true)==1&&sh->pointer.resolvedCell==destination);
  dispatch();
  assert(submitted.back().id==planeID&&submitted.back().mission==2&&submitted.back().cell==destination);
- assert(childSelection.count==0&&voices==0);
+ assert(childCurrentSelection().count==0&&voices==0);
 
  selectNative(2);
  put(cell+0xE4,enemy);
@@ -233,15 +244,25 @@ int main(){
  selectNative(1); // A regular native selection cannot acquire a child lease.
  assert(hover(enemy)==commandcursor::None);
  assert(order(enemy,false)<=0&&childTasks.count==0);
- assert(order(plane,false)==1&&childSelection.count==1);
+ assert(order(plane,false)==1&&childCurrentSelection().count==1);
+ assert(get<uint8_t>(plane+0x83)&&!get<uint8_t>(regular+0x83));
+ assert(vec(0xA8ECB8).count==1&&item(vec(0xA8ECB8),0)==plane);
  assert(hover(enemy)==commandcursor::ChildAttack);
- assert(order(enemy,false)==1&&childVoicePending);
-
+ pointerinput::Intent point{};point.match=match;point.house=house;point.frame=frame;point.tick=now;point.x=screen.x;point.y=screen.y;
+ // A pure native selection owns the attack before vanilla can select the enemy.
+ // Registration must not touch the Host's live mailbox or CurrentObjects.
+ clicked=enemy;const auto oldTarget=sh->pointer.resolvedTarget;
+ assert(childNativeAttackAt(point,frame)&&childVoicePending);
+ assert(sh->pointer.resolvedTarget==oldTarget&&vec(0xA8ECB8).count==1&&item(vec(0xA8ECB8),0)==plane);
+ assert(!get<uint8_t>(enemy+0x83));
+ clicked=0;assert(!childNativeAttackAt(point,frame)); // native ground/drag remains native
+ clicked=enemy;selectNative(2);assert(!childNativeAttackAt(point,frame)); // mixed selection remains native
+ selectNative(0);assert(selection(plane));
  // An out-of-range enemy still gets Attack feedback and a target lease.
  // Reaching weapon range changes the delivery phase without another click.
  put(plane+0x9C,1*256+128);
  assert(hover(enemy)==commandcursor::ChildAttack);
- assert(order(enemy,false)==1&&sh->pointer.resolvedTarget==enemyID);
+ clicked=enemy;assert(childNativeAttackAt(point,frame));
  dispatch();
  assert(submitted.back().mission==2&&submitted.back().cell==destination);
  put(plane+0x9C,4*256+128);
@@ -251,8 +272,10 @@ int main(){
  const auto count=submitted.size();
  childControlTick(house,frame++,true);
  assert(submitted.size()==count&&childTasks.count==1);
- // Clearing the independent selection leaves the running order intact.
- childPublishSelection(childcontrol::Selection{});
- assert(childTasks.count==1);
+ // Native deselection leaves the running order intact, and a later native
+ // selection can reuse it without rebuilding a shadow cohort.
+ unselect();assert(!childCurrentSelection().count&&childTasks.count==1);
+ assert(selection(plane));assert(childCurrentSelection().count==1&&childTasks.count==1);
+ std::puts("PASS native selection ownership, synchronous pure-child attack, native mixed/ground fallthrough and persistent task after deselection");
 
 }

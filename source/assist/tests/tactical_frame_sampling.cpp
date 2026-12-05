@@ -701,6 +701,17 @@ static void testPickup(){
        "vehicle-only switch leaked into the mixed-selection path");
  std::puts("PASS grouped pickup, ordinary overflow, vehicles-only rendezvous, independent switches, arrival and manual takeover");
 }
+static void testPickupGuardCandidates(){
+ const auto f=setupPickup(false);
+ // Ordinary Guard and AreaGuard retain target/destination data. Neither is
+ // an explicit active movement or combat command; both can be collected.
+ set<int>(f.first+0xAC,5);set<uint32_t>(f.first+0x2B4,f.other);set<uint32_t>(f.first+0x5A4,0x520000);
+ set<int>(f.second+0xAC,11);set<uint32_t>(f.second+0x2B4,f.other);set<uint32_t>(f.second+0x5A4,0x520004);
+ seal();
+ check(autoLoad(lastHouse,false,false,AutoBoardPickupVehiclesOnly)==2&&loadLedger.count==2,"guard target and old destination must not discard pickup candidates");
+ pickupTime();check(loadLedger.count==2&&pickupMoves.size()==2,"guard transitions retain their assigned carrier moves");
+ std::puts("PASS vehicle-only guard candidates with residual targets/destinations");
+}
 static void testPickupStartRecovery(){
  const auto carrierMoves=[](){
   return std::count_if(pickupMoves.begin(),pickupMoves.end(),[](const auto&order){return order.first==10;});
@@ -1482,5 +1493,5 @@ static void testCommandAdmission(){
  std::puts("PASS command admission releases blocked mailboxes and preserves the original valid selection");
 }
 #ifndef TACTICAL_FRAME_NO_MAIN
-int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testDeployedAutoBoard();testPickupStartRecovery();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();testCommandAdmission();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
+int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testDeployedAutoBoard();testPickupGuardCandidates();testPickupStartRecovery();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();testCommandAdmission();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
 #endif

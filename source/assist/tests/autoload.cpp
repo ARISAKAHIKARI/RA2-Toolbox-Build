@@ -18,6 +18,20 @@ static void pickupAssignment(){
   assert(fleet[0].reserved==0&&fleet[1].reserved==3);
  }
 }
+static void pickupCoverage(){
+ static Workspace workspace;static Composition composition;composition.clear();
+ Infantry people[]={{1,1,10*256,10*256,1,100},{2,2,11*256,10*256,1,100},{3,3,12*256,10*256,1,100}};
+ Vehicle fleet[]={{10,10,10*256,10*256,1},{11,11,11*256,10*256,1},{12,12,12*256,10*256,1}};
+ int assignment[3];
+ // Greedy takes 1->10, 2->11 and strands 3. A complete matching exists.
+ auto allowed=[](const Infantry&p,const Vehicle&v){return p.id==1?(v.id==10||v.id==12):p.id==2?v.id==11:v.id==10;};
+ assert(assign(people,3,fleet,3,0,30,composition,workspace,assignment,allowed,3,true)==3);
+ assert(assignment[0]==2&&assignment[1]==1&&assignment[2]==0);
+ assert(idleForPickup({5,-1,123,456})&&idleForPickup({11,5,123,456}));
+ assert(!idleForPickup({2,-1,0,456})&&!idleForPickup({5,1,123,0})&&!idleForPickup({1,-1,123,0}));
+ int x[]={20*256},y[]={10*256};
+ assert(meetingCell(10*256,10*256,x,y,1,false,[](int cx,int cy){return cx==23&&cy==10;},true)==10023);
+}
 static void rendezvous(){
  auto passable=[](int,int){return true;};
  int troopersX[]={20*256,21*256,50*256},troopersY[]={10*256,10*256,10*256};
@@ -64,7 +78,7 @@ static void testSharedPendingSeats(){
 int main(){
  testSharedPendingSeats();
  vehicleLookupEquivalence();
- pickupAssignment();rendezvous();
+ pickupAssignment();pickupCoverage();rendezvous();
  assert(!retryDue(1132,true,0,1000,1133,false));
  assert(retryDue(1133,true,0,1000,1133,false));
  assert(!retryDue(1499,false,1000,1000,1000,false));

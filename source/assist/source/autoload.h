@@ -10,7 +10,7 @@ constexpr int MaxInfantry=1024, MaxVehicles=256, GraceFrames=90;
 constexpr uint32_t FirstRetryMs=133,RetryIntervalMs=500,NoProgressMs=2000,RetryBackoffMs=100;
 constexpr uint32_t PickupWindowMs=12000,StationaryPickupWindowMs=30000,PickupStartMs=750,PickupStallMs=2000;
 constexpr uint8_t PickupRallyAttempts=3;
-enum class PickupTrace : uint8_t { NoCell=0x90, MoveDeferred, MoveQueued, NoStart, RallyStalled, BoardQueued, BoardDeferred };
+enum class PickupTrace : uint8_t { NoCell=0x90, MoveDeferred, MoveQueued, NoStart, RallyStalled, BoardQueued, BoardDeferred, CandidateRejected };
 constexpr uint32_t BoardingStallMs=12000;
 constexpr int RetryInspectBudget=64,CandidateInspectBudget=4;
 inline int retryInspectCount(int count,bool candidateOnly){return std::min(count,candidateOnly?CandidateInspectBudget:RetryInspectBudget);}
@@ -157,8 +157,11 @@ inline uint32_t enterDestination(int mission,int queued,uint32_t queuedTarget,ui
  if(queued==7&&queuedTarget>=0x10000)return queuedTarget;
  return destination>=0x10000?destination:target>=0x10000?target:0;
 }
+inline bool pickupGuardMission(int mission){return mission==0||mission==5||mission==11;}
 inline bool idleForPickup(const Observation&state){
- return (state.mission==0||state.mission==5)&&state.queued<0&&!state.target&&!state.destination;
+ // Guard/AreaGuard can retain an automatic target and an obsolete destination.
+ // Explicit active/queued Move, Attack, Enter, etc. remain ineligible.
+ return pickupGuardMission(state.mission)&&(state.queued<0||pickupGuardMission(state.queued));
 }
 // Vehicle-only pickup keeps its idle-only policy for ordinary infantry. A
 // deployed guard may have a native automatic target or deployment mission.
@@ -285,6 +288,9 @@ inline bool takenOver(Reservation&r,const Observation&now,uint32_t incoming){
  // transitions must not look like a competing mission. Never mask a foreign
  // Enter, or a normal takeover after the deployment stage has completed.
  if(r.deploymentWait&&!incoming)return false;
+ // Before boarding, autonomous guard transitions do not cancel an explicit
+ // vehicle-only reservation. The caller still checks the manual revision.
+ if(r.stationaryPickup&&r.lastSent<0&&!incoming&&idleForPickup(now))return false;
  // The one-shot approach Move still belongs to this reservation. A player
  // move changes the manual revision before this check is reached.
  if(!incoming&&r.pickup&&!r.stationaryPickup&&r.approachAddress&&(!now.target||now.target==r.initial.target)){
@@ -364,6 +370,42 @@ struct Workspace {
 template<class Compatible> int assignRange(const Infantry*p,int ns,Vehicle*v,int first,int nv,int mode,int radius,Composition&composition,Workspace&work,int*out,Compatible compatible,bool singlePickup=false){
  int64_t limit=radius>0&&radius<=512?int64_t(radius)*256:131072;limit*=limit;
  auto distance=[&](int i,int j){if(!coordinate(p[i].x)||!coordinate(p[i].y)||!coordinate(v[j].x)||!coordinate(v[j].y))return INT64_MAX;int64_t dx=int64_t(p[i].x)-v[j].x,dy=int64_t(p[i].y)-v[j].y;return dx*dx+dy*dy;};
+ if(singlePickup){
+  // One passenger per selected carrier. First take nearest free assignments,
+  // then augment unmatched passengers through existing pairs. Do not mutate
+  // seats until the maximum-cardinality matching is complete, so a tentative
+  // greedy reservation cannot hide an otherwise compatible carrier.
+  auto&rank=work.nearRank;auto&legal=work.legality;auto&at=work.nearAt;
+  int owner[MaxVehicles];std::fill_n(owner,MaxVehicles,-1);
+  for(int i=0;i<ns;++i){
+   at[i]=0;for(int j=first;j<nv;++j){rank[i][j-first]=uint8_t(j);legal[i][j]=0;}
+   std::sort(rank[i],rank[i]+nv-first,[&](uint8_t a,uint8_t b){const auto da=distance(i,a),db=distance(i,b);return da!=db?da<db:v[a].id<v[b].id;});
+  }
+  const auto allowed=[&](int i,int j){
+   auto&state=legal[i][j];if(state)return state>0;
+   const bool ok=p[i].slots>0&&!v[j].reserved&&freeSlots(v[j])>=p[i].slots&&v[j].sizeLimit>=p[i].slots&&distance(i,j)<=limit&&compatible(p[i],v[j]);
+   state=ok?1:-1;return ok;
+  };
+  int assigned=0;
+  for(;;){int bi=-1,bj=-1;int64_t best=INT64_MAX;
+   for(int i=0;i<ns;++i)if(out[i]<0)for(;at[i]<nv-first;++at[i]){
+    const int j=rank[i][at[i]];if(owner[j]>=0||!allowed(i,j))continue;
+    const auto d=distance(i,j);if(bi<0||d<best||(d==best&&(p[i].id<p[bi].id||(p[i].id==p[bi].id&&v[j].id<v[bj].id)))){bi=i;bj=j;best=d;}break;
+   }
+   if(bi<0)break;owner[bj]=bi;out[bi]=bj;++assigned;
+  }
+  for(int i=0;i<ns&&assigned<nv-first;++i)if(out[i]<0){
+   bool seen[MaxVehicles]{};
+   const auto augment=[&](auto&&self,int actor)->bool{
+    for(int k=0;k<nv-first;++k){const int j=rank[actor][k];if(seen[j]||!allowed(actor,j))continue;
+     seen[j]=true;if(owner[j]<0||self(self,owner[j])){owner[j]=actor;out[actor]=j;return true;}
+    }return false;
+   };
+   if(augment(augment,i))++assigned;
+  }
+  for(int j=first;j<nv;++j)if(owner[j]>=0){const auto&actor=p[owner[j]];v[j].reserved+=actor.slots;++v[j].passengers;composition.add(j,actor.type);}
+  return assigned;
+ }
  if(mode!=1){
   // Capacity only decreases: each source's ranked carrier cursor advances.
   auto&rank=work.nearRank;auto&at=work.nearAt;auto&known=work.known;
@@ -436,7 +478,9 @@ template<class Walkable> uint32_t meetingCell(int vx,int vy,int*x,int*y,int coun
  const int cx=distance?(vx+int(int64_t(dx)*step/distance))/256:vx/256;
  const int cy=distance?(vy+int(int64_t(dy)*step/distance))/256:vy/256;
  const int fromX=vx/256,fromY=vy/256;
- for(int radius=0;radius<=2;++radius)
+ // Prefer the original two-cell neighbourhood. Expand only if it has no
+ // passable cell; bounded to 6 cells around the passenger (or 4 paired).
+ for(int radius=0;radius<=(stationary?6:4);++radius)
   for(int oy=-radius;oy<=radius;++oy)for(int ox=-radius;ox<=radius;++ox){
    if(std::max(std::abs(ox),std::abs(oy))!=radius)continue;
    const int tx=cx+ox,ty=cy+oy;

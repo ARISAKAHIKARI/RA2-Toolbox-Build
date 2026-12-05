@@ -2,7 +2,6 @@
 // Included after pointerLocation, nativeMission and the game-thread roster.
 // No Selectable edits, mission-field writes, native receiver calls or hooks.
 #include "child_control_policy.h"
-static childcontrol::Selection childSelection;
 static childcontrol::Tasks childTasks;
 static uint32_t childMatch=0,childHouse=0;
 static struct {
@@ -13,9 +12,9 @@ static int childReject(childcontrol::InputReject reason,int result=-4){
  sh->pointer.sourceTokens[0]=uint32_t(reason);
  return result;
 }
-static bool childVoicePending=false;static DWORD childSelectionChecked=0;static bool childSelectionCheckValid=false;
+static bool childVoicePending=false;
 static typekeys::TypeSet childTypeSeeds;static DWORD childTypeSeedAt=0;static bool childTypeSeeded=false;
-static void resetChildControl(){childSelection.clear();childTasks.clear();childMatch=childHouse=0;childVoicePending=false;childTypeSeeds.clear();childTypeSeeded=false;childSelectionCheckValid=false;childAttackHover={};}
+static void resetChildControl(){childTasks.clear();childMatch=childHouse=0;childVoicePending=false;childTypeSeeds.clear();childTypeSeeded=false;childAttackHover={};}
 static bool childControlPending(){return childTasks.count!=0;}
 static bool childControlEnabled(bool* stable=nullptr,bool taskOnly=false){
  if(stable)*stable=true;
@@ -98,13 +97,6 @@ static childcontrol::Observation childObserveIdentity(uint32_t house,const child
 
  return o;
 }
-// Keep identity through transient off-map or unknown observations.
-static void childRefreshSelection(uint32_t house){
- childSelection.refresh([&](const childcontrol::Identity& previous){
-  uint32_t type=0;const auto o=childObserveIdentity(house,previous,type);
-  return o.available?o.identity:previous;
- });
-}
 // Bounded transition diagnostics in the existing receipt ring (no game-thread file IO).
 static void childTrace(const childcontrol::Lease&l,uint8_t code,int frame,int mission=-1,int queued=-1,unsigned detail=0){
  if(!sh)return;
@@ -176,11 +168,6 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   return;
  }
  if(!eventdelivery::mayQueue(snap.session)||!ready||!commandRosterReady()||!simulationReady()||!sh->foreground||snap.chat)return;
- const DWORD now=sampleClock(sh);
- // Opportunistic: never request a full index solely to maintain selection.
- if(childSelection.count&&(!childSelectionCheckValid||DWORD(now-childSelectionChecked)>=250)){
-  childSelectionChecked=now;childSelectionCheckValid=true;childRefreshSelection(house);
- }
  if(!childTasks.count)return;
  childTasks.service(frame,[&](int index,Lease& lease){
   uint32_t type=0;
@@ -252,7 +239,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
    if(first)childTrace(lease,0x71,frame,mission,queued);
    else childTraceState(lease,0x7c,frame,mission,queued);
    lease.diagnosticState=0x7c;
-   if(childVoicePending&&lease.sends==1&&!lease.nativeClick){for(int n=0;n<childSelection.count;++n)if(childSelection.items[n].id==lease.actor.id){childVoicePending=false;inputFeedback(lease.actor.pointer,target,false);break;}}
+   if(childVoicePending&&lease.sends==1&&!lease.nativeClick){childVoicePending=false;inputFeedback(lease.actor.pointer,target,false);}
   }else childTraceState(lease,0x7b,frame,mission,queued,snap.lastSubmitError!=priorError?unsigned(snap.lastSubmitError):0u);
   return true;
  });
@@ -268,19 +255,20 @@ static ChildAdmission childOrderAdmission(const childcontrol::Observation&o,bool
  if(!o.eligible&&!(attack&&o.temporarilyInactive&&o.identity.kind!=childcontrol::Kind::Slave))return ChildAdmission::Denied;
  return ChildAdmission::Allowed;
 }
-static bool childHasSelection(uint32_t house){
- return childMatch==match&&childHouse==house&&childSelection.count>0;
-}
-static ChildAdmission childCohortAdmission(uint32_t house,bool attack,bool visualOnly=false){
- if(!childHasSelection(house))return ChildAdmission::Denied;
- bool unknown=false;
- for(int n=0;n<childSelection.count;++n){
-  uint32_t type=0;const auto o=childObserveIdentity(house,childSelection.items[n],type,visualOnly);
-  const auto admission=childOrderAdmission(o,attack);
-  if(admission==ChildAdmission::Allowed)return admission;
-  if(admission==ChildAdmission::Unknown)unknown=true;
+// A selection cohort is a temporary read of native CurrentObjects, never a
+// persistent second selection. Task leases remain independent of deselection.
+static childcontrol::Selection childCurrentSelection(bool* pure=nullptr){
+ childcontrol::Selection current;Vec native{};
+ if(pure)*pure=false;
+ uint32_t selected[pointerinput::MaxSources];
+ if(!readLiveWorld(0xA8ECB8,&native,sizeof native)||native.count<=0||native.count>pointerinput::MaxSources||native.count>native.capacity||
+    !readLiveWorld(native.items,selected,size_t(native.count)*sizeof selected[0]))return current;
+ for(int n=0;n<native.count;++n){
+  const auto actor=childIdentify(lastHouse,selected[n],0,false);
+  if(actor.valid()&&worldByID(actor.id)==actor.pointer)current.add(actor);
  }
- return unknown?ChildAdmission::Unknown:ChildAdmission::Denied;
+ if(pure)*pure=current.count==native.count;
+ return current;
 }
 static ChildAdmission childNativeCursorAdmission(uint32_t house,const Vec&selection,bool attack){
  uint32_t selected[pointerinput::MaxSources];
@@ -345,15 +333,14 @@ static void childCursorPreview(uint32_t house,int frame,DWORD now){
     readLiveWorld(0x87F7E8+0x11B0,tools,sizeof tools)&&!tools[0]&&!tools[1]&&!tools[2]&&!tools[3]&&!tools[4]){
   pointerinput::Intent i{};i.x=p.x;i.y=p.y;i.width=p.width;i.height=p.height;i.cameraX=p.cameraX;i.cameraY=p.cameraY;
   const auto oldCell=pointerCell,oldTarget=pointerTarget,oldID=pointerTargetID;const int oldZ=pointerGroundZ;
-  const bool hasToolsSelection=childHasSelection(house);
   const auto native=childNativeCursorAdmission(house,nativeSelection,true);
-  const bool selected=native==ChildAdmission::Allowed||hasToolsSelection;
+  const bool selected=native==ChildAdmission::Allowed;
   if((!nativeSelection.count||selected)&&pointerLocation(i,nullptr,false)&&childResolveHit(house,selected,true)){
    const uint32_t hit=pointerTarget;
    const bool enemyHit=childEnemyHit(house);
    const auto child=childIdentify(house,hit,pointerTargetID,true);
    const auto nativeAdmission=enemyHit?native:childNativeCursorAdmission(house,nativeSelection,false);
-   const auto admission=nativeAdmission==ChildAdmission::Allowed?nativeAdmission:childCohortAdmission(house,enemyHit,true);
+   const auto admission=nativeAdmission;
    const auto action=childcontrol::clickAction(child.valid(),false,enemyHit,!hit,admission==ChildAdmission::Allowed,false);
    definition=childcontrol::cursorDefinition(action,selected,enemyHit||!hit,admission==ChildAdmission::Denied);
    if(action==childcontrol::ClickAction::Attack)childAttackHover={{p,pointerTarget,pointerTargetID},pointerCell};
@@ -367,24 +354,29 @@ static void childCursorPreview(uint32_t house,int frame,DWORD now){
 static bool childControlPointerOperation(int operation){
  return pointerinput::childSelectionOperation(operation)||operation==pointerinput::ChildOrder;
 }
-static int childPublishSelection(const childcontrol::Selection&next){
- childSelection=next;childMatch=match;childHouse=lastHouse;childSelectionCheckValid=false;
- for(int n=0;n<next.count;++n){sh->pointer.sourceTokens[n]=next.items[n].id;sh->pointer.sourceTokens[childcontrol::Capacity+n]=next.items[n].pointer;}
- return next.count;
-}
-static childcontrol::Selection childCurrentSelection(){
- childcontrol::Selection current;
- if(childMatch==match&&childHouse==lastHouse){childRefreshSelection(lastHouse);current=childSelection;}
- return current;
+// Selection is committed only through the established native selection API.
+// The game owns CurrentObjects, Selected flags, native bars and model redraw.
+// A rejected native selection stays rejected; never simulate it in the Host.
+static int childPublishSelection(const childcontrol::Selection&next,bool replace=false){
+ if(!next.count)return 0;
+ if(!nativeDependencyReady(0x6FBFA0)||(replace&&!nativeDependencyReady(0x48DC90)))return -12;
+ if(replace)unselect();
+ int accepted=0;
+ for(int n=0;n<next.count;++n){const auto&a=next.items[n];
+  if(worldByID(a.id)!=a.pointer||!own(a.pointer,lastHouse))continue;
+  uint8_t selected=0;if(!readLiveWorld(a.pointer+0x83,&selected,1))continue;
+  if(selected||selection(a.pointer))++accepted;
+ }
+ return accepted?accepted:-4;
 }
 static int childSelectType(const pointerinput::Intent&i,DWORD now){
  using namespace childcontrol;
- if(childMatch!=match||childHouse!=lastHouse||!childSelection.count)return -4;
+ const auto current=childCurrentSelection();if(!current.count)return -4;
  const bool global=(i.bindings&pointerinput::ChildTypeGlobal)!=0;
  const uint32_t tactical=get<uint32_t>(0x887324);
  if(!global&&(!tactical||!nativeDependencyReady(0x6D2140)||i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4)))return -4;
  if(!global||!childTypeSeeded||DWORD(now-childTypeSeedAt)>keygesture::Window+150){
-  childTypeSeeds.clear();const auto current=childCurrentSelection();
+  childTypeSeeds.clear();
   for(int n=0;n<current.count;++n){const auto p=current.items[n].pointer;childTypeSeeds.add(typeOf(p,kind(p)));}
   childTypeSeedAt=now;childTypeSeeded=true;
  }
@@ -397,7 +389,7 @@ static int childSelectType(const pointerinput::Intent&i,DWORD now){
  }
  if(!global&&(get<uint32_t>(0x887324)!=tactical||i.cameraX!=get<int>(tactical+0xB0)||i.cameraY!=get<int>(tactical+0xB4)))return -4;
  if(!next.count)return -4;
- return childPublishSelection(next);
+ return childPublishSelection(next,true);
 }
 // For a tactical hover or explicit left click, recover an unambiguous enemy on the
 // native resolved cell. Never enumerate hidden actors or choose a nearby unit.
@@ -441,7 +433,7 @@ static bool childVisibleCellTarget(uint32_t packed,uint32_t house,bool visualOnl
  if(ambiguous){found=confirmed;return confirmed!=0;}
  return true;
 }
-static int childRegisterOrder(const childcontrol::Selection& actors,int frame,bool attack,bool nativeFollow,bool capturedNative=false);
+static int childRegisterOrder(const childcontrol::Selection& actors,int frame,bool attack,bool nativeFollow,bool capturedNative=false,bool mailbox=true);
 static int childControlBox(const pointerinput::Intent&i,int frame){
  using namespace childcontrol;
  static_assert(childcontrol::Capacity==pointerinput::ChildSelectionCapacity,"selection ABI capacity");
@@ -470,7 +462,7 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
   }
  }
  const bool useNative=nativeChildren.count>0;
- const bool hasChildren=useNative||childHasSelection(lastHouse);
+ const bool hasChildren=useNative;
  if(ordinary&&click&&(!pointerLocation(i,nullptr,false)||!childResolveHit(lastHouse,!shift&&hasChildren,false,&i)))return childReject(InputReject::Hit);
  const uint32_t hit=ordinary&&click&&pointerTarget&&kind(pointerTarget)>=0?pointerTarget:0;
  Selection next;int best=INT32_MAX;
@@ -505,20 +497,31 @@ static int childControlBox(const pointerinput::Intent&i,int frame){
   const bool ownHit=hit&&own(hit,lastHouse),enemyHit=childEnemyHit(lastHouse);
   // Prefer the actual native object hit over an overlapping approximate air anchor.
   const bool childHit=next.count&&(!hit||hit==next.items[0].pointer);
-  const bool selected=useNative||childCohortAdmission(lastHouse,enemyHit)==ChildAdmission::Allowed;
+  const bool selected=useNative;
   uint8_t nativeSelected=0;
   const bool selectedFriendly=ownHit&&readLiveWorld(hit+0x83,&nativeSelected,1)&&nativeSelected;
   const auto action=clickAction(childHit,selectedFriendly,enemyHit,!hit,selected,shift);
   if(action==ClickAction::Move||action==ClickAction::Attack){
-   if(useNative)return childRegisterOrder(nativeChildren,frame,action==ClickAction::Attack,true,true);
-   childRefreshSelection(lastHouse);
-   return childRegisterOrder(childSelection,frame,action==ClickAction::Attack,true);
+   // A pure-child attack is owned by the synchronous native message route.
+   // A post-release Host observation must not replace that lease or emit
+   // another order from the changed native selection.
+   const auto&blocked=sh->suppressedClick;
+   if(action==ClickAction::Attack&&blocked.match==i.match&&blocked.physical==6&&
+      blocked.x==i.x&&blocked.y==i.y&&DWORD(sampleClock(sh)-blocked.tick)<=150)return 0;
+   return childRegisterOrder(nativeChildren,frame,action==ClickAction::Attack,true,true);
   }
   if(action==ClickAction::Ignore)return childReject(InputReject::NoOrder);
   if(action==ClickAction::Clear)next.clear();
  }
  childTypeSeeded=false;
- if(i.bindings&pointerinput::Shift){auto current=childCurrentSelection();current.merge(next,click);return childPublishSelection(current);}
+ // Shift-click toggle is already owned by the original engine. Do not
+ // re-add a child it just removed. Box releases can add native-selectable
+ // children missed by the original ground rectangle, without clearing peers.
+ if((i.bindings&pointerinput::Shift)&&click)return 0;
+ if(ordinary&&click&&next.count){
+  uint8_t already=0;if(!readLiveWorld(next.items[0].pointer+0x83,&already,1))return -4;
+  return childPublishSelection(next,!already);
+ }
  return childPublishSelection(next);
 }
 static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now){
@@ -531,21 +534,20 @@ static int childControlPointer(const pointerinput::Intent&i,int frame,DWORD now)
  if(i.operation==pointerinput::ChildClear){
   nativeviewportprojection::Transform view{};
   if(!nativeViewTransform(view)||!nativeviewportprojection::contains(view.physical,i.x,i.y)||nativeSidebarUIHit(i.x,i.y))return -4;
-  childTypeSeeded=false;return childPublishSelection(Selection{});
+  childTypeSeeded=false;return 0; // Native right release already owns deselection.
  }
  if(!commandRosterReady())return childReject(InputReject::Roster);
  if(i.operation==pointerinput::ChildType)return childSelectType(i,now);
  if(i.operation==pointerinput::ChildBox||i.operation==pointerinput::ChildPick)return childControlBox(i,frame);
- if(!childHasSelection(lastHouse))return childReject(InputReject::Actors);
+ const auto current=childCurrentSelection();if(!current.count)return childReject(InputReject::Actors);
  if(!pointerLocation(i,nullptr,false)||!childResolveHit(lastHouse,true,false,&i))return childReject(InputReject::Hit);
  if(pointerTarget&&!childEnemyHit(lastHouse))return childReject(InputReject::Target);
- childRefreshSelection(lastHouse);
- return childRegisterOrder(childSelection,frame,pointerTarget!=0,false);
+ return childRegisterOrder(current,frame,pointerTarget!=0,false);
 }
-static int childRegisterOrder(const childcontrol::Selection& actors,int frame,bool attack,bool nativeFollow,bool capturedNative){
+static int childRegisterOrder(const childcontrol::Selection& actors,int frame,bool attack,bool nativeFollow,bool capturedNative,bool mailbox){
  using namespace childcontrol;
  const uint32_t target=attack?pointerTargetID:pointerCell;
- if(!target||(attack&&(!childEnemyHit(lastHouse)||worldByID(target)!=pointerTarget)))return childReject(InputReject::Target);
+ if(!target||(attack&&(!childEnemyHit(lastHouse)||worldByID(target)!=pointerTarget)))return mailbox?childReject(InputReject::Target):-4;
  int accepted=0;
  for(int n=0;n<actors.count;++n){
   uint32_t type=0;const auto o=childObserveIdentity(lastHouse,actors.items[n],type);
@@ -557,16 +559,43 @@ static int childRegisterOrder(const childcontrol::Selection& actors,int frame,bo
   const bool selected=capturedNative||(nativeFollow&&readLiveWorld(a.pointer+0x83,&nativeSelected,1)&&nativeSelected!=0);
   const bool nativeClick=nativeFollow&&selected;
   if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame,nativeClick)){
-   sh->pointer.sourceTokens[2+accepted++]=a.id;
+   if(mailbox)sh->pointer.sourceTokens[2+accepted]=a.id;++accepted;
    for(auto&lease:childTasks.slots)if(lease.active()&&lease.actor.id==a.id){childTrace(lease,0x70,frame,-1,-1,unsigned(nativeClick));break;}
   }
  }
- if(!accepted)return childReject(InputReject::Actors);
- sh->pointer.resolvedCell=attack?0:pointerCell;sh->pointer.resolvedTarget=attack?pointerTargetID:0;
- sh->pointer.sourceTokens[0]=attack?pointerTarget:readMapCell(int(pointerCell%1000),int(pointerCell/1000));
- sh->pointer.sourceTokens[1]=attack?pointerTargetID:0;
+ if(!accepted)return mailbox?childReject(InputReject::Actors):-4;
+ if(mailbox){
+  sh->pointer.resolvedCell=attack?0:pointerCell;sh->pointer.resolvedTarget=attack?pointerTargetID:0;
+  sh->pointer.sourceTokens[0]=attack?pointerTarget:readMapCell(int(pointerCell%1000),int(pointerCell/1000));
+  sh->pointer.sourceTokens[1]=attack?pointerTargetID:0;
+ }
  childMatch=match;childHouse=lastHouse;
  childVoicePending=!capturedNative;
  // The ordinary tick services the group once, after mailbox acknowledgement.
  return accepted;
+}
+
+// Invoked by the existing Runtime message filter before the original left
+// DOWN can turn a legitimate enemy click into native target selection.
+// No Host mailbox write, no native selection mutation, no new code detour.
+static bool childNativeAttackAt(const pointerinput::Intent&point,int frame){
+ if(!childControlEnabled()||!eventdelivery::mayQueue(snap.session)||!nativeReady()||!commandRosterReady()||!simulationReady()||snap.chat)return false;
+ uint8_t tools[5]{};if(!readLiveWorld(0x87F7E8+0x11B0,tools,sizeof tools)||tools[0]||tools[1]||tools[2]||tools[3]||tools[4])return false;
+ bool pure=false;const auto actors=childCurrentSelection(&pure);
+ if(!pure||!actors.count)return false; // Never swallow ordinary units' orders in a mixed selection.
+ const auto oldCell=pointerCell,oldTarget=pointerTarget,oldID=pointerTargetID;const int oldZ=pointerGroundZ;
+ const bool location=pointerLocation(point,nullptr,false)&&childResolveHit(lastHouse,true,false,&point)&&childEnemyHit(lastHouse);
+ const int accepted=location?childRegisterOrder(actors,frame,true,false,false,false):0;
+ pointerCell=oldCell;pointerTarget=oldTarget;pointerTargetID=oldID;pointerGroundZ=oldZ;
+ return accepted>0;
+}
+// Preserve the original T / double-T workflow for a pure child cohort, using
+// the actual native selection as the type seed. Mixed/ordinary T stays native.
+static bool childNativeTypeKey(DWORD now){
+ if(!childControlEnabled()||!nativeReady()||!commandRosterReady()||!eventdelivery::mayQueue(snap.session))return false;
+ bool pure=false;const auto current=childCurrentSelection(&pure);if(!pure||!current.count)return false;
+ const uint32_t tactical=get<uint32_t>(0x887324);if(!tactical)return false;
+ pointerinput::Intent i{};i.cameraX=get<int>(tactical+0xB0);i.cameraY=get<int>(tactical+0xB4);
+ i.bindings=childTypeSeeded&&DWORD(now-childTypeSeedAt)<=keygesture::Window?uint32_t(pointerinput::ChildTypeGlobal):0;
+ return childSelectType(i,now)>0;
 }
