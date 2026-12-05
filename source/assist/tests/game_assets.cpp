@@ -18,6 +18,11 @@ int main(){
   assert(bank.put(b,newer)==newer&&!bank.get(a)&&bank.get(b)==newer&&(*first)[0]==1);
   assert(bank.put(b,first)==newer);
   SharedBytes pin(first);auto retained=pin;assert(pin.data()==retained.data());pin.clear();assert(pin.empty()&&retained.size()==3&&retained.data()==first->data());
+  GeometryBank models(1024*1024);GeometryKey key{{first},1,1,0};unsigned decodes=0;
+  auto build=[&](external::voxel::Model&m){++decodes;m.faces.resize(1);return true;};
+  auto m=models.load(key,build);assert(m&&models.load(key,build)==m&&decodes==1);
+  key.sx=2;assert(models.load(key,build)!=m&&decodes==2);
+  key.part=1;assert(models.load(key,build)!=m&&decodes==3);
   std::atomic<unsigned> count{0};std::array<ArchiveByteBank::Bytes,8> results;
   std::vector<std::thread> threads;
   for(unsigned i=0;i<results.size();++i)threads.emplace_back([&,i]{results[i]=bank.load(c,[&](std::vector<uint8_t>&out){++count;out={9,8};return true;});});

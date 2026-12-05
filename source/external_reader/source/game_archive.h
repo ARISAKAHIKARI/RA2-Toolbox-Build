@@ -76,6 +76,7 @@ public:
  SharedBytes&operator=(std::vector<uint8_t> bytes){
   bytes_=bytes.empty()?ArchiveByteBank::Bytes{}:std::make_shared<const std::vector<uint8_t>>(std::move(bytes));return *this;
  }
+ const ArchiveByteBank::Bytes&pin()const{return bytes_;}
  const std::vector<uint8_t>&view()const{static const std::vector<uint8_t>empty;return bytes_?*bytes_:empty;}
  const uint8_t*data()const{return view().data();}
  size_t size()const{return view().size();}

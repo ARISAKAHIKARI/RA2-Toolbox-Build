@@ -385,8 +385,8 @@ inline static std::mutex debrisModelMutex_;inline static std::map<DebrisModelKey
 struct ActorArt {
  mutable bool sourceKnown=false;mutable nativeimages::Signature sourceSignature;mutable size_t capturedBytes=0;
  external::voxel::Model model;std::shared_ptr<const voxel::Model>sharedGeometry;const voxel::Model&geometry()const{return sharedGeometry?*sharedGeometry:model;}assets::SharedBytes shape;std::array<uint32_t,256> colors{};
- // A fresh nonce is assigned only after successful immutable model capture.
- // Copies/moves preserve it; recapture/replacement always creates a new owner.
+ // Disk models share their immutable geometry owner; unverified live
+ // captures use a fresh nonce. Copies/moves preserve either identity.
  gpuvoxel::PacketCache::Geometry geometryIdentity;
  std::string filename;
  uint32_t object=0,id=0,owner=0,parent=0,parentId=0;bool paletteLive=false;uint64_t paletteRevision=1;std::string paletteFilename;
@@ -395,6 +395,10 @@ struct ActorArt {
  std::array<BuildingPart,external::buildings::PartCount> buildingParts;
  struct Gun {std::shared_ptr<const voxel::Model>geometry;gpuvoxel::PacketCache::Geometry identity;int frames=1;};std::array<Gun,2>guns;int gunX=0,gunY=0,gunZ=0;float gunOffset=0;bool hasGuns()const{return bool(guns[0].geometry)||bool(guns[1].geometry);}
 };
+static void bindGeometryIdentity(ActorArt&a){
+ if(a.sharedGeometry)a.geometryIdentity=std::shared_ptr<const uint8_t>(a.sharedGeometry,reinterpret_cast<const uint8_t*>(a.sharedGeometry.get()));
+ else a.geometryIdentity=std::make_shared<const uint8_t>(0);
+}
 static bool liveVoxel(const ActorArt&a){return a.voxel||a.hasGuns();}
  bool gpuVoxel(const ActorArt&art,double angle,double turret,double pitch,bool projectile,int scale,const voxelposture::State*posture,bool shadow,voxel::Image&out,int bodyFrame=0,int turretFrame=0,double gunPitch=0,std::array<float,2>recoil={}){
   if(!shadow)gpuVplSnapshot();
@@ -505,7 +509,7 @@ bool captureProjectile(uint32_t p,uint32_t type,uint32_t id,ActorArt&out){
  next.object=p;next.id=id;next.owner=state.owner;next.paletteLive=lastPaletteLive_;
  if(state.voxel){
   bool loaded=external::voxel::capturePart(resourceRead,word(type+0xB0),word(type+0xB4),next.model);
-  if(!loaded){assets::SharedBytes v,h;auto stem=imageName(type);loaded=!stem.empty()&&files.load(stem+".VXL",v)&&files.load(stem+".HVA",h)&&external::assets::vxl(v.view(),h.view(),next.model);}
+  if(!loaded){assets::SharedBytes v,h;auto stem=imageName(type);if(!stem.empty()&&files.load(stem+".VXL",v)&&files.load(stem+".HVA",h))next.sharedGeometry=assets::sharedVxl(v,h);loaded=bool(next.sharedGeometry);}
   if(!loaded){failure="projectile-voxel";return false;}
  }else{
   bool loaded=shapeBytes(type,next.pointer,next.shape,next.filename);if(!loaded)next.filename=external::assets::shapeName(resourceRead,next.pointer);
@@ -513,7 +517,7 @@ bool captureProjectile(uint32_t p,uint32_t type,uint32_t id,ActorArt&out){
  }
  external::projectiles::State after;if(!external::projectiles::capture(read,p,after)||after.type!=state.type||after.id!=state.id||after.converter!=state.converter||after.palette!=state.palette){failure="projectile-changed";return false;}
  bool paletteChanged=false;if(!refreshActorPalette(next,paletteChanged))return false;
- if(next.voxel)next.geometryIdentity=std::make_shared<const uint8_t>(0);
+ if(next.voxel)bindGeometryIdentity(next);
  failure.clear();out=std::move(next);return true;
 }
 bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const external::visual::Pose*expected=nullptr,int displayKind=-1,uint32_t displayOwner=0,bool previewOnly=false){
@@ -560,18 +564,26 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
  // A known-empty part is legal; an unreadable slot or nonempty resource is
  // not. Never retain a body-only model after a transient component failure.
  enum class PartCapture {Absent,Ready,Unavailable};
+ std::vector<std::shared_ptr<const voxel::Model>> parts;
+ bool allDisk=true;
+ const auto appendLive=[&](voxel::Model model,int tag){
+  allDisk=false;
+  for(auto&f:model.faces){f.turret=tag!=0;f.part=uint8_t(tag);}
+  parts.push_back(std::make_shared<const voxel::Model>(std::move(model)));
+ };
  auto part=[&](const std::string&suffix,uint32_t at,bool turret){
-  external::voxel::Model model;assets::SharedBytes v,h;
+  const int tag=turret?(suffix=="BARL"?2:1):0;
+  assets::SharedBytes v,h;
   const bool diskVoxel=!stem.empty()&&files.load(stem+suffix+".VXL",v);
-  bool ok=diskVoxel&&files.load(stem+suffix+".HVA",h)&&external::assets::vxl(v.view(),h.view(),model,0,float(sx),float(sy));
-  if(!ok){uint32_t vxl=0,hva=0;
-   if(!(turret?readPart(at,vxl):read(at,&vxl,4)))return PartCapture::Unavailable;
-   if(!vxl&&!diskVoxel)return PartCapture::Absent;
-   if(!(turret?readPart(at+4,hva):read(at+4,&hva,4)))return PartCapture::Unavailable;
-   ok=external::voxel::capturePart(resourceRead,vxl,hva,model,0,float(sx),float(sy));
+  if(diskVoxel&&files.load(stem+suffix+".HVA",h)){
+   if(auto model=assets::sharedVxl(v,h,float(sx),float(sy),tag)){parts.push_back(std::move(model));return PartCapture::Ready;}
   }
-  if(!ok)return PartCapture::Unavailable;
-  for(auto&f:model.faces){f.turret=turret;f.part=turret?(suffix=="BARL"?2:1):0;}next.model.faces.insert(next.model.faces.end(),model.faces.begin(),model.faces.end());return PartCapture::Ready;
+  uint32_t vxl=0,hva=0;
+  if(!(turret?readPart(at,vxl):read(at,&vxl,4)))return PartCapture::Unavailable;
+  if(!vxl&&!diskVoxel)return PartCapture::Absent;
+  if(!(turret?readPart(at+4,hva):read(at+4,&hva,4)))return PartCapture::Unavailable;
+  voxel::Model model;if(!voxel::capturePart(resourceRead,vxl,hva,model,0,float(sx),float(sy)))return PartCapture::Unavailable;
+  appendLive(std::move(model),tag);return PartCapture::Ready;
  };
  const auto body=next.kind==3?PartCapture::Absent:part("",type+0xB0,false);
  if(body==PartCapture::Unavailable){failure="actor-voxel-body";return false;}
@@ -589,7 +601,7 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
     if(!vxl)continue;
     if(!readPart(at+4,hva)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
     external::voxel::Model component;if(!external::voxel::capturePart(resourceRead,vxl,hva,component,0,float(sx),float(sy))){failure="actor-extra-voxel-resource";if(!previewOnly)return false;next.previewPartial=true;continue;}
-    for(auto&f:component.faces){f.turret=true;f.part=at<type+0x158?1:2;}next.model.faces.insert(next.model.faces.end(),component.faces.begin(),component.faces.end());
+    appendLive(std::move(component),at<type+0x158?1:2);
    }
   }else{
    const auto turret=part("TUR",type+0xB8,true);
@@ -597,6 +609,8 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
    const auto barrel=part("BARL",type+0xC0,true);
    if(turret==PartCapture::Unavailable||barrel==PartCapture::Unavailable){failure="actor-voxel-component";if(!previewOnly)return false;next.previewPartial=true;}
   }
+  if(allDisk&&!next.previewPartial){next.sharedGeometry=assets::sharedComposition(parts);if(!next.sharedGeometry)return false;}
+  else for(const auto&model:parts)next.model.faces.insert(next.model.faces.end(),model->faces.begin(),model->faces.end());
  }else{
   bool buildup=next.kind==3&&(expected?expected->variant==-2:external::buildings::buildup(game,p));
   next.pointer=word(type+(buildup?0xE00:0xA4));std::string filename;bool loaded=false;
@@ -626,7 +640,7 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
    }
   }
  }
- if(word(p+0x10)!=id||word(p+0x21C)!=actualOwner||game.type(p,actualKind)!=actualType)return false;bool paletteChanged=false;if(!refreshActorPalette(next,paletteChanged))return false;if(next.voxel)next.geometryIdentity=std::make_shared<const uint8_t>(0);
+ if(word(p+0x10)!=id||word(p+0x21C)!=actualOwner||game.type(p,actualKind)!=actualType)return false;bool paletteChanged=false;if(!refreshActorPalette(next,paletteChanged))return false;if(next.voxel)bindGeometryIdentity(next);
  // Do not let a failed actor transaction turn an unavailable mask into a
  // revision-wide absence, including failures after the resource was decoded.
  if(commitBuildingMask){buildingMask=next.depthMask;buildingMaskBiased=next.depthMaskBiased;maskRevision=nextMaskRevision;}

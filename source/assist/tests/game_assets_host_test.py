@@ -547,7 +547,7 @@ int main(int argc,char**argv){
   external::cameraassets::Context<external::ReadSession>::ActorArt body;
   previewReader.missingField=actorType+0xB8;previewReader.complete=true;
   assert(previewAssets.capturePreviewActor(actor,actorType,901,body)&&body.voxel&&body.previewPartial&&previewReader.complete);
-  assert(body.model.faces.size()==6);
+  assert(body.geometry().faces.size()==6);
   assert(!previewAssets.captureActor(actor,actorType,901,body)&&!previewReader.complete);
   previewReader.missingField=actorType+0xB0;previewReader.complete=true;
   assert(!previewAssets.capturePreviewActor(actor,actorType,901,body)&&!previewReader.complete);
@@ -555,7 +555,7 @@ int main(int argc,char**argv){
   assert(previewAssets.capturePreviewActor(actor,actorType,901,body)&&!body.previewPartial&&previewReader.complete);
  }
  for(auto velocity:std::vector<std::array<double,3>>{{1,0,0},{1,2,3},{-2,1,-3}}){memcpy(memory.data()+shot+0xE8,velocity.data(),24);assert(external::projectiles::capture(gameassets::context.read,shot,projectile));
-  assert(gameassets::captureProjectile(shot,shotType,9001,art)&&art.voxel&&art.model.faces.size()==6&&!art.shadow);
+  assert(gameassets::captureProjectile(shot,shotType,9001,art)&&art.voxel&&art.geometry().faces.size()==6&&!art.shadow);
   auto nativeLight=external::voxel::nativeVoxelLight(external::visual::radians(projectile.pose.body),external::visual::radians(projectile.pose.turret));
   unsigned expected=external::voxel::nativeProjectilePage(external::voxel::Normals4[0],nativeLight)+40;
   assert(gameassets::renderActor(art,projectile.pose,image)&&!image.indices.empty()&&image.depth.size()==image.pixels.size());
