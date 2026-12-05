@@ -94,7 +94,14 @@ class Worker {
      }else if(!same&&sampled.readable){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&!external::radar::sameWorld(*latest,sampled))retired=std::move(latest);}
     }
     }
-   }else{std::lock_guard<std::mutex> lock(mutex);if(token==generation)retired=std::move(latest);}
+   }else{
+     // A publication race is not a world exit. Keep the completed image.
+     std::shared_ptr<const external::radar::Frame> prior;
+     {std::lock_guard<std::mutex>lock(mutex);if(token==generation)prior=latest;}
+     if(prior&&(!prior->sourceFrame||reader.displayFrameRetired(prior->sourceFrame))){
+      std::lock_guard<std::mutex>lock(mutex);if(token==generation&&latest==prior)retired=std::move(latest);
+     }
+    }
    const bool current=next&&reader.acceptsDisplayFrame(next->sourceFrame);
    {pipelineperf::Scope publish(timings,5);std::lock_guard<std::mutex> lock(mutex);if(token==generation&&current){latest.swap(next);previousScene=renderedScene;}}
    next.reset();retired.reset();total.finish();

@@ -285,7 +285,8 @@ class Client {
    const volatile LONG&activeSlot=display?channel_->displayActive:channel_->active;
    const LONG active=activeSlot,seq=channel_->observationSeq;if(active<0||active>=(display?DisplaySlots:CommandSlots))return false;if(seq&1)continue;
    MemoryBarrier();const Key observed=channel_->observed;const uint32_t tick=channel_->observedTick;MemoryBarrier();
-   if(seq!=channel_->observationSeq||active!=activeSlot)continue;
+   // New display publication cannot revoke a locally copied token.
+   if(seq!=channel_->observationSeq||(!display&&active!=activeSlot))continue;
    return connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32))&&tick&&(display||uint32_t(now-tick)<=1000)&&token->key.sameWorld(observed)&&
     token->key.connectionLow==uint32_t(generation_)&&token->key.connectionHigh==uint32_t(generation_>>32)&&
     token->key.frame<=observed.frame&&(display||uint32_t(now-token->key.tick)<=500||token->key.frame==observed.frame);

@@ -28,11 +28,11 @@ inline bool sameWorld(const Frame&sample,const PublicationContext&current){
 inline bool freshMarkers(const Frame&sample,const PublicationContext&sampled){
  return sameWorld(sample,sampled)&&int64_t(sampled.frame)-sample.frame<=2;
 }
-// A completed, validated bank crosses a thread boundary. Its usable age is
-// wall time: two game ticks can be only a few milliseconds at fast game speed.
+// A producer-owned observation remains usable until world retirement.
+// Standalone captures retain their existing age policy.
 inline bool recentMarkers(const Frame&sample,const PublicationContext&current,uint32_t now,uint32_t maximumAge=350){
  return sample.markerScanValid&&sameWorld(sample,current)&&
-  ((sample.sourceFrame&&sample.frame==current.frame)||
+  ((sample.sourceFrame&&(worldframe::displayGraphSource(sample.sourceFrame->key)||sample.frame==current.frame))||
    uint32_t(now-(sample.observationTick?sample.observationTick:sample.tick))<=maximumAge);
 }
 inline bool recoverableScene(const Frame&sample,const PublicationContext&current,uint32_t now,

@@ -224,7 +224,7 @@ public:
   if(terrain_||!frame.terrain||frame.terrain->art.empty())return;
   reset();terrain_=frame.terrain;geo_=terrain_->geo;reveal_=terrain_->reveal;wholeWorld_=terrain_->wholeWorld;lastFrame_=frame.frame;++revision_;
  }
- bool step(uint32_t reveal,int budget=4096,bool real=false,bool compactTraversal=false,bool activeRadarProjection=false,bool tacticalOverview=false){
+ bool step(uint32_t reveal,int budget=4096,bool real=false,bool compactTraversal=false,bool activeRadarProjection=false,bool tacticalOverview=false,bool singlePublication=false){
   // These are preview pixels, not the game's half-opacity shroud blitter.
   // Every display override exposes the unmasked minimap; native mode alone
   // follows the explored/fog cells. Keep this policy in the immutable bank.
@@ -247,7 +247,8 @@ public:
     auto checkedArt=[&](uint32_t at,void*out,size_t bytes){bool ok=read_(at,out,bytes);if(!ok)pendingIncomplete_=true;return ok;};resourcePools_=artvariants::pools(checkedArt,overlayTypes_);
     if(pendingIncomplete_){discardPending();return false;}
    }cursor_=0;}
-  const size_t limit=size_t(std::clamp(budget,1,16384));
+  // A pinned display can finish a whole terrain observation in one Host job.
+  const size_t limit=size_t(std::clamp(budget,1,singlePublication?512*512:16384));
   size_t end=std::min(pointers_.size(),cursor_+limit);
   if(compactTraversal){
    // The Cell pointer array is a fixed 512x512 address grid, much larger

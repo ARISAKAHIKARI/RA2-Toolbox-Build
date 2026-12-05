@@ -118,7 +118,8 @@ public:
      bank->sourceFrame&&(!token||bank->sourceFrame->key.sameWorld(token->key))&&
      key.world.frame>bank->frame&&sameWorld(*bank,key.world)&&supportsEffects(*bank,particles,lasers)&&
      uint32_t(now-bank->publishedTick)<33&&
-     uint32_t(now-(bank->observationTick?bank->observationTick:bank->tick))<=350){
+     (worldframe::displayGraphSource(bank->sourceFrame->key)||
+      uint32_t(now-(bank->observationTick?bank->observationTick:bank->tick))<=350)){
    ++statistics_.reused;return bank;
   }
   uint8_t mask=0;bool full=false;
@@ -134,7 +135,11 @@ public:
   // One canonical overview domain works for all cameras. The original Radar
   // backing remains in Geometry::source* for live world-identity guards.
   sampler_.wholeWorld(true);sampler_.effects(mask&1,mask&2);
-  if(!sampler_.step(reveal,16384,full,true,false,true)||!completeFrame(reader)){
+  // A managed display scene must finish terrain using its one pinned token.
+  const bool publishedDisplay=token&&worldframe::displayGraphSource(token->key);
+  if(publishedDisplay&&sampler_.preparingTerrain())sampler_.discardIncomplete();
+  const int terrainBudget=publishedDisplay?512*512:16384;
+  if(!sampler_.step(reveal,terrainBudget,full,true,false,true,publishedDisplay)||!completeFrame(reader)){
    sampler_.discardIncomplete();++statistics_.failed;return {};
   }
   if(!sampler_.hasTerrain()){++statistics_.deferred;return {};}

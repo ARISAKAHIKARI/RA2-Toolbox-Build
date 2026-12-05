@@ -207,6 +207,13 @@ int main(){
  auto displayScene=acquire(mixed,displayReader,radar::SceneConsumer::Watch,6101);
  assert(displayScene&&displayScene->sourceFrame==display&&displayScene!=fallbackScene);
  assert(mixedBank.get(1,3,1,6101,true,display)==displayScene);
+ auto laterContext=radar::publicationContext([&](uint32_t p,void*out,size_t n){return displayReader.read(p,out,n);});
+ ++laterContext.frame;
+ assert(radar::recentMarkers(*displayScene,laterContext,20000));
+ assert(mixedBank.get(1,3,1,20000,true)==displayScene);
+ auto different=std::make_shared<worldframe::Snapshot>();auto differentKey=display->key;++differentKey.generationLow;
+ different->reset(differentKey);assert(different->seal());
+ assert(!mixedBank.get(1,3,1,20000,true,different));
  assert(!acquire(mixed,fallbackReader,radar::SceneConsumer::Main,6102));
  auto displayLater=observation(1,6103,true);Reader displayLaterReader(displayLater);
  auto laterScene=acquire(mixed,displayLaterReader,radar::SceneConsumer::Main,6103);

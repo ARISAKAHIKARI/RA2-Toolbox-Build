@@ -85,6 +85,9 @@ void run(){
  CHECK(visual->key.serial==90&&visual->tacticalDisplay->state.cameraX==42&&viewportCopy.view.cameraX==111);
  auto latest=client->acquireDisplay(7,worldframe::Resources);
  CHECK(latest&&latest->key.serial==96&&latest->tacticalDisplay->state.cameraX==48);
+ CHECK(client->accepts(visual)&&!client->displayRetired(visual));
+ fixture::clock+=10000;
+ CHECK(client->accepts(visual)&&!client->displayRetired(visual));
  CHECK(latest->tacticalDisplay->enemies.items[0].id==47&&latest->tacticalDisplay->panel.single.id==48&&
        latest->tacticalDisplay->cargo.bubbles[0].groups[0].count==49);
  CHECK(visual->tacticalDisplay->enemies.items[0].id==41&&visual->tacticalDisplay->panel.single.id==42&&
