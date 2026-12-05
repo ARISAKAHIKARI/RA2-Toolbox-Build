@@ -3,8 +3,6 @@
 #include <windows.h>
 namespace external { namespace assets {
 class Files {
- struct Cached {std::vector<uint8_t> bytes;uint64_t used=0;};
- std::map<std::string,Cached> cache;size_t cachedBytes=0;uint64_t clock=0;
  std::wstring root;Directory directory;uint32_t last=0,epoch=0,process=0;uint64_t fingerprint=0,metadataFingerprint=0;
  uint64_t size(const std::string&nm)const{if(!safe(nm))return 0;WIN32_FILE_ATTRIBUTE_DATA a{};std::wstring p=root+std::wstring(nm.begin(),nm.end());if(!GetFileAttributesExW(p.c_str(),GetFileExInfoStandard,&a)||(a.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))return 0;return (uint64_t(a.nFileSizeHigh)<<32)|a.nFileSizeLow;}
  bool read(const std::string&nm,uint64_t offset,void*out,size_t n)const{
@@ -12,7 +10,7 @@ class Files {
   LARGE_INTEGER pos;pos.QuadPart=offset;DWORD got=0;bool ok=SetFilePointerEx(f,pos,nullptr,FILE_BEGIN)&&ReadFile(f,out,DWORD(n),&got,nullptr)&&got==n;CloseHandle(f);return ok;
  }
 public:
- void clear(){root.clear();directory.clear();cache.clear();cachedBytes=0;last=epoch=process=0;fingerprint=metadataFingerprint=0;}
+ void clear(){root.clear();directory.clear();last=epoch=process=0;fingerprint=metadataFingerprint=0;}
  template<class Reader>void update(Reader&r,uint32_t pid,uint32_t match){
   uint32_t now=GetTickCount();if(pid==process&&match==epoch&&last&&uint32_t(now-last)<5000)return;
   if(pid!=process||match!=epoch)clear();process=pid;epoch=match;last=now;
@@ -38,15 +36,24 @@ public:
   }
   metadataFingerprint=metadata;
   if(next==fingerprint&&directory.count())return;
-  cache.clear();cachedBytes=0;directory.build(std::move(files),std::move(decoded),[&](auto&nm,uint64_t at,void*out,size_t n){return read(nm,at,out,n);});fingerprint=next;
+  directory.build(std::move(files),std::move(decoded),[&](auto&nm,uint64_t at,void*out,size_t n){return read(nm,at,out,n);});fingerprint=next;
  }
  size_t count()const{return directory.count();}
  uint64_t revision()const{return fingerprint^(metadataFingerprint*0x9e3779b97f4a7c15ull)^(uint64_t(process)<<32)^epoch;}
- bool load(const std::string&nm,std::vector<uint8_t>&out){if(root.empty())return false;auto key=name(nm);auto loose=size(nm);auto found=cache.find(key);if(!loose&&found!=cache.end()){found->second.used=++clock;out=found->second.bytes;return true;}
+ bool load(const std::string&nm,std::vector<uint8_t>&out){
+  if(root.empty()||!safe(nm))return false;
+  const auto loose=size(nm);
+  const ArchiveByteBank::Key key{root,fingerprint,name(nm)};
+  // Loose overrides are intentionally re-read; archive data is immutable
+  // until the installation/index fingerprint changes. Do not hold the bank
+  // lock while loading files or copying data into the caller's decoder.
+  if(!loose&&fingerprint)if(auto hit=archiveBytes().get(key)){out=*hit;return true;}
   if(!directory.load(nm,out,[&](auto&file,uint64_t at,void*p,size_t n){return read(file,at,p,n);},loose))return false;
-  if(loose)return true; // Loose mod overrides can appear/change independently of MIX stamps.
-  constexpr size_t Budget=256*1024*1024;while(cachedBytes+out.size()>Budget&&!cache.empty()){auto old=cache.begin();for(auto i=cache.begin();i!=cache.end();++i)if(i->second.used<old->second.used)old=i;cachedBytes-=old->second.bytes.size();cache.erase(old);}
-  if(out.size()<=Budget){cache.emplace(key,Cached{out,++clock});cachedBytes+=out.size();}return true;
+  if(!loose&&fingerprint&&!out.empty()){
+   auto data=std::make_shared<const std::vector<uint8_t>>(out);
+   archiveBytes().put(key,std::move(data));
+  }
+  return true;
  }
 };
 }}

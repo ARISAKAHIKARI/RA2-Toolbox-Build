@@ -6,6 +6,16 @@ static void put(std::vector<uint8_t>&v,size_t p,uint32_t n){assert(p+4<=v.size()
 static void real(std::vector<uint8_t>&v,size_t p,float n){memcpy(v.data()+p,&n,4);}
 static std::vector<uint8_t> mix(std::string file,std::vector<uint8_t> data){std::vector<uint8_t>b(22+data.size());b[4]=1;put(b,6,data.size());put(b,10,hash(file));put(b,14,0);put(b,18,data.size());memcpy(b.data()+22,data.data(),data.size());return b;}
 int main(){
+ // Distinct Host view contexts share one immutable archive bank, but a
+ // changed index or installation cannot return bytes from the old source.
+ {ArchiveByteBank bank(4);using Key=ArchiveByteBank::Key;
+  const Key a{L"A",1,"X.SHP"},b{L"A",2,"X.SHP"},c{L"B",1,"X.SHP"};
+  auto first=std::make_shared<const std::vector<uint8_t>>(std::initializer_list<uint8_t>{1,2,3});
+  assert(bank.put(a,first)==first&&bank.get(a)==first&&!bank.get(b)&&!bank.get(c));
+  auto newer=std::make_shared<const std::vector<uint8_t>>(std::initializer_list<uint8_t>{4,5,6});
+  assert(bank.put(b,newer)==newer&&!bank.get(a)&&bank.get(b)==newer&&(*first)[0]==1);
+  assert(bank.put(b,first)==newer);
+ }
  // CRC32 vectors cross-checked with zlib and the documented TS padding.
  assert(hash("LOCALMD.MIX")==0xfbe0d09du);assert(hash("UNITTEM.PAL")==0x63da7359u);assert(hash("ISOTEM.PAL")==0x5f9d97b9u);assert(hash("TN01.TEM")==0x967a62e6u);assert(hash("CAMEO.SHP")==0x42163d7cu);
 

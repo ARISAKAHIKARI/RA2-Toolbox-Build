@@ -7,8 +7,45 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <list>
+#include <mutex>
+#include <memory>
 #include "mix_crypto.h"
 namespace external { namespace assets {
+// Host-only shared archive bytes. Identity includes the installation and
+// actual archive-index fingerprint; neither a game frame nor a pointer is
+// a resource identity. Pins remain immutable across cache eviction.
+class ArchiveByteBank {
+public:
+ using Key=std::tuple<std::wstring,uint64_t,std::string>;
+ using Bytes=std::shared_ptr<const std::vector<uint8_t>>;
+private:
+ struct Entry{Bytes bytes;std::list<Key>::iterator used;};
+ std::mutex mutex_;
+ std::map<Key,Entry> entries_;
+ std::list<Key> lru_;
+ size_t bytes_=0,budget_;
+ void touch(std::map<Key,Entry>::iterator i){lru_.splice(lru_.end(),lru_,i->second.used);}
+public:
+ explicit ArchiveByteBank(size_t budget=256u*1024u*1024u):budget_(budget){}
+ Bytes get(const Key&key){
+  std::lock_guard<std::mutex>lock(mutex_);auto i=entries_.find(key);
+  if(i==entries_.end())return {};touch(i);return i->second.bytes;
+ }
+ Bytes put(const Key&key,Bytes data){
+  if(!data)return {};
+  std::lock_guard<std::mutex>lock(mutex_);
+  auto i=entries_.find(key);if(i!=entries_.end()){touch(i);return i->second.bytes;}
+  if(data->size()>budget_||data->empty())return data;
+  // Also bound entries independently of byte sizes.
+  while(!lru_.empty()&&(data->size()>budget_-bytes_||entries_.size()>=32768)){
+   auto old=entries_.find(lru_.front());bytes_-=old->second.bytes->size();
+   entries_.erase(old);lru_.pop_front();
+  }
+  lru_.push_back(key);entries_.emplace(key,Entry{data,std::prev(lru_.end())});bytes_+=data->size();return data;
+ }
+};
+inline ArchiveByteBank& archiveBytes(){static ArchiveByteBank bank;return bank;}
 inline std::string name(std::string s){for(auto&c:s)if(c>='a'&&c<='z')c-=32;return s;}
 inline bool safe(const std::string&s){return !s.empty()&&s.size()<128&&s.find_first_of("/\\:")==std::string::npos&&s!="."&&s!="..";}
 // MIX node names may include the game's installation path. Use only the
