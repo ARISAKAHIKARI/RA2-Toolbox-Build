@@ -25,6 +25,13 @@ static LONG CALLBACK fixtureException(PEXCEPTION_POINTERS p){
 static wchar_t unitName[]=L"unit",price[]=L"power plant\n$800",withTime[]=L"power plant\n$800\n20 seconds";
 extern "C" void GuardedCursorResource(){}
 extern "C" void RuntimeFrameReady(){++readyCalls;}
+extern "C" void RuntimeScopedCall(void* context,void(__cdecl*body)(void*),void(__cdecl*cleanup)(void*)){
+ body(context);cleanup(context);
+}
+bool gameentry::validateCurrent(Client client,uint32_t module,uint32_t token){
+ return GetCurrentThreadId()==testThread&&module==moduleIdentity()&&depth&&
+  client==clients[depth-1]&&token==tokens[depth-1];
+}
 extern "C" unsigned GuardedBuildTimeTooltip(unsigned id,unsigned original){++appendCalls;return id==1000?unsigned(uintptr_t(withTime)):original;}
 extern "C" void __thiscall TestCursorRestore(void*self){++cursorRestoreCalls;++reinterpret_cast<LONG*>(self)[3];}
 extern "C" void __thiscall TestCursorHide(void*self){
@@ -81,7 +88,9 @@ static void page(uint32_t address){
  DWORD old=0;assert(VirtualProtect((void*)(uintptr_t)address,65536,PAGE_EXECUTE_READWRITE,&old));
 }
 static void jump(uint32_t address,void*fn){auto*p=(uint8_t*)(uintptr_t)address;p[0]=0xE9;uint32_t offset=uint32_t(uintptr_t(fn))-address-5;memcpy(p+1,&offset,4);}
-static bool buildTime(bool on){gameentry::Scope scope(gameentry::Client::Assist);assert(scope);return NativeTooltipBuildTime(on);}
+using TooltipState=buildtimetooltip::State;
+static TooltipState buildTimeState(bool on){gameentry::Scope scope(gameentry::Client::Assist);assert(scope);return NativeTooltipBuildTime(on);}
+static bool buildTime(bool on){return buildTimeState(on)==(on?TooltipState::Ready:TooltipState::Off);}
 static wchar_t* tooltip(unsigned id){auto fn=*(uint32_t*)(uintptr_t)nativetooltip::Slot;return ((wchar_t*(__thiscall*)(void*,unsigned))fn)((void*)0x123456,id);}
 static Shared cursorState;static DWORD mouseVtable[11],mouseObject[17],otherMouse[17];
 static void cursor(bool enabled,LONG count=-1){s=enabled?&cursorState:nullptr;held=enabled?mouseObject:nullptr;heldVtable=enabled?mouseObject[0]:0;cursorState.state=enabled?1:0;mouseObject[3]=DWORD(count);}
@@ -362,26 +371,35 @@ int main(int argc,char**argv){
  NativeTooltipMaintain(true);
  assert(tooltipOwned&&layoutOwned&&cursorState.tooltipState==1);
  assert(*(DWORD*)nativetooltip::Slot==textAdapter&&*(DWORD*)nativetooltip::LayoutSlot==layoutAdapter&&tooltip(0)==unitName);
- // A working text slot does not prove that the whole tooltip is visible.
- *(DWORD*)nativetooltip::LayoutSlot=0x12345678;
- assert(!buildTime(true)&&cursorState.tooltipState==-1&&tooltipFailurePending);
- *(DWORD*)nativetooltip::LayoutSlot=layoutAdapter;
- NativeTooltipMaintain(true);assert(cursorState.tooltipState==1&&!tooltipFailurePending);
- assert(buildTime(false));
- // A sustained unrepairable layout failure falls back to stock cursor.
+ // Diagnose a foreign text slot and preserve its pointer.
+ *(DWORD*)nativetooltip::Slot=0x12345678;
+ assert(buildTimeState(true)==TooltipState::TextUnavailable&&cursorState.tooltipState==-1);
+ assert(*(DWORD*)nativetooltip::Slot==0x12345678);
+ *(DWORD*)nativetooltip::Slot=textAdapter;
+ // A layout failure can hide the box but leaves the text callback usable.
  owner=OpenProcess(SYNCHRONIZE,FALSE,GetCurrentProcessId());assert(owner);
  ownerId=cursorState.owner=GetCurrentProcessId();cursorState.heartbeat=GetTickCount();
- cursorState.command=0;cursorState.menuSuspend=0;lastSampleAt=0;
+ cursorState.command=0;cursorState.menuSuspend=2;lastSampleAt=0;
  *(DWORD*)nativetooltip::LayoutSlot=0x12345678;
- NativeTooltipMaintain(true);assert(tooltipFailurePending);
- tooltipFailureAt=GetTickCount()-751;
+ assert(buildTimeState(true)==TooltipState::LayoutUnavailable&&cursorState.tooltipState==-1);
+ assert(tooltip(1000)==withTime&&*(DWORD*)nativetooltip::LayoutSlot==0x12345678);
+ const unsigned restoreCalls=cursorRestoreCalls;
  {gameentry::Scope scope(gameentry::Client::Cursor);assert(scope);tick();}
- assert(!held&&cursorState.state==-1&&cursorState.error==8&&LONG(mouseObject[3])==0);
- assert(*(DWORD*)nativetooltip::LayoutSlot==0x12345678);
+ Sleep(800);
+ NativeTooltipMaintain(true);lastSampleAt=0;
+ {gameentry::Scope scope(gameentry::Client::Cursor);assert(scope);tick();}
+ assert(held==mouseObject&&cursorState.state==1&&cursorState.tooltipState==-1);
+ assert(cursorRestoreCalls==restoreCalls&&LONG(mouseObject[3])==-1);
  *(DWORD*)nativetooltip::LayoutSlot=layoutAdapter;
+ assert(buildTime(true)&&cursorState.tooltipState==1&&tooltip(1000)==withTime);
+ assert(buildTime(false)&&tooltip(1000)==price);
+ // Only a real stop balances the cursor Hide and removes both callbacks.
+ cursorState.command=2;
+ {gameentry::Scope scope(gameentry::Client::Cursor);assert(scope);tick();}
+ assert(!held&&cursorState.state==0&&cursorRestoreCalls==restoreCalls+1&&LONG(mouseObject[3])==0);
  NativeTooltipMaintain(false);assert(NativeTooltipDetached()&&tooltip(0)==unitName);
  CloseHandle(owner);owner=nullptr;ownerId=0;
- puts("PASS native tooltip: original suppression reproduced; names/prices, shared owners, native extra hides, ABI and cleanup; dual slot repair and native fallback");
+ puts("PASS native tooltip: original suppression, shared owners, native extra hides, ABI, cleanup and independent layout recovery");
  cursorReadRecovery();
 
  // Run the real compiled frame adapter with live registers, EFLAGS (DF=1),

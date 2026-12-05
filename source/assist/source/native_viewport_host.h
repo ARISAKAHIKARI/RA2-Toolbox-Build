@@ -1,4 +1,5 @@
 #pragma once
+#include "../../shared/source/world_frame_transport.h"
 #include "../../external_reader/source/main_viewport.h"
 #include <algorithm>
 #include <cmath>
@@ -108,6 +109,23 @@ template<class Shared,class Read>bool sample(const Shared*s,Read read,external::
  out=view;return true;
 }
 template<class Shared,class Read>bool sample(const Shared*s,Read read,external::mainview::View&out){Transform transform;return sampleTransform(s,transform)&&sample(s,read,out,transform);}
+// One short-lived viewport observation shared by the consumers of a paint.
+// The transform is still checked before each consumer uses the result.
+class PaintView {
+ const worldframe::ViewportFrame*frame_;
+ external::mainview::ReadStatus status_=external::mainview::ReadStatus::NotAttempted;
+public:
+ explicit PaintView(const worldframe::ViewportFrame*frame):frame_(frame){}
+ template<class Shared>const external::mainview::View* observe(const Shared*s,const Transform&transform){
+  using Status=external::mainview::ReadStatus;
+  if(!stable(s,transform)){status_=Status::TransformUnstable;return nullptr;}
+  if(!frame_)return nullptr;
+  status_=frame_->status;
+  return status_==Status::Ready&&frame_->view.transform==transform?&frame_->view:nullptr;
+ }
+ const worldframe::ViewportFrame* frame()const{return frame_;}
+ external::mainview::ReadStatus readStatus()const{return status_;}
+};
 inline uint64_t key(const Transform&t){
  if(!t.active&&!t.generation)return 0;
  uint64_t h=1469598103934665603ull;auto add=[&](uint32_t value){for(int n=0;n<4;++n){h^=uint8_t(value>>(n*8));h*=1099511628211ull;}};

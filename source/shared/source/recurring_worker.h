@@ -35,7 +35,11 @@ template<class Input,class Output>class Recurring {
     if(stop_)return;
     if(!input_){source={};cv_.wait(lock,[&]{return stop_||input_||retirement_;});continue;}
     auto now=Clock::now();
-    if(now>=expires_){auto input=std::move(input_);auto output=std::move(latest_);lock.unlock();input.reset();output.reset();lock.lock();continue;}
+    if(now>=expires_){
+     // Stop launching jobs when the requester is idle. The finished image
+     // remains owned here until replacement or explicit invalidation.
+     auto inactive=std::move(input_);lock.unlock();inactive.reset();lock.lock();continue;
+    }
     const auto ready=std::max(due_,retryAfter_);
     if(now<ready){
      // A notification coalesces to one latest-state job. During exception
@@ -67,7 +71,7 @@ template<class Input,class Output>class Recurring {
      std::chrono::duration_cast<Clock::duration>(std::max(std::chrono::milliseconds(1),source.maintenance)):
      std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(1000000000ll/rate_)));
    }
-   if(!stop_&&epoch==epoch_&&input_&&Clock::now()<expires_&&result){latest_.swap(result);published=true;}
+   if(!stop_&&epoch==epoch_&&result){latest_.swap(result);published=true;}
   }
   if(published&&completed_)try { completed_(); }catch(...) { failures_.notificationFailed(); }
  }}

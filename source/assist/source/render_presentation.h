@@ -3,14 +3,9 @@
 #include "../../shared/source/overlay_composition.h"
 #include <algorithm>
 #include <cmath>
-// Publication policy is separate from rendering: a pending/failed attempt is
-// not a new image. Keep the last completed image for a bounded interval, while
-// every successful job still recomposes CURRENT lighting and palette data.
+// A completed draw stays usable in its presentation context while the next
+// frame is being prepared. Native feedback still has its own exact proofs.
 namespace renderpresentation {
-// Restore the pre-migration completed-frame window. A 250 ms render must not
-// withdraw an otherwise valid front image after 100 ms. Neither retries nor UI
-// polls renew these timestamps; menu/focus/world/config invalidation is immediate.
-constexpr uint32_t SampleMaxAge=2500,CompletionMaxAge=1500,ViewReadGrace=120;
 constexpr int ObservationFallbackRate=250;
 inline bool sameProjection(external::mainview::View a,const external::mainview::View&b){
  a.cameraX=b.cameraX;a.cameraY=b.cameraY;return external::mainview::sameViewport(a,b);
@@ -42,32 +37,16 @@ template<class Request>bool compatible(const Request&a,const Request&b){
   a.pixelScaleMode==b.pixelScaleMode&&gpuFlag(a,0)==gpuFlag(b,0)&&neuralFlag(a,0)==neuralFlag(b,0)&&a.width==b.width&&a.height==b.height&&
   external::mainview::sameViewport(a.view,b.view)&&b.view.frame>=a.view.frame;
 }
-// A sealed world can remain current while the game is paused. Keep its
-// original acquisition tick; require a freshly completed draw and an exact
-// live/requested logic frame instead of manufacturing a new sample timestamp.
-template<class Frame,class Request>auto currentSealedWorld(const Frame&frame,const Request&request,int)
- ->decltype(bool(frame.world->state.sourceFrame),bool(frame.logicFrame==request.view.frame),bool()){
- return frame.world&&frame.world->state.sourceFrame&&frame.logicFrame==request.view.frame&&
-  frame.world->state.sourceFrame->key.frame==request.view.frame&&frame.world->state.sourceFrame->key.pid==request.pid&&
-  frame.world->state.sourceFrame->key.match==request.match;
-}
-template<class Frame,class Request>bool currentSealedWorld(const Frame&,const Request&,long){return false;}
-template<class Frame,class Request>bool currentSample(const Frame&frame,const Request&request,uint32_t now){
- return recent(now,frame.sampledTick,SampleMaxAge)||currentSealedWorld(frame,request,0);
-}
-
-template<class Frame,class Request>bool usable(const Frame&frame,const Request&request,uint32_t now){
- return frame.image&&compatible(frame.request,request)&&
-  currentSample(frame,request,now)&&recent(now,frame.completedTick,CompletionMaxAge);
+template<class Frame,class Request>bool usable(const Frame&frame,const Request&request,uint32_t){
+ return frame.image&&compatible(frame.request,request);
 }
 template<class Request>bool sameWorldRequest(Request a,const Request&b){
  a.view.cameraX=b.view.cameraX;a.view.cameraY=b.view.cameraY;return compatible(a,b);
 }
 // A whole frame remains in its recorded camera. Only immutable world inputs
 // may be reused for another camera; completed image pixels are never shifted.
-template<class Frame,class Request>bool completeUsable(const Frame&frame,const Request&request,uint32_t now){
+template<class Frame,class Request>bool completeUsable(const Frame&frame,const Request&request,uint32_t){
  return frame.image&&sameWorldRequest(frame.request,request)&&
-  currentSample(frame,request,now)&&recent(now,frame.completedTick,CompletionMaxAge)&&
   frame.image->width==request.width&&frame.image->height==request.height;
 }
 inline std::vector<overlaycomposition::Surface> worldOnly(std::vector<overlaycomposition::Surface>layers,uint64_t id){
@@ -75,20 +54,19 @@ inline std::vector<overlaycomposition::Surface> worldOnly(std::vector<overlaycom
  for(auto&layer:layers)layer.cutouts.reset();return layers;
 }
 template<class Request,class Frame>class GroupLease {
- Request request_{};std::shared_ptr<const Frame> frame_;std::vector<overlaycomposition::Surface> layers_;uint32_t tick_=0;
+ Request request_{};std::shared_ptr<const Frame> frame_;std::vector<overlaycomposition::Surface> layers_;
 public:
  void reset(){frame_.reset();layers_.clear();}
- void publish(const Request&request,std::shared_ptr<const Frame>frame,const std::vector<overlaycomposition::Surface>&layers,uint32_t now){
-  request_=request;frame_=std::move(frame);layers_=layers;tick_=now;
+ void publish(const Request&request,std::shared_ptr<const Frame>frame,const std::vector<overlaycomposition::Surface>&layers,uint32_t){
+  request_=request;frame_=std::move(frame);layers_=layers;
  }
  bool retain(const Request&request,uint32_t now)const{
-  return frame_&&compatible(request_,request)&&usable(*frame_,request,now)&&recent(now,tick_,ViewReadGrace);
+  return frame_&&compatible(request_,request)&&usable(*frame_,request,now);
  }
  // Hold a complete camera-tagged world while a newer camera is being drawn.
  // The caller retains this context and removes all native cutouts/feedback.
- bool retainWorld(const Request&request,uint32_t now)const{
-  return frame_&&sameWorldRequest(request_,request)&&
-   currentSample(*frame_,request,now)&&recent(now,frame_->completedTick,CompletionMaxAge);
+ bool retainWorld(const Request&request,uint32_t)const{
+  return frame_&&sameWorldRequest(request_,request);
  }
  const overlaycomposition::Context&context()const{return request_.context;}
  const std::vector<overlaycomposition::Surface>&layers()const{return layers_;}
@@ -100,14 +78,14 @@ struct RadarLayout {
 };
 class ViewLease {
  overlaycomposition::Context key{};external::mainview::View view_{};
- RadarLayout radar_{};uint32_t tick_=0;bool valid_=false;
+ RadarLayout radar_{};bool valid_=false;
 public:
  void reset(){valid_=false;}
- void observe(uintptr_t window,uint32_t pid,uint32_t match,int width,int height,const external::mainview::View&view,uint32_t now,RadarLayout radar={}){
-  key={0,window,pid,match,width,height};view_=view;radar_=radar;tick_=now;valid_=true;
+ void observe(uintptr_t window,uint32_t pid,uint32_t match,int width,int height,const external::mainview::View&view,uint32_t,RadarLayout radar={}){
+  key={0,window,pid,match,width,height};view_=view;radar_=radar;valid_=true;
  }
- bool retain(uintptr_t window,uint32_t pid,uint32_t match,int width,int height,uint32_t now,const nativeviewportprojection::Transform&transform={},RadarLayout radar={})const{
-  return valid_&&key.window==window&&key.pid==pid&&key.match==match&&key.width==width&&key.height==height&&view_.transform==transform&&radar_==radar&&recent(now,tick_,ViewReadGrace);
+ bool retain(uintptr_t window,uint32_t pid,uint32_t match,int width,int height,uint32_t,const nativeviewportprojection::Transform&transform={},RadarLayout radar={})const{
+  return valid_&&key.window==window&&key.pid==pid&&key.match==match&&key.width==width&&key.height==height&&view_.transform==transform&&radar_==radar;
  }
  const external::mainview::View&view()const{return view_;}
 };

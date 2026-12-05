@@ -107,9 +107,39 @@ static bool foregroundGame(){return focused;}static uint32_t commandEpoch=1;stat
 static struct{int reads=0;bool readFresh(uint32_t,void*,size_t){++reads;return true;}}externalReader;
 using HMONITOR=void*;static RECT secondWork{-1920,-100,0,940};
 namespace secondarydisplay {struct Target{HMONITOR monitor=nullptr;RECT work{};bool available()const{return monitor&&work.right>work.left&&work.bottom>work.top;}};struct Monitor{void invalidate(){}Target get(HWND,HWND,DWORD){return secondAvailable?Target{reinterpret_cast<void*>(2),secondWork}:Target{};}};}
-namespace external{namespace display{struct State{bool visible()const{return battlefieldVisible;}};template<class F>State inspect(F){return {};}}namespace mapbounds{struct NativeViewport{double width=0,height=0;};}namespace radar{
-struct Geometry{int offsetX=0,offsetY=0;double rawWidth=10,rawHeight=10;bool same(const Geometry&o)const{return rawWidth==o.rawWidth&&rawHeight==o.rawHeight&&offsetX==o.offsetX&&offsetY==o.offsetY;}bool valid()const{return true;}mapbounds::NativeViewport nativeViewport()const{return {rawWidth*30,rawHeight*15};}};struct Terrain{Geometry geo;bool reveal=false;};struct Scene{int width=2,height=2;std::vector<uint32_t>pixels=std::vector<uint32_t>(4,0xff123456);};struct Marker{double u=0,v=0;uint32_t color=0;bool building=false;};struct Frame{std::shared_ptr<Terrain>terrain=std::make_shared<Terrain>();std::shared_ptr<Scene>scene,map=std::make_shared<Scene>();std::vector<Marker>markers;};
+namespace external{
+namespace display{struct State{bool visible()const{return battlefieldVisible;}};}
+namespace mainview{inline const wchar_t* readStatusName(int){return L"fixture";}struct View{uint32_t house=1;int cameraX=0,cameraY=0;};}
+namespace mapbounds{
+ struct NativeViewport{double width=0,height=0;};
+ struct Bounds{bool operator!=(const Bounds&)const{return false;}};
+ template<class F>Bounds sample(F){return {};}
+}
+namespace radar{
+struct Geometry{uint32_t house=1;mapbounds::Bounds bounds;int offsetX=0,offsetY=0;double rawWidth=10,rawHeight=10;bool same(const Geometry&o)const{return rawWidth==o.rawWidth&&rawHeight==o.rawHeight&&offsetX==o.offsetX&&offsetY==o.offsetY;}bool valid()const{return true;}mapbounds::NativeViewport nativeViewport()const{return {rawWidth*30,rawHeight*15};}};struct Terrain{Geometry geo;bool reveal=false;};struct Scene{int width=2,height=2;bool gpu=false;std::vector<uint32_t>pixels=std::vector<uint32_t>(4,0xff123456);};struct Marker{double u=0,v=0;uint32_t color=0;bool building=false;};struct Frame{std::shared_ptr<Terrain>terrain=std::make_shared<Terrain>();std::shared_ptr<Scene>scene,map=std::make_shared<Scene>();std::vector<Marker>markers;};
 }}
+static const void*shared=nullptr;
+enum class ViewportConsumer {Minimap};
+static void logViewportFallback(ViewportConsumer,const wchar_t*,const wchar_t*,DWORD){}
+namespace nativeviewhost{
+ struct Transform{};
+ static unsigned observed=0;
+ struct PaintView{
+  external::mainview::View view;
+  int readStatus()const{return 0;}
+  template<class Read>const external::mainview::View*observe(const void*,Read,const external::display::State&,const Transform&){
+   ++observed;view={1,snap.cameraX,snap.cameraY};return &view;
+  }
+ };
+}
+namespace minimapview{
+ template<class Read>bool sample(const void*,Read,const external::radar::Geometry&,external::mainview::View&out){
+  out={1,snap.cameraX,snap.cameraY};return true;
+ }
+ static bool rectangle(const external::radar::Geometry&,const external::mainview::View&view,int,int,radargate::Mark&out){
+  out={view.cameraX,view.cameraY,view.cameraX+10,view.cameraY+10,0};return true;
+ }
+}
 namespace radarpanel{inline bool failStage=false,failPresent=false;struct Buffer{bool painted=false,valid=false,pending=false;int w=0,h=0,pw=0,ph=0,stages=0;bool ready(int width,int height)const{return valid&&width==w&&height==h;}template<class Image>bool stage(HDC,const Image&,const radargate::Visual&v){++stages;pending=!failStage;pw=v.width;ph=v.height;return pending;}bool promote(){if(!pending)return false;w=pw;h=ph;pending=false;valid=true;return true;}bool present(HDC,int width,int height){painted=ready(width,height)&&!failPresent;return painted;}};}
 namespace minimap{
 struct Request{DWORD pid;uint32_t match;int rate;uint32_t reveal;int mode,width,height;bool gpu=false;external::presentation::Selection selection;};
@@ -121,6 +151,12 @@ enum class SecondaryEdit{None,Move,Resize,ResizeUpperLeft};static SecondaryEdit 
 static void finishSecondaryEdit(){secondaryEdit=SecondaryEdit::None;}
 static bool dragging=false;static uint32_t dragMatch=0;static HWND dragWindow;static overlayui::Recovery recovery,secondaryRecovery;
 static radarpanel::Buffer paintBuffer,secondaryPaintBuffer;
+struct GpuPanel{
+ bool pending=false;bool ready(int,int)const{return false;}
+ bool present(HWND,const external::radar::Scene&,const radargate::Visual&){return false;}
+ void cpu(HWND){}
+};
+static GpuPanel gpuPanel,secondaryGpuPanel;
 static void cancelDrag(){dragging=false;dragMatch=0;}
 static LRESULT proc(HWND w,UINT,WPARAM,LPARAM){RECT r{};GetClientRect(w,&r);(w==secondaryWindow?secondaryPaintBuffer:paintBuffer).present(w,r.right,r.bottom);return 0;}
 @MINIMAP_PRESENTATION@
@@ -129,6 +165,10 @@ static LRESULT proc(HWND w,UINT,WPARAM,LPARAM){RECT r{};GetClientRect(w,&r);(w==
 @MINIMAP_HIDE@
 @MINIMAP_PLACE@
 @MINIMAP_UPDATE@
+}
+static void updateMinimap(POINT origin,const RECT&client){
+ nativeviewhost::PaintView paintView;
+ minimap::update(origin,client,external::display::State{},nativeviewhost::Transform{},paintView);
 }
 '''
 
@@ -189,45 +229,46 @@ static void stackCase(DWORD statsThread){
 }
 static void minimapCase(){
  game=makeWindow(2);windows[game]={true,2,{0,0,800,600}};foreground=game;clockValue+=2000;
- updateHook=[](HWND w){minimap::proc(w,0,0,0);};POINT origin{};RECT client{0,0,800,600};minimap::update(origin,client,battlefieldVisible);HWND window=minimap::window;assert(IsWindowVisible(window)&&externalReader.reads==0&&"minimap must reuse the owner display gate");
- int paints=windows[window].paints;clockValue+=25;minimap::update(origin,client,battlefieldVisible);
+ updateHook=[](HWND w){minimap::proc(w,0,0,0);};POINT origin{};RECT client{0,0,800,600};updateMinimap(origin,client);HWND window=minimap::window;assert(IsWindowVisible(window)&&externalReader.reads==0&&"minimap must reuse the owner display gate");
+ int paints=windows[window].paints;clockValue+=25;updateMinimap(origin,client);
  assert(windows[window].paints==paints&&"an unchanged map/camera should not repaint");
- snap.cameraX+=30;minimap::update(origin,client,battlefieldVisible);
+ snap.cameraX+=30;updateMinimap(origin,client);
  assert(windows[window].paints==paints+1&&"camera motion repaints once");
  assert(minimap::worker.rate==144&&fps==60);effectiveInfoFPS=240;
- int stages=minimap::paintBuffer.stages;int placed=windows[window].places;clockValue+=1000;minimap::update(origin,client,battlefieldVisible);assert(minimap::worker.rate==240);
+ int stages=minimap::paintBuffer.stages;int placed=windows[window].places;clockValue+=1000;updateMinimap(origin,client);assert(minimap::worker.rate==240);
  assert(windows[window].places>placed&&"unchanged visible minimap must periodically repair its z-order");
  assert(minimap::paintBuffer.stages==stages&&"periodic recovery must copy the completed front without redoing HALFTONE/markers");
  auto prior=minimap::worker.latest;minimap::worker.latest=std::make_shared<external::radar::Frame>(*prior);paints=windows[window].paints;
- minimap::update(origin,client,battlefieldVisible);assert(windows[window].paints==paints&&minimap::paintBuffer.stages==stages&&"a new observation wrapper sharing the same pixels does not repaint");
+ updateMinimap(origin,client);assert(windows[window].paints==paints&&minimap::paintBuffer.stages==stages&&"a new observation wrapper sharing the same pixels does not repaint");
  auto changed=std::make_shared<external::radar::Frame>(*prior);changed->map=std::make_shared<external::radar::Scene>();minimap::worker.latest=changed;radarpanel::failStage=true;
- minimap::update(origin,client,battlefieldVisible);assert(IsWindowVisible(window)&&windows[window].paints==paints&&"failed preparation retains the visible complete panel");radarpanel::failStage=false;
- minimap::update(origin,client,battlefieldVisible);assert(windows[window].paints==paints+1&&"failed preparation did not close the repaint gate");
- changed=std::make_shared<external::radar::Frame>(*changed);changed->map=std::make_shared<external::radar::Scene>();minimap::worker.latest=changed;radarpanel::failPresent=true;minimap::update(origin,client,battlefieldVisible);paints=windows[window].paints;
- radarpanel::failPresent=false;minimap::update(origin,client,battlefieldVisible);assert(windows[window].paints==paints+1&&"a failed WM_PAINT presentation is retried before periodic recovery");
+ updateMinimap(origin,client);assert(IsWindowVisible(window)&&windows[window].paints==paints&&"failed preparation retains the visible complete panel");radarpanel::failStage=false;
+ updateMinimap(origin,client);assert(windows[window].paints==paints+1&&"failed preparation did not close the repaint gate");
+ changed=std::make_shared<external::radar::Frame>(*changed);changed->map=std::make_shared<external::radar::Scene>();minimap::worker.latest=changed;radarpanel::failPresent=true;updateMinimap(origin,client);paints=windows[window].paints;
+ radarpanel::failPresent=false;updateMinimap(origin,client);assert(windows[window].paints==paints+1&&"a failed WM_PAINT presentation is retried before periodic recovery");
  // An incompatible world must never retain the previous reveal policy.
- ++snap.match;radarpanel::failStage=true;minimap::update(origin,client,battlefieldVisible);assert(!IsWindowVisible(window));radarpanel::failStage=false;
- minimap::update(origin,client,battlefieldVisible);assert(IsWindowVisible(window));
- SetWindowPos(game,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);clockValue+=1000;minimap::update(origin,client,battlefieldVisible);assert(higher(window,game));
+ ++snap.match;radarpanel::failStage=true;updateMinimap(origin,client);assert(!IsWindowVisible(window));radarpanel::failStage=false;
+ updateMinimap(origin,client);assert(IsWindowVisible(window));
+ SetWindowPos(game,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);clockValue+=1000;updateMinimap(origin,client);assert(higher(window,game));
  for(int phase=0;phase<4;++phase){
   focused=phase!=0;minimapEnabled=phase!=1;snap.chat=phase==2;snap.renderStatus=phase==3?0:1;
-  minimap::update(origin,client,battlefieldVisible);assert(!IsWindowVisible(window)&&minimap::worker.paused);placed=windows[window].places;
-  clockValue+=3000;minimap::update(origin,client,battlefieldVisible);assert(!IsWindowVisible(window)&&windows[window].places==placed);
-  focused=minimapEnabled=true;snap.chat=0;snap.renderStatus=1;minimap::update(origin,client,battlefieldVisible);assert(IsWindowVisible(window)&&higher(window,game));
+  updateMinimap(origin,client);assert(!IsWindowVisible(window)&&minimap::worker.paused);placed=windows[window].places;
+  clockValue+=3000;updateMinimap(origin,client);assert(!IsWindowVisible(window)&&windows[window].places==placed);
+  focused=minimapEnabled=true;snap.chat=0;snap.renderStatus=1;updateMinimap(origin,client);assert(IsWindowVisible(window)&&higher(window,game));
  }
  // A single published frame drives both windows. The secondary copy remains
  // eligible when the game client is unavailable, foreground lost, chat shown,
  // primary hidden, or the assist module paused. No screen means no worker.
  minimapSecondary=secondAvailable=true;minimapEnabled=enabled=focused=false;snap.chat=1;
- auto sharedFrame=minimap::worker.latest;minimap::update({},{},battlefieldVisible);assert(!IsWindowVisible(window)&&IsWindowVisible(minimap::secondaryWindow)&&!minimap::worker.paused&&minimap::frame==sharedFrame);
+ auto sharedFrame=minimap::worker.latest;const unsigned probes=nativeviewhost::observed;updateMinimap({},{});
+ assert(nativeviewhost::observed==probes+1);assert(!IsWindowVisible(window)&&IsWindowVisible(minimap::secondaryWindow)&&!minimap::worker.paused&&minimap::frame==sharedFrame);
  auto second=minimap::secondaryWindow;auto rectangle=windows[second].rect;assert(rectangle.left>=secondWork.left&&rectangle.right<=secondWork.right&&rectangle.top>=secondWork.top&&rectangle.bottom<=secondWork.bottom);
- paints=windows[second].paints;clockValue+=25;minimap::update({},{},battlefieldVisible);
+ paints=windows[second].paints;clockValue+=25;updateMinimap({},{});
  assert(windows[second].paints==paints&&"unchanged secondary map should not repaint");
- snap.cameraY+=30;minimap::update({},{},battlefieldVisible);assert(windows[second].paints==paints+1);
- ++commandEpoch;minimap::update({},{},battlefieldVisible);assert(minimap::frame==sharedFrame);
- secondAvailable=false;minimap::update({},{},battlefieldVisible);assert(!IsWindowVisible(second)&&minimap::worker.paused);
- secondAvailable=true;minimap::update({},{},battlefieldVisible);assert(IsWindowVisible(second)&&!minimap::worker.paused);
- battlefieldVisible=false;minimap::update({},{},battlefieldVisible);assert(!IsWindowVisible(second)&&minimap::worker.paused);battlefieldVisible=true;
+ snap.cameraY+=30;updateMinimap({},{});assert(windows[second].paints==paints+1);
+ ++commandEpoch;updateMinimap({},{});assert(minimap::frame==sharedFrame);
+ secondAvailable=false;updateMinimap({},{});assert(!IsWindowVisible(second)&&minimap::worker.paused);
+ secondAvailable=true;updateMinimap({},{});assert(IsWindowVisible(second)&&!minimap::worker.paused);
+ battlefieldVisible=false;updateMinimap({},{});assert(!IsWindowVisible(second)&&minimap::worker.paused);battlefieldVisible=true;
  std::cout<<"PASS production minimap lifecycle: unchanged-geometry keepalive, game promotion, focus/disable/chat/non-battlefield hiding and automatic eligible return without Tab\n";
 }
 int main(){@CASES@}
@@ -241,10 +282,10 @@ world=minimap.split('struct PresentedWorld {',1)[1].split('static PresentedWorld
 code=code.replace('@MINIMAP_WORLD@','struct PresentedWorld {'+world+'static PresentedWorld primaryWorld,secondaryWorld;')
 code = code.replace('@MINIMAP_PRIMARY@', function(minimap, 'static void hidePrimary()'))
 code = code.replace('@MINIMAP_SECONDARY@', function(minimap, 'static void hideSecondary()'))
-code = code.replace('@MINIMAP_PRESENTATION@', function(minimap, 'static bool presentation(int width,int height,std::shared_ptr<const external::radar::Scene>&image,radargate::Visual&visual)'))
-code = code.replace('@MINIMAP_PLACE@', function(minimap, 'static void placePanel(bool second,int x,int y,int width,int height)'))
+code = code.replace('@MINIMAP_PRESENTATION@', function(minimap, 'static bool presentation(int width,int height,std::shared_ptr<const external::radar::Scene>&image,radargate::Visual&visual,'))
+code = code.replace('@MINIMAP_PLACE@', function(minimap, 'static void placePanel(bool second,int x,int y,int width,int height,const external::mainview::View*view)'))
 code = code.replace('@MINIMAP_HIDE@', function(minimap, 'static void hide()'))
-code = code.replace('@MINIMAP_UPDATE@', function(minimap, 'static void update(POINT origin,const RECT&client,bool verifiedBattlefield)'))
+code = code.replace('@MINIMAP_UPDATE@', function(minimap, 'static void update(POINT origin,const RECT&client,const external::display::State&display,'))
 cases = {'all': 'stackCase(1);stackCase(2);minimapCase();', 'stack': 'stackCase(1);stackCase(2);', 'minimap': 'minimapCase();'}[args.only]
 with tempfile.TemporaryDirectory() as tmp:
     temp = Path(tmp)

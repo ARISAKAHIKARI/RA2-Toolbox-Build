@@ -20,7 +20,7 @@ inline ModeButton modeHit(int x,int y,int left,int top,bool unit,bool magnetron,
  if(unit&&row==0&&index<4)return {0,index};
  if(magnetron&&row==int(unit)&&index<4)return {1,index};
  if(asw&&row==int(unit)+int(magnetron)&&index<2)return {2,index};
- if(dolphin&&row==int(unit)+int(magnetron)+int(asw)&&index<2)return {3,index};
+ if(dolphin&&row==int(unit)+int(magnetron)+int(asw)&&index<3)return {3,index};
  return {};
 }
 inline int modeHeight(bool unit,bool magnetron,bool asw=false,bool dolphin=false){return ModePitch*(int(unit)+int(magnetron)+int(asw)+int(dolphin));}

@@ -1,6 +1,9 @@
 #pragma once
 #include "world_frame_display_capture.h"
 #include "world_frame_transport.h"
+#include "../../external_reader/source/tactical_sampler.h"
+#include "../../external_reader/source/sidebar_shapes.h"
+#include "../../external_reader/source/feedback_orders.h"
 #include <atomic>
 #include <memory>
 
@@ -9,7 +12,7 @@ namespace worldframe {
 // CommandCaptureWorker. The game callback only supplies the owner/epoch.
 // All capture, dependency imports, payload allocation and publication
 // belong to the pinned low-priority thread.
-class DisplayWorker {
+template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
  std::atomic<uint32_t> owner_{0},epoch_{1};
  std::atomic<bool> stopping_{false};
  HANDLE thread_=nullptr,event_=nullptr;HMODULE module_=nullptr;
@@ -19,55 +22,320 @@ class DisplayWorker {
   SIZE_T received=0;
   return ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<LPCVOID>(uintptr_t(address)),out,bytes,&received)&&received==bytes;
  }
+ struct Cadence {
+  unsigned step=0;
+  DWORD next(DWORD started){
+   constexpr DWORD periods[]={16,17,17};
+   const DWORD period=periods[step++%3],elapsed=GetTickCount()-started;
+   return elapsed<period?period-elapsed:1;
+  }
+ };
+ template<class Current>static void sampleViewport(Server&writer,const Key&boundary,const external::presentation::Options&options,Current current){
+  using external::mainview::ReadStatus;
+  ViewportFrame frame;frame.world=boundary;
+  frame.display=external::display::inspectLive(readLocal);
+  if(!frame.display.readable)return;
+  if(frame.display.visible()){
+   if(!(options.features&external::presentation::Options::ViewportReady))return;
+   if(!external::mainview::sample(readLocal,frame.view,options.transform,&frame.display,&frame.status)){
+    if(frame.status!=ReadStatus::DisplayHidden)return;
+    frame.display.tactical=0;
+   }else{
+    if(frame.view.scenario!=boundary.scenario||frame.view.house!=boundary.house||frame.view.frame<boundary.frame)return;
+    frame.bounds=external::mapbounds::sample(readLocal);
+    int w=0,h=0;uint8_t side=0;
+    frame.radarReady=readLocal(0x7F5BF8,&w,4)&&readLocal(0x886F94,&h,4)&&readLocal(0xA8EB7C,&side,1)&&
+     w>=64&&w<=512&&h>=32&&h<=512&&w<=frame.view.screenW&&h+5<=frame.view.screenH;
+    if(frame.radarReady)frame.radar={side?frame.view.screenW-w:0,0,w,h+5};
+   }
+  }else frame.status=ReadStatus::DisplayHidden;
+  external::presentation::Options verified;
+  if(current()&&writer.displayOptions(verified)&&verified.compatible(options))writer.publishViewport(frame);
+ }
+ struct TacticalReads {
+  Snapshot*frame=nullptr;
+  const void*source=nullptr;
+  bool (*readSource)(const void*,uint32_t,void*,size_t)=nullptr;
+  bool complete=false;uint32_t firstFailure=0;
+  template<class Live>void bind(Snapshot&snapshot,const Live&live){
+   frame=&snapshot;source=&live;complete=true;firstFailure=0;
+   readSource=[](const void*opaque,uint32_t address,void*out,size_t size){
+    return (*static_cast<const Live*>(opaque))(address,out,size);
+   };
+  }
+  void clear(){frame=nullptr;source=nullptr;readSource=nullptr;complete=false;}
+  struct Read {
+   TacticalReads*context;
+   bool operator()(uint32_t address,void*out,size_t size)const{
+    if(!context->frame||!context->readSource){context->complete=false;return false;}
+    const auto live=[&](uint32_t at,void*dest,size_t bytes){
+     return context->readSource(context->source,at,dest,bytes);
+    };
+    const bool ok=context->frame->capture(live,address,out,size);
+    if(!ok){context->complete=false;if(!context->firstFailure)context->firstFailure=address;}
+    return ok;
+   }
+   // Cached catalogue metadata is a model, not a lease on raw game pages.
+   // The current model's actual reads join the current acquisition.
+   void retainWorldPages(const std::vector<uint32_t>&)const{}
+   template<class Work>bool isolatedVisual(Work work)const{
+    const bool prior=context->complete;context->complete=true;
+    const bool ok=work()&&context->complete;
+    context->complete=prior;return ok;
+   }
+  };
+ };
+ static bool prepareCargo(external::presentation::Cargo&out,const assist::Snapshot&state,
+  const external::presentation::Options&options,TacticalReads&reads,uint32_t house){
+  using external::presentation::Options;
+  out.count=0;
+  if(!(options.features&(Options::InspectCargo|Options::WarnCargo)))return true;
+  const auto&t=options.transform;
+  const typename TacticalReads::Read read{&reads};
+  return read.isolatedVisual([&]{
+   const external::Projection projection{state.cameraX,state.cameraY,t.active?t.logical.w:state.width-160,
+    t.active?t.logical.h:state.height,external::projectionZScale(read)};
+   const auto passengers=external::passengers::sampleChecked(read,house,projection,options.features&Options::InspectCargo,
+    options.features&Options::WarnCargo,options.features&Options::OwnCargo,options.features&Options::AllCargo,
+    options.features&Options::DangerousCargo);
+   if(!passengers.complete||!reads.complete||passengers.bubbles.size()>out.bubbles.size())return false;
+   for(const auto&from:passengers.bubbles){
+    auto&to=out.bubbles[out.count++];
+    to.id=from.id;to.color=from.color;to.x=from.x;to.y=from.y;
+    to.dangerous=from.dangerous;to.groupCount=uint32_t(from.groups.size());
+    std::copy_n(from.groups.begin(),std::min(to.groups.size(),from.groups.size()),to.groups.begin());
+   }
+   return true;
+  });
+ }
+ static bool prepareRally(external::presentation::RallySample&out,const assist::Snapshot&state,
+  const external::presentation::Options&options,TacticalReads&reads,uint32_t house){
+  using external::presentation::Options;
+  namespace nf=external::nativefeedback;
+  out={};
+  if(!(options.features&Options::AirportRally))return true;
+  const typename TacticalReads::Read read{&reads};
+  external::presentation::RallySample model{};
+  model.match=state.match;model.tick=state.sampledTick;model.frame=state.frame;
+  const bool ok=read.isolatedVisual([&]{
+   uint32_t head[6]{},again[6]{},p=0,owner=0,type=0,cell=0,id=0,verify=0,vt=0;
+   if(!read(0xA8ECB8,head,sizeof head)||head[4]>head[2]||head[4]>8192)return false;
+   if(head[4]!=1)return true;
+   if(!nf::range(head[1],4)||!read(head[1],&p,4)||!nf::range(p,0x524)||!read(p,&vt,4))return false;
+   if(vt!=0x7E3EBC)return true;
+   if(!read(p+0x10,&id,4)||!id||!read(p+0x21C,&owner,4))return false;
+   if(owner!=house)return true;
+   if(!read(p+0x520,&type,4)||!nf::range(type,0xEBC))return false;
+   int factory=-1,hp=0;uint8_t flags[4]{};
+   if(!read(type+0xEB8,&factory,4))return false;
+   if(factory!=3)return true;
+   if(!read(p+0x6C,&hp,4)||!read(p+0x80,flags,4))return false;
+   if(hp<=0||flags[1])return true;
+   if(!read(p+0x218,&cell,4))return false;
+   if(!cell)return true;
+   if(!nf::range(cell,0x144)||!read(cell,&vt,4))return false;
+   if(vt!=0x7E4EEC)return true;
+   external::mainview::View view{};
+   const double zscale=external::projectionZScale(read);
+   double x=0,y=0,tx=0,ty=0;
+   if(!nf::actionPoint(read,p,view,zscale,x,y)||!nf::actionPoint(read,cell,view,zscale,tx,ty)||
+      !read(p+0x218,&verify,4)||verify!=cell||!read(p+0x10,&verify,4)||verify!=id||
+      !read(p+0x21C,&verify,4)||verify!=house||!read(0xA8ECB8,again,sizeof again)||
+      again[1]!=head[1]||again[4]!=1||!read(head[1],&verify,4)||verify!=p||
+      !read(0xA83D4C,&verify,4)||verify!=house)return false;
+   model.present=1;model.x=float(x);model.y=float(y);model.tx=float(tx);model.ty=float(ty);return true;
+  });
+  if(ok)out=model;
+  return ok;
+ }
+ static bool prepareSuperweapons(external::presentation::SuperweaponSample&out,const assist::Snapshot&state,
+  const external::presentation::Options&options,TacticalReads&reads,uint32_t house){
+  out={};
+  if(!(options.features&external::presentation::Options::SuperweaponPanel))return true;
+  const typename TacticalReads::Read read{&reads};
+  std::vector<swsidebar::Entry> entries;
+  int w=0,h=0,right=0;
+  const bool ok=read.isolatedVisual([&]{
+   if(!swsidebar::sample(read,entries,w,h,right,options.transform)||entries.size()>out.entries.size())return false;
+   return std::all_of(entries.begin(),entries.end(),[&](const auto&e){return e.house==house;});
+  });
+  if(!ok)return false;
+  out.match=state.match;out.tick=state.sampledTick;out.frame=state.frame;
+  out.screenW=w;out.screenH=h;out.mapRight=right;out.count=uint32_t(entries.size());
+  std::copy(entries.begin(),entries.end(),out.entries.begin());
+  return true;
+ }
  static DWORD WINAPI run(void*opaque){
   auto*self=static_cast<DisplayWorker*>(opaque);
   SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
-  {
-   Server writer(Server::Role::DisplayPublicationOnly);
-   std::unique_ptr<DisplayCapture> capture;std::vector<uint32_t>requests;
-   Server::DisplayRequestCursor requestCursor;
-   uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0;
-   bool published=false;
-   // Start at 40 Hz at most, with work duration naturally reducing the
-   // rate. This clock does not follow monitor FPS or native command wakes.
-   DWORD waitMs=100;
-   for(;;){
-    if(self->stopping_.load(std::memory_order_acquire))break;
-    if(WaitForSingleObject(self->event_,waitMs)==WAIT_FAILED)break;
-    if(self->stopping_.load(std::memory_order_acquire))break;
-    const uint32_t owner=self->owner_.load(std::memory_order_acquire);
-    const uint32_t epoch=self->epoch_.load(std::memory_order_acquire);
-    const uint32_t now=GetTickCount();
-    if(owner!=lastOwner||epoch!=lastEpoch){writer.disconnect();requests.clear();requestCursor.valid=false;published=false;lastOwner=owner;lastEpoch=epoch;}
-    const auto current=[&]{return !self->stopping_.load(std::memory_order_acquire)&&
-       owner==self->owner_.load(std::memory_order_acquire)&&epoch==self->epoch_.load(std::memory_order_acquire);};
-    Key boundary{};
-    const uint32_t profile=owner&&writer.wanted(owner,now)?writer.displayDemandMask():0;
-    if(!profile||!writer.observedBoundary(boundary,now)||!current()){
-     waitMs=100;
-     if(capture&&uint32_t(now-idleAt)>1000){writer.disconnect();capture.reset();requests.clear();requestCursor.valid=false;published=false;}
-     continue;
-    }
-    idleAt=now;waitMs=25;
-    if(!capture)capture=std::make_unique<DisplayCapture>();
-    const bool hadRequests=requestCursor.valid;
-    const LONG priorRequests=requestCursor.seq;
-    writer.readDisplayRequests(boundary,requests,&requestCursor);
-    const bool sameRequests=hadRequests==requestCursor.valid&&(!hadRequests||priorRequests==requestCursor.seq);
-    if(published&&sameRequests&&capture->reusable(boundary,profile,now))continue;
-    writer.announceDisplayCapture(boundary,profile);
-    const auto*frame=capture->capture(boundary,profile,requests,readLocal,[]{return GetTickCount();},current);
-    published=frame&&current()&&writer.observes(frame->key)&&
-       uint32_t(GetTickCount()-frame->key.tick)<=150&&
-       writer.publish(*frame,[&]{return current()&&writer.observes(frame->key)&&writer.displayDemandMask();});
-    // On failure release Host immediately; on success the bounded lease
-    // bridges the race between Host acquisition and the slot publication.
-    if(!published){writer.clearDisplayCapture();waitMs=50;}
-   }
-   writer.disconnect();
-  }
+  if constexpr(ViewportOnly)self->publishViewports();
+  else self->publishGraphs();
   const HMODULE module=self->module_;
   FreeLibraryAndExitThread(module,0);return 0;
+ }
+ bool running(uint32_t owner,uint32_t epoch)const{
+  return !stopping_.load(std::memory_order_acquire)&&owner==owner_.load(std::memory_order_acquire)&&epoch==epoch_.load(std::memory_order_acquire);
+ }
+ bool poll(DWORD wait)const{
+  return !stopping_.load(std::memory_order_acquire)&&WaitForSingleObject(event_,wait)!=WAIT_FAILED&&!stopping_.load(std::memory_order_acquire);
+ }
+ void publishViewports(){
+  Server writer(Server::Role::ViewportPublicationOnly);
+  Cadence cadence;
+  DWORD wait=100;
+  while(poll(wait)){
+   const auto now=GetTickCount();const auto owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire);
+   Key boundary;external::presentation::Options options;
+   if(!owner||!writer.wanted(owner,now)||!writer.displayDemandMask()||
+      !writer.observedBoundary(boundary,now)||!writer.displayOptions(options)||!running(owner,epoch)){
+    wait=100;continue;
+   }
+   sampleViewport(writer,boundary,options,[&]{return running(owner,epoch);});
+   wait=cadence.next(now);
+  }
+ }
+ void publishGraphs(){
+  using Options=external::presentation::Options;
+  Server writer(TacticalOnly?Server::Role::TacticalPublicationOnly:Server::Role::DisplayPublicationOnly);
+  std::unique_ptr<DisplayCapture> capture;
+  std::unique_ptr<external::TacticalSampler<typename TacticalReads::Read>> sampler;
+  std::unique_ptr<external::presentation::Tactical> prepared;
+  TacticalReads reads;
+  Key sampledWorld;
+  Options publishedOptions;
+  std::unique_ptr<external::presentation::Tactical> lastPrepared;
+  DisplayHealth health;
+
+  uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0;
+  bool published=false;
+  Cadence cadence;
+  DWORD wait=100;
+  while(poll(wait)){
+   const uint32_t owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire),now=GetTickCount();
+   if(owner!=lastOwner||epoch!=lastEpoch){
+    writer.disconnect();published=false;
+    sampler.reset();reads.clear();lastPrepared.reset();
+    lastOwner=owner;lastEpoch=epoch;health={};
+   }
+   Key boundary{};Options options;
+   const uint32_t profile=owner&&writer.wanted(owner,now)?writer.displayLaneDemand():0;
+   const auto current=[&]{return running(owner,epoch);};
+   const bool boundaryReady=profile&&writer.observedBoundary(boundary,now);
+   const bool optionsReady=boundaryReady&&writer.displayOptions(options);
+   const auto blocked=[&](DisplayStage stage){
+    health.stage=stage;health.updated=GetTickCount();++health.blocked;health.profile=profile;
+    if(health.firstAttempt)health.maxGapMs=std::max(health.maxGapMs,uint32_t(health.updated-(health.lastSuccess?health.lastSuccess:health.firstAttempt)));
+    writer.reportDisplayHealth(health);
+   };
+   if(!profile||!boundaryReady||!optionsReady||!current()){
+    if(profile)blocked(!boundaryReady?DisplayStage::Boundary:!optionsReady?DisplayStage::Options:DisplayStage::Cancelled);
+    wait=100;
+    if(!profile&&capture&&uint32_t(now-idleAt)>1000){
+     writer.disconnect();capture.reset();sampler.reset();prepared.reset();lastPrepared.reset();
+     reads.clear();published=false;
+    }
+    continue;
+   }
+   idleAt=now;
+   if(writer.viewportHidden(boundary)){blocked(DisplayStage::Hidden);wait=100;continue;}
+   if(!capture)capture=std::make_unique<DisplayCapture>();
+   if(!sampledWorld.sameWorld(boundary)){
+    sampledWorld=boundary;sampler.reset();reads.clear();lastPrepared.reset();published=false;health={};health.match=boundary.match;
+   }
+   if(TacticalOnly&&(profile&HostVisualBase)&&!(options.features&Options::ViewportReady)){blocked(DisplayStage::ViewportPending);wait=16;continue;}
+   if(!(published&&options==publishedOptions&&capture->reusable(boundary,profile,now))){
+    if(!health.firstAttempt)health.firstAttempt=now;
+    ++health.attempts;health.stage=DisplayStage::Sampling;health.updated=now;health.profile=profile;health.frame=boundary.frame;
+    health.modelMs=health.captureMs=health.publishMs=health.missingGroups=health.firstModelReadFailure=0;
+    writer.reportDisplayHealth(health);
+    bool modelComplete=false,cargoComplete=false;external::presentation::RallySample rally{};external::presentation::SuperweaponSample superweapons{};const auto captureAt=GetTickCount();
+    writer.announceDisplayCapture(boundary,profile);
+    const bool needModel=TacticalOnly&&(profile&HostVisualBase)&&(options.features&Options::ViewportReady);
+    const auto prepare=[&](Snapshot&building,const auto&checked){
+     if(!needModel){modelComplete=true;return true;}
+     const auto modelAt=GetTickCount();
+     auto*frame=&building;
+     {
+      if(!sampler)sampler=std::make_unique<external::TacticalSampler<typename TacticalReads::Read>>(typename TacticalReads::Read{&reads});
+      reads.bind(*frame,checked);sampler->worldEpoch(frame->key.match);
+      sampler->viewport(options.transform);sampler->displayStopped(options);
+      sampler->unitPanelEnabled(options.features&Options::Panel);
+      const auto&state=sampler->sample(frame->key.tick,options.flags,options.features&Options::Enemies,options.status,
+       frame->key.serial,false,options.features&Options::Special,options.features&Options::Owned,true,options.features&Options::ReadSuperweapons,options.features&Options::ReadSuperweapons);
+      if(reads.complete&&state.status==1&&state.renderStatus==1){
+       if(!prepared)prepared=std::make_unique<external::presentation::Tactical>();
+       using Tactical=external::presentation::Tactical;
+       prepared->options=options;
+       const auto required=prepared->required()&~uint32_t(Tactical::Passengers|Tactical::Rally|Tactical::Superweapons);
+       health.missingGroups=(required&~sampler->completedDisplayGroups())|sampler->auxiliaryFailedGroups();
+       cargoComplete=prepareCargo(prepared->cargo,state,options,reads,frame->key.house);
+       if(!cargoComplete)health.missingGroups|=Tactical::Passengers;
+       if(!prepareRally(rally,state,options,reads,frame->key.house))health.missingGroups|=Tactical::Rally;
+       if(!prepareSuperweapons(superweapons,state,options,reads,frame->key.house))health.missingGroups|=Tactical::Superweapons;
+       health.firstModelReadFailure=reads.firstFailure;health.modelMs=GetTickCount()-modelAt;
+       reads.clear();modelComplete=true;return true;
+      }
+      health.firstModelReadFailure=reads.firstFailure;health.modelMs=GetTickCount()-modelAt;
+      reads.clear();return false;
+     }
+    };
+    const auto artwork=[&](Snapshot&building,const auto&optionalRead){
+     if(!needModel||!(options.flags&assist::Production)||!sampler)return;
+     const auto&state=sampler->state();
+     const auto read=[&](uint32_t at,void*out,size_t bytes){
+      // Guard page admission before capture() can allocate a new page.
+      if(building.pageCount()>=MaxPages-16)return false;
+      return building.capture(optionalRead,at,out,bytes);
+     };
+     external::sidebar::captureDependencies(read,state.width,state.height);
+    };
+    const auto*frame=capture->capturePrepared(boundary,profile,readLocal,[]{return GetTickCount();},current,prepare,TacticalOnly,artwork);
+    health.captureMs=GetTickCount()-captureAt;health.calls=capture->calls;health.readBytes=uint32_t(capture->bytes);health.budgetLevel=capture->budgetLevel();
+    health.pages=frame?uint32_t(frame->pages.size()):0;
+    if(frame){++health.captured;health.frame=frame->key.frame;}
+    const auto publishAt=GetTickCount();
+    published=false;
+    if(frame&&current()&&writer.observes(frame->key)){
+     const external::presentation::Tactical* payload=nullptr;
+     if(needModel){
+      sampler->prepareDisplay(*prepared,options,true);
+      const auto*prior=lastPrepared&&lastPrepared->options.compatible(options)?lastPrepared.get():nullptr;
+      prepared->finishCargo(cargoComplete,prior&&(prior->complete&external::presentation::Tactical::Passengers)?&prior->cargo:nullptr);
+      prepared->finishGroups(prior);prepared->rally=rally;prepared->superweapons=superweapons;prepared->finishAuxiliary();
+      if(prepared->ready())payload=prepared.get();
+     }
+     if(!needModel||payload)published=writer.publish(*frame,[&]{
+      Options latest;
+      return current()&&writer.observes(frame->key)&&writer.displayLaneDemand()&&
+       (!payload||(writer.displayOptions(latest)&&latest.compatible(options)));
+     },payload);
+     if(published&&needModel){
+      sampler->commitSample();
+      // Move the accepted model into the retained slot without copying its
+      // large fixed-capacity arrays. The next attempt uses separate storage.
+      prepared.swap(lastPrepared);
+     }
+     publishedOptions=options;
+    }
+    health.publishMs=GetTickCount()-publishAt;
+    const auto finishedAt=GetTickCount();
+    health.maxGapMs=std::max(health.maxGapMs,uint32_t(finishedAt-(health.lastSuccess?health.lastSuccess:health.firstAttempt)));
+    using CaptureStatus=DisplayCapture::Status;
+    const auto reason=published?DisplayStage::Ready:frame?DisplayStage::Transport:
+     capture->status==CaptureStatus::Cancelled?DisplayStage::Cancelled:
+     capture->status==CaptureStatus::InvalidWorld?DisplayStage::World:
+     capture->status==CaptureStatus::Budget?DisplayStage::Budget:
+     !modelComplete?DisplayStage::Model:DisplayStage::Graph;
+    health.finish(reason,finishedAt);writer.reportDisplayHealth(health);
+    // Never replace an accepted tactical model with an unfinished one.
+    // Ordinary cadence continues; there is no dependency feedback loop.
+    if(!published){
+     if(needModel&&sampler)sampler->discardDisplayCandidate();
+     writer.clearDisplayCapture();
+    }
+   }
+   wait=cadence.next(now);
+  }
  }
  void reap(){
   if(!thread_||WaitForSingleObject(thread_,0)!=WAIT_OBJECT_0)return;

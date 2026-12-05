@@ -145,8 +145,7 @@ assert "worldFrameServer.retire()" in runtime
 # silently defeats the display-only boundary even if ProcessReader is correct.
 main=(root/"main.cpp").read_text(encoding="utf-8-sig")
 passenger=(root/"passenger_draw.h").read_text(encoding="utf-8-sig")
-display=main.split("uint32_t displayDemand=",1)[1].split("externalReader.setWorldDemand(displayDemand);",1)[0]
-assert display.startswith("worldframe::HostVisualBase;")
+display=main.split("uint32_t demand=worldframe::HostVisualBase;",1)[1].split("externalReader.setWorldDemand(demand);",1)[0]
 assert "worldframe::HostVisualPassengers" in display
 assert "worldframe::HostVisualCombat" in display
 assert "worldframe::Passengers" not in display
@@ -154,29 +153,51 @@ assert "worldframe::Combat" not in display
 assert "worldframe::Base" not in display
 air_path=(root/"air_path_host.h").read_text(encoding="utf-8")
 assert "externalReader.setWorldDemand(worldframe::HostVisualBase|worldframe::HostVisualCombat)" in air_path
-assert "source->read(0xA8ED84,&observedFrame,sizeof observedFrame)" in passenger
-assert "observedFrame!=externalData->frame" in passenger
-assert "source->key.tick!=externalData->sampledTick" in passenger
-
-assert "worldClient_->visual(frame,worldDemand_" in reader
-assert "if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisualExact(worldDemands_,worldMissingPages_,worldFrame_)" in reader
-assert "VisualCache visuals_" in transport
-assert "Token visual(" in transport
-assert "WORLD_FRAME_TEST_VISUAL_CACHE" not in reader
-assert "WORLD_FRAME_TEST_VISUAL_CACHE" not in transport
+assert "source->tacticalDisplay" in passenger
+assert "sampleChecked" not in passenger
+worker=(shared/"world_frame_display_worker_win.h").read_text(encoding="utf-8")
+graph=(shared/"world_frame_capture.h").read_text(encoding="utf-8")
+assert "sampler->prepareDisplay(*prepared,options,true)" in worker
+assert "if(published&&needModel){" in worker and "sampler->commitSample();" in worker
+assert "prepared->finishCargo(cargoComplete," in worker
+assert "sampler->discardDisplayCandidate()" in worker
+assert "if(!profile&&capture&&uint32_t(now-idleAt)>1000)" in worker
+assert "prepareCargo(prepared->cargo,state,options,reads" in worker
+assert "bool live(" not in worker
+assert "capture->capturePrepared(" in worker
+assert "frame->capture(live,address,out,size)" in worker
+assert "exactWanted" not in worker and "appendRequests(" not in worker
+assert "readDisplayRequests(" not in worker
+transport=(shared/"world_frame_transport.h").read_text(encoding="utf-8")
+assert "readDisplayRequests(" not in transport
+assert "(observational||key.frame<=observed.frame)" in transport
+assert "worldChange==worldlife::Change::Same&&sharedWorldWanted&&worldFrameReady" in bridge
+assert "displayRequestCount" not in transport
+assert "displayWanted_" not in transport
+assert "void requestDisplay(" not in transport
+assert "vector(0xA8ECB8,4096,list)" in graph and "vector(0xA8E390,8192,list)" in graph
+assert "externalSampler.adoptDisplay(*prepared)" in main
+assert "externalSampler.sample(" not in main
+assert "worldClient_->acquireDisplay(match,worldDemand_" in reader
+assert "worldClient_->visual(frame,worldDemand_" not in reader
+assert "unitPanelLiveEmpty" not in main
+assert "externalSourceConfirmed=true;" in main
+assert "sidebar::captureDependencies(read,state.width,state.height)" in worker
+assert "sidebarSource->read(at,out,size)" in main
+assert "reader_.beginWorldFrame" in reader
 assert runtime.index("++d.syncGraphAttempts") < runtime.index("worldframe::CaptureGraph<Live>capture(")
 assert runtime.index("++sh->sampling.boundaryAttempts") < runtime.index("++sh->sampling.boundaryCompleted")
 assert runtime.index("++sh->sampling.reuseHits") < runtime.index("++d.syncGraphAttempts")
 assert "sampling-admission pid=" in main
 for counter in ("syncGraphAttempts", "syncGraphCompleted", "boundaryAttempts", "boundaryCompleted", "reuseHits", "graphHostDemand", "graphDisplayOnly", "graphNoHost", "graphCatalogue", "graphRequestedPages"):
     assert counter in runtime and counter in main
-print("PASS production display split: Host VisualCache is live for display readers; passive overlays use boundary-only Runtime demand")
+print("PASS production display split: passive subscriptions request Runtime display frames; Host consumes completed presentation data")
 
 # A failed metadata stamp must not immediately rewalk the same type arrays.
 # Preserve only the same-epoch catalogue, and discard it on identity change.
 sampler=(external/"tactical_sampler.h").read_text(encoding="utf-8")
 assert "catalogueDependencies_.capture(read_,stamp)" in sampler
-assert "if(fresh||!catalogueAt_||uint32_t(now-catalogueAt_)>=uint32_t(catalogueReady_?500:100))" in sampler
+assert "if(readCatalogue&&(fresh||!catalogueAt_||uint32_t(now-catalogueAt_)>=uint32_t(catalogueReady_?500:100)))" in sampler
 epoch_reset=sampler.split("void worldEpoch(uint32_t epoch){if(epoch!=sharedMatch_){",1)[1].split("}sharedMatch_=epoch;",1)[0]
 # Unrelated display-state retirement may precede the catalogue retirement.
 # Check all catalogue fields inside the actual identity-change branch.

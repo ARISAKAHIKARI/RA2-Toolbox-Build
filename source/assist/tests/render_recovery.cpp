@@ -35,9 +35,9 @@ int main(){
  changed=panned;++changed.generation;assert(!lease.retainWorld(changed,1500));
  changed=panned;changed.gpu=true;assert(!lease.retainWorld(changed,1500));
  changed=panned;++changed.context.token;assert(!lease.retainWorld(changed,1500));
- assert(!lease.retainWorld(panned,2750)); // retries cannot renew completion
+ assert(lease.retainWorld(panned,2750)); // Same context keeps the completed image.
  completed->sampledTick=0xfffffff0u;completed->completedTick=0xfffffff8u;
- assert(lease.retainWorld(request,300));assert(!lease.retainWorld(request,1600));
+ assert(lease.retainWorld(request,300));assert(lease.retainWorld(request,1600));
  lease.reset();assert(!lease.retainWorld(request,300));
 
  // Full-frame replay above HF28's row-parallel threshold. Independent color
@@ -89,5 +89,5 @@ int main(){
   assert(markers[0].layer==(changeDuringIdentity?99:0));
   assert(markers[0].displayOrder==(changeDuringIdentity?99:0));
  }
- std::puts("PASS: 500 slow-frame polls; camera/world/config/expiry/wrap continuity; full-size ARGB/u16Z/A ordered replay; four waterline scales; final Display fence; CPU-only execution");
+ std::puts("PASS: 500 slow-frame polls; camera/world/config/long retention/wrap continuity; full-size ARGB/u16Z/A ordered replay; four waterline scales; final Display fence; CPU-only execution");
 }

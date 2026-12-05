@@ -86,15 +86,15 @@ static asyncwork::Recurring<Request,Observation> samplingWorker([](const Request
  if(last&&renderpresentation::sameProjection(last->view,r.view)&&
     sampleReader.unchangedWorldFrame(last->current->sourceFrame,GetTickCount())){timings.add(1,0);return {};}
  if(!sampleReader.open(r.pid))return {}; // open starts this reader epoch once.
- external::radar::FrameScope scope(sampleReader,r.match);if(!scope)return {};
+ external::radar::FrameScope scope(sampleReader,r.match,{},worldframe::Visual|worldframe::Resources|worldframe::HostVisualPassengers);if(!scope)return {};
  const auto token=sampleReader.worldFrameToken();
  if(last&&last->current->sourceFrame&&token&&worldframe::sameObservation(last->current->sourceFrame,token)&&renderpresentation::sameProjection(last->view,r.view)){timings.add(1,0);return {};}
  const double captureStarted=presentationNow();
- auto live=[](uint32_t p,void*out,size_t n){return sampleReader.readLive(p,out,n);};
- external::mainview::View before;
- if(!external::mainview::sample(live,before,r.view.transform)||!renderpresentation::sameProjection(before,r.view)||before.frame<r.view.frame)return {};
+ const auto before=r.view;
+ if(!token||token->key.scenario!=before.scenario||token->key.house!=before.house)return {};
  auto bank=external::radar::sharedScene(sampleReader,r.pid,r.match,r.reveal,GetTickCount(),external::radar::SceneConsumer::Main,true,r.profile.particles,r.profile.lasers);
- if(!bank||bank->revealOptions!=r.profile.revealUnits||!external::radar::recentMarkers(*bank,external::radar::publicationContext(live),GetTickCount()))return {};
+ if(!bank||!bank->sourceFrame||!bank->sourceFrame->key.sameWorld(token->key)||
+    bank->revealOptions!=r.profile.revealUnits||!bank->markerScanValid)return {};
  if(last&&last->current==bank&&renderpresentation::sameProjection(last->view,before)){timings.add(1,0);return {};}
  pipelineperf::Scope capture(timings,2);
  auto out=std::make_shared<Observation>();out->request=r;out->view=before;out->frameSignalState=0;
@@ -121,20 +121,13 @@ static asyncwork::Recurring<Request,Frame> worker([](const Request&r)->std::shar
  if(process!=r.pid||epoch!=r.match){reader.close();renderer.reset();worldPipeline.reset();process=r.pid;epoch=r.match;hasFrameCompleteTime=false;}
  if(workerGeneration!=r.generation){workerGeneration=r.generation;hasFrameCompleteTime=false;preparationMotion.reset();worldPipeline.reset();}
  if(!reader.open(r.pid)){progress=-1;return unavailable();}
- // open has already started the fresh page epoch for this presentation.
- auto fresh=[](uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);};
- external::mainview::View before;
- if(!external::mainview::sample(fresh,before,r.view.transform)||!renderpresentation::sameProjection(before,r.view)||before.frame<r.view.frame){progress=-1;return unavailable();}
- // Requests can wait behind a CPU render. Sample the current camera rather
- // than discarding every queued job while the player continuously scrolls.
- Request sampledRequest=r;sampledRequest.view=before;
- sampledRequest.context.cameraX=before.cameraX;sampledRequest.context.cameraY=before.cameraY;
+ const auto before=r.view;
+ Request sampledRequest=r;
  progress=1;
  const auto observed=samplingWorker.get();
  if(!observed||observed->request.generation!=r.generation||observed->request.pid!=r.pid||
     observed->request.match!=r.match||observed->request.reveal!=r.reveal||
-    !renderpresentation::sameProjection(observed->view,before)||
-    !external::radar::recentMarkers(*observed->current,external::radar::publicationContext(fresh),GetTickCount()))return unavailable();
+    !renderpresentation::sameProjection(observed->view,before))return unavailable();
  external::radar::FrameScope worldScope(reader,r.match,observed->current->sourceFrame);if(!worldScope)return unavailable();
  assets.identity(r.pid,r.match);
  const double sampledMs=presentationNow();
@@ -225,21 +218,12 @@ static asyncwork::Recurring<Request,Frame> worker([](const Request&r)->std::shar
  out->yellow=assets.conditionYellow();out->red=assets.conditionRed();
  out->effects.complete=!r.profile.lasers;
  out->effects.independentLasers=r.profile.lasers&&data.effects&&data.effects->world&&data.effects->world->lasersValid;
- external::mainview::View after;
- if(!external::mainview::sample(fresh,after,r.view.transform)||!renderpresentation::sameProjection(before,after)||after.frame<before.frame||
-   !external::radar::sameWorld(data,external::radar::publicationContext(fresh)))return unavailable();
- // One render owner prepares AND resolves the whole world. Restore the
- // original completed-frame handoff instead of passing GPU/material owners
- // between separate preparation and presentation workers.
+ const auto&after=before;
  const double compositionStarted=presentationNow();
- if(r.supplementalOnly&&!external::mainview::sameViewport(before,after))return unavailable();
- pipelineperf::Scope compose(timings,2);auto image=r.supplementalOnly?scene:worldPipeline.draw(out->world,after,r.width,r.height,external::SharedReadView{&reader},nullptr,GetTickCount());compose.finish();
+ pipelineperf::Scope compose(timings,2);
+ auto image=r.supplementalOnly?scene:worldPipeline.draw(out->world,after,r.width,r.height,external::SharedReadView{&reader},nullptr,GetTickCount());
+ compose.finish();
  if(!image||!reader.worldFrameComplete())return unavailable();
- external::mainview::View committed;
- if(!external::mainview::sample(fresh,committed,r.view.transform)||!renderpresentation::sameProjection(after,committed)||committed.frame<after.frame||
-    !external::radar::sameWorld(data,external::radar::publicationContext(fresh)))return unavailable();
- out->request.view=after;out->request.context.cameraX=after.cameraX;out->request.context.cameraY=after.cameraY;
- if(r.supplementalOnly&&!external::mainview::sameViewport(after,committed))return unavailable();
  out->objects=r.supplementalOnly?external::nativefeedback::objectGeometry(renderer,data,after,r.width,r.height,zscale):external::nativefeedback::objectGeometry(*out->world,worldPipeline.presentedState(),after,r.width,r.height,out->world->zscale);
  out->effects.complete=!r.profile.lasers||image->boltsRendered;
  out->gpuAttempted=external::xbrzadapter::gpuAttempted();out->gpuUsed=external::xbrzadapter::gpuUsed();
@@ -265,20 +249,21 @@ static void shutdown(){stop();worker.shutdown();samplingWorker.shutdown();feedba
 static renderpresentation::RadarLayout currentRadarLayout(){
  return {shared?shared->sidebarStatus:0,shared?shared->sidebarMode:0u};
 }
-static bool syncRadarExclusion(const RECT&client,renderpresentation::RadarLayout radarLayout){
- int width=0,height=0;
- if(radarLayout.status==3&&(!externalReader.readFresh(0x8A00A4,&width,4)||!externalReader.readFresh(0x8A00A8,&height,4)))return false;
+static bool syncRadarExclusion(const RECT&client,renderpresentation::RadarLayout radarLayout,const worldframe::ViewportFrame*frame){
+ if(radarLayout.status==2||radarLayout.status<0)return false;
  nativeviewportprojection::Rect radar{};
- if(!nativeviewhost::radarOcclusion(shared,[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);},width,height,radar))return false;
+ int width=1,height=1;
+ if(radarLayout.status==3){
+  if(!frame||radarLayout.mode!=1||!frame->view.valid()||!frame->radarReady)return false;
+  radar=frame->radar;width=frame->view.screenW;height=frame->view.screenH;
+ }
  overlaycomposition::Rect excluded{};
  if(radar.w>0&&radar.h>0){const int left=int(int64_t(radar.x)*client.right/width),top=int(int64_t(radar.y)*client.bottom/height);
   const int right=int((int64_t(radar.x+radar.w)*client.right+width-1)/width),bottom=int((int64_t(radar.y+radar.h)*client.bottom+height-1)/height);excluded={left,top,right-left,bottom-top};}
- int afterW=0,afterH=0;
- if(radarLayout.status==3&&(!externalReader.readFresh(0x8A00A4,&afterW,4)||!externalReader.readFresh(0x8A00A8,&afterH,4)||afterW!=width||afterH!=height))return false;
  if(!(currentRadarLayout()==radarLayout)||(shared&&shared->viewZoomBusy))return false;
  overlaycompositor::host().setMapExclusion(excluded);return true;
 }
-static void update(POINT origin,const RECT&client,const external::display::State&displayState){
+static void update(POINT origin,const RECT&client,const external::display::State&displayState,nativeviewhost::PaintView&paintView){
  informationContext={};
  static const bool diagnostics=[](){overlaycompositor::host().setDiagnosticsSink(critical);return true;}();(void)diagnostics;
  if(!overlayvisibility::visible()){stop();return;}
@@ -300,18 +285,22 @@ static void update(POINT origin,const RECT&client,const external::display::State
  }
  nativeviewportprojection::Transform transform;
  if(!nativeviewhost::sampleTransform(shared,transform)){
+  logViewportFallback(ViewportConsumer::Render,L"drop",L"transform-unstable",viewNow);
   // A torn A/R publication is never an identity viewport or a grace lease.
   viewLease.reset();overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,0,0,false,false,informationFPS());suspend();progress=0;return;
  }
  const auto radarLayout=currentRadarLayout();
- const bool radarReady=syncRadarExclusion(client,radarLayout);
- external::mainview::View view;
- const bool viewReady=displayState.readable&&nativeviewhost::sample(shared,[](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);},view,transform);
+ const bool radarReady=syncRadarExclusion(client,radarLayout,paintView.frame());
+ const auto*observed=paintView.observe(shared,transform);
+ const bool viewReady=observed!=nullptr;
+ external::mainview::View view=viewReady?*observed:external::mainview::View{};
  if(!viewReady||!radarReady){
+  const auto reason=viewReady?L"radar-occlusion-unavailable":external::mainview::readStatusName(paintView.readStatus());
   // A short read gap may keep the last verified scene and radar exclusion.
   // World, viewport and radar layout must still match the retained frame.
   if(currentRadarLayout()==radarLayout&&(!shared||!shared->viewZoomBusy)&&nativeviewhost::stable(shared,transform)&&
      viewLease.retain(uintptr_t(game),pid,match,client.right,client.bottom,viewNow,transform,radarLayout)){
+   logViewportFallback(ViewportConsumer::Render,L"hold",reason,viewNow);
    const auto&prior=viewLease.view();
    informationContext=overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,
     prior.cameraX,prior.cameraY,true,false,informationFPS(),true,nativeviewhost::key(transform));
@@ -333,6 +322,7 @@ static void update(POINT origin,const RECT&client,const external::display::State
    if(statusCadence.due((generation<<4)|8,viewNow))statusText(L"渲染升级：等待完整视口采样");return;
   }
   if(!viewReady||!formationhost::visible()){
+   logViewportFallback(ViewportConsumer::Render,L"drop",reason,viewNow);
    overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,0,0,false,false,informationFPS());
    suspend();progress=0;return;
   }
@@ -513,9 +503,11 @@ static void presentCompleted(){
  if((!renderUpgradeEnabled&&!external::presentation::settings().get().profile.revealUnits)||!enabled)return;
  // Completion needs only the current viewport/input feedback. Do not repeat
  // the entire tactical information scan before exposing an already drawn frame.
- externalReader.begin();
- auto state=external::display::inspect([](uint32_t p,void*out,size_t n){return externalReader.readFresh(p,out,n);});
+ worldframe::ViewportFrame viewport;
+ const bool ready=externalReader.displayViewport(commandMatch(),viewport);
+ const auto state=ready?viewport.display:external::display::State{};
  RECT client{};POINT origin{};if(game){GetClientRect(game,&client);ClientToScreen(game,&origin);}
- update(origin,client,state);
+ nativeviewhost::PaintView paintView(ready?&viewport:nullptr);
+ update(origin,client,state,paintView);
 }
 }

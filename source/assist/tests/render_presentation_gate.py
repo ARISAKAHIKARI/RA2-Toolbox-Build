@@ -14,7 +14,7 @@ parser.add_argument('--source', type=Path,
 args = parser.parse_args()
 text = args.source.read_text('utf-8')
 begin = text.index('static void paint(){')
-end = text.index('const DWORD renderNow=sampleRenderClock(shared);', begin)
+end = text.index(' {static worldpresentation::ContextRevision prior;', begin)
 paint = text[begin:end] + '\n ++legacyContinued;\n}\n'
 lease_begin = text.index('static overlaydisplay::ReadLease informationDisplayLease;')
 lease = text[lease_begin:text.index('#include "construction_host.h"', lease_begin)]
@@ -37,6 +37,8 @@ fixture = r'''
 #include "shared/source/overlay_group.h"
 #include "shared/source/native_viewport_projection.h"
 #include "assist/source/world_presentation.h"
+#include "external_reader/source/read_fallback_diagnostics.h"
+namespace readtrace=external::readfallback;
 using DWORD=uint32_t;
 struct RECT {int left=0,top=0,right=0,bottom=0;};
 struct POINT {int x=0,y=0;};
@@ -57,7 +59,7 @@ static bool secondaryDisplayAvailable(){return false;}
 static uint32_t displayMatch(){return match;}
 static int game=1,legacyContinued=0,updates=0,stops=0,informationStatus=1;
 static int overlay=2,worldHides=0,informationSamples=0,touches=0,sidebarTouches=0;
-static int panelHides=0,panelMisses=0,legacyUploads=0;
+static int panelHides=0,panelMisses=0,legacyUploads=0,minimapUpdates=0,watchUpdates=0;
 static bool externalProjectionHeld=false,legacyVisible=false,renderUpgradeEnabled=false;
 static int liveCameraX=0,liveCameraY=0;
 static POINT legacyDestination{},legacySource{};
@@ -75,10 +77,11 @@ namespace overlayvisibility {static bool visible(){return true;}}
 namespace unitpanelhost {static struct {void hide(){++panelHides;}void miss(uint32_t){++panelMisses;}}panel;}
 namespace formationoverlay {static void hide(){}static bool update(){return false;}}
 namespace formationhost {static void observe(){}}
-namespace watchhost {static void suspend(){}}
+namespace watchhost {static void suspend(){}static void update(DWORD){++watchUpdates;}}
 namespace sidebaroverlay {static constexpr uint64_t Layer=2;}
 namespace nativeviewhost {
  using Transform=nativeviewportprojection::Transform;
+ struct PaintView {};
  static bool sampleTransform(void*,Transform&out){out={};return true;}
  static uint64_t key(const Transform&){return 0;}
  static nativeviewportprojection::Rect clip(const Transform&,int w,int h){return {0,0,w,h};}
@@ -94,7 +97,7 @@ static struct {
 } externalSampler;
 static external::display::State received;
 struct {int renderStatus=1,width=1024,height=768,cameraX=0,cameraY=0;uint32_t match=8;bool chat=false;} snap;
-struct {bool readFresh(uint32_t,void*,size_t){return true;}} externalReader;
+struct {readtrace::Trace readFallback;bool readFresh(uint32_t,void*,size_t){return true;}} externalReader;
 struct {void suspend(){}void submitted(bool){}} overlayRecovery;
 struct {
  void*dc=nullptr,*bits=nullptr;
@@ -110,14 +113,15 @@ enum class Layer {World};
 static void place(int,Layer,int,int,int,int,int){legacyVisible=true;}
 }
 static DWORD GetTickCount(){return clockNow;}
+static DWORD sampleRenderClock(Shared*){return clockNow;}
 static bool secondaryDisplayRequested(){return false;}
-static void sampleExternal(DWORD){++informationSamples;snap.renderStatus=informationStatus;}
+static void sampleExternal(DWORD,const external::display::State* observed){if(!observed)std::abort();++informationSamples;snap.renderStatus=informationStatus;}
 static bool GetClientRect(int,RECT*r){*r={0,0,1024,768};return true;}
 static bool ClientToScreen(int,POINT*p){*p={10,20};return true;}
 namespace renderupgrade {
 static overlaycomposition::Context informationContext;
 static void stop(){++stops;}
-static void update(POINT,const RECT&,const external::display::State&s){++updates;received=s;}
+static void update(POINT,const RECT&,const external::display::State&s,nativeviewhost::PaintView&){++updates;received=s;}
 // Compile the pre-fix entry too, so its failure is an actual missed dispatch.
 static void update(POINT,const RECT&,bool visible){++updates;received={true,uint8_t(visible),0,0};}
 }
@@ -163,8 +167,9 @@ static overlaycomposition::Rect legacyBounds{};
 static void recordPresented(const std::shared_ptr<const Frame>&){}
 static void invalidate(){overlaycompositor::host().hide(overlaycompositor::World);displayed.reset();legacyPixels.reset();}
 }
-namespace minimap {static void hide(){}static void hidePrimary(){}}
-namespace watchwindows {static void hide(){}static void hidePrimary(){}}
+namespace minimap {static void hide(){}static void hidePrimary(){}
+static void update(POINT,const RECT&,const external::display::State&s,const nativeviewhost::Transform&,nativeviewhost::PaintView&){if(!s.visible())std::abort();++minimapUpdates;}}
+namespace watchwindows {static void hide(){}static void hidePrimary(){}static void update(POINT,const RECT&,bool){}}
 static void hideEmptyUnitPanel(){}
 static bool unitPanelDisplayConfirmedEmpty(DWORD){return false;}
 static void hideWorldOverlay(){++worldHides;legacyVisible=false;overlaycompositor::host().hide(overlaycompositor::World);}
@@ -236,7 +241,9 @@ int main(){
  renderupgrade::informationContext.cameraX=30;renderupgrade::informationContext.cameraY=-8;
  const int hidden=worldHides,sideTouches=sidebarTouches;
  const auto legacyAdmitted=legacyContinued;
+ const int priorMap=minimapUpdates,priorWatch=watchUpdates;
  externalProjectionHeld=true;clockNow+=20;paint();
+ CHECK(minimapUpdates==priorMap+1&&watchUpdates==priorWatch+1);
  CHECK(compositor.commits==1&&compositor.context.cameraX==30&&compositor.context.cameraY==-8);
  CHECK((compositor.world.rect==Rect{-8,42,80,60})&&compositor.world.clip==worldrender::displayed->scroll.clip);
  CHECK(compositor.world.pixels==pixels&&legacyContinued==legacyAdmitted&&sidebarTouches==sideTouches+1&&worldHides==hidden);
@@ -262,7 +269,10 @@ int main(){
  // A different compositor identity rejects even fresh old-world pixels.
  ready(3500);setFrame(true,true);++compositor.context.token;renderupgrade::informationContext=compositor.context;
  externalProjectionHeld=true;++clockNow;paint();CHECK(!compositor.world.pixels&&compositor.commits==2);
- std::puts("PASS paint gate: display-only grace, same-pixel scrolling, viewport crop, fixed HUD, HD camera, legacy fallback, and stale context rejection");
+ const int hiddenMap=minimapUpdates,hiddenWatch=watchUpdates;
+ current={true,1,1,0};++clockNow;paint();
+ CHECK(minimapUpdates==hiddenMap&&watchUpdates==hiddenWatch);
+ std::puts("PASS paint gate: independent map/watch consumers, display-only grace, same-pixel scrolling, viewport crop, fixed HUD, HD camera, legacy fallback, and stale context rejection");
 }
 '''
 

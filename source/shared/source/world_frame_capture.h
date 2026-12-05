@@ -5,7 +5,9 @@
 #include "world_frame_area.h"
 #include "../../external_reader/source/catalogue_stamp.h"
 #include "../../external_reader/source/crate_observation.h"
+#include "../../external_reader/source/map_bounds.h"
 #include <limits>
+#include <unordered_map>
 
 namespace worldframe {
 inline void stampTypeCatalogue(Snapshot& snapshot,bool isolated=false){
@@ -79,7 +81,18 @@ public:
 // store its last observed tick to bound the hint's lifetime.
 struct CaptureScratch {
  CaptureSet actors,types,small,houses;
- std::vector<uint32_t>queue,list,docks,warmPages,warmSortScratch,technoRoster,blockPages;
+ std::vector<uint32_t>queue,list,docks,warmPages,warmSortScratch,technoRoster,blockPages,displayCells,displayCellPages;
+ // Cache addresses and topology only, never mutable Cell bytes.
+ Key displayTopologyWorld{};
+ external::mapbounds::Bounds displayTopologyBounds{};
+ std::vector<uint32_t> displayTopology,displayCellIndices;
+ uint64_t displayTopologyBuilds=0;
+ struct TileDependencies {
+  uint32_t shape=0,subtileCount=0;
+  std::array<uint64_t,64> subtiles{}; // 64x64 maximum shape
+ };
+ std::unordered_map<uint32_t,TileDependencies> displayTiles;
+ std::vector<uint32_t> displayTileTypes,displayOverlayTypes,displaySmudgeTypes;
  Key technoKey{};uint32_t technoItems=0;int technoCount=-1;
  // A saved roster is only a pointer LIST, never a native command grant.
  // Match every source identity dimension before reusing its bytes.
@@ -93,7 +106,7 @@ struct CaptureScratch {
  // with one OS call. No allocation, sort, or page scan on game callbacks.
  std::array<uint8_t,32*PageSize>pageScratch{};
  explicit CaptureScratch(PageAllocator allocator={}):actors(allocator),types(allocator),small(allocator),houses(allocator){}
- void reset(){actors.clear();types.clear();small.clear();houses.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
+ void reset(){actors.clear();types.clear();small.clear();houses.clear();displayTiles.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
  bool valid()const{return actors.valid()&&types.valid()&&small.valid()&&houses.valid();}
 };
 // These layouts are inherited from the supported YR readers, not new native
@@ -148,7 +161,7 @@ template<class Read>class CaptureGraph {
   for(uint32_t p:list){
    if(!range(p,0xD55))continue;
    block(p+0x24,24);block(p+0x232,1);block(p+0x634,0xBA);block(p+0xD54,1);
-   if(demand_&TypeCatalogue){
+   if(demand_&(TypeCatalogue|HostVisualCatalogue)){
     block(p,4);block(p+0x610,4);block(p+0xCCE,1);
     auxiliary(value<uint32_t>(p+0x60),80);
    }
@@ -180,6 +193,103 @@ template<class Read>class CaptureGraph {
     block(value<uint32_t>(factory+88),0x6C8);
    }
  }
+ // Collect the raw tile variation dependencies once per distinct type and
+ // subtile. Selecting the actual variation (coordinate, damage, RNG table)
+ // belongs to Host, not to the producer's per-Cell loop.
+ template<class Reader>bool displayTileDependencies(Reader read,uint32_t t,unsigned sub){
+  if(!t)return true;
+  auto inserted=scratch_->displayTiles.try_emplace(t);
+  auto&plan=inserted.first->second;
+  if(inserted.second){
+   auxiliary(t,0x400);
+   int count=0;if(!read(t+0x2F0,&count,4))return false;
+   if(count<=1||count>64)return working();
+   uint32_t shape=0,h[2]{};
+   if(!read(t+0xA4,&shape,4))return false;
+   if(shape<0x10000)return working();
+   if(!read(shape,h,sizeof h))return false;
+   if(!h[0]||!h[1]||h[0]>64||h[1]>64)return working();
+   plan.shape=shape;plan.subtileCount=h[0]*h[1];
+   if(count>4){
+    uint8_t ready=0;if(!read(0x89E7C7,&ready,1))return false;
+    if(ready&&!frame_.prefetch(live_,0x89E620,64*4))return false;
+   }else if(!frame_.prefetch(live_,0x81CCA8,16*4))return false;
+   uint32_t next=t;
+   for(int n=1;n<count;++n){
+    uint32_t linked=0;if(!read(next+0x2BC,&linked,4))return false;
+    if(linked<0x10000||linked==next)break;
+    auxiliary(linked,0x400);next=linked;
+   }
+  }
+  if(!plan.subtileCount)return working();
+  const unsigned index=sub%plan.subtileCount;
+  const uint64_t bit=uint64_t(1)<<(index&63u);
+  auto&known=plan.subtiles[index>>6];
+  if(!(known&bit)){
+   uint32_t shapeFrame=0,flags=0;
+   if(!read(plan.shape+16+index*4,&shapeFrame,4))return false;
+   if(shapeFrame>=0x10000&&!read(shapeFrame+36,&flags,4))return false;
+   known|=bit;
+  }
+  return working();
+ }
+ // Scene consumers need real Cell records in the initial publication.
+ // Reuse only the address plan after comparing the CURRENT pointer table;
+ // terrain, visibility, effects and material links are read anew each time.
+ bool displayTerrain(){
+  const auto read=[&](uint32_t at,void*out,size_t n){return frame_.capture(live_,at,out,n);};
+  const auto bounds=external::mapbounds::sample(read);
+  if(!bounds.valid())return working(); // no usable terrain geometry yet
+  auto&cells=scratch_->displayCells;auto&pages=scratch_->displayCellPages;
+  auto&indices=scratch_->displayCellIndices;
+  cells.resize(frame_.key.cellCount);
+  if(!read(frame_.key.cells,cells.data(),cells.size()*4))return false;
+  if(!scratch_->displayTopologyWorld.sameWorld(frame_.key)||
+     scratch_->displayTopologyBounds!=bounds||scratch_->displayTopology!=cells){
+   pages.clear();indices.clear();
+   for(size_t i=0;i<cells.size();++i){
+    const uint32_t p=cells[i];
+    if(!p||!bounds.legal(int(i%512),int(i/512)))continue;
+    if(!range(p,0x148)){scratch_->displayTopologyWorld={};return false;}
+    indices.push_back(uint32_t(i));
+    for(uint32_t page=p&~4095u;uint64_t(page)<uint64_t(p)+0x148;page+=PageSize)pages.push_back(page);
+   }
+   sortUniquePageAddresses(pages,scratch_->warmSortScratch);
+   scratch_->displayTopology=cells;scratch_->displayTopologyWorld=frame_.key;
+   scratch_->displayTopologyBounds=bounds;++scratch_->displayTopologyBuilds;
+  }
+  frame_.prefetchPages(live_,pages,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false,32);
+  if(!working()||!frame_.prefetch(live_,0x7F4194,256))return false;
+  auto&tiles=scratch_->displayTileTypes;auto&overlays=scratch_->displayOverlayTypes;auto&smudges=scratch_->displaySmudgeTypes;
+  if(!vector(0xA8ED28,65536,tiles)||!vector(0xA83D80,4096,overlays)||!vector(0xA8EC18,4096,smudges))return false;
+  // Resource pool fields are dependencies too. Follow the raw records,
+  // without evaluating the overlay variant on the Runtime thread.
+  auto&resources=scratch_->docks;
+  if(!vector(0xB0F4E8,256,resources))return false;
+  for(uint32_t p:resources){
+   uint32_t base=0;
+   if(!range(p,0xF0))continue;
+   if(!read(p+0xE0,&base,4)||!frame_.prefetch(live_,p+0xE8,8))return false;
+   if(base>=0x10000&&!frame_.prefetch(live_,base+0x294,4))return false;
+  }
+  const auto at=[](const std::vector<uint32_t>&v,int n){return n>=0&&size_t(n)<v.size()?v[size_t(n)]:0u;};
+  for(uint32_t i:indices){
+   const uint32_t p=cells[i];
+   std::array<uint8_t,0x148> cell{};
+   if(!working()||!read(p,cell.data(),cell.size()))return false;
+   int tile=-1,overlay=-1,smudge=-1;uint32_t fx=0,rubble=0;
+   std::memcpy(&tile,cell.data()+0x38,4);std::memcpy(&rubble,cell.data()+0x40,4);
+   std::memcpy(&overlay,cell.data()+0x44,4);std::memcpy(&smudge,cell.data()+0x48,4);
+   std::memcpy(&fx,cell.data()+0xFC,4);
+   const bool clearTile=tile==65535;
+   if(clearTile&&!read(0xAA10B0,&tile,4))return false;
+   if(!displayTileDependencies(read,at(tiles,tile),clearTile?0:cell[0x11A]))return false;
+   auxiliary(at(overlays,overlay),0x400);auxiliary(at(smudges,smudge),0x400);
+   auxiliary(rubble,0x400);auxiliary(fx,60);
+  }
+  for(uint32_t p:overlays)auxiliary(p,0x400);
+  return working();
+ }
  void weaponDependencies(uint32_t p){
   for(unsigned slot=0;slot<18;++slot)for(uint32_t base:{0x898u,0xA94u}){
    if(!working())return;
@@ -200,7 +310,7 @@ template<class Read>class CaptureGraph {
   type(actorType);house(value<uint32_t>(p+0x21C));
   // Watch classifies loaded units' weapon warheads without building the
   // full combat graph or adding work to Runtime command capture.
-  if(frame_.controlSource&&(demand_&Passengers)&&!(demand_&Combat)&&kind!=3&&
+  if((frame_.controlSource||displayGraphSource(frame_.key))&&(demand_&Passengers)&&!(demand_&Combat)&&kind!=3&&
      actorType>=0x10000&&value<uint32_t>(p+0x11C)>=0x10000)weaponDependencies(actorType);
   // A visual publication must include the native disguise as well as the
   // real type. Main-view replacement needs BOTH bounds from the same epoch.
@@ -289,8 +399,7 @@ public:
    // back onto the game's producer solely to paint an overlay.
    return working();
   }
-  // Global fields are one read per overlapping page, regardless of which
-  // collector originally owned them. No Selected object list is frozen here.
+  // Global fields share pages. The local UI roster is included only for display consumers.
   for(uint32_t p:{0xA80208u,0xA83CE0u,0xA8B230u,0xA8BC60u,0xA8E348u,0xA8ED84u,0x8871E0u,0x887324u,0x8A00A4u,0x8B4108u,0xAC1198u,0xB0CD48u})block(p,128);
   block(0x87F7E8,0x1500);block(frame_.key.scenario,0x1300);house(frame_.key.house);
   // Resource consumers share the native sidebar's four cameo strips with
@@ -339,6 +448,29 @@ public:
     for(uint32_t p:scratch_->technoRoster)enqueue(p);
    }else for(uint32_t p:list)enqueue(p);
   }
+  if(displayGraphSource(frame_.key)&&(demand_&(HostVisualBase|Visual))){
+   // Host projection uses the frozen local selection, never the live header
+   // or item list. The selected pointers can include actors outside Techno.
+   if(!vector(0xA8ECB8,4096,list))return false;
+   for(uint32_t p:list)enqueue(p);
+   block(0x886FA0,16);
+  }
+  if(displayGraphSource(frame_.key)&&(demand_&HostVisualBase)){
+   // The tactical HUD uses only cameo counts/position, not their full
+   // resource data. The aircraft census also needs its own item array.
+   for(uint32_t tab=0;tab<4;++tab)block(0x87F7E8+0x1544+tab*3988+84,4);
+   block(0x87F7E8+0x1544+44,4);
+   block(0xB0CE30,8);
+   if(vector(0xA8E390,8192,list))for(uint32_t p:list)enqueue(p);
+  }
+  if(displayGraphSource(frame_.key)&&(demand_&HostVisualCatalogue)){
+   for(uint32_t table:CatalogueTables)catalogueTypes(table,scratch_->docks);
+   if(vector(frame_.key.house+0x254,256,list))for(uint32_t p:list){
+    if(!range(p,0x80))continue;
+    block(p,0x80);const uint32_t t=value<uint32_t>(p+0x28);
+    if(range(t,0xE6)){block(t,0xE6);auxiliary(value<uint32_t>(t+0x60),80);}
+   }
+  }
   // Passenger consumers also need the infantry roster, including inactive
   // loaded infantry. A missing roster leaves passenger admission unknown.
   if((demand_&Passengers)&&vector(0xA83DE8,16384,list))
@@ -352,7 +484,10 @@ public:
   }
   // The map pointer inventory is shared; mutable Cell pages are selected by
   // actual consumer demand, not an unconditional per-frame whole-map sweep.
-  if((demand_&(Visual|Ore))&&frame_.key.cellCount&&frame_.key.cellCount<=512u*512u)block(frame_.key.cells,size_t(frame_.key.cellCount)*4);
+  if((demand_&(Visual|Ore))&&frame_.key.cellCount&&frame_.key.cellCount<=512u*512u){
+   block(frame_.key.cells,size_t(frame_.key.cellCount)*4);
+   if(visuals&&displayGraphSource(frame_.key)&&!displayTerrain())return false;
+  }
   if((demand_&HostVisualCrates)&&(frame_.controlSource||displayGraphSource(frame_.key))){
    const auto read=[&](uint32_t address,void*out,size_t bytes){return frame_.capture(live_,address,out,bytes);};
    external::crates::visit(read,value<int>(0xA8ED84,frame_.key.frame),[](int,int,int,int){});

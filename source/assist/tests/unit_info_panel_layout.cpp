@@ -13,6 +13,7 @@ int main(){
   assert(gatedMagnetron(Combined,inf,drop)==(inf&&drop?Combined:Normal));
  }
  assert(!stanceAllowed(AttackStance,false)&&stanceAllowed(AttackStance,true)&&stanceAllowed(GuardStance,false));
+ assert(dolphinAllowed(DolphinAhead,true)&&!dolphinAllowed(DolphinAhead,false)&&gatedDolphin(DolphinAhead,true)==DolphinAhead);
  assert(!specialAllowed(1,false)&&specialAllowed(1,true)&&specialAllowed(0,false));
  assert(gatedSpecial(1,false,true)==0&&gatedSpecial(Mixed,true,true)==1&&gatedSpecial(0,true,true)==0);
  Model m;m.reset(100,20);
@@ -51,7 +52,10 @@ int main(){
  assert(p::modeHeight(true,true)==2*p::ModePitch);
  assert(p::modeHit(30,70+p::ModePitch,30,70,true,false,false,true).row==3);
  assert(p::modeHit(30,70+3*p::ModePitch,30,70,true,true,true,true).row==3);
- assert(p::modeHit(30+2*(p::ModeW+p::ModeGap),70+p::ModePitch,30,70,true,false,false,true).row==-1);
+ const int forwardX=30+2*(p::ModeW+p::ModeGap),dolphinY=70+p::ModePitch;
+ const auto forward=p::modeHit(forwardX,dolphinY,30,70,true,false,false,true);
+ assert(forward.row==3&&forward.index==2);
+ assert(p::modeHit(forwardX+p::ModeW+p::ModeGap,dolphinY,30,70,true,false,false,true).row==-1);
  assert(p::modeHeight(true,false,false,true)==2*p::ModePitch);
  m.reset(200,21);m.selectedType(0x40000,2);m.observeMission(5,-1);assert(m.commonMode==1&&p::groundModes(m));
  const auto sig=m.visualSignature();m.observeMission(5,11);assert(m.commonMode==-1&&sig!=m.visualSignature());

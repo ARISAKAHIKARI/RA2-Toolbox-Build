@@ -63,8 +63,9 @@ assert "readLiveWorld(pointer+0x10,&observed,sizeof observed)" in bridge
 # VisualCache may lag and is read-only; active display-only demand emits a
 # zero-page boundary instead of a full game-thread graph.
 assert "VisualCache visuals_" in transport
-assert "worldClient_->visual(frame,worldDemand_" in process_reader
-assert "if(worldframe::visualDemand(worldDemand_))" in process_reader
+assert "worldClient_->visual(frame,worldDemand_" not in process_reader
+assert "worldClient_->acquireDisplay(match,worldDemand_" in process_reader
+assert "const bool display=worldframe::visualDemand(worldDemand_)" in process_reader
 assert "worldClient_->requestVisualExact(worldDemands_,worldMissingPages_,worldFrame_)" in process_reader
 assert "visuals_.request(pages,GetTickCount(),!missing.empty(),reported,&missing)" in transport
 assert "worldMissingPages_.push_back(page)" in process_reader

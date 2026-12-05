@@ -33,7 +33,9 @@ template<template<class,class>class Worker>void staleCompletion(){
 void expiry(){
  std::atomic<int> retired{0};std::function<void()>query;
  asyncwork::Recurring<int,Output> worker([&](const int&i){auto p=std::make_shared<Output>();p->value=i;p->owned=std::make_shared<Retired>();p->owned->callback=[&]{query();++retired;};return p;});query=[&]{auto p=worker.get();};
- worker.submit(4,5,30ms);eventually([&]{return bool(worker.get());});eventually([&]{return retired>=1;});assert(!worker.get());worker.shutdown();
+ worker.submit(4,5,150ms);eventually([&]{return bool(worker.get());});
+ std::this_thread::sleep_for(200ms);assert(worker.get()&&retired==0);
+ worker.invalidate();eventually([&]{return retired>=1;});assert(!worker.get());worker.shutdown();
 }
 void probe(){
  int calls=0,frame=100;bool readable=true;

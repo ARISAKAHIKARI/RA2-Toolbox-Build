@@ -117,9 +117,13 @@ class Host {
     wakeScheduled=false;if(stop)break;
     retire=retirePending;retirePending=false;
     const auto now=GetTickCount64();
-    for(auto i=nodes.begin();i!=nodes.end();)if(now-i->second.lastSeen>750){i=nodes.erase(i);++revision;}else ++i;
-    current=context;version=revision;submission.observe(version);active=enabled&&now-heartbeat<500;highest=top;hz=rate;
-    stage=L"layers";for(const auto&n:nodes)if(overlaycomposition::valid(n.second.surface,current)){layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);}
+    for(auto i=nodes.begin();i!=nodes.end();){
+     const bool snapshot=i->first==World||i->first==RenderUpgrade;
+     if(!snapshot&&now-i->second.lastSeen>750){i=nodes.erase(i);++revision;}else ++i;
+    }
+    current=context;version=revision;submission.observe(version);active=enabled;highest=top;hz=rate;
+    stage=L"layers";for(const auto&n:nodes)if((n.first==World||n.first==RenderUpgrade||now-heartbeat<500)&&
+       overlaycomposition::valid(n.second.surface,current)){layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);}
    }
    // Explicit session retirement is distinct from brief focus loss. Process
    // it even if a replacement session was configured before this wake.

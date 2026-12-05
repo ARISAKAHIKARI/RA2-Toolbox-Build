@@ -3,16 +3,26 @@
 #include <windows.h>
 namespace external { namespace assets {
 class Files {
- struct Cached {std::vector<uint8_t> bytes;uint64_t used=0;};
- std::map<std::string,Cached> cache;size_t cachedBytes=0;uint64_t clock=0;
  std::wstring root;Directory directory;uint32_t last=0,epoch=0,process=0;uint64_t fingerprint=0,metadataFingerprint=0;
- uint64_t size(const std::string&nm)const{if(!safe(nm))return 0;WIN32_FILE_ATTRIBUTE_DATA a{};std::wstring p=root+std::wstring(nm.begin(),nm.end());if(!GetFileAttributesExW(p.c_str(),GetFileExInfoStandard,&a)||(a.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))return 0;return (uint64_t(a.nFileSizeHigh)<<32)|a.nFileSizeLow;}
+ struct LooseStamp {
+  uint64_t size=0,modified=0,created=0;bool exists=false;
+  bool operator==(const LooseStamp&o)const{return size==o.size&&modified==o.modified&&created==o.created&&exists==o.exists;}
+  bool cacheable()const{return exists&&size&&modified;}
+ };
+ LooseStamp looseStamp(const std::string&nm)const{
+  if(!safe(nm))return {};WIN32_FILE_ATTRIBUTE_DATA a{};
+  const auto p=root+std::wstring(nm.begin(),nm.end());
+  if(!GetFileAttributesExW(p.c_str(),GetFileExInfoStandard,&a)||(a.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))return {};
+  return {(uint64_t(a.nFileSizeHigh)<<32)|a.nFileSizeLow,
+   (uint64_t(a.ftLastWriteTime.dwHighDateTime)<<32)|a.ftLastWriteTime.dwLowDateTime,
+   (uint64_t(a.ftCreationTime.dwHighDateTime)<<32)|a.ftCreationTime.dwLowDateTime,true};
+ }
  bool read(const std::string&nm,uint64_t offset,void*out,size_t n)const{
   if(!safe(nm)||n>8*1024*1024)return false;std::wstring p=root+std::wstring(nm.begin(),nm.end());HANDLE f=CreateFileW(p.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);if(f==INVALID_HANDLE_VALUE)return false;
   LARGE_INTEGER pos;pos.QuadPart=offset;DWORD got=0;bool ok=SetFilePointerEx(f,pos,nullptr,FILE_BEGIN)&&ReadFile(f,out,DWORD(n),&got,nullptr)&&got==n;CloseHandle(f);return ok;
  }
 public:
- void clear(){root.clear();directory.clear();cache.clear();cachedBytes=0;last=epoch=process=0;fingerprint=metadataFingerprint=0;}
+ void clear(){root.clear();directory.clear();last=epoch=process=0;fingerprint=metadataFingerprint=0;}
  template<class Reader>void update(Reader&r,uint32_t pid,uint32_t match){
   uint32_t now=GetTickCount();if(pid==process&&match==epoch&&last&&uint32_t(now-last)<5000)return;
   if(pid!=process||match!=epoch)clear();process=pid;epoch=match;last=now;
@@ -38,15 +48,43 @@ public:
   }
   metadataFingerprint=metadata;
   if(next==fingerprint&&directory.count())return;
-  cache.clear();cachedBytes=0;directory.build(std::move(files),std::move(decoded),[&](auto&nm,uint64_t at,void*out,size_t n){return read(nm,at,out,n);});fingerprint=next;
+  directory.build(std::move(files),std::move(decoded),[&](auto&nm,uint64_t at,void*out,size_t n){return read(nm,at,out,n);});fingerprint=next;
  }
  size_t count()const{return directory.count();}
  uint64_t revision()const{return fingerprint^(metadataFingerprint*0x9e3779b97f4a7c15ull)^(uint64_t(process)<<32)^epoch;}
- bool load(const std::string&nm,std::vector<uint8_t>&out){if(root.empty())return false;auto key=name(nm);auto loose=size(nm);auto found=cache.find(key);if(!loose&&found!=cache.end()){found->second.used=++clock;out=found->second.bytes;return true;}
-  if(!directory.load(nm,out,[&](auto&file,uint64_t at,void*p,size_t n){return read(file,at,p,n);},loose))return false;
-  if(loose)return true; // Loose mod overrides can appear/change independently of MIX stamps.
-  constexpr size_t Budget=256*1024*1024;while(cachedBytes+out.size()>Budget&&!cache.empty()){auto old=cache.begin();for(auto i=cache.begin();i!=cache.end();++i)if(i->second.used<old->second.used)old=i;cachedBytes-=old->second.bytes.size();cache.erase(old);}
-  if(out.size()<=Budget){cache.emplace(key,Cached{out,++clock});cachedBytes+=out.size();}return true;
+ ArchiveByteBank::Bytes pin(const std::string&nm){
+  if(root.empty()||!safe(nm))return {};
+  const auto loose=looseStamp(nm);
+  const auto readFile=[&](auto&file,uint64_t at,void*p,size_t n){return read(file,at,p,n);};
+  if(loose.exists){
+   // A newly created loose override always wins over a cached MIX member.
+   // Only stable, nonzero timestamps are trusted for reusable file bytes.
+   // Verify both bookends before publishing a new owner.
+   if(!loose.size)return {};
+   const auto loadLoose=[&](std::vector<uint8_t>&bytes){
+    return directory.load(nm,bytes,readFile,loose.size)&&looseStamp(nm)==loose;
+   };
+   if(loose.cacheable()){
+    // ':' cannot appear in safe resource names, so this namespace cannot
+    // collide with an archived name even if both revision values match.
+    ArchiveByteBank::Key key{root,loose.modified,"loose:"+name(nm)+":"+std::to_string(loose.created)+":"+std::to_string(loose.size)};
+    auto bytes=archiveBytes().load(key,loadLoose);
+    return looseStamp(nm)==loose?bytes:ArchiveByteBank::Bytes{};
+   }
+   auto bytes=std::make_shared<std::vector<uint8_t>>();
+   return loadLoose(*bytes)?ArchiveByteBank::Bytes(bytes):ArchiveByteBank::Bytes{};
+  }
+  const ArchiveByteBank::Key key{root,fingerprint,name(nm)};
+  if(fingerprint){
+   auto bytes=archiveBytes().load(key,[&](std::vector<uint8_t>&out){return directory.load(nm,out,readFile,0)&&!looseStamp(nm).exists;});
+   return looseStamp(nm).exists?ArchiveByteBank::Bytes{}:bytes;
+  }
+  auto data=std::make_shared<std::vector<uint8_t>>();
+  if(!directory.load(nm,*data,readFile,0)||looseStamp(nm).exists)return {};
+  return data;
  }
+ bool load(const std::string&nm,SharedBytes&out){auto bytes=pin(nm);if(!bytes)return false;out=SharedBytes(std::move(bytes));return true;}
+ // Legacy callers that require an owned/mutable buffer opt into a copy.
+ bool load(const std::string&nm,std::vector<uint8_t>&out){auto bytes=pin(nm);if(!bytes)return false;out=*bytes;return true;}
 };
 }}

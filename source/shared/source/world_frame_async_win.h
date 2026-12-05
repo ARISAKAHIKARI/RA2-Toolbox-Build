@@ -14,7 +14,9 @@ template<class Writer=Server>class AsyncPublisher {
  PublicationPool pool_;
  RecoveryMailbox recovery_;
  CatalogueMailbox catalogue_;
- DisplayWorker display_;
+ DisplayWorker<> display_;
+ DisplayWorker<false,true> tactical_;
+ DisplayWorker<true> viewport_;
  HANDLE thread_=nullptr,event_=nullptr;HMODULE module_=nullptr;
  std::atomic<bool>stopping_{false};
  std::atomic<uint32_t>attemptSerial_{0},attemptEpoch_{0},attemptAt_{0};
@@ -81,8 +83,8 @@ public:
  ~AsyncPublisher(){if(thread_)CloseHandle(thread_);if(event_)CloseHandle(event_);}
  AsyncPublisher()=default;AsyncPublisher(const AsyncPublisher&)=delete;AsyncPublisher&operator=(const AsyncPublisher&)=delete;
  bool begin(Snapshot&frame){return pool_.begin(frame);}
- void requestDisplay(uint32_t owner){display_.request(owner);}
- void invalidate(){display_.invalidate();pool_.invalidate();
+ void requestDisplay(uint32_t owner){display_.request(owner);tactical_.request(owner);viewport_.request(owner);}
+ void invalidate(){display_.invalidate();tactical_.invalidate();viewport_.invalidate();pool_.invalidate();
   recovery_.invalidate();
   catalogue_.invalidate();
   if(event_)SetEvent(event_);}
@@ -131,12 +133,14 @@ public:
  // the worker still uses a source lease or executes module code. No join here.
  bool stop(){
   const bool displayStopped=display_.stop();
+  const bool tacticalStopped=tactical_.stop();
+  const bool viewportStopped=viewport_.stop();
   stopping_.store(true,std::memory_order_release);pool_.invalidate();
   recovery_.invalidate();
   catalogue_.invalidate();
   if(event_)SetEvent(event_);
-  if(!thread_)return displayStopped;if(WaitForSingleObject(thread_,0)!=WAIT_OBJECT_0)return false;
-  CloseHandle(thread_);CloseHandle(event_);thread_=event_=nullptr;module_=nullptr;launchTried_=false;return displayStopped;
+  if(!thread_)return displayStopped&&tacticalStopped&&viewportStopped;if(WaitForSingleObject(thread_,0)!=WAIT_OBJECT_0)return false;
+  CloseHandle(thread_);CloseHandle(event_);thread_=event_=nullptr;module_=nullptr;launchTried_=false;return displayStopped&&tacticalStopped&&viewportStopped;
  }
 };
 }

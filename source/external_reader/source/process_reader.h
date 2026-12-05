@@ -12,12 +12,24 @@
 #include <new>
 #include "process_connection.h"
 #include "read_page_budget.h"
+#include "read_fallback_diagnostics.h"
 #include "../../shared/source/world_frame_transport.h"
 namespace external {
 // Read-only handle. No allocation, injection, protection or write API for the game.
 enum class RemoteReadSource : unsigned { VisualCapture, PageFill, Prefetch, Fresh, ExplicitLive, Count };
 struct RemoteReadCounters {uint64_t calls=0,bytes=0,failures=0;};
+enum class WorldBind : unsigned {NotAttempted,Ready,NoAccess,PendingDisplay,NoWorld,RetainedRejected,ProfileMismatch,HostCaptureFailed,InvalidToken};
+inline const wchar_t* worldBindName(WorldBind state){
+ constexpr const wchar_t* names[]={L"not-attempted",L"ready",L"no-access",L"pending-display",L"no-world",
+  L"retained-rejected",L"profile-mismatch",L"host-capture-failed",L"invalid-token"};
+ return names[unsigned(state)];
+}
 struct ReaderDiagnostics {
+ readfallback::Trace readFallback;
+ WorldBind lastWorldBind=WorldBind::NotAttempted;
+ worldframe::DisplayReadState lastDisplayRead=worldframe::DisplayReadState::NotRequested;
+ std::array<uint64_t,unsigned(worldframe::DisplayReadState::Count)> displayMisses{};
+
  // Lifetime totals are not reset by begin(). Distinguish Host external RPM
  // from GameRuntime's in-process worker graph and sealed-memory page hits.
  // Per-session only: never claim these represent other Host task sessions.
@@ -47,6 +59,7 @@ class ProcessReader : public ReaderDiagnostics {
  uint32_t worldSubscribedAt_=0;
  std::array<uint64_t,8192> worldDemandBits_{};std::vector<uint32_t> worldDemands_,worldMissingPages_;bool worldComplete_=true;
  void requestWorldPage(uint32_t page){
+  if(worldFrame_&&worldframe::displayGraphSource(worldFrame_->key))return;
   const uint32_t index=page>>12;const uint64_t mask=uint64_t(1)<<(index&63);
   if(!(worldDemandBits_[index>>6]&mask)){worldDemandBits_[index>>6]|=mask;worldDemands_.push_back(page);}
  }
@@ -68,6 +81,8 @@ class ProcessReader : public ReaderDiagnostics {
   if(worldFrame_->read(address,out,size)){++pageHits;++totalSealedHits;return true;}
   ++errors;const bool observed=worldFrame_->observed(address,size);if(!optional||!observed){worldComplete_=false;if(observed)++worldUnreadableReads;else ++worldMissingReads;
    if(!worldFirstMissingAddress)worldFirstMissingAddress=address;worldLastMissingAddress=address;
+   // Display misses are diagnostics, never a request for the next snapshot.
+   if(worldframe::displayGraphSource(worldFrame_->key))return false;
    // Collect only the failing portions of this read, not the entire lease set.
    std::array<uint8_t,worldframe::PageSize> scratch;
    for(uint64_t at=address,end=uint64_t(address)+size;at<end;){
@@ -159,36 +174,54 @@ public:
  DWORD pid()const{return connection_?connection_->pid:0;}
  uint64_t generation()const{return connection_?connection_->generation:0;}
  std::shared_ptr<const ProcessConnection> connectionIdentity()const{return connection_;}
+ void configureDisplay(const presentation::Options&options){
+  if(!canRead())return;
+  if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
+  worldClient_->configureDisplay(options);
+ }
+ void serviceIdleWorld(){if(worldClient_)worldClient_->serviceIdle();}
+ bool displayProducerHealth(bool tactical,worldframe::DisplayHealth&out){return worldClient_&&worldClient_->displayHealth(tactical,out);}
+  bool displayViewport(uint32_t match,worldframe::ViewportFrame&out){
+  if(!canRead())return false;
+  if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
+  return worldClient_->acquireViewport(match,out);
+ }
+ bool acceptsDisplayFrame(const worldframe::Token&frame){
+  return frame&&worldframe::displayGraphSource(frame->key)&&worldClient_&&worldClient_->accepts(frame);
+ }
+ bool displayFrameRetired(const worldframe::Token&frame){
+  return !frame||!worldClient_||worldClient_->displayRetired(frame);
+ }
  bool beginWorldFrame(uint32_t match,worldframe::Token frame={}){
-  endWorldFrame();if(!canRead())return false;
+  endWorldFrame();lastDisplayRead=worldframe::DisplayReadState::NotRequested;
+  lastWorldBind=WorldBind::NoAccess;if(!canRead())return false;
+  lastWorldBind=WorldBind::NoWorld;
   if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
   worldClient_->subscribe(uintptr_t(this),worldDemand_);
   const bool display=worldframe::visualDemand(worldDemand_);
-  if(!frame){
-   if(display){
-    frame=worldClient_->acquireDisplay(match,worldDemand_);
-    if(!frame&&worldClient_->displayCapturePending(match,worldDemand_))
-     return false; // nonblocking: retain last complete view, retry next observation
+  if(display){
+   if(!frame){
+    frame=worldClient_->acquireDisplay(match,worldDemand_,&lastDisplayRead);
+    if(!frame){
+     ++displayMisses[unsigned(lastDisplayRead)];
+     if(worldClient_->displayCapturePending(match,worldDemand_))lastWorldBind=WorldBind::PendingDisplay;
+     return false;
+    }
+   }else if(!worldframe::displayGraphSource(frame->key)||!worldClient_->accepts(frame)){
+    lastWorldBind=WorldBind::RetainedRejected;return false;
    }
-   if(!frame)frame=worldClient_->acquire(match); // cold/failure compatibility
-  }else if(!worldClient_->accepts(frame))return false;
-  // No command reader may promote a display-only zero-page marker to its
-  // authoritative input, even if it arrived during same-frame hotkey demand.
-  if(frame&&!worldframe::visualDemand(worldDemand_)&&
-     (worldframe::boundaryOnlySource(worldframe::authoritative(frame)->key)||
-      worldframe::displayGraphSource(worldframe::authoritative(frame)->key)))return false;
-  if(worldframe::visualDemand(worldDemand_)){
-   // Prefer the independent, sealed Runtime display graph. Never extend
-   // it from a command snapshot or perform a second full Host capture.
-   if(frame&&worldframe::displayGraphSource(frame->key)){
-    if(!worldframe::displayGraphCovers(frame->key,worldDemand_))return false;
-   }else if(frame&&!frame->controlSource)frame=worldClient_->visual(frame,worldDemand_,[&](uint32_t at,void*out,size_t n){return readLiveClassified(at,out,n,RemoteReadSource::VisualCapture);});
+   if(!worldframe::displayGraphCovers(frame->key,worldDemand_)){lastWorldBind=WorldBind::ProfileMismatch;return false;}
   }else{
+   if(!frame)frame=worldClient_->acquire(match);
+   else if(!worldClient_->accepts(frame)){lastWorldBind=WorldBind::RetainedRejected;return false;}
    frame=worldframe::authoritative(frame);
-   // A producer scene boundary is never a command input.
    if(frame&&(worldframe::boundaryOnlySource(frame->key)||worldframe::displayGraphSource(frame->key)))return false;
   }
-  if(!frame||!frame->sealed()||frame->key.pid!=pid()||frame->key.owner!=GetCurrentProcessId()||(match&&frame->key.match!=match))return false;
+  if(!frame)return false;
+  if(!frame->sealed()||frame->key.pid!=pid()||frame->key.owner!=GetCurrentProcessId()||(match&&frame->key.match!=match)){
+   lastWorldBind=WorldBind::InvalidToken;return false;
+  }
+  lastWorldBind=WorldBind::Ready;
   worldFrame_=std::move(frame);worldComplete_=true;worldSubscribedAt_=GetTickCount();return true;
  }
  bool unchangedWorldFrame(const worldframe::Token&frame,uint32_t now){
@@ -201,11 +234,9 @@ public:
  bool tryVisualStatistics(worldframe::VisualCache::Statistics&out){return worldClient_&&worldClient_->tryVisualStatistics(out);}
  std::shared_ptr<void> worldPublicationSignal(){return worldClient_?worldClient_->publicationSignal():std::shared_ptr<void>{};}
  void endWorldFrame(){
-  if(worldClient_&&!worldDemands_.empty()){
-   // The requested profile may have changed before the current scope ends.
-   // Route dependencies by the immutable sample that actually supplied them.
-   if(worldFrame_&&worldframe::displayGraphSource(worldFrame_->key))worldClient_->requestDisplay(worldDemands_,worldFrame_);
-   else if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisualExact(worldDemands_,worldMissingPages_,worldFrame_);
+  if(worldClient_&&!worldDemands_.empty()&&(!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key))){
+   // Only the legacy/command acquisition paths own address requests.
+   if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisualExact(worldDemands_,worldMissingPages_,worldFrame_);
   else worldClient_->request(worldDemands_,!worldComplete_);
   }
   for(uint32_t page:worldDemands_){const uint32_t index=page>>12;worldDemandBits_[index>>6]=0;}
@@ -214,7 +245,7 @@ public:
  // Renew dependencies of a still-active derived cache without rereading or
  // certifying their values. Actual reads remain bound to the sealed token.
  void retainWorldPages(const std::vector<uint32_t>&pages){
-  if(!worldFrame_)return;
+  if(!worldFrame_||worldframe::displayGraphSource(worldFrame_->key))return;
   for(uint32_t page:pages)if(!(page&4095u)&&worldframe::range(page,worldframe::PageSize))requestWorldPage(page);
  }
  // Borrow a fully observed page from this exact scope and renew its demand.
@@ -294,30 +325,31 @@ public:
    }
    ++pageFallbacks;
   }
-  return readFresh(address,out,size);
+  return readLiveClassified(address,out,size,RemoteReadSource::Fresh,
+    size<=4096?readfallback::Cause::PageCacheFallback:readfallback::Cause::LargeUncachedRead);
  }
  // Immediate dynamic fields bypass page caching. Preserve the cursor's existing
  // 32 MiB resource limit, without increasing the normal cached read limit.
  bool readFresh(uint32_t address,void*out,size_t size){
   if(worldFrame_)return frameRead(address,out,size);
-  return readLiveClassified(address,out,size,RemoteReadSource::Fresh);
+  return readLiveClassified(address,out,size,RemoteReadSource::Fresh,readfallback::Cause::NoWorldScope);
  }
  bool readOptional(uint32_t address,void*out,size_t size){return worldFrame_?frameRead(address,out,size,true):read(address,out,size);}
  // Explicit non-sample domain: current permission/UI guards and immutable
  // resource decoders. World consumers never use this as a missing-page fallback.
- bool readLive(uint32_t address,void*out,size_t size){return readLiveClassified(address,out,size,RemoteReadSource::ExplicitLive);}
+ bool readLive(uint32_t address,void*out,size_t size){return readLiveClassified(address,out,size,RemoteReadSource::ExplicitLive,readfallback::Cause::ExplicitLive);}
 private:
- bool readLiveClassified(uint32_t address,void*out,size_t size,RemoteReadSource source){
+ bool readLiveClassified(uint32_t address,void*out,size_t size,RemoteReadSource source,readfallback::Cause cause){
   if(!canRead()||!out||address<0x10000||!size||size>32*1024*1024||uint64_t(address)+size>0x80000000ull){
    ++errors;lastReadError=!valid()?ERROR_INVALID_HANDLE:!canRead()?ERROR_ACCESS_DENIED:ERROR_INVALID_PARAMETER;
    lastFailedAddress=address;lastFailedSize=size;lastBytesRead=0;lastRegionQueried=false;return false;
   }
-  SIZE_T got=0;++reads;countRemote(source,size);
+  SIZE_T got=0;++reads;countRemote(source,size);auto&detail=readFallback.count(cause,size);
   BOOL success=ReadProcessMemory(connection_->handle,(void*)(uintptr_t)address,out,size,&got);
   DWORD error=success?ERROR_SUCCESS:GetLastError();
   bool ok=success&&got==size;
   if(!ok){
-   ++errors;countRemoteFailure(source);lastReadError=error?error:ERROR_PARTIAL_COPY;
+   ++errors;countRemoteFailure(source);++detail.failures;lastReadError=error?error:ERROR_PARTIAL_COPY;
    lastFailedAddress=address;lastFailedSize=size;lastBytesRead=got;
    MEMORY_BASIC_INFORMATION mbi{};
    // The region-query privilege is optional, acquired only after a failed

@@ -1,35 +1,17 @@
 #pragma once
-// Read-only feedback for the experimental airport Archive event.
-// No optimistic click cache: only a selected, live, locally owned airport
-// with an actual native ArchiveTarget cell can draw a rally marker.
+// Draw the immutable Runtime rally model; never probe game memory from paint.
 namespace airportdisplay {
 static void append(std::vector<airway::Line>&lines,const nativeviewhost::Transform&transform){
  if(!shared||!commandMatch()||snap.chat||(shared->techEnhance&3u)!=3u||(snap.session!=0&&snap.session!=5))return;
  namespace nf=external::nativefeedback;
- const auto read=[](uint32_t at,void*out,size_t n){return nf::range(at,n)&&externalReader.readFresh(at,out,n);};
- uint32_t head[6]{},again[6]{},p=0,house=0,owner=0,type=0,cell=0,id=0,verify=0,vt=0;
- if(!read(0xA8ECB8,head,sizeof head)||head[4]!=1||head[2]<1||
-    !read(head[1],&p,4)||!nf::range(p,0x524)||
-    !read(0xA83D4C,&house,4)||!house||
-    !read(p,&vt,4)||vt!=0x7E3EBC||
-    !read(p+0x10,&id,4)||!id||
-    !read(p+0x21C,&owner,4)||owner!=house||
-    !read(p+0x520,&type,4)||!nf::range(type,0xEBC))return;
- int factory=-1,hp=0;uint8_t state[4]{};
- if(!read(type+0xEB8,&factory,4)||factory!=3||
-    !read(p+0x6C,&hp,4)||hp<=0||!read(p+0x80,state,4)||state[1]||
-    !read(p+0x218,&cell,4)||!nf::range(cell,0x144)||
-    !read(cell,&vt,4)||vt!=0x7E4EEC)return;
- external::mainview::View view{};view.cameraX=snap.cameraX;view.cameraY=snap.cameraY;
- const double zscale=external::projectionZScale(read);
- double x=0,y=0,tx=0,ty=0;
- if(!nf::actionPoint(read,p,view,zscale,x,y)||!nf::actionPoint(read,cell,view,zscale,tx,ty)||
-    !read(p+0x218,&verify,4)||verify!=cell||
-    !read(p+0x10,&verify,4)||verify!=id||
-    !read(p+0x21C,&verify,4)||verify!=house||
-    !read(0xA8ECB8,again,sizeof again)||again[1]!=head[1]||again[4]!=1||
-    !read(head[1],&verify,4)||verify!=p||
-    !read(0xA83D4C,&verify,4)||verify!=house)return;
+ const auto source=externalWorldSource;
+ if(!source||!source->tacticalDisplay)return;
+ const auto&model=*source->tacticalDisplay;
+ const auto&rally=model.rally;
+ if(!(model.complete&external::presentation::Tactical::Rally)||!rally.present||
+    !rally.valid(model.state)||model.state.match!=commandMatch())return;
+ double x=double(rally.x)-snap.cameraX,y=double(rally.y)-snap.cameraY;
+ double tx=double(rally.tx)-snap.cameraX,ty=double(rally.ty)-snap.cameraY;
  if(!nativeviewhost::localPoint(transform,x,y)||!nativeviewhost::localPoint(transform,tx,ty))return;
  auto clip=nativeviewhost::clip(transform,snap.width,snap.height);
  // Clip the connector, retaining the flag only when its actual endpoint is

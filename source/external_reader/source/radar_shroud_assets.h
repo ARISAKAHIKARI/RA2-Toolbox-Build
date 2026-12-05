@@ -19,10 +19,10 @@ template<class Read>bool loaded(Read read,uint32_t pointer,int frame,voxel::Imag
  if(!voxel::sprite(read,pointer,palette,image,frame,nullptr,255)||!usable(frame,image))return false;
  out=std::move(image);return true;
 }
-inline bool archived(std::vector<uint8_t> bytes,int frame,voxel::Image&out){
+inline bool archived(const std::vector<uint8_t>&bytes,int frame,voxel::Image&out){
  if(frame<0||frame>46||bytes.empty())return false;
  voxel::Image image;auto palette=indexPalette();
- if(!assets::shp(std::move(bytes),frame,palette,image)||!usable(frame,image))return false;
+ if(!assets::shp(bytes,frame,palette,image)||!usable(frame,image))return false;
  out=std::move(image);return true;
 }
 }}

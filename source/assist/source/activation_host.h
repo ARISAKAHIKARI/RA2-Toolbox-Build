@@ -1,8 +1,10 @@
+#include "../../shared/source/native_tooltip_client.h"
 // Host-only diagnostics. These observations neither grant work nor retry an
 // acknowledged command; option maintenance stays on its existing path.
 static void logFeatureActivation(DWORD now){
  if(!shared)return;
  const uint32_t desiredFlags=flags();
+ const int32_t tooltipStatus=shared->buildTimeTooltipStatus;
  uint64_t key=1469598103934665603ull;
  auto mix=[&](uint32_t value){key^=value;key*=1099511628211ull;};
  mix(pid);mix(settingsRevision);mix(desiredFlags);mix(shared->flags);mix(shared->stop);mix(shared->readOnly);mix(shared->readOnlyRequest);mix(shared->readOnlyAck);
@@ -13,7 +15,7 @@ static void logFeatureActivation(DWORD now){
  mix(extra.missileDefense);mix(extra.dodgeEnabled);mix(extra.magnetronGlobal);mix(extra.magnetronDrop);mix(extra.formationEnabled);mix(extra.lowDamageFilter);mix(extra.lowDamageNetwork);
  mix(incoming.status);mix(incoming.commandStatus);mix(incoming.hookInstalled);mix(incoming.hookConflicts);
  mix(incoming.placementStatus);mix(incoming.nativeAirStatus);mix(incoming.renderRevealStatus);mix(incoming.techOpen);mix(incoming.techError);
- mix(shared->techEnhanceStatus);mix(shared->playerControlStatus);mix(shared->networkHouseStatus);mix(shared->controlCommandOwnerStatus);mix(shared->nativeMegaGatewayStatus);mix(shared->nativeSellCursorStatus);mix(shared->crcMapShadowStatus);mix(shared->buildTimeTooltipStatus);mix(shared->lowDamageStatus);
+ mix(shared->techEnhanceStatus);mix(shared->playerControlStatus);mix(shared->networkHouseStatus);mix(shared->controlCommandOwnerStatus);mix(shared->nativeMegaGatewayStatus);mix(shared->nativeSellCursorStatus);mix(shared->crcMapShadowStatus);mix(tooltipStatus);mix(shared->lowDamageStatus);
  debugentries::Observation sellCursorEntry{},sellOwnerEntry{};bool sellDebugValid=false;
  if(extra.nativeSellCursor&&shared->nativeSellCursorStatus<0){
   const int cursorIndex=debugentries::index(debugentries::id(debugentries::Kind::Patch,0x6929E5));
@@ -69,7 +71,7 @@ static void logFeatureActivation(DWORD now){
   L" sellCursor="+std::to_wstring(extra.nativeSellCursor)+L"/"+std::to_wstring(shared->nativeSellCursorStatus)+
   L" sellCursorReason="+(nativesell::failureText(shared->nativeSellCursorStatus)?std::wstring(nativesell::failureText(shared->nativeSellCursorStatus)):L"none")+
   L" crc="+std::to_wstring(extra.crcMapShadow)+L"/"+std::to_wstring(shared->crcMapShadowStatus)+
-  L" tooltip="+std::to_wstring(buildTimeTooltipEnabled)+L"/"+std::to_wstring(shared->buildTimeTooltipStatus)+
+  L" tooltip="+std::to_wstring(buildTimeTooltipEnabled)+L"/"+std::to_wstring(tooltipStatus)+L" tooltipReason="+buildtimetooltip::reason(tooltipStatus)+
   L" lowDamage="+std::to_wstring(extra.lowDamageFilter?(extra.lowDamageNetwork?1:2):0)+L"/"+std::to_wstring(shared->lowDamageStatus));
  if(incoming.placementStatus<0){
   std::wstring detail=L"placement-admission mode="+std::to_wstring(extra.placementImplementation)+L" requested="+std::to_wstring(buildAnywhereMode)+

@@ -42,10 +42,10 @@ class Worker {
     external::radar::FrameScope worldScope(reader,r.match);
     if(worldScope){
     pipelineperf::Scope sample(timings,1);
-    auto fresh=[&](uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);};
+    auto captured=[&](uint32_t p,void*out,size_t n){return reader.read(p,out,n);};
     auto shared=external::radar::sharedScene(reader,r.pid,r.match,r.reveal,GetTickCount(),external::radar::SceneConsumer::Minimap,r.mode==1,r.selection.profile.particles,r.selection.profile.lasers);
     external::radar::FrameScope sceneScope(reader,r.match,shared?shared->sourceFrame:worldframe::Token{});
-    const bool ok=shared&&sceneScope&&external::radar::recentMarkers(*shared,external::radar::publicationContext(fresh),GetTickCount());
+    const bool ok=shared&&sceneScope&&external::radar::recentMarkers(*shared,external::radar::publicationContext(captured),GetTickCount());
     const auto sampleReads=reader.reads,samplePages=reader.prefetchedPages;
     sample.finish();
     if(ok&&(r.mode==1||previousScene.lock()!=shared)){
@@ -53,7 +53,7 @@ class Worker {
      bool reusedDiagram=false;
      if(r.mode==1){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&external::radar::reusableRealScene(*latest,data,r.width,r.height)){data.map=latest->map;data.scene=latest->scene;reusedDiagram=true;}}
      if(!reusedDiagram){pipelineperf::Scope diagramTime(timings,3);radarLayers.begin();data.map=external::sceneextras::decorateRadar(diagram.render(data.terrain,r.width,r.height),data,external::SharedReadView{&reader},assets,radarLayers);}
-     auto sampled=external::radar::publicationContext(fresh);
+     auto sampled=external::radar::publicationContext(captured);
      const bool same=external::radar::sameWorld(data,sampled);
      // Sampling may span several game ticks. Keep the last complete image
      // until this world's markers are fresh instead of publishing a frame in
@@ -93,12 +93,17 @@ class Worker {
       if(reader.worldFrameComplete()){next=std::make_shared<external::radar::Frame>(std::move(data));renderedScene=shared;}
      }else if(!same&&sampled.readable){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&!external::radar::sameWorld(*latest,sampled))retired=std::move(latest);}
     }
-    if(!ok){auto fresh=[&](uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);};auto observed=external::radar::publicationContext(fresh);
-     if(observed.readable){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&!external::radar::sameWorld(*latest,observed))retired=std::move(latest);}}
     }
-   }else{std::lock_guard<std::mutex> lock(mutex);if(token==generation)retired=std::move(latest);}
-   auto fresh=[&](uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);};auto completed=external::radar::publicationContext(fresh);
-   {pipelineperf::Scope publish(timings,5);std::lock_guard<std::mutex> lock(mutex);if(token==generation&&next){if(external::radar::sameWorld(*next,completed)){latest.swap(next);previousScene=renderedScene;}else if(completed.readable&&latest&&!external::radar::sameWorld(*latest,completed))retired=std::move(latest);}}
+   }else{
+     // A publication race is not a world exit. Keep the completed image.
+     std::shared_ptr<const external::radar::Frame> prior;
+     {std::lock_guard<std::mutex>lock(mutex);if(token==generation)prior=latest;}
+     if(prior&&(!prior->sourceFrame||reader.displayFrameRetired(prior->sourceFrame))){
+      std::lock_guard<std::mutex>lock(mutex);if(token==generation&&latest==prior)retired=std::move(latest);
+     }
+    }
+   const bool current=next&&reader.acceptsDisplayFrame(next->sourceFrame);
+   {pipelineperf::Scope publish(timings,5);std::lock_guard<std::mutex> lock(mutex);if(token==generation&&current){latest.swap(next);previousScene=renderedScene;}}
    next.reset();retired.reset();total.finish();
    {std::unique_lock<std::mutex> lock(mutex);cv.wait_until(lock,iterationStarted+std::chrono::microseconds(monitorrefresh::periodMicros(r.rate)),[&]{return stop||paused||generation!=token||request.rate!=r.rate;});if(stop)return;}
   }
@@ -206,14 +211,21 @@ static SecondaryEdit secondaryHit(HWND w,int x,int y){
 }
 static void clear(){hide();worker.set({});lastGeometry={};primaryWorld={};secondaryWorld={};paintBuffer.clear();secondaryPaintBuffer.clear();if(window)gpuPanel.cpu(window);if(secondaryWindow)secondaryGpuPanel.cpu(secondaryWindow);}
 static void destroy(){clear();worker.shutdown();if(window)DestroyWindow(window);if(secondaryWindow)DestroyWindow(secondaryWindow);window=secondaryWindow=nullptr;}
-static bool presentation(int width,int height,std::shared_ptr<const external::radar::Scene>&image,radargate::Visual&visual){
+static bool presentation(int width,int height,std::shared_ptr<const external::radar::Scene>&image,radargate::Visual&visual,
+ const external::mainview::View*observed=nullptr){
  if(!frame||!frame->terrain||!frame->terrain->geo.valid()||width<3||height<3)return false;
  bool real=minimapMode==1&&bool(frame->scene);image=real?frame->scene:frame->map;if(!image)return false;
- external::mainview::View view;auto fresh=[](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);};
- const auto&g=frame->terrain->geo;if(!minimapview::sample(shared,fresh,g,view))return false;
+ const auto&g=frame->terrain->geo;
+ worldframe::ViewportFrame viewport;
+ if(!observed){
+  if(!externalReader.displayViewport(displayMatch(),viewport)||!viewport.display.visible()||
+     !viewport.view.valid()||!nativeviewhost::stable(shared,viewport.view.transform)||viewport.bounds!=g.bounds||
+     !frame->sourceFrame||!viewport.world.sameWorld(frame->sourceFrame->key))return false;
+  observed=&viewport.view;
+ }
  visual={};visual.image=image;visual.width=width;visual.height=height;visual.real=real;
  // Diagram markers and radar feedback are already ordered by the worker.
- return minimapview::rectangle(g,view,width,height,visual.view);
+ return minimapview::rectangle(g,*observed,width,height,visual.view);
 }
 static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
  if(msg==WM_NCHITTEST)return HTCLIENT;
@@ -254,7 +266,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
   buffer.present(dc,width,height);EndPaint(w,&ps);return 0;
  }return DefWindowProcW(w,msg,wp,lp);
 }
-static void placePanel(bool second,int x,int y,int width,int height){
+static void placePanel(bool second,int x,int y,int width,int height,const external::mainview::View*view){
  if(second&&secondaryEdit!=SecondaryEdit::None){RECT current{};if(!GetWindowRect(secondaryWindow,&current))return;x=current.left;y=current.top;width=current.right-current.left;height=current.bottom-current.top;}
  auto&panel=second?secondaryWindow:window;auto&keep=second?secondaryRecovery:recovery;
  auto&buffer=second?secondaryPaintBuffer:paintBuffer;auto&gate=second?secondaryPaintGate:primaryPaintGate;
@@ -269,7 +281,8 @@ static void placePanel(bool second,int x,int y,int width,int height){
  if(!compatible){if(dragWindow==panel)cancelDrag();if(visible)ShowWindow(panel,SW_HIDE);visible=false;keep.suspend();gate.invalidate();}
  bool repair=keep.due(GetTickCount(),true,{uintptr_t(game),pid,displayMatch(),width,height},visible);
  bool moved=old.left!=x||old.top!=y||old.right-old.left!=width||old.bottom-old.top!=height;
- std::shared_ptr<const external::radar::Scene>image;radargate::Visual visual;if(!presentation(width,height,image,visual))return;
+ if(!view)return;
+ std::shared_ptr<const external::radar::Scene>image;radargate::Visual visual;if(!presentation(width,height,image,visual,view))return;
  if(image->gpu){
   // Main/secondary panels retain the same completed shared texture. A busy
   // presenter retries next cadence without publishing half a panel or GDI.
@@ -290,8 +303,9 @@ static void placePanel(bool second,int x,int y,int width,int height){
   else keep.submitted(false);
  }
 }
-static void update(POINT origin,const RECT&client,bool verifiedBattlefield){
- bool valid=verifiedBattlefield&&pid&&snap.renderStatus==1&&snap.width>=320&&snap.height>=200;
+static void update(POINT origin,const RECT&client,const external::display::State&display,
+ const nativeviewhost::Transform&transform,nativeviewhost::PaintView&paintView){
+ bool valid=display.visible()&&pid&&snap.renderStatus==1&&snap.width>=320&&snap.height>=200;
  bool primary=valid&&enabled&&minimapEnabled&&foregroundGame()&&!snap.chat&&client.right>=320&&client.bottom>=200;
  auto target=minimapSecondary?secondaryMonitor.get(game,ui,GetTickCount()):secondarydisplay::Target{};
  bool secondary=valid&&minimapSecondary&&target.available();
@@ -315,7 +329,13 @@ static void update(POINT origin,const RECT&client,bool verifiedBattlefield){
  int height=std::max(primary?layout.destination.h:0,secondary?secondaryBox.h:0);
  worker.set({pid,displayMatch(),informationFPS(),uint32_t(extra.renderReveal||assist::shroudpolicy::fullPreview(extra.mapStrategy)),minimapMode,std::min(2048,width-2),std::min(2048,height-2),renderVulkanEnabled,external::presentation::settings().get()});
  frame=worker.get();if(!frame||!frame->terrain){cancelDrag();hidePrimary();hideSecondary();return;}if(dragging&&dragMatch!=commandMatch())cancelDrag();
- if(primary){auto d=layout.destination;placePanel(false,origin.x+d.x,origin.y+d.y,d.w,d.h);}
- if(secondary)placePanel(true,secondaryBox.x,secondaryBox.y,secondaryBox.w,secondaryBox.h);
+ const auto*view=paintView.observe(shared,transform);
+ const auto&geometry=frame->terrain->geo;
+ if(!view)logViewportFallback(ViewportConsumer::Minimap,L"skip-update",external::mainview::readStatusName(paintView.readStatus()),GetTickCount());
+ else if(view->house!=geometry.house||paintView.frame()->bounds!=geometry.bounds||!frame->sourceFrame||!paintView.frame()->world.sameWorld(frame->sourceFrame->key)){
+  logViewportFallback(ViewportConsumer::Minimap,L"skip-update",L"map-geometry-mismatch",GetTickCount());view=nullptr;
+ }
+ if(primary){auto d=layout.destination;placePanel(false,origin.x+d.x,origin.y+d.y,d.w,d.h,view);}
+ if(secondary)placePanel(true,secondaryBox.x,secondaryBox.y,secondaryBox.w,secondaryBox.h,view);
 }
 }

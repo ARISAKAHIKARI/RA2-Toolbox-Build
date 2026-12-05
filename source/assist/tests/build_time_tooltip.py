@@ -9,7 +9,7 @@ from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('game',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--sanitize',action='store_true');a=p.parse_args()
 root=Path(__file__).resolve().parents[3];out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
 paths=['source/assist/source/build_time_tooltip.h','source/assist/source/build_time_types.h','source/assist/source/build_time_rate.h','source/assist/source/bridge.cpp',
- 'source/assist/source/guard.cpp','source/game_runtime/source/native_tooltip_runtime.h','source/shared/source/runtime_fp_scope.h',
+ 'source/assist/source/guard.cpp','source/shared/source/native_tooltip_client.h','source/game_runtime/source/native_tooltip_runtime.h','source/shared/source/runtime_fp_scope.h',
  'source/shared/source/debug_entry_checks.h','source/shared/source/debug_entry_policy.h','source/shared/source/debug_entry_catalog.h',
  'source/assist/tests/build_time_tooltip.cpp','source/assist/tests/build_time_tooltip.py','source/assist/tests/build_time_native.py']
 hashes={name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in paths}
@@ -49,6 +49,6 @@ stable=all(hashlib.sha256((root/name).read_bytes()).hexdigest()==value for name,
 entry=json.loads(commands[-1]['stdout'].strip().splitlines()[-1]) if len(commands)==2 and commands[-1]['exit_code']==0 else None
 receipt=dict(version='1.0.46 revision',passed=stable and native_report['passed'] and entry is not None and entry['passed'],source_sha256=hashes,source_hash_stable=stable,
  executable_sha256=native.SHA,native_case_count=len(native_report['cases']),native_service_seams=[],entry=entry,sanitizer='UBSan' if a.sanitize else None,commands=commands,
- entry_service_seams=['synthetic process-memory image loaded from the private PE, with synthetic sidebar/House/Type/factory state','Win32 runtime ownership and clock','native thiscall receives and validates the real production scratch receiver; return values come from the complete original-instruction executions in native-result.json','unused MSVC-only FP include omitted from Linux translation; native_tooltip_runtime + guard + FP owner source-bound and unchanged, not executed here'],
+ entry_service_seams=['synthetic process-memory image loaded from the private PE, with synthetic sidebar/House/Type/factory state','Win32 runtime ownership and clock','native thiscall receives and validates the real production scratch receiver; return values come from the complete original-instruction executions in native-result.json','unused MSVC-only FP include omitted from Linux translation; native_tooltip_runtime + guard + FP owner source-bound, not executed here'],
  boundaries=['No Windows/game/visual tooltip or multiplayer run.','The retained +1 is the existing ready-display convention, not a proof of an extra native frame in every call order.','Count 75 is accepted by Assist when original text exists; native Strip.Help rejects >=75 and the shared hook still retains null.','Unknown receiver/Type vtables, methods and changed native TimeToBuild bodies return original text; no compatibility override is introduced.'])
 (out/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n');raise SystemExit(not receipt['passed'])

@@ -220,7 +220,7 @@ std::vector<std::string> spriteNames(uint32_t type,uint32_t pointer,bool overlay
  if(parentType>=0x10000&&parentType!=type)newTheater|=(word(parentType+0x237)&255)||artYes(parentType,"NEWTHEATER");
  return external::assets::spriteNames(sections.image,live,theater(78,3),theater(86,1),seasonal,newTheater,overlay,buildingPart);
 }
-bool shapeBytes(uint32_t type,uint32_t pointer,std::vector<uint8_t>&bytes,std::string&file,bool overlay=false,bool buildingPart=false,uint32_t parentType=0){
+bool shapeBytes(uint32_t type,uint32_t pointer,assets::SharedBytes&bytes,std::string&file,bool overlay=false,bool buildingPart=false,uint32_t parentType=0){
  auto names=spriteNames(type,pointer,overlay,buildingPart,parentType);for(const auto&n:names)if(files.load(n,bytes)){file=n;return true;}
  bytes.clear();
  file.clear();failure="sprite-not-found:"+artName(type);for(const auto&n:names)failure+=" "+n;return false;
@@ -291,7 +291,7 @@ bool refreshOverlayPalette(uint32_t type,uint32_t pointer,int frame,bool terrain
   bool ok=spritePalette(type,binding.file,true,0,sample.colors,terrain);sample.live=lastPaletteLive_;return ok;
  });
 }
-bool overlay(uint32_t type,uint32_t pointer,int frame,external::voxel::Image&out,bool terrain=false){std::vector<uint8_t>bytes;std::string file;bool disk=shapeBytes(type,pointer,bytes,file,!terrain);std::array<uint32_t,256>pal{};if(!spritePalette(type,file,true,0,pal,terrain))return false;
+bool overlay(uint32_t type,uint32_t pointer,int frame,external::voxel::Image&out,bool terrain=false){assets::SharedBytes bytes;std::string file;bool disk=shapeBytes(type,pointer,bytes,file,!terrain);std::array<uint32_t,256>pal{};if(!spritePalette(type,file,true,0,pal,terrain))return false;
  bool paletteLive=lastPaletteLive_,paletteChanged=false;uint64_t paletteRevision=1;
  if(!external::livepalette::refresh(pal,paletteLive,paletteRevision,paletteChanged,[&](external::livepalette::Sample&sample){bool valid=spritePalette(type,file,true,0,sample.colors,terrain);sample.live=lastPaletteLive_;return valid;}))return false;
  overlayPalettes_[{type,terrain}]={file,pal,paletteLive,paletteRevision};
@@ -300,20 +300,20 @@ bool overlay(uint32_t type,uint32_t pointer,int frame,external::voxel::Image&out
  // undo premultiplication afterwards also loses original palette precision.
  std::string why;bool ok=false;
  if(terrain){const bool animated=(word(type+0x2B3)&255)!=0,spawner=external::lighting::spawnsTiberium(read,type);
-  ok=disk?terrainsprite::decode(external::assets::Memory{std::move(bytes)},external::assets::Memory::Base,pal,frame,animated,spawner,out,&why):terrainsprite::decode(resourceRead,pointer,pal,frame,animated,spawner,out,&why);
- }else ok=disk?external::voxel::sprite(external::assets::Memory{std::move(bytes)},external::assets::Memory::Base,pal,out,frame,&why,255):external::voxel::sprite(resourceRead,pointer,pal,out,frame,&why,255);
+  ok=disk?terrainsprite::decode(external::assets::MemoryView{bytes.view()},external::assets::Memory::Base,pal,frame,animated,spawner,out,&why):terrainsprite::decode(resourceRead,pointer,pal,frame,animated,spawner,out,&why);
+ }else ok=disk?external::voxel::sprite(external::assets::MemoryView{bytes.view()},external::assets::Memory::Base,pal,out,frame,&why,255):external::voxel::sprite(resourceRead,pointer,pal,out,frame,&why,255);
  if(!ok)failure="overlay-frame/decode:"+file+" frame="+std::to_string(frame)+" "+why;
  if(ok&&!terrain)terrainsprite::overlayDepth(out,(word(type+0x2A9)&255)!=0,(word(type+0x2A8)&255)!=0,(word(type+0x2B3)&255)!=0,(word(type+0x2B5)&255)!=0);
  return ok;}
 bool sprite(uint32_t type,uint32_t pointer,const std::array<uint32_t,256>&pal,int frame,external::voxel::Image&out){
- std::vector<uint8_t> bytes;std::string filename;if(!shapeBytes(type,pointer,bytes,filename))return false;
- if(external::assets::shp(std::move(bytes),frame,pal,out))return true;failure="sprite-load/decode:"+filename+" frame="+std::to_string(frame);return false;
+ assets::SharedBytes bytes;std::string filename;if(!shapeBytes(type,pointer,bytes,filename))return false;
+ if(external::assets::shp(bytes.view(),frame,pal,out))return true;failure="sprite-load/decode:"+filename+" frame="+std::to_string(frame);return false;
 }
 // A saved bib/custom rubble is a distinct resource. Its fallback must not
 // silently substitute the building body when the live SHP is demand-loaded.
 int resourceFrames(uint32_t type,uint32_t pointer,bool overlay=false){
  uint8_t header[8]{};if(resourceRead(pointer,header,8)){if(voxel::u16(header)==65535){uint32_t loaded=0;resourceRead(pointer+12,&loaded,4);if(!resourceRead(loaded,header,8))std::memset(header,0,8);}if(voxel::u16(header)==0&&voxel::u16(header+6)>0)return voxel::u16(header+6);}
- std::vector<uint8_t>bytes;std::string file;if(!shapeBytes(type,pointer,bytes,file,overlay)||bytes.size()<8||voxel::u16(bytes.data())!=0)return 0;return voxel::u16(bytes.data()+6);
+ assets::SharedBytes bytes;std::string file;if(!shapeBytes(type,pointer,bytes,file,overlay)||bytes.size()<8||voxel::u16(bytes.data())!=0)return 0;return voxel::u16(bytes.data()+6);
 }
 bool overlayDepthShape(voxel::Image&image,unsigned slope,bool legacy){
  if(!slope)return true;if(slope>4)return false;std::vector<uint8_t>bytes;
@@ -333,9 +333,9 @@ bool overlayDepthShape(voxel::Image&image,unsigned slope,bool legacy){
 }
 bool resourceSprite(uint32_t type,uint32_t pointer,const std::array<uint32_t,256>&pal,int frame,voxel::Image&out,bool namedOnly=false,bool overlay=false){
  if(voxel::sprite(resourceRead,pointer,pal,out,frame,nullptr,255))return true;
- auto name=assets::shapeName(resourceRead,pointer);std::vector<uint8_t>bytes;
- if(!name.empty()&&files.load(name,bytes)&&assets::shp(std::move(bytes),frame,pal,out))return true;
- if(namedOnly)return false;std::string filename;if(!shapeBytes(type,pointer,bytes,filename,overlay))return false;return assets::shp(std::move(bytes),frame,pal,out);
+ auto name=assets::shapeName(resourceRead,pointer);assets::SharedBytes bytes;
+ if(!name.empty()&&files.load(name,bytes)&&assets::shp(bytes.view(),frame,pal,out))return true;
+ if(namedOnly)return false;std::string filename;if(!shapeBytes(type,pointer,bytes,filename,overlay))return false;return assets::shp(bytes.view(),frame,pal,out);
 }
 bool tile(uint32_t type,unsigned sub,const std::array<uint32_t,256>&pal,external::voxel::Image&out){
  const uint32_t resource=word(type+0xA4);const SharedTileKey key{process_,match_,type,resource,sub,files.revision(),pal};
@@ -347,8 +347,8 @@ bool tile(uint32_t type,unsigned sub,const std::array<uint32_t,256>&pal,external
   // not discard every hot terrain palette/subtile binding in all view workers.
   sharedTiles_.put(key,std::make_shared<const external::voxel::Image>(out));
  }return true;};
- std::vector<uint8_t> bytes;auto filename=text(type+0x2F5,14);std::string reason;
- if(!filename.empty()&&files.load(filename,bytes)&&external::assets::tmp(std::move(bytes),sub,pal,out,&reason))return retain();
+ assets::SharedBytes bytes;auto filename=text(type+0x2F5,14);std::string reason;
+ if(!filename.empty()&&files.load(filename,bytes)&&external::assets::tmp(bytes.view(),sub,pal,out,&reason))return retain();
  if(external::terrain::tile(resourceRead,resource,sub,pal,out,&reason)){failure.clear();return retain();}
  failure="tile-not-found:"+filename+" memory="+reason;return false;
 }
@@ -360,33 +360,33 @@ bool shroud(bool fog,int frame,external::voxel::Image&out){
  uint32_t loaded=word(fog?0x89E760:0x89E794);
  if(external::shroudassets::loaded(resourceRead,loaded,frame,out))return true;
  if(fog&&external::shroudassets::loaded(resourceRead,word(0x89E790),frame,out))return true;
- std::vector<uint8_t> bytes;
- if(files.load(fog?"FOG.SHP":"SHROUD.SHP",bytes)&&external::shroudassets::archived(std::move(bytes),frame,out))return true;
+ assets::SharedBytes bytes;
+ if(files.load(fog?"FOG.SHP":"SHROUD.SHP",bytes)&&external::shroudassets::archived(bytes.view(),frame,out))return true;
  failure=fog?"fog-shape-unavailable":"shroud-shape-unavailable";return false;
 }
 bool actor(uint32_t p,uint32_t type,uint32_t id,double angle,external::voxel::Image&out){
  if(word(p+0x10)!=id)return false;uint32_t owner=word(p+0x21C);std::array<uint32_t,256> pal{};
 
- auto stem=text(type+0x1F8,25);if(stem.empty())stem=text(type+0x24,24);std::vector<uint8_t> v,h;external::voxel::Model model;
+ auto stem=text(type+0x1F8,25);if(stem.empty())stem=text(type+0x24,24);assets::SharedBytes v,h;external::voxel::Model model;
  double sx=1,sy=1;read(type+0x360,&sx,8);read(type+0x368,&sy,8);if(!std::isfinite(sx)||sx<=0||sx>8)sx=1;if(!std::isfinite(sy)||sy<=0||sy>8)sy=1;
- if(!stem.empty()&&files.load(stem+".VXL",v)&&files.load(stem+".HVA",h)&&external::assets::vxl(v,h,model,0,float(sx),float(sy))){
+ if(!stem.empty()&&files.load(stem+".VXL",v)&&files.load(stem+".HVA",h)&&external::assets::vxl(v.view(),h.view(),model,0,float(sx),float(sy))){
   int offset=int32_t(word(type+0x720));if(offset<-4096||offset>4096)offset=0;
-  for(auto part:{"TUR","BARL"})if(files.load(stem+part+".VXL",v)&&files.load(stem+part+".HVA",h))external::assets::vxl(v,h,model,float(offset)*12/256,float(sx),float(sy));
+  for(auto part:{"TUR","BARL"})if(files.load(stem+part+".VXL",v)&&files.load(stem+part+".HVA",h))external::assets::vxl(v.view(),h.view(),model,float(offset)*12/256,float(sx),float(sy));
   return spritePalette(type,"",false,owner,pal)&&external::voxel::render(model,angle,pal,out)&&word(p+0x10)==id;
  }external::GameView game(read);int heading=int(std::lround(angle*32/(2*external::visual::Pi)))&31;
- std::vector<uint8_t> shape;std::string file;if(!shapeBytes(type,word(type+0xA4),shape,file)||!spritePalette(type,file,false,owner,pal))return false;
- return external::assets::shp(std::move(shape),external::visual::previewFrame(game,type,game.kind(p),heading),pal,out)&&word(p+0x10)==id;
+ assets::SharedBytes shape;std::string file;if(!shapeBytes(type,word(type+0xA4),shape,file)||!spritePalette(type,file,false,owner,pal))return false;
+ return external::assets::shp(shape.view(),external::visual::previewFrame(game,type,game.kind(p),heading),pal,out)&&word(p+0x10)==id;
 }
 // Observation assets are retained separately from rendered headings: turning a
 // unit must not reopen/redecode its VXL/HVA files every overlay frame.
-struct BuildingPart {uint32_t pointer=0;std::vector<uint8_t> shape;std::string filename;};
+struct BuildingPart {uint32_t pointer=0;assets::SharedBytes shape;std::string filename;};
 using DebrisModelKey=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t,int,uint64_t>;
 inline static std::mutex debrisModelMutex_;inline static std::map<DebrisModelKey,std::weak_ptr<const voxel::Model>>debrisModels_;
 struct ActorArt {
  mutable bool sourceKnown=false;mutable nativeimages::Signature sourceSignature;mutable size_t capturedBytes=0;
- external::voxel::Model model;std::shared_ptr<const voxel::Model>sharedGeometry;const voxel::Model&geometry()const{return sharedGeometry?*sharedGeometry:model;}std::vector<uint8_t> shape;std::array<uint32_t,256> colors{};
- // A fresh nonce is assigned only after successful immutable model capture.
- // Copies/moves preserve it; recapture/replacement always creates a new owner.
+ external::voxel::Model model;std::shared_ptr<const voxel::Model>sharedGeometry;const voxel::Model&geometry()const{return sharedGeometry?*sharedGeometry:model;}assets::SharedBytes shape;std::array<uint32_t,256> colors{};
+ // Disk models share their immutable geometry owner; unverified live
+ // captures use a fresh nonce. Copies/moves preserve either identity.
  gpuvoxel::PacketCache::Geometry geometryIdentity;
  std::string filename;
  uint32_t object=0,id=0,owner=0,parent=0,parentId=0;bool paletteLive=false;uint64_t paletteRevision=1;std::string paletteFilename;
@@ -395,6 +395,10 @@ struct ActorArt {
  std::array<BuildingPart,external::buildings::PartCount> buildingParts;
  struct Gun {std::shared_ptr<const voxel::Model>geometry;gpuvoxel::PacketCache::Geometry identity;int frames=1;};std::array<Gun,2>guns;int gunX=0,gunY=0,gunZ=0;float gunOffset=0;bool hasGuns()const{return bool(guns[0].geometry)||bool(guns[1].geometry);}
 };
+static void bindGeometryIdentity(ActorArt&a){
+ if(a.sharedGeometry)a.geometryIdentity=std::shared_ptr<const uint8_t>(a.sharedGeometry,reinterpret_cast<const uint8_t*>(a.sharedGeometry.get()));
+ else a.geometryIdentity=std::make_shared<const uint8_t>(0);
+}
 static bool liveVoxel(const ActorArt&a){return a.voxel||a.hasGuns();}
  bool gpuVoxel(const ActorArt&art,double angle,double turret,double pitch,bool projectile,int scale,const voxelposture::State*posture,bool shadow,voxel::Image&out,int bodyFrame=0,int turretFrame=0,double gunPitch=0,std::array<float,2>recoil={}){
   if(!shadow)gpuVplSnapshot();
@@ -462,7 +466,7 @@ bool captureAnimation(uint32_t p,uint32_t type,uint32_t id,uint32_t parent,uint3
 bool debrisPalette(uint32_t owner,std::array<uint32_t,256>&out){lastPaletteLive_=false;if(owner>=0x10000){int index=int(word(owner+0x16054)),count=int(word(0xB054E0));uint32_t items=word(0xB054D4),scheme=index>=0&&index<count&&count<=512?word(items+index*4):0;uint8_t raw[768]{};if(scheme>=0x10000&&read(scheme+4,raw,sizeof raw)){for(int i=0;i<256;++i)out[i]=0xFF000000u|(uint32_t(raw[i*3])<<16)|(uint32_t(raw[i*3+1])<<8)|raw[i*3+2];out[0]=0;lastPaletteLive_=true;return true;}}return convertPalette(word(0x87F6BC),out)||paletteFile("UNITSNO.PAL",out);}
 bool captureVoxelAnimation(uint32_t p,uint32_t type,uint32_t id,ActorArt&out){voxelanims::State state;if(!voxelanims::capture(read,p,state)||state.id!=id||state.type!=type)return false;ActorArt next;next.object=p;next.type=type;next.id=id;next.owner=state.owner;next.kind=voxelanims::Kind;next.voxel=true;next.shadow=true;
  DebrisModelKey key{process_,match_,type,word(type+0xB0),state.section,files.revision()};{std::lock_guard<std::mutex>lock(debrisModelMutex_);auto found=debrisModels_.find(key);if(found!=debrisModels_.end())next.sharedGeometry=found->second.lock();}
- if(!next.sharedGeometry){voxel::Model model;bool loaded=voxel::captureRaw(resourceRead,word(type+0xB0),model);if(!loaded){std::vector<uint8_t>v;auto stem=imageName(type);loaded=!stem.empty()&&files.load(stem+".VXL",v)&&assets::rawVxl(v,model);}if(!loaded)return false;model.faces.erase(std::remove_if(model.faces.begin(),model.faces.end(),[&](const auto&f){return f.section!=state.section;}),model.faces.end());if(model.faces.empty())return false;next.sharedGeometry=std::make_shared<const voxel::Model>(std::move(model));std::lock_guard<std::mutex>lock(debrisModelMutex_);if(debrisModels_.size()>=4096)for(auto i=debrisModels_.begin();i!=debrisModels_.end();)if(i->second.expired())i=debrisModels_.erase(i);else ++i;if(debrisModels_.size()>=4096)debrisModels_.erase(debrisModels_.begin());debrisModels_[key]=next.sharedGeometry;}
+ if(!next.sharedGeometry){voxel::Model model;bool loaded=voxel::captureRaw(resourceRead,word(type+0xB0),model);if(!loaded){assets::SharedBytes v;auto stem=imageName(type);loaded=!stem.empty()&&files.load(stem+".VXL",v)&&assets::rawVxl(v.view(),model);}if(!loaded)return false;model.faces.erase(std::remove_if(model.faces.begin(),model.faces.end(),[&](const auto&f){return f.section!=state.section;}),model.faces.end());if(model.faces.empty())return false;next.sharedGeometry=std::make_shared<const voxel::Model>(std::move(model));std::lock_guard<std::mutex>lock(debrisModelMutex_);if(debrisModels_.size()>=4096)for(auto i=debrisModels_.begin();i!=debrisModels_.end();)if(i->second.expired())i=debrisModels_.erase(i);else ++i;if(debrisModels_.size()>=4096)debrisModels_.erase(debrisModels_.begin());debrisModels_[key]=next.sharedGeometry;}
  if(!debrisPalette(state.owner,next.colors))return false;next.paletteLive=lastPaletteLive_;next.geometryIdentity=std::make_shared<const uint8_t>(0);out=std::move(next);return true;}
 
 bool effectAlpha(uint32_t pointer,voxel::Image&out){std::array<uint32_t,256>colors{};for(unsigned i=0;i<256;++i)colors[i]=0xFF000000u|(i<<16)|(i<<8)|i;return voxel::sprite(resourceRead,pointer,colors,out,0,nullptr,255);}
@@ -505,7 +509,7 @@ bool captureProjectile(uint32_t p,uint32_t type,uint32_t id,ActorArt&out){
  next.object=p;next.id=id;next.owner=state.owner;next.paletteLive=lastPaletteLive_;
  if(state.voxel){
   bool loaded=external::voxel::capturePart(resourceRead,word(type+0xB0),word(type+0xB4),next.model);
-  if(!loaded){std::vector<uint8_t>v,h;auto stem=imageName(type);loaded=!stem.empty()&&files.load(stem+".VXL",v)&&files.load(stem+".HVA",h)&&external::assets::vxl(v,h,next.model);}
+  if(!loaded){assets::SharedBytes v,h;auto stem=imageName(type);if(!stem.empty()&&files.load(stem+".VXL",v)&&files.load(stem+".HVA",h))next.sharedGeometry=assets::sharedVxl(v,h);loaded=bool(next.sharedGeometry);}
   if(!loaded){failure="projectile-voxel";return false;}
  }else{
   bool loaded=shapeBytes(type,next.pointer,next.shape,next.filename);if(!loaded)next.filename=external::assets::shapeName(resourceRead,next.pointer);
@@ -513,7 +517,7 @@ bool captureProjectile(uint32_t p,uint32_t type,uint32_t id,ActorArt&out){
  }
  external::projectiles::State after;if(!external::projectiles::capture(read,p,after)||after.type!=state.type||after.id!=state.id||after.converter!=state.converter||after.palette!=state.palette){failure="projectile-changed";return false;}
  bool paletteChanged=false;if(!refreshActorPalette(next,paletteChanged))return false;
- if(next.voxel)next.geometryIdentity=std::make_shared<const uint8_t>(0);
+ if(next.voxel)bindGeometryIdentity(next);
  failure.clear();out=std::move(next);return true;
 }
 bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const external::visual::Pose*expected=nullptr,int displayKind=-1,uint32_t displayOwner=0,bool previewOnly=false){
@@ -560,18 +564,26 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
  // A known-empty part is legal; an unreadable slot or nonempty resource is
  // not. Never retain a body-only model after a transient component failure.
  enum class PartCapture {Absent,Ready,Unavailable};
+ std::vector<std::shared_ptr<const voxel::Model>> parts;
+ bool allDisk=true;
+ const auto appendLive=[&](voxel::Model model,int tag){
+  allDisk=false;
+  for(auto&f:model.faces){f.turret=tag!=0;f.part=uint8_t(tag);}
+  parts.push_back(std::make_shared<const voxel::Model>(std::move(model)));
+ };
  auto part=[&](const std::string&suffix,uint32_t at,bool turret){
-  external::voxel::Model model;std::vector<uint8_t> v,h;
+  const int tag=turret?(suffix=="BARL"?2:1):0;
+  assets::SharedBytes v,h;
   const bool diskVoxel=!stem.empty()&&files.load(stem+suffix+".VXL",v);
-  bool ok=diskVoxel&&files.load(stem+suffix+".HVA",h)&&external::assets::vxl(v,h,model,0,float(sx),float(sy));
-  if(!ok){uint32_t vxl=0,hva=0;
-   if(!(turret?readPart(at,vxl):read(at,&vxl,4)))return PartCapture::Unavailable;
-   if(!vxl&&!diskVoxel)return PartCapture::Absent;
-   if(!(turret?readPart(at+4,hva):read(at+4,&hva,4)))return PartCapture::Unavailable;
-   ok=external::voxel::capturePart(resourceRead,vxl,hva,model,0,float(sx),float(sy));
+  if(diskVoxel&&files.load(stem+suffix+".HVA",h)){
+   if(auto model=assets::sharedVxl(v,h,float(sx),float(sy),tag)){parts.push_back(std::move(model));return PartCapture::Ready;}
   }
-  if(!ok)return PartCapture::Unavailable;
-  for(auto&f:model.faces){f.turret=turret;f.part=turret?(suffix=="BARL"?2:1):0;}next.model.faces.insert(next.model.faces.end(),model.faces.begin(),model.faces.end());return PartCapture::Ready;
+  uint32_t vxl=0,hva=0;
+  if(!(turret?readPart(at,vxl):read(at,&vxl,4)))return PartCapture::Unavailable;
+  if(!vxl&&!diskVoxel)return PartCapture::Absent;
+  if(!(turret?readPart(at+4,hva):read(at+4,&hva,4)))return PartCapture::Unavailable;
+  voxel::Model model;if(!voxel::capturePart(resourceRead,vxl,hva,model,0,float(sx),float(sy)))return PartCapture::Unavailable;
+  appendLive(std::move(model),tag);return PartCapture::Ready;
  };
  const auto body=next.kind==3?PartCapture::Absent:part("",type+0xB0,false);
  if(body==PartCapture::Unavailable){failure="actor-voxel-body";return false;}
@@ -589,7 +601,7 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
     if(!vxl)continue;
     if(!readPart(at+4,hva)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
     external::voxel::Model component;if(!external::voxel::capturePart(resourceRead,vxl,hva,component,0,float(sx),float(sy))){failure="actor-extra-voxel-resource";if(!previewOnly)return false;next.previewPartial=true;continue;}
-    for(auto&f:component.faces){f.turret=true;f.part=at<type+0x158?1:2;}next.model.faces.insert(next.model.faces.end(),component.faces.begin(),component.faces.end());
+    appendLive(std::move(component),at<type+0x158?1:2);
    }
   }else{
    const auto turret=part("TUR",type+0xB8,true);
@@ -597,6 +609,8 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
    const auto barrel=part("BARL",type+0xC0,true);
    if(turret==PartCapture::Unavailable||barrel==PartCapture::Unavailable){failure="actor-voxel-component";if(!previewOnly)return false;next.previewPartial=true;}
   }
+  if(allDisk&&!next.previewPartial){next.sharedGeometry=assets::sharedComposition(parts);if(!next.sharedGeometry)return false;}
+  else for(const auto&model:parts)next.model.faces.insert(next.model.faces.end(),model->faces.begin(),model->faces.end());
  }else{
   bool buildup=next.kind==3&&(expected?expected->variant==-2:external::buildings::buildup(game,p));
   next.pointer=word(type+(buildup?0xE00:0xA4));std::string filename;bool loaded=false;
@@ -626,7 +640,7 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
    }
   }
  }
- if(word(p+0x10)!=id||word(p+0x21C)!=actualOwner||game.type(p,actualKind)!=actualType)return false;bool paletteChanged=false;if(!refreshActorPalette(next,paletteChanged))return false;if(next.voxel)next.geometryIdentity=std::make_shared<const uint8_t>(0);
+ if(word(p+0x10)!=id||word(p+0x21C)!=actualOwner||game.type(p,actualKind)!=actualType)return false;bool paletteChanged=false;if(!refreshActorPalette(next,paletteChanged))return false;if(next.voxel)bindGeometryIdentity(next);
  // Do not let a failed actor transaction turn an unavailable mask into a
  // revision-wide absence, including failures after the resource was decoded.
  if(commitBuildingMask){buildingMask=next.depthMask;buildingMaskBiased=next.depthMaskBiased;maskRevision=nextMaskRevision;}
@@ -742,11 +756,11 @@ bool renderActor(const ActorArt&art,const external::visual::Pose&pose,external::
   return true;
  }
  if(pose.frame<0){failure="sprite-sequence";return false;}
- auto decode=[&](const std::vector<uint8_t>&shape,uint32_t pointer,int frame,external::voxel::Image&image,std::string&why){
+ auto decode=[&](const assets::SharedBytes&shape,uint32_t pointer,int frame,external::voxel::Image&image,std::string&why){
   auto bytes=[&](uint32_t at,void*p,size_t n){if(at<external::assets::Memory::Base||uint64_t(at-external::assets::Memory::Base)+n>shape.size())return false;memcpy(p,shape.data()+at-external::assets::Memory::Base,n);return true;};
   return !shape.empty()?external::voxel::sprite(bytes,external::assets::Memory::Base,art.colors,image,frame,&why,255):external::voxel::sprite(resourceRead,pointer,art.colors,image,frame,&why,255);
  };
- auto frames=[&](const std::vector<uint8_t>&shape,uint32_t pointer){uint8_t head[8]{};if(!shape.empty()){if(shape.size()<8)return 0;memcpy(head,shape.data(),8);}
+ auto frames=[&](const assets::SharedBytes&shape,uint32_t pointer){uint8_t head[8]{};if(!shape.empty()){if(shape.size()<8)return 0;memcpy(head,shape.data(),8);}
   else{if(pointer<0x10000||!resourceRead(pointer,head,8))return 0;if(external::voxel::u16(head)==65535){uint32_t loaded=0;if(!resourceRead(pointer+12,&loaded,4))return 0;pointer=loaded;if(pointer<0x10000||!resourceRead(pointer,head,8))return 0;}}
   return external::voxel::u16(head)==0?int(external::voxel::u16(head+6)):0;};
  const auto*shape=&art.shape;uint32_t pointer=art.pointer;std::string filename=art.filename;int frame=pose.frame;float bias=-float(art.zAdjust);
@@ -765,7 +779,7 @@ bool renderActor(const ActorArt&art,const external::visual::Pose&pose,external::
  }
  out.y+=art.drawY;out.objectPalette=true;out.flat=art.flat;out.writeDepth=art.kind==3;out.depthBias=bias;out.nativeDepth.enabled=true;out.nativeDepth.gradient=art.flat?nativesurface::Gradient::Flat:nativesurface::Gradient::Vertical;out.nativeDepth.adjust=-int(bias);
  if(art.kind==3&&!out.flat&&art.depthMask)external::camera::buildingDepth(out,*art.depthMask,art.fw,art.fh,art.moveX,art.moveY,art.depthMaskBiased);
- auto shadow=[&](const std::vector<uint8_t>&bytes,uint32_t at,int displayed,external::voxel::Image&image,bool write,float shadowBias){int n=frames(bytes,at);if(!art.shadow||n<2||displayed<0||displayed>=n/2)return;external::voxel::Image part;
+ auto shadow=[&](const assets::SharedBytes&bytes,uint32_t at,int displayed,external::voxel::Image&image,bool write,float shadowBias){int n=frames(bytes,at);if(!art.shadow||n<2||displayed<0||displayed>=n/2)return;external::voxel::Image part;
   if(decode(bytes,at,displayed+n/2,part,why)){part.y+=art.drawY;part.shadow=true;part.flat=true;part.writeDepth=write;part.nativeDepth.enabled=true;part.nativeDepth.gradient=nativesurface::Gradient::Flat;part.nativeDepth.adjust=-int(shadowBias);image.shadowsAfter=art.kind==3||write;part.depthBias=shadowBias;image.attachments.push_back(std::move(part));}};
  // DrawObject's shadow branch recomputes its ground plane independently of
  // NormalZAdjust and the -20/-40 production-body adjustment (706469/70653E).

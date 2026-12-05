@@ -977,7 +977,18 @@ static void draw(){
    log(L"Game ShowCursor detected; conditional HideCursor reapplied: +"+std::to_wstring(rehide-lastRehideSeen)+L", total="+std::to_wstring(rehide)+L", ref="+std::to_wstring(shared->observedRef));
    lastRehideSeen=rehide;
   }
-  if(shared->state==-1){LONG err=shared->error;const bool initialRetry=!hideConfirmed&&(err==1||err==2);const DWORD delay=initialRetry?deferHideRetry(GetTickCount(),pid):0;if(nativeGameRefresh&&!initialRetry)autoPaused=true;stop();status(err==8?L"原生 Tooltip 恢复失败，已回退原鼠标指针以保留原生提示。":L"HideCursor 未执行，错误码 "+std::to_wstring(err)+L"；没有强制绕过校验。"+(delay?L" 初始化重试退避 "+std::to_wstring(delay)+L" ms":L""));return;}if(shared->state==1&&!hideConfirmed){hideConfirmed=true;resetHideRetry();log(L"Hide bridge running on game GUI thread; frame sampled="+std::to_wstring(shared->sampledFrame));}if(hideConfirmed&&shared->state==0&&shared->command==0&&!nativeMenuHold&&!shared->menuSuspend){stop();status(L"HideCursor 已恢复或看门狗超时，已停止外部显示。");return;}}
+  if(shared->state==-1){
+   const LONG err=shared->error;
+   const bool initialRetry=!hideConfirmed&&(err==1||err==2);
+   const DWORD delay=initialRetry?deferHideRetry(GetTickCount(),pid):0;
+   // Pause native presentation when the paired Hide itself fails.
+   if(nativeGameRefresh&&!initialRetry)autoPaused=true;
+   stop();
+   status(L"HideCursor 未执行，错误码 "+std::to_wstring(err)+L"；没有强制绕过校验。"+(delay?L" 初始化重试退避 "+std::to_wstring(delay)+L" ms":L""));
+   return;
+  }
+  if(shared->state==1&&!hideConfirmed){hideConfirmed=true;resetHideRetry();log(L"Hide bridge running on game GUI thread; frame sampled="+std::to_wstring(shared->sampledFrame));}
+  if(hideConfirmed&&shared->state==0&&shared->command==0&&!nativeMenuHold&&!shared->menuSuspend){stop();status(L"HideCursor 已恢复或看门狗超时，已停止外部显示。");return;}}
  if(!live()){stop();status(L"游戏已退出。透明版可点击恢复 SHA。");return;}
  HWND fg=GetForegroundWindow();DWORD fp=0;GetWindowThreadProcessId(fg,&fp);foregroundTransition(fg,fp);
  bool compatibleForeground=(fp==pid)||platformHostMatches(fg,fp);
@@ -1484,7 +1495,7 @@ static void relayout(HWND w){
  RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
  uiLayoutBusy=false;
 }
-static void viewport(HWND w,int sx,int sy){
+static void scrollViewport(HWND w,int sx,int sy){
  if(!uiReady||uiLayoutBusy)return;
  RECT r{};GetClientRect(w,&r);
  auto v=uidpi::scroll(sx,sy,r.right-r.left,r.bottom-r.top,uiContentW,uiContentH,uiDpi);
@@ -1506,7 +1517,7 @@ static void applyControlDpi(HWND w,UINT next){
  scrollX=uidpi::rescale(scrollX,previous,next);
  scrollY=uidpi::rescale(scrollY,previous,next);
  uiDpi=next;
- if(uiReady){setUiFont();viewport(w,scrollX,scrollY);relayout(w);}
+ if(uiReady){setUiFont();scrollViewport(w,scrollX,scrollY);relayout(w);}
 }
 static void error(const std::exception& e,bool interactive=true){std::wstring s=widen(e.what());status(L"错误："+s);if(interactive)cursorDialog(s.c_str(),L"高刷鼠标 v" RA2_RELEASE_VERSION_W,MB_OK|MB_ICONWARNING);}
 static int numeric(HWND w,int min,int max){wchar_t b[32];GetWindowTextW(w,b,32);wchar_t* end;long n=wcstol(b,&end,10);if(end==b||*end||n<min||n>max)fail("Invalid numeric setting; check the range in README");return (int)n;}
@@ -1570,7 +1581,7 @@ static void resizePrimaryPanel(HWND w){
  }
  scrollX=scrollY=0;
  if(!(GetWindowLongPtrW(w,GWL_STYLE)&WS_CHILD)&&!GetPropW(w,L"RA2.Suite.Managed"))SetWindowPos(w,NULL,0,0,nw,nh,SWP_NOZORDER|SWP_NOMOVE|SWP_NOACTIVATE);
- viewport(w,0,0);relayout(w);
+ scrollViewport(w,0,0);relayout(w);
 }
 static void toggleAdvanced(HWND w){
  advancedOpen=!advancedOpen;
@@ -1881,9 +1892,9 @@ static LRESULT CALLBACK wndproc(HWND w,UINT m,WPARAM a,LPARAM b){
      SelectObject(dc,saved);DeleteObject(separator);}
    EndPaint(w,&ps);return 0;}
 case WM_GETMINMAXINFO:{auto p=(MINMAXINFO*)b;p->ptMinTrackSize={uidpi::scale(advancedOpen?510:376,uiDpi),uidpi::scale(240,uiDpi)};return 0;}
- case WM_SIZE:viewport(w,scrollX,scrollY);relayout(w);return 0;
- case WM_MOUSEWHEEL:{int amount=pagewheel::delta(w,a,uidpi::scale(60,uiDpi));if(amount)viewport(w,scrollX,scrollY-amount);return 0;}
- case WM_VSCROLL:case WM_HSCROLL:{int bar=m==WM_VSCROLL?SB_VERT:SB_HORZ;SCROLLINFO si={sizeof(si),SIF_ALL};GetScrollInfo(w,bar,&si);int n=si.nPos;switch(LOWORD(a)){case SB_LINEUP:n-=uidpi::scale(28,uiDpi);break;case SB_LINEDOWN:n+=uidpi::scale(28,uiDpi);break;case SB_PAGEUP:n-=si.nPage;break;case SB_PAGEDOWN:n+=si.nPage;break;case SB_THUMBTRACK:case SB_THUMBPOSITION:n=si.nTrackPos;break;case SB_TOP:n=0;break;case SB_BOTTOM:n=si.nMax;break;}viewport(w,bar==SB_HORZ?n:scrollX,bar==SB_VERT?n:scrollY);return 0;}
+ case WM_SIZE:scrollViewport(w,scrollX,scrollY);relayout(w);return 0;
+ case WM_MOUSEWHEEL:{int amount=pagewheel::delta(w,a,uidpi::scale(60,uiDpi));if(amount)scrollViewport(w,scrollX,scrollY-amount);return 0;}
+ case WM_VSCROLL:case WM_HSCROLL:{int bar=m==WM_VSCROLL?SB_VERT:SB_HORZ;SCROLLINFO si={sizeof(si),SIF_ALL};GetScrollInfo(w,bar,&si);int n=si.nPos;switch(LOWORD(a)){case SB_LINEUP:n-=uidpi::scale(28,uiDpi);break;case SB_LINEDOWN:n+=uidpi::scale(28,uiDpi);break;case SB_PAGEUP:n-=si.nPage;break;case SB_PAGEDOWN:n+=si.nPage;break;case SB_THUMBTRACK:case SB_THUMBPOSITION:n=si.nTrackPos;break;case SB_TOP:n=0;break;case SB_BOTTOM:n=si.nMax;break;}scrollViewport(w,bar==SB_HORZ?n:scrollX,bar==SB_VERT?n:scrollY);return 0;}
  case WM_TIMER:if(a==152){KillTimer(w,152);if(uiReady)applyTargetRate();return 0;}if(a==150){KillTimer(w,150);if(uiReady&&!applyingSettings){applyingSettings=true;applyScale();applyingSettings=false;}return 0;}break;
  case WM_COMMAND:if(!uiReady)return 0;
 #ifdef RA2_UNIFIED
@@ -1924,7 +1935,7 @@ case WM_GETMINMAXINFO:{auto p=(MINMAXINFO*)b;p->ptMinTrackSize={uidpi::scale(adv
   const RECT* r=reinterpret_cast<const RECT*>(b);
   if(r&&!(GetWindowLongPtrW(w,GWL_STYLE)&WS_CHILD)&&!GetPropW(w,L"RA2.Suite.Managed"))SetWindowPos(w,NULL,r->left,r->top,r->right-r->left,r->bottom-r->top,
                    SWP_NOZORDER|SWP_NOACTIVATE);
-  viewport(w,scrollX,scrollY);relayout(w);return 0;
+  scrollViewport(w,scrollX,scrollY);relayout(w);return 0;
  }
  case WM_DISPLAYCHANGE:case WM_SETTINGCHANGE:{
   displaySettingsDirty=true;
@@ -2109,7 +2120,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
  uiDpi=windowDpi(mainw);
  setUiFont();
  relayout(mainw);
- viewport(mainw,0,0);
+ scrollViewport(mainw,0,0);
  try{chooseStyle();}catch(const std::exception& e){log(widen(e.what()));}
  updatePrimaryAction();
  log(L"Shift+5 用于快速操作；不会拦截鼠标输入。");

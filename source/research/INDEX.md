@@ -8,6 +8,7 @@
 
 | 主题 | 新笔记 | 关键词 |
 | --- | --- | --- |
+| 海豚声波的冷却窗口 | [Sonic 扩张、衰减与自动穿刺](2026-12-04-dolphin-sonic-timing.md) | Dolphin Sonic Wave Type0 21 logic frames CDTimer FireError native Cell |
 | 飞机原生松键与空闲磁电索敌 | [PlanMgr 激活字节、原生提交与空闲任务](2026-12-02-air-waypoint-release.md) | PlanningMode KEYUP AC4CF4 PlanCommit Sleep magnetron enrollment |
 | pre.19 预定、装车与躲弹恢复 | [单机候选样本、独立装车回执与工厂确认](2026-11-22-pre19-command-recovery.md) | AutoBoard Staged Dodge Resources Produce confirmed factory FIFO |
 | pre.18 功能采样清单与原生操作边界 | [控制、自动化、预定、显示与原生执行](2026-11-22-sampling-feature-inventory.md) | worker catalogue gesture targets source FIFO switch UI native execution |

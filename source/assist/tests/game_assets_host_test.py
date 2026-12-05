@@ -32,6 +32,7 @@ body=r'''
 #include <fstream>
 #include "source/external_reader/source/game_archive.h"
 static std::map<std::string,std::vector<uint8_t>> disk;
+static std::map<std::string,DWORD> fileStamp;
 static int fileReads=0,rawReads=0;
 static std::vector<uint8_t> memory(0x1000000);
 static DWORD clockValue=1000,pid=1;static bool imagePathAvailable=true;static uint32_t commandMatch(){return 1;}
@@ -48,7 +49,7 @@ static external::ReadSession externalReader;
 struct OpenFile {const std::vector<uint8_t>*data;size_t pos;};
 static std::string filename(const wchar_t*p){std::wstring w=p;auto i=w.find_last_of(L"\\/");w=w.substr(i+1);return external::assets::name(std::string(w.begin(),w.end()));}
 DWORD GetTickCount(){return clockValue;}uint64_t GetTickCount64(){return clockValue;}
-bool GetFileAttributesExW(const wchar_t*p,unsigned,WIN32_FILE_ATTRIBUTE_DATA*out){auto i=disk.find(filename(p));if(i==disk.end())return false;*out={};out->nFileSizeLow=i->second.size();return true;}
+bool GetFileAttributesExW(const wchar_t*p,unsigned,WIN32_FILE_ATTRIBUTE_DATA*out){auto i=disk.find(filename(p));if(i==disk.end())return false;*out={};out->nFileSizeLow=i->second.size();auto stamp=fileStamp.find(i->first);if(stamp!=fileStamp.end())out->ftLastWriteTime.dwLowDateTime=stamp->second;return true;}
 HANDLE CreateFileW(const wchar_t*p,unsigned,unsigned,void*,unsigned,unsigned,void*){auto i=disk.find(filename(p));return i==disk.end()?INVALID_HANDLE_VALUE:new OpenFile{&i->second,0};}
 bool SetFilePointerEx(HANDLE h,LARGE_INTEGER n,LARGE_INTEGER*,unsigned){if(n.QuadPart<0)return false;static_cast<OpenFile*>(h)->pos=n.QuadPart;return true;}
 bool ReadFile(HANDLE h,void*out,DWORD n,DWORD*got,void*){++fileReads;auto&f=*static_cast<OpenFile*>(h);if(f.pos+n>f.data->size()){*got=0;return false;}memcpy(out,f.data->data()+f.pos,n);f.pos+=n;*got=n;return true;}
@@ -302,6 +303,21 @@ int main(int argc,char**argv){
  // Successful archived bytes remain resident; repeated frames do no file reads.
  std::vector<uint8_t> bytes;assert(gameassets::files.load("CUSTOMTEM.PAL",bytes));int reads=fileReads;
  for(int i=0;i<50;++i)assert(gameassets::files.load("CUSTOMTEM.PAL",bytes));assert(fileReads==reads);
+ // Separate renderer contexts must reuse the same already loaded archive bytes.
+ {gameassets::Context second(externalReader);second.identity(pid,commandMatch());const int before=fileReads;
+  std::vector<uint8_t> shared;assert(second.files.load("CUSTOMTEM.PAL",shared)&&shared==bytes&&fileReads==before);
+  auto a=gameassets::files.pin("CUSTOMTEM.PAL"),b=second.files.pin("CUSTOMTEM.PAL");assert(a&&a==b&&fileReads==before);
+  // A stable loose override has one shared owner; same-size modifications
+  // produce a new owner, and deletion returns to the original MIX member.
+  const std::string name="CUSTOMTEM.PAL";
+  disk[name]={1,2,3};fileStamp[name]=10;
+  auto loose=gameassets::files.pin(name);assert(loose&&loose!=a&&(*loose)[0]==1);
+  const int afterLoose=fileReads;assert(second.files.pin(name)==loose&&fileReads==afterLoose);
+  disk[name][0]=9;fileStamp[name]=11;
+  auto revised=second.files.pin(name);assert(revised&&revised!=loose&&(*revised)[0]==9&&(*loose)[0]==1);
+  assert(gameassets::files.pin(name)==revised);
+  disk.erase(name);fileStamp.erase(name);assert(gameassets::files.pin(name)==a);
+ }
  // Separate make art, native stage and selling reverse order.
  memcpy(memory.data()+buildingType+0xE5C,"CAOILDMK",9);memory[buildingType+0x237]=1;word(memory,buildingType+0xF04,0);word(memory,buildingType+0xF08,12);word(memory,buildingType+0xA0,100);word(memory,building+0x534,0);word(memory,building+0xF8,3);word(memory,building+0xAC,18);
  disk["CTOILDMK.SHP"]=shp;assert(gameassets::captureActor(building,buildingType,501,art)&&art.filename=="CTOILDMK.SHP");
@@ -340,7 +356,9 @@ int main(int argc,char**argv){
  // Native DrawObject draws each shadow after its color, even for a door which
  // does not write depth. Offset the roof shadow beyond the body to exercise a
  // foreground depth edge, rather than merely checking stored metadata.
- auto shadowArt=factoryArt;shadowArt.shadow=true;half(shadowArt.buildingParts[external::buildings::RoofDeploy].shape,8+(fp.frame+16)*24,2);
+ auto shadowArt=factoryArt;shadowArt.shadow=true;
+ auto&shadowShape=shadowArt.buildingParts[external::buildings::RoofDeploy].shape;
+ auto modified=shadowShape.view();half(modified,8+(fp.frame+16)*24,2);shadowShape=std::move(modified);
  assert(gameassets::renderActor(shadowArt,fp,image)&&image.attachments.size()==4&&image.shadowsAfter);assert(image.attachments[0].shadow&&image.attachments[0].depthBias==2);
  for(size_t i=1;i<image.attachments.size();++i){const auto&part=image.attachments[i];assert(part.attachments.size()==1&&part.attachments[0].shadow&&part.attachments[0].depthBias==2&&part.shadowsAfter);assert(part.attachments[0].writeDepth==part.writeDepth);}
  assert(composite.reset(24,12));composite.color[3*24+4]=0xffe0c080;composite.depth[3*24+4]=25;composite.blit(image,3,3,1,1,30,{},2);assert(composite.color[3*24+3]==image.pixels[0]&&composite.color[3*24+4]==0xffe0c080);
@@ -541,7 +559,7 @@ int main(int argc,char**argv){
   external::cameraassets::Context<external::ReadSession>::ActorArt body;
   previewReader.missingField=actorType+0xB8;previewReader.complete=true;
   assert(previewAssets.capturePreviewActor(actor,actorType,901,body)&&body.voxel&&body.previewPartial&&previewReader.complete);
-  assert(body.model.faces.size()==6);
+  assert(body.geometry().faces.size()==6);
   assert(!previewAssets.captureActor(actor,actorType,901,body)&&!previewReader.complete);
   previewReader.missingField=actorType+0xB0;previewReader.complete=true;
   assert(!previewAssets.capturePreviewActor(actor,actorType,901,body)&&!previewReader.complete);
@@ -549,7 +567,7 @@ int main(int argc,char**argv){
   assert(previewAssets.capturePreviewActor(actor,actorType,901,body)&&!body.previewPartial&&previewReader.complete);
  }
  for(auto velocity:std::vector<std::array<double,3>>{{1,0,0},{1,2,3},{-2,1,-3}}){memcpy(memory.data()+shot+0xE8,velocity.data(),24);assert(external::projectiles::capture(gameassets::context.read,shot,projectile));
-  assert(gameassets::captureProjectile(shot,shotType,9001,art)&&art.voxel&&art.model.faces.size()==6&&!art.shadow);
+  assert(gameassets::captureProjectile(shot,shotType,9001,art)&&art.voxel&&art.geometry().faces.size()==6&&!art.shadow);
   auto nativeLight=external::voxel::nativeVoxelLight(external::visual::radians(projectile.pose.body),external::visual::radians(projectile.pose.turret));
   unsigned expected=external::voxel::nativeProjectilePage(external::voxel::Normals4[0],nativeLight)+40;
   assert(gameassets::renderActor(art,projectile.pose,image)&&!image.indices.empty()&&image.depth.size()==image.pixels.size());

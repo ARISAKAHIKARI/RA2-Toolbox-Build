@@ -9,7 +9,9 @@ def block(text,marker):
  return text[start:end]
 old='' if a.current_only else subprocess.check_output(['git','show','c46aa4be4c0b562ca163a6df6f510459a4872ca6:source/assist/source/native_orders_bridge.h'],cwd=root).decode();rows=[]
 for name,text,expected in ([('current',source.read_text(),0)] if a.current_only else [('current',source.read_text(),0),('pre7',old,1)]):
- code='\n'.join(block(bridge.read_text(),x) for x in ['static bool live(','static int kind(','static bool own('])+'\n'
+ bridge_text=bridge.read_text()
+ life=block(bridge_text,'enum class ObjectLife')+';\n'+block(bridge_text,'static ObjectLife readObjectLife(') if 'enum class ObjectLife' in bridge_text else ''
+ code=life+'\n'+'\n'.join(block(bridge_text,x) for x in ['static bool live(','static int kind(','static bool own('])+'\n'
  if 'static bool unloadPassengerEligible(' in text:code+=block(text,'static bool unloadPassengerEligible(')+'\n'
  if 'static int unloadPassengerKnowledge(' in text:code+=block(text,'static int unloadPassengerKnowledge(')+'\n'
  code+=text[text.index('struct UnloadRosterEntry {'):text.index('static bool unloadCarrierEligible(')]

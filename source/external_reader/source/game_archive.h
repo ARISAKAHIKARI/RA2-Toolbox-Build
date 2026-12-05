@@ -7,12 +7,107 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <list>
+#include <mutex>
+#include <memory>
 #include "mix_crypto.h"
 namespace external { namespace assets {
+// Host-only shared archive bytes. Identity includes the installation and
+// actual archive-index fingerprint; neither a game frame nor a pointer is
+// a resource identity. Pins remain immutable across cache eviction.
+class ArchiveByteBank {
+public:
+ using Key=std::tuple<std::wstring,uint64_t,std::string>;
+ using Bytes=std::shared_ptr<const std::vector<uint8_t>>;
+private:
+ struct Entry{Bytes bytes;std::list<Key>::iterator used;};
+ std::mutex mutex_;
+ std::map<Key,Entry> entries_;
+ std::map<Key,std::weak_ptr<std::mutex>> flights_;
+ unsigned flightSweep_=0;
+ std::list<Key> lru_;
+ size_t bytes_=0,budget_;
+ void touch(std::map<Key,Entry>::iterator i){lru_.splice(lru_.end(),lru_,i->second.used);}
+public:
+ explicit ArchiveByteBank(size_t budget=256u*1024u*1024u):budget_(budget){}
+ // Serialize only the first load of this exact asset, never different
+ // resource identities or the entire render bank. No disk IO under mutex_.
+ template<class Load>Bytes load(const Key&key,Load read){
+  if(auto hit=get(key))return hit;
+  std::shared_ptr<std::mutex> flight;
+  {
+   std::lock_guard<std::mutex>lock(mutex_);
+   if(++flightSweep_%256==0)for(auto i=flights_.begin();i!=flights_.end();)
+    if(i->second.expired())i=flights_.erase(i);else ++i;
+   auto&weak=flights_[key];flight=weak.lock();
+   if(!flight){flight=std::make_shared<std::mutex>();weak=flight;}
+  }
+  std::lock_guard<std::mutex> lane(*flight);
+  if(auto hit=get(key))return hit;
+  auto data=std::make_shared<std::vector<uint8_t>>();
+  if(!read(*data))return {};
+  return put(key,std::move(data));
+ }
+ Bytes get(const Key&key){
+  std::lock_guard<std::mutex>lock(mutex_);auto i=entries_.find(key);
+  if(i==entries_.end())return {};touch(i);return i->second.bytes;
+ }
+ Bytes put(const Key&key,Bytes data){
+  if(!data)return {};
+  std::lock_guard<std::mutex>lock(mutex_);
+  auto i=entries_.find(key);if(i!=entries_.end()){touch(i);return i->second.bytes;}
+  if(data->size()>budget_||data->empty())return data;
+  // Also bound entries independently of byte sizes.
+  while(!lru_.empty()&&(data->size()>budget_-bytes_||entries_.size()>=32768)){
+   auto old=entries_.find(lru_.front());bytes_-=old->second.bytes->size();
+   entries_.erase(old);lru_.pop_front();
+  }
+  lru_.push_back(key);entries_.emplace(key,Entry{data,std::prev(lru_.end())});bytes_+=data->size();return data;
+ }
+};
+inline ArchiveByteBank& archiveBytes(){static ArchiveByteBank bank;return bank;}
+// A retained source owns a read-only pin rather than a private byte vector.
+// Clearing or replacing a pin never modifies bytes held by another reader.
+class SharedBytes {
+ ArchiveByteBank::Bytes bytes_;
+public:
+ SharedBytes()=default;
+ explicit SharedBytes(ArchiveByteBank::Bytes bytes):bytes_(std::move(bytes)){}
+ SharedBytes&operator=(std::vector<uint8_t> bytes){
+  bytes_=bytes.empty()?ArchiveByteBank::Bytes{}:std::make_shared<const std::vector<uint8_t>>(std::move(bytes));return *this;
+ }
+ const ArchiveByteBank::Bytes&pin()const{return bytes_;}
+ const std::vector<uint8_t>&view()const{static const std::vector<uint8_t>empty;return bytes_?*bytes_:empty;}
+ const uint8_t*data()const{return view().data();}
+ size_t size()const{return view().size();}
+ bool empty()const{return view().empty();}
+ void clear(){bytes_.reset();}
+};
 inline std::string name(std::string s){for(auto&c:s)if(c>='a'&&c<='z')c-=32;return s;}
 inline bool safe(const std::string&s){return !s.empty()&&s.size()<128&&s.find_first_of("/\\:")==std::string::npos&&s!="."&&s!="..";}
 // MIX node names may include the game's installation path. Use only the
 // basename as an archive identity; disk access remains confined to game root.
+// Read immutable resource names in page-bounded blocks. Fall back to exact
+// bytes only if a resource terminator lies next to inaccessible storage.
+// Never use this helper to supplement an incomplete dynamic world snapshot.
+template<class Read>bool resourceName(Read read,uint32_t address,size_t limit,std::string&out){
+ out.clear();if(address<0x10000||!limit||limit>1024)return false;
+ for(size_t done=0;done<limit;){
+  if(uint64_t(address)+done>=0x80000000ull)return false;
+  const auto at=address+uint32_t(done);
+  const auto count=std::min({size_t(64),limit-done,size_t(4096-(at&4095u))});
+  char bytes[64]{};
+  if(read(at,bytes,count)){
+   const auto*end=static_cast<const char*>(std::memchr(bytes,0,count));
+   if(end){out.append(bytes,size_t(end-bytes));return true;}
+   out.append(bytes,count);done+=count;
+  }else{
+   char c=0;if(!read(at,&c,1))return false;
+   if(!c)return true;out.push_back(c);++done;
+  }
+ }
+ return false;
+}
 inline std::string archiveName(std::string s){auto p=s.find_last_of("/\\");if(p!=std::string::npos)s.erase(0,p+1);return safe(s)?name(s):std::string{};}
 inline std::vector<std::string> standardArchives(){
  std::vector<std::string> out={"RA2MD.MIX","RA2.MIX","LANGMD.MIX","LANGUAGE.MIX","CACHEMD.MIX","CACHE.MIX","LOCALMD.MIX","LOCAL.MIX","CONQMD.MIX","CONQUER.MIX","GENERICMD.MIX","GENERIC.MIX","CAMEOMD.MIX","CAMEO.MIX","ISOGENMD.MIX","ISOGEN.MIX"};
@@ -32,7 +127,7 @@ template<class Read>std::vector<LiveIndex> indices(Read read){
  auto get=[&](uint32_t p){uint32_t n=0;read(p,&n,4);return n;};std::vector<LiveIndex> out;std::set<uint32_t> seen;
  uint32_t p=get(0xABEFD8+8);for(int n=0;n<512&&p>=0x10000&&seen.insert(p).second;++n){
   uint32_t next=get(p+4),filename=get(p+12),count=get(p+20),entries=get(p+32);if(!next)break;
-  char text[1024]{};bool ok=false;for(int k=0;k<1023&&filename>=0x10000;++k){if(!read(filename+k,text+k,1))break;if(!text[k]){ok=true;break;}}
+  std::string text;const bool ok=resourceName(read,filename,1023,text);
   auto nm=ok?archiveName(text):std::string{};if(!nm.empty()&&count&&count<=65535&&entries>=0x10000){LiveIndex index;index.name=nm;index.entries.resize(count);if(read(entries,index.entries.data(),count*sizeof(Entry))&&get(p+32)==entries&&get(p+20)==count)out.push_back(std::move(index));}p=next;
  }return out;
 }

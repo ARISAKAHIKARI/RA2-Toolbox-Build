@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "feature_availability.h"
 namespace unitmodes {
 // Same bounded selection contract on both peers. The full membership is
 // checked, not a hash or the selected type/count alone.
@@ -27,6 +28,12 @@ inline bool magnetronAllowed(int mode,bool infinite,bool drop){return mode==Norm
 inline int gatedMagnetron(int mode,bool infinite,bool drop){return mode==Mixed?Mixed:magnetronAllowed(mode,infinite,drop)?mode:Normal;}
 inline bool specialAllowed(int mode,bool enabled){return mode==0||(mode==1&&enabled);}
 inline int gatedSpecial(int mode,bool enabled,bool defaultEnabled=false){return !enabled?0:mode==Mixed?int(defaultEnabled):mode==1?1:0;}
+// Separate mode namespace: ASW remains binary; magnetron meanings unchanged.
+enum DolphinMode : int32_t { DolphinNormal=0,DolphinAuto=1,DolphinAhead=2 };
+inline bool dolphinAllowed(int mode,bool enabled){
+ return mode==DolphinNormal||(enabled&&((mode==DolphinAuto&&featureavailability::DolphinPierce)||(mode==DolphinAhead&&featureavailability::DolphinForward)));
+}
+inline int gatedDolphin(int mode,bool enabled){return dolphinAllowed(mode,enabled)?mode:DolphinNormal;}
 enum Stance : int32_t { AttackStance=0,GuardStance=1,AreaGuardStance=2,HarmlessStance=3 };
 inline bool validStance(int stance){return stance>=AttackStance&&stance<=HarmlessStance;}
 inline bool stanceAllowed(int stance,bool attack){return validStance(stance)&&(stance!=AttackStance||attack);}

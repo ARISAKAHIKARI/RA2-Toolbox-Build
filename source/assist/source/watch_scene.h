@@ -43,15 +43,16 @@ public:
   const auto empty=[&]{for(auto&v:views)v={};sourceTick=now;return true;};
   bool wanted=false;for(const auto&t:tracks)wanted|=bool(t);
   if(!wanted&&(!danger||autoSuppressed)){automatic={};automaticSource_.reset();return empty();}
-  auto fresh=[this](uint32_t p,void*out,size_t n){return external::radar::liveRead(reader_,p,out,n);};
+  auto fresh=[this](uint32_t p,void*out,size_t n){return reader_.read(p,out,n);};
   const auto recent=[&](const external::radar::Frame&frame){
    return external::radar::recentMarkers(frame,external::radar::publicationContext(fresh),now+uint32_t(clock()-started));
   };
   const auto recoverScene=[&]()->std::shared_ptr<const external::radar::Frame>{
    const auto source=external::radar::sourceFrame(reader_);
    auto bank=external::radar::sceneBank().get(process,epoch,revealMap,now,true,source);
-   return bank&&external::radar::recoverableScene(*bank,external::radar::publicationContext(fresh),
-    now+uint32_t(clock()-started),sourceFrame_,profile_.revealUnits,profile_.particles,profile_.lasers,source)?bank:nullptr;
+   return bank&&bank->sourceFrame&&bank->frame>=sourceFrame_&&bank->revealOptions==profile_.revealUnits&&
+    (!source||bank->sourceFrame->key.sameWorld(source->key))&&
+    external::radar::supportsEffects(*bank,profile_.particles,profile_.lasers)?bank:nullptr;
   };
   external::radar::FrameScope worldScope(reader_,epoch);
   std::shared_ptr<const external::radar::Frame> bank;
@@ -79,9 +80,9 @@ public:
    if(!bank)bank=recoverScene();
   }
   if(!bank)return failed(Timings::SceneUnavailable);
-  if(!recent(*bank))return failed(Timings::SceneStale);
   external::radar::FrameScope sceneScope(reader_,epoch,bank->sourceFrame);
   if(!sceneScope)return failed(Timings::FrameUnavailable);
+  if(!recent(*bank))return failed(Timings::SceneStale);
   sharedSource=true;
   if(reveal_!=revealMap||bank->frame<sourceFrame_){motion_.reset();preparer_.reset();sourceFrame_=-1;for(auto&s:scenes_)s.reset();for(auto&v:views)v.scene.reset();}reveal_=revealMap;
   sourceFrame_=bank->frame;

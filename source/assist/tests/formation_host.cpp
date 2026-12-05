@@ -85,6 +85,15 @@ int main(){
  assert(engine.visuals.size()==1&&engine.visuals.front().image==bodyOnly);
  backend.failCapture=false;backend.partialCapture=false;clockValue+=2000;step();
  assert(engine.visuals.size()==1&&!engine.models.begin()->second.art.previewPartial&&engine.visuals.front().image!=bodyOnly);
+ // Formation presentation consumes Runtime's immutable render identity.
+ // Once captured, Host need not reread the actor's identity or owner on
+ // every drag update. Missing facts produce a marker, not a guessed model.
+ engine.reset();engine.requirePublishedFacts=true;v.count=1;v.units[0].renderFacts=1;
+ v.units[0].renderOwner=0x100000;v.units[0].renderVariant=-1;
+ const int beforeOwnerReads=ownerReads;
+ memory.erase(v.units[0].pointer+0x10);
+ step();assert(engine.visuals.size()==1&&ownerReads==beforeOwnerReads);
+ v.units[0].renderFacts=0;step();assert(engine.visuals.empty()&&engine.missing==1);
  // A published frame owns its images even after the renderer drops every cache.
  engine.reset();assert(engine.models.empty()&&published->pixels[0]==0xff804008);
  std::cout<<"PASS formation materials, cached headings, incomplete pose fallback, current slots, image ownership and live lighting\n";

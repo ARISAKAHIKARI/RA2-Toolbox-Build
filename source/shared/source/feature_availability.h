@@ -10,7 +10,9 @@ inline constexpr bool AutoCS=false,InfantryForcedEntry=false;
 inline constexpr bool VariantSelection=true;
 // Candidate geometry and panel state exist; do not enable until the native
 // pre-fire and wave-lifetime contract is implemented and verified.
-inline constexpr bool DolphinPierce=false;
+inline constexpr bool DolphinPierce=true; // Explicit per-unit experimental native event mode
+// Explicit opt-in stationary forward cell attack; independent of target piercing.
+inline constexpr bool DolphinForward=true;
 inline constexpr int refreshMode(int requested){return SceneRefresh&&requested>=0&&requested<=3?requested:0;}
 inline constexpr int zoomPercent(int requested){return ViewZoom?requested:100;}
 }

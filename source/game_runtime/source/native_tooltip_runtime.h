@@ -81,7 +81,8 @@ static wchar_t* __fastcall entry(void*self,void*,unsigned id){
  runtimeunwind::run([&]{result=reinterpret_cast<wchar_t*>(uintptr_t(GuardedBuildTimeTooltip(id,unsigned(uintptr_t(text)))));},[&]{fp.restore();});
  return result;
 }
-static bool maintain(bool allowInstall){
+static buildtimetooltip::State maintain(bool allowInstall){
+ using buildtimetooltip::State;
  const bool cursorWanted=CursorTooltipNeeded(),wanted=buildTimeWanted||cursorWanted;
  const uint32_t target=uint32_t(uintptr_t(&entry));
  // A per-slot policy change retires through the old ownership journal before
@@ -101,7 +102,6 @@ static bool maintain(bool allowInstall){
   layoutInstalled=gameentry::inspect(LayoutSlot).active!=0;layoutPending=layoutInstalled;
  }
  policySeen=true;if(!textPending)textRequired=nextText;if(!layoutPending)layoutRequired=nextLayout;
- if(textPending||layoutPending){CursorTooltipStatus(cursorWanted?-1:0);return false;}
  if(wanted&&!installed&&allowInstall&&compatible()){
   const bool ok=gameentry::patch(gameentry::Client::Assist,Slot,(const uint8_t*)&Original,(const uint8_t*)&target,4);
   // The writer records actual bytes even if flush/protection restoration
@@ -110,7 +110,7 @@ static bool maintain(bool allowInstall){
  }else if(!wanted&&installed){
   if(gameentry::patch(gameentry::Client::Assist,Slot,(const uint8_t*)&target,(const uint8_t*)&Original,4))installed=false;
   else installed=gameentry::inspect(Slot).active;
- }else if(wanted&&installed&&allowInstall){
+ }else if(wanted&&installed&&allowInstall&&!textPending){
   // The journal is still ours, but a platform may have put the stock
   // vtable pointer back. Reapply ONLY if the slot equals the exact original,
   // the same journal remains unconflicted, and the native ABI still matches.
@@ -128,7 +128,7 @@ static bool maintain(bool allowInstall){
  }else if(!cursorWanted&&layoutInstalled){
   if(gameentry::patch(gameentry::Client::Assist,LayoutSlot,(const uint8_t*)&layoutTarget,(const uint8_t*)&LayoutOriginal,4))layoutInstalled=false;
   else layoutInstalled=gameentry::inspect(LayoutSlot).active;
- }else if(cursorWanted&&layoutInstalled&&allowInstall){
+ }else if(cursorWanted&&layoutInstalled&&allowInstall&&!layoutPending){
   uint32_t current=0;SIZE_T readBytes=0;const auto journal=gameentry::inspect(LayoutSlot);
   if(journal.active&&!journal.conflict&&journal.length==4&&
      ReadProcessMemory(GetCurrentProcess(),(const void*)LayoutSlot,&current,4,&readBytes)&&
@@ -140,23 +140,24 @@ static bool maintain(bool allowInstall){
  // never overwritten). An unavailable repair is visible to the controller.
  uint32_t textActual=0,layoutActual=0;SIZE_T got=0;
  const auto textJournal=gameentry::inspect(Slot);
- const bool textReady=installed&&textJournal.active&&!textJournal.conflict&&textJournal.length==4&&
-  ReadProcessMemory(GetCurrentProcess(),(const void*)Slot,&textActual,4,&got)&&got==4&&textActual==target;
+ const bool textReady=!textPending&&installed&&textJournal.active&&!textJournal.conflict&&textJournal.length==4&&
+  ReadProcessMemory(GetCurrentProcess(),(const void*)Slot,&textActual,4,&got)&&got==4&&textActual==target&&compatible();
  const auto layoutJournal=gameentry::inspect(LayoutSlot);
- const bool layoutReady=layoutInstalled&&layoutJournal.active&&!layoutJournal.conflict&&layoutJournal.length==4&&
-  ReadProcessMemory(GetCurrentProcess(),(const void*)LayoutSlot,&layoutActual,4,&got)&&got==4&&layoutActual==layoutTarget;
- const bool ready=cursorWanted&&textReady&&layoutReady&&compatible()&&layoutCompatible();
- CursorTooltipStatus(cursorWanted?(ready?1:-1):0);
- // Return actual byte ownership, not a possibly stale bool from the journal.
- // Build-time text must never report success if another hook owns the slot.
- // A native hidden cursor requires both callbacks. Text readiness alone
- // is insufficient: OnToolTip can still reject the entire rectangle.
- return textReady&&compatible()&&(!cursorWanted||ready);
+ const bool layoutReady=!layoutPending&&layoutInstalled&&layoutJournal.active&&!layoutJournal.conflict&&layoutJournal.length==4&&
+  ReadProcessMemory(GetCurrentProcess(),(const void*)LayoutSlot,&layoutActual,4,&got)&&got==4&&layoutActual==layoutTarget&&layoutCompatible();
+ CursorTooltipStatus(cursorWanted?(textReady&&layoutReady?1:-1):0);
+ if(!textReady)return State::TextUnavailable;
+ // The text callback can still add the suffix while the layout is repaired.
+ // Report the layout separately because it can prevent the box from drawing.
+ return cursorWanted&&!layoutReady?State::LayoutUnavailable:State::Ready;
 }
 }
-extern "C" bool NativeTooltipBuildTime(bool wanted){
- nativetooltip::buildTimeWanted=wanted;const bool textReady=nativetooltip::maintain(wanted);
- return wanted?textReady:(!nativetooltip::installed||CursorTooltipNeeded());
+extern "C" buildtimetooltip::State NativeTooltipBuildTime(bool wanted){
+ using buildtimetooltip::State;
+ nativetooltip::buildTimeWanted=wanted;
+ const auto status=nativetooltip::maintain(wanted);
+ if(wanted)return status;
+ return !nativetooltip::installed||CursorTooltipNeeded()?State::Off:State::RestorePending;
 }
 extern "C" void NativeTooltipMaintain(bool allowInstall){
  gameentry::scoped(gameentry::Client::Assist,false,[&]{nativetooltip::maintain(allowInstall);});

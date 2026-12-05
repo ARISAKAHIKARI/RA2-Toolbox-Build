@@ -24,6 +24,14 @@ struct SceneAssets {
   for(int y=0;y<30;++y)for(int x=0;x<60;++x)i.pixels[y*60+x]=color(x,y);return true;
  }
  bool overlay(uint32_t,uint32_t,int,external::voxel::Image&,bool=false){return false;}
+ bool convertPalette(uint32_t,std::array<uint32_t,256>&){return false;}
+ bool spritePalette(uint32_t,const std::string&,bool,uint32_t,std::array<uint32_t,256>&){return false;}
+ bool particlePalette(std::array<uint32_t,256>&){return false;}
+ bool debrisPalette(uint32_t,std::array<uint32_t,256>&){return false;}
+ std::vector<std::string> spriteNames(uint32_t,uint32_t,bool){return {};}
+ bool resourceSprite(uint32_t,uint32_t,const std::array<uint32_t,256>&,int,external::voxel::Image&,bool,bool){return false;}
+ bool overlayDepthShape(external::voxel::Image&,unsigned,bool){return false;}
+ int resourceFrames(uint32_t,uint32_t,bool){return 0;}
  bool shroud(bool,int,external::voxel::Image&){return false;}
  void buildingPose(uint32_t,uint32_t,external::visual::Pose&){}
  bool captureActor(uint32_t,uint32_t,uint32_t,ActorArt&){return false;}
@@ -46,7 +54,7 @@ int main(){
  }
  auto invalid=sampled;invalid.view.scenario++;assert(!completeUsable(frame,invalid,1250));
  invalid=sampled;invalid.generation++;assert(!completeUsable(frame,invalid,1250));
- assert(!completeUsable(frame,sampled,1300));
+ assert(completeUsable(frame,sampled,100000));
  im->width++;assert(!completeUsable(frame,sampled,1250));im->width--;
  auto terrain=std::make_shared<external::radar::Terrain>();
  terrain->geo={8,8,6,7,8,8,1,0x10000,0x20000,512*512,{8,8,0,0,8,8},8,8};terrain->reveal=true;

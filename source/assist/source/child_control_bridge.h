@@ -175,7 +175,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
  childTasks.service(frame,[&](int index,Lease& lease){
   uint32_t type=0;
   Observation o=childObserveIdentity(house,lease.actor,type);
-  o.sessionAllowed=true;o.network=eventdelivery::isMultiplayer(snap.session);
+  o.sessionAllowed=true;
   const uint32_t p=o.identity.pointer;
   const bool slave=lease.actor.kind==Kind::Slave;
   uint32_t target=0;int mission=-1,queued=-1;
@@ -188,7 +188,8 @@ static void childControlTick(uint32_t house,int frame,bool ready){
        (!slave&&(!readLiveWorld(p+0x2FC,&ammo,4)||!readLiveWorld(type+0x684,&maximum,4))))o.available=false;
     else {
      o.hasAmmo=slave||maximum<0||ammo>0;
-     if(o.targetAvailable&&o.targetValid&&o.hasAmmo)o.pursuitCell=stablePursuitCell(lease.pursuitCell,childAttackPursuitCell(p,type,target),lease.lastSend,frame);
+     o.executingAttack=mission==1&&currentTarget==target&&target;
+     if(o.targetAvailable&&o.targetValid&&o.hasAmmo)o.pursuitCell=stablePursuitCell(lease.pursuitCell,childAttackPursuitCell(p,type,target),lease.pursuitCellAt,frame);
      if(!o.targetAvailable||!o.targetValid||!o.hasAmmo){ /* no delivery observation */ }
      else if(o.pursuitCell){
       const uint32_t cell=readMapCell(int(o.pursuitCell%1000),int(o.pursuitCell/1000));
@@ -199,7 +200,6 @@ static void childControlTick(uint32_t house,int frame,bool ready){
        o.pending=missionPending(mission,queued,2,dest==cell);
       }
      }else{
-      o.executingAttack=mission==1&&currentTarget==target&&target;
       o.matching=missionMatches(mission,queued,1,currentTarget==target&&target);
       o.pending=missionPending(mission,queued,1,currentTarget==target&&target);
      }
@@ -221,7 +221,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   const auto action=lease.observe(o,frame);
   if(action==Decision::Release){childTrace(lease,uint8_t(0x80u+uint8_t(lease.reason)),frame,mission,queued);childTasks.release(index);return false;}
   if(lease.pursuitCell!=previousPursuit)childTrace(lease,lease.pursuitCell?0x73:0x74,frame);
-  if(lease.matchedSinceSend&&!previouslyMatched)childTrace(lease,0x72,frame);
+  if(lease.matchedSinceSend&&!previouslyMatched)childTraceState(lease,0x72,frame,mission,queued);
   if(action!=Decision::Submit){
    const uint8_t state=!o.available?0x78:o.temporarilyInactive?0x79:lease.intent==Intent::Attack&&!o.hasAmmo?0x77:!o.targetAvailable?0x78:(o.matching||o.executingAttack)?0x72:o.pending?0x76:0x75;
    childTraceState(lease,state,frame,mission,queued);return false;
@@ -233,11 +233,11 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   if(nativeMission(house,lease.actor.id,attack?1:2,
       attack?lease.target:0,attack?0:destination,attack?0:11,0,0,
       taskarbiter::Owner::Generic,nullptr,-1,OrderAuthority::Local,false,false,true)){
-   const bool first=lease.sends==0;lease.submitted(frame);
+   const bool first=lease.sends==0;lease.submitted();
    if(first)childTrace(lease,0x71,frame,mission,queued);
    else childTraceState(lease,0x7c,frame,mission,queued);
    lease.diagnosticState=0x7c;
-   if(childVoicePending&&lease.sends==1){for(int n=0;n<childSelection.count;++n)if(childSelection.items[n].id==lease.actor.id){childVoicePending=false;inputFeedback(lease.actor.pointer,target,false);break;}}
+   if(childVoicePending&&lease.sends==1&&!lease.nativeClick){for(int n=0;n<childSelection.count;++n)if(childSelection.items[n].id==lease.actor.id){childVoicePending=false;inputFeedback(lease.actor.pointer,target,false);break;}}
   }else childTraceState(lease,0x7b,frame,mission,queued,snap.lastSubmitError!=priorError?unsigned(snap.lastSubmitError):0u);
   return true;
  });
@@ -514,14 +514,14 @@ static int childRegisterOrder(const childcontrol::Selection& actors,int frame,bo
   uint32_t type=0;const auto o=childObserveIdentity(lastHouse,actors.items[n],type);
   if(!childOrderEligible(o,type,attack))continue;
   const auto a=o.identity;
-  // The independent selection does not imply a native selected object.
-  // Only an actual native selection permits the optional native lead.
+  // Only a native-selected child can have received the original click.
+  // Recognize its executing mission immediately when it already matches.
   uint8_t nativeSelected=0;
   const bool selected=capturedNative||(nativeFollow&&readLiveWorld(a.pointer+0x83,&nativeSelected,1)&&nativeSelected!=0);
-  const int lead=nativeLeadFrames(nativeFollow,selected);
-  if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame,lead)){
+  const bool nativeClick=nativeFollow&&selected;
+  if(childTasks.begin(a,attack?Intent::Attack:Intent::Move,target,attack?pointerTarget:0,frame,nativeClick)){
    sh->pointer.sourceTokens[2+accepted++]=a.id;
-   for(auto&lease:childTasks.slots)if(lease.active()&&lease.actor.id==a.id){childTrace(lease,0x70,frame,-1,-1,unsigned(lead));break;}
+   for(auto&lease:childTasks.slots)if(lease.active()&&lease.actor.id==a.id){childTrace(lease,0x70,frame,-1,-1,unsigned(nativeClick));break;}
   }
  }
  if(!accepted)return -4;

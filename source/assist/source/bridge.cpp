@@ -602,7 +602,8 @@ static bool prepareWorldIndex(int frame){
 
 #include "../../shared/source/key_gesture.h"
 static keygesture::Tracker runtimeKeys;
-static void reset(bool retireHooks=true,bool preserveMissile=false){resetChildControl();retireWorldFrame();restorePrivateOut();minerDefenseReset();restoreTriggerInput();restoreSinglePlayerFPS();resetOwnGround();superweaponGrantReset();restoreMapVisibilityParameters();restoreControlParameters();restoreTechEnhanceParameters();restoreTechParameters();nativePlacementReset();if(retireHooks)nativePlacementCompletionReset();restorePauseView();resetMoOrders();resetDirectAir();resetDirectSell();resetBombBoard();if(retireHooks){restoreSidebarView();resetHookReadiness();restoreCrcMapShadow();restoreBuildTimeTooltip();restorePrivateOut();restoreNativeSellCursor();restoreNativeMegaGateway();restoreControlObjectOwner();restoreControlCommandOwner();restoreNetworkSender();restoreTechEnhancement();enhancementChangedCatalogue=false;stickyTick(true);restoreViewZoom();}stickyCount=0;runtimeKeys.clear();resetLoadCalculation();resetRuntimePlanner();nativeCatalogueProbe.reset();catalogueReady=false;catalogueHash=0;catalogueAt=0;catalogueDirty=true;resetFeatureTypes();resetPointerInput();if(sh&&sh->pointer.request!=sh->pointer.ack){sh->pointer.result=-7;sh->pointer.accepted=0;sh->pointer.rejected=sh->pointer.intent.count;MemoryBarrier();sh->pointer.ack=sh->pointer.request;}nativeMegaQueueCallDepth=nativeObjectQueueCallDepth=0;snap.lastSubmitError=0;missionObserver.clear();actorFrameArbiter.clear();actorLeaseArbiter.clear();snap.megaQueueStatus=0;snap.megaQueueAccepted=snap.megaQueueRejected=0;snap.objectQueueStatus=0;snap.objectQueueAccepted=snap.objectQueueRejected=0;
+static void resetReservationQueue();
+static void reset(bool retireHooks=true,bool preserveMissile=false){resetReservationQueue();resetChildControl();retireWorldFrame();restorePrivateOut();minerDefenseReset();restoreTriggerInput();restoreSinglePlayerFPS();resetOwnGround();superweaponGrantReset();restoreMapVisibilityParameters();restoreControlParameters();restoreTechEnhanceParameters();restoreTechParameters();nativePlacementReset();if(retireHooks)nativePlacementCompletionReset();restorePauseView();resetMoOrders();resetDirectAir();resetDirectSell();resetBombBoard();if(retireHooks){restoreSidebarView();resetHookReadiness();restoreCrcMapShadow();restoreBuildTimeTooltip();restorePrivateOut();restoreNativeSellCursor();restoreNativeMegaGateway();restoreControlObjectOwner();restoreControlCommandOwner();restoreNetworkSender();restoreTechEnhancement();enhancementChangedCatalogue=false;stickyTick(true);restoreViewZoom();}stickyCount=0;runtimeKeys.clear();resetLoadCalculation();resetRuntimePlanner();nativeCatalogueProbe.reset();catalogueReady=false;catalogueHash=0;catalogueAt=0;catalogueDirty=true;resetFeatureTypes();resetPointerInput();if(sh&&sh->pointer.request!=sh->pointer.ack){sh->pointer.result=-7;sh->pointer.accepted=0;sh->pointer.rejected=sh->pointer.intent.count;MemoryBarrier();sh->pointer.ack=sh->pointer.request;}nativeMegaQueueCallDepth=nativeObjectQueueCallDepth=0;snap.lastSubmitError=0;missionObserver.clear();actorFrameArbiter.clear();actorLeaseArbiter.clear();snap.megaQueueStatus=0;snap.megaQueueAccepted=snap.megaQueueRejected=0;snap.objectQueueStatus=0;snap.objectQueueAccepted=snap.objectQueueRejected=0;
  snap.queueSent=snap.queueFull=snap.queueTimingFailure=snap.planDeferred=snap.queuedEvents=snap.observedEvents=snap.commandRejected=snap.receiptCancelled=snap.receiptExpired=snap.receiptDropped=0;snap.receiptWrite=snap.receiptCount=0;if(retireHooks)restoreClickHooks();resetCooperativeState();resetFormation();if(!preserveMissile)resetMissileControl();resetBurstControl();resetDodgeControl();if(retireHooks&&sh)sh->clickHookStatus=0;clearOreOrders();if(retireHooks)restorePlacement();nativeRosterDirectory.invalidate();indexedFrame=indexedCount=-1;globalVehicleScan.reset();outgoingFrame=-1;clearNativeOrders(retireHooks);snap.labels=snap.selected=snap.transports=snap.used=snap.capacity=snap.swCount=0;snap.unloadIssued=0;if(retireHooks){snap.nativeHookStatus=0;snap.techOpen=0;restoreTech();restoreCSHook();}clearFlashes();resetProduction();if(retireHooks)snap.inputPatchMask=0;resetRepairBatch();manualRepairPending=manualRepairNeedsInput=false;selectionReceipt.clear();for(auto&v:lastIdle)v=0;productionBaseline=false;snap.typeCount=0;snap.threatCount=snap.crateCount=crateCount=0;cratesOn=false;autoWas=false;snap.autoRepair=0;snap.repairTotal=0;if(retireHooks){snap.techVisible=snap.techUnavailable=0;snap.techError=techDataPending()?-44:0;}snap.crateHookStatus=snap.crateResultCount=0;snap.crateResultSerial=0;sceneResultSerial=0;if(retireHooks)snap.csHookStatus=0;snap.csConverted=0;loadLedger.clear();snap.loadUnits=snap.loadVehicles=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;if(retireHooks)memset(techAllowed,0,sizeof techAllowed);pendingRepairs.clear();}
 static void mapName(wchar_t*out,DWORD p){mappingName(out,p);}
 static HANDLE controllerProcess;static DWORD controllerPID,controllerCheckAt;
@@ -706,7 +707,24 @@ static void publishDebugEntries(DWORD now){
  InterlockedIncrement(&sh->debugSnapshotSeq);
  debugentries::snapshot(sh->debugSnapshot,now);MemoryBarrier();InterlockedIncrement(&sh->debugSnapshotSeq);
 }
+static void publishReservationNative(DWORD now){
+ const bool wanted=sh&&(sh->flags&ReserveConstruction)&&snap.status==1&&match&&lastHouse&&!fault;
+ const auto&previous=sh->reserveNative;
+ if(!wanted){
+  if(previous.match){InterlockedIncrement(&sh->reserveNativeSeq);sh->reserveNative={};MemoryBarrier();InterlockedIncrement(&sh->reserveNativeSeq);}
+  return;
+ }
+ // UI tabs can change even while the simulation frame is paused. Observe
+ // independently of display demand, at most once per 32ms in the same world.
+ static uint32_t attemptedAt=0,attemptedMatch=0,attemptedHouse=0;
+ if(attemptedMatch==match&&attemptedHouse==lastHouse&&uint32_t(now-attemptedAt)<32)return;
+ attemptedAt=now;attemptedMatch=match;attemptedHouse=lastHouse;
+ construction::NativeObservation next{};
+ if(!construction::observeNativeSidebar(readLiveWorld,match,lastHouse,now,next))return;
+ InterlockedIncrement(&sh->reserveNativeSeq);sh->reserveNative=next;MemoryBarrier();InterlockedIncrement(&sh->reserveNativeSeq);
+}
 static void publishSnapshot(DWORD now){
+ publishReservationNative(now);
  const auto unitPanelState=captureUnitPanelState(now);
  sh->missileManualOverflow=missileManualOverflowed()?1u:0u;
  publishDebugEntries(now);
@@ -793,8 +811,8 @@ static bool simulationReady(bool allowNewerFrame=false,bool allowDisplayHidden=f
  }).visible();
 }
 #include "sell_single_bridge.h"
-static bool enqueue(Event&e,const intent::EventOrder& order,OrderAuthority authority,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr){
- if(!simulationReady()||get<bool>(0xA8BC60+25)){++snap.commandRejected;return false;}
+static bool enqueue(Event&e,const intent::EventOrder& order,OrderAuthority authority,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr,bool hiddenReservation=false){
+ if(!simulationReady(false,hiddenReservation)||get<bool>(0xA8BC60+25)){++snap.commandRejected;return false;}
  if(!validateMoSubmission(order,false)||!validateBombBoardSubmission(order,false)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
  if(!validateNativePlacement(order,placement)||!nativePlacementPacket(e,order)){
   snap.lastSubmitError=43;++snap.commandRejected;return false;
@@ -814,7 +832,7 @@ static bool enqueue(Event&e,const intent::EventOrder& order,OrderAuthority autho
  if(!gameSendTiming(timing)){snap.lastSubmitError=9;++snap.queueTimingFailure;return false;}
  // The native timer is an external call boundary. Recheck identity/frame before
  // copying the packet; never route a constructed event into a changed session.
- if(!simulationReady()||get<bool>(0xA8BC60+25)){++snap.commandRejected;return false;}
+ if(!simulationReady(false,hiddenReservation)||get<bool>(0xA8BC60+25)){++snap.commandRejected;return false;}
  if(!validateMoSubmission(order)||!validateBombBoardSubmission(order)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
  if(!validateNativePlacement(order,placement)||!nativePlacementPacket(e,order)){
   snap.lastSubmitError=43;++snap.commandRejected;return false;
@@ -882,11 +900,11 @@ static bool enqueue(Event&e,const intent::EventOrder& order,OrderAuthority autho
  if(authority==OrderAuthority::PlayerTest&&sh->controlCommandOwner)++sh->controlCommandOwnerAccepted;
  snap.lastSubmitError=0;--outgoingBudget;++snap.queueSent;++snap.queuedEvents;return true;
 }
-static entrygate::Snapshot currentEntryBoundary(){
+static entrygate::Snapshot currentEntryBoundary(bool hiddenReservation=false){
  const DWORD confirmedGameThread=DWORD(InterlockedCompareExchange(&messageGameThread,0,0));
  const int session=get<int>(0xA8B238);
  return entrygate::Snapshot{match,match,session,
-  simulationReady(),
+  simulationReady(false,hiddenReservation),
   get<bool>(0xA8BC60+25),
   confirmedGameThread&&GetCurrentThreadId()==confirmedGameThread&&gameentry::active(gameentry::Client::Assist),
   outgoingRoom()>0};
@@ -894,14 +912,17 @@ static entrygate::Snapshot currentEntryBoundary(){
 // ENTRY: the only ordinary EventClass construction-and-submit channel.
 // Caller / planner supplies a semantic intent, never a raw address or packet.
 // This does not replace the two separately verified high-level append backends.
-static bool submitConstructed(const intent::EventOrder& order,OrderAuthority authority=OrderAuthority::Local,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr){
+static bool submitConstructed(const intent::EventOrder& order,OrderAuthority authority=OrderAuthority::Local,const NativePlacementSubmission* placement=nullptr,bool* responded=nullptr,bool hiddenReservation=false){
+ // Only a Runtime-owned production reservation may bypass display visibility.
+ // All world, House, session, simulation, thread and room checks still apply.
+ if(hiddenReservation&&(authority!=OrderAuthority::Local||order.domain!=vanilla::Domain::Production||order.eventKind!=vanilla::EventType::Produce||!sh||!(sh->flags&ReserveConstruction)))return false;
  // Check the order and live identities before the constructor. Capacity
  // has already been checked by the dispatcher and must be proved again
  // only at the final queue write after the native timing callback.
  if(!validateMoSubmission(order,false)||!validateBombBoardSubmission(order,false)||!validateDirectAirSubmission(order)){snap.lastSubmitError=7;++snap.commandRejected;return false;}
  if(!authorizePlayerOrder(order,authority)){++snap.commandRejected;return false;}
  if(!validateNativePlacement(order,placement)){snap.lastSubmitError=43;++snap.commandRejected;return false;}
- const entrygate::Snapshot boundary=currentEntryBoundary();
+ const entrygate::Snapshot boundary=currentEntryBoundary(hiddenReservation);
  const auto gate=entrygate::admit(boundary);
  if(gate!=entrygate::Outcome::Pass){
   snap.lastSubmitError=gate==entrygate::Outcome::Stale?1:
@@ -923,12 +944,12 @@ static bool submitConstructed(const intent::EventOrder& order,OrderAuthority aut
  Event packet{};
  if(order.domain==vanilla::Domain::Object&&order.eventKind==0x16){
   if(!sellpacket::event(packet,order.player,uint32_t(order.a),uint32_t(snap.frame)))return false;
-  return enqueue(packet,order,authority,placement,responded);
+  return enqueue(packet,order,authority,placement,responded,hiddenReservation);
  }
  const auto state=constructors::fill(packet,order,
   [](uint32_t address,uint32_t self,auto... args){call<void>(address,self,args...);});
  if(state!=constructors::Verdict::Ready){snap.lastSubmitError=8;++snap.commandRejected;return false;}
- return enqueue(packet,order,authority,placement,responded); // SP DoList / MP OutList, timing and receipt centrally.
+ return enqueue(packet,order,authority,placement,responded,hiddenReservation); // SP DoList / MP OutList, timing and receipt centrally.
 }
 // Original game QueueMegaMission verified in two user-provided 32-bit EXEs.
 // x86 __fastcall ABI (NOT the EventClass ctor):
@@ -1228,7 +1249,7 @@ static bool nativeObjectEvent(int houseIndex,int eventType,uint32_t objectId,Ord
  return acceptedObject();
 }
 #include "construction_sidebar_bridge.h"
-static bool nativeProduceEvent(uint32_t house,const Type&t,bool nativeCameo=false,int eventKind=0x0E){
+static bool nativeProduceEvent(uint32_t house,const Type&t,bool nativeCameo=false,int eventKind=0x0E,bool hiddenReservation=false){
  const int mode=get<int>(0xA8B238);
  if(!house||!eventdelivery::mayQueue(mode))return false;
  // Technology Beta uses native cameos and UI-only eligibility gates.
@@ -1248,7 +1269,7 @@ static bool nativeProduceEvent(uint32_t house,const Type&t,bool nativeCameo=fals
  const int frame=get<int>(0xA8ED84);
  actorFrameArbiter.begin(match,frame);
  if(!actorFrameArbiter.canIssue(synthActor,0)){++snap.commandRejected;return false;}
- if(!submitConstructed(order))return false;
+ if(!submitConstructed(order,OrderAuthority::Local,nullptr,nullptr,hiddenReservation))return false;
  actorFrameArbiter.record(synthActor,0,taskarbiter::Owner::Production);
  recordReceipt(gateway::makeQueuedReceipt(missionObserver.nextSerial,prodIntent,submittedAt,taskarbiter::Owner::Production));
  return true;
@@ -1437,7 +1458,6 @@ static bool nativeObjectUnhooked(){return nativeObjectSignature();}
 #include "harvester_defense_raw.h"
 #include "external_orders_bridge.h"
 #include "dolphin_pierce_bridge.h"
-#include "dolphin_event_bridge.h"
 #include "harvester_defense_bridge.h"
 #include "player_test_bridge.h"
 #include "control_house_flags_bridge.h"
@@ -1460,6 +1480,7 @@ static bool nativeObjectUnhooked(){return nativeObjectSignature();}
 #include "tech_ui_breakpoint_bridge.h"
 #include "cooperative_bridge.h"
 #include "pointer_bridge.h"
+#include "dolphin_event_bridge.h"
 #include "sticky_bridge.h"
 #include "attack_ground_bridge.h"
 #include "selected_mode_bridge.h"
@@ -1808,6 +1829,7 @@ static int namedSuper(uint32_t house,int command){const char* id=command==Select
 #include "social_bridge.h"
 #include "native_placement_bridge.h"
 #include "superweapon_sidebar_bridge.h"
+#include "superweapon_sidebar_model.h"
 #include "superweapon_grant_bridge.h"
 static int readSelectionReceipt(commandsampling::SelectionMember* selected){
  Vec v{};
@@ -1838,7 +1860,7 @@ static unitmodes::PanelState captureUnitPanelState(DWORD now){
    const int stance=unitmodes::stanceAllowed(saved,(sh->flags&AdvancedInput)!=0)?saved:unitmodes::nativeStance(get<int>(p+0xAC),get<int>(p+0xB4));
    state.commonStance=unitmodes::mergeMode(state.commonStance,stance,state.stanceCount++);
   }
-  if(rawDolphinUnit(p)){const int saved=unitDolphinOverrides.mode({p,m.id},lastHouse,match);state.commonDolphin=unitmodes::mergeMode(state.commonDolphin,unitmodes::gatedSpecial(saved,featureavailability::DolphinPierce&&sh->dolphinPierce),state.dolphinCount++);}
+  if(rawDolphinUnit(p)){const int saved=unitDolphinOverrides.mode({p,m.id},lastHouse,match);state.commonDolphin=unitmodes::mergeMode(state.commonDolphin,unitmodes::gatedDolphin(saved,sh->dolphinPierce!=0),state.dolphinCount++);}
   if(rawASWUnit(p)){const int saved=unitASWOverrides.mode({p,m.id},lastHouse,match);state.commonASW=unitmodes::mergeMode(state.commonASW,unitmodes::gatedSpecial(saved,sh->longRangeASW!=0,true),state.aswCount++);}
   if(!rawMagnetron(p)&&!rawMagnetron(p,featuretypes::MagnetronDrop))continue;
   const int mode=unitmodes::displayMode(unitmodes::gatedMagnetron(unitModeOverrides.mode({p,m.id},lastHouse,match),sh->magnetronGlobal!=0,sh->magnetronDrop!=0),sh->magnetronGlobal!=0,sh->magnetronDrop!=0);
@@ -1887,8 +1909,8 @@ static int setPanelMagnetron(uint32_t house,int mode,const commandsampling::Sele
 }
 static int setPanelASW(uint32_t house,int mode,bool dolphin,const commandsampling::SelectionMember* members,int count){
  auto&overrides=dolphin?unitDolphinOverrides:unitASWOverrides;
- const bool enabled=dolphin?(featureavailability::DolphinPierce&&sh->dolphinPierce):sh->longRangeASW!=0;
- if(!unitmodes::specialAllowed(mode,enabled)||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
+ const bool enabled=dolphin?sh->dolphinPierce!=0:sh->longRangeASW!=0;
+ if(!(dolphin?unitmodes::dolphinAllowed(mode,enabled):unitmodes::specialAllowed(mode,enabled))||!sh->requestToken||!simulationReady()||snap.chat||sh->computeApplied!=compute::Fixed)return -11;
  const int cohort=panelCohortResult(house,members,count);if(cohort<0)return cohort;
  unsigned eligible[commandsampling::SelectionReceipt::Capacity]{},used=0,missing=0;
  for(int i=0;i<count;++i){const auto&m=members[i];const auto p=m.pointer;
@@ -2030,8 +2052,11 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
  else if(c==SelectSuper){
   const int arg2=sh->arg2;
   if(arg==-1&&!arg2&&!sh->requestToken)result=cancelSuperSidebarSelection();
-  else if(arg2&&(!sh->requestToken||item(vec(house+0x254,256),arg)!=uint32_t(arg2)||get<uint32_t>(uint32_t(arg2)+0x28)!=sh->requestToken))result=-4;
-  else result=superSelect(house,arg);n=result>0;
+  else if(arg2){
+   swsidebar::Entry expected{};expected.house=house;expected.index=arg;expected.instance=uint32_t(arg2);expected.type=sh->requestToken;
+   if(!expected.type||!swsidebar::selectable([](uint32_t at,void*out,size_t size){return readLiveWorld(at,out,size);},expected))result=-4;
+   else result=superSelect(house,arg);
+  }else result=superSelect(house,arg);n=result>0;
  }
  else if(c==SelectIron||c==SelectChrono){result=namedSuper(house,c);n=result>0;}
  else if(c==AirPathMove){uint32_t id=uint32_t(arg),p=worldByID(id),cell=uint32_t(sh->arg2);
@@ -2256,6 +2281,7 @@ static void shiftScene(int dx,int dy){
 // Consume one set of game-thread intents irrespective of which callback woke
 // the dispatcher. Producers write Shared requests / plans; they never choose
 // the callback provider or write EventClass data themselves.
+#include "construction_runtime_queue.h"
 static void consumeSubmittedIntents(uint32_t house,int frame,DWORD now){
  crcMapShadowTick();networkSenderTick(sh->networkHousePreserve!=0);nativeSellCursorTick();controlObjectOwnerTick();controlCommandOwnerTick();nativeMegaGatewayTick();
  selectionCommand(house,now,!runtimeDirectActions||!worldFrameBoundaryOnly);uiSoundCommand(now);
@@ -2314,6 +2340,7 @@ static void suspendedSnapshot(DWORD now,bool render,int reason){
  snap.commandStatus=reason;snap.chat=!chatKnown||chat!=0;runtimeKeys.clear();
  // Already accepted commands do not depend on the tactical window being visible.
  if(reason==activation::DisplayHidden&&privateOutPending()&&simulationReady(false,true)&&prepareWorldIndex(snap.frame))servicePrivateOut();
+ if(reason==activation::DisplayHidden&&simulationReady(false,true)){reservationQueueTick(lastHouse,snap.frame,now,true);reservedSidebarTick(lastHouse,now);}
  if(render&&good&&chatKnown){pauseViewTick();buildTimeTooltipTick();renderRevealTick();viewZoomTick();sidebarViewTick();smallMapCameraTick();radarNavigationTick(now);highScrollTick(preciseclock::micros());}
  if(!render&&riskRenderActive)riskRenderRedrawPending=true;
  pointerTick();publishSnapshot(now);
@@ -2491,16 +2518,16 @@ static void tick(){
  if(techDataRestoring&&techImplementation!=3)restoreTechData();
  const bool sharedWorldWanted=worldFrameServer.wanted(sh->owner,GetTickCount());
  const auto worldSample=worldlife::capture(readLiveWorld);const auto worldChange=hookWorld.observe(worldSample);
- if(sharedWorldWanted&&worldFrameReady&&worldSample.valid()&&worldSample.scenario==worldFrame.key.scenario&&worldSample.cells==worldFrame.key.cells&&uint32_t(worldSample.count)==worldFrame.key.cellCount&&worldSample.session==worldFrame.key.session){uint32_t currentHouse=0;if(readLiveWorld(0xA83D4C,&currentHouse,4)&&currentHouse==worldFrame.key.house){auto observed=worldFrame.key;observed.frame=worldSample.frame;worldFrameServer.observe(observed,observed.frame==worldFrame.key.frame||(worldFrameBoundaryOnly&&worldFrameServer.demandMask()==uint32_t(worldframe::Base|worldframe::HostDisplayOnly)));}}
+ if(worldChange==worldlife::Change::Same&&sharedWorldWanted&&worldFrameReady&&worldSample.valid()&&worldSample.scenario==worldFrame.key.scenario&&worldSample.cells==worldFrame.key.cells&&uint32_t(worldSample.count)==worldFrame.key.cellCount&&worldSample.session==worldFrame.key.session){uint32_t currentHouse=0;if(readLiveWorld(0xA83D4C,&currentHouse,4)&&currentHouse==worldFrame.key.house){auto observed=worldFrame.key;observed.frame=worldSample.frame;worldFrameServer.observe(observed,observed.frame==worldFrame.key.frame||(worldFrameBoundaryOnly&&worldFrameServer.demandMask()==uint32_t(worldframe::Base|worldframe::HostDisplayOnly)));}}
  if(worldCleanupPending){reset();worldCleanupPending=!featureRestorationComplete();if(worldCleanupPending){snap.commandStatus=activation::CleanupPending;publishSnapshot(now);return;}}
  if(worldChange==worldlife::Change::Unknown){snap.status=hookWorld.bound?1:0;snap.bridgeStatus=1;deferObservation(now,activation::WorldUnknown);return;}
- const uint32_t runtimeActionFlags=AutoRepair|EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AirWaypoints|AntiTheft;
+ const uint32_t runtimeActionFlags=ReserveConstruction|AutoRepair|EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AirWaypoints|AntiTheft;
  const bool runtimeActionDemand=dolphinorders::pending()||childControlPending()||(sh->flags&runtimeActionFlags)||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||
   sh->missileEnabled||sh->dodgeEnabled||
   sh->minerDefenseEnabled||sh->bombBoardEnabled||sh->loadMode||sh->cooperativeFrameWanted||
   sh->formationPolicy.enabled||sh->moFeatures||sh->runtimeTracking||sh->plannerTracking||
   sh->privateOutMode||sh->keepInputUnlocked||sh->blockTriggerCamera;
- const uint32_t runtimeFrameFlags=EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AntiTheft;
+ const uint32_t runtimeFrameFlags=ReserveConstruction|EjectAssist|AdvancedInput|SmartUnloadOrders|AutoOreReturn|MagnetronInput|AdvancedEnter|AircraftSpread|AntiTheft;
  const bool runtimeFrameDemand=dolphinorders::pending()||childControlPending()||(sh->flags&runtimeFrameFlags)||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||
   sh->missileEnabled||sh->dodgeEnabled||
   sh->minerDefenseEnabled||sh->bombBoardEnabled||sh->loadMode||sh->cooperativeFrameWanted||
@@ -2788,6 +2815,7 @@ static void tick(){
  }
  FEATURE_MEASURE(NativePlacement, nativePlacementTick(now));
  if(playerContextChanged){playerContextChanged=false;snap.commandStatus=activation::HouseChanged;publishSnapshot(now);return;}
+ reservationQueueTick(house,frame,now);
  QueryPerformanceCounter(&controlEnd);snap.controlMicros=micros(start,controlEnd,frequency);
  // Release receipts before any recurring work or overlay projection. In a busy
  // scene the next user command can now be staged while rendering catches up.

@@ -8,9 +8,11 @@
 // CCToolTip callback runs first; Process724AD0 measures/copies our text into
 // the same native box. Never extend Sidebar's 66-wchar static buffer in place.
 // Layout/ABI: YRpp d979554; synthetic query pattern: Phobos f06797e (GPL-3.0).
+using BuildTimeTooltipState=buildtimetooltip::State;
 static bool buildTimeTooltipActive,buildTimeTooltipFailed;static uint32_t buildTimeTooltipFailedMatch;
 extern "C" void AssistBuildTimeTooltipFailed(){buildTimeTooltipFailed=true;buildTimeTooltipFailedMatch=match;}
 static void restoreBuildTimeTooltip();
+static void restoreBuildTimeTooltip(BuildTimeTooltipState status);
 static bool buildTimeTooltipCompatible(){
  // The fake object is allowed only for the verified read-only implementation.
  // Foreign tooltip/TimeToBuild detours can require additional fields.
@@ -21,52 +23,41 @@ static bool buildTimeTooltipCompatible(){
   {0x6F4803,9,{0xE8,0x28,0x86,0xE0,0xFF,0xD9,0x5C,0x24,0x0C}},
   {0x4C9FB0,7,{0x8B,0x49,0x58,0x33,0xD2,0x85,0xC9}}
  };
- for(const auto&p:probes)if(!debugentries::pattern(debugentries::Kind::Call,p.at,p.bytes,p.n,read))return false;
+ for(const auto&p:probes)if(!debugentries::pattern(debugentries::Kind::Call,p.at,p.bytes,p.n,readLiveWorld))return false;
  return true;
 }
 static void buildTimeTooltipTick(){
- static uint32_t checkedPolicy=0;
- if(checkedPolicy!=debugentries::policyRevision){
-  if(buildTimeTooltipActive){restoreBuildTimeTooltip();if(buildTimeTooltipActive)return;}
-  checkedPolicy=debugentries::policyRevision;
- }
  if(!sh||!sh->buildTimeTooltip||buildTimeTooltipFailedMatch!=match)buildTimeTooltipFailed=false;
- if(buildTimeTooltipFailed){restoreBuildTimeTooltip();if(sh)sh->buildTimeTooltipStatus=-3;return;}
+ if(buildTimeTooltipFailed){restoreBuildTimeTooltip(BuildTimeTooltipState::QueryFault);return;}
  // Focus controls callback work, never ownership of the installed slot.
  const bool wanted=sh&&!sh->stop&&sh->buildTimeTooltip&&!fault&&snap.status==1;
  if(!wanted){restoreBuildTimeTooltip();return;}
  const uint32_t now=sampleClock(sh);
- static uint32_t lastVerifyAt=0;
- // An installed hook is not proof of a live vtable patch: a platform may
- // restore the original pointer at any moment. Re-check the shared Runtime
- // owner periodically, not on every 8 ms tactical update.
- if(buildTimeTooltipActive){
-  if(lastVerifyAt&&uint32_t(now-lastVerifyAt)<250)return;
-  lastVerifyAt=now;
-  buildTimeTooltipActive=NativeTooltipBuildTime(true);
-  sh->buildTimeTooltipStatus=buildTimeTooltipActive?1:-2;
-  if(buildTimeTooltipActive)return;
- }
- // Inactive or explicitly re-enabled hooks still get an immediate attempt.
- // Preserve the existing hook-admission retry cadence for compatibility.
- if(!buildTimeTooltipCompatible()){sh->buildTimeTooltipStatus=-2;return;}
- buildTimeTooltipActive=NativeTooltipBuildTime(true);
- lastVerifyAt=now;
- sh->buildTimeTooltipStatus=buildTimeTooltipActive?1:-2;
+ static uint32_t checkedPolicy=0,checkedMatch=0,lastVerifyAt=0;
+ // Recheck installed slots and native signatures periodically, with an
+ // immediate check on enable, match entry or a diagnostic policy change.
+ if(buildTimeTooltipActive&&checkedPolicy==debugentries::policyRevision&&checkedMatch==match&&
+    uint32_t(now-lastVerifyAt)<250)return;
+ checkedPolicy=debugentries::policyRevision;checkedMatch=match;lastVerifyAt=now;
+ if(!buildTimeTooltipCompatible()){restoreBuildTimeTooltip(BuildTimeTooltipState::QueryUnavailable);return;}
+ const auto status=NativeTooltipBuildTime(true);
+ // The runtime text entry dispatches the suffix when it is physically
+ // installed. Losing the cursor's layout must not stop that dispatch.
+ buildTimeTooltipActive=true;
+ sh->buildTimeTooltipStatus=int32_t(status);
 }
-static void restoreBuildTimeTooltip(){
+static void restoreBuildTimeTooltip(BuildTimeTooltipState status){
  // Release only this feature's claim. The cursor can still need the same
  // slot with the build-time option off, including after Assist disconnects.
- if(!NativeTooltipBuildTime(false)){
-  buildTimeTooltipActive=true;if(sh)sh->buildTimeTooltipStatus=-2;return;
- }
- buildTimeTooltipActive=false;
- if(sh)sh->buildTimeTooltipStatus=0;
+ const auto restoration=NativeTooltipBuildTime(false);
+ buildTimeTooltipActive=restoration==BuildTimeTooltipState::RestorePending;
+ if(sh)sh->buildTimeTooltipStatus=int32_t(buildTimeTooltipActive?restoration:status);
 }
+static void restoreBuildTimeTooltip(){restoreBuildTimeTooltip(BuildTimeTooltipState::Off);}
 // No gameplay object is constructed, registered, charged or ticked. Only the
 // verified native TimeToBuild reads this scratch receiver's Type and Owner.
 extern "C" unsigned AssistBuildTimeTooltip(unsigned id,unsigned original){
- if(!original||!sh||sh->stop||!sh->buildTimeTooltip||!sh->foreground||fault||buildTimeTooltipFailed||!buildTimeTooltipActive||
+ if(!original||!sh||sh->stop||!sh->buildTimeTooltip||!sh->foreground||fault||sampleReadDepth||buildTimeTooltipFailed||!buildTimeTooltipActive||
     DWORD(sampleClock(sh)-sh->heartbeat)>500||!get<bool>(0xA8E9A0)||id<1000||id>=1120)return original;
  const uint32_t house=get<uint32_t>(0xA83D4C);const int frame=get<int>(0xA8ED84);
  if(house<0x10000||house!=lastHouse||snap.match!=match)return original;

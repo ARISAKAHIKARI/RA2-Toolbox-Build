@@ -86,6 +86,55 @@ template<class Validate,class FireCheck>Result choose(const Input&i,Validate val
  }
  return result;
 }
+// Forward mode uses the stationary primary hull direction, not an enemy
+// coordinate, a screen direction, or a remembered destination. The native
+// 16-bit compass is 0=N, 0x4000=E, 0x8000=S, 0xC000=W (VERA20k).
+// Only a narrow strip around the ray is sampled (<= 30 cells at retail cap).
+template<class Validate,class FireCheck>Result chooseForward(Coord origin,Coord muzzle,uint16_t facing,int weaponRange,int minimum,Validate validate,FireCheck fireCheck){
+ Result result{};
+ if(!validXY(origin)||!validXY(muzzle)||weaponRange<=0||minimum<0)return result;
+ const int range=std::min(weaponRange,RetailTrackingLimit);
+ if(minimum>range)return result;
+ const double angle=double(facing)*(6.2831853071795864769/65536.0);
+ const double dx=std::sin(angle),dy=-std::cos(angle);
+ const bool xMajor=std::abs(dx)>=std::abs(dy);
+ const double major=xMajor?dx:dy,minor=xMajor?dy:dx;
+ const int sign=major>0?1:-1;
+ const int m=xMajor?muzzle.x:muzzle.y,n=xMajor?muzzle.y:muzzle.x;
+ const int om=xMajor?origin.x:origin.y;
+ const int first=m/CellSize,last=std::clamp((om+sign*range)/CellSize,0,MapCells-1);
+ double best=-1,bestCross=0;
+ for(int a=first;sign*(last-a)>=0;a+=sign){
+  const double projected=n+(a*CellSize+CellSize/2-m)*minor/major;
+  const int b=int(std::floor(projected/CellSize));
+  for(int off=-1;off<=1;++off){
+   const Cell c=xMajor?Cell{a,b+off}:Cell{b+off,a};
+   if(!valid(c)||same(c,cellOf(origin))||same(c,cellOf(muzzle)))continue;
+   const Coord centre{c.x*CellSize+CellSize/2,c.y*CellSize+CellSize/2,0};
+   if(distanceSquared(origin,centre)>square(int64_t(range)+CellSize))continue;
+   Coord endpoint{};
+   if(!validate(c,endpoint)||!validXY(endpoint)||!same(cellOf(endpoint),c))continue;
+   const auto r2=distanceSquared(origin,endpoint);
+   const int64_t z=int64_t(endpoint.z)-origin.z;
+   if(r2<square(minimum)||r2>square(range)||std::abs(z)>RetailTrackingLimit||r2+square(z)>square(RetailTrackingLimit))continue;
+   const double vx=double(endpoint.x)-muzzle.x,vy=double(endpoint.y)-muzzle.y;
+   const double along=vx*dx+vy*dy,cross=std::abs(vx*dy-vy*dx);
+   // Prefer forward reach, then smallest deviation. A cell centre may not
+   // lie exactly on the ray, but never choose a distinctly sideways cell.
+   if(along<=0||cross>CellSize*0.707106782||cross>along*0.414213563)continue;
+   if(along<best-1e-7||(std::abs(along-best)<=1e-7&&cross>=bestCross))continue;
+   if(!fireCheck(c,endpoint))continue;
+   best=along;bestCross=cross;result={c,endpoint,int64_t(along),true};
+  }
+ }
+ return result;
+}
+// Stationarity requires no active or queued locomotion mission and no
+// destination. A caller must additionally observe unchanged coordinates.
+inline bool forwardStationary(int mission,int queued,uint32_t destination){
+ const auto passive=[](int m){return m==0||m==1||m==5||m==11||m==13||m==23;};
+ return !destination&&passive(mission)&&(queued==-1||passive(queued));
+}
 // Geometry-only users/tests need not call an engine legality routine.
 template<class Validate>Result choose(const Input&i,Validate validate){return choose(i,validate,[](Cell,Coord){return true;});}
 }

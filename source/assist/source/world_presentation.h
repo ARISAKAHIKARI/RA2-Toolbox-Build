@@ -6,11 +6,6 @@
 namespace worldpresentation {
 // Keep the raster phase in client pixels even when tight bitmap bounds move.
 inline float rasterOrigin(int logical,float scale){return float(std::floor(float(logical)*scale)/scale);}
-// Moving cameras may use a just-completed frame while the next one renders.
-// Frozen content at the current camera is valid without periodic re-rasterizing.
-inline bool cameraFrameCurrent(uint32_t now,uint32_t tick,int x,int y,int wantedX,int wantedY){
- return (x==wantedX&&y==wantedY)||uint32_t(now-tick)<120;
-}
 // Native viewport clips every map primitive to the same logical battlefield.
 // Legacy projection retains its original, narrower enemy-marker allowance.
 inline bool mapOnlyScroll(bool nativeViewport,bool hasMapContent,bool legacyEligible,bool fixedContent){
@@ -23,12 +18,11 @@ struct ScrollGeometry {
 // Translate existing, viewport-clipped pixels. No new map area is filled by
 // this operation. A bitmap with fixed HUD content has no ScrollGeometry.
 inline bool placeCameraFrame(overlaycomposition::Rect&rect,overlaycomposition::Rect&clip,
-                             const ScrollGeometry&geometry,uint32_t now,uint32_t tick,
+                             const ScrollGeometry&geometry,uint32_t,uint32_t,
                              int x,int y,int wantedX,int wantedY){
  clip={};
  if(x==wantedX&&y==wantedY)return true;
- if(geometry.clip.w<=0||geometry.clip.h<=0||geometry.scaleX<=0||geometry.scaleY<=0||
-    !cameraFrameCurrent(now,tick,x,y,wantedX,wantedY))return false;
+ if(geometry.clip.w<=0||geometry.clip.h<=0||geometry.scaleX<=0||geometry.scaleY<=0)return false;
  const double left=rect.x+std::round((int64_t(x)-wantedX)*geometry.scaleX);
  const double top=rect.y+std::round((int64_t(y)-wantedY)*geometry.scaleY);
  if(!std::isfinite(left)||!std::isfinite(top)||

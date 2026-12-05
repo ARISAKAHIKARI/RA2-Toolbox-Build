@@ -61,9 +61,9 @@ static void plannedCrates(){
  worldframe::DisplayCapture worker;
  const auto clock=[] {return 104u;};
  const auto current=[] {return true;};
- const auto* base=worker.capture(k,worldframe::Base,{},live,clock,current);
+ const auto* base=worker.capture(k,worldframe::Base,live,clock,current);
  assert(base&&!base->find(height&~4095u)&&!worldframe::displayGraphCovers(base->key,request));
- const auto* crates=worker.capture(k,worldframe::canonicalHostDemand(request),{},live,clock,current);
+ const auto* crates=worker.capture(k,worldframe::canonicalHostDemand(request),live,clock,current);
  assert(crates&&worldframe::displayGraphCovers(crates->key,request));
  verify(*crates);
  auto boundary=std::make_shared<worldframe::Snapshot>();
@@ -75,8 +75,80 @@ static void plannedCrates(){
  verify(*fallback);
  std::puts("PASS first display graph contains active crate, overlay type, height and ramp; expired crate cell remains unobserved");
 }
+static void plannedDisplayUI(){
+ using namespace fixture;
+ Memory memory;setup(memory);
+ constexpr uint32_t selection=0x740000,aircraft=0x750000;
+ memory.vector(0xA8ECB8,selection,{ActorA});
+ memory.vector(0xA8E390,aircraft,{ActorB});
+ constexpr uint32_t tabCount=0x87F7E8+0x1544+3*3988+84;
+ memory.put(tabCount,17);
+ const auto clock=[] {return 104u;};
+ const auto current=[] {return true;};
+ worldframe::DisplayCapture worker;
+ const auto* base=worker.capture(key(),worldframe::Base,Read{&memory},clock,current);
+ assert(base&&!base->find(selection)&&!base->find(aircraft));
+ const auto* display=worker.capture(key(),worldframe::Base|worldframe::HostVisualBase,Read{&memory},clock,current);
+ assert(display);
+ uint32_t selected=0,plane=0;
+ int count=0;
+ assert(display->read(selection,&selected,4)&&selected==ActorA);
+ assert(display->read(aircraft,&plane,4)&&plane==ActorB);
+ assert(display->read(tabCount,&count,4)&&count==17);
+ std::puts("PASS first tactical publication contains selection, aircraft and cameo dependencies without Host recovery");
+}
 int main(){
  plannedCrates();
+ plannedDisplayUI();
+ {using namespace fixture;
+  Memory mem;setup(mem);auto k=key();k.cellCount=512*8;
+  mem.put(0x87F928,k.cellCount);
+  const std::array<int,6> bounds{4,4,0,0,4,4};mem.put(0x87F7E8+0xF4,bounds);
+  constexpr uint32_t cell=0xC12000,unused=0xC14000;
+  mem.put(Cells+(3*512+4)*4,cell);mem.put(Cells,unused);
+  mem.put(cell+0xEC,5);mem.put(cell+0x38,-1);mem.put(cell+0x44,-1);mem.put(cell+0x48,-1);
+  worldframe::DisplayCapture worker;const auto clock=[] {return 104u;};
+  const auto* frame=worker.capture(k,worldframe::Base|worldframe::Visual,Read{&mem},clock,[]{return true;});
+  int land=0;assert(frame&&frame->read(cell+0xEC,&land,4)&&land==5&&!frame->find(unused));
+  assert(frame->find(0x7F4000)&&worker.terrainPlanBuilds()==1);
+  // Same topology does not mean same data. Refresh all dynamic Cell bytes.
+  mem.put(cell+0xEC,8);mem.put(cell+0x12C,uint8_t(0x10));
+  frame=worker.capture(k,worldframe::Base|worldframe::Visual,Read{&mem},clock,[]{return true;});
+  uint8_t fog=0;assert(frame&&frame->read(cell+0xEC,&land,4)&&land==8&&frame->read(cell+0x12C,&fog,1)&&fog==0x10);
+  assert(worker.terrainPlanBuilds()==1);
+  constexpr uint32_t replacement=0xC16000;
+  mem.put(Cells+(3*512+4)*4,replacement);mem.put(replacement+0xEC,9);
+  mem.put(replacement+0x38,-1);mem.put(replacement+0x44,-1);mem.put(replacement+0x48,-1);
+  frame=worker.capture(k,worldframe::Base|worldframe::Visual,Read{&mem},clock,[]{return true;});
+  assert(frame&&frame->read(replacement+0xEC,&land,4)&&land==9&&!frame->find(cell)&&worker.terrainPlanBuilds()==2);
+ }
+ // A precise model dependency is obtained during the FIRST acquisition,
+ // even when the containing page cannot be read as a whole.
+ {using namespace fixture;
+  Memory mem;setup(mem);constexpr uint32_t page=0xC12000,field=page+64;
+  mem.put(field,123u);mem.partialPages.insert(page);
+  worldframe::DisplayCapture worker;auto k=key();const auto clock=[] {return 104u;};
+  const auto current=[] {return true;};uint32_t value=0;unsigned models=0;
+  const auto build=[&](worldframe::Snapshot&building,const auto&live){
+   ++models;assert(!building.sealed());
+   uint32_t a=0,b=0;
+   return building.capture(live,field,&a,4)&&building.capture(live,field,&b,4)&&a==123&&b==a;
+  };
+  const auto* first=worker.capturePrepared(k,worldframe::Base,Read{&mem},clock,current,build);
+  assert(first&&first->sealed()&&first->read(field,&value,4)&&value==123);
+  assert(models==1&&mem.requests(field,4)==1);
+  unsigned optionalAttempts=0;
+  const auto optional=[&](worldframe::Snapshot&,const auto&read){
+   uint8_t byte=0;
+   for(unsigned i=0;i<100;++i)if(read(field,&byte,1))++optionalAttempts;
+  };
+  const auto* bounded=worker.capturePrepared(k,worldframe::Base,Read{&mem},clock,current,build,false,optional);
+  assert(bounded&&bounded->sealed()&&bounded->read(field,&value,4)&&value==123);
+  assert(optionalAttempts==64&&worker.status==worldframe::DisplayCapture::Status::Ready);
+  assert(!worker.capturePrepared(k,worldframe::Base,Read{&mem},clock,current,
+   [](worldframe::Snapshot&,const auto&){return false;}));
+  assert(worker.status==worldframe::DisplayCapture::Status::Incomplete);
+ }
  using namespace fixture;
  Memory memory;setup(memory);Read read{&memory};
  auto shallow=std::make_shared<worldframe::Snapshot>();
@@ -155,7 +227,7 @@ int main(){
  worldframe::DisplayCapture producer;uint32_t tick=230;
  const auto clock=[&]{return tick;};const auto current=[] {return true;};
  boundaryKey.tick=220;
- auto observation=producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,current);
+ auto observation=producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,read,clock,current);
  assert(observation&&observation->sealed()&&worldframe::displayGraphSource(observation->key));
  assert(worldframe::observationOnlySource(observation->key)&&!worldframe::boundaryOnlySource(observation->key));
  assert(worldframe::displayGraphCovers(observation->key,worldframe::Resources));
@@ -175,20 +247,27 @@ int main(){
  for(tick=255;tick<630;tick+=25){
   boundaryKey.tick=tick;
   if(producer.reusable(boundaryKey,worldframe::Resources,tick))continue;
-  assert(producer.capture(boundaryKey,worldframe::Resources,{},read,clock,current));++captures;
+  assert(producer.capture(boundaryKey,worldframe::Resources,read,clock,current));++captures;
  }
  assert(captures==4);
  boundaryKey.tick=tick;
- assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,[]{return false;}));
+ assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,read,clock,[]{return false;}));
  assert(producer.status==worldframe::DisplayCapture::Status::Cancelled);
  assert(!producer.reusable(boundaryKey,worldframe::Resources,tick));
  memory.put(0xA83D4C,House+0x10000);
- assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},read,clock,current));
+ assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,read,clock,current));
  assert(producer.status==worldframe::DisplayCapture::Status::InvalidWorld);
  memory.put(0xA83D4C,House);
  auto slow=[&](uint32_t at,void*out,size_t n){tick+=130;return read(at,out,n);};
- assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,{},slow,clock,current));
+ assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,slow,clock,current));
  assert(producer.status==worldframe::DisplayCapture::Status::Budget);
+ assert(producer.budgetLevel()==1&&producer.durationLimit()==240);
+ boundaryKey.tick=tick;bool delayed=false;
+ auto moderatelySlow=[&](uint32_t at,void*out,size_t n){if(!delayed){tick+=130;delayed=true;}return read(at,out,n);};
+ assert(producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,moderatelySlow,clock,current));
+ assert(producer.budgetLevel()==1);
+ for(unsigned i=0;i<8;++i){boundaryKey.tick=tick;assert(producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,read,clock,current));}
+ assert(producer.budgetLevel()==0);
  std::puts("PASS independent display capture provenance, paused reuse (4/16 captures), profile coverage, cancellation, world change and time budget");
  std::printf("PASS display/control separation: game-thread %u reads/%u bytes/%zu pages vs full %u reads/%u bytes/%zu pages; Host recovered actor and Type without mutating command source\n",
    shallowCalls,shallowBytes,shallowPages,

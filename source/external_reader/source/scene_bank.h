@@ -54,9 +54,13 @@ public:
   std::lock_guard<std::mutex>lock(mutex_);
   // Pausing freezes the world publication, not its presentation clock. A
   // caller pinned to those exact bytes can keep drawing without recapture.
-  const bool exact=worldframe::sameObservation(source,frame_?frame_->sourceFrame:worldframe::Token{});
+  const auto retained=frame_?frame_->sourceFrame:worldframe::Token{};
+  const bool exact=worldframe::sameObservation(source,retained);
+  // Recovery without a current token must bind the retained token before use.
+  const bool published=retained&&worldframe::displayGraphSource(retained->key);
+  if(published&&source&&(!retained->key.sameWorld(source->key)||retained->key.frame>source->key.frame))return {};
   return frame_&&pid_==pid&&match_==match&&frame_->terrain->reveal==bool(reveal)&&
-   (exact||uint32_t(now-(frame_->observationTick?frame_->observationTick:frame_->tick))<=500)&&(!worldOnly||world_)?frame_:nullptr;
+   (published||exact||uint32_t(now-(frame_->observationTick?frame_->observationTick:frame_->tick))<=500)&&(!worldOnly||world_)?frame_:nullptr;
  }
 };
 inline SceneBank&sceneBank(){static SceneBank bank;return bank;}

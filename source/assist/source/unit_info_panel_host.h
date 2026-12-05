@@ -62,7 +62,7 @@ class Panel {
  int unitMode_=-1;void(*unitChanged_)(int)=nullptr;
  bool modeRoom_=false,modeReady_=false,modeInputReady_=false;
  bool attackEnabled_=false,infiniteEnabled_=false,dropEnabled_=false,aswEnabled_=false,dolphinEnabled_=false;
- bool buttonAllowed(int row,int mode)const{return row==0?unitmodes::stanceAllowed(mode,attackEnabled_):row==1?unitmodes::magnetronAllowed(mode,infiniteEnabled_,dropEnabled_):row==2?unitmodes::specialAllowed(mode,aswEnabled_):row==3?unitmodes::specialAllowed(mode,dolphinEnabled_):false;}
+ bool buttonAllowed(int row,int mode)const{return row==0?unitmodes::stanceAllowed(mode,attackEnabled_):row==1?unitmodes::magnetronAllowed(mode,infiniteEnabled_,dropEnabled_):row==2?unitmodes::specialAllowed(mode,aswEnabled_):row==3?unitmodes::dolphinAllowed(mode,dolphinEnabled_):false;}
  bool showUnitModes()const{return modeRoom_&&unitChanged_&&panelmetrics::groundModes(model_);}
  bool showMagModes()const{return modeRoom_&&magnetronMode_>=unitmodes::Mixed&&magnetronChanged_;}
  bool showASWModes()const{return modeRoom_&&aswMode_>=unitmodes::Mixed&&aswChanged_;}
@@ -240,7 +240,7 @@ class Panel {
    my+=panelmetrics::ModePitch;
   }
   if(showASWModes()){const wchar_t*labels[]={L"正常",L"远距反潜"};for(int i=0;i<2;++i)modeButton(i,labels[i],aswMode_==i&&buttonAllowed(2,i),true,modeReady_&&buttonAllowed(2,i));my+=panelmetrics::ModePitch;}
-  if(showDolphinModes()){const wchar_t*labels[]={L"正常",L"自动穿刺"};for(int i=0;i<2;++i)modeButton(i,labels[i],dolphinMode_==i&&buttonAllowed(3,i),true,modeReady_&&buttonAllowed(3,i));}
+  if(showDolphinModes()){const wchar_t*labels[]={L"正常",L"自动穿刺",L"向前"};for(int i=0;i<3;++i)modeButton(i,labels[i],dolphinMode_==i&&buttonAllowed(3,i),true,modeReady_&&buttonAllowed(3,i));}
  }
  void invalidate(){
   paintBuffer_.valid=false;

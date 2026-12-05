@@ -14,7 +14,7 @@ generated='\n'.join(block(main,n) for n in ('static void observeNativeViewportPr
 bridge=block(main,'static bool ensureBridge(){');existing=block(bridge,'if(mappingError==ERROR_ALREADY_EXISTS)')
 prefix=existing[existing.index('  Shared*prior='):existing.index('  bool ours=')]
 generated+='static bool fixturePriorPrefix(){'+prefix+'if(prior)UnmapViewOfFile(prior);return valid;}\n'
-sample=block(main,'static void sampleExternal(DWORD now){')
+sample=block(main,'static void sampleExternal(DWORD now,')
 assert sample.index('probeNativeViewportMapping();')<sample.index('nativeviewhost::sampleTransform(')
 assert bridge.index('probeNativeViewportMapping();')<bridge.index('CreateFileMappingW(')
 assert existing.index('observeNativeViewportPrior(prior,valid);')<existing.index('prior->stop=1')<existing.index('UnmapViewOfFile(prior)')

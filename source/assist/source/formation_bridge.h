@@ -38,6 +38,7 @@ struct FormationJob {formation::Unit unit;formation::Slot goal;uint32_t approach
 static FormationJob formationJobs[formation::Maximum];static int formationJobCursor;
 static bool formationOwns(uint32_t id){for(int n=0;n<formationJobCount;++n)if(formationJobs[n].unit.id==id&&formationJobs[n].unit.token==manualVersions.get(id))return true;return false;}
 static void formationPublish(){if(!sh)return;formationView.tick=sampleClock(sh);formationView.match=match;++formationView.revision;
+ if(formationView.active){double scale=0;if(read(0xB0CD48,&scale,sizeof scale)&&std::isfinite(scale)&&scale>0&&scale<=1)formationView.zScale=scale;}
  InterlockedIncrement(&sh->formationSeq);MemoryBarrier();sh->formationPreview=formationView;MemoryBarrier();InterlockedIncrement(&sh->formationSeq);sh->formationJobs=formationJobCount;notifyHost();}
 static void formationCancel(){if(formationQuick)formationButton=false;formationEndQuick();formationAnchorWindow={};formationPendingMove={};formationView.active=formationView.dragging=0;formationView.count=0;formationModal=formationHolding=false;formationHoldingKey=0;formationPublish();}
 static void resetFormation(){formationReleaseWatch.clear();formationFollowReleaseWatch.clear();formationForget();formationEndQuick();formationAnchorWindow={};formationPendingMove={};formationQuickCaptured=false;formationQuickMouse=0;formationFeedback=false;formationView={};formationModal=formationHolding=formationButton=false;formationHoldingKey=0;formationAltAt=0;formationHoldConsumed=false;formationJobCount=formationJobCursor=0;memset(formationSuppressed,0,sizeof formationSuppressed);if(sh){sh->formationJobs=0;formationPublish();}}
@@ -85,6 +86,7 @@ static void formationSelect(){
  formationView.count=0;std::fill_n(formationView.slots,formation::Maximum,formation::Slot{});Vec selected=vec(0xA8ECB8);
  for(int n=0;n<selected.count&&formationView.count<formation::Maximum;++n){uint32_t p=item(selected,n);if(!formationActor(p,formationQuick,false))continue;
   auto&u=formationView.units[formationView.count++];u={};u.pointer=p;u.id=get<uint32_t>(p+0x10);u.type=typeOf(p,kind(p));u.token=manualVersions.get(u.id);u.x=get<int>(p+0x9C);u.y=get<int>(p+0xA0);u.z=get<int>(p+0xA4);u.kind=kind(p);
+  formation::captureRenderFacts(u,[](uint32_t at,void*out,size_t n){return read(at,out,n);});
  }
 }
 static bool formationPoint(MSG*msg,int&x,int&y,int&px,int&py,bool*ground=nullptr,uint32_t*hover=nullptr,int*groundZ=nullptr){
