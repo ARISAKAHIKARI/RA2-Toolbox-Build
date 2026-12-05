@@ -1801,9 +1801,18 @@ static void pollAutomaticDiscovery(DWORD now){
 }
 static EnemyRasterKey enemyRasterKey(const external::enemies::Marker&m){return {m.type,m.owner,m.quantity};}
 static uint32_t statusOptions(){return (extra.parasiteMarker?external::status::Parasite:0)|(extra.crateBuffMarkers?external::status::CrateBuffs:0);}
+// Publication membership, not the age of a retained observation, decides
+// display eligibility. A retained model keeps its own frame/tick.
+template<class Frame>static bool publishedMarker(const Frame&f,const Snapshot&source,bool complete,int maximum){
+ return complete&&f.match==source.match&&f.tick&&f.frame>=0&&f.frame<=source.frame&&f.count>=0&&f.count<=maximum;
+}
+static bool retainedPanel(){
+ return externalWorldSource&&externalWorldSource->tacticalDisplay&&
+  (externalWorldSource->tacticalDisplay->retained&external::presentation::Tactical::Panel);
+}
 static void updateStatusDisplay(const Snapshot&source){
  const auto&f=externalSampler.unitStatuses();
- if(!statusOptions()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),externalSampler.unitStatusesCurrent(),external::status::Maximum)){statusMotion.clear();return;}
+ if(!statusOptions()||snap.renderStatus!=1||!publishedMarker(f,source,externalSampler.unitStatusesCurrent(),external::status::Maximum)){statusMotion.clear();return;}
  const uint32_t variant=statusOptions();
  if(statusMotion.reusePublished(externalProjectionRevision,variant,f.match,f.frame,f.tick,source.cameraX,source.cameraY,f.count))return;
  statusSample.labels=f.count;statusSample.match=f.match;statusSample.sampledTick=f.tick;statusSample.frame=f.frame;
@@ -1816,7 +1825,7 @@ static bool enemyTextCurrent(){return extra.enemyMarkers?externalSampler.enemyMa
 static const external::enemies::Frame&enemyTextFrame(){return extra.enemyMarkers?externalSampler.enemyMarkers():externalSampler.specialEnemyMarkers();}
 static void updateEnemyDisplay(const Snapshot&source){
  const auto&f=enemyTextFrame();
- if(!enemyTextEnabled()||snap.renderStatus!=1||!displaylease::frameCurrent(f,source.match,source.frame,GetTickCount(),enemyTextCurrent(),external::enemies::Maximum)){clearEnemyDisplay();return;}
+ if(!enemyTextEnabled()||snap.renderStatus!=1||!publishedMarker(f,source,enemyTextCurrent(),external::enemies::Maximum)){clearEnemyDisplay();return;}
  if(enemyRasterMatch!=f.match){clearEnemyDisplay();enemyRasterMatch=f.match;}
  // Keep the historical raster bound even on a reused marker publication.
  if(enemyRasters.size()>4096)enemyRasters.clear();
@@ -2524,14 +2533,14 @@ static void paint(){
  DWORD now=sampleClock(shared);int labelCount=motion.render(renderNow,labelViews);
  for(int i=0;i<labelCount;++i)nativeviewhost::localPoint(viewportTransform,labelViews[i].x,labelViews[i].y);
  const auto&statusFrame=externalSampler.unitStatuses();
- int statusCount=statusOptions()&&externalData&&displaylease::frameCurrent(statusFrame,externalData->match,externalData->frame,GetTickCount(),externalSampler.unitStatusesCurrent(),external::status::Maximum)?std::min(statusFrame.count,statusMotion.render(renderNow,statusViews)):0;
+ int statusCount=statusOptions()&&externalData&&publishedMarker(statusFrame,*externalData,externalSampler.unitStatusesCurrent(),external::status::Maximum)?std::min(statusFrame.count,statusMotion.render(renderNow,statusViews)):0;
  const auto&rawEnemyFrame=enemyTextFrame();
  for(int i=0;i<statusCount;++i)nativeviewhost::localPoint(viewportTransform,statusViews[i].x,statusViews[i].y);
- int rawEnemyCount=enemyTextEnabled()&&externalData&&displaylease::frameCurrent(rawEnemyFrame,externalData->match,externalData->frame,GetTickCount(),enemyTextCurrent(),external::enemies::Maximum)?std::min(rawEnemyFrame.count,enemyMotion.render(renderNow,enemyViews)):0;
+ int rawEnemyCount=enemyTextEnabled()&&externalData&&publishedMarker(rawEnemyFrame,*externalData,enemyTextCurrent(),external::enemies::Maximum)?std::min(rawEnemyFrame.count,enemyMotion.render(renderNow,enemyViews)):0;
  int enemyCount=rawEnemyCount?enemyclusters::render(rawEnemyFrame,enemyViews,rawEnemyCount,enemyGroups.update(rawEnemyFrame),clusteredEnemies,clusteredEnemyViews):0;
  std::copy(clusteredEnemyViews,clusteredEnemyViews+enemyCount,enemyViews);
  const auto&ownedFrame=externalSampler.ownedMarkers();
- if(extra.ownMarkers&&externalData&&displaylease::frameCurrent(ownedFrame,externalData->match,externalData->frame,GetTickCount(),externalSampler.ownedMarkersCurrent(),external::enemies::Maximum)){
+ if(extra.ownMarkers&&externalData&&publishedMarker(ownedFrame,*externalData,externalSampler.ownedMarkersCurrent(),external::enemies::Maximum)){
   // Owned anchors are stored before camera subtraction. Only the local
   // player's records can enter this independent grouping cache.
   int count=0;
@@ -2572,8 +2581,8 @@ static void paint(){
  // decodes a second selection/cargo list on its render thread.
  const auto&selectionModel=externalSampler.selectionPanel();
  if(unitPanelDisplayConfirmedEmpty()){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.hide();}
- else if(unitPanelEnabled&&externalData&&externalSampler.selectionPanelCurrent()&&selectionModel.selected>0&&selectionModel.match==externalData->match&&
-    selectionModel.frame==externalData->frame&&snap.width>0&&snap.height>0&&
+ else if(unitPanelEnabled&&externalData&&(externalSampler.selectionPanelCurrent()||retainedPanel())&&selectionModel.selected>0&&selectionModel.match==externalData->match&&
+    (selectionModel.frame==externalData->frame||retainedPanel())&&snap.width>0&&snap.height>0&&
     mapClip.w>0&&mapClip.h>0){
   // Anchor to the native tactical area, not the full client rectangle:
   // the latter includes the bottom command toolbar and sidebar.
@@ -2591,7 +2600,7 @@ static void paint(){
   unitmodes::PanelState panelState{};bool panelStateReady=false;
   const DWORD panelNow=GetTickCount();const uint32_t panelMatch=commandMatch();
   panelMagnetronReceipt=panelMagnetronMatch=0;
-  if(shared&&enabled&&commandFresh(panelNow)){
+  if(!retainedPanel()&&shared&&enabled&&commandFresh(panelNow)){
    for(int attempt=0;attempt<2;++attempt){
     const long seq=shared->seq;if(seq&1)continue;MemoryBarrier();
     panelState=shared->unitPanelState;MemoryBarrier();
@@ -2600,7 +2609,7 @@ static void paint(){
     break;
    }
   }
-  const bool panelModesVisible=panelStateReady||unitmodes::panelCohortCurrent(lastPanelModes,panelMatch,selectionModel.selection,panelNow,550);
+  const bool panelModesVisible=!retainedPanel()&&(panelStateReady||unitmodes::panelCohortCurrent(lastPanelModes,panelMatch,selectionModel.selection,panelNow,550));
   if(panelStateReady){lastPanelModes=panelState;panelMagnetronReceipt=panelState.receipt;panelMagnetronMatch=panelState.match;}
   else if(panelModesVisible)panelState=lastPanelModes;
   else panelState={};
@@ -2622,13 +2631,16 @@ static void paint(){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!foregroundGame()||snap.chat)return;
    if(unitmodes::dolphinAllowed(next,extra.dolphinPierce))send(SetPanelDolphin,next,0,0,false,panelMagnetronReceipt);
   });
-  unitpanelhost::panel.refreshCameos(selectionModel,
+  if(!retainedPanel())unitpanelhost::panel.refreshCameos(selectionModel,
    [](uint32_t at,void*out,size_t n){return externalWorldSource&&externalWorldSource->read(at,out,n);},
    [](um::Type&t){gameassets::resolveCameo(t);},
    &gameassets::cameo,
    pid,selectionModel.match,GetTickCount());
   unitpanelhost::panel.update(selectionModel,screenX,screenBottom,available,panelStateReady,panelModesVisible);
- }else if(unitPanelEnabled){panelMagnetronReceipt=panelMagnetronMatch=0;unitpanelhost::panel.miss(displayMatch());}
+ }else if(unitPanelEnabled){panelMagnetronReceipt=panelMagnetronMatch=0;
+  if(externalWorldSource&&externalWorldSource->tacticalDisplay&&(externalWorldSource->tacticalDisplay->unavailable&external::presentation::Tactical::Panel))unitpanelhost::panel.hide();
+  else if(retainedPanel()&&selectionModel.selected==0)unitpanelhost::panel.hide();
+  else unitpanelhost::panel.miss(displayMatch());}
  else unitpanelhost::panel.hide();
  bool tabPhase=(renderNow/400)%2==0;bool spiderPhase=(renderNow/650)%2==0;
  if(sidebaroverlay::update(origin,r,nativeBadges,buildreserve::nativeBadgeTab(),idleTabs,tabPhase,opaquePanels)){nativeBadges.clear();idleTabs=0;}

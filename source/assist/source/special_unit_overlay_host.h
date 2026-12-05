@@ -30,7 +30,7 @@ static void update(const nativeviewhost::Transform&transform){
  if(frame&&(!frame->source->key.sameWorld(source->key)||frame->transform!=transform||frame->selection.revision!=selection.revision)){clear();}
  // Marker publication can lag the world token. Retain the last same-world
  // image until a complete marker list confirms absence or the hold expires.
- if(!externalSampler.specialEnemyMarkersCurrent()||markers.match!=source->key.match||markers.house!=source->key.house||markers.frame!=externalData->frame)return;
+ if((source->tacticalDisplay&&(source->tacticalDisplay->retained&external::presentation::Tactical::Special))||!externalSampler.specialEnemyMarkersCurrent()||markers.match!=source->key.match||markers.house!=source->key.house||markers.frame!=externalData->frame)return;
  if(markers.count<=0||markers.count>external::enemies::Maximum){clear();return;}
  lastConfirmed=now;
  if(frame&&!specialoverlay::stillPresent(frame->identities,markers)){frame.reset();++paintRevision;}

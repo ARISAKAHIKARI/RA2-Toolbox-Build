@@ -63,8 +63,8 @@ struct Tactical {
    (options.status?Statuses:0u)|
    ((options.features&(Options::InspectCargo|Options::WarnCargo))?Passengers:0u);
  }
- // Only cargo is independently optional in this wire revision. Other
- // groups still require a complete current model.
+ static constexpr uint32_t Groups=Enemies|Special|Owned|Panel|Statuses|Passengers;
+ // Each requested group is fresh, a retained complete observation, or explicitly unavailable.
  void finishCargo(bool fresh,const Cargo*prior){
   complete&=~uint32_t(Passengers);unavailable=retained=0;
   if(fresh){cargo.stamp(state);complete|=Passengers;}
@@ -72,10 +72,40 @@ struct Tactical {
    cargo=*prior;complete|=Passengers;retained|=Passengers;
   }else{cargo.unavailable();unavailable|=Passengers;}
  }
+ // Prior is a producer-owned, successfully published payload from the
+ // same world. Never renew a retained group's original frame/tick.
+ void finishGroups(const Tactical*prior){
+  if(prior&&(!prior->options.compatible(options)||prior->state.match!=state.match||prior->state.frame>state.frame))prior=nullptr;
+  const auto retain=[&](uint32_t bit,auto&out,const auto*old,bool screen,int maximum){
+   if(!(required()&bit)||(complete&bit))return;
+   if(prior&&(prior->complete&bit)&&old&&old->match==state.match&&old->tick&&old->frame>=0&&old->frame<=state.frame&&old->count>=0&&old->count<=maximum){
+    if constexpr(std::is_same_v<std::decay_t<decltype(out)>,enemies::Frame>)enemies::copyFrame(out,*old);
+    else out=*old;
+    if(screen){
+     const int64_t dx=int64_t(state.cameraX)-prior->state.cameraX,dy=int64_t(state.cameraY)-prior->state.cameraY;
+     for(int i=0;i<out.count;++i){
+      auto&m=out.items[i];
+      m.x=int(std::clamp(int64_t(m.x)-dx,int64_t(INT32_MIN),int64_t(INT32_MAX)));
+      m.y=int(std::clamp(int64_t(m.y)-dy,int64_t(INT32_MIN),int64_t(INT32_MAX)));
+     }
+    }
+    complete|=bit;retained|=bit;
+   }else{out.count=0;out.tick=0;out.match=0;out.frame=-1;unavailable|=bit;}
+  };
+  retain(Enemies,enemies,prior?&prior->enemies:nullptr,true,enemies::Maximum);
+  retain(Special,special,prior?&prior->special:nullptr,true,enemies::Maximum);
+  retain(Owned,owned,prior?&prior->owned:nullptr,false,enemies::Maximum);
+  retain(Statuses,statuses,prior?&prior->statuses:nullptr,true,status::Maximum);
+  if((required()&Panel)&&!(complete&Panel)){
+   if(prior&&(prior->complete&Panel)&&prior->panel.match==state.match&&prior->panel.frame>=0&&prior->panel.frame<=state.frame){
+    panel=prior->panel;complete|=Panel;retained|=Panel;
+   }else{panel={};unavailable|=Panel;}
+  }
+ }
  bool ready()const{
   const uint32_t need=required();
   return state.status==1&&state.renderStatus==1&&
-   !(unavailable&~uint32_t(Passengers))&&!(retained&~uint32_t(Passengers))&&
+   !(unavailable&~Groups)&&!(retained&~Groups)&&
    !(complete&unavailable)&&!(retained&~complete)&&
    ((complete|unavailable)&need)==need&&
    (!(unavailable&Passengers)||!cargo.count)&&

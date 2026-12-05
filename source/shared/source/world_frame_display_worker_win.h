@@ -144,8 +144,8 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   std::unique_ptr<external::presentation::Tactical> prepared;
   TacticalReads reads;
   Key sampledWorld;
-  Options publishedOptions,cargoOptions;
-  std::unique_ptr<external::presentation::Cargo> lastCargo;
+  Options publishedOptions;
+  std::unique_ptr<external::presentation::Tactical> lastPrepared;
   DisplayHealth health;
 
   uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0;
@@ -156,7 +156,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    const uint32_t owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire),now=GetTickCount();
    if(owner!=lastOwner||epoch!=lastEpoch){
     writer.disconnect();published=false;
-    sampler.reset();reads.clear();lastCargo.reset();
+    sampler.reset();reads.clear();lastPrepared.reset();
     lastOwner=owner;lastEpoch=epoch;health={};
    }
    Key boundary{};Options options;
@@ -173,7 +173,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     if(profile)blocked(!boundaryReady?DisplayStage::Boundary:!optionsReady?DisplayStage::Options:DisplayStage::Cancelled);
     wait=100;
     if(!profile&&capture&&uint32_t(now-idleAt)>1000){
-     writer.disconnect();capture.reset();sampler.reset();prepared.reset();lastCargo.reset();
+     writer.disconnect();capture.reset();sampler.reset();prepared.reset();lastPrepared.reset();
      reads.clear();published=false;
     }
     continue;
@@ -182,7 +182,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    if(writer.viewportHidden(boundary)){blocked(DisplayStage::Hidden);wait=100;continue;}
    if(!capture)capture=std::make_unique<DisplayCapture>();
    if(!sampledWorld.sameWorld(boundary)){
-    sampledWorld=boundary;sampler.reset();reads.clear();lastCargo.reset();published=false;health={};health.match=boundary.match;
+    sampledWorld=boundary;sampler.reset();reads.clear();lastPrepared.reset();published=false;health={};health.match=boundary.match;
    }
    if(TacticalOnly&&(profile&HostVisualBase)&&!(options.features&Options::ViewportReady)){blocked(DisplayStage::ViewportPending);wait=16;continue;}
    if(!(published&&options==publishedOptions&&capture->reusable(boundary,profile,now))){
@@ -210,12 +210,10 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
        prepared->options=options;
        const auto required=prepared->required()&~uint32_t(Tactical::Passengers);
        health.missingGroups=required&~sampler->completedDisplayGroups();
-       if(!health.missingGroups){
-        cargoComplete=prepareCargo(prepared->cargo,state,options,reads,frame->key.house);
-        if(!cargoComplete)health.missingGroups|=Tactical::Passengers;
-        health.firstModelReadFailure=reads.firstFailure;health.modelMs=GetTickCount()-modelAt;
-        reads.clear();modelComplete=true;return true;
-       }
+       cargoComplete=prepareCargo(prepared->cargo,state,options,reads,frame->key.house);
+       if(!cargoComplete)health.missingGroups|=Tactical::Passengers;
+       health.firstModelReadFailure=reads.firstFailure;health.modelMs=GetTickCount()-modelAt;
+       reads.clear();modelComplete=true;return true;
       }
       health.firstModelReadFailure=reads.firstFailure;health.modelMs=GetTickCount()-modelAt;
       reads.clear();return false;
@@ -241,7 +239,9 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      const external::presentation::Tactical* payload=nullptr;
      if(needModel){
       sampler->prepareDisplay(*prepared,options,true);
-      prepared->finishCargo(cargoComplete,lastCargo&&cargoOptions.compatible(options)?lastCargo.get():nullptr);
+      const auto*prior=lastPrepared&&lastPrepared->options.compatible(options)?lastPrepared.get():nullptr;
+      prepared->finishCargo(cargoComplete,prior&&(prior->complete&external::presentation::Tactical::Passengers)?&prior->cargo:nullptr);
+      prepared->finishGroups(prior);
       if(prepared->ready())payload=prepared.get();
      }
      if(!needModel||payload)published=writer.publish(*frame,[&]{
@@ -251,10 +251,9 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      },payload);
      if(published&&needModel){
       sampler->commitSample();
-      if(cargoComplete){
-       if(!lastCargo)lastCargo=std::make_unique<external::presentation::Cargo>();
-       *lastCargo=prepared->cargo;cargoOptions=options;
-      }else if(!cargoOptions.compatible(options))lastCargo.reset();
+      // Move the accepted model into the retained slot without copying its
+      // large fixed-capacity arrays. The next attempt uses separate storage.
+      prepared.swap(lastPrepared);
      }
      publishedOptions=options;
     }

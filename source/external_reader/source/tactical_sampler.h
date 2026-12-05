@@ -442,7 +442,7 @@ public:
   std::copy_n(in.aircraftIDs.begin(),idleAircraftCount,idleAircraftIDs);
   idleLines_=in.idleLines;pausedLines_=in.pausedLines;activeTabs_=in.activeTabs;
   enemyComplete_=in.complete&Frame::Enemies;specialComplete_=in.complete&Frame::Special;
-  ownedComplete_=in.complete&Frame::Owned;panelCurrent_=in.complete&Frame::Panel;
+  ownedComplete_=in.complete&Frame::Owned;panelCurrent_=(in.complete&Frame::Panel)&&!(in.retained&Frame::Panel);
   statusComplete_=in.complete&Frame::Statuses;publishedRetainedCrateTick_=0;
  }
  // Preserve independently verified catalogue and committed factory/aircraft

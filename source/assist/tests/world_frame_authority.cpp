@@ -53,6 +53,15 @@ void run(){
   CHECK(trial->ready()&&trial->retained==Tactical::Passengers&&trial->cargo.count==1&&trial->cargo.frame==10&&trial->cargo.tick==100&&trial->cargo.cameraX==42);
   trial->finishCargo(false,nullptr);CHECK(trial->ready()&&trial->unavailable==Tactical::Passengers&&!(trial->complete&Tactical::Passengers)&&!trial->cargo.count);
   trial->complete&=~uint32_t(Tactical::Panel);CHECK(!trial->ready());
+  trial->finishGroups(nullptr);CHECK(trial->ready()&&(trial->unavailable&Tactical::Panel));
+  auto accepted=std::make_unique<Tactical>(*prepared);accepted->state.match=7;accepted->state.frame=10;accepted->state.cameraX=42;
+  accepted->enemies.match=7;accepted->enemies.frame=10;accepted->enemies.tick=100;accepted->enemies.items[0].x=50;
+  accepted->panel.match=7;accepted->panel.frame=10;
+  trial->state.match=7;trial->state.frame=11;trial->state.cameraX=55;
+  trial->complete&=~uint32_t(Tactical::Enemies|Tactical::Panel);trial->unavailable=0;trial->retained=0;
+  trial->finishCargo(true,nullptr);trial->finishGroups(accepted.get());
+  CHECK(trial->ready()&&(trial->retained&Tactical::Panel)&&(trial->retained&Tactical::Enemies));
+  CHECK(trial->panel.frame==10&&trial->enemies.frame==10&&trial->enemies.tick==100&&trial->enemies.items[0].x==37);
  }
  CHECK(displayWriter.publish(display,[]{return true;},prepared.get()));
  CHECK(channel()->active==commandSlot&&channel()->displayActive>=0);
