@@ -19,6 +19,7 @@
 #include "../source/protocol.h"
 #include "../source/constructor_adapter.h"
 #include "../source/entry_gate.h"
+#include "../source/activation_diagnostic.h"
 #include "../source/event_delivery.h"
 #include "../source/startup_dependency_policy.h"
 #include "../source/sell_packet.h"
@@ -65,7 +66,7 @@ static bool privateOutActive(){return false;}
 static bool privateOutQueue(Event&,bool){assert(false);return false;}
 static bool nativeDependencyReady(uint32_t){assert(false);return false;}
 static DWORD sampleClock(Shared*){return clockNow;}
-static bool simulationReady(bool preview=false){int frame=get<int>(0xA8ED84);return ready&&get<uint32_t>(0xA83D4C)==lastHouse&&frame>=0&&(preview?frame>=snap.frame:frame==snap.frame)&&get<int>(0xA8B238)==snap.session&&eventdelivery::mayQueue(get<int>(0xA8B238));}
+static bool simulationReady(bool preview=false,bool allowDisplayHidden=false){int frame=get<int>(0xA8ED84);return ready&&(snap.commandStatus==1||(allowDisplayHidden&&snap.commandStatus==activation::DisplayHidden))&&get<uint32_t>(0xA83D4C)==lastHouse&&frame>=0&&(preview?frame>=snap.frame:frame==snap.frame)&&get<int>(0xA8B238)==snap.session&&eventdelivery::mayQueue(get<int>(0xA8B238));}
 static bool nativePlacementRetired(){return retired;}
 static int outgoingRoom(){return outgoingBudget>0&&eventdelivery::outListRoom(get<int>(0xA802C8),get<int>(0xA802D0));}
 static bool gameSendTiming(uint32_t&n){++clockCalls;if(clockMutation)clockMutation();n=123;return clockOkay;}
@@ -73,7 +74,7 @@ static bool networkHousePreserveReady(){return false;}
 static bool networkSenderHouse(int){return false;}
 enum class OrderAuthority {Local,PlayerTest,SellPlayerTest,DestructPlayerTest};
 static bool authorizePlayerOrder(const intent::EventOrder&o,OrderAuthority a){return a==OrderAuthority::Local&&o.player==get<int>(lastHouse+0x30);}
-static entrygate::Snapshot currentEntryBoundary(){return {match,match,get<int>(0xA8B238),simulationReady(),false,true,outgoingRoom()>0};}
+static entrygate::Snapshot currentEntryBoundary(bool hiddenReservation=false){return {match,match,get<int>(0xA8B238),simulationReady(false,hiddenReservation),false,true,outgoingRoom()>0};}
 template<class R,class...Args>static R call(uint32_t address,uint32_t self,Args...args){
  auto values=std::make_tuple(args...);
  if constexpr(sizeof...(Args)==6){

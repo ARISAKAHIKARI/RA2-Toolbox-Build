@@ -5,12 +5,14 @@
 #include <memory>
 #include <mutex>
 #include "../../shared/source/input_transport_recovery.h"
+#include "../../shared/source/sampling_cadence.h"
 static void MemoryBarrier(){}
 
 using DWORD=uint32_t;
 using LONG=int32_t;
 using BOOLEAN=unsigned char;
 using HWND=void*;
+static bool windowMinimized=false;static bool IsIconic(HWND){return windowMinimized;}
 constexpr DWORD ERROR_IO_PENDING=997;
 #define CALLBACK
 struct LARGE_INTEGER {int64_t QuadPart=0;};
@@ -51,7 +53,7 @@ struct Target {
  inputtransport::Recovery recovery;bool repairTransport=false;
  DWORD pid=0,thread=0;HWND window=nullptr;runtime::Control*control=nullptr;
  uint32_t brokerToken=0,brokerGeneration=0;DWORD brokerRetry=0,lastPostError=0;uint64_t brokerIntent=0;bool brokerPending=false;
- bool frameSampling=false,diagnosticFrame=false,fastTactical=false;
+ bool frameSampling=false,diagnosticFrame=false,fastTactical=false,fastLocalSampling=false,minimized=false;
  struct Pointer {bool enabled=false,focused=false;}pointer;
  uint64_t cursorAt=0,tacticalAt=0;
  std::shared_ptr<framesignal::Client>frameSignal;

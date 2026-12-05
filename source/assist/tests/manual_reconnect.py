@@ -15,6 +15,7 @@ static bool enabled=true,bridgeBlocked=true,fresh=true;
 static DWORD lastFind=0,lastProcessCheck=0,sentAt=1,inFlightMatch=1,bridgeAttempts=3,bridgeRetryAt=9999,pid=42,hook=1;
 static std::wstring bridgeFailure=L"old error",status;
 static unsigned registered=0,retired=0,repairs=0;
+static uint64_t automaticDiscoveryGeneration=0;
 static DWORD GetTickCount(){return 10000;}
 static bool commandFresh(DWORD){return fresh;}
 static void resetConstruction(){}static void resetAirPath(){}
@@ -28,7 +29,7 @@ int main(){
  fresh=false;requestGameReconnect();assert(registered==2&&repairs==1&&retired==0&&storage.request==9&&storage.ack==8);
  incoming.status=-2;requestGameReconnect();assert(registered==3&&retired==1&&!shared&&storage.stop==1&&storage.request==9&&storage.ack==8);
  assert(!commandQueue.size&&!hotkeyPending.size&&!pointerMatches.size&&!sentAt&&!inFlightMatch&&!bridgeBlocked&&!bridgeAttempts&&!bridgeRetryAt&&bridgeFailure.empty());
- requestGameReconnect();assert(registered==4&&retired==1&&repairs==1);
+ requestGameReconnect();assert(registered==4&&retired==1&&repairs==1&&automaticDiscoveryGeneration==4);
  puts("PASS reconnect: healthy binding reset, stalled transport repair, fault retirement with unchanged request/ACK, and clean retry");
 }
 '''

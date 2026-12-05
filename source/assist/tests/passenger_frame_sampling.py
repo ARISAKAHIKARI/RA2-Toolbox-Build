@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Run the shipped passenger display over the real ProcessReader/frame transport.
+"""Run Runtime cargo preparation and Host display over the real frame transport.
 
 Only Win32 I/O, viewport geometry and the UTF-16/wchar display conversion are
-controlled. The sampling/lease body, collector, motion, immutable pages and IPC
+controlled. The Runtime collector, retained observation, motion, immutable pages and IPC
 reader execute production logic.
 This counts live RPM calls; it is not a game, GPU, Windows UI or FPS benchmark.
 """
@@ -37,15 +37,18 @@ production = host[:host.index('static void drawPassengerBubble(')].replace('#inc
 conversion = 'std::wstring line(reinterpret_cast<const wchar_t*>(group.name));'
 assert production.count(conversion) == 1
 production = production.replace(conversion, 'std::wstring line;for(uint16_t c:group.name){if(!c)break;line.push_back(wchar_t(c));}')
-call = 'passengerView(now,transform,token,confirmed)' if 'const worldframe::Token&source' in production else 'passengerView(now,transform)'
-production += '\nstatic auto passengerSample(uint32_t now,const worldframe::Token&token,bool confirmed=true){nativeviewhost::Transform transform;auto result=' + call + ';CHECK(!externalReader.worldFrameActive());return result;}\n'
+production += '\nstatic auto passengerSample(uint32_t now,const worldframe::Token&token){nativeviewhost::Transform transform;auto result=passengerView(now,transform,token);CHECK(!externalReader.worldFrameActive());return result;}\n'
 main = (SRC / 'main.cpp').read_text()
-demand_start = main.index('const bool passengerOverlay=')
-demand_end_marker = 'externalReader.setWorldDemand(displayDemand);'
+demand_start = main.index('const bool passengers=enabled&&')
+demand_end_marker = 'externalReader.setWorldDemand(demand);'
 demand_end = main.index(demand_end_marker, demand_start) + len(demand_end_marker)
 demand = main[demand_start:demand_end]
+worker=(SOURCE/'shared/source/world_frame_display_worker_win.h').read_text()
+prepare=worker[worker.index(' struct TacticalReads {'):worker.index(' static bool prepareRally(')]
 fragments = {'windows.h': windows, 'host_platform.h': memory + '}\n' + platform,
-             'passenger_production.h': production, 'passenger_demand.h': 'static void configureDemand(){' + demand + '}\n'}
+             'passenger_production.h': production,
+             'passenger_prepare.h': 'namespace worldframe {\n'+prepare+'\n}\n',
+             'passenger_demand.h': 'static void configureDemand(){const auto displayFlags=flags();'+demand+'}\n'}
 for name, text in fragments.items():
     (out / name).write_text(text)
 exe = out / 'passenger-frame-sampling'
@@ -62,7 +65,7 @@ paths = [a.host, SRC / 'main.cpp', SRC / 'passenger_motion.h', SRC / 'display_sa
          SOURCE / 'external_reader/source/passenger_bubbles.h', SOURCE / 'external_reader/source/game_view.h',
          SOURCE / 'external_reader/source/process_reader.h', SOURCE / 'shared/source/world_frame.h',
          SOURCE / 'shared/source/world_frame_capture.h', SOURCE / 'shared/source/world_frame_catalogue.h', SOURCE / 'shared/source/world_frame_transport.h',
-         HERE / 'world_frame_core.cpp', HERE / 'world_frame_core_test.py', HERE / 'passenger_frame_sampling.cpp', Path(__file__).resolve()]
+         SOURCE / 'shared/source/world_frame_display_worker_win.h', HERE / 'world_frame_core.cpp', HERE / 'world_frame_core_test.py', HERE / 'passenger_frame_sampling.cpp', Path(__file__).resolve()]
 report = {'pass': all(r['exit_code'] == 0 for r in runs), 'scope': __doc__, 'runs': runs,
           'source_sha256': {str(f): hashlib.sha256(f.read_bytes()).hexdigest() for f in paths},
           'extracted_sha256': {name: hashlib.sha256(text.encode()).hexdigest() for name, text in fragments.items()},
