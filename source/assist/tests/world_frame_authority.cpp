@@ -42,6 +42,18 @@ void run(){
  prepared->panel.selected=1;prepared->panel.single.id=42;
  prepared->cargo.count=1;prepared->cargo.bubbles[0].groupCount=1;
  prepared->cargo.bubbles[0].groups[0].count=43;
+ // Explicitly absent cargo can never be confused with a successful empty
+ // group. A held group keeps the original observation stamp.
+ {auto trial=std::make_unique<Tactical>(*prepared);
+  trial->state.frame=10;trial->state.sampledTick=100;trial->state.cameraX=42;
+  trial->finishCargo(true,nullptr);CHECK(trial->ready()&&trial->cargo.tick==100);
+  auto old=std::make_unique<external::presentation::Cargo>(trial->cargo);
+  trial->state.frame=11;trial->state.sampledTick=200;trial->state.cameraX=55;
+  trial->cargo.count=0;trial->finishCargo(false,old.get());
+  CHECK(trial->ready()&&trial->retained==Tactical::Passengers&&trial->cargo.count==1&&trial->cargo.frame==10&&trial->cargo.tick==100&&trial->cargo.cameraX==42);
+  trial->finishCargo(false,nullptr);CHECK(trial->ready()&&trial->unavailable==Tactical::Passengers&&!(trial->complete&Tactical::Passengers)&&!trial->cargo.count);
+  trial->complete&=~uint32_t(Tactical::Panel);CHECK(!trial->ready());
+ }
  CHECK(displayWriter.publish(display,[]{return true;},prepared.get()));
  CHECK(channel()->active==commandSlot&&channel()->displayActive>=0);
  currentPid=HostPid;auto visual=client->acquireDisplay(7,worldframe::Resources,&displayStatus);

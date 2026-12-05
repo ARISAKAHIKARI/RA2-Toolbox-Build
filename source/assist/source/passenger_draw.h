@@ -22,8 +22,12 @@ static std::vector<PassengerVisual> passengerView(uint32_t renderNow,const nativ
   const auto&b=view.cargo.bubbles[i];
   bubbles.push_back({b.id,b.color,b.x,b.y,b.dangerous,{}});
  }
- const auto*anchors=passengerMotion.update(bubbles,source->key.match,view.state.frame,
-  view.state.sampledTick,renderNow,view.state.cameraX,view.state.cameraY);
+ // The retained group has its own observation time and camera basis.
+ const auto&cargo=view.cargo;
+ const bool stamped=cargo.frame>=0&&cargo.tick;
+ const int cameraX=stamped?cargo.cameraX:view.state.cameraX,cameraY=stamped?cargo.cameraY:view.state.cameraY;
+ const auto*anchors=passengerMotion.update(bubbles,source->key.match,stamped?cargo.frame:view.state.frame,
+  stamped?cargo.tick:view.state.sampledTick,renderNow,cameraX,cameraY);
  for(size_t index=0;index<bubbles.size();++index){const auto&b=view.cargo.bubbles[index];const auto&anchor=anchors[index];
   PassengerVisual v;v.id=b.id;v.color=b.color;v.danger=b.dangerous;size_t longest=0;
   const size_t limit=size_t(std::max(2,std::min(10,(area.h-48)/17)));
@@ -31,7 +35,7 @@ static std::vector<PassengerVisual> passengerView(uint32_t renderNow,const nativ
   for(size_t i=0;i<visible;++i){const auto&group=b.groups[i];std::wstring line(reinterpret_cast<const wchar_t*>(group.name));if(line.size()>18)line=line.substr(0,17)+L"…";line+=L" ×"+std::to_wstring(group.count);longest=std::max(longest,line.size());v.lines.push_back(std::move(line));}
   if(b.groupCount>visible){const auto remaining=b.groupCount-visible;v.lines.push_back(L"另有 "+std::to_wstring(remaining)+L" 类乘员");longest=std::max(longest,v.lines.back().size());}
   v.width=std::clamp(int(longest)*12+16,70,282);v.height=int(v.lines.size())*17+12;
-  float x=anchor.x+float(view.state.cameraX-snap.cameraX),y=anchor.y+float(view.state.cameraY-snap.cameraY);if(!nativeviewhost::localPoint(transform,x,y))continue;
+  float x=anchor.x+float(cameraX-snap.cameraX),y=anchor.y+float(cameraY-snap.cameraY);if(!nativeviewhost::localPoint(transform,x,y))continue;
   auto bounds=passengers::bounds(x-area.x,y-area.y,v.width,v.height,area.w);v.left=bounds.left+area.x;v.top=bounds.top+area.y;v.anchor=bounds.anchor+area.x;out.push_back(std::move(v));
  }return out;
 }

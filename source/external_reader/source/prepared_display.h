@@ -36,8 +36,11 @@ struct Cargo {
   bool dangerous=false;
   std::array<passengers::Group,VisibleGroups> groups{};
  };
- uint32_t count=0;
+ uint32_t count=0,tick=0;
+ int32_t frame=-1,cameraX=0,cameraY=0;
  std::array<Bubble,Maximum> bubbles{};
+ void stamp(const assist::Snapshot&s){tick=s.sampledTick;frame=s.frame;cameraX=s.cameraX;cameraY=s.cameraY;}
+ void unavailable(){count=tick=0;frame=-1;cameraX=cameraY=0;}
 };
 struct Tactical {
  enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,Statuses=16,Passengers=32};
@@ -51,7 +54,7 @@ struct Tactical {
  std::array<uint32_t,8192> aircraftIDs{};
  layout::Result probe{};
  display::State display{};
- uint32_t complete=0,idleLines=0,pausedLines=0,activeTabs=0;
+ uint32_t complete=0,unavailable=0,retained=0,idleLines=0,pausedLines=0,activeTabs=0;
  uint32_t required()const{
   return ((options.features&Options::Enemies)?Enemies:0u)|
    ((options.features&Options::Special)?Special:0u)|
@@ -60,8 +63,23 @@ struct Tactical {
    (options.status?Statuses:0u)|
    ((options.features&(Options::InspectCargo|Options::WarnCargo))?Passengers:0u);
  }
+ // Only cargo is independently optional in this wire revision. Other
+ // groups still require a complete current model.
+ void finishCargo(bool fresh,const Cargo*prior){
+  complete&=~uint32_t(Passengers);unavailable=retained=0;
+  if(fresh){cargo.stamp(state);complete|=Passengers;}
+  else if(prior&&prior->tick&&prior->frame>=0&&prior->frame<=state.frame){
+   cargo=*prior;complete|=Passengers;retained|=Passengers;
+  }else{cargo.unavailable();unavailable|=Passengers;}
+ }
  bool ready()const{
-  return state.status==1&&state.renderStatus==1&&(complete&required())==required()&&
+  const uint32_t need=required();
+  return state.status==1&&state.renderStatus==1&&
+   !(unavailable&~uint32_t(Passengers))&&!(retained&~uint32_t(Passengers))&&
+   !(complete&unavailable)&&!(retained&~complete)&&
+   ((complete|unavailable)&need)==need&&
+   (!(unavailable&Passengers)||!cargo.count)&&
+   (!(retained&Passengers)||(cargo.tick&&cargo.frame>=0&&cargo.frame<=state.frame))&&
    cargo.count<=cargo.bubbles.size();
  }
 };

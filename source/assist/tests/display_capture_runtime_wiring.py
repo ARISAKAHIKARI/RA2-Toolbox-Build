@@ -158,7 +158,8 @@ assert "sampleChecked" not in passenger
 worker=(shared/"world_frame_display_worker_win.h").read_text(encoding="utf-8")
 graph=(shared/"world_frame_capture.h").read_text(encoding="utf-8")
 assert "sampler->prepareDisplay(*prepared,options,true)" in worker
-assert "if(published&&needModel)sampler->commitSample();" in worker
+assert "if(published&&needModel){" in worker and "sampler->commitSample();" in worker
+assert "prepared->finishCargo(cargoComplete," in worker
 assert "sampler->discardDisplayCandidate()" in worker
 assert "if(!profile&&capture&&uint32_t(now-idleAt)>1000)" in worker
 assert "prepareCargo(prepared->cargo,state,options,reads" in worker
