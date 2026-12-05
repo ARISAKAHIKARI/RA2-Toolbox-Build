@@ -1892,6 +1892,7 @@ static void mergeExternal(){
 #include "../../shared/source/pipeline_timing.h"
 static external::attacktrace::Recorder attackRecorder;
 static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nullptr){
+ readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::Information);
  using Options=external::presentation::Options;
  const bool displayActive=(enabled&&foregroundGame())||secondaryDisplayAvailable();
  if(!externalReader.valid())return;
@@ -2234,11 +2235,21 @@ static overlaydisplay::State passiveDisplayState(const external::display::State&
  passiveProbeReady=result==overlaydisplay::State::Ready;return result;
 }
 static overlaydisplay::State passiveDisplayState(){
+ readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::DisplayGate);
  RECT client{};if(!game||!GetClientRect(game,&client)){passiveProbeReady=false;informationDisplayLease.reset();return overlaydisplay::State::Hidden;}
  const bool eligible=(enabled&&foregroundGame()&&!snap.chat)||secondaryDisplayAvailable();
  if(!eligible){passiveProbeReady=false;informationDisplayLease.reset();return overlaydisplay::State::Hidden;}
- // Reservation hotkeys, queue lanes and hover/input checks share one good
- // display observation. Cache neither failed reads nor a HOLD deadline.
+ // Connected displays consume Runtime's viewport publication rather than
+ // probing native UI fields on every paint/queue/hover check. An absent
+ // publication suspends input; it is not evidence that the UI disappeared.
+ if(const auto match=commandMatch()){
+  worldframe::ViewportFrame viewport{};
+  if(!externalReader.displayViewport(match,viewport)||!viewport.display.readable)
+   return overlaydisplay::State::Hold;
+  if(!viewport.display.visible())return overlaydisplay::State::Hidden;
+  return snap.renderStatus==1&&!externalProjectionHeld?overlaydisplay::State::Ready:overlaydisplay::State::Hold;
+ }
+ // Unauthenticated/read-only startup keeps its existing discovery path.
  if(passiveProbeReady&&snap.renderStatus==1&&!externalProjectionHeld&&passiveProbeEligible==eligible&&passiveProbeContext==passiveDisplayContext(client)&&uint32_t(GetTickCount()-passiveProbeTick)<8)return overlaydisplay::State::Ready;
  return passiveDisplayState(external::display::inspectLive([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);}),client);
 }
