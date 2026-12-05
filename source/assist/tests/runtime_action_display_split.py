@@ -47,8 +47,8 @@ assert runtime.index("if(boundaryOnly){") < runtime.index("worldframe::CaptureGr
 assert "worldClient_->acquireDisplay(match,worldDemand_" in reader
 assert "worldClient_->visual(frame,worldDemand_" not in reader
 assert "DisplaySlots=3" in transport
-assert "displayData_[active].pages()" in transport
+assert "copy.data[active].pages()" in transport
 assert "writer.publishViewport(frame)" in display_worker
-assert "sampler->prepareDisplay(*prepared,options)" in display_worker
+assert "sampler->prepareDisplay(*prepared,options,true)" in display_worker
 
 print("PASS Runtime action / display publication split contract")

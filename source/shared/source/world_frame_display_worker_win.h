@@ -162,7 +162,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    const auto current=[&]{return running(owner,epoch);};
    if(!profile||!writer.observedBoundary(boundary,now)||!writer.displayOptions(options)||!current()){
     wait=100;
-    if(capture&&uint32_t(now-idleAt)>1000){
+    if(!profile&&capture&&uint32_t(now-idleAt)>1000){
      writer.disconnect();capture.reset();sampler.reset();prepared.reset();
      reads.clear();published=false;
     }
@@ -230,7 +230,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     // Never replace an accepted tactical model with an unfinished one.
     // Ordinary cadence continues; there is no dependency feedback loop.
     if(!published){
-     if(needModel&&sampler)sampler->invalidateSample();
+     if(needModel&&sampler)sampler->discardDisplayCandidate();
      writer.clearDisplayCapture();
     }
    }

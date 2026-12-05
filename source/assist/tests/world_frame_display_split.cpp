@@ -261,6 +261,13 @@ int main(){
  auto slow=[&](uint32_t at,void*out,size_t n){tick+=130;return read(at,out,n);};
  assert(!producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,slow,clock,current));
  assert(producer.status==worldframe::DisplayCapture::Status::Budget);
+ assert(producer.budgetLevel()==1&&producer.durationLimit()==240);
+ boundaryKey.tick=tick;bool delayed=false;
+ auto moderatelySlow=[&](uint32_t at,void*out,size_t n){if(!delayed){tick+=130;delayed=true;}return read(at,out,n);};
+ assert(producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,moderatelySlow,clock,current));
+ assert(producer.budgetLevel()==1);
+ for(unsigned i=0;i<8;++i){boundaryKey.tick=tick;assert(producer.capture(boundaryKey,worldframe::Base|worldframe::Resources,read,clock,current));}
+ assert(producer.budgetLevel()==0);
  std::puts("PASS independent display capture provenance, paused reuse (4/16 captures), profile coverage, cancellation, world change and time budget");
  std::printf("PASS display/control separation: game-thread %u reads/%u bytes/%zu pages vs full %u reads/%u bytes/%zu pages; Host recovered actor and Type without mutating command source\n",
    shallowCalls,shallowBytes,shallowPages,

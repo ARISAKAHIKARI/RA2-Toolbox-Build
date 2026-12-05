@@ -60,7 +60,7 @@ template<class Read> class TacticalSampler {
  EnemyOwner enemyOwners_[32]{};int enemyOwnerCount_=0;
  struct EnemyTypeName {uint16_t text[40]{};};std::unordered_map<uint32_t,EnemyTypeName> enemyNames_;
  uint32_t typePointers_[assist::MaxTypes]{};std::unordered_set<uint32_t> stopped_;
- struct FactoryState {uint32_t pointer=0,product=0,changed=0;int progress=0,balance=0;bool seen=false;};FactoryState factories_[6];uint32_t productionAt_=0;
+ struct FactoryState {uint32_t pointer=0,product=0,changed=0;int progress=0,balance=0;bool seen=false;};FactoryState factories_[6],committedFactories_[6];uint32_t productionAt_=0;
  uint32_t idleLines_=0,pausedLines_=0,activeTabs_=0;
  aircraft::Sample aircraftSample_{},publishedAircraft_{},failedAircraftRefresh_{};std::array<uint32_t,8192>publishedAircraftIDs_{};bool aircraftChanged_=false;
  void clearAircraftCandidate(){idleAircraftTick=0;idleAircraftCount=aircraftTotal=0;aircraftSample_={};aircraftChanged_=true;}
@@ -408,13 +408,13 @@ public:
   return !publishedRetainedCrateTick_||uint32_t(now-publishedRetainedCrateTick_)<CrateHoldMs;
  }
  void unitPanelEnabled(bool on){if(on!=unitPanelEnabled_){panelCurrent_=false;unitPanelEnabled_=on;sceneFrame_=-1;panel_=publishedPanel_={};}}
- void worldEpoch(uint32_t epoch){if(epoch!=sharedMatch_){publishedCrates_={};owned_=publishedOwned_={};ownedNames_.clear();sceneOwned_=false;catalogueDependencies_.clear();catalogueReady_=false;catalogueHash_=0;catalogueAt_=0;state_.typeCount=0;sceneFrame_=-1;productionAt_=0;clearAircraftCandidate();publishedAircraft_=failedAircraftRefresh_={};aircraftChanged_=false;}sharedMatch_=epoch;}
+ void worldEpoch(uint32_t epoch){if(epoch!=sharedMatch_){publishedCrates_={};owned_=publishedOwned_={};ownedNames_.clear();sceneOwned_=false;catalogueDependencies_.clear();catalogueReady_=false;catalogueHash_=0;catalogueAt_=0;state_.typeCount=0;sceneFrame_=-1;productionAt_=0;for(auto&f:committedFactories_)f={};clearAircraftCandidate();publishedAircraft_=failedAircraftRefresh_={};aircraftChanged_=false;}sharedMatch_=epoch;}
  // A derived aircraft publication is independent of tactical marker payload.
  void commitAircraftSample(){
   if(aircraftChanged_){publishedAircraft_=aircraftSample_;std::copy_n(idleAircraftIDs,idleAircraftCount,publishedAircraftIDs_.begin());aircraftChanged_=false;}
  }
  void commitSample(){if(state_.status!=1||state_.renderStatus!=1)owned_.count=0;enemies::copyFrame(publishedOwned_,owned_);publishedPanel_=panel_;enemies::copyFrame(publishedEnemies_,enemies_);enemies::copyFrame(publishedSpecialEnemies_,specialEnemies_);publishedStatuses_=statuses_;
-  publishedCameraX_=state_.cameraX;publishedCameraY_=state_.cameraY;commitAircraftSample();commitCrates();
+  publishedCameraX_=state_.cameraX;publishedCameraY_=state_.cameraY;std::copy_n(factories_,6,committedFactories_);commitAircraftSample();commitCrates();
  }
  uint32_t completedDisplayGroups()const{
   using Frame=presentation::Tactical;
@@ -444,6 +444,19 @@ public:
   enemyComplete_=in.complete&Frame::Enemies;specialComplete_=in.complete&Frame::Special;
   ownedComplete_=in.complete&Frame::Owned;panelCurrent_=in.complete&Frame::Panel;
   statusComplete_=in.complete&Frame::Statuses;publishedRetainedCrateTick_=0;
+ }
+ // Preserve independently verified catalogue and committed factory/aircraft
+ // history; failed candidate dynamic results must never become published.
+ void discardDisplayCandidate(){
+  cratesComplete_=false;panelCurrent_=false;enemyComplete_=specialComplete_=ownedComplete_=statusComplete_=false;
+  enemies::copyFrame(owned_,publishedOwned_);panel_=publishedPanel_;
+  enemies_.count=specialEnemies_.count=statuses_.count=0;
+  sceneFrame_=-1;sceneAt_=0;productionAt_=0;
+  std::copy_n(committedFactories_,6,factories_);
+  enemyNames_.clear();enemyOwnerCount_=0;
+  aircraftSample_=publishedAircraft_;idleAircraftTick=publishedAircraft_.tick;
+  idleAircraftCount=publishedAircraft_.count;aircraftTotal=publishedAircraft_.total;
+  std::copy_n(publishedAircraftIDs_.begin(),idleAircraftCount,idleAircraftIDs);aircraftChanged_=false;
  }
  void invalidateSample(const assist::Snapshot*stable=nullptr){cratesComplete_=false;panelCurrent_=false;enemyComplete_=specialComplete_=ownedComplete_=statusComplete_=false;enemies::copyFrame(owned_,publishedOwned_);panel_=publishedPanel_;sceneFrame_=-1;catalogueReady_=false;catalogueHash_=0;sceneAt_=0;productionAt_=0;for(auto&f:factories_)f={};enemyNames_.clear();enemyOwnerCount_=0;
   if(stable){state_=*stable;enemies::copyFrame(enemies_,publishedEnemies_);enemies::copyFrame(specialEnemies_,publishedSpecialEnemies_);statuses_=publishedStatuses_;
