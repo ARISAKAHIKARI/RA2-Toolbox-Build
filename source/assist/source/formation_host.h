@@ -16,7 +16,8 @@ static asyncwork::Latest<Request,Frame> worker([](const Request&r)->std::shared_
  if(engine.process!=r.pid||engine.epoch!=r.match){engine.reset();reader.close();engine.process=r.pid;engine.epoch=r.match;}
  if(!reader.open(r.pid))return {};reader.begin();
  external::radar::FrameScope scope(reader,r.match,{},worldframe::Resources);if(!scope)return {};const auto source=reader.worldFrameToken();
- auto projection=r.projection;projection.zScale=external::projectionZScale(external::SharedReadView{&reader});
+ auto projection=r.projection;projection.zScale=r.preview->zScale;
+ engine.requirePublishedFacts=true;
  static external::presentation::Profile applied;static bool have=false;if(!have||applied!=r.selection.profile){engine.reset();applied=r.selection.profile;have=true;}external::xbrzadapter::gpuPresentation(r.selection.profile.gpu);external::presentation::apply(r.selection.profile,assets,projection.width,projection.height,projection.width,projection.height);assets.beginPresentation();
  engine.update(*r.preview,projection);auto out=std::make_shared<Frame>();out->pid=r.pid;out->match=r.match;out->sourceFrame=source;out->tick=r.tick;out->projection=projection;out->preview=r.preview;out->visuals=engine.visuals;out->missing=engine.missing;out->selection=r.selection;out->transform=r.transform;out->composite=engine.compose(r.selection.profile.precision!=0,unsigned(r.selection.profile.scale));
  if(!reader.worldFrameComplete()){engine.retryIncompleteModels();return {};}
@@ -74,7 +75,7 @@ static void updateImages(const external::Projection&projection,const nativeviewh
 struct Drawing {std::shared_ptr<const Frame> frame;std::shared_ptr<const formation::Preview> geometry;bool active=false;int mouse=0,cameraX=0,cameraY=0,width=0,height=0;std::wstring quickHint;nativeviewhost::Transform transform;bool awaitingSlots=false;};
 static Drawing drawing(const nativeviewhost::Transform&transform,int cameraX,int cameraY,int width,int height){
  if(!visible())return {};
- external::Projection projection{cameraX,cameraY,transform.active?transform.logical.w:width,transform.active?transform.logical.h:height};
+ external::Projection projection{cameraX,cameraY,transform.active?transform.logical.w:width,transform.active?transform.logical.h:height,geometry->zScale};
  const bool slotsReady=std::any_of(geometry->slots,geometry->slots+geometry->count,
   [](const formation::Slot&slot){return slot.valid!=0;});
  if(slotsReady)updateImages(projection,transform);
@@ -88,8 +89,7 @@ static bool sameDrawing(const Drawing&a,const Drawing&b){
 // Show the selected actors at their captured locations while Runtime
 // is still resolving the destination slots.
 template<class Mark>static void markerPositions(const Drawing&d,Mark mark){
- external::Projection projection{d.cameraX,d.cameraY,d.width,d.height};
- if(d.frame)projection.zScale=d.frame->projection.zScale;
+ external::Projection projection{d.cameraX,d.cameraY,d.width,d.height,d.geometry->zScale};
  for(int n=0;n<d.geometry->count;++n){
   const auto&s=d.geometry->slots[n];const auto&u=d.geometry->units[n];
   if(d.awaitingSlots?u.pointer<0x10000||!u.id:!s.valid)continue;
@@ -126,7 +126,7 @@ static void draw(Graphics&g,const Drawing&d){
   std::unordered_map<uint32_t,const Engine::Visual*> cached;
   for(const auto&v:d.frame->visuals)if(v.image&&v.unitIndex>=0&&v.unitIndex<d.frame->preview->count)
    cached.emplace(d.frame->preview->units[v.unitIndex].id,&v);
-  external::Projection projection{d.cameraX,d.cameraY,d.width,d.height};projection.zScale=d.frame->projection.zScale;
+  external::Projection projection{d.cameraX,d.cameraY,d.width,d.height,d.geometry->zScale};
   std::unordered_map<const external::voxel::Image*,external::voxel::Image> materialized;
   std::vector<uint32_t> pixels;
   for(int n=0;n<d.geometry->count;++n){

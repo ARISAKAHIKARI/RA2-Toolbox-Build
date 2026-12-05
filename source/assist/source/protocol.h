@@ -33,7 +33,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=126; // Independent reservation native sidebar observation; paired Host/Runtime required
+constexpr uint32_t Magic=0x41533130, Version=127; // Runtime-published formation render identity and projection scale
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {

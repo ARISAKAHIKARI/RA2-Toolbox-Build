@@ -16,6 +16,7 @@ template<class Reader,class Assets>class Renderer {
 public:
  Reader&reader;Assets&assets;std::function<bool(uint32_t,void*,size_t)> read;
  Renderer(Reader&r,Assets&a):reader(r),assets(a),read([&r](uint32_t p,void*out,size_t n){return r.readFresh(p,out,n);}){}
+ bool requirePublishedFacts=false;
  uint32_t paintRevision=0,composedRevision=0;bool compositePrecision=false;unsigned compositeScale=0,compositeOpacity=0;std::shared_ptr<const external::voxel::Image>composed;
  size_t decodeCursor=0;double decodeBudgetMs=4.;external::camera::NativeCanvas blank;external::camera::ViewportCanvas compositor;std::vector<uint32_t>transparent;int compositeX=0,compositeY=0;
  template<class A>static auto capturePreview(A&a,uint32_t p,uint32_t t,uint32_t id,typename A::ActorArt&out,int)->decltype(a.capturePreviewActor(p,t,id,out),bool()){return a.capturePreviewActor(p,t,id,out);}
@@ -55,7 +56,9 @@ bool evictModel(){auto oldest=models.end();for(auto it=models.begin();it!=models
 size_t imageBytes(){size_t n=0;for(const auto&e:models)for(const auto&v:e.second.views)n+=external::nativeimages::bytes(*v.second);return n;}
 bool roomForImage(size_t cost){const size_t budget=external::nativeimages::formationBudget();if(cost>budget)return false;
  while(imageBytes()>budget-cost){Cached*owner=nullptr;int angle=-1;uint64_t oldest=UINT64_MAX;for(auto&e:models)for(const auto&v:e.second.views)if(!(needed(e.first)&&v.first==wantedFacing)&&e.second.viewUsed[v.first]<oldest){owner=&e.second;angle=v.first;oldest=owner->viewUsed[angle];}if(owner){owner->views.erase(angle);++revision;}else if(!evictModel())return false;}return true;}
-ModelKey modelKey(const formation::Unit&u){int variant=-1;
+ModelKey modelKey(const formation::Unit&u){
+ if(u.renderFacts)return {u.type,u.renderOwner,u.renderVariant};
+ int variant=-1;
  if(int(word(u.type+0x808))>0&&!uint8_t(word(u.type+0xCD5))){int n=int(word(u.pointer+0x124));if(n>=0&&n<18)variant=n;}
  return {u.type,word(u.pointer+0x21C),variant};
 }
@@ -79,7 +82,7 @@ void update(const formation::Preview&next,const external::Projection&projection)
   const auto&s=next.slots[n];auto&placement=placements[n];
   if(!s.valid||!external::project(projection,s.x,s.y,s.z,placement.x,placement.y))continue;
   const auto&unit=next.units[n];
-  if(!unit.id||word(unit.pointer+0x10)!=unit.id){++missing;continue;}
+  if(!unit.id||(requirePublishedFacts?!unit.renderFacts:word(unit.pointer+0x10)!=unit.id)){++missing;continue;}
   placement.key=modelKey(unit);placement.ready=true;
   if(!needed(placement.key))wanted.push_back(placement.key);
  }

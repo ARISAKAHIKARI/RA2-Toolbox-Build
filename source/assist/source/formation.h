@@ -11,9 +11,29 @@ inline bool taskExpired(int frame,int startFrame,uint32_t now,uint32_t issuedAt,
 }
 constexpr double Pi=3.14159265358979323846;
 struct Policy {uint32_t enabled=0,hold=18,keys[Shapes]={'Z','X','C','V','B','N'},mouse=2;};
-struct Unit {uint32_t id=0,pointer=0,type=0,token=0,color=0;int x=0,y=0,z=0,kind=0;};
+struct Unit {
+ uint32_t id=0,pointer=0,type=0,token=0,color=0;int x=0,y=0,z=0,kind=0;
+ // Captured once by Runtime with the selection. These are rendering keys,
+ // never a substitute for native command admission.
+ uint32_t renderOwner=0,renderFacts=0;int32_t renderVariant=-1;
+};
+template<class Read>bool captureRenderFacts(Unit&u,Read read){
+ u.renderOwner=0;u.renderFacts=0;u.renderVariant=-1;
+ if(!u.id||u.pointer<0x10000||u.type<0x10000)return false;
+ uint32_t id=0,owner=0,type=0;int32_t variants=0,index=-1;uint8_t random=0;
+ if(!read(u.pointer+0x10,&id,4)||id!=u.id||
+    !read(u.pointer+0x21C,&owner,4)||owner<0x10000||
+    !read(u.type+0x808,&variants,4)||!read(u.type+0xCD5,&random,1))return false;
+ if(variants>0&&!random){
+  if(!read(u.pointer+0x124,&index,4))return false;
+  if(index<0||index>=18)index=-1;
+ }
+ if(!read(u.pointer+0x10,&id,4)||id!=u.id||
+    !read(u.pointer+0x21C,&type,4)||type!=owner)return false;
+ u.renderOwner=owner;u.renderVariant=index;u.renderFacts=1;return true;
+}
 struct Slot {int x=0,y=0,z=0;uint32_t valid=0;};
-struct Preview {uint32_t match=0,tick=0,active=0,dragging=0,revision=0;int shape=0,count=0,ax=0,ay=0;double facing=0;Unit units[Maximum]{};Slot slots[Maximum]{};};
+struct Preview {uint32_t match=0,tick=0,active=0,dragging=0,revision=0;int shape=0,count=0,ax=0,ay=0;double facing=0;Unit units[Maximum]{};Slot slots[Maximum]{};double zScale=0.0866025403784;};
 // Shape changes are discrete presses; release/hold modes are not accepted.
 // Legacy presses and explicit Press share one identity, including EXT keys.
 inline uint16_t shapeKey(uint32_t key){
