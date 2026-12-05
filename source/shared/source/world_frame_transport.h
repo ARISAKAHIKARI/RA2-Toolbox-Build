@@ -11,7 +11,7 @@
 #include <unordered_map>
 
 namespace worldframe {
-constexpr uint32_t Magic=0x57465231u,TransportVersion=10,DataMagic=0x57464440u;
+constexpr uint32_t Magic=0x57465231u,TransportVersion=11,DataMagic=0x57464440u;
 constexpr LONG CommandSlots=2,DisplaySlots=3;
 constexpr size_t DisplayPageLimit=2048;
 enum class DisplayReadState : unsigned {
@@ -51,6 +51,8 @@ struct Channel {
  // Independently leased display capture profile. Never included in command demandMask.
  volatile uint32_t displayDemandMask=0;
  volatile LONG displayActive=-1;Slot displaySlots[DisplaySlots];
+ volatile LONG tacticalActive=-1;Slot tacticalSlots[DisplaySlots];
+ volatile uint32_t sceneDemandMask=0,tacticalDemandMask=0;
  volatile LONG viewportActive=-1;ViewportSlot viewportSlots[DisplaySlots];
  volatile LONG displayOptionsSeq=0;external::presentation::Options displayOptions{};
  volatile LONG displayRequestSeq=0;Key displayRequestWorld{};uint32_t displayRequestCount=0;
@@ -58,6 +60,7 @@ struct Channel {
  // Single display producer announces an in-flight observation. Host never
  // waits for the producer.
  volatile LONG displayCaptureSeq=0;Key displayCapture{};
+ volatile LONG tacticalCaptureSeq=0;Key tacticalCapture{};
 };
 // The 32-bit game maps only this small control object until a real publication
 // needs payload storage. Each payload buffer grows geometrically and is reused
@@ -80,15 +83,15 @@ inline uint32_t dataBytes(uint32_t capacity,uint32_t slot=0){
 inline bool sameData(const DataRef&a,const DataRef&b){return a.capacity==b.capacity&&a.allocation==b.allocation;}
 inline void appendNumber(wchar_t*out,size_t&i,uint32_t n){wchar_t digits[10];unsigned at=0;do{digits[at++]=wchar_t(L'0'+n%10);n/=10;}while(n);while(at)out[i++]=digits[--at];}
 inline void name(wchar_t*out,uint32_t pid,uint32_t owner){
- const wchar_t*prefix=L"Local\\RA2WorldFrame_v010_";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldFrame_v011_";size_t i=0;while(*prefix)out[i++]=*prefix++;
  appendNumber(out,i,pid);out[i++]=L'_';appendNumber(out,i,owner);out[i]=0;
 }
 inline void notificationName(wchar_t*out,uint32_t pid,uint32_t owner,uint64_t connection){
- const wchar_t*prefix=L"Local\\RA2WorldReady_v010";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldReady_v011";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{pid,owner,uint32_t(connection),uint32_t(connection>>32)}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline void dataName(wchar_t*out,const Key&key,uint32_t slot,uint32_t allocation){
- const wchar_t*prefix=L"Local\\RA2WorldData_v010";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldData_v011";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{key.pid,key.owner,key.generationLow,key.generationHigh,key.connectionLow,key.connectionHigh,slot,allocation}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline bool valid(const Channel*c,uint32_t pid,uint32_t owner){return c&&c->magic==Magic&&c->version==TransportVersion&&c->bytes==sizeof(Channel)&&c->pid==pid&&c->owner==owner;}
@@ -161,13 +164,13 @@ class Client {
  std::array<DataView,CommandSlots>data_;DataRef copiedData_{};LONG copiedSlot_=-1;
  uint64_t generation_=0;
  // Display imports never displace the immutable command token or mappings.
- Token displayLatest_;std::array<DataView,DisplaySlots>displayData_;std::shared_ptr<SnapshotPool>displayCopies_;
- DataRef displayCopiedData_{};LONG displayCopiedSlot_=-1;
+ struct DisplayCopy {Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies;DataRef ref{};LONG slot=-1;};
+ DisplayCopy displayCopy_,tacticalCopy_;
  std::unordered_map<uint32_t,uint32_t> displayWanted_;Key displayRequestWorld_{};uint32_t displayPrunedAt_=0;
  struct Lease {
   std::array<uint32_t,7>ticks{};uint32_t used=0;
   uint32_t displayAt=0,controlAt=0;
-  std::array<uint32_t,17>displayTicks{};uint32_t displayUsed=0;
+  std::array<uint32_t,17>displayTicks{},tacticalTicks{};uint32_t displayUsed=0,tacticalUsed=0;
   bool everDisplay=false,everControl=false;
  };std::unordered_map<uintptr_t,Lease>leases_;
  std::unordered_map<uint32_t,uint32_t> wanted_;uint32_t publishedAt_=0,prunedAt_=0;
@@ -201,7 +204,7 @@ class Client {
   // Renewals only postpone an expiry. Until the earliest possible expiry,
   // an unchanged set of requested bits cannot change the aggregate mask.
   if(!demandDirty_&&uint32_t(now-demandCheckedAt_)<demandAfter_)return;
-  uint32_t combined=0,displayCombined=0,next=251;
+  uint32_t combined=0,displayCombined=0,tacticalCombined=0,next=251;
   bool displayActive=false,controlActive=false;
   for(auto it=leases_.begin();it!=leases_.end();){uint32_t mask=0;
    for(unsigned bit=0;bit<it->second.ticks.size();++bit)if(it->second.used&(1u<<bit)){
@@ -218,6 +221,10 @@ class Client {
       const uint32_t age=uint32_t(now-lease.displayTicks[bit]);
       if(age<=250){displayCombined|=1u<<bit;next=std::min(next,251-age);}
      }
+     for(unsigned bit=0;bit<lease.tacticalTicks.size();++bit)if(lease.tacticalUsed&(1u<<bit)){
+      const uint32_t age=uint32_t(now-lease.tacticalTicks[bit]);
+      if(age<=250){tacticalCombined|=1u<<bit;next=std::min(next,251-age);}
+     }
     }
     if(lease.everControl&&uint32_t(now-lease.controlAt)<=250){
      controlActive=true;next=std::min(next,251-uint32_t(now-lease.controlAt));
@@ -229,7 +236,9 @@ class Client {
   // Runtime publishes a zero-page boundary and captures the display graph separately.
   channel_->demandMask=combined|
     ((combined==Base&&displayActive&&!controlActive)?HostDisplayOnly:0u);
-  channel_->displayDemandMask=displayCombined;
+  channel_->sceneDemandMask=displayCombined;
+  channel_->tacticalDemandMask=tacticalCombined;
+  channel_->displayDemandMask=displayCombined|tacticalCombined;
   demandCheckedAt_=now;demandAfter_=next;demandDirty_=false;
  }
  bool pruneDisplayRequests(uint32_t now){
@@ -259,30 +268,31 @@ class Client {
   mapping_=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,DWORD(sizeof(Channel)),path);
   if(!mapping_)return false;const bool created=GetLastError()!=ERROR_ALREADY_EXISTS;
   channel_=static_cast<Channel*>(MapViewOfFile(mapping_,FILE_MAP_ALL_ACCESS,0,0,sizeof(Channel)));
-  if(channel_&&created){channel_->active=-1;channel_->displayActive=-1;channel_->viewportActive=-1;channel_->version=TransportVersion;channel_->bytes=sizeof(Channel);channel_->pid=pid_;channel_->owner=owner_;MemoryBarrier();channel_->magic=Magic;}
+  if(channel_&&created){channel_->active=-1;channel_->displayActive=-1;channel_->tacticalActive=-1;channel_->viewportActive=-1;channel_->version=TransportVersion;channel_->bytes=sizeof(Channel);channel_->pid=pid_;channel_->owner=owner_;MemoryBarrier();channel_->magic=Magic;}
   if(!valid(channel_,pid_,owner_)){close();return false;}
   if(created||channel_->connectionLow!=uint32_t(generation_)||channel_->connectionHigh!=uint32_t(generation_>>32)){
-   InterlockedIncrement(&channel_->connectionSeq);InterlockedExchange(&channel_->active,-1);InterlockedExchange(&channel_->displayActive,-1);InterlockedExchange(&channel_->viewportActive,-1);
+   InterlockedIncrement(&channel_->connectionSeq);InterlockedExchange(&channel_->active,-1);InterlockedExchange(&channel_->displayActive,-1);InterlockedExchange(&channel_->tacticalActive,-1);InterlockedExchange(&channel_->viewportActive,-1);
    channel_->connectionLow=uint32_t(generation_);channel_->connectionHigh=uint32_t(generation_>>32);
-   channel_->demandCount=0;channel_->demandRevision=0;channel_->demandMask=0;channel_->displayDemandMask=0;
+   channel_->demandCount=0;channel_->demandRevision=0;channel_->demandMask=0;channel_->displayDemandMask=0;channel_->sceneDemandMask=0;channel_->tacticalDemandMask=0;
    MemoryBarrier();InterlockedIncrement(&channel_->connectionSeq);
   }
   // A fresh Client may reopen a control mapping still owned by Server after
   // the last local reader closed. Its predecessor's demands are not its own.
   InterlockedIncrement(&channel_->demandSeq);channel_->demandCount=0;++channel_->demandRevision;
-  MemoryBarrier();InterlockedIncrement(&channel_->demandSeq);channel_->demandMask=0;channel_->displayDemandMask=0;
+  MemoryBarrier();InterlockedIncrement(&channel_->demandSeq);channel_->demandMask=0;channel_->displayDemandMask=0;channel_->sceneDemandMask=0;channel_->tacticalDemandMask=0;
   InterlockedIncrement(&channel_->displayRequestSeq);channel_->displayRequestCount=0;channel_->displayRequestWorld={};MemoryBarrier();InterlockedIncrement(&channel_->displayRequestSeq);
   InterlockedIncrement(&channel_->displayOptionsSeq);channel_->displayOptions={};MemoryBarrier();InterlockedIncrement(&channel_->displayOptionsSeq);
   wantedDirty_=!wanted_.empty();havePublished_=havePruned_=false;expiryAfter_=0;demandDirty_=true;demandAfter_=0;return true;
  }
  void clearCopy(){latest_.reset();if(copies_)copies_->clear();copies_.reset();copiedSerial_=0;copiedSlot_=-1;copiedData_={};for(auto&view:data_)view.close();}
- void clearDisplayCopy(){displayLatest_.reset();if(displayCopies_)displayCopies_->clear();displayCopies_.reset();displayCopiedSlot_=-1;displayCopiedData_={};for(auto&view:displayData_)view.close();}
+ static void clearDisplayCopy(DisplayCopy&copy){copy.latest.reset();if(copy.copies)copy.copies->clear();copy.copies.reset();copy.slot=-1;copy.ref={};for(auto&view:copy.data)view.close();}
+ void clearDisplayCopy(){clearDisplayCopy(displayCopy_);clearDisplayCopy(tacticalCopy_);}
  void close(){clearCopy();clearDisplayCopy();notification_.reset();if(channel_)UnmapViewOfFile(channel_);channel_=nullptr;if(mapping_)CloseHandle(mapping_);mapping_=nullptr;}
  bool acceptsObserved(const Token&token,uint32_t now)const{
   if(!token||!valid(channel_,pid_,owner_))return false;
   for(unsigned retry=0;retry<2;++retry){
    const bool display=displayGraphSource(token->key);
-   const volatile LONG&activeSlot=display?channel_->displayActive:channel_->active;
+   const volatile LONG&activeSlot=display?(tacticalDisplaySource(token->key)?channel_->tacticalActive:channel_->displayActive):channel_->active;
    const LONG active=activeSlot,seq=channel_->observationSeq;if(active<0||active>=(display?DisplaySlots:CommandSlots))return false;if(seq&1)continue;
    MemoryBarrier();const Key observed=channel_->observed;const uint32_t tick=channel_->observedTick;MemoryBarrier();
    // New display publication cannot revoke a locally copied token.
@@ -319,12 +329,16 @@ public:
  bool unchanged(const Token&token,uint32_t now){
   std::lock_guard<std::mutex>lock(mutex_);
   if(token&&displayGraphSource(token->key)){
-   if(token!=displayLatest_||!valid(channel_,pid_,owner_))return false;
-   const LONG active=channel_->displayActive;if(active<0||active>=DisplaySlots||active!=displayCopiedSlot_)return false;
-   const auto&s=channel_->displaySlots[active];const LONG seq=s.seq;if(seq&1)return false;
+   if(!valid(channel_,pid_,owner_))return false;
+   const bool tactical=tacticalDisplaySource(token->key);const auto&copy=tactical?tacticalCopy_:displayCopy_;
+   if(token!=copy.latest)return false;
+   const auto&activeSlot=tactical?channel_->tacticalActive:channel_->displayActive;
+   const auto*slots=tactical?channel_->tacticalSlots:channel_->displaySlots;
+   const LONG active=activeSlot;if(active<0||active>=DisplaySlots||active!=copy.slot)return false;
+   const auto&s=slots[active];const LONG seq=s.seq;if(seq&1)return false;
    MemoryBarrier();const Key key=s.key;const DataRef ref=s.data;MemoryBarrier();
-   return seq==s.seq&&active==channel_->displayActive&&!std::memcmp(&key,&token->key,sizeof key)&&
-    sameData(ref,displayCopiedData_)&&acceptsObserved(token,now);
+   return seq==s.seq&&active==activeSlot&&!std::memcmp(&key,&token->key,sizeof key)&&
+    sameData(ref,copy.ref)&&acceptsObserved(token,now);
   }
   if(!token||token!=latest_||!valid(channel_,pid_,owner_)||!connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32)))return false;
   const LONG active=channel_->active;if(active<0||active>1||active!=copiedSlot_)return false;
@@ -369,7 +383,7 @@ public:
   if(!connectionMatches(channel_,frame->key.connectionLow,frame->key.connectionHigh))return true;
   const LONG seq=channel_->observationSeq;if(seq&1)return false;
   MemoryBarrier();const auto world=channel_->observed;const auto tick=channel_->observedTick;
-  const LONG active=channel_->displayActive;MemoryBarrier();
+  const LONG active=tacticalDisplaySource(frame->key)?channel_->tacticalActive:channel_->displayActive;MemoryBarrier();
   return seq==channel_->observationSeq&&(active<0||!tick||!frame->key.sameWorld(world)||world.frame<frame->key.frame);
  }
  void configureDisplay(const external::presentation::Options&options){
@@ -395,13 +409,18 @@ public:
   if(!visualDemand(demand)){report(DisplayReadState::NotRequested);return {};}
   std::lock_guard<std::mutex>lock(mutex_);if(!open()){report(DisplayReadState::ChannelUnavailable);return {};}
   const uint32_t now=GetTickCount();heartbeat(now);
+  const bool tactical=tacticalDisplayDemand(demand);
+  auto&copy=tactical?tacticalCopy_:displayCopy_;
+  auto&activeSlot=tactical?channel_->tacticalActive:channel_->displayActive;
+  const auto*slots=tactical?channel_->tacticalSlots:channel_->displaySlots;
+  const uint32_t slotOffset=CommandSlots+(tactical?DisplaySlots:0);
   DisplayReadState failure=DisplayReadState::PublicationRace;
   for(unsigned retry=0;retry<2;++retry){
-   const LONG active=channel_->displayActive;
-   if(active<0||active>=DisplaySlots){clearDisplayCopy();report(DisplayReadState::NoSlot);return {};}
-   const auto&s=channel_->displaySlots[active];const LONG seq=s.seq;if(seq&1)continue;
+   const LONG active=activeSlot;
+   if(active<0||active>=DisplaySlots){clearDisplayCopy(copy);report(DisplayReadState::NoSlot);return {};}
+   const auto&s=slots[active];const LONG seq=s.seq;if(seq&1)continue;
    MemoryBarrier();const Key key=s.key;const uint32_t count=s.count;const DataRef ref=s.data;const Counters stats=s.counters;
-   MemoryBarrier();if(seq!=s.seq||active!=channel_->displayActive)continue;
+   MemoryBarrier();if(seq!=s.seq||active!=activeSlot)continue;
    if(key.pid!=pid_||key.owner!=owner_||!key.match||(match&&key.match!=match)||
       key.connectionLow!=uint32_t(generation_)||key.connectionHigh!=uint32_t(generation_>>32)){
     report(DisplayReadState::WrongWorld);return {};
@@ -409,19 +428,19 @@ public:
    if(key.frame<0||!count||count>MaxPages||!dataCapacity(ref.capacity)||count>ref.capacity||!ref.allocation){
     report(DisplayReadState::BadHeader);return {};
    }
-   if(!displayGraphCovers(key,demand)){report(DisplayReadState::ProfileMismatch);return {};}
-   if(displayLatest_&&displayCopiedSlot_==active&&sameData(displayCopiedData_,ref)&&
-      !std::memcmp(&displayLatest_->key,&key,sizeof key)&&displayLatest_->pages.size()==count){
-    if(seq==s.seq&&active==channel_->displayActive){
-     if(acceptsObserved(displayLatest_,now)){report(DisplayReadState::Ready);return displayLatest_;}
+   if(tacticalDisplaySource(key)!=tactical||!displayGraphCovers(key,demand)){report(DisplayReadState::ProfileMismatch);return {};}
+   if(copy.latest&&copy.slot==active&&sameData(copy.ref,ref)&&
+      !std::memcmp(&copy.latest->key,&key,sizeof key)&&copy.latest->pages.size()==count){
+    if(seq==s.seq&&active==activeSlot){
+     if(acceptsObserved(copy.latest,now)){report(DisplayReadState::Ready);return copy.latest;}
      failure=DisplayReadState::ObservationRejected;
     }
     continue;
    }
-   if(!displayData_[active].open(key,uint32_t(active)+CommandSlots,ref)){report(DisplayReadState::MappingUnavailable);return {};}
-   if(!displayCopies_)displayCopies_=std::make_shared<SnapshotPool>();
-   auto next=SnapshotPool::acquire(displayCopies_);const bool ok=next->import(key,stats,displayData_[active].pages(),count);
-   if(const auto*prepared=displayData_[active].tactical()){
+   if(!copy.data[active].open(key,uint32_t(active)+slotOffset,ref)){report(DisplayReadState::MappingUnavailable);return {};}
+   if(!copy.copies)copy.copies=std::make_shared<SnapshotPool>();
+   auto next=SnapshotPool::acquire(copy.copies);const bool ok=next->import(key,stats,copy.data[active].pages(),count);
+   if(const auto*prepared=copy.data[active].tactical()){
     auto local=std::make_shared<external::presentation::Tactical>();
     std::memcpy(local.get(),prepared,sizeof(*local));next->tacticalDisplay=std::move(local);
    }
@@ -429,10 +448,10 @@ public:
    if(!ok){report(DisplayReadState::ImportFailed);return {};}
    if(!acceptsObserved(next,now)){report(DisplayReadState::ObservationRejected);return {};}
    next->visualFrame=key.frame;next->visualTick=key.tick;next->visualSerial=key.serial;
-   displayLatest_=std::move(next);displayCopiedSlot_=active;displayCopiedData_=ref;
-   report(DisplayReadState::Ready);return displayLatest_;
+   copy.latest=std::move(next);copy.slot=active;copy.ref=ref;
+   report(DisplayReadState::Ready);return copy.latest;
   }
-  auto fallback=displayLatest_&&(!match||displayLatest_->key.match==match)&&displayGraphCovers(displayLatest_->key,demand)&&acceptsObserved(displayLatest_,now)?displayLatest_:Token{};
+  auto fallback=copy.latest&&(!match||copy.latest->key.match==match)&&displayGraphCovers(copy.latest->key,demand)&&acceptsObserved(copy.latest,now)?copy.latest:Token{};
   report(fallback?DisplayReadState::Ready:failure);
   return fallback;
  }
@@ -440,11 +459,13 @@ public:
   if(!visualDemand(demand))return false;
   std::lock_guard<std::mutex>lock(mutex_);if(!open())return false;
   const uint32_t now=GetTickCount();
-  const LONG seq=channel_->displayCaptureSeq,observedSeq=channel_->observationSeq;
+  const bool tactical=tacticalDisplayDemand(demand);
+  const auto&captureSeq=tactical?channel_->tacticalCaptureSeq:channel_->displayCaptureSeq;
+  const LONG seq=captureSeq,observedSeq=channel_->observationSeq;
   if((seq|observedSeq)&1)return false;
-  MemoryBarrier();const Key capture=channel_->displayCapture,observed=channel_->observed;
+  MemoryBarrier();const Key capture=tactical?channel_->tacticalCapture:channel_->displayCapture,observed=channel_->observed;
   const uint32_t observedTick=channel_->observedTick;MemoryBarrier();
-  return seq==channel_->displayCaptureSeq&&observedSeq==channel_->observationSeq&&
+  return seq==captureSeq&&observedSeq==channel_->observationSeq&&
    capture.match&&(!match||capture.match==match)&&capture.sameWorld(observed)&&
    capture.frame<=observed.frame&&observedTick&&uint32_t(now-observedTick)<=250&&
    uint32_t(now-capture.tick)<=150&&displayGraphCovers(capture,demand)&&
@@ -489,6 +510,7 @@ public:
  void subscribe(uintptr_t reader,uint32_t demand){
   const bool display=visualDemand(demand);
   const uint32_t displayProfile=display?canonicalHostDemand(demand):0;
+  const bool tactical=tacticalDisplayDemand(demand);
   demand=runtimeDemand(demand);
   std::lock_guard<std::mutex>lock(mutex_);if(!open())return;const uint32_t now=GetTickCount();
   if((demand|Base)&~uint32_t(channel_->demandMask))demandDirty_=true;
@@ -499,10 +521,12 @@ public:
   // HostDisplayOnly IMMEDIATELY, even when everControl was already true.
   if(!display&&(channel_->demandMask&HostDisplayOnly))demandDirty_=true;
   if(display){
-   if(!lease.everDisplay||(displayProfile&~uint32_t(channel_->displayDemandMask)))demandDirty_=true;
+   if(!lease.everDisplay||(displayProfile&~uint32_t(tactical?channel_->tacticalDemandMask:channel_->sceneDemandMask)))demandDirty_=true;
    lease.everDisplay=true;lease.displayAt=now;
-   lease.displayUsed|=displayProfile;
-   for(unsigned bit=0;bit<lease.displayTicks.size();++bit)if(displayProfile&(1u<<bit))lease.displayTicks[bit]=now;
+   auto&used=tactical?lease.tacticalUsed:lease.displayUsed;
+   auto&ticks=tactical?lease.tacticalTicks:lease.displayTicks;
+   used|=displayProfile;
+   for(unsigned bit=0;bit<ticks.size();++bit)if(displayProfile&(1u<<bit))ticks[bit]=now;
   }else{
    if(!lease.everControl)demandDirty_=true;
    lease.everControl=true;lease.controlAt=now;
@@ -534,9 +558,11 @@ inline std::shared_ptr<Client>acquireClient(uint32_t pid,uint64_t generation){
 
 class Server {
 public:
- enum class Role {Control,PublicationOnly,DisplayPublicationOnly,ViewportPublicationOnly};
+ enum class Role {Control,PublicationOnly,DisplayPublicationOnly,ViewportPublicationOnly,TacticalPublicationOnly};
 private:
  Role role_=Role::Control;
+ bool tacticalRole()const{return role_==Role::TacticalPublicationOnly;}
+ bool displayRole()const{return role_==Role::DisplayPublicationOnly||tacticalRole();}
  HANDLE mapping_=nullptr;Channel*channel_=nullptr;uint32_t owner_=0,openAt_=0;
  HANDLE notification_=nullptr;uint32_t notificationAttempt_=0;bool notificationTried_=false;
  std::array<DataView,DisplaySlots>data_;
@@ -546,7 +572,7 @@ private:
  bool needed(uint32_t now){
   if(clientAlive(now))return true;
   requests_.clear();requestRevision_=0;
-  if(channel_&&connectionMatches(channel_,uint32_t(connection_),uint32_t(connection_>>32))&&(channel_->active>=0||channel_->displayActive>=0))retire();
+  if(channel_&&connectionMatches(channel_,uint32_t(connection_),uint32_t(connection_>>32))&&(channel_->active>=0||channel_->displayActive>=0||channel_->tacticalActive>=0))retire();
   return false;
  }
  void closeNotification(){if(notification_)CloseHandle(notification_);notification_=nullptr;notificationTried_=false;}
@@ -598,6 +624,7 @@ public:
  bool hasPublication()const{const LONG active=channel_?channel_->active:-1;return active>=0&&active<2;}
  uint32_t demandMask()const{return clientAlive(GetTickCount())?uint32_t(channel_->demandMask):0;}
  uint32_t displayDemandMask()const{return clientAlive(GetTickCount())?uint32_t(channel_->displayDemandMask):0;}
+ uint32_t displayLaneDemand()const{return clientAlive(GetTickCount())?uint32_t(tacticalRole()?channel_->tacticalDemandMask:channel_->sceneDemandMask):0;}
  uint64_t connection()const{return connection_;}
  // The display thread reads only the latest game-owned identity descriptor.
  // Refresh request time from the observation heartbeat, not the old
@@ -655,17 +682,21 @@ public:
  // Announce only an actual capture attempt, not an idle worker heartbeat.
  // Readers can report that a new display publication is being captured.
  void announceDisplayCapture(Key key,uint32_t profile){
-  if(role_!=Role::DisplayPublicationOnly||!clientAlive(GetTickCount())||
+  if(!displayRole()||!clientAlive(GetTickCount())||
      !profile||!observes(key)||!connectionMatches(channel_,key.connectionLow,key.connectionHigh))return;
-  key.tick=GetTickCount();key.demand=DisplayGraphKeyBit|ObservationOnlyKeyBit|(profile|Base);
-  InterlockedIncrement(&channel_->displayCaptureSeq);channel_->displayCapture=key;
-  MemoryBarrier();InterlockedIncrement(&channel_->displayCaptureSeq);
+  key.tick=GetTickCount();key.demand=DisplayGraphKeyBit|ObservationOnlyKeyBit|(tacticalRole()?TacticalLaneKeyBit:0u)|(profile|Base);
+  auto&seq=tacticalRole()?channel_->tacticalCaptureSeq:channel_->displayCaptureSeq;
+  auto&capture=tacticalRole()?channel_->tacticalCapture:channel_->displayCapture;
+  InterlockedIncrement(&seq);capture=key;
+  MemoryBarrier();InterlockedIncrement(&seq);
  }
  void clearDisplayCapture(){
-  if(role_!=Role::DisplayPublicationOnly||!channel_||
+  if(!displayRole()||!channel_||
      !connectionMatches(channel_,uint32_t(connection_),uint32_t(connection_>>32)))return;
-  InterlockedIncrement(&channel_->displayCaptureSeq);channel_->displayCapture={};
-  MemoryBarrier();InterlockedIncrement(&channel_->displayCaptureSeq);
+  auto&seq=tacticalRole()?channel_->tacticalCaptureSeq:channel_->displayCaptureSeq;
+  auto&capture=tacticalRole()?channel_->tacticalCapture:channel_->displayCapture;
+  InterlockedIncrement(&seq);capture={};
+  MemoryBarrier();InterlockedIncrement(&seq);
  }
  bool observedBoundary(Key&out,uint32_t now)const{
   if(!clientAlive(now))return false;
@@ -693,9 +724,9 @@ public:
  }
  template<class Frame>bool published(const Frame&frame)const{
   if(!channel_||!connectionMatches(channel_,frame.key.connectionLow,frame.key.connectionHigh))return false;
-  const bool display=role_==Role::DisplayPublicationOnly;if(display!=displayGraphSource(frame.key))return false;
-  const volatile LONG&activeSlot=display?channel_->displayActive:channel_->active;
-  const LONG active=activeSlot;if(active<0||active>=(display?DisplaySlots:CommandSlots))return false;const auto&slot=display?channel_->displaySlots[active]:channel_->slots[active];const LONG seq=slot.seq;if(seq&1)return false;
+  const bool display=displayRole();if((display!=displayGraphSource(frame.key)||tacticalRole()!=tacticalDisplaySource(frame.key)))return false;
+  const volatile LONG&activeSlot=display?(tacticalRole()?channel_->tacticalActive:channel_->displayActive):channel_->active;
+  const LONG active=activeSlot;if(active<0||active>=(display?DisplaySlots:CommandSlots))return false;const auto&slot=display?(tacticalRole()?channel_->tacticalSlots:channel_->displaySlots)[active]:channel_->slots[active];const LONG seq=slot.seq;if(seq&1)return false;
   MemoryBarrier();const bool same=slot.count==frame.pages.size()&&!std::memcmp(&slot.key,&frame.key,sizeof(Key));MemoryBarrier();
   return same&&seq==slot.seq&&active==activeSlot&&connectionMatches(channel_,frame.key.connectionLow,frame.key.connectionHigh);
  }
@@ -703,16 +734,16 @@ public:
  template<class Frame,class Current>bool publish(const Frame&frame,Current current,const external::presentation::Tactical*tactical=nullptr){
   if(!current())return false;
   if(!needed(GetTickCount()))return false;
-  const bool display=role_==Role::DisplayPublicationOnly;
-  if(frame.controlSource||display!=displayGraphSource(frame.key)||(tactical&&(!display||!tactical->ready()))){failed(PublishError::Identity);return false;}
-  if(display&&(!observationOnlySource(frame.key)||boundaryOnlySource(frame.key)||!frame.pages.size()||!displayDemandMask()||!observes(frame.key)))return false;
+  const bool display=displayRole();
+  if(frame.controlSource||(display!=displayGraphSource(frame.key)||tacticalRole()!=tacticalDisplaySource(frame.key))||(tactical&&(!display||!tactical->ready()))){failed(PublishError::Identity);return false;}
+  if(display&&(!observationOnlySource(frame.key)||boundaryOnlySource(frame.key)||!frame.pages.size()||!(tacticalRole()?displayLaneDemand():displayDemandMask())||!observes(frame.key)))return false;
   if(!frame.sealed()||frame.overflow()||frame.pages.size()>MaxPages){failed(PublishError::Capacity);return false;}
   if(frame.key.pid!=GetCurrentProcessId()||frame.key.owner!=owner_||!connectionMatches(channel_,frame.key.connectionLow,frame.key.connectionHigh)){failed(PublishError::Identity);return false;}
   // Same-frame wakeups may need to recover an expired transport, but an
   // already exported immutable sample must never be recopied on each wake.
-  volatile LONG&activeSlot=display?channel_->displayActive:channel_->active;
-  auto*slots=display?channel_->displaySlots:channel_->slots;
-  const uint32_t slotOffset=display?CommandSlots:0;
+  volatile LONG&activeSlot=display?(tacticalRole()?channel_->tacticalActive:channel_->displayActive):channel_->active;
+  auto*slots=display?(tacticalRole()?channel_->tacticalSlots:channel_->displaySlots):channel_->slots;
+  const uint32_t slotOffset=display?CommandSlots+(tacticalRole()?DisplaySlots:0):0;
   const LONG slotCount=display?DisplaySlots:CommandSlots;
   const LONG active=activeSlot;
   if(active>=0&&active<slotCount){const auto&current=slots[active];
@@ -737,10 +768,10 @@ public:
   MemoryBarrier();InterlockedIncrement(&out.seq);
   if(!current())return false;
   if(!connectionMatches(channel_,frame.key.connectionLow,frame.key.connectionHigh)){failed(PublishError::Identity);return false;}
-  if(display&&(!observes(frame.key)||!displayDemandMask()))return false;
+  if(display&&(!observes(frame.key)||!(tacticalRole()?displayLaneDemand():displayDemandMask())))return false;
   channel_->publishError=uint32_t(PublishError::None);channel_->publishSystemError=0;InterlockedExchange(&activeSlot,slot);signal();return true;
  }
- void retire(){if(channel_&&role_==Role::Control){const LONG active=InterlockedExchange(&channel_->active,-1);const LONG display=InterlockedExchange(&channel_->displayActive,-1);InterlockedExchange(&channel_->viewportActive,-1);InterlockedIncrement(&channel_->observationSeq);channel_->observedTick=0;MemoryBarrier();InterlockedIncrement(&channel_->observationSeq);if(active>=0||display>=0)signal();}for(auto&view:data_)view.close();}
+ void retire(){if(channel_&&role_==Role::Control){const LONG active=InterlockedExchange(&channel_->active,-1);const LONG display=InterlockedExchange(&channel_->displayActive,-1);InterlockedExchange(&channel_->tacticalActive,-1);InterlockedExchange(&channel_->viewportActive,-1);InterlockedIncrement(&channel_->observationSeq);channel_->observedTick=0;MemoryBarrier();InterlockedIncrement(&channel_->observationSeq);if(active>=0||display>=0)signal();}for(auto&view:data_)view.close();}
  void disconnect(){clearDisplayCapture();retire();close();openAt_=0;}
 };
 }

@@ -15,6 +15,7 @@ template<class Writer=Server>class AsyncPublisher {
  RecoveryMailbox recovery_;
  CatalogueMailbox catalogue_;
  DisplayWorker<> display_;
+ DisplayWorker<false,true> tactical_;
  DisplayWorker<true> viewport_;
  HANDLE thread_=nullptr,event_=nullptr;HMODULE module_=nullptr;
  std::atomic<bool>stopping_{false};
@@ -82,8 +83,8 @@ public:
  ~AsyncPublisher(){if(thread_)CloseHandle(thread_);if(event_)CloseHandle(event_);}
  AsyncPublisher()=default;AsyncPublisher(const AsyncPublisher&)=delete;AsyncPublisher&operator=(const AsyncPublisher&)=delete;
  bool begin(Snapshot&frame){return pool_.begin(frame);}
- void requestDisplay(uint32_t owner){display_.request(owner);viewport_.request(owner);}
- void invalidate(){display_.invalidate();viewport_.invalidate();pool_.invalidate();
+ void requestDisplay(uint32_t owner){display_.request(owner);tactical_.request(owner);viewport_.request(owner);}
+ void invalidate(){display_.invalidate();tactical_.invalidate();viewport_.invalidate();pool_.invalidate();
   recovery_.invalidate();
   catalogue_.invalidate();
   if(event_)SetEvent(event_);}
@@ -132,13 +133,14 @@ public:
  // the worker still uses a source lease or executes module code. No join here.
  bool stop(){
   const bool displayStopped=display_.stop();
+  const bool tacticalStopped=tactical_.stop();
   const bool viewportStopped=viewport_.stop();
   stopping_.store(true,std::memory_order_release);pool_.invalidate();
   recovery_.invalidate();
   catalogue_.invalidate();
   if(event_)SetEvent(event_);
-  if(!thread_)return displayStopped&&viewportStopped;if(WaitForSingleObject(thread_,0)!=WAIT_OBJECT_0)return false;
-  CloseHandle(thread_);CloseHandle(event_);thread_=event_=nullptr;module_=nullptr;launchTried_=false;return displayStopped&&viewportStopped;
+  if(!thread_)return displayStopped&&tacticalStopped&&viewportStopped;if(WaitForSingleObject(thread_,0)!=WAIT_OBJECT_0)return false;
+  CloseHandle(thread_);CloseHandle(event_);thread_=event_=nullptr;module_=nullptr;launchTried_=false;return displayStopped&&tacticalStopped&&viewportStopped;
  }
 };
 }

@@ -89,7 +89,7 @@ struct CaptureScratch {
  uint64_t displayTopologyBuilds=0;
  struct TileDependencies {
   uint32_t shape=0,subtileCount=0;
-  std::array<uint64_t,4> subtiles{};
+  std::array<uint64_t,64> subtiles{}; // 64x64 maximum shape
  };
  std::unordered_map<uint32_t,TileDependencies> displayTiles;
  std::vector<uint32_t> displayTileTypes,displayOverlayTypes,displaySmudgeTypes;

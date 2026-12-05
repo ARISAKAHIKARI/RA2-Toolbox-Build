@@ -10,7 +10,7 @@ namespace worldframe {
 // CommandCaptureWorker. The game callback only supplies the owner/epoch.
 // All capture, dependency imports, payload allocation and publication
 // belong to the pinned low-priority thread.
-template<bool ViewportOnly=false> class DisplayWorker {
+template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
  std::atomic<uint32_t> owner_{0},epoch_{1};
  std::atomic<bool> stopping_{false};
  HANDLE thread_=nullptr,event_=nullptr;HMODULE module_=nullptr;
@@ -137,7 +137,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
  }
  void publishGraphs(){
   using Options=external::presentation::Options;
-  Server writer(Server::Role::DisplayPublicationOnly);
+  Server writer(TacticalOnly?Server::Role::TacticalPublicationOnly:Server::Role::DisplayPublicationOnly);
   std::unique_ptr<DisplayCapture> capture;
   std::unique_ptr<external::TacticalSampler<typename TacticalReads::Read>> sampler;
   std::unique_ptr<external::presentation::Tactical> prepared;
@@ -157,7 +157,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
     lastOwner=owner;lastEpoch=epoch;
    }
    Key boundary{};Options options;
-   const uint32_t profile=owner&&writer.wanted(owner,now)?writer.displayDemandMask():0;
+   const uint32_t profile=owner&&writer.wanted(owner,now)?writer.displayLaneDemand():0;
    const auto current=[&]{return running(owner,epoch);};
    if(!profile||!writer.observedBoundary(boundary,now)||!writer.displayOptions(options)||!current()){
     wait=100;
@@ -175,7 +175,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
    }
    if(!(published&&options==publishedOptions&&capture->reusable(boundary,profile,now))){
     writer.announceDisplayCapture(boundary,profile);
-    const bool needModel=(profile&HostVisualBase)&&(options.features&Options::ViewportReady);
+    const bool needModel=TacticalOnly&&(profile&HostVisualBase)&&(options.features&Options::ViewportReady);
     const auto prepare=[&](Snapshot&building,const auto&checked){
      if(!needModel)return true;
      auto*frame=&building;
@@ -199,7 +199,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
       reads.clear();return false;
      }
     };
-    const auto*frame=capture->capturePrepared(boundary,profile,{},readLocal,[]{return GetTickCount();},current,prepare);
+    const auto*frame=capture->capturePrepared(boundary,profile,{},readLocal,[]{return GetTickCount();},current,prepare,TacticalOnly);
     published=false;
     if(frame&&current()&&writer.observes(frame->key)){
      const external::presentation::Tactical* payload=nullptr;
@@ -210,7 +210,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
      }
      if(!needModel||payload)published=writer.publish(*frame,[&]{
       Options latest;
-      return current()&&writer.observes(frame->key)&&writer.displayDemandMask()&&
+      return current()&&writer.observes(frame->key)&&writer.displayLaneDemand()&&
        (!payload||(writer.displayOptions(latest)&&latest.compatible(options)));
      },payload);
      publishedOptions=options;

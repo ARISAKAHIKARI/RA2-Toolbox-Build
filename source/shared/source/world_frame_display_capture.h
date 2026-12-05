@@ -34,7 +34,7 @@ public:
  // snapshot. No missing-page queue or second pass on a sealed token.
  template<class Live,class Clock,class Current,class Prepare>
  const Snapshot* capturePrepared(Key boundary,uint32_t profile,const std::vector<uint32_t>&requests,
-                         Live live,Clock clock,Current current,Prepare prepare){
+                         Live live,Clock clock,Current current,Prepare prepare,bool tacticalLane=false){
   status=Status::Idle;calls=0;bytes=0;
   if(!profile||(profile&~DisplayCaptureProfile)||requests.size()>MaxPages||
      !boundary.pid||!boundary.owner||!boundary.match||boundary.frame<0){
@@ -74,7 +74,7 @@ public:
   if(!before.sameWorld(after)||after.frame<before.frame){status=Status::InvalidWorld;return nullptr;}
   if(!complete||frame_.overflow()){status=Status::Incomplete;return nullptr;}
   frame_.key.demand=DisplayGraphKeyBit|ObservationOnlyKeyBit|
-      ((profile&Visual)?SceneKeyBit:0u)|(profile|Base);
+      ((profile&Visual)?SceneKeyBit:0u)|(tacticalLane?TacticalLaneKeyBit:0u)|(profile|Base);
   if(!frame_.seal()){status=Status::Incomplete;return nullptr;}
   status=Status::Ready;return &frame_;
  }

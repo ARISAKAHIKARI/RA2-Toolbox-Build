@@ -93,6 +93,19 @@ void run(){
  CHECK(visual->tacticalDisplay->enemies.items[0].id==41&&visual->tacticalDisplay->panel.single.id==42&&
        visual->tacticalDisplay->cargo.bubbles[0].groups[0].count==43);
  CHECK(client->acquireViewport(7,viewportCopy)&&viewportCopy.view.cameraX==117);
+ // Tactical publications have independent slots, demand leases and copies.
+ client->subscribe(3,worldframe::HostVisualBase);
+ currentPid=GamePid;control.observe(newer);
+ worldframe::Server tacticalWriter(worldframe::Server::Role::TacticalPublicationOnly);
+ CHECK(tacticalWriter.wanted(HostPid,fixture::clock));
+ CHECK(tacticalWriter.displayLaneDemand()&worldframe::HostVisualBase);
+ display.key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::TacticalLaneKeyBit|worldframe::Base|worldframe::HostVisualBase;
+ display.key.serial=201;
+ CHECK(!displayWriter.publish(display));CHECK(tacticalWriter.publish(display,[]{return true;},prepared.get()));
+ currentPid=HostPid;auto tactical=client->acquireDisplay(7,worldframe::HostVisualBase);
+ CHECK(tactical&&tactical->key.serial==201&&client->accepts(visual)&&client->accepts(tactical));
+ CHECK(client->acquireDisplay(7,worldframe::Resources)==latest);
+ currentPid=GamePid;tacticalWriter.disconnect();
  currentPid=GamePid;control.observe(newer);
  currentPid=GamePid;displayWriter.disconnect();CHECK(channel()->observedTick==fixture::clock&&channel()->active==commandSlot);
  currentPid=HostPid;
