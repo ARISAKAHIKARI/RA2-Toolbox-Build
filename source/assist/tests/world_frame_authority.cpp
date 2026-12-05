@@ -69,6 +69,19 @@ void run(){
   trial->state.sampledTick=200;trial->state.frame=12;trial->productionFailed=trial->aircraftFailed=true;
   trial->finishAuxiliary();CHECK(trial->ready()&&(trial->retained&Tactical::Production)&&(trial->retained&Tactical::Aircraft)&&trial->production.tick==100&&trial->aircraft.tick==100);
   trial->production={};trial->aircraft={};trial->finishAuxiliary();CHECK(trial->ready()&&(trial->unavailable&Tactical::Production)&&(trial->unavailable&Tactical::Aircraft)&&!trial->state.factories);
+  // Rally is a complete, same-frame presentation group: empty is distinct
+  // from unavailable; old coordinates are never borrowed into a new frame.
+  trial->options.features|=external::presentation::Options::AirportRally;
+  CHECK(!trial->ready());
+  trial->rally={7,200,12,1,10,20,30,40};trial->finishAuxiliary();
+  CHECK(trial->ready()&&(trial->complete&Tactical::Rally)&&trial->rally.present&&trial->rally.tx==30);
+  trial->rally.present=0;trial->finishAuxiliary();CHECK(trial->ready()&&(trial->complete&Tactical::Rally)&&!trial->rally.present);
+  trial->rally.present=1;++trial->state.frame;trial->finishAuxiliary();
+  CHECK(trial->ready()&&(trial->unavailable&Tactical::Rally)&&!(trial->complete&Tactical::Rally)&&!trial->rally.present);
+  trial->rally={8,200,13,1,10,20,30,40};trial->finishAuxiliary();
+  CHECK(trial->ready()&&(trial->unavailable&Tactical::Rally)&&!trial->rally.present);
+  trial->options.features&=~uint32_t(external::presentation::Options::AirportRally);trial->finishAuxiliary();
+  CHECK(trial->ready()&&!(trial->unavailable&Tactical::Rally)&&!(trial->complete&Tactical::Rally));
  }
  CHECK(displayWriter.publish(display,[]{return true;},prepared.get()));
  CHECK(channel()->active==commandSlot&&channel()->displayActive>=0);

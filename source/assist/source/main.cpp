@@ -2074,6 +2074,7 @@ static void logCommandReceipts(const Snapshot& s){
 }
 #include "activation_host.h"
 static void readSnapshot(){
+ readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::BridgeSnapshot);
  static Snapshot candidate;
  if(shared)for(int tries=0;tries<2;++tries){uint32_t a=shared->seq;if(a&1)continue;if((!lastData&&!a)||a==snapshotSeq)break;
   MemoryBarrier();memcpy(&candidate,&shared->data,sizeof candidate);MemoryBarrier();if(a!=uint32_t(shared->seq))continue;
@@ -2264,6 +2265,7 @@ static bool constructionDisplayFresh(){
 #include "../../external_reader/source/sidebar_shapes.h"
 static external::sidebar::Cache sidebarShapes;
 static void serviceSuperweaponPanel(){
+ readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::SuperweaponPanel);
  if(!overlayvisibility::visible()||!constructionDisplayVisible()){superweaponPanel.hide();return;}
  nativeviewhost::Transform transform;if(!nativeviewhost::sampleTransform(shared,transform)){superweaponPanel.hide();return;}
  superweaponOptions.enabled=enabled&&extra.superweaponPanel&&overlayvisibility::visible();
@@ -2482,7 +2484,7 @@ static void paint(){
  ++displayCounters.paints;
  hideEmptyUnitPanel(); // also during an information HOLD or missing viewport
  if(!overlayvisibility::visible()){formationoverlay::hide();unitpanelhost::panel.hide();renderupgrade::stop();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchhost::suspend();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
- formationhost::observe();
+ {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::FormationDisplay);formationhost::observe();}
  worldframe::ViewportFrame viewport;
  const bool viewportReady=externalReader.displayViewport(commandMatch(),viewport);
  const auto displayState=viewportReady?viewport.display:external::display::State{};
@@ -2500,7 +2502,7 @@ static void paint(){
  {pipelineperf::Scope handoff(timings,2);readtrace::Scope probe(externalReader.readFallback,readtrace::Site::RenderHandoff);
   renderupgrade::update(origin,r,displayState,paintView);}
  // The input publication and live viewport are sufficient for the preview.
- const bool independentFormation=formationoverlay::update();
+ const bool independentFormation=[&]{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::FormationDisplay);return formationoverlay::update();}();
  nativeviewhost::Transform viewportTransform;
  if(!nativeviewhost::sampleTransform(shared,viewportTransform)||externalSampler.sampledViewport()!=viewportTransform){
   panelMagnetronReceipt=panelMagnetronMatch=0;
@@ -2570,18 +2572,18 @@ static void paint(){
  clusteredEnemies.count=enemyCount;
  for(int i=0;i<enemyCount;++i)nativeviewhost::localPoint(viewportTransform,enemyViews[i].x,enemyViews[i].y);
  const auto&enemyFrame=clusteredEnemies;
- updateAircraftButton(origin,r);specialoverlayhost::update(viewportTransform);
- const auto formationDrawing=independentFormation?formationhost::Drawing{}:
-  formationhost::drawing(viewportTransform,snap.cameraX,snap.cameraY,snap.width,snap.height);
+ updateAircraftButton(origin,r);{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::SpecialDisplay);specialoverlayhost::update(viewportTransform);}
+ const auto formationDrawing=[&]{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::FormationDisplay);return independentFormation?formationhost::Drawing{}:
+  formationhost::drawing(viewportTransform,snap.cameraX,snap.cameraY,snap.width,snap.height);}();
  const auto specialDrawing=specialoverlayhost::drawing();
  const auto moDrawing=moordershost::drawing();
  const auto placementDrawing=placementdrawing::capture();
- const auto childDrawing=childdisplay::drawing(viewportTransform);
+ const auto childDrawing=[&]{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::ChildDisplay);return childdisplay::drawing(viewportTransform);}();
  auto opaquePanels=overlaystack::opaqueBoxes(game,snap.width,snap.height);
  static std::vector<RECT> priorOpaquePanels;if(priorOpaquePanels.size()!=opaquePanels.size()||(!opaquePanels.empty()&&memcmp(priorOpaquePanels.data(),opaquePanels.data(),opaquePanels.size()*sizeof(RECT)))){priorOpaquePanels=opaquePanels;++paintRevision;}
  auto passengerBubbles=passengerView(renderNow,viewportTransform,externalWorldSource);
  auto airLines=airway::lines();auto directAirLines=airEventLines(viewportTransform);airLines.insert(airLines.end(),directAirLines.begin(),directAirLines.end());
- airportdisplay::append(airLines,viewportTransform);
+ {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::AirportDisplay);airportdisplay::append(airLines,viewportTransform);}
  auto nativeBadges=buildreserve::nativeBadges();
  uint32_t pausedTabs=0,idleTabs=0;
  if(flags()&Production)externalSampler.productionReminders(extra.productionReminderMask,idleTabs,pausedTabs);
@@ -3026,6 +3028,7 @@ static void updateControlModeStatus(DWORD now){
  SetWindowTextW(GetDlgItem(ui,865),label.c_str());
 }
 static void updateModeStatus(DWORD now){
+ readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::ModeStatus);
  int phase=!enabled?1:!game?2:snap.status<0?3:(snap.status!=1||(shared&&commandMatch()&&snap.commandStatus!=1))?4:0;
  static int oldPhase=-1;static DWORD last; if(phase==oldPhase&&DWORD(now-last)<200)return;oldPhase=phase;last=now;publishSuiteDisplay();updateControlModeStatus(now);
  {const auto text=hardwareBudgetStatus();
@@ -3416,7 +3419,7 @@ static void tick(){
  now=GetTickCount(); // ensureBridge may have created attachAt after tick entry.
  static samplingcadence::LocalRate simulationRate;
  if(shared){
-  shared->heartbeat=now;shared->foreground=foregroundGame();shared->flags=configured;shared->unitPanelWanted=unitPanelEnabled&&shared->foreground;shared->debugVisible=(debugPageActive?featurediag::ProbeBit:0u)|(diagEnabled?featurediag::LogBit:0u);syncAdditional();shared->scanMs=8;shared->repairMs=repairMs;
+  shared->heartbeat=now;shared->foreground=foregroundGame();shared->flags=configured;shared->unitPanelWanted=unitPanelEnabled&&shared->foreground;shared->debugVisible=(debugPageActive?featurediag::ProbeBit:0u)|(diagEnabled?featurediag::LogBit:0u);{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::SettingsSync);syncAdditional();}shared->scanMs=8;shared->repairMs=repairMs;
   // Settings are published while the Runtime fence is still closed.
   MemoryBarrier();shared->readOnly=0;
   // The high marker announces this Host's handshake; low capability bits are
@@ -3428,7 +3431,7 @@ static void tick(){
   if(minimized)wakePeriod=std::max<DWORD>(wakePeriod,125);
   if(DWORD(now-lastPulse)>=wakePeriod)wakeGame();
   readSnapshot();hideEmptyUnitPanel();schedulerDiagnostic();performanceDiagnostic();
-  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Selection);HOST_FEATURE_MEASURE(HostSelection,serviceSelection());}HOST_FEATURE_MEASURE(HostResult,result());{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandQueue);HOST_FEATURE_MEASURE(HostCommand,serviceCommandQueue(GetTickCount()));}
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Selection);HOST_FEATURE_MEASURE(HostSelection,serviceSelection());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandResult);HOST_FEATURE_MEASURE(HostResult,result());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::CommandQueue);HOST_FEATURE_MEASURE(HostCommand,serviceCommandQueue(GetTickCount()));}
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Calculation);HOST_FEATURE_MEASURE(HostCalculation,serviceCalculationTasks());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Planner);HOST_FEATURE_MEASURE(HostPlanner,servicePlanner());}
   std::optional<external::display::State> pointerDisplay;
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Cooperative);HOST_FEATURE_MEASURE(HostCooperative,serviceCooperative());}{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Pointer);HOST_FEATURE_MEASURE(HostPointer,servicePointer(&pointerDisplay));}
