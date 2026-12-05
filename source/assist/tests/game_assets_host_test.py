@@ -302,6 +302,9 @@ int main(int argc,char**argv){
  // Successful archived bytes remain resident; repeated frames do no file reads.
  std::vector<uint8_t> bytes;assert(gameassets::files.load("CUSTOMTEM.PAL",bytes));int reads=fileReads;
  for(int i=0;i<50;++i)assert(gameassets::files.load("CUSTOMTEM.PAL",bytes));assert(fileReads==reads);
+ // Separate renderer contexts must reuse the same already loaded archive bytes.
+ {gameassets::Context second(externalReader);second.identity(pid,commandMatch());const int before=fileReads;
+  std::vector<uint8_t> shared;assert(second.files.load("CUSTOMTEM.PAL",shared)&&shared==bytes&&fileReads==before);}
  // Separate make art, native stage and selling reverse order.
  memcpy(memory.data()+buildingType+0xE5C,"CAOILDMK",9);memory[buildingType+0x237]=1;word(memory,buildingType+0xF04,0);word(memory,buildingType+0xF08,12);word(memory,buildingType+0xA0,100);word(memory,building+0x534,0);word(memory,building+0xF8,3);word(memory,building+0xAC,18);
  disk["CTOILDMK.SHP"]=shp;assert(gameassets::captureActor(building,buildingType,501,art)&&art.filename=="CTOILDMK.SHP");

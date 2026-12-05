@@ -47,13 +47,12 @@ public:
   // Loose overrides are intentionally re-read; archive data is immutable
   // until the installation/index fingerprint changes. Do not hold the bank
   // lock while loading files or copying data into the caller's decoder.
-  if(!loose&&fingerprint)if(auto hit=archiveBytes().get(key)){out=*hit;return true;}
-  if(!directory.load(nm,out,[&](auto&file,uint64_t at,void*p,size_t n){return read(file,at,p,n);},loose))return false;
-  if(!loose&&fingerprint&&!out.empty()){
-   auto data=std::make_shared<const std::vector<uint8_t>>(out);
-   archiveBytes().put(key,std::move(data));
+  const auto readFile=[&](auto&file,uint64_t at,void*p,size_t n){return read(file,at,p,n);};
+  if(!loose&&fingerprint){
+   auto data=archiveBytes().load(key,[&](std::vector<uint8_t>&bytes){return directory.load(nm,bytes,readFile,0);});
+   if(!data)return false;out=*data;return true;
   }
-  return true;
+  return directory.load(nm,out,readFile,loose);
  }
 };
 }}

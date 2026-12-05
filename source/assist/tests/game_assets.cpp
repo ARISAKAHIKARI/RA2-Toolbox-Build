@@ -1,6 +1,8 @@
 #include "../../external_reader/source/asset_decode.h"
 #include <cassert>
 #include <iostream>
+#include <thread>
+#include <atomic>
 using namespace external::assets;
 static void put(std::vector<uint8_t>&v,size_t p,uint32_t n){assert(p+4<=v.size());memcpy(v.data()+p,&n,4);}
 static void real(std::vector<uint8_t>&v,size_t p,float n){memcpy(v.data()+p,&n,4);}
@@ -15,6 +17,16 @@ int main(){
   auto newer=std::make_shared<const std::vector<uint8_t>>(std::initializer_list<uint8_t>{4,5,6});
   assert(bank.put(b,newer)==newer&&!bank.get(a)&&bank.get(b)==newer&&(*first)[0]==1);
   assert(bank.put(b,first)==newer);
+  std::atomic<unsigned> count{0};std::array<ArchiveByteBank::Bytes,8> results;
+  std::vector<std::thread> threads;
+  for(unsigned i=0;i<results.size();++i)threads.emplace_back([&,i]{results[i]=bank.load(c,[&](std::vector<uint8_t>&out){++count;out={9,8};return true;});});
+  for(auto&t:threads)t.join();assert(count==1);for(auto&r:results)assert(r==results[0]&&(*r)[0]==9);
+  unsigned attempts=0;const Key fail{L"A",3,"MISSING.SHP"};
+  assert(!bank.load(fail,[&](auto&){++attempts;return false;}));
+  assert(bank.load(fail,[&](auto&out){++attempts;out={7};return true;})&&attempts==2);
+  unsigned reads=0;const std::string filename="EXAMPLE.SHP";std::string result;
+  auto resource=[&](uint32_t at,void*out,size_t n){++reads;if(at<0x10000||at+n>0x10040)return false;char data[64]{};memcpy(data,filename.c_str(),filename.size());memcpy(out,data+at-0x10000,n);return true;};
+  assert(resourceName(resource,0x10000,127,result)&&result==filename&&reads==1);
  }
  // CRC32 vectors cross-checked with zlib and the documented TS padding.
  assert(hash("LOCALMD.MIX")==0xfbe0d09du);assert(hash("UNITTEM.PAL")==0x63da7359u);assert(hash("ISOTEM.PAL")==0x5f9d97b9u);assert(hash("TN01.TEM")==0x967a62e6u);assert(hash("CAMEO.SHP")==0x42163d7cu);
