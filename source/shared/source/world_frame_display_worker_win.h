@@ -194,24 +194,28 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
        const auto required=prepared->required()&~uint32_t(Tactical::Passengers);
        if((sampler->completedDisplayGroups()&required)==required&&
           prepareCargo(prepared->cargo,state,options,reads,frame->key.house)){
-        // Production glyphs are optional native artwork, not part of the
-        // tactical command state. Capture raw dependencies, never decode pixels.
-        if(options.flags&assist::Production){
-         const auto read=[&](uint32_t at,void*out,size_t bytes){return frame->capture(checked,at,out,bytes);};
-         external::sidebar::captureDependencies(read,state.width,state.height);
-        }
         reads.clear();return true;
        }
       }
       reads.clear();return false;
      }
     };
-    const auto*frame=capture->capturePrepared(boundary,profile,readLocal,[]{return GetTickCount();},current,prepare,TacticalOnly);
+    const auto artwork=[&](Snapshot&building,const auto&optionalRead){
+     if(!needModel||!(options.flags&assist::Production)||!sampler)return;
+     const auto&state=sampler->state();
+     const auto read=[&](uint32_t at,void*out,size_t bytes){
+      // Guard page admission before capture() can allocate a new page.
+      if(building.pageCount()>=MaxPages-16)return false;
+      return building.capture(optionalRead,at,out,bytes);
+     };
+     external::sidebar::captureDependencies(read,state.width,state.height);
+    };
+    const auto*frame=capture->capturePrepared(boundary,profile,readLocal,[]{return GetTickCount();},current,prepare,TacticalOnly,artwork);
     published=false;
     if(frame&&current()&&writer.observes(frame->key)){
      const external::presentation::Tactical* payload=nullptr;
      if(needModel){
-      sampler->commitSample();sampler->prepareDisplay(*prepared,options);
+      sampler->prepareDisplay(*prepared,options,true);
       prepared->complete|=external::presentation::Tactical::Passengers;
       if(prepared->ready())payload=prepared.get();
      }
@@ -220,6 +224,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
       return current()&&writer.observes(frame->key)&&writer.displayLaneDemand()&&
        (!payload||(writer.displayOptions(latest)&&latest.compatible(options)));
      },payload);
+     if(published&&needModel)sampler->commitSample();
      publishedOptions=options;
     }
     // Never replace an accepted tactical model with an unfinished one.

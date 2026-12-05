@@ -137,6 +137,14 @@ int main(){
   const auto* first=worker.capturePrepared(k,worldframe::Base,Read{&mem},clock,current,build);
   assert(first&&first->sealed()&&first->read(field,&value,4)&&value==123);
   assert(models==1&&mem.requests(field,4)==1);
+  unsigned optionalAttempts=0;
+  const auto optional=[&](worldframe::Snapshot&,const auto&read){
+   uint8_t byte=0;
+   for(unsigned i=0;i<100;++i)if(read(field,&byte,1))++optionalAttempts;
+  };
+  const auto* bounded=worker.capturePrepared(k,worldframe::Base,Read{&mem},clock,current,build,false,optional);
+  assert(bounded&&bounded->sealed()&&bounded->read(field,&value,4)&&value==123);
+  assert(optionalAttempts==64&&worker.status==worldframe::DisplayCapture::Status::Ready);
   assert(!worker.capturePrepared(k,worldframe::Base,Read{&mem},clock,current,
    [](worldframe::Snapshot&,const auto&){return false;}));
   assert(worker.status==worldframe::DisplayCapture::Status::Incomplete);

@@ -14,6 +14,7 @@ public:
  static constexpr uint32_t MaxDurationMs=120,MaxCalls=8192,SameFrameReuseMs=100;
  static constexpr size_t MaxBytes=64u*1024u*1024u;
  enum class Status {Idle,Ready,Cancelled,InvalidWorld,Budget,Incomplete};
+ struct NoOptional {template<class Read>void operator()(Snapshot&,const Read&)const{}};
  Status status=Status::Idle;
  uint32_t calls=0;size_t bytes=0;
  uint64_t terrainPlanBuilds()const{return scratch_.displayTopologyBuilds;}
@@ -31,9 +32,9 @@ public:
  // A producer model is built inside the original, budgeted acquisition.
  // The callback can discover object dependencies through the same mutable
  // snapshot. No missing-page queue or second pass on a sealed token.
- template<class Live,class Clock,class Current,class Prepare>
+ template<class Live,class Clock,class Current,class Prepare,class Optional=NoOptional>
  const Snapshot* capturePrepared(Key boundary,uint32_t profile,
-                         Live live,Clock clock,Current current,Prepare prepare,bool tacticalLane=false){
+                         Live live,Clock clock,Current current,Prepare prepare,bool tacticalLane=false,Optional optional={}){
   status=Status::Idle;calls=0;bytes=0;
   if(!profile||(profile&~DisplayCaptureProfile)||
      !boundary.pid||!boundary.owner||!boundary.match||boundary.frame<0){
@@ -67,6 +68,22 @@ public:
   // partly readable page unavailable. Both traversals share this capture.
   const bool modelComplete=prepare(frame_,checked);
   const bool complete=modelComplete&&graph.capture(profile|Base,{});
+  // Optional artwork is attempted only after the required graph is ready.
+  // Reserve time/calls/bytes for the independent final world bookend. A
+  // refused optional read does not set the required capture's exhaustion bit.
+  if(complete&&!frame_.overflow()&&!cancelled&&!exhausted&&
+     uint32_t(clock()-started)<MaxDurationMs-20&&calls<MaxCalls-80&&
+     bytes<MaxBytes-512*1024&&frame_.pageCount()<MaxPages-64){
+   const uint32_t tailAt=clock(),tailCalls=calls;
+   const size_t tailBytes=bytes;
+   const auto optionalRead=[&](uint32_t at,void*out,size_t n){
+    if(uint32_t(clock()-tailAt)>=4||uint32_t(clock()-started)>=MaxDurationMs-16||
+       calls-tailCalls>=64||calls>=MaxCalls-16||n>256*1024-(bytes-tailBytes)||
+       n>MaxBytes-128*1024-bytes||frame_.pageCount()>=MaxPages-16)return false;
+    return checked(at,out,n);
+   };
+   optional(frame_,optionalRead);
+  }
   const auto after=visualStamp(checked,frame_);
   if(cancelled||!current()){status=Status::Cancelled;return nullptr;}
   if(exhausted||uint32_t(clock()-started)>MaxDurationMs){status=Status::Budget;return nullptr;}

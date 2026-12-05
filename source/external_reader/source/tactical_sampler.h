@@ -422,12 +422,13 @@ public:
    (ownedComplete_?Frame::Owned:0u)|(panelCurrent_?Frame::Panel:0u)|(statusComplete_?Frame::Statuses:0u);
  }
  // Wire representation of a fully evaluated tactical display frame.
- void prepareDisplay(presentation::Tactical&out,const presentation::Options&options)const{
+ void prepareDisplay(presentation::Tactical&out,const presentation::Options&options,bool candidate=false)const{
   out.options=options;out.state=state_;out.probe=probe_;out.display=display_;
   enemies::copyFrame(out.enemies,enemies_);enemies::copyFrame(out.special,specialEnemies_);
-  enemies::copyFrame(out.owned,publishedOwned_);out.statuses=statuses_;out.panel=panel_;
-  out.aircraft=publishedAircraft_;
-  std::copy_n(publishedAircraftIDs_.begin(),publishedAircraft_.count,out.aircraftIDs.begin());
+  enemies::copyFrame(out.owned,candidate?owned_:publishedOwned_);out.statuses=statuses_;out.panel=panel_;
+  out.aircraft=candidate?aircraftSample_:publishedAircraft_;
+  if(candidate)std::copy_n(idleAircraftIDs,std::clamp(out.aircraft.count,0,8192),out.aircraftIDs.begin());
+  else std::copy_n(publishedAircraftIDs_.begin(),publishedAircraft_.count,out.aircraftIDs.begin());
   out.idleLines=idleLines_;out.pausedLines=pausedLines_;out.activeTabs=activeTabs_;
   out.complete=completedDisplayGroups();
  }

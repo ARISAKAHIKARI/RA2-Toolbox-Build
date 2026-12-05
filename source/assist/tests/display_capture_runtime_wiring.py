@@ -157,7 +157,8 @@ assert "source->tacticalDisplay" in passenger
 assert "sampleChecked" not in passenger
 worker=(shared/"world_frame_display_worker_win.h").read_text(encoding="utf-8")
 graph=(shared/"world_frame_capture.h").read_text(encoding="utf-8")
-assert "sampler->prepareDisplay(*prepared,options)" in worker
+assert "sampler->prepareDisplay(*prepared,options,true)" in worker
+assert "if(published&&needModel)sampler->commitSample();" in worker
 assert "prepareCargo(prepared->cargo,state,options,reads" in worker
 assert "bool live(" not in worker
 assert "capture->capturePrepared(" in worker
