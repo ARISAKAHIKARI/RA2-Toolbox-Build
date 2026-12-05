@@ -52,6 +52,8 @@ static std::set<uint64_t> forbiddenEnter;
 static std::vector<std::pair<uint32_t,uint32_t>> assignments;
 static std::vector<std::pair<uint32_t,uint32_t>> pickupMoves,boardingOrders;
 static bool usePickupSubmit=false,moveBlocked=false;
+static std::vector<uint32_t> undeployOrders;static bool undeploySeatReady=true;
+static constexpr uint32_t DeployMethod=0x522000;
 static constexpr uint32_t PickupWalkMethod=0x601000,PickupMapCells=0x400000;
 static worldframe::Snapshot worldFrame;
 static worldframe::Snapshot worldFrameCandidate;
@@ -166,7 +168,7 @@ template<class T>static void InterlockedIncrement(volatile T*p){assert(!sampleRe
 static void notifyHost(){assert(!sampleReadDepth);++hostNotifies;}
 static void nativeBoundary(){assert(!sampleReadDepth);nativeRosterDirectory.invalidateObservation();++nativeCalls;if(nativeMutation){auto mutation=std::move(nativeMutation);nativeMutation={};mutation();}}
 template<class R,class...Args>static R call(uint32_t address,uint32_t,Args...){nativeBoundary();return R(address!=PickupWalkMethod);}
-static bool nativeExecutableRange(uint32_t address,unsigned){return address==PickupWalkMethod||address==0x578460||address==0x5F5F00;}
+static bool nativeExecutableRange(uint32_t address,unsigned){return address==PickupWalkMethod||address==0x578460||address==0x5F5F00||address==DeployMethod;}
 // This fixture has no per-unit mode overrides. Preserve its global settings
 // and the real production collector, including the native-call boundary.
 static uint32_t modeFlags(){return sh->flags;}
@@ -221,15 +223,17 @@ static bool candidateLoadAdmission(uint32_t,uint32_t,uint32_t id,uint32_t,int){
  assert(!sampleReadDepth);++candidateCapacityChecks;
  return candidateCapacityReady&&(!onlyCandidateActor||onlyCandidateActor==id);
 }
+static bool loadingSeatCurrent(uint32_t,uint32_t,uint32_t,uint32_t,int){return undeploySeatReady;}
 static bool enterEvent(uint32_t,uint32_t id,uint32_t carrier,const executionproof::Ticket&,uint32_t*ticket){
  ++loadingResends;if(ticket)*ticket=1234;if(usePickupSubmit)boardingOrders.emplace_back(id,carrier);return true;
 }
 static bool submitProvenMission(uint32_t house,uint32_t id,int mission,uint32_t target,uint32_t cell,int tag,
- taskarbiter::Owner owner,const executionproof::Ticket&proof){
- assert(!sampleReadDepth&&mission==2&&!target&&tag==11&&owner==taskarbiter::Owner::AutoLoad);
+ taskarbiter::Owner owner,const executionproof::Ticket&proof,uint32_t*ticket=nullptr){
+ assert(!sampleReadDepth&&(mission==2||mission==16)&&!target&&tag==(mission==2?11:0)&&owner==taskarbiter::Owner::AutoLoad);
  assert(executionproof::verify(proof,{match,house,clockNow},worldByID,
    [](uint32_t uid){return manualVersions.get(uid);},own)==executionproof::Failure::None);
  if(moveBlocked)return false;
+ if(mission==16){undeployOrders.push_back(id);if(ticket)*ticket=5678;return true;}
  pickupMoves.emplace_back(id,cell);return true;
 }
 static void cancelUnloadPassenger(uint32_t){}
@@ -313,7 +317,7 @@ static void reset(){
  worldFrameReady=false;worldFrameCaptureScratch.reset();nativeCalls=hostNotifies=submissions=liveReads=liveRosterReads=0;missingPage=missingLiveReads=0;denyLivePage=false;nativeMutation={};airOverride.clear();forbiddenEnter.clear();assignments.clear();enterResult=3;nativeCount=dodgeCount=missileHoldCount=0;oreConfig={};oreConfigRevision=0;fault=false;
  loadCalculationPending=loadCaptureWaiting=loadVehicleOnly=false;loadPickupOptions=0;candidateReadyForCooperative=false;
  loadSelectionCount=loadFactCount=loadPickupCount=0;loadFrames.clear();loadTaskSeen=0;
- usePickupSubmit=moveBlocked=false;failedEnterActor=0;pickupMoves.clear();boardingOrders.clear();
+ usePickupSubmit=moveBlocked=false;failedEnterActor=0;pickupMoves.clear();boardingOrders.clear();undeployOrders.clear();undeploySeatReady=true;
  missileSendCount=missileManualCount=missileMotionCursor=missileSourceCursor=missileTargetCursor=missileManagedCursor=0;for(auto&m:missileMotion)m={};
  dodgeThreatCount=dodgeCursor=dodgeJobCursor=0;unloadSampleTargetFrame=-1;unloadSampleTargetCount=0;planningFrame=-1;planningWorld.count=planningWorld.intentCount=0;planningSerial=inputSerial=0;std::memset(weaponCache,0,sizeof weaponCache);oreHarvestReset();harvestEvents=0;
  repairFrames.clear();pendingRepairs.clear();repairCount=repairAt=repairCursor=0;repairTaskSeen=repairCalculationStarted=0;repairCalculationPending=false;
@@ -544,6 +548,55 @@ static void arrived(const loading::Reservation&job){
  set<int>(job.vehicle+0x9C,int(job.meeting%1000)*256+128);
  set<int>(job.vehicle+0xA0,int(job.meeting/1000)*256+128);
  set<int>(job.vehicle+0xAC,5);
+}
+static void testDeployedAutoBoard(){
+ using namespace loading;
+ const auto deploy=[](const PickupFixture&f,int sequence=28){
+  set<int>(f.first+0x6C4,sequence);set<uint32_t>(0x7EB058+0x314,DeployMethod);
+  vectorAt(0xA8ECB8,0x820000,{f.carrier,f.first});seal();
+ };
+ // Ordinary load: reserve first, wait through the deploy animation, queue
+ // precisely one native toggle, then wait for its completed animation.
+ auto f=setupPickup(true);deploy(f,27);
+ check(autoLoad(lastHouse)==2&&loadLedger.count==1&&loadLedger.records[0].deploymentWait&&undeployOrders.empty()&&boardingOrders.empty(),"deploying passenger must reserve without moving");
+ pickupTime();check(undeployOrders.empty()&&boardingOrders.empty(),"Deploy animation is not toggle permission");
+ set<int>(f.first+0x6C4,28);undeploySeatReady=false;pickupTime();
+ check(undeployOrders.empty()&&loadLedger.count==1,"lost capacity must not toggle");
+ undeploySeatReady=true;pickupTime(RetryIntervalMs);
+ check(undeployOrders==std::vector<uint32_t>{20}&&boardingOrders.empty(),"reserved passenger must toggle exactly once");
+ pickupTime(RetryIntervalMs);check(undeployOrders.size()==1&&boardingOrders.empty(),"still deployed must not toggle twice");
+ set<int>(f.first+0x6C4,31);pickupTime();
+ check(undeployOrders.size()==1&&boardingOrders.empty(),"Undeploy animation must finish before Enter");
+ set<int>(f.first+0x6C4,0);set<int>(f.first+0xAC,5);pickupTime();
+ check(boardingOrders==decltype(boardingOrders){{20,10}}&&undeployOrders.size()==1,"completed native undeploy resumes Enter");
+ // No seats at allocation means no job and no toggle.
+ f=setupPickup(true);deploy(f);set<int>(typeOf(f.carrier,2)+0x5E0,0);seal();
+ // Ordinary selection could discover another free vehicle; explicitly
+ // exhaust the other carrier too to isolate the no-capacity case.
+ set<int>(typeOf(f.other,2)+0x5E0,0);seal();autoLoad(lastHouse);pickupTime();
+ check(!loadLedger.count&&undeployOrders.empty()&&boardingOrders.empty(),"no seat means no undeploy");
+ // A queued toggle is never blindly retried, even if the native action
+ // never completes. Manual revision cancels a retained reservation.
+ f=setupPickup(true);deploy(f);check(autoLoad(lastHouse)==2,"deployed timeout setup");pickupTime();
+ pickupTime(UndeployTimeoutMs);check(!loadLedger.count&&undeployOrders.size()==1&&boardingOrders.empty(),"undeploy timeout releases seat without a second toggle");
+ f=setupPickup(true);deploy(f);check(autoLoad(lastHouse)==2,"manual takeover setup");
+ manualVersions.change(20);pickupTime();check(!loadLedger.count&&undeployOrders.empty(),"manual takeover before toggle must cancel");
+ // Vehicle-only pickup: unselected deployed guard remains deployed until
+ // its carrier arrives. Other unselected infantry are outside the radius.
+ f=setupPickup(false);set<int>(f.first+0x6C4,29);set<uint32_t>(0x7EB058+0x314,DeployMethod);
+ set<int>(f.second+0x9C,120*256);vectorAt(0xA8ECB8,0x820000,{f.carrier});seal();
+ check(autoLoad(lastHouse,false,false,AutoBoardPickupVehiclesOnly)==2&&loadLedger.count==1&&loadLedger.records[0].id==20,"vehicle-only pickup must discover a deployed guard");
+ pickupTime();check(pickupMoves.size()==1&&pickupMoves[0].first==10&&undeployOrders.empty(),"vehicle goes first, deployed infantry stays put");
+ arrived(loadLedger.records[0]);pickupTime();check(undeployOrders.size()==1&&boardingOrders.empty(),"only arrival permits undeploy in vehicle-only pickup");
+ set<int>(f.first+0x6C4,0);pickupTime();check(boardingOrders==decltype(boardingOrders){{20,10}},"vehicle-only pickup resumes boarding");
+ // Mixed selection: native carrier rally first, then allow the passenger
+ // to stand up and walk toward the agreed meeting cell.
+ f=setupPickup(true);deploy(f);check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==2,"mixed deployed pickup setup");
+ pickupTime();check(pickupMoves.size()==1&&undeployOrders.empty(),"mixed pickup rally must start before passenger preparation");
+ pickupTime();check(undeployOrders.size()==1&&pickupMoves.size()==1,"mixed pickup must undeploy before approach");
+ set<int>(f.first+0x6C4,31);pickupTime();check(pickupMoves.size()==1&&boardingOrders.empty(),"mixed approach cannot interrupt undeploy");
+ set<int>(f.first+0x6C4,0);pickupTime();check(pickupMoves.size()==2&&pickupMoves.back().first==20,"mixed pickup approaches only after undeploy");
+ std::puts("PASS deployed AutoBoard: reserve, no seat, one toggle, animation, manual takeover, timeout, stationary and mutual pickup");
 }
 static void testPickup(){
  auto ready=setupPickup(true);
@@ -1417,5 +1470,5 @@ static void testCommandAdmission(){
  std::puts("PASS command admission releases blocked mailboxes and preserves the original valid selection");
 }
 #ifndef TACTICAL_FRAME_NO_MAIN
-int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testPickupStartRecovery();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();testCommandAdmission();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
+int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testDeployedAutoBoard();testPickupStartRecovery();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();testCommandAdmission();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
 #endif

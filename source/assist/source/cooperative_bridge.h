@@ -403,7 +403,17 @@ static bool candidateEntryCapacity(uint32_t target,uint32_t actor,uint32_t ignor
 static bool candidateLoadAdmission(uint32_t actor,uint32_t carrier,uint32_t id,uint32_t house,int slots){
  external::EntryCapacity capacity{};int currentSlots=0,reserved=0;
  return candidateEntryCapacity(carrier,actor,id,house,capacity,currentSlots,reserved)&&
-  !capacity.singleVehicle&&slots>0&&slots==currentSlots&&capacity.maximum-capacity.used-reserved>=slots;
+  !capacity.singleVehicle&&slots>0&&slots==currentSlots&&slots<=capacity.limit&&capacity.maximum-capacity.used-reserved>=slots;
+}
+// Called only when a reserved deployed passenger is about to toggle. The
+// existing native capacity/entry ledger proof includes other pending seats.
+static bool loadingSeatCurrent(uint32_t actor,uint32_t carrier,uint32_t id,uint32_t house,int slots){
+ const auto capacity=clickView.capacity(carrier);
+ if(capacity.singleVehicle||slots<=0||slots!=clickView.entrySlots(actor,capacity)||slots>capacity.limit||
+    !clickView.entryCompatible(actor,carrier,house,&capacity))return false;
+ bool evidence=false;
+ const int reserved=entryReserved(carrier,id,house,&evidence,&capacity);
+ return evidence&&capacity.maximum-capacity.used-reserved>=slots;
 }
 static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t house,int frame,DWORD now,
  const executionproof::Ticket*proof=nullptr,bool candidateEntry=false){
