@@ -110,7 +110,17 @@ int main(){
   worldframe::DisplayCapture worker;const auto clock=[] {return 104u;};
   const auto* frame=worker.capture(k,worldframe::Base|worldframe::Visual,{},Read{&mem},clock,[]{return true;});
   int land=0;assert(frame&&frame->read(cell+0xEC,&land,4)&&land==5&&!frame->find(unused));
-  assert(frame->find(0x7F4000));
+  assert(frame->find(0x7F4000)&&worker.terrainPlanBuilds()==1);
+  // Same topology does not mean same data. Refresh all dynamic Cell bytes.
+  mem.put(cell+0xEC,8);mem.put(cell+0x12C,uint8_t(0x10));
+  frame=worker.capture(k,worldframe::Base|worldframe::Visual,{},Read{&mem},clock,[]{return true;});
+  uint8_t fog=0;assert(frame&&frame->read(cell+0xEC,&land,4)&&land==8&&frame->read(cell+0x12C,&fog,1)&&fog==0x10);
+  assert(worker.terrainPlanBuilds()==1);
+  constexpr uint32_t replacement=0xC16000;
+  mem.put(Cells+(3*512+4)*4,replacement);mem.put(replacement+0xEC,9);
+  mem.put(replacement+0x38,-1);mem.put(replacement+0x44,-1);mem.put(replacement+0x48,-1);
+  frame=worker.capture(k,worldframe::Base|worldframe::Visual,{},Read{&mem},clock,[]{return true;});
+  assert(frame&&frame->read(replacement+0xEC,&land,4)&&land==9&&!frame->find(cell)&&worker.terrainPlanBuilds()==2);
  }
  // A precise model dependency is obtained during the FIRST acquisition,
  // even when the containing page cannot be read as a whole.

@@ -6,8 +6,8 @@
 #include "../../external_reader/source/catalogue_stamp.h"
 #include "../../external_reader/source/crate_observation.h"
 #include "../../external_reader/source/map_bounds.h"
-#include "../../external_reader/source/art_variants.h"
 #include <limits>
+#include <unordered_map>
 
 namespace worldframe {
 inline void stampTypeCatalogue(Snapshot& snapshot,bool isolated=false){
@@ -82,6 +82,17 @@ public:
 struct CaptureScratch {
  CaptureSet actors,types,small,houses;
  std::vector<uint32_t>queue,list,docks,warmPages,warmSortScratch,technoRoster,blockPages,displayCells,displayCellPages;
+ // Cache addresses and topology only, never mutable Cell bytes.
+ Key displayTopologyWorld{};
+ external::mapbounds::Bounds displayTopologyBounds{};
+ std::vector<uint32_t> displayTopology,displayCellIndices;
+ uint64_t displayTopologyBuilds=0;
+ struct TileDependencies {
+  uint32_t shape=0,subtileCount=0;
+  std::array<uint64_t,4> subtiles{};
+ };
+ std::unordered_map<uint32_t,TileDependencies> displayTiles;
+ std::vector<uint32_t> displayTileTypes,displayOverlayTypes,displaySmudgeTypes;
  Key technoKey{};uint32_t technoItems=0;int technoCount=-1;
  // A saved roster is only a pointer LIST, never a native command grant.
  // Match every source identity dimension before reusing its bytes.
@@ -95,7 +106,7 @@ struct CaptureScratch {
  // with one OS call. No allocation, sort, or page scan on game callbacks.
  std::array<uint8_t,32*PageSize>pageScratch{};
  explicit CaptureScratch(PageAllocator allocator={}):actors(allocator),types(allocator),small(allocator),houses(allocator){}
- void reset(){actors.clear();types.clear();small.clear();houses.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
+ void reset(){actors.clear();types.clear();small.clear();houses.clear();displayTiles.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
  bool valid()const{return actors.valid()&&types.valid()&&small.valid()&&houses.valid();}
 };
 // These layouts are inherited from the supported YR readers, not new native
@@ -182,41 +193,97 @@ template<class Read>class CaptureGraph {
     block(value<uint32_t>(factory+88),0x6C8);
    }
  }
- // Scene consumers need the actual Cell records in the first publication.
- // Capture the geometry-selected read set in batches; Host owns projection.
+ // Collect the raw tile variation dependencies once per distinct type and
+ // subtile. Selecting the actual variation (coordinate, damage, RNG table)
+ // belongs to Host, not to the producer's per-Cell loop.
+ template<class Reader>bool displayTileDependencies(Reader read,uint32_t t,unsigned sub){
+  if(!t)return true;
+  auto inserted=scratch_->displayTiles.try_emplace(t);
+  auto&plan=inserted.first->second;
+  if(inserted.second){
+   auxiliary(t,0x400);
+   int count=0;if(!read(t+0x2F0,&count,4))return false;
+   if(count<=1||count>64)return working();
+   uint32_t shape=0,h[2]{};
+   if(!read(t+0xA4,&shape,4))return false;
+   if(shape<0x10000)return working();
+   if(!read(shape,h,sizeof h))return false;
+   if(!h[0]||!h[1]||h[0]>64||h[1]>64)return working();
+   plan.shape=shape;plan.subtileCount=h[0]*h[1];
+   if(count>4){
+    uint8_t ready=0;if(!read(0x89E7C7,&ready,1))return false;
+    if(ready&&!frame_.prefetch(live_,0x89E620,64*4))return false;
+   }else if(!frame_.prefetch(live_,0x81CCA8,16*4))return false;
+   uint32_t next=t;
+   for(int n=1;n<count;++n){
+    uint32_t linked=0;if(!read(next+0x2BC,&linked,4))return false;
+    if(linked<0x10000||linked==next)break;
+    auxiliary(linked,0x400);next=linked;
+   }
+  }
+  if(!plan.subtileCount)return working();
+  const unsigned index=sub%plan.subtileCount;
+  const uint64_t bit=uint64_t(1)<<(index&63u);
+  auto&known=plan.subtiles[index>>6];
+  if(!(known&bit)){
+   uint32_t shapeFrame=0,flags=0;
+   if(!read(plan.shape+16+index*4,&shapeFrame,4))return false;
+   if(shapeFrame>=0x10000&&!read(shapeFrame+36,&flags,4))return false;
+   known|=bit;
+  }
+  return working();
+ }
+ // Scene consumers need real Cell records in the initial publication.
+ // Reuse only the address plan after comparing the CURRENT pointer table;
+ // terrain, visibility, effects and material links are read anew each time.
  bool displayTerrain(){
   const auto read=[&](uint32_t at,void*out,size_t n){return frame_.capture(live_,at,out,n);};
   const auto bounds=external::mapbounds::sample(read);
   if(!bounds.valid())return working(); // no usable terrain geometry yet
   auto&cells=scratch_->displayCells;auto&pages=scratch_->displayCellPages;
-  cells.resize(frame_.key.cellCount);pages.clear();
+  auto&indices=scratch_->displayCellIndices;
+  cells.resize(frame_.key.cellCount);
   if(!read(frame_.key.cells,cells.data(),cells.size()*4))return false;
-  for(size_t i=0;i<cells.size();++i){
-   const uint32_t p=cells[i];
-   if(!p||!bounds.legal(int(i%512),int(i/512)))continue;
-   if(!range(p,0x148))return false;
-   for(uint32_t page=p&~4095u;uint64_t(page)<uint64_t(p)+0x148;page+=PageSize)pages.push_back(page);
+  if(!scratch_->displayTopologyWorld.sameWorld(frame_.key)||
+     scratch_->displayTopologyBounds!=bounds||scratch_->displayTopology!=cells){
+   pages.clear();indices.clear();
+   for(size_t i=0;i<cells.size();++i){
+    const uint32_t p=cells[i];
+    if(!p||!bounds.legal(int(i%512),int(i/512)))continue;
+    if(!range(p,0x148)){scratch_->displayTopologyWorld={};return false;}
+    indices.push_back(uint32_t(i));
+    for(uint32_t page=p&~4095u;uint64_t(page)<uint64_t(p)+0x148;page+=PageSize)pages.push_back(page);
+   }
+   sortUniquePageAddresses(pages,scratch_->warmSortScratch);
+   scratch_->displayTopology=cells;scratch_->displayTopologyWorld=frame_.key;
+   scratch_->displayTopologyBounds=bounds;++scratch_->displayTopologyBuilds;
   }
-  sortUniquePageAddresses(pages,scratch_->warmSortScratch);
   frame_.prefetchPages(live_,pages,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false,32);
   if(!working()||!frame_.prefetch(live_,0x7F4194,256))return false;
-  std::vector<uint32_t> tiles,overlays,smudges;
+  auto&tiles=scratch_->displayTileTypes;auto&overlays=scratch_->displayOverlayTypes;auto&smudges=scratch_->displaySmudgeTypes;
   if(!vector(0xA8ED28,65536,tiles)||!vector(0xA83D80,4096,overlays)||!vector(0xA8EC18,4096,smudges))return false;
-  external::artvariants::pools(read,overlays);
-  for(size_t i=0;i<cells.size();++i){
-   const uint32_t p=cells[i];const int x=int(i%512),y=int(i/512);
-   if(!p||!bounds.legal(x,y))continue;
+  // Resource pool fields are dependencies too. Follow the raw records,
+  // without evaluating the overlay variant on the Runtime thread.
+  auto&resources=scratch_->docks;
+  if(!vector(0xB0F4E8,256,resources))return false;
+  for(uint32_t p:resources){
+   uint32_t base=0;
+   if(!range(p,0xF0))continue;
+   if(!read(p+0xE0,&base,4)||!frame_.prefetch(live_,p+0xE8,8))return false;
+   if(base>=0x10000&&!frame_.prefetch(live_,base+0x294,4))return false;
+  }
+  const auto at=[](const std::vector<uint32_t>&v,int n){return n>=0&&size_t(n)<v.size()?v[size_t(n)]:0u;};
+  for(uint32_t i:indices){
+   const uint32_t p=cells[i];
    std::array<uint8_t,0x148> cell{};
    if(!working()||!read(p,cell.data(),cell.size()))return false;
-   int tile=-1,overlay=-1,smudge=-1;uint32_t flags=0,fx=0,rubble=0;
+   int tile=-1,overlay=-1,smudge=-1;uint32_t fx=0,rubble=0;
    std::memcpy(&tile,cell.data()+0x38,4);std::memcpy(&rubble,cell.data()+0x40,4);
    std::memcpy(&overlay,cell.data()+0x44,4);std::memcpy(&smudge,cell.data()+0x48,4);
-   std::memcpy(&fx,cell.data()+0xFC,4);std::memcpy(&flags,cell.data()+0x140,4);
+   std::memcpy(&fx,cell.data()+0xFC,4);
    const bool clearTile=tile==65535;
    if(clearTile&&!read(0xAA10B0,&tile,4))return false;
-   const auto at=[](const std::vector<uint32_t>&v,int n){return n>=0&&size_t(n)<v.size()?v[size_t(n)]:0u;};
-   const auto t=at(tiles,tile);
-   if(t){auxiliary(t,0x400);const auto variant=external::artvariants::tile(read,t,clearTile?0:cell[0x11A],x,y,flags);auxiliary(variant,0x400);}
+   if(!displayTileDependencies(read,at(tiles,tile),clearTile?0:cell[0x11A]))return false;
    auxiliary(at(overlays,overlay),0x400);auxiliary(at(smudges,smudge),0x400);
    auxiliary(rubble,0x400);auxiliary(fx,60);
   }

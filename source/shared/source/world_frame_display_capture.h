@@ -16,6 +16,7 @@ public:
  enum class Status {Idle,Ready,Cancelled,InvalidWorld,Budget,Incomplete};
  Status status=Status::Idle;
  uint32_t calls=0;size_t bytes=0;
+ uint64_t terrainPlanBuilds()const{return scratch_.displayTopologyBuilds;}
  // Reuse the advertised bytes for a short pause. The old tick and serial
  // remain authoritative for display age and are never advanced here.
  bool reusable(const Key&boundary,uint32_t profile,uint32_t now)const{
