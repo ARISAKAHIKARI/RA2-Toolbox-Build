@@ -16,6 +16,24 @@ constexpr int RetryInspectBudget=64,CandidateInspectBudget=4;
 inline int retryInspectCount(int count,bool candidateOnly){return std::min(count,candidateOnly?CandidateInspectBudget:RetryInspectBudget);}
 // Infantry sequence 27 is Deploy; 28..30 are its deployed states.
 inline bool deployedInfantry(int sequence){return sequence>=27&&sequence<=30;}
+// Sequence::Undeploy follows DeployedIdle. Do not issue Move/Enter during
+// either animation. A successfully queued toggle is never blindly repeated.
+enum class PassengerMobility : uint8_t { Unknown, Mobile, Deploying, Deployed, Undeploying };
+inline PassengerMobility infantryMobility(int sequence){
+ if(sequence==27)return PassengerMobility::Deploying;
+ if(sequence>=28&&sequence<=30)return PassengerMobility::Deployed;
+ if(sequence==31)return PassengerMobility::Undeploying;
+ return PassengerMobility::Mobile;
+}
+inline bool deploymentPending(PassengerMobility m){return m==PassengerMobility::Deploying||m==PassengerMobility::Deployed||m==PassengerMobility::Undeploying;}
+constexpr uint32_t UndeployTimeoutMs=6000;
+enum class DeploymentAction : uint8_t { Wait, Send, Ready, Expired };
+inline DeploymentAction deploymentAction(PassengerMobility m,bool queuedToggle,bool nativeDeployMission,bool timedOut){
+ if(timedOut)return DeploymentAction::Expired;
+ if(m==PassengerMobility::Unknown||m==PassengerMobility::Deploying||m==PassengerMobility::Undeploying||nativeDeployMission)return DeploymentAction::Wait;
+ if(m==PassengerMobility::Mobile)return DeploymentAction::Ready;
+ return queuedToggle?DeploymentAction::Wait:DeploymentAction::Send;
+}
 constexpr int PickupTravelCells=12;
 inline bool elapsed(uint32_t now,uint32_t since,uint32_t duration){return uint32_t(now-since)>=duration;}
 inline bool deadlineReached(uint32_t now,uint32_t deadline){return int32_t(now-deadline)>=0;}
@@ -142,10 +160,19 @@ inline uint32_t enterDestination(int mission,int queued,uint32_t queuedTarget,ui
 inline bool idleForPickup(const Observation&state){
  return (state.mission==0||state.mission==5)&&state.queued<0&&!state.target&&!state.destination;
 }
+// Vehicle-only pickup keeps its idle-only policy for ordinary infantry. A
+// deployed guard may have a native automatic target or deployment mission.
+inline bool idleForDeploymentPickup(const Observation&state,PassengerMobility mobility){
+ return idleForPickup(state)||(deploymentPending(mobility)&&
+  (state.mission==0||state.mission==5||state.mission==11||state.mission==16)&&
+  (state.queued<0||state.queued==16)&&!state.destination);
+}
 struct Reservation {uint32_t object,id,vehicle,vehicleID;int slots,frame;int lastSent=-1,x=0,y=0,progress=0,lastAttempt=-1,attempts=0;Observation initial{};bool enterObserved=false;int kind=1;uint32_t ticket=0,queuedAt=0,manualToken=0,lastSentAt=0,progressAt=0,retryAfterAt=0;
  bool pickup=false,stationaryPickup=false,approachAttempted=false,rallyDeferredReported=false;
  uint8_t rallyAttempts=0;
  uint32_t pickupAt=0,vehicleManual=0,meeting=0,meetingAddress=0,meetingAt=0,approachAddress=0;
+ bool deploymentWait=false,deploymentParticipant=false,undeployQueued=false;
+ uint32_t undeployAt=0,undeployTicket=0;
 };
 // A frozen planning-pass index of reservation rows by carrier. Preserve
 // ledger order and exclude rows from earlier requests. It owns no live facts.
@@ -252,6 +279,10 @@ ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,
 }
 inline bool takenOver(Reservation&r,const Observation&now,uint32_t incoming){
  if(incoming&&incoming!=r.vehicle)return true;
+ // Manual revision is checked by the caller. Own deployment/undeployment
+ // transitions must not look like a competing mission. Never mask a foreign
+ // Enter, or a normal takeover after the deployment stage has completed.
+ if(r.deploymentWait&&!incoming)return false;
  // The one-shot approach Move still belongs to this reservation. A player
  // move changes the manual revision before this check is reached.
  if(!incoming&&r.pickup&&!r.stationaryPickup&&r.approachAddress&&(!now.target||now.target==r.initial.target)){
