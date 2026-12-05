@@ -282,13 +282,13 @@ class Client {
    if(seq!=channel_->observationSeq||(!display&&active!=activeSlot))continue;
    return connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32))&&tick&&(display||uint32_t(now-tick)<=1000)&&token->key.sameWorld(observed)&&
     token->key.connectionLow==uint32_t(generation_)&&token->key.connectionHigh==uint32_t(generation_>>32)&&
-    token->key.frame<=observed.frame&&(display||uint32_t(now-token->key.tick)<=500||token->key.frame==observed.frame);
+    (display||(token->key.frame<=observed.frame&&(uint32_t(now-token->key.tick)<=500||token->key.frame==observed.frame)));
   }return false;
  }
  bool observesViewport(const Key&world)const{
   const LONG seq=channel_->observationSeq;if(seq&1)return false;
   MemoryBarrier();const Key observed=channel_->observed;const auto tick=channel_->observedTick;MemoryBarrier();
-  return tick&&seq==channel_->observationSeq&&world.sameWorld(observed)&&world.frame<=observed.frame&&
+  return tick&&seq==channel_->observationSeq&&world.sameWorld(observed)&&world.frame>=0&&
    connectionMatches(channel_,world.connectionLow,world.connectionHigh);
  }
 public:
@@ -374,7 +374,7 @@ public:
   const LONG seq=channel_->observationSeq;if(seq&1)return false;
   MemoryBarrier();const auto world=channel_->observed;const auto tick=channel_->observedTick;
   const LONG active=tacticalDisplaySource(frame->key)?channel_->tacticalActive:channel_->displayActive;MemoryBarrier();
-  return seq==channel_->observationSeq&&(active<0||!tick||!frame->key.sameWorld(world)||world.frame<frame->key.frame);
+  return seq==channel_->observationSeq&&(active<0||!tick||!frame->key.sameWorld(world));
  }
  void configureDisplay(const external::presentation::Options&options){
   std::lock_guard<std::mutex>lock(mutex_);
@@ -622,7 +622,10 @@ public:
   const auto&key=frame.world;
   if(role_!=Role::ViewportPublicationOnly||!displayDemandMask()||!observes(key)||
      !connectionMatches(channel_,key.connectionLow,key.connectionHigh))return false;
-  const LONG next=(channel_->viewportActive+1)%DisplaySlots;
+  const LONG active=channel_->viewportActive;
+  if(active>=0&&active<DisplaySlots){const auto&prior=channel_->viewportSlots[active].frame.world;
+   if(prior.sameWorld(key)&&key.frame<prior.frame)return false;}
+  const LONG next=(active+1)%DisplaySlots;
   auto&slot=channel_->viewportSlots[next];
   InterlockedIncrement(&slot.seq);slot.frame=frame;MemoryBarrier();InterlockedIncrement(&slot.seq);
   if(!observes(key)||!connectionMatches(channel_,key.connectionLow,key.connectionHigh))return false;
@@ -660,7 +663,11 @@ public:
  bool observes(const Key&key)const{
   if(!channel_)return false;const LONG seq=channel_->observationSeq;if(seq&1)return false;MemoryBarrier();
   const Key observed=channel_->observed;const uint32_t tick=channel_->observedTick;MemoryBarrier();
-  return seq==channel_->observationSeq&&tick&&uint32_t(GetTickCount()-tick)<=1000&&key.sameWorld(observed)&&key.frame<=observed.frame;
+  // Observational producers validate the live frame at both capture bookends.
+  // A control callback may register an older frame; only its epoch is
+  // authoritative for display. Native command publication stays strict.
+  const bool observational=displayRole()||role_==Role::ViewportPublicationOnly;
+  return seq==channel_->observationSeq&&tick&&uint32_t(GetTickCount()-tick)<=1000&&key.sameWorld(observed)&&key.frame>=0&&(observational||key.frame<=observed.frame);
  }
  void observe(const Key&key,bool coalesceDisplayBoundary=false){
   const uint32_t now=GetTickCount();if(role_!=Role::Control||!needed(now))return;
@@ -696,6 +703,8 @@ public:
   const LONG slotCount=display?DisplaySlots:CommandSlots;
   const LONG active=activeSlot;
   if(active>=0&&active<slotCount){const auto&current=slots[active];
+   // Never replace a newer completed observation with a backwards sample.
+   if(display&&!(current.seq&1)&&current.key.sameWorld(frame.key)&&frame.key.frame<current.key.frame)return false;
    if(!(current.seq&1)&&current.count==frame.pages.size()&&!std::memcmp(&current.key,&frame.key,sizeof(Key))&&
       (current.count?data_[active].matches(frame.key,uint32_t(active)+slotOffset,current.data):(!current.data.capacity&&!current.data.allocation)))return true;
   }

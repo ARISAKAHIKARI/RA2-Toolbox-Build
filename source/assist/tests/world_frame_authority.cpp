@@ -25,7 +25,8 @@ void run(){
  currentPid=GamePid;worldframe::Server displayWriter(worldframe::Server::Role::DisplayPublicationOnly);
  CHECK(displayWriter.wanted(HostPid,fixture::clock));
  worldframe::Snapshot display;fillPages(display,2,3,1,newer.generationLow);
- display.key=newer;display.key.serial=90;
+ display.key=newer;display.key.serial=90;display.key.frame+=3;
+ CHECK(displayWriter.observes(display.key)&&!control.observes(display.key));
  display.key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
  const LONG commandSlot=channel()->active;
  CHECK(!control.publish(display));CHECK(!displayWriter.publish(frame));
@@ -45,6 +46,7 @@ void run(){
  CHECK(channel()->active==commandSlot&&channel()->displayActive>=0);
  currentPid=HostPid;auto visual=client->acquireDisplay(7,worldframe::Resources,&displayStatus);
  CHECK(displayStatus==Display::Ready&&visual&&visual->key.serial==90&&visual->pages.size()==2&&client->accepts(visual));
+ CHECK(visual->key.frame>newer.frame&&!client->displayRetired(visual));
  CHECK(client->acquire(7)==third);
  CHECK(!client->acquireDisplay(7,worldframe::Visual,&displayStatus)&&displayStatus==Display::ProfileMismatch);
  CHECK(!client->acquireDisplay(8,worldframe::Resources,&displayStatus)&&displayStatus==Display::WrongWorld);
@@ -60,22 +62,24 @@ void run(){
  CHECK(client->acquireDisplay(7,worldframe::Resources)==visual&&client->accepts(visual));
  CHECK(!client->acquire(7)&&!client->accepts(third));
  client->subscribe(2,worldframe::Resources);
- worldframe::ViewportFrame viewport;viewport.world=newer;viewport.view.cameraX=111;
+ worldframe::ViewportFrame viewport;viewport.world=newer;viewport.world.frame+=3;viewport.view.cameraX=111;
  currentPid=GamePid;control.observe(newer);
  worldframe::Server viewportWriter(worldframe::Server::Role::ViewportPublicationOnly);
  CHECK(viewportWriter.wanted(HostPid,fixture::clock));
  CHECK(viewportWriter.publishViewport(viewport));
+ auto backward=viewport;--backward.world.frame;CHECK(!viewportWriter.publishViewport(backward));
  currentPid=HostPid;worldframe::ViewportFrame viewportCopy;
  CHECK(client->acquireViewport(7,viewportCopy)&&viewportCopy.view.cameraX==111);
  currentPid=GamePid;const LONG initialSlot=channel()->displayActive;
  for(int i=1;i<=6;++i){
   fillPages(display,2,3,1,newer.generationLow);
-  display.key=newer;display.key.serial=90+i;
+  display.key=newer;display.key.serial=90+i;display.key.frame+=3;
   display.key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
   prepared->state.cameraX=42+i;viewport.view.cameraX=111+i;
   prepared->enemies.items[0].id=41+i;prepared->panel.single.id=42+i;
   prepared->cargo.bubbles[0].groups[0].count=43+i;
   CHECK(displayWriter.publish(display,[]{return true;},prepared.get()));
+  --display.key.frame;CHECK(!displayWriter.publish(display,[]{return true;},prepared.get()));++display.key.frame;
   CHECK(viewportWriter.publishViewport(viewport));
   CHECK(channel()->displayActive==(initialSlot+i)%worldframe::DisplaySlots);
  }
@@ -110,7 +114,7 @@ void run(){
  // The old global import lock deadlocked at this reentrant test seam.
  client->subscribe(2,worldframe::Resources);
  currentPid=GamePid;
- fillPages(display,4,3,1,newer.generationLow);display.key=newer;display.key.serial=202;
+ fillPages(display,4,3,1,newer.generationLow);display.key=newer;display.key.serial=202;display.key.frame+=3;
  display.key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
  CHECK(displayWriter.publish(display));
  currentPid=HostPid;
@@ -124,6 +128,11 @@ void run(){
  };
  auto nextScene=client->acquireDisplay(7,worldframe::Resources);
  CHECK(independent&&nextScene&&nextScene->key.serial==202&&client->accepts(latest));
+ currentPid=GamePid;
+ // A real lifecycle rewind retires the old generation even if its map
+ // pointers are unchanged. No future-frame display survives that boundary.
+ auto rewound=newer;--rewound.frame;++rewound.generationLow;control.observe(rewound);
+ currentPid=HostPid;CHECK(!client->accepts(nextScene)&&client->displayRetired(nextScene)&&!client->acquireViewport(7,viewportCopy));
  currentPid=GamePid;tacticalWriter.disconnect();
  currentPid=GamePid;control.observe(newer);
  currentPid=GamePid;displayWriter.disconnect();CHECK(channel()->observedTick==fixture::clock&&channel()->active==commandSlot);
