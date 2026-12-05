@@ -7,7 +7,8 @@ using namespace assist::construction;
 static Book books[4];
 static uint32_t epoch=0,owner=0,revision=0,nextToken=0;
 static int issuedFrame[4]={-1,-1,-1,-1},lastFrame=-1;
-static DWORD lastForecast=0,lastChoicesAt=0;
+static DWORD lastForecast=0,lastChoicesAt=0,lastBadgeAt=0;
+static uint32_t lastBadgeRevision=0;
 static uint32_t choiceSerial=0,lastChoiceQueueRevision=0,lastChoicePreference=0;
 static bool choicesPublished=false;
 static uint32_t lastChoiceProducts[2]{},lastChoiceIdentities[2]{};
@@ -18,8 +19,9 @@ static void clear(int tab){books[tab]={};changed();}
 static void reset(){
  for(auto&b:books)b={};
  std::fill_n(products,4,0);std::fill_n(identities,4,0);std::fill_n(issuedFrame,4,-1);
- epoch=owner=0;lastFrame=-1;lastForecast=lastChoicesAt=0;choicesPublished=false;changed();
- if(sh){InterlockedIncrement(&sh->reserveChoicesSeq);sh->reserveChoices={};MemoryBarrier();InterlockedIncrement(&sh->reserveChoicesSeq);
+ epoch=owner=0;lastFrame=-1;lastForecast=lastChoicesAt=lastBadgeAt=0;choicesPublished=false;changed();
+ if(sh){InterlockedIncrement(&sh->reserveBadgesSeq);sh->reserveBadges={};MemoryBarrier();InterlockedIncrement(&sh->reserveBadgesSeq);
+  InterlockedIncrement(&sh->reserveChoicesSeq);sh->reserveChoices={};MemoryBarrier();InterlockedIncrement(&sh->reserveChoicesSeq);
   InterlockedIncrement(&sh->reserveQueueSeq);sh->reserveQueue={};MemoryBarrier();InterlockedIncrement(&sh->reserveQueueSeq);
   InterlockedIncrement(&sh->reservePolicySeq);sh->reservePolicy={};MemoryBarrier();InterlockedIncrement(&sh->reservePolicySeq);
   sh->reserveConsumed=sh->reserveInput;sh->reserveEditResult=-4;MemoryBarrier();sh->reserveEditAck=sh->reserveEditRequest;}
@@ -39,6 +41,7 @@ static bool observeBuildings(){
   if(!factory(tab?0x53CC:0x53BC,f,next[tab],q))return false;
   if(next[tab]&&(next[tab]<0x10000||!readLiveWorld(next[tab]+0x10,&ids[tab],4)||!ids[tab]))return false;
  }
+ if(!std::equal(next,next+2,products)||!std::equal(ids,ids+2,identities))changed();
  std::copy_n(next,2,products);std::copy_n(ids,2,identities);return true;
 }
 static bool unitProduction(int lane,uint32_t expected,UnitProduction&out){
@@ -179,6 +182,25 @@ static int edit(const Edit&e,bool native=false){
  else {b.items.erase(b.items.begin()+row);if(b.items.empty())clear(e.tab);}
  changed();return 1;
 }
+static void publishBadges(DWORD now){
+ if(lastBadgeAt&&DWORD(now-lastBadgeAt)<(lastBadgeRevision==revision?32u:8u))return;
+ lastBadgeAt=now;
+ BadgeView next{};next.match=epoch;next.house=owner;next.tick=now;next.queueRevision=revision;
+ NativeIdentity identity{};
+ auto state=sampleNativeView(readLiveWorld,next.native,identity);
+ if(state==NativeRead::Unavailable)return;
+ if(state==NativeRead::Ready){
+  next.visible=1;
+  const auto&book=books[next.native.tab];
+  for(int n=0;n<next.native.count;++n){const auto&c=next.native.cells[n];uint32_t mask=0;
+   for(int j=0;j<int(book.items.size())&&j<32;++j)if(book.items[j]==c.index)mask|=1u<<j;
+   if(mask)next.badges[next.count++]={c.x,c.y+c.h-16,c.w,16,mask};
+  }
+ }
+ if(!next.valid(epoch,owner))return;
+ InterlockedIncrement(&sh->reserveBadgesSeq);sh->reserveBadges=next;MemoryBarrier();InterlockedIncrement(&sh->reserveBadgesSeq);
+ lastBadgeRevision=revision;
+}
 static void publish(DWORD now,bool observed){
  if(observed){
   QueueView v{};v.match=epoch;v.house=owner;v.tick=now;v.revision=revision;
@@ -264,7 +286,7 @@ static void tick(uint32_t house,int frame,DWORD now,bool hidden){
   }
  }
  publish(now,true);
- if(!hidden&&sh->foreground)publishChoices(now);
+ if(!hidden&&sh->foreground){publishBadges(now);publishChoices(now);}
 }
 }
 static void resetReservationQueue(){reservationruntime::reset();}

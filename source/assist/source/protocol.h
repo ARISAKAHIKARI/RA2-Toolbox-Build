@@ -34,7 +34,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=129; // Runtime-owned reservation choice catalogue publication
+constexpr uint32_t Magic=0x41533130, Version=130; // Runtime-published reservation sidebar badge geometry
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {
@@ -341,6 +341,7 @@ struct Shared {
  volatile long reserveNativeSeq=0;construction::NativeObservation reserveNative{};
  volatile long reserveQueueSeq=0;construction::QueueView reserveQueue{};
  volatile long reserveChoicesSeq=0;construction::ChoiceView reserveChoices{};
+ volatile long reserveBadgesSeq=0;construction::BadgeView reserveBadges{};
  volatile uint32_t reserveShowNativeUnits=0;
  volatile uint32_t reserveEditRequest=0,reserveEditAck=0;construction::Edit reserveEdit{};int32_t reserveEditResult=0;
 };

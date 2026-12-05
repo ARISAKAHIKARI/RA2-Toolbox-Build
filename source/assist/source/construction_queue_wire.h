@@ -1,5 +1,6 @@
 #pragma once
 #include "construction_policy.h"
+#include "native_cameos.h"
 #include <array>
 namespace assist { namespace construction {
 struct QueueBookView {
@@ -34,6 +35,20 @@ struct ChoiceView {
    if(e.index<0||e.tab<0||e.tab>3||e.slot<0||e.slot>=ChoiceCapacity||e.type<0x10000||e.future>1)return false;
   }
   return true;
+ }
+};
+// Geometry and queue masks from one observation. A hidden tab is an
+// explicit complete result, distinct from a failed observation.
+struct BadgeView {
+ uint32_t match=0,house=0,tick=0,queueRevision=0,visible=0;
+ NativeView native{};
+ int32_t count=0;
+ std::array<NativeBadge,60> badges{};
+ bool valid(uint32_t epoch,uint32_t owner)const{
+  if(!epoch||match!=epoch||house!=owner||house<0x10000||!tick||visible>1||count<0||count>60)return false;
+  if(!visible)return !count;
+  return native.tab>=0&&native.tab<2&&native.width>=640&&native.height>=400&&
+   native.count>=0&&native.count<=60&&count<=native.count;
  }
 };
 struct Edit {

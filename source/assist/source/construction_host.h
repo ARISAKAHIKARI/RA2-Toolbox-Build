@@ -1,7 +1,7 @@
 #include "panel_placement.h"
 #include "construction_queue_wire.h"
 #include "native_cameos.h"
-#include "native_badge_display.h"
+
 #include "construction_buffer.h"
 #include "../../unit_monitor/source/icon_cache.h"
 #include "../../unit_monitor/source/cameo_reader.h"
@@ -14,8 +14,7 @@ static uint32_t current[4],currentID[4],lastPID=0,house,refreshed=0;static int c
 static uint32_t choicesMatch=0,choicesHouse=0;static bool choicesIncomplete=false;
 static int nativeSidebarCount[4]={-1,-1,-1,-1};
 static int activeTab=-1,selectedTab=-1,lastNativeTab=-1,scroll=0,hoverChoice=-1,hoverQueue=-1;static um::IconCache& icons=um::sharedIconCache();static construction::Layout layout;
-static construction::NativeFrame nativeFrame;static uint32_t nativeAt=0;
-static construction::NativeDisplay nativeDisplay;
+static int badgeTab=-1;
 static HFONT panelFont;static int fontHeight=0;static bool geometryReady=false,panelObservationReady=false;
 static uint32_t panelObservedAt=0;
 static construction::PanelBuffer panelBuffer,panelSpare;
@@ -46,7 +45,7 @@ static bool observeRuntimeQueue(){
  }
  return true;
 }
-static void hide(){geometryReady=panelObservationReady=false;panelObservedAt=0;nativeFrame={};nativeAt=0;nativeDisplay.clear();resetPaint();if(window)ShowWindow(window,SW_HIDE);}
+static void hide(){geometryReady=panelObservationReady=false;panelObservedAt=0;badgeTab=-1;resetPaint();if(window)ShowWindow(window,SW_HIDE);}
 static void suspendPanelObservation(const wchar_t*reason){
  panelObservationReady=false;
  // An incomplete observation is not a new world. Keep already committed
@@ -121,7 +120,11 @@ static void reserveChoice(Choice c,bool=false,bool=false){
  if(!sendEdit(e))notify(L"预定请求尚未确认，请稍后重试。");
 }
 static void reserve(int item){if(item>=0&&item<int(choices.size()))reserveChoice(choices[item]);}
-static bool readNative(){nativeAt=GetTickCount();return construction::readNative([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);},nativeFrame);}
+static bool badgeObservation(construction::BadgeView&view){
+ if(!shared)return false;const long seq=shared->reserveBadgesSeq;if(!seq||(seq&1))return false;
+ MemoryBarrier();view=shared->reserveBadges;MemoryBarrier();
+ return seq==shared->reserveBadgesSeq&&view.valid(commandMatch(),house)&&view.queueRevision==queueRevision;
+}
 // The Runtime resolves the row against the exact published queue revision.
 static void removeItem(int tab,int item,bool all=false){
  if(!usable()||tab<0||tab>3||item<0||item>=int(books[tab].items.size()))return;
@@ -136,28 +139,25 @@ static void removeVisibleRow(int tab,int row,bool all=false){
 }
 static bool nativePointer(const gameinput::PointerPress&e){
  if(!usable()||e.match!=commandMatch()||uint32_t(GetTickCount()-e.tick)>100)return false;
- RECT client{};if(!GetClientRect(game,&client)||client.right!=e.width||client.bottom!=e.height||e.width<1||e.height<1||!readNative())return false;
- int x=int(int64_t(e.point.x)*nativeFrame.width/e.width),y=int(int64_t(e.point.y)*nativeFrame.height/e.height);
- // Native reservation and cancellation are captured only by Runtime. Polling
- // merely excludes the sidebar from enhanced ground orders, never duplicates.
- return nativeFrame.hit(x,y)>=0;
+ // Input exclusion may not reuse stale geometry; Runtime also performs
+ // native click admission against its live sidebar independently.
+ construction::BadgeView view{};construction::NativeObservation obs{};
+ if(!badgeObservation(view)||!view.visible||uint32_t(GetTickCount()-view.tick)>100||
+    !nativeObservation(obs)||obs.tab!=view.native.tab||
+    view.native.width!=snap.width||view.native.height!=snap.height)return false;
+ RECT client{};if(!GetClientRect(game,&client)||client.right!=e.width||client.bottom!=e.height||e.width<1||e.height<1)return false;
+ const int x=int(int64_t(e.point.x)*view.native.width/e.width),y=int(int64_t(e.point.y)*view.native.height/e.height);
+ return view.native.hit(x,y)>=0;
 }
-// Native clicks are consumed in the game process, not round-tripped.
-static int nativeBadgeTab(){return nativeDisplay.tab();}
+static int nativeBadgeTab(){return badgeTab;}
 static std::vector<construction::NativeBadge> nativeBadges(){
- std::vector<construction::NativeBadge> out;
- // The passive badge layer has no content without building reservations.
- // Never probe native sidebar geometry just to produce an empty draw list.
- if((books[0].items.empty()&&books[1].items.empty())||!displayReady()){nativeDisplay.clear();return out;}
- construction::NativeObservation observation{};
- if(!nativeObservation(observation)){nativeDisplay.clear();return out;}
- if(observation.tab<0||observation.tab>1||books[observation.tab].items.empty()){nativeDisplay.clear();return out;}
- auto frame=nativeDisplay.sample([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);},
-  {pid,commandMatch(),house,snap.width,snap.height},GetTickCount());
- if(!frame)return out;int tab=frame->tab;if(tab<0||tab>1)return out;auto&b=books[tab];if(b.match!=commandMatch()||b.house!=house)return out;
- for(const auto&c:frame->cells){uint32_t mask=0;for(int i=0;i<int(b.items.size())&&i<32;++i)if(b.items[i]==c.index)mask|=1u<<i;
-  if(mask)out.push_back({c.x,c.y+c.h-16,c.w,16,mask});}
- return out;
+ badgeTab=-1;
+ if(!displayReady()||(books[0].items.empty()&&books[1].items.empty()))return {};
+ construction::BadgeView view{};construction::NativeObservation obs{};
+ if(!badgeObservation(view)||!view.visible||!nativeObservation(obs)||obs.tab!=view.native.tab||
+    view.native.width!=snap.width||view.native.height!=snap.height)return {};
+ badgeTab=view.native.tab;
+ return {view.badges.begin(),view.badges.begin()+view.count};
 }
 static external::ReadSession paintReader;static external::cameraassets::Context<external::ReadSession> paintAssets(paintReader);
 static bool loadPanelAsset(const char*n,std::vector<uint8_t>&b){return paintAssets.cameo(n,b);}
