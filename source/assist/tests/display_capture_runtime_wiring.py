@@ -153,12 +153,14 @@ assert "worldframe::Combat" not in display
 assert "worldframe::Base" not in display
 air_path=(root/"air_path_host.h").read_text(encoding="utf-8")
 assert "externalReader.setWorldDemand(worldframe::HostVisualBase|worldframe::HostVisualCombat)" in air_path
-assert "source->tacticalDisplay" in passenger
-assert "sampleChecked" not in passenger
-assert "Tactical::Passengers" in passenger
+assert "passengerAttempt.lock()!=source" in passenger
+assert "sampleChecked" in passenger
 worker=(shared/"world_frame_display_worker_win.h").read_text(encoding="utf-8")
-assert "prepareDisplay(*prepared,options)" in worker and "prepareCargo(*prepared,reads" in worker
-assert "externalSampler.adoptDisplay(*prepared)" in main
+graph=(shared/"world_frame_capture.h").read_text(encoding="utf-8")
+assert "TacticalSampler" not in worker and "sampleChecked" not in worker
+assert "vector(0xA8ECB8,4096,list)" in graph and "vector(0xA8E390,8192,list)" in graph
+assert "TacticalSampler<external::DisplayReadView>" in main
+assert "externalSampler.sample(source->key.tick" in main
 assert "worldClient_->acquireDisplay(match,worldDemand_" in reader
 assert "worldClient_->visual(frame,worldDemand_" not in reader
 assert "reader_.beginWorldFrame" in reader
@@ -174,7 +176,7 @@ print("PASS production display split: passive subscriptions request Runtime disp
 # Preserve only the same-epoch catalogue, and discard it on identity change.
 sampler=(external/"tactical_sampler.h").read_text(encoding="utf-8")
 assert "catalogueDependencies_.capture(read_,stamp)" in sampler
-assert "if(fresh||!catalogueAt_||uint32_t(now-catalogueAt_)>=uint32_t(catalogueReady_?500:100))" in sampler
+assert "if(readCatalogue&&(fresh||!catalogueAt_||uint32_t(now-catalogueAt_)>=uint32_t(catalogueReady_?500:100)))" in sampler
 epoch_reset=sampler.split("void worldEpoch(uint32_t epoch){if(epoch!=sharedMatch_){",1)[1].split("}sharedMatch_=epoch;",1)[0]
 # Unrelated display-state retirement may precede the catalogue retirement.
 # Check all catalogue fields inside the actual identity-change branch.

@@ -75,8 +75,31 @@ static void plannedCrates(){
  verify(*fallback);
  std::puts("PASS first display graph contains active crate, overlay type, height and ramp; expired crate cell remains unobserved");
 }
+static void plannedDisplayUI(){
+ using namespace fixture;
+ Memory memory;setup(memory);
+ constexpr uint32_t selection=0x740000,aircraft=0x750000;
+ memory.vector(0xA8ECB8,selection,{ActorA});
+ memory.vector(0xA8E390,aircraft,{ActorB});
+ constexpr uint32_t tabCount=0x87F7E8+0x1544+3*3988+84;
+ memory.put(tabCount,17);
+ const auto clock=[] {return 104u;};
+ const auto current=[] {return true;};
+ worldframe::DisplayCapture worker;
+ const auto* base=worker.capture(key(),worldframe::Base,{},Read{&memory},clock,current);
+ assert(base&&!base->find(selection)&&!base->find(aircraft));
+ const auto* display=worker.capture(key(),worldframe::Base|worldframe::HostVisualBase,{},Read{&memory},clock,current);
+ assert(display);
+ uint32_t selected=0,plane=0;
+ int count=0;
+ assert(display->read(selection,&selected,4)&&selected==ActorA);
+ assert(display->read(aircraft,&plane,4)&&plane==ActorB);
+ assert(display->read(tabCount,&count,4)&&count==17);
+ std::puts("PASS first tactical publication contains selection, aircraft and cameo dependencies without Host recovery");
+}
 int main(){
  plannedCrates();
+ plannedDisplayUI();
  using namespace fixture;
  Memory memory;setup(memory);Read read{&memory};
  auto shallow=std::make_shared<worldframe::Snapshot>();

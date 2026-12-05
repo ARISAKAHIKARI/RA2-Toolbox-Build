@@ -12,30 +12,29 @@
 
 // Raw, immutable world observations. No Win32, engine call, pointer ownership or
 // live-reader fallback belongs in this type. The producer alone may fill pages.
-namespace external::presentation {struct Tactical;}
 namespace worldframe {
 constexpr uint32_t Version=1,PageSize=4096,MaxPages=16384,IndexSize=32768;
 enum Demand:uint32_t {
  Base=1,Combat=2,Passengers=4,Ore=8,Bullets=16,Visual=32,Resources=64,HostDisplayOnly=128,
  HostVisualPassengers=256,HostVisualCombat=512,HostVisualOre=1024,MonitorStats=2048,TypeCatalogue=4096,
  HostVisualBase=8192, // Host-only base graph, without factory product/queue expansion.
- HostVisualCrates=16384,AreaCells=32768
+ HostVisualCrates=16384,AreaCells=32768,HostVisualCatalogue=65536
 };
 // Explicit Host-only visual requirements never grant command authority.
 // Unknown or mixed native demand remains on the full authoritative path.
 inline bool visualDemand(uint32_t demand){
- constexpr uint32_t displayFlags=uint32_t(Base|Visual|Resources|HostVisualPassengers|HostVisualCombat|HostVisualOre|MonitorStats|HostVisualBase|HostVisualCrates);
- return (demand&uint32_t(Visual|Resources|MonitorStats|HostVisualBase|HostVisualCrates))!=0&&(demand&~displayFlags)==0;
+ constexpr uint32_t displayFlags=uint32_t(Base|Visual|Resources|HostVisualPassengers|HostVisualCombat|HostVisualOre|MonitorStats|HostVisualBase|HostVisualCrates|HostVisualCatalogue);
+ return (demand&uint32_t(Visual|Resources|MonitorStats|HostVisualBase|HostVisualCrates|HostVisualCatalogue))!=0&&(demand&~displayFlags)==0;
 }
 inline uint32_t runtimeDemand(uint32_t demand){
  return visualDemand(demand)?uint32_t(Base):
- ((demand&~uint32_t(Visual|Resources|HostDisplayOnly|HostVisualPassengers|HostVisualCombat|HostVisualOre|MonitorStats|HostVisualBase|HostVisualCrates))|uint32_t(Base));
+ ((demand&~uint32_t(Visual|Resources|HostDisplayOnly|HostVisualPassengers|HostVisualCombat|HostVisualOre|MonitorStats|HostVisualBase|HostVisualCrates|HostVisualCatalogue))|uint32_t(Base));
 }
 inline uint32_t canonicalHostDemand(uint32_t demand){
  uint32_t capture=runtimeDemand(demand);
  capture|=demand&MonitorStats;
  if(visualDemand(demand)){
-  capture|=demand&uint32_t(Visual|Resources|HostVisualBase|HostVisualCrates);
+  capture|=demand&uint32_t(Visual|Resources|HostVisualBase|HostVisualCrates|HostVisualCatalogue);
   if(demand&HostVisualPassengers)capture|=Passengers;
   if(demand&HostVisualCombat)capture|=Combat;
   if(demand&HostVisualOre)capture|=Ore;
@@ -65,7 +64,7 @@ constexpr uint32_t SceneKeyBit=0x20000000u;
 // Independent background display graphs encode their captured profile, not
 // the command page-request revision. They are never native command samples.
 constexpr uint32_t DisplayGraphKeyBit=0x10000000u;
-constexpr uint32_t DisplayCaptureProfile=Base|Combat|Passengers|Ore|Bullets|Visual|Resources|MonitorStats|HostVisualBase|HostVisualCrates;
+constexpr uint32_t DisplayCaptureProfile=Base|Combat|Passengers|Ore|Bullets|Visual|Resources|MonitorStats|HostVisualBase|HostVisualCrates|HostVisualCatalogue;
 constexpr uint32_t PublicationKeyFlags=BoundaryOnlyKeyBit|ObservationOnlyKeyBit|SceneKeyBit|DisplayGraphKeyBit;
 inline bool boundaryOnlySource(const Key&key){return (key.demand&BoundaryOnlyKeyBit)!=0;}
 inline bool observationOnlySource(const Key&key){return (key.demand&ObservationOnlyKeyBit)!=0;}
@@ -242,7 +241,6 @@ class Snapshot {
   return true;
  }
 public:
- std::shared_ptr<const external::presentation::Tactical> tacticalDisplay;
  Key key{};Counters counters{};PageBuffer pages;
  struct CatalogueObservation { uint64_t hash=0;bool attempted=false,complete=false,isolated=false; } catalogue;
  uint32_t areaRevision=0; // Runtime-local provenance for a captured area cell plan.
@@ -272,11 +270,11 @@ public:
   swap(visualFrame,other.visualFrame);swap(visualTick,other.visualTick);
   swap(visualSerial,other.visualSerial);
  }
- void reset(const Key&next){tacticalDisplay.reset();controlSource.reset();visualBase_.reset();addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;key=next;counters={};catalogue={};areaRevision=0;pages.clear();index_.fill(0);indexFresh_=true;sealed_=overflow_=false;}
+ void reset(const Key&next){controlSource.reset();visualBase_.reset();addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;key=next;counters={};catalogue={};areaRevision=0;pages.clear();index_.fill(0);indexFresh_=true;sealed_=overflow_=false;}
  // No page buffer or key-index contents can become command authority on a
  // HostDisplayOnly Key. Defer clearing the large lookup until the next page add.
  void resetBoundary(const Key&next){
-  tacticalDisplay.reset();controlSource.reset();visualBase_.reset();addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;
+  controlSource.reset();visualBase_.reset();addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;
   key=next;counters={};catalogue={};areaRevision=0;pages.clear();indexFresh_=false;sealed_=overflow_=false;
  }
  bool sealed()const{return sealed_;}bool overflow()const{return overflow_;}

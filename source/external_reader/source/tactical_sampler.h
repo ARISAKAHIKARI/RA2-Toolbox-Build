@@ -18,7 +18,6 @@
 #include "../../shared/source/native_viewport_projection.h"
 #include "idle_aircraft.h"
 #include "unit_info_panel_model.h"
-#include "prepared_display.h"
 #include <unordered_map>
 namespace external {
 template<class Read> class TacticalSampler {
@@ -392,11 +391,6 @@ public:
   panelCurrent_=false;panelComplete_=enemyComplete_=specialComplete_=ownedComplete_=statusComplete_=false;owned_=publishedOwned_={};ownedNames_.clear();sceneOwned_=false;panel_=publishedPanel_={};catalogueDependencies_.clear();idleLines_=pausedLines_=activeTabs_=0;idleProductionMask=pausedProductionMask=idleAircraftTick=0;idleAircraftCount=aircraftTotal=0;aircraftSample_=publishedAircraft_=failedAircraftRefresh_={};aircraftChanged_=false;probe_={};catalogueHash_=0;catalogueAt_=0;catalogueReady_=false;house_=serial_=0;lastFrame_=-1;state_={};sceneFrame_=-1;sceneFlags_=selectionHash_=sceneAt_=0;flashCount=0;productionAt_=0;for(auto&f:factories_)f={};stopped_.clear();enemies_=publishedEnemies_={};specialEnemies_=publishedSpecialEnemies_={};collectGeneral_=collectSpecial_=sceneSpecialEnabled_=false;statuses_=publishedStatuses_={};statusOptions_=sceneStatusOptions_=0;sceneEnemies_=false;enemyNames_.clear();enemyOwnerCount_=0;
  }
  void stopped(const std::vector<uint32_t>&ids){stopped_.clear();stopped_.insert(ids.begin(),ids.end());}
- void displayStopped(const presentation::Options&options){
-  const auto end=options.stopped.begin()+std::min<size_t>(options.stoppedCount,options.stopped.size());
-  if(stopped_.size()==options.stoppedCount&&std::all_of(options.stopped.begin(),end,[&](uint32_t id){return stopped_.count(id);}))return;
-  stopped_.clear();stopped_.insert(options.stopped.begin(),end);sceneFrame_=-1;
- }
  const assist::Snapshot&state()const{return state_;}
  const unitpanel::Model&selectionPanel()const{return panel_;}
  bool selectionPanelCurrent()const{return panelCurrent_;}
@@ -415,31 +409,6 @@ public:
  }
  void commitSample(){if(state_.status!=1||state_.renderStatus!=1)owned_.count=0;enemies::copyFrame(publishedOwned_,owned_);publishedPanel_=panel_;enemies::copyFrame(publishedEnemies_,enemies_);enemies::copyFrame(publishedSpecialEnemies_,specialEnemies_);publishedStatuses_=statuses_;
   publishedCameraX_=state_.cameraX;publishedCameraY_=state_.cameraY;commitAircraftSample();commitCrates();
- }
- // Wire representation of a fully evaluated tactical display frame.
- void prepareDisplay(presentation::Tactical&out,const presentation::Options&options)const{
-  using Frame=presentation::Tactical;
-  out.options=options;out.state=state_;out.probe=probe_;out.display=display_;
-  enemies::copyFrame(out.enemies,enemies_);enemies::copyFrame(out.special,specialEnemies_);
-  enemies::copyFrame(out.owned,publishedOwned_);out.statuses=statuses_;out.panel=panel_;
-  out.aircraft=publishedAircraft_;
-  std::copy_n(publishedAircraftIDs_.begin(),publishedAircraft_.count,out.aircraftIDs.begin());
-  out.idleLines=idleLines_;out.pausedLines=pausedLines_;out.activeTabs=activeTabs_;
-  out.complete=(enemyComplete_?Frame::Enemies:0)|(specialComplete_?Frame::Special:0)|
-   (ownedComplete_?Frame::Owned:0)|(panelCurrent_?Frame::Panel:0)|(statusComplete_?Frame::Statuses:0);
- }
- void adoptDisplay(const presentation::Tactical&in){
-  using Frame=presentation::Tactical;
-  state_=in.state;probe_=in.probe;display_=in.display;sampledViewport_=in.options.transform;
-  enemies::copyFrame(enemies_,in.enemies);enemies::copyFrame(specialEnemies_,in.special);
-  enemies::copyFrame(publishedOwned_,in.owned);statuses_=in.statuses;panel_=in.panel;
-  publishedAircraft_=in.aircraft;idleAircraftTick=in.aircraft.tick;aircraftTotal=in.aircraft.total;
-  idleAircraftCount=std::clamp(in.aircraft.count,0,8192);
-  std::copy_n(in.aircraftIDs.begin(),idleAircraftCount,idleAircraftIDs);
-  idleLines_=in.idleLines;pausedLines_=in.pausedLines;activeTabs_=in.activeTabs;
-  enemyComplete_=in.complete&Frame::Enemies;specialComplete_=in.complete&Frame::Special;
-  ownedComplete_=in.complete&Frame::Owned;panelCurrent_=in.complete&Frame::Panel;
-  statusComplete_=in.complete&Frame::Statuses;publishedRetainedCrateTick_=0;
  }
  void invalidateSample(const assist::Snapshot*stable=nullptr){cratesComplete_=false;panelCurrent_=false;enemyComplete_=specialComplete_=ownedComplete_=statusComplete_=false;enemies::copyFrame(owned_,publishedOwned_);panel_=publishedPanel_;sceneFrame_=-1;catalogueReady_=false;catalogueHash_=0;sceneAt_=0;productionAt_=0;for(auto&f:factories_)f={};enemyNames_.clear();enemyOwnerCount_=0;
   if(stable){state_=*stable;enemies::copyFrame(enemies_,publishedEnemies_);enemies::copyFrame(specialEnemies_,publishedSpecialEnemies_);statuses_=publishedStatuses_;
@@ -477,7 +446,7 @@ public:
   for(int i=0;i<state_.threatCount;++i){auto&t=state_.threats[i];shiftCoordinate(t.x,dx);shiftCoordinate(t.y,dy);shiftCoordinate(t.tx,dx);shiftCoordinate(t.ty,dy);}
   shiftMarkers(dx,dy);
  }
- const assist::Snapshot&sample(uint32_t now,uint32_t flags,bool enemyMarkers=false,uint32_t statusOptions=0,uint32_t sourceSerial=0,bool specialOnly=false,bool specialMarkers=false,bool ownMarkers=false,bool sealedVisual=false,bool readSuperweapons=true){
+ const assist::Snapshot&sample(uint32_t now,uint32_t flags,bool enemyMarkers=false,uint32_t statusOptions=0,uint32_t sourceSerial=0,bool specialOnly=false,bool specialMarkers=false,bool ownMarkers=false,bool sealedVisual=false,bool readSuperweapons=true,bool readCatalogue=true){
   sealedVisual_=sealedVisual;cratesComplete_=false;retainedCrateTick_=0;panelCurrent_=false;panelComplete_=enemyComplete_=specialComplete_=ownedComplete_=statusComplete_=true;specialOnly_=specialOnly;collectGeneral_=enemyMarkers;collectSpecial_=specialMarkers;
   if(!ownMarkers)owned_.count=0;
   failedAircraftRefresh_={};
@@ -499,8 +468,8 @@ public:
    state_.threatCount=state_.crateCount=0;house_=0;catalogueReady_=false;catalogueDependencies_.clear();return state_;
   }
   bool fresh=house!=house_||frame<lastFrame_;if(fresh){publishedCrates_={};owned_=publishedOwned_={};ownedNames_.clear();sceneOwned_=false;catalogueDependencies_.clear();++serial_;house_=house;catalogueReady_=false;catalogueHash_=0;state_.typeCount=0;for(auto&f:factories_)f={};flashCount=0;productionAt_=now-100;enemies_.count=specialEnemies_.count=statuses_.count=0;enemyNames_.clear();}lastFrame_=frame;
-  catalogueDependencies_.maintain(read_);
-  if(fresh||!catalogueAt_||uint32_t(now-catalogueAt_)>=uint32_t(catalogueReady_?500:100)){
+  if(readCatalogue)catalogueDependencies_.maintain(read_);
+  if(readCatalogue&&(fresh||!catalogueAt_||uint32_t(now-catalogueAt_)>=uint32_t(catalogueReady_?500:100))){
    catalogue::Stamp stamp;catalogueAt_=now;
    if(isolated(read_,[&]{return catalogueDependencies_.capture(read_,stamp);},0)){
     if(!catalogueReady_||catalogueHash_!=stamp.hash){

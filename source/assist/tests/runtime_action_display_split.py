@@ -49,6 +49,6 @@ assert "worldClient_->visual(frame,worldDemand_" not in reader
 assert "DisplaySlots=3" in transport
 assert "displayData_[active].pages()" in transport
 assert "writer.publishViewport(frame)" in display_worker
-assert "sampler->prepareDisplay(*prepared,options)" in display_worker
+assert "TacticalSampler" not in display_worker
 
 print("PASS Runtime action / display publication split contract")

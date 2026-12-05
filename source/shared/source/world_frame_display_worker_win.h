@@ -1,7 +1,6 @@
 #pragma once
 #include "world_frame_display_capture.h"
 #include "world_frame_transport.h"
-#include "../../external_reader/source/tactical_sampler.h"
 #include <atomic>
 #include <memory>
 
@@ -28,13 +27,13 @@ template<bool ViewportOnly=false> class DisplayWorker {
    return elapsed<period?period-elapsed:1;
   }
  };
- template<class Current>static void sampleViewport(Server&writer,const Key&boundary,const external::presentation::Options&options,Current current){
+ template<class Current>static void sampleViewport(Server&writer,const Key&boundary,const ViewportRequest&options,Current current){
   using external::mainview::ReadStatus;
   ViewportFrame frame;frame.world=boundary;
   frame.display=external::display::inspectLive(readLocal);
   if(!frame.display.readable)return;
   if(frame.display.visible()){
-   if(!(options.features&external::presentation::Options::ViewportReady))return;
+   if(!options.ready)return;
    if(!external::mainview::sample(readLocal,frame.view,options.transform,&frame.display,&frame.status)){
     if(frame.status!=ReadStatus::DisplayHidden)return;
     frame.display.tactical=0;
@@ -47,67 +46,8 @@ template<bool ViewportOnly=false> class DisplayWorker {
     if(frame.radarReady)frame.radar={side?frame.view.screenW-w:0,0,w,h+5};
    }
   }else frame.status=ReadStatus::DisplayHidden;
-  external::presentation::Options verified;
-  if(current()&&writer.displayOptions(verified)&&verified.compatible(options))writer.publishViewport(frame);
- }
- struct TacticalReads {
-  const Snapshot*frame=nullptr;
-  std::unordered_map<uint32_t,uint32_t> wanted;
-  uint32_t now=0;
-  bool complete=false;
-  void retain(uint32_t page){
-   auto found=wanted.find(page);
-   if(found!=wanted.end())found->second=now;
-   else if(wanted.size()<DisplayPageLimit)wanted.emplace(page,now);
-  }
-  struct Read {
-   TacticalReads*context;
-   bool operator()(uint32_t address,void*out,size_t size)const{
-    if(context->frame->read(address,out,size))return true;
-    context->complete=false;
-    if(range(address,size))for(uint32_t page=address&~4095u;page<uint64_t(address)+size;page+=4096)context->retain(page);
-    return false;
-   }
-   bool live(uint32_t address,void*out,size_t size)const{return readLocal(address,out,size);}
-   void retainWorldPages(const std::vector<uint32_t>&pages)const{for(auto page:pages)context->retain(page);}
-   template<class Work>bool isolatedVisual(Work work)const{
-    const bool prior=context->complete;context->complete=true;
-    const bool ok=work()&&context->complete;
-    context->complete=prior;return ok;
-   }
-  };
-  void bind(const Snapshot&source){frame=&source;now=source.key.tick;complete=true;}
-  void appendRequests(std::vector<uint32_t>&pages,uint32_t tick){
-   for(auto it=wanted.begin();it!=wanted.end();){
-    if(uint32_t(tick-it->second)>500)it=wanted.erase(it);
-    else{if(pages.size()<MaxPages)pages.push_back(it->first);++it;}
-   }
-  }
- };
- static void prepareCargo(external::presentation::Tactical&out,TacticalReads&reads,uint32_t house){
-  using external::presentation::Options;
-  using external::presentation::Tactical;
-  out.cargo.count=0;
-  const auto&options=out.options;
-  if(!(options.features&(Options::InspectCargo|Options::WarnCargo)))return;
-  const auto&state=out.state;
-  const auto&t=options.transform;
-  const typename TacticalReads::Read read{&reads};
-  read.isolatedVisual([&]{
-   const external::Projection projection{state.cameraX,state.cameraY,t.active?t.logical.w:state.width-160,
-    t.active?t.logical.h:state.height,external::projectionZScale(read)};
-   const auto passengers=external::passengers::sampleChecked(read,house,projection,options.features&Options::InspectCargo,
-    options.features&Options::WarnCargo,options.features&Options::OwnCargo,options.features&Options::AllCargo,
-    options.features&Options::DangerousCargo);
-   if(!passengers.complete||!reads.complete)return false;
-   for(const auto&from:passengers.bubbles){
-    auto&to=out.cargo.bubbles[out.cargo.count++];
-    to.id=from.id;to.color=from.color;to.x=from.x;to.y=from.y;
-    to.dangerous=from.dangerous;to.groupCount=uint32_t(from.groups.size());
-    std::copy_n(from.groups.begin(),std::min(to.groups.size(),from.groups.size()),to.groups.begin());
-   }
-   out.complete|=Tactical::Passengers;return true;
-  });
+  ViewportRequest verified;
+  if(current()&&writer.viewportRequest(verified)&&verified==options)writer.publishViewport(frame);
  }
  static DWORD WINAPI run(void*opaque){
   auto*self=static_cast<DisplayWorker*>(opaque);
@@ -129,9 +69,9 @@ template<bool ViewportOnly=false> class DisplayWorker {
   DWORD wait=100;
   while(poll(wait)){
    const auto now=GetTickCount();const auto owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire);
-   Key boundary;external::presentation::Options options;
+   Key boundary;ViewportRequest options;
    if(!owner||!writer.wanted(owner,now)||!writer.displayDemandMask()||
-      !writer.observedBoundary(boundary,now)||!writer.displayOptions(options)||!running(owner,epoch)){
+      !writer.observedBoundary(boundary,now)||!writer.viewportRequest(options)||!running(owner,epoch)){
     wait=100;continue;
    }
    sampleViewport(writer,boundary,options,[&]{return running(owner,epoch);});
@@ -139,15 +79,9 @@ template<bool ViewportOnly=false> class DisplayWorker {
   }
  }
  void publishGraphs(){
-  using Options=external::presentation::Options;
   Server writer(Server::Role::DisplayPublicationOnly);
   std::unique_ptr<DisplayCapture> capture;
-  std::unique_ptr<external::TacticalSampler<typename TacticalReads::Read>> sampler;
-  std::unique_ptr<external::presentation::Tactical> prepared;
-  TacticalReads reads;
-  Key sampledWorld;
-  Options publishedOptions;
-  std::vector<uint32_t> requested,requests;
+  std::vector<uint32_t> requests;
   Server::DisplayRequestCursor requestCursor;
   uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0;
   bool published=false;
@@ -156,62 +90,31 @@ template<bool ViewportOnly=false> class DisplayWorker {
   while(poll(wait)){
    const uint32_t owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire),now=GetTickCount();
    if(owner!=lastOwner||epoch!=lastEpoch){
-    writer.disconnect();requested.clear();requestCursor.valid=false;published=false;
+    writer.disconnect();requests.clear();requestCursor.valid=false;published=false;
     lastOwner=owner;lastEpoch=epoch;
    }
-   Key boundary{};Options options;
+   Key boundary{};
    const uint32_t profile=owner&&writer.wanted(owner,now)?writer.displayDemandMask():0;
    const auto current=[&]{return running(owner,epoch);};
-   if(!profile||!writer.observedBoundary(boundary,now)||!writer.displayOptions(options)||!current()){
+   if(!profile||!writer.observedBoundary(boundary,now)||!current()){
     wait=100;
     if(capture&&uint32_t(now-idleAt)>1000){
-     writer.disconnect();capture.reset();sampler.reset();prepared.reset();
-     requested.clear();reads.wanted.clear();requestCursor.valid=false;published=false;
+     writer.disconnect();capture.reset();requests.clear();requestCursor.valid=false;published=false;
     }
     continue;
    }
    idleAt=now;
-   const auto display=external::display::inspectLive(readLocal);
-   if(display.readable&&!display.visible()){wait=100;continue;}
+   if(writer.viewportHidden(boundary)){wait=100;continue;}
    if(!capture)capture=std::make_unique<DisplayCapture>();
-   if(!sampledWorld.sameWorld(boundary)){
-    sampledWorld=boundary;sampler.reset();reads.wanted.clear();published=false;
-   }
    const bool hadRequests=requestCursor.valid;
    const LONG priorRequests=requestCursor.seq;
-   writer.readDisplayRequests(boundary,requested,&requestCursor);
+   writer.readDisplayRequests(boundary,requests,&requestCursor);
    const bool sameRequests=hadRequests==requestCursor.valid&&(!hadRequests||priorRequests==requestCursor.seq);
-   if(!(published&&sameRequests&&options==publishedOptions&&capture->reusable(boundary,profile,now))){
-    requests=requested;reads.appendRequests(requests,now);
-    std::sort(requests.begin(),requests.end());
-    requests.erase(std::unique(requests.begin(),requests.end()),requests.end());
+   if(!(published&&sameRequests&&capture->reusable(boundary,profile,now))){
     writer.announceDisplayCapture(boundary,profile);
     const auto*frame=capture->capture(boundary,profile,requests,readLocal,[]{return GetTickCount();},current);
-    published=false;
-    if(frame&&current()&&writer.observes(frame->key)){
-     const external::presentation::Tactical* payload=nullptr;
-     if((profile&HostVisualBase)&&(options.features&Options::ViewportReady)){
-      if(!sampler)sampler=std::make_unique<external::TacticalSampler<typename TacticalReads::Read>>(typename TacticalReads::Read{&reads});
-      reads.bind(*frame);sampler->worldEpoch(frame->key.match);
-      sampler->viewport(options.transform);sampler->displayStopped(options);
-      sampler->unitPanelEnabled(options.features&Options::Panel);
-      const auto&state=sampler->sample(frame->key.tick,options.flags,options.features&Options::Enemies,options.status,
-       frame->key.serial,false,options.features&Options::Special,options.features&Options::Owned,true,options.features&Options::ReadSuperweapons);
-      uint32_t house=0,scenario=0;
-      if(reads.complete&&state.status==1&&state.renderStatus==1&&
-         readLocal(0xA83D4C,&house,4)&&house==frame->key.house&&
-         readLocal(0xA8B230,&scenario,4)&&scenario==frame->key.scenario){
-       if(!prepared)prepared=std::make_unique<external::presentation::Tactical>();
-       sampler->commitSample();sampler->prepareDisplay(*prepared,options);
-       prepareCargo(*prepared,reads,frame->key.house);payload=prepared.get();
-      }else sampler->invalidateSample();
-     }
-     published=writer.publish(*frame,[&]{return current()&&writer.observes(frame->key)&&writer.displayDemandMask();},payload);
-     // A missing tactical dependency can recover on the next capture, even
-     // while the native logic frame remains paused.
-     if((profile&HostVisualBase)&&(options.features&Options::ViewportReady)&&!payload)published=false;
-     publishedOptions=options;
-    }
+    published=frame&&current()&&writer.observes(frame->key)&&
+      writer.publish(*frame,[&]{return current()&&writer.observes(frame->key)&&writer.displayDemandMask();});
     if(!published)writer.clearDisplayCapture();
    }
    wait=cadence.next(now);

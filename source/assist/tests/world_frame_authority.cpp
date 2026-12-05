@@ -29,9 +29,9 @@ void run(){
  display.key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
  const LONG commandSlot=channel()->active;
  CHECK(!control.publish(display));CHECK(!displayWriter.publish(frame));
- auto prepared=std::make_unique<external::presentation::Tactical>();
- prepared->state.status=1;prepared->state.cameraX=42;
- CHECK(displayWriter.publish(display,[]{return true;},prepared.get()));
+ int initial=42;
+ std::memcpy(display.pages[0].bytes.data(),&initial,sizeof initial);
+ CHECK(displayWriter.publish(display));
  CHECK(channel()->active==commandSlot&&channel()->displayActive>=0);
  currentPid=HostPid;auto visual=client->acquireDisplay(7,worldframe::Resources,&displayStatus);
  CHECK(displayStatus==Display::Ready&&visual&&visual->key.serial==90&&visual->pages.size()==2&&client->accepts(visual));
@@ -40,7 +40,6 @@ void run(){
  CHECK(!client->acquireDisplay(8,worldframe::Resources,&displayStatus)&&displayStatus==Display::WrongWorld);
  CHECK(!client->acquireDisplay(7,worldframe::Base,&displayStatus)&&displayStatus==Display::NotRequested);
  CHECK(client->acquireDisplay(7,worldframe::Resources)==visual);
- CHECK(visual->tacticalDisplay&&visual->tacticalDisplay->state.cameraX==42);
  fixture::clock+=3000;
  CHECK(client->acquireDisplay(7,worldframe::Resources)==visual&&client->accepts(visual));
  CHECK(!client->acquire(7)&&!client->accepts(third));
@@ -57,17 +56,18 @@ void run(){
   fillPages(display,2,3,1,newer.generationLow);
   display.key=newer;display.key.serial=90+i;
   display.key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
-  prepared->state.cameraX=42+i;viewport.view.cameraX=111+i;
-  CHECK(displayWriter.publish(display,[]{return true;},prepared.get()));
+  const int value=42+i;viewport.view.cameraX=111+i;
+  std::memcpy(display.pages[0].bytes.data(),&value,sizeof value);
+  CHECK(displayWriter.publish(display));
   CHECK(viewportWriter.publishViewport(viewport));
   CHECK(channel()->displayActive==(initialSlot+i)%worldframe::DisplaySlots);
  }
  currentPid=HostPid;
  uint32_t pinnedValue=0;
  CHECK(visual->pages.size()==2&&visual->read(visual->pages[0].address,&pinnedValue,4));
- CHECK(visual->key.serial==90&&visual->tacticalDisplay->state.cameraX==42&&viewportCopy.view.cameraX==111);
+ CHECK(visual->key.serial==90&&pinnedValue==42&&viewportCopy.view.cameraX==111);
  auto latest=client->acquireDisplay(7,worldframe::Resources);
- CHECK(latest&&latest->key.serial==96&&latest->tacticalDisplay->state.cameraX==48);
+ CHECK(latest&&latest->key.serial==96&&latest->read(latest->pages[0].address,&pinnedValue,4)&&pinnedValue==48);
  CHECK(client->acquireViewport(7,viewportCopy)&&viewportCopy.view.cameraX==117);
  currentPid=GamePid;control.observe(newer);
  currentPid=GamePid;displayWriter.disconnect();CHECK(channel()->observedTick==fixture::clock&&channel()->active==commandSlot);

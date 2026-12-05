@@ -171,10 +171,10 @@ public:
  DWORD pid()const{return connection_?connection_->pid:0;}
  uint64_t generation()const{return connection_?connection_->generation:0;}
  std::shared_ptr<const ProcessConnection> connectionIdentity()const{return connection_;}
- void configureDisplay(const presentation::Options&options){
+ void configureViewport(const worldframe::ViewportRequest&options){
   if(!canRead())return;
   if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
-  worldClient_->configureDisplay(options);
+  worldClient_->configureViewport(options);
  }
  bool displayViewport(uint32_t match,worldframe::ViewportFrame&out){
   if(!canRead())return false;

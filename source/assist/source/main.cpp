@@ -207,7 +207,7 @@ static uint32_t inFlightMatch=0;static int inFlightRetries=0;static DWORD sentAt
 static DWORD commandLatency,selectionLatency,plannerMicros,lastProcessCheck;
 static external::ReadSession externalReader;
 namespace readtrace=external::readfallback;
-static external::TacticalSampler<external::SharedReadView> externalSampler(external::SharedReadView{&externalReader});
+static external::TacticalSampler<external::DisplayReadView> externalSampler(external::DisplayReadView{{&externalReader}});
 static DWORD externalAt,bridgeRetryAt;static int bridgeAttempts;static bool bridgeBlocked;
 static const Snapshot* externalData;
 static Snapshot externalPublished;static worldframe::Token externalWorldSource;static bool externalSourceConfirmed=false;
@@ -1868,7 +1868,6 @@ static void mergeExternal(){
 #include "../../shared/source/pipeline_timing.h"
 static external::attacktrace::Recorder attackRecorder;
 static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nullptr){
- using Options=external::presentation::Options;
  const bool displayActive=(enabled&&foregroundGame())||secondaryDisplayAvailable();
  if(!externalReader.valid())return;
  if(!displayActive&&game&&IsIconic(game)&&shared&&commandMatch()&&commandFresh(now)){
@@ -1878,22 +1877,20 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  nativeviewhost::Transform transform;
  const bool viewportKnown=nativeviewhost::sampleTransform(shared,transform);
  const auto match=commandMatch();const auto displayFlags=flags();
- Options options{displayFlags,statusOptions(),0,transform};
- if(extra.enemyMarkers)options.features|=Options::Enemies;
- if(extra.enemySpecialOnly)options.features|=Options::Special;
- if(extra.ownMarkers)options.features|=Options::Owned;
- if(unitPanelEnabled)options.features|=Options::Panel;
- if(!match)options.features|=Options::ReadSuperweapons;
- if(viewportKnown)options.features|=Options::ViewportReady;
- if(enabled&&extra.passengerBubbles)options.features|=Options::InspectCargo;
- if(enabled&&extra.dangerPassengers)options.features|=Options::WarnCargo;
- if(extra.passengerOwn)options.features|=Options::OwnCargo;
- if(extra.passengerAlways)options.features|=Options::AllCargo;
- if(extra.passengerBubbles&&extra.passengerDangerOnly)options.features|=Options::DangerousCargo;
- const auto&stopped=plannerState.stopped;
- options.stoppedCount=uint32_t(std::min(stopped.size(),options.stopped.size()));
- std::copy_n(stopped.begin(),options.stoppedCount,options.stopped.begin());
- externalReader.configureDisplay(options);
+ externalReader.configureViewport({transform,viewportKnown});
+ struct ProjectionOptions {
+  uint32_t flags=0,status=0;
+  bool enemies=false,special=false,owned=false,panel=false,readSuperweapons=false;
+  nativeviewhost::Transform transform{};
+  bool operator==(const ProjectionOptions&o)const{
+   return flags==o.flags&&status==o.status&&enemies==o.enemies&&special==o.special&&owned==o.owned&&
+    panel==o.panel&&readSuperweapons==o.readSuperweapons&&transform==o.transform;
+  }
+ };
+ const ProjectionOptions options{displayFlags,statusOptions(),extra.enemyMarkers,extra.enemySpecialOnly,extra.ownMarkers,unitPanelEnabled,!match,transform};
+ static ProjectionOptions publishedOptions,failedOptions;
+ static std::vector<uint32_t> publishedStopped;
+ static std::weak_ptr<const worldframe::Snapshot> failedSource;
  const auto rebase=[&]{
   if(!viewport||!viewport->view.valid()||!externalWorldSource||
      !viewport->world.sameWorld(externalWorldSource->key)||viewport->view.transform!=transform)return false;
@@ -1904,7 +1901,7 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  };
  if(externalWorldSource&&((match&&externalWorldSource->key.match!=match)||
     (viewport&&!externalWorldSource->key.sameWorld(viewport->world))||
-    !externalWorldSource->tacticalDisplay||!(externalWorldSource->tacticalDisplay->options.compatible(options))))discardExternalWorld();
+    !viewportKnown||!(publishedOptions==options)))discardExternalWorld();
  if(externalWorldSource&&externalReader.displayFrameRetired(externalWorldSource))discardExternalWorld();
  if(viewport&&viewport->display.readable&&!viewport->display.visible()){
   if(externalWorldSource)discardExternalWorld();
@@ -1921,25 +1918,52 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  if((displayFlags&(Capacity|AllTransports))||passengers||unitPanelEnabled)demand|=worldframe::HostVisualPassengers;
  if(passengers||extra.enemyMarkers||extra.enemySpecialOnly||(displayFlags&Psychic))demand|=worldframe::HostVisualCombat;
  if(displayFlags&Crates)demand|=worldframe::HostVisualCrates;
+ if(options.readSuperweapons)demand|=worldframe::HostVisualCatalogue;
  externalReader.setWorldDemand(demand);
+ externalReader.begin();
  external::WorldFrameScope scope(externalReader,match);
  const auto source=externalReader.worldFrameToken();
- const auto*prepared=source?source->tacticalDisplay.get():nullptr;
- if(!scope||!prepared||!(prepared->options.compatible(options))||
-    (viewport&&(!viewport->world.sameWorld(source->key)||!viewport->display.visible()))){
-  if(externalWorldSource&&!holdExternalProjection(now,!scope?L"snapshot-bind":!prepared?L"runtime-projection-pending":L"context-changed"))discardExternalWorld();
+ const auto retain=[&](const wchar_t*reason){
+  if(externalWorldSource&&!holdExternalProjection(now,reason))discardExternalWorld();
   if(rebase())mergeExternal();
-  // Wake game-owned observation only until its first viewport arrives.
+ };
+ if(!scope||!viewportKnown||(viewport&&(!viewport->world.sameWorld(source->key)||!viewport->display.visible()))){
+  retain(!scope?L"snapshot-bind":L"viewport-context");
   if(shared&&!viewport)wakeGame();
   return;
  }
  if(externalWorldSource&&!externalWorldSource->key.sameWorld(source->key))discardExternalWorld();
- externalProjectionHeld=false;
- externalSourceConfirmed=DWORD(now-source->key.tick)<=250;
- if(source==externalWorldSource){if(rebase())mergeExternal();return;}
- externalSampler.adoptDisplay(*prepared);
- externalWorldSource=source;
- externalPublished=prepared->state;externalData=&externalPublished;
+ if(failedSource.lock()==source&&failedOptions==options){retain(L"sealed-projection-incomplete");return;}
+ const auto&stopped=plannerState.stopped;
+ if(source==externalWorldSource&&publishedOptions==options&&publishedStopped==stopped){
+  externalProjectionHeld=false;externalSourceConfirmed=DWORD(now-source->key.tick)<=250;
+  if(rebase())mergeExternal();
+  return;
+ }
+ externalSampler.worldEpoch(source->key.match);
+ externalSampler.viewport(transform);
+ externalSampler.unitPanelEnabled(options.panel);
+ externalSampler.stopped(stopped);
+ const auto&candidate=externalSampler.sample(source->key.tick,options.flags,options.enemies,options.status,
+  source->key.serial,false,options.special,options.owned,true,options.readSuperweapons,options.readSuperweapons);
+ if(!scope.complete()||candidate.status!=1||candidate.renderStatus!=1){
+  failedSource=source;failedOptions=options;
+  static DWORD lastFailure=0;
+  if(!lastFailure||DWORD(now-lastFailure)>=500){
+   lastFailure=now;
+   critical(L"visual-projection incomplete frame="+std::to_wstring(source->key.frame)+
+    L" missing="+std::to_wstring(externalReader.worldMissingReads)+
+    L" unreadable="+std::to_wstring(externalReader.worldUnreadableReads)+
+    L" first="+hex32(externalReader.worldFirstMissingAddress)+L" last="+hex32(externalReader.worldLastMissingAddress));
+  }
+  externalSampler.invalidateSample(externalData);
+  retain(L"sealed-projection-incomplete");return;
+ }
+ failedSource.reset();
+ externalProjectionHeld=false;externalSourceConfirmed=DWORD(now-source->key.tick)<=250;
+ externalSampler.commitSample();
+ externalWorldSource=source;publishedOptions=options;publishedStopped=stopped;
+ externalPublished=candidate;externalData=&externalPublished;
  if(++externalProjectionRevision==0)++externalProjectionRevision;
  rebase();
  mergeExternal();

@@ -148,7 +148,7 @@ template<class Read>class CaptureGraph {
   for(uint32_t p:list){
    if(!range(p,0xD55))continue;
    block(p+0x24,24);block(p+0x232,1);block(p+0x634,0xBA);block(p+0xD54,1);
-   if(demand_&TypeCatalogue){
+   if(demand_&(TypeCatalogue|HostVisualCatalogue)){
     block(p,4);block(p+0x610,4);block(p+0xCCE,1);
     auxiliary(value<uint32_t>(p+0x60),80);
    }
@@ -200,7 +200,7 @@ template<class Read>class CaptureGraph {
   type(actorType);house(value<uint32_t>(p+0x21C));
   // Watch classifies loaded units' weapon warheads without building the
   // full combat graph or adding work to Runtime command capture.
-  if(frame_.controlSource&&(demand_&Passengers)&&!(demand_&Combat)&&kind!=3&&
+  if((frame_.controlSource||displayGraphSource(frame_.key))&&(demand_&Passengers)&&!(demand_&Combat)&&kind!=3&&
      actorType>=0x10000&&value<uint32_t>(p+0x11C)>=0x10000)weaponDependencies(actorType);
   // A visual publication must include the native disguise as well as the
   // real type. Main-view replacement needs BOTH bounds from the same epoch.
@@ -289,8 +289,7 @@ public:
    // back onto the game's producer solely to paint an overlay.
    return working();
   }
-  // Global fields are one read per overlapping page, regardless of which
-  // collector originally owned them. No Selected object list is frozen here.
+  // Global fields share pages. The local UI roster is included only for display consumers.
   for(uint32_t p:{0xA80208u,0xA83CE0u,0xA8B230u,0xA8BC60u,0xA8E348u,0xA8ED84u,0x8871E0u,0x887324u,0x8A00A4u,0x8B4108u,0xAC1198u,0xB0CD48u})block(p,128);
   block(0x87F7E8,0x1500);block(frame_.key.scenario,0x1300);house(frame_.key.house);
   // Resource consumers share the native sidebar's four cameo strips with
@@ -338,6 +337,29 @@ public:
     scratch_->technoCount=int(scratch_->technoRoster.size());
     for(uint32_t p:scratch_->technoRoster)enqueue(p);
    }else for(uint32_t p:list)enqueue(p);
+  }
+  if(displayGraphSource(frame_.key)&&(demand_&(HostVisualBase|Visual))){
+   // Host projection uses the frozen local selection, never the live header
+   // or item list. The selected pointers can include actors outside Techno.
+   if(!vector(0xA8ECB8,4096,list))return false;
+   for(uint32_t p:list)enqueue(p);
+   block(0x886FA0,16);
+  }
+  if(displayGraphSource(frame_.key)&&(demand_&HostVisualBase)){
+   // The tactical HUD uses only cameo counts/position, not their full
+   // resource data. The aircraft census also needs its own item array.
+   for(uint32_t tab=0;tab<4;++tab)block(0x87F7E8+0x1544+tab*3988+84,4);
+   block(0x87F7E8+0x1544+44,4);
+   block(0xB0CE30,8);
+   if(vector(0xA8E390,8192,list))for(uint32_t p:list)enqueue(p);
+  }
+  if(displayGraphSource(frame_.key)&&(demand_&HostVisualCatalogue)){
+   for(uint32_t table:CatalogueTables)catalogueTypes(table,scratch_->docks);
+   if(vector(frame_.key.house+0x254,256,list))for(uint32_t p:list){
+    if(!range(p,0x80))continue;
+    block(p,0x80);const uint32_t t=value<uint32_t>(p+0x28);
+    if(range(t,0xE6)){block(t,0xE6);auxiliary(value<uint32_t>(t+0x60),80);}
+   }
   }
   // Passenger consumers also need the infantry roster, including inactive
   // loaded infantry. A missing roster leaves passenger admission unknown.

@@ -1,42 +1,58 @@
 #include "passenger_motion.h"
 #include "native_viewport_host.h"
-#include "display_sample_lease.h"
 static passengers::Motion passengerMotion;
 static worldframe::Token passengerSource;
-static void clearPassengerDisplay(){passengerMotion.clear();passengerSource.reset();}
+static std::weak_ptr<const worldframe::Snapshot> passengerAttempt;
+static std::vector<external::passengers::Bubble> passengerBubbles;
+static uint32_t passengerOptions=0;
+static int passengerX=0,passengerY=0,passengerFrame=-1;
+static void clearPassengerDisplay(){
+ passengerMotion.clear();passengerSource.reset();passengerAttempt.reset();passengerBubbles.clear();
+}
 struct PassengerVisual {
  uint32_t id=0,color=0;float left=0,top=0,anchor=0;int width=0,height=0;bool danger=false;std::vector<std::wstring> lines;
  bool operator==(const PassengerVisual&o)const{return id==o.id&&color==o.color&&left==o.left&&top==o.top&&width==o.width&&height==o.height&&anchor==o.anchor&&danger==o.danger&&lines==o.lines;}
 };
 static std::vector<PassengerVisual> passengerView(uint32_t renderNow,const nativeviewhost::Transform&transform,const worldframe::Token&source){
- using external::presentation::Tactical;
  std::vector<PassengerVisual> out;
- if(!enabled||snap.chat||!source||!source->tacticalDisplay||(!extra.passengerBubbles&&!extra.dangerPassengers)){
+ if(!enabled||snap.chat||!source||(!extra.passengerBubbles&&!extra.dangerPassengers)){
   clearPassengerDisplay();return out;
  }
- if(passengerSource&&(!source->key.sameWorld(passengerSource->key)||
-    !source->tacticalDisplay->options.compatible(passengerSource->tacticalDisplay->options)))clearPassengerDisplay();
- if(source->tacticalDisplay->complete&Tactical::Passengers)passengerSource=source;
- if(!passengerSource)return out;
- const auto&view=*passengerSource->tacticalDisplay;
- const auto area=nativeviewhost::clip(transform,view.state.width-160,view.state.height);
- passengerMotion.projection(transform.generation);
- std::vector<external::passengers::Bubble> bubbles;
- bubbles.reserve(view.cargo.count);
- for(size_t i=0;i<view.cargo.count&&i<view.cargo.bubbles.size();++i){
-  const auto&b=view.cargo.bubbles[i];
-  bubbles.push_back({b.id,b.color,b.x,b.y,b.dangerous,{}});
+ const uint32_t options=uint32_t(extra.passengerBubbles)|(uint32_t(extra.dangerPassengers)<<1)|
+  (uint32_t(extra.passengerOwn)<<2)|(uint32_t(extra.passengerAlways)<<3)|(uint32_t(extra.passengerDangerOnly)<<4);
+ if(passengerOptions!=options||(passengerSource&&!source->key.sameWorld(passengerSource->key))){
+  clearPassengerDisplay();passengerOptions=options;
  }
- const auto*anchors=passengerMotion.update(bubbles,passengerSource->key.match,view.state.frame,
-  view.state.sampledTick,renderNow,view.state.cameraX,view.state.cameraY);
- for(size_t index=0;index<bubbles.size();++index){const auto&b=view.cargo.bubbles[index];const auto&anchor=anchors[index];
+ const auto area=nativeviewhost::clip(transform,snap.width-160,snap.height);
+ if(passengerAttempt.lock()!=source){
+  passengerAttempt=source;
+  external::radar::FrameScope scope(externalReader,source->key.match,source,
+   worldframe::HostVisualBase|worldframe::HostVisualPassengers|worldframe::HostVisualCombat);
+  if(scope){
+   auto read=[](uint32_t at,void*out,size_t size){return externalReader.read(at,out,size);};
+   const external::Projection projection{snap.cameraX,snap.cameraY,
+    transform.active?transform.logical.w:snap.width-160,transform.active?transform.logical.h:snap.height,
+    external::projectionZScale(read)};
+   auto sample=external::passengers::sampleChecked(read,source->key.house,projection,extra.passengerBubbles,
+    extra.dangerPassengers,extra.passengerOwn,extra.passengerAlways,extra.passengerBubbles&&extra.passengerDangerOnly);
+   if(sample.complete&&externalReader.worldFrameComplete()){
+    passengerBubbles=std::move(sample.bubbles);passengerSource=source;
+    passengerX=projection.cameraX;passengerY=projection.cameraY;passengerFrame=externalData->frame;
+   }
+  }
+ }
+ if(!passengerSource)return out;
+ passengerMotion.projection(transform.generation);
+ const auto*anchors=passengerMotion.update(passengerBubbles,passengerSource->key.match,passengerFrame,
+  passengerSource->key.tick,renderNow,passengerX,passengerY);
+ for(size_t index=0;index<passengerBubbles.size();++index){const auto&b=passengerBubbles[index];const auto&anchor=anchors[index];
   PassengerVisual v;v.id=b.id;v.color=b.color;v.danger=b.dangerous;size_t longest=0;
   const size_t limit=size_t(std::max(2,std::min(10,(area.h-48)/17)));
-  const size_t visible=b.groupCount>limit?limit-1:b.groupCount;
+  const size_t visible=b.groups.size()>limit?limit-1:b.groups.size();
   for(size_t i=0;i<visible;++i){const auto&group=b.groups[i];std::wstring line(reinterpret_cast<const wchar_t*>(group.name));if(line.size()>18)line=line.substr(0,17)+L"…";line+=L" ×"+std::to_wstring(group.count);longest=std::max(longest,line.size());v.lines.push_back(std::move(line));}
-  if(b.groupCount>visible){const auto remaining=b.groupCount-visible;v.lines.push_back(L"另有 "+std::to_wstring(remaining)+L" 类乘员");longest=std::max(longest,v.lines.back().size());}
+  if(b.groups.size()>visible){const auto remaining=b.groups.size()-visible;v.lines.push_back(L"另有 "+std::to_wstring(remaining)+L" 类乘员");longest=std::max(longest,v.lines.back().size());}
   v.width=std::clamp(int(longest)*12+16,70,282);v.height=int(v.lines.size())*17+12;
-  float x=anchor.x+float(view.state.cameraX-snap.cameraX),y=anchor.y+float(view.state.cameraY-snap.cameraY);if(!nativeviewhost::localPoint(transform,x,y))continue;
+  float x=anchor.x+float(passengerX-snap.cameraX),y=anchor.y+float(passengerY-snap.cameraY);if(!nativeviewhost::localPoint(transform,x,y))continue;
   auto bounds=passengers::bounds(x-area.x,y-area.y,v.width,v.height,area.w);v.left=bounds.left+area.x;v.top=bounds.top+area.y;v.anchor=bounds.anchor+area.x;out.push_back(std::move(v));
  }return out;
 }
