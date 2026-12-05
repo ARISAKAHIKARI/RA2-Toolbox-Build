@@ -5,6 +5,8 @@
 #include "world_frame_area.h"
 #include "../../external_reader/source/catalogue_stamp.h"
 #include "../../external_reader/source/crate_observation.h"
+#include "../../external_reader/source/map_bounds.h"
+#include "../../external_reader/source/art_variants.h"
 #include <limits>
 
 namespace worldframe {
@@ -79,7 +81,7 @@ public:
 // store its last observed tick to bound the hint's lifetime.
 struct CaptureScratch {
  CaptureSet actors,types,small,houses;
- std::vector<uint32_t>queue,list,docks,warmPages,warmSortScratch,technoRoster,blockPages;
+ std::vector<uint32_t>queue,list,docks,warmPages,warmSortScratch,technoRoster,blockPages,displayCells,displayCellPages;
  Key technoKey{};uint32_t technoItems=0;int technoCount=-1;
  // A saved roster is only a pointer LIST, never a native command grant.
  // Match every source identity dimension before reusing its bytes.
@@ -179,6 +181,47 @@ template<class Read>class CaptureGraph {
     if(count>0&&count<=4096&&capacity>=count&&capacity<=65536)block(items,size_t(count)*4);
     block(value<uint32_t>(factory+88),0x6C8);
    }
+ }
+ // Scene consumers need the actual Cell records in the first publication.
+ // Capture the geometry-selected read set in batches; Host owns projection.
+ bool displayTerrain(){
+  const auto read=[&](uint32_t at,void*out,size_t n){return frame_.capture(live_,at,out,n);};
+  const auto bounds=external::mapbounds::sample(read);
+  if(!bounds.valid())return working(); // no usable terrain geometry yet
+  auto&cells=scratch_->displayCells;auto&pages=scratch_->displayCellPages;
+  cells.resize(frame_.key.cellCount);pages.clear();
+  if(!read(frame_.key.cells,cells.data(),cells.size()*4))return false;
+  for(size_t i=0;i<cells.size();++i){
+   const uint32_t p=cells[i];
+   if(!p||!bounds.legal(int(i%512),int(i/512)))continue;
+   if(!range(p,0x148))return false;
+   for(uint32_t page=p&~4095u;uint64_t(page)<uint64_t(p)+0x148;page+=PageSize)pages.push_back(page);
+  }
+  sortUniquePageAddresses(pages,scratch_->warmSortScratch);
+  frame_.prefetchPages(live_,pages,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false,32);
+  if(!working()||!frame_.prefetch(live_,0x7F4194,256))return false;
+  std::vector<uint32_t> tiles,overlays,smudges;
+  if(!vector(0xA8ED28,65536,tiles)||!vector(0xA83D80,4096,overlays)||!vector(0xA8EC18,4096,smudges))return false;
+  external::artvariants::pools(read,overlays);
+  for(size_t i=0;i<cells.size();++i){
+   const uint32_t p=cells[i];const int x=int(i%512),y=int(i/512);
+   if(!p||!bounds.legal(x,y))continue;
+   std::array<uint8_t,0x148> cell{};
+   if(!working()||!read(p,cell.data(),cell.size()))return false;
+   int tile=-1,overlay=-1,smudge=-1;uint32_t flags=0,fx=0,rubble=0;
+   std::memcpy(&tile,cell.data()+0x38,4);std::memcpy(&rubble,cell.data()+0x40,4);
+   std::memcpy(&overlay,cell.data()+0x44,4);std::memcpy(&smudge,cell.data()+0x48,4);
+   std::memcpy(&fx,cell.data()+0xFC,4);std::memcpy(&flags,cell.data()+0x140,4);
+   const bool clearTile=tile==65535;
+   if(clearTile&&!read(0xAA10B0,&tile,4))return false;
+   const auto at=[](const std::vector<uint32_t>&v,int n){return n>=0&&size_t(n)<v.size()?v[size_t(n)]:0u;};
+   const auto t=at(tiles,tile);
+   if(t){auxiliary(t,0x400);const auto variant=external::artvariants::tile(read,t,clearTile?0:cell[0x11A],x,y,flags);auxiliary(variant,0x400);}
+   auxiliary(at(overlays,overlay),0x400);auxiliary(at(smudges,smudge),0x400);
+   auxiliary(rubble,0x400);auxiliary(fx,60);
+  }
+  for(uint32_t p:overlays)auxiliary(p,0x400);
+  return working();
  }
  void weaponDependencies(uint32_t p){
   for(unsigned slot=0;slot<18;++slot)for(uint32_t base:{0x898u,0xA94u}){
@@ -374,7 +417,10 @@ public:
   }
   // The map pointer inventory is shared; mutable Cell pages are selected by
   // actual consumer demand, not an unconditional per-frame whole-map sweep.
-  if((demand_&(Visual|Ore))&&frame_.key.cellCount&&frame_.key.cellCount<=512u*512u)block(frame_.key.cells,size_t(frame_.key.cellCount)*4);
+  if((demand_&(Visual|Ore))&&frame_.key.cellCount&&frame_.key.cellCount<=512u*512u){
+   block(frame_.key.cells,size_t(frame_.key.cellCount)*4);
+   if(visuals&&displayGraphSource(frame_.key)&&!displayTerrain())return false;
+  }
   if((demand_&HostVisualCrates)&&(frame_.controlSource||displayGraphSource(frame_.key))){
    const auto read=[&](uint32_t address,void*out,size_t bytes){return frame_.capture(live_,address,out,bytes);};
    external::crates::visit(read,value<int>(0xA8ED84,frame_.key.frame),[](int,int,int,int){});

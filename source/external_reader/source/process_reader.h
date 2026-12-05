@@ -59,6 +59,7 @@ class ProcessReader : public ReaderDiagnostics {
  uint32_t worldSubscribedAt_=0;
  std::array<uint64_t,8192> worldDemandBits_{};std::vector<uint32_t> worldDemands_,worldMissingPages_;bool worldComplete_=true;
  void requestWorldPage(uint32_t page){
+  if(worldFrame_&&worldframe::displayGraphSource(worldFrame_->key))return;
   const uint32_t index=page>>12;const uint64_t mask=uint64_t(1)<<(index&63);
   if(!(worldDemandBits_[index>>6]&mask)){worldDemandBits_[index>>6]|=mask;worldDemands_.push_back(page);}
  }
@@ -80,6 +81,8 @@ class ProcessReader : public ReaderDiagnostics {
   if(worldFrame_->read(address,out,size)){++pageHits;++totalSealedHits;return true;}
   ++errors;const bool observed=worldFrame_->observed(address,size);if(!optional||!observed){worldComplete_=false;if(observed)++worldUnreadableReads;else ++worldMissingReads;
    if(!worldFirstMissingAddress)worldFirstMissingAddress=address;worldLastMissingAddress=address;
+   // Display misses are diagnostics, never a request for the next snapshot.
+   if(worldframe::displayGraphSource(worldFrame_->key))return false;
    // Collect only the failing portions of this read, not the entire lease set.
    std::array<uint8_t,worldframe::PageSize> scratch;
    for(uint64_t at=address,end=uint64_t(address)+size;at<end;){
@@ -232,7 +235,7 @@ public:
   if(worldClient_&&!worldDemands_.empty()){
    // The requested profile may have changed before the current scope ends.
    // Route dependencies by the immutable sample that actually supplied them.
-   if(worldFrame_&&worldframe::displayGraphSource(worldFrame_->key))worldClient_->requestDisplay(worldDemands_,worldFrame_);
+   if(worldFrame_&&worldframe::displayGraphSource(worldFrame_->key)){/* diagnostics only */}
    else if(worldFrame_&&worldFrame_->controlSource)worldClient_->requestVisualExact(worldDemands_,worldMissingPages_,worldFrame_);
   else worldClient_->request(worldDemands_,!worldComplete_);
   }

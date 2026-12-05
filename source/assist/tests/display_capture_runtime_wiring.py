@@ -163,6 +163,7 @@ assert "bool live(" not in worker
 assert "capture->capturePrepared(" in worker
 assert "frame->capture(live,address,out,size)" in worker
 assert "exactWanted" not in worker and "appendRequests(" not in worker
+assert "readDisplayRequests(" not in worker
 assert "vector(0xA8ECB8,4096,list)" in graph and "vector(0xA8E390,8192,list)" in graph
 assert "externalSampler.adoptDisplay(*prepared)" in main
 assert "externalSampler.sample(" not in main

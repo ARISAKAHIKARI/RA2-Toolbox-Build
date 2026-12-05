@@ -1439,12 +1439,8 @@ void hostBoundaryCommandGuard(){
  CHECK(channel()->demandRevision==commandRevision);
  currentPid=GamePid;std::vector<uint32_t>pages;
  worldframe::Server::DisplayRequestCursor cursor;
- CHECK(displayWriter.readDisplayRequests(dk,pages,&cursor)&&std::find(pages.begin(),pages.end(),displayMiss)!=pages.end());
- CHECK(cursor.valid);const auto acceptedSequence=cursor.seq;
- CHECK(displayWriter.readDisplayRequests(dk,pages,&cursor)&&cursor.seq==acceptedSequence&&cursor.valid);
- auto changed=dk;++changed.generationLow;
- CHECK(!displayWriter.readDisplayRequests(changed,pages,&cursor)&&pages.empty()&&!cursor.valid);
- CHECK(displayWriter.readDisplayRequests(dk,pages,&cursor)&&cursor.valid&&cursor.seq==acceptedSequence);
+ CHECK(!displayWriter.readDisplayRequests(dk,pages,&cursor)&&pages.empty()&&!cursor.valid);
+ const auto acceptedSequence=channel()->displayRequestSeq;
  currentPid=HostPid;reader.setWorldDemand(worldframe::Base);
  CHECK(!reader.beginWorldFrame(7,displayToken));CHECK(reader.beginWorldFrame(7));
  CHECK(!worldframe::displayGraphSource(reader.worldFrameToken()->key));
@@ -1457,7 +1453,8 @@ void hostBoundaryCommandGuard(){
  CHECK(!worldframe::displayGraphSource(reader.worldFrameToken()->key));
  reader.endWorldFrame();
  currentPid=GamePid;
- CHECK(displayWriter.readDisplayRequests(dk,pages,&cursor)&&pages.empty()&&cursor.valid&&cursor.seq!=acceptedSequence);
+ CHECK(!displayWriter.readDisplayRequests(dk,pages,&cursor)&&pages.empty()&&!cursor.valid);
+ CHECK(channel()->displayRequestSeq==acceptedSequence);
  currentPid=HostPid;
  reader.close();currentPid=GamePid;displayWriter.disconnect();server.disconnect();
  currentPid=HostPid;gameMemory=nullptr;

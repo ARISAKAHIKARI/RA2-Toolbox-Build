@@ -144,8 +144,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
   TacticalReads reads;
   Key sampledWorld;
   Options publishedOptions;
-  std::vector<uint32_t> requested;
-  Server::DisplayRequestCursor requestCursor;
+
   uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0;
   bool published=false;
   Cadence cadence;
@@ -153,7 +152,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
   while(poll(wait)){
    const uint32_t owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire),now=GetTickCount();
    if(owner!=lastOwner||epoch!=lastEpoch){
-    writer.disconnect();requested.clear();requestCursor.valid=false;published=false;
+    writer.disconnect();published=false;
     sampler.reset();reads.clear();
     lastOwner=owner;lastEpoch=epoch;
    }
@@ -164,7 +163,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
     wait=100;
     if(capture&&uint32_t(now-idleAt)>1000){
      writer.disconnect();capture.reset();sampler.reset();prepared.reset();
-     requested.clear();reads.clear();requestCursor.valid=false;published=false;
+     reads.clear();published=false;
     }
     continue;
    }
@@ -174,11 +173,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
    if(!sampledWorld.sameWorld(boundary)){
     sampledWorld=boundary;sampler.reset();reads.clear();published=false;
    }
-   const bool hadRequests=requestCursor.valid;
-   const LONG priorRequests=requestCursor.seq;
-   writer.readDisplayRequests(boundary,requested,&requestCursor);
-   const bool sameRequests=hadRequests==requestCursor.valid&&(!hadRequests||priorRequests==requestCursor.seq);
-   if(!(published&&sameRequests&&options==publishedOptions&&capture->reusable(boundary,profile,now))){
+   if(!(published&&options==publishedOptions&&capture->reusable(boundary,profile,now))){
     writer.announceDisplayCapture(boundary,profile);
     const bool needModel=(profile&HostVisualBase)&&(options.features&Options::ViewportReady);
     const auto prepare=[&](Snapshot&building,const auto&checked){
@@ -204,7 +199,7 @@ template<bool ViewportOnly=false> class DisplayWorker {
       reads.clear();return false;
      }
     };
-    const auto*frame=capture->capturePrepared(boundary,profile,requested,readLocal,[]{return GetTickCount();},current,prepare);
+    const auto*frame=capture->capturePrepared(boundary,profile,{},readLocal,[]{return GetTickCount();},current,prepare);
     published=false;
     if(frame&&current()&&writer.observes(frame->key)){
      const external::presentation::Tactical* payload=nullptr;

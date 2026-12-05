@@ -100,6 +100,18 @@ static void plannedDisplayUI(){
 int main(){
  plannedCrates();
  plannedDisplayUI();
+ {using namespace fixture;
+  Memory mem;setup(mem);auto k=key();k.cellCount=512*8;
+  mem.put(0x87F928,k.cellCount);
+  const std::array<int,6> bounds{4,4,0,0,4,4};mem.put(0x87F7E8+0xF4,bounds);
+  constexpr uint32_t cell=0xC12000,unused=0xC14000;
+  mem.put(Cells+(3*512+4)*4,cell);mem.put(Cells,unused);
+  mem.put(cell+0xEC,5);mem.put(cell+0x38,-1);mem.put(cell+0x44,-1);mem.put(cell+0x48,-1);
+  worldframe::DisplayCapture worker;const auto clock=[] {return 104u;};
+  const auto* frame=worker.capture(k,worldframe::Base|worldframe::Visual,{},Read{&mem},clock,[]{return true;});
+  int land=0;assert(frame&&frame->read(cell+0xEC,&land,4)&&land==5&&!frame->find(unused));
+  assert(frame->find(0x7F4000));
+ }
  // A precise model dependency is obtained during the FIRST acquisition,
  // even when the containing page cannot be read as a whole.
  {using namespace fixture;
