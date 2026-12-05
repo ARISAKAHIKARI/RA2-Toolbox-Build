@@ -1909,6 +1909,7 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  if(extra.ownMarkers)options.features|=Options::Owned;
  if(unitPanelEnabled)options.features|=Options::Panel;
  if(!match)options.features|=Options::ReadSuperweapons;
+ if(shared&&match&&!snap.chat&&(shared->techEnhance&3u)==3u&&(snap.session==0||snap.session==5))options.features|=Options::AirportRally;
  if(viewportKnown)options.features|=Options::ViewportReady;
  if(enabled&&extra.passengerBubbles)options.features|=Options::InspectCargo;
  if(enabled&&extra.dangerPassengers)options.features|=Options::WarnCargo;

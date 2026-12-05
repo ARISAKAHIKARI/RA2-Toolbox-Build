@@ -15,7 +15,7 @@ namespace external::presentation {
 // The Host requests presentation options. Both processes build this fixed
 // layout without addresses into local memory or architecture-sized fields.
 struct Options {
- enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,ReadSuperweapons=16,ViewportReady=32,InspectCargo=64,WarnCargo=128,OwnCargo=256,AllCargo=512,DangerousCargo=1024};
+ enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,ReadSuperweapons=16,ViewportReady=32,InspectCargo=64,WarnCargo=128,OwnCargo=256,AllCargo=512,DangerousCargo=1024,AirportRally=2048};
  uint32_t flags=0,status=0,features=0;
  nativeviewportprojection::Transform transform{};
  uint32_t stoppedCount=0;
@@ -58,8 +58,14 @@ struct ProductionSample {
   idle=idleLines;stopped=pausedLines;active=activeTabs;y=tabsY;
  }
 };
+// Camera-independent projected anchors; no game pointers cross the presentation boundary.
+struct RallySample {
+ uint32_t match=0,tick=0;int32_t frame=-1;uint32_t present=0;
+ float x=0,y=0,tx=0,ty=0;
+ bool valid(const assist::Snapshot&s)const{return tick&&match==s.match&&frame==s.frame;}
+};
 struct Tactical {
- enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,Statuses=16,Passengers=32,Production=64,Aircraft=128};
+ enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,Statuses=16,Passengers=32,Production=64,Aircraft=128,Rally=256};
  Options options{};
  assist::Snapshot state{};
  enemies::Frame enemies{},special{},owned{};
@@ -67,6 +73,7 @@ struct Tactical {
  unitpanel::Model panel{};
  Cargo cargo{};
  ProductionSample production{};
+ RallySample rally{};
  aircraft::Sample aircraft{};
  bool productionFailed=false,aircraftFailed=false;
  std::array<uint32_t,8192> aircraftIDs{};
@@ -79,9 +86,10 @@ struct Tactical {
    ((options.features&Options::Owned)?Owned:0u)|
    ((options.features&Options::Panel)?Panel:0u)|
    (options.status?Statuses:0u)|
-   ((options.features&(Options::InspectCargo|Options::WarnCargo))?Passengers:0u);
+   ((options.features&(Options::InspectCargo|Options::WarnCargo))?Passengers:0u)|
+   ((options.features&Options::AirportRally)?Rally:0u);
  }
- static constexpr uint32_t Groups=Enemies|Special|Owned|Panel|Statuses|Passengers|Production|Aircraft;
+ static constexpr uint32_t Groups=Enemies|Special|Owned|Panel|Statuses|Passengers|Production|Aircraft|Rally;
  // Each requested group is fresh, a retained complete observation, or explicitly unavailable.
  void finishCargo(bool fresh,const Cargo*prior){
   complete&=~uint32_t(Passengers);unavailable=retained=0;
@@ -121,7 +129,7 @@ struct Tactical {
   }
  }
  void finishAuxiliary(){
-  constexpr uint32_t bits=Production|Aircraft;
+  constexpr uint32_t bits=Production|Aircraft|Rally;
   complete&=~bits;retained&=~bits;unavailable&=~bits;
   if(production.valid(state)){
    complete|=Production;
@@ -132,6 +140,10 @@ struct Tactical {
    complete|=Aircraft;
    if(aircraftFailed||aircraft.tick!=state.sampledTick||aircraft.frame!=state.frame)retained|=Aircraft;
   }else{aircraft={};unavailable|=Aircraft;}
+  if(options.features&Options::AirportRally){
+   if(rally.valid(state))complete|=Rally;
+   else{rally={};unavailable|=Rally;}
+  }else rally={};
  }
  bool ready()const{
   const uint32_t need=required();

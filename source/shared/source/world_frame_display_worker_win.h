@@ -3,6 +3,7 @@
 #include "world_frame_transport.h"
 #include "../../external_reader/source/tactical_sampler.h"
 #include "../../external_reader/source/sidebar_shapes.h"
+#include "../../external_reader/source/feedback_orders.h"
 #include <atomic>
 #include <memory>
 
@@ -107,6 +108,46 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    return true;
   });
  }
+ static bool prepareRally(external::presentation::RallySample&out,const assist::Snapshot&state,
+  const external::presentation::Options&options,TacticalReads&reads,uint32_t house){
+  using external::presentation::Options;
+  namespace nf=external::nativefeedback;
+  out={};
+  if(!(options.features&Options::AirportRally))return true;
+  const typename TacticalReads::Read read{&reads};
+  external::presentation::RallySample model{};
+  model.match=state.match;model.tick=state.sampledTick;model.frame=state.frame;
+  const bool ok=read.isolatedVisual([&]{
+   uint32_t head[6]{},again[6]{},p=0,owner=0,type=0,cell=0,id=0,verify=0,vt=0;
+   if(!read(0xA8ECB8,head,sizeof head)||head[4]>head[2]||head[4]>8192)return false;
+   if(head[4]!=1)return true;
+   if(!nf::range(head[1],4)||!read(head[1],&p,4)||!nf::range(p,0x524)||!read(p,&vt,4))return false;
+   if(vt!=0x7E3EBC)return true;
+   if(!read(p+0x10,&id,4)||!id||!read(p+0x21C,&owner,4))return false;
+   if(owner!=house)return true;
+   if(!read(p+0x520,&type,4)||!nf::range(type,0xEBC))return false;
+   int factory=-1,hp=0;uint8_t flags[4]{};
+   if(!read(type+0xEB8,&factory,4))return false;
+   if(factory!=3)return true;
+   if(!read(p+0x6C,&hp,4)||!read(p+0x80,flags,4))return false;
+   if(hp<=0||flags[1])return true;
+   if(!read(p+0x218,&cell,4))return false;
+   if(!cell)return true;
+   if(!nf::range(cell,0x144)||!read(cell,&vt,4))return false;
+   if(vt!=0x7E4EEC)return true;
+   external::mainview::View view{};
+   const double zscale=external::projectionZScale(read);
+   double x=0,y=0,tx=0,ty=0;
+   if(!nf::actionPoint(read,p,view,zscale,x,y)||!nf::actionPoint(read,cell,view,zscale,tx,ty)||
+      !read(p+0x218,&verify,4)||verify!=cell||!read(p+0x10,&verify,4)||verify!=id||
+      !read(p+0x21C,&verify,4)||verify!=house||!read(0xA8ECB8,again,sizeof again)||
+      again[1]!=head[1]||again[4]!=1||!read(head[1],&verify,4)||verify!=p||
+      !read(0xA83D4C,&verify,4)||verify!=house)return false;
+   model.present=1;model.x=float(x);model.y=float(y);model.tx=float(tx);model.ty=float(ty);return true;
+  });
+  if(ok)out=model;
+  return ok;
+ }
  static DWORD WINAPI run(void*opaque){
   auto*self=static_cast<DisplayWorker*>(opaque);
   SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
@@ -190,7 +231,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     ++health.attempts;health.stage=DisplayStage::Sampling;health.updated=now;health.profile=profile;health.frame=boundary.frame;
     health.modelMs=health.captureMs=health.publishMs=health.missingGroups=health.firstModelReadFailure=0;
     writer.reportDisplayHealth(health);
-    bool modelComplete=false,cargoComplete=false;const auto captureAt=GetTickCount();
+    bool modelComplete=false,cargoComplete=false;external::presentation::RallySample rally{};const auto captureAt=GetTickCount();
     writer.announceDisplayCapture(boundary,profile);
     const bool needModel=TacticalOnly&&(profile&HostVisualBase)&&(options.features&Options::ViewportReady);
     const auto prepare=[&](Snapshot&building,const auto&checked){
@@ -208,10 +249,11 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
        if(!prepared)prepared=std::make_unique<external::presentation::Tactical>();
        using Tactical=external::presentation::Tactical;
        prepared->options=options;
-       const auto required=prepared->required()&~uint32_t(Tactical::Passengers);
+       const auto required=prepared->required()&~uint32_t(Tactical::Passengers|Tactical::Rally);
        health.missingGroups=(required&~sampler->completedDisplayGroups())|sampler->auxiliaryFailedGroups();
        cargoComplete=prepareCargo(prepared->cargo,state,options,reads,frame->key.house);
        if(!cargoComplete)health.missingGroups|=Tactical::Passengers;
+       if(!prepareRally(rally,state,options,reads,frame->key.house))health.missingGroups|=Tactical::Rally;
        health.firstModelReadFailure=reads.firstFailure;health.modelMs=GetTickCount()-modelAt;
        reads.clear();modelComplete=true;return true;
       }
@@ -241,7 +283,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
       sampler->prepareDisplay(*prepared,options,true);
       const auto*prior=lastPrepared&&lastPrepared->options.compatible(options)?lastPrepared.get():nullptr;
       prepared->finishCargo(cargoComplete,prior&&(prior->complete&external::presentation::Tactical::Passengers)?&prior->cargo:nullptr);
-      prepared->finishGroups(prior);prepared->finishAuxiliary();
+      prepared->finishGroups(prior);prepared->rally=rally;prepared->finishAuxiliary();
       if(prepared->ready())payload=prepared.get();
      }
      if(!needModel||payload)published=writer.publish(*frame,[&]{
