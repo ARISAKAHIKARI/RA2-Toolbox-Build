@@ -300,7 +300,10 @@ class Client {
   for(unsigned retry=0;retry<2;++retry){
    const bool display=displayGraphSource(token->key);
    const volatile LONG&activeSlot=display?(tacticalDisplaySource(token->key)?channel_->tacticalActive:channel_->displayActive):channel_->active;
-   const LONG active=activeSlot,seq=channel_->observationSeq;if(active<0||active>=(display?DisplaySlots:CommandSlots))return false;if(seq&1)continue;
+   const LONG active=activeSlot,seq=channel_->observationSeq;
+   // The Host owns the immutable display copy; slot turnover is not a
+   // world retirement. Native command admission remains unchanged.
+   if(!display&&(active<0||active>=CommandSlots))return false;if(seq&1)continue;
    MemoryBarrier();const Key observed=channel_->observed;const uint32_t tick=channel_->observedTick;MemoryBarrier();
    // New display publication cannot revoke a locally copied token.
    if(seq!=channel_->observationSeq||(!display&&active!=activeSlot))continue;
@@ -397,8 +400,8 @@ public:
   if(!connectionMatches(channel_,frame->key.connectionLow,frame->key.connectionHigh))return true;
   const LONG seq=channel_->observationSeq;if(seq&1)return false;
   MemoryBarrier();const auto world=channel_->observed;const auto tick=channel_->observedTick;
-  const LONG active=tacticalDisplaySource(frame->key)?channel_->tacticalActive:channel_->displayActive;MemoryBarrier();
-  return seq==channel_->observationSeq&&(active<0||!tick||!frame->key.sameWorld(world));
+  MemoryBarrier();
+  return seq==channel_->observationSeq&&(!tick||!frame->key.sameWorld(world));
  }
  void configureDisplay(const external::presentation::Options&options){
   std::lock_guard<std::mutex>lock(mutex_);
