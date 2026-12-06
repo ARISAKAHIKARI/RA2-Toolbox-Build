@@ -390,9 +390,47 @@ public:
  // Raw art is optional to a world observation. Its absence never triggers
  // a read of the game process or marks the dynamic world as incomplete.
  bool readPublishedResource(uint32_t address,void*out,size_t size,readfallback::Location where=readfallback::Location::current()){
+  if(!out||!worldframe::range(address,size))return false;
   if(!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)){audit(displayaudit::Reason::Unbound,address,size,where);return false;}
   if(worldFrame_->read(address,out,size)||artworkReader_.readPinned(worldFrame_->key,address,out,size))return true;
   audit(displayaudit::Reason::ResourceMissing,address,size,where);return diagnosticRead(address,out,size,true,where);
+ }
+ bool readPublishedString(uint32_t address,size_t limit,std::string&out,readfallback::Location where=readfallback::Location::current()){
+  out.clear();if(!limit||limit>8192||!worldframe::range(address,1))return false;
+  if(!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)){
+   audit(displayaudit::Reason::Unbound,address,1,where);return false;
+  }
+  // Try the current sealed world first, without generating speculative misses.
+  std::string observed;size_t offset=0;
+  while(offset<limit&&worldframe::range(address+uint32_t(offset),1)){
+   const uint32_t p=address+uint32_t(offset);const size_t inPage=p&4095u;
+   const auto*page=worldFrame_->find(p&~4095u);if(!page)break;
+   const size_t count=std::min(limit-offset,size_t(4096-inPage));size_t n=0;
+   if(page->full)n=count;
+   else while(n<count&&worldframe::bit(page->valid,inPage+n))++n;
+   if(!n)break;
+   const auto*first=reinterpret_cast<const char*>(page->bytes.data()+inPage);
+   const auto*last=static_cast<const char*>(std::memchr(first,0,n));
+   if(last){observed.append(first,size_t(last-first));out.swap(observed);return true;}
+   observed.append(first,n);offset+=n;if(n<count)break;
+  }
+  if(artworkReader_.stringPinned(worldFrame_->key,address,limit,out))return true;
+  // A complete string dependency has one root and one bounded scan, rather
+  // than a sequence of failed, overlapping 64-byte requests.
+  audit(displayaudit::Reason::ResourceMissing,address,1,where);
+  if(!displayaudit::diagnosticEnabled())return false;
+  const auto epoch=displayaudit::diagnosticEpoch();
+  for(size_t done=0;done<limit;){
+   const uint32_t p=address+uint32_t(done);char bytes[64]{};
+   size_t count=std::min({size_t(64),limit-done,size_t(4096-(p&4095u))});
+   if(!diagnosticRead(p,bytes,count,true,where)){
+    count=1;if(!diagnosticRead(p,bytes,1,true,where)){out.clear();return false;}
+   }
+   const auto*last=static_cast<const char*>(std::memchr(bytes,0,count));
+   if(last&&displayaudit::diagnosticEpoch()==epoch){out.append(bytes,size_t(last-bytes));return true;}
+   if(last)break;out.append(bytes,count);done+=count;
+  }
+  out.clear();return false;
  }
  bool worldFrameComplete()const{return worldFrame_&&worldComplete_;}
  uint32_t worldFrameSerial()const{return worldFrame_?worldFrame_->key.serial:0;}
