@@ -151,14 +151,15 @@ static void sceneGlobalCoverage(){
  const auto* frame=capture();assert(frame&&frame->sealed());
  int phase=0;float first=0;uint32_t last=0;
  assert(frame->read(0xA9FAB0,&phase,4)&&phase==2);
- assert(frame->read(0x859094,&first,4)&&first==0.5f);
- assert(frame->read(0x8650BC+16383*4,&last,4)&&last==1234);
+ assert(!frame->observed(0x859094,4097*4));
+ assert(!frame->observed(0x8650BC,16384*4));
+ const auto& roots=producer.artworkRoots();
+ for(const auto& t:worldframe::artwork::StaticTables)if(!t.wave)assert(std::find_if(roots.begin(),roots.end(),[&](const auto&r){return r.kind==worldframe::artwork::Raw&&r.address==t.address&&r.second==t.bytes;})!=roots.end());
  uint32_t vplCount=0;uint8_t vplLast=0;
  assert(frame->read(0xB2FB58,&vplCount,4)&&vplCount==32);
  assert(frame->observed(0xB41178,8192)&&frame->read(0xB41178+8191,&vplLast,1)&&vplLast==197);
- assert(frame->observed(0x859094,4097*4)&&frame->observed(0x8610B4,4097*4));
- assert(frame->observed(0x84F084,10241*4)&&frame->observed(0x8650BC,16384*4));
- assert(frame->observed(0xB4669C,180000)&&frame->observed(0xB45E68,2004));
+ assert(!frame->observed(0x8610B4,4097*4)&&!frame->observed(0x84F084,10241*4));
+ assert(!frame->observed(0xB4669C,180000)&&!frame->observed(0xB45E68,2004));
  assert(frame->observed(0x45455B,5)&&frame->observed(cloakTarget,12));
  assert(frame->observed(0x7EAEFC,32*4)&&frame->read(0x7EAF1C,&phase,4)&&phase==7);
  assert(frame->read(0x7EAF5C,&phase,4)&&phase==3);
@@ -168,8 +169,10 @@ static void sceneGlobalCoverage(){
 
  // A missing required range must not be advertised as a complete Scene.
  mem.denied.push_back({0x859094,4});
+ assert(capture()&&producer.status==worldframe::DisplayCapture::Status::Ready);
+ mem.denied.push_back({0xA9FAB0,4});
  assert(!capture()&&producer.status==worldframe::DisplayCapture::Status::Incomplete);
- std::puts("PASS Scene transition and effect-table coverage with required-byte rejection");
+ std::puts("PASS Scene static table separation and required dynamic byte rejection");
 }
 namespace {
 struct ArtFixtureBank {
