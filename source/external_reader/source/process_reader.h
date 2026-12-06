@@ -178,6 +178,14 @@ public:
  DWORD pid()const{return connection_?connection_->pid:0;}
  uint64_t generation()const{return connection_?connection_->generation:0;}
  std::shared_ptr<const ProcessConnection> connectionIdentity()const{return connection_;}
+ // Renew configured display subscriptions before any consumer's viewport,
+ // geometry or raster gate. This requests a future producer publication
+ // only; it neither binds a token nor fills pages on the Host.
+ void subscribeDisplay(uint32_t demand){
+  if(!canRead()||!worldframe::visualDemand(demand))return;
+  if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
+  worldClient_->subscribe(uintptr_t(this),demand);
+ }
  void configureDisplay(const presentation::Options&options){
   if(!canRead())return;
   if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
