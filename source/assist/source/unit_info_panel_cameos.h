@@ -17,9 +17,32 @@
 namespace unitpanelcameo {
 struct Icon {
  std::array<uint32_t,um::IW*um::IH> argb{};
- uint32_t retryAt=0;
- bool ready=false;
+ uint32_t retryAt=0,retryDelay=5000;
+ bool ready=false,provisional=false;
 };
+// A successfully decoded icon is independently presentable. An unrelated
+// in-flight source/INI observation may require an upgrade, not a blank HUD.
+// A changed world, in contrast, must never publish the old world's pixels.
+inline void finishAttempt(Icon&icon,uint32_t now,bool sameWorld,bool assetPending){
+ icon.retryAt=now;
+ if(!sameWorld)icon.ready=false;
+ icon.provisional=sameWorld&&icon.ready&&assetPending;
+ icon.retryDelay=!sameWorld?250u:assetPending?(icon.ready?5000u:500u):5000u;
+}
+inline bool needsAttempt(const Icon&icon,uint32_t now){
+ return (!icon.ready||icon.provisional)&&uint32_t(now-icon.retryAt)>=icon.retryDelay;
+}
+// Keep a previously decoded icon from the same identity during temporary
+// refresh failures. Caller retires all icons on identity changes.
+inline bool adoptAttempt(Icon&current,const Icon&next){
+ if(!next.ready&&current.ready){
+  current.retryAt=next.retryAt;current.retryDelay=next.retryDelay;
+  return false;
+ }
+ const bool changed=current.ready!=next.ready||
+  (next.ready&&current.argb!=next.argb);
+ current=next;return changed;
+}
 class Cache {
  uint32_t pid_=0,match_=0,nextReadAt_=0,paletteRetryAt_=0;
  bool paletteReady_=false;
