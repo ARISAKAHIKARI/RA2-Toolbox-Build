@@ -4,7 +4,8 @@
 #include "game_process_selection_ui.h"
 // Included by the Host after pageControl() and settings persistence. The
 // renderer uses ordinary adapter-issued control tokens, never raw addresses.
-static constexpr int DebugEntryControlBase=12000;
+static constexpr int DebugEntryControlBase=12000,DependencyDiagnosticControl=12570;
+static HWND dependencyDiagnosticCheck=nullptr;
 static HWND debugEntryChecks[debugentries::Capacity]{},debugEntryDetails[debugentries::Capacity]{};
 static std::wstring debugEntryGroups[debugentries::Capacity];
 #ifdef RA2_CONSOLE_WEBVIEW2
@@ -63,6 +64,10 @@ static const char*debugSignature(debugentries::Signature signature){
 }
 static void createDebugEntryControls(){
  const int page=suite::categories::Debug;int y=createGameProcessSelectionControls(page,uilayout::BodyTop+12);y=createPlatformHookProbeControls(page,y);
+ dependencyDiagnosticCheck=pageControl(page,L"BUTTON",L"采集依赖诊断（临时补采）",20,y,610,28,DependencyDiagnosticControl,BS_AUTOCHECKBOX|WS_TABSTOP);y+=36;
+ const std::wstring dependencyHelp=L"仅供排查显示缺失。默认关闭、不保存；仅在已绑定的显示快照缺失数据时临时读取，并记录地址、长度、来源及结果。开启会增加负载，切换会重新连接游戏并清除派生缓存。";
+ pageControls.back().help=dependencyHelp;modernui::tip(dependencyDiagnosticCheck,dependencyHelp);
+ SendMessageW(dependencyDiagnosticCheck,BM_SETCHECK,BST_UNCHECKED,0);
  pageControl(page,L"STATIC",L"入口调试：用途、影响特性与实时安装状态",20,y,610,26,0);y+=34;
 #ifdef RA2_CONSOLE_WEBVIEW2
  SetPropW(pageControls.back().hwnd,L"RA2.Console.Skip",reinterpret_cast<HANDLE>(1));
@@ -156,6 +161,19 @@ static void updateDebugEntries(bool force){
  }
 }
 static bool debugEntryCommand(int controlId,unsigned notification){
+ if(controlId==DependencyDiagnosticControl){
+  if(notification!=BN_CLICKED||!ready||updatingControls)return true;
+  const bool on=SendMessageW(dependencyDiagnosticCheck,BM_GETCHECK,0,0)==BST_CHECKED;
+  if(on!=external::displayaudit::diagnosticEnabled()){
+   external::displayaudit::setDiagnostic(false);
+   if(pid||shared)detach(L"display-dependency-diagnostic-toggle");
+   external::displayaudit::setDiagnostic(on);
+   lastFind=GetTickCount()-2000;
+   critical(L"display-dependency-diagnostic enabled="+std::to_wstring(on)+L" ephemeral=1 display-only=1");
+   setStatus(on?L"采集依赖诊断已开启；仅用于排查，可能增加卡顿。":L"采集依赖诊断已关闭；恢复严格发布模式。");
+  }
+  return true;
+ }
  if(gameProcessSelectionCommand(controlId,notification))return true;
  if(platformHookProbeCommand(controlId,notification))return true;
  if(controlId<DebugEntryControlBase||controlId>=DebugEntryControlBase+int(debugentries::Count))return false;
