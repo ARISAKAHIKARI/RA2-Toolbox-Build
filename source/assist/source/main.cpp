@@ -494,19 +494,32 @@ static void logSamplingHealth(DWORD now){
  static DWORD producerLogAt=0;
  if(pid&&(!producerLogAt||DWORD(now-producerLogAt)>=5000)){
   producerLogAt=now;
-  external::displayaudit::collector().drain([](const std::wstring&line){autolog::write(line);});
+  // Thousands of distinct misses must not cause thousands of file opens on
+  // the Host control tick. Batch full evidence in a separate larger log.
+  std::wstring dependencyLines;size_t dependencyCount=0;
+  const auto dependencyLog=[&](const std::wstring&line){dependencyLines+=L"tick="+std::to_wstring(now)+L" "+line+L"\r\n";++dependencyCount;};
+  external::displayaudit::collector().drain(dependencyLog);
   static worldframe::artwork::Reader artAudit;
   worldframe::ViewportFrame auditViewport;
   if(externalReader.displayViewport(incoming.match,auditViewport)){
    artAudit.drainReports(auditViewport.world,[&](const worldframe::artwork::Report&r,uint32_t revision){
     const auto k=unsigned(r.root.kind);
-    autolog::write(L"artwork-producer-miss pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+
+    dependencyLog(L"artwork-producer-miss pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+
      L" revision="+std::to_wstring(revision)+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
      L" root="+hex32(r.root.address)+L" detail="+hex32(r.root.second)+L" status="+std::to_wstring(unsigned(r.result))+
      L" attempts="+std::to_wstring(r.attempts)+L" readAddress="+hex32(r.failedAddress)+L" bytes="+std::to_wstring(r.failedBytes));
    });
    autolog::write(L"artwork-producer-audit revision="+std::to_wstring(artAudit.revision())+L" overflow="+std::to_wstring(artAudit.reportOverflow()));
   }else if(!pid)artAudit.close();
+  if(!dependencyLines.empty()){
+   const int bytes=WideCharToMultiByte(CP_UTF8,0,dependencyLines.data(),int(dependencyLines.size()),nullptr,0,nullptr,nullptr);
+   bool written=false;if(bytes>0){
+    std::string data(size_t(bytes),'\0');
+    if(WideCharToMultiByte(CP_UTF8,0,dependencyLines.data(),int(dependencyLines.size()),data.data(),bytes,nullptr,nullptr))
+     written=autolog::append(path(L"logs\\DisplayDependencies.log"),data,64ll*1024*1024);
+   }
+   autolog::write(L"display-dependency-file records="+std::to_wstring(dependencyCount)+L" bytes="+std::to_wstring(bytes)+L" written="+std::to_wstring(written)+L" diagnostic="+std::to_wstring(external::displayaudit::diagnosticEnabled()));
+  }
   for(bool tactical:{false,true}){worldframe::DisplayHealth h;if(!externalReader.displayProducerHealth(tactical,h))continue;
    autolog::write(L"display-producer lane="+std::wstring(tactical?L"tactical":L"scene")+L" pid="+std::to_wstring(pid)+
     L" match="+std::to_wstring(h.match)+L" stage="+worldframe::displayStageName(h.stage)+L" frame="+std::to_wstring(h.frame)+
