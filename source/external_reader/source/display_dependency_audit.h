@@ -8,21 +8,37 @@
 #include <utility>
 #include <cwchar>
 #include <cstdint>
+#include <atomic>
+#include <algorithm>
 namespace external {namespace displayaudit {
-enum class Reason:unsigned {Missing,Unreadable,OptionalMissing,OptionalUnreadable,ResourceMissing,BlockedRemote,Unbound,Invalid,Count};
+enum class Reason:unsigned {Missing,Unreadable,OptionalMissing,OptionalUnreadable,ResourceMissing,BlockedRemote,Unbound,Invalid,SupplementWorldOK,SupplementWorldFailed,SupplementResourceOK,SupplementResourceFailed,SupplementCached,SupplementDenied,Count};
 inline const wchar_t*name(Reason r){
- static constexpr const wchar_t* names[]={L"world-missing",L"world-unreadable",L"optional-missing",L"optional-unreadable",L"resource-missing",L"blocked-remote",L"unbound",L"invalid"};
+ static constexpr const wchar_t* names[]={L"world-missing",L"world-unreadable",L"optional-missing",L"optional-unreadable",L"resource-missing",L"blocked-remote",L"unbound",L"invalid",L"diagnostic-world-ok",L"diagnostic-world-failed",L"diagnostic-art-ok",L"diagnostic-art-failed",L"diagnostic-cache-hit",L"diagnostic-budget-denied"};
  return names[unsigned(r)];
 }
 using Key=std::tuple<std::wstring,uint32_t,uint32_t,Reason,uint32_t,size_t,std::string,unsigned>;
+// Process-local, deliberately not persisted. A toggle changes the epoch so
+// old diagnostic bytes cannot be consulted by another diagnostic session.
+inline std::atomic<uint32_t> probeEpoch{0};
+inline uint32_t diagnosticEpoch(){return probeEpoch.load(std::memory_order_acquire);}
+inline bool diagnosticEnabled(){return (diagnosticEpoch()&1u)!=0;}
+inline void setDiagnostic(bool on){auto prior=diagnosticEpoch();if(bool(prior&1u)!=on)probeEpoch.store(prior+1,std::memory_order_release);}
+struct Evidence{
+ uint64_t count=0;int32_t firstFrame=-1,lastFrame=-1;uint32_t firstSerial=0,lastSerial=0;
+ void add(const Evidence&e){
+  if(!count){*this=e;return;}count+=e.count;
+  if(e.firstFrame>=0&&(firstFrame<0||e.firstFrame<firstFrame)){firstFrame=e.firstFrame;firstSerial=e.firstSerial;}
+  if(e.lastFrame>=lastFrame){lastFrame=e.lastFrame;lastSerial=e.lastSerial;}
+ }
+};
 struct Window{
- std::map<Key,uint64_t> rows;
+ std::map<Key,Evidence> rows;
  uint64_t overflow=0;
  static constexpr size_t Limit=65536;
- void record(Key key,uint64_t n=1){
+ void record(Key key,Evidence n={1,-1,-1,0,0}){
   auto at=rows.find(key);
-  if(at!=rows.end()){at->second+=n;return;}
-  if(rows.size()>=Limit){overflow+=n;return;}
+  if(at!=rows.end()){at->second.add(n);return;}
+  if(rows.size()>=Limit){overflow+=n.count;return;}
   rows.emplace(std::move(key),n);
  }
 };
@@ -45,7 +61,7 @@ public:
    const auto&[consumer,pid,match,reason,at,n,file,line]=row.first;
    wchar_t hex[16];swprintf(hex,16,L"%08X",at);
    log(L"display-dependency consumer="+consumer+L" pid="+std::to_wstring(pid)+L" match="+std::to_wstring(match)+
-    L" reason="+name(reason)+L" at="+hex+L" bytes="+std::to_wstring(n)+L" count="+std::to_wstring(row.second)+
+    L" reason="+name(reason)+L" at="+hex+L" bytes="+std::to_wstring(n)+L" count="+std::to_wstring(row.second.count)+L" firstFrame="+std::to_wstring(row.second.firstFrame)+L" lastFrame="+std::to_wstring(row.second.lastFrame)+L" firstSerial="+std::to_wstring(row.second.firstSerial)+L" lastSerial="+std::to_wstring(row.second.lastSerial)+
     L" site="+std::wstring(file.begin(),file.end())+L":"+std::to_wstring(line));
   }
  }
@@ -60,8 +76,8 @@ class Session{
 public:
  ~Session(){flush();}
  void consumer(const wchar_t*name){if(consumer_!=name){flush();consumer_=name;}}
- void record(uint32_t pid,uint32_t match,Reason why,uint32_t at,size_t n,readfallback::Location where={}){
-  local_.record({consumer_,pid,match,why,at,n,file(where),where.line});
+ void record(uint32_t pid,uint32_t match,Reason why,uint32_t at,size_t n,readfallback::Location where={},int32_t frame=-1,uint32_t serial=0){
+  local_.record({consumer_,pid,match,why,at,n,file(where),where.line},{1,frame,frame,serial,serial});
  }
  void flush(){collector().merge(local_);}
  void poll(uint32_t now){if(uint32_t(now-last_)>=1000){last_=now;flush();}}
