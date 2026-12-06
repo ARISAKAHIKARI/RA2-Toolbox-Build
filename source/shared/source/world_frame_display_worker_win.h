@@ -377,6 +377,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    if constexpr(!TacticalOnly){
     if(current()&&(profile&(Visual|Resources))&&artBank.revision()){
      artPending.work(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);});
+     artBank.progress(artPending);
     }
    }
    wait=cadence.next(now);
