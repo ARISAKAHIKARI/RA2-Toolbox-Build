@@ -1,5 +1,6 @@
 #pragma once
 #include "terrain_sprite.h"
+#include "read_fallback_diagnostics.h"
 #include "game_asset_files.h"
 #include "asset_decode.h"
 #include "radar_shroud_assets.h"
@@ -174,7 +175,7 @@ external::assets::EffectiveINI<ResourceRead> artINI,rulesINI;uint64_t iniRevisio
   if(voxelLight.ready())return;
   std::vector<uint8_t>b;if(files.load("VOXELS.VPL",b))voxelLight.load(b);
  }
-void metadata(){uint64_t revision=files.revision();uint64_t generation=revision^(GetTickCount64()/5000);artINI.generation(generation);rulesINI.generation(generation);if(revision==iniRevision&&iniReady)return;
+void metadata(){uint64_t revision=files.revision();uint64_t generation=revision^(rawRevision_?uint64_t(rawRevision_)*0xD6E8FEB86659FD93ull:GetTickCount64()/5000);artINI.generation(generation);rulesINI.generation(generation);if(revision==iniRevision&&iniReady)return;
  if(revision!=iniRevision){iniRevision=revision;iniReady=false;artINI.clear();rulesINI.clear();}
  auto art=files.pin("ARTMD.INI");if(!art)art=files.pin("ART.INI");
  auto rules=files.pin("RULESMD.INI");if(!rules)rules=files.pin("RULES.INI");
