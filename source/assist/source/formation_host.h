@@ -21,6 +21,11 @@ static asyncwork::Latest<Request,Frame> worker([](const Request&r)->std::shared_
  engine.requirePublishedFacts=true;
  static external::presentation::Profile applied;static bool have=false;if(!have||applied!=r.selection.profile){engine.reset();applied=r.selection.profile;have=true;}external::xbrzadapter::gpuPresentation(r.selection.profile.gpu);external::presentation::apply(r.selection.profile,assets,projection.width,projection.height,projection.width,projection.height);assets.beginPresentation();
  engine.update(*r.preview,projection);auto out=std::make_shared<Frame>();out->pid=r.pid;out->match=r.match;out->sourceFrame=source;out->tick=r.tick;out->projection=projection;out->preview=r.preview;out->visuals=engine.visuals;out->missing=engine.missing;out->selection=r.selection;out->transform=r.transform;out->composite=engine.compose(r.selection.profile.precision!=0,unsigned(r.selection.profile.scale));
+ static DWORD diagnosticAt=0;const DWORD now=GetTickCount();
+ if(!diagnosticAt||DWORD(now-diagnosticAt)>=1000){
+  diagnosticAt=now;critical(L"formation-model-health units="+std::to_wstring(r.preview->count)+L" visuals="+std::to_wstring(out->visuals.size())+L" missing="+std::to_wstring(out->missing)+L" complete="+std::to_wstring(reader.worldFrameComplete()));
+  const auto misses=reader.drainDisplayMisses();if(!misses.empty())critical(L"display-miss-detail consumer=formation format=address/bytes/count/status/requirement"+misses);
+ }
  if(!reader.worldFrameComplete()){engine.retryIncompleteModels();return {};}
  // A speculative heading may need a page outside the displayed pose.
  // That read cannot invalidate an already complete visible result.
@@ -52,7 +57,14 @@ static void observe(){
  auto preview=std::make_shared<formation::Preview>();
  MemoryBarrier();*preview=shared->formationPreview;MemoryBarrier();
  if(seq!=shared->formationSeq)return;
- if(!preview->active||!preview->match||preview->match!=commandMatch()||preview->count<0||preview->count>formation::Maximum){clearPreview();return;}
+ if(!preview->active||!preview->match||preview->match!=commandMatch()||preview->count<0||preview->count>formation::Maximum){
+  if(geometry)critical(L"formation-geometry end revision="+std::to_wstring(preview->revision)+L" active="+std::to_wstring(preview->active)+L" match="+std::to_wstring(preview->match));
+  clearPreview();return;
+ }
+ if(!geometry||preview->dragging!=geometry->dragging||preview->count!=geometry->count){
+  int facts=0,slots=0;for(int n=0;n<preview->count;++n){facts+=preview->units[n].renderFacts!=0;slots+=preview->slots[n].valid!=0;}
+  critical(L"formation-geometry active revision="+std::to_wstring(preview->revision)+L" units="+std::to_wstring(preview->count)+L" renderFacts="+std::to_wstring(facts)+L" slots="+std::to_wstring(slots)+L" dragging="+std::to_wstring(preview->dragging));
+ }
  if(!visible()){worker.invalidate();frame.reset();lastRequestAt=0;}
  geometry=std::move(preview);geometryPid=pid;geometrySeq=seq;geometryMapping=shared;
 }
