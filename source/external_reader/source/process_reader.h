@@ -103,7 +103,7 @@ class ProcessReader : public ReaderDiagnostics {
   const auto success=resource?displayaudit::Reason::SupplementResourceOK:displayaudit::Reason::SupplementWorldOK;
   const auto failure=resource?displayaudit::Reason::SupplementResourceFailed:displayaudit::Reason::SupplementWorldFailed;
   if(found!=diagnosticBytes_.end()){
-   audit(found->second.ok?displayaudit::Reason::SupplementCached:failure,at,n,where);
+   audit(found->second.ok?displayaudit::Reason::SupplementCached:displayaudit::Reason::SupplementCachedFailed,at,n,where);
    if(found->second.ok&&displayaudit::diagnosticEpoch()==epoch){std::memcpy(out,found->second.bytes.data(),n);return true;}return false;
   }
   // Never issue an unbounded diagnostic scan. Every refusal is evidence.
@@ -273,7 +273,10 @@ public:
  void close(){endWorldFrame();clearDiagnostic();artworkReader_.close();worldClient_.reset();if(query_)CloseHandle(query_);query_=nullptr;connection_.reset();clearPages();begin();}
  // One-way gate: visual workers must not escape the producer boundary,
  // even on a failed scope, a legacy helper or an unexpected resource miss.
- void forbidRemoteReads(){publicationOnly_=true;}
+ void forbidRemoteReads(readfallback::Location site=readfallback::Location::current()){
+  if(!publicationOnly_&&site.file){std::string file=site.file;const auto slash=file.find_last_of("/\\\\");if(slash!=file.npos)file.erase(0,slash+1);const std::wstring label(file.begin(),file.end());dependencyAudit_.consumer(label.c_str());}
+  publicationOnly_=true;
+ }
  void displayConsumer(const wchar_t*name){dependencyAudit_.consumer(name);}
  uint32_t publishedResourceRevision()const{return artworkReader_.revision();}
  bool valid()const{return bool(connection_);}
