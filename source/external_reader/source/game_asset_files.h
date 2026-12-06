@@ -49,6 +49,8 @@ class Files {
  bool pending_=false,complete_=false,attempted_=false;
  template<class R>static auto connection(R&r,int)->decltype(uint64_t(r.generation())){return uint64_t(r.generation());}
  template<class R>static uint64_t connection(R&,long){return 0;}
+ template<class R,class F>static auto readIndexName(R&r,F,uint32_t p,size_t limit,std::string&out,int)->decltype(r.cstring(p,limit,out)){return r.cstring(p,limit,out);}
+ template<class R,class F>static bool readIndexName(R&,F read,uint32_t p,size_t limit,std::string&out,long){return resourceNameFallback(read,p,limit,out);}
  struct LooseStamp {
   uint64_t size=0,modified=0,created=0;bool exists=false;
   bool operator==(const LooseStamp&o)const{return size==o.size&&modified==o.modified&&created==o.created&&exists==o.exists;}
@@ -84,7 +86,16 @@ public:
   WIN32_FIND_DATAW info{};HANDLE search=FindFirstFileW((root+L"*.mix").c_str(),&info);if(search!=INVALID_HANDLE_VALUE){do{if(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;std::wstring w=info.cFileName;if(w.size()>127||std::any_of(w.begin(),w.end(),[](wchar_t c){return c>127;}))continue;stamps.push_back({{std::string(w.begin(),w.end()),0,(uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow},(uint64_t(info.ftLastWriteTime.dwHighDateTime)<<32)|info.ftLastWriteTime.dwLowDateTime});}while(stamps.size()<512&&FindNextFileW(search,&info));FindClose(search);}
   std::sort(stamps.begin(),stamps.end(),[](const auto&a,const auto&b){return a.slice.file<b.slice.file;});
   bool observedAll=true;
-  auto memory=[&](uint32_t p,void*out,size_t n){const bool ok=r.readFresh(p,out,n);observedAll=observedAll&&ok;return ok;};auto decoded=indices(memory);
+  struct ObservedRead {
+   Reader*reader;bool*complete;
+   bool operator()(uint32_t p,void*out,size_t n)const{const bool ok=reader->readFresh(p,out,n);*complete=*complete&&ok;return ok;}
+   bool cstring(uint32_t p,size_t limit,std::string&out)const{
+    // Judge the semantic string result, not a failed speculative block.
+    auto exact=[&](uint32_t at,void*dest,size_t n){return reader->readFresh(at,dest,n);};
+    const bool ok=Files::readIndexName(*reader,exact,p,limit,out,0);*complete=*complete&&ok;return ok;
+   }
+  };
+  auto decoded=indices(ObservedRead{&r,&observedAll});
   // Re-scan metadata, but do not repeat RSA/Blowfish and index reads every five
   // seconds while the installation and game's decoded directory are unchanged.
   uint64_t next=14695981039346656037ull;auto fold=[&](const void*p,size_t n){const auto*b=static_cast<const uint8_t*>(p);for(size_t i=0;i<n;++i){next^=b[i];next*=1099511628211ull;}};
