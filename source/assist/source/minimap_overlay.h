@@ -31,7 +31,7 @@ class Worker {
  void run(){
   external::ReadSession reader;external::cameraassets::Context<external::ReadSession> assets(reader);external::radar::SceneRenderer<decltype(assets)> renderer;external::radar::DiagramRenderer diagram;external::sceneextras::Layers radarLayers;external::materialmotion::Timeline motion;uint64_t active=~uint64_t(0);Request activeRequest{};
   std::weak_ptr<const external::radar::Frame> previousScene;
-  DWORD diagnosticAt=0;pipelineperf::Window timings(L"minimap-worker",{L"total",L"sample",L"snapshot",L"diagram",L"render",L"publish"});
+  DWORD diagnosticAt=0,missDiagnosticAt=0;pipelineperf::Window timings(L"minimap-worker",{L"total",L"sample",L"snapshot",L"diagram",L"render",L"publish"});
   for(;;){Request r;uint64_t token;{std::unique_lock<std::mutex> lock(mutex);cv.wait(lock,[&]{return stop||(!paused&&request.pid);});if(stop)return;r=request;token=generation;}
    const auto iterationStarted=std::chrono::steady_clock::now();
    pipelineperf::Scope total(timings,0,critical);
@@ -102,6 +102,7 @@ class Worker {
       std::lock_guard<std::mutex>lock(mutex);if(token==generation&&latest==prior)retired=std::move(latest);
      }
     }
+   const DWORD missNow=GetTickCount();if(!missDiagnosticAt||DWORD(missNow-missDiagnosticAt)>=5000){missDiagnosticAt=missNow;const auto misses=reader.drainDisplayMisses();if(!misses.empty())critical(L"display-miss-detail consumer=minimap format=address/bytes/count/status/requirement"+misses);}
    const bool current=next&&reader.acceptsDisplayFrame(next->sourceFrame);
    {pipelineperf::Scope publish(timings,5);std::lock_guard<std::mutex> lock(mutex);if(token==generation&&current){latest.swap(next);previousScene=renderedScene;}}
    next.reset();retired.reset();total.finish();
