@@ -10,6 +10,18 @@ concurrency:
   group: console-compile-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  runtime-async-foundation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: source
+      - name: Verify standalone Runtime async scheduling
+        shell: bash
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -UNDEBUG -pthread source/assist/tests/runtime_async_scheduler.cpp -o /tmp/runtime-async
+          /tmp/runtime-async
   unit-panel-model:
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -179,6 +191,13 @@ jobs:
           if((& $zig version) -ne '0.13.0'){throw 'Unexpected Zig version'}
           Add-Content $env:GITHUB_ENV "ZIG_EXE=$zig"
           New-Item -ItemType Directory -Force diagnostics/console-win32,fixtures | Out-Null
+      - name: Verify standalone Runtime async worker on x86 Windows
+        shell: pwsh
+        run: |
+          & $env:ZIG_EXE c++ -target x86-windows-gnu -std=c++17 -O2 -fno-exceptions -fno-rtti -UNDEBUG source/assist/tests/runtime_async_scheduler.cpp -o diagnostics/console-win32/runtime-async.exe -lkernel32
+          if($LASTEXITCODE -ne 0){throw 'Runtime async fixture compilation failed'}
+          & diagnostics/console-win32/runtime-async.exe
+          if($LASTEXITCODE -ne 0){throw 'Runtime async fixture failed'}
       - name: Verify the breakpoint hot path and signature cost on real Windows
         shell: pwsh
         run: |
