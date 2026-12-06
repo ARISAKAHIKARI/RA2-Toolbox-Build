@@ -77,6 +77,7 @@ struct ReaderDiagnostics {
 // sessions; only the immutable connection is shared, never cache/diagnostics.
 class ProcessReader : public ReaderDiagnostics {
  worldframe::artwork::Reader artworkReader_;
+ bool publicationOnly_=false;
  std::shared_ptr<const ProcessConnection> connection_;
  std::shared_ptr<worldframe::Client> worldClient_;worldframe::Token worldFrame_;
  // Borrow only from the currently pinned immutable publication. A full page
@@ -197,7 +198,10 @@ public:
   if(!connection_&&allowQueryOnly)connection_=acquireConnection(pid,false,lastOpenError);
   return valid();
  }
- void close(){endWorldFrame();worldClient_.reset();if(query_)CloseHandle(query_);query_=nullptr;connection_.reset();clearPages();begin();}
+ void close(){endWorldFrame();artworkReader_.close();worldClient_.reset();if(query_)CloseHandle(query_);query_=nullptr;connection_.reset();clearPages();begin();}
+ // One-way gate: visual workers must not escape the producer boundary,
+ // even on a failed scope, a legacy helper or an unexpected resource miss.
+ void forbidRemoteReads(){publicationOnly_=true;}
  bool valid()const{return bool(connection_);}
  bool alive()const{return connection_&&connection_->alive();}
  bool canRead()const{return connection_&&connection_->readable;}
@@ -237,6 +241,7 @@ public:
   if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
   worldClient_->subscribe(uintptr_t(this),worldDemand_);
   const bool display=worldframe::visualDemand(worldDemand_);
+  if(publicationOnly_&&!display)return false;
   if(display){
    if(!frame){
     frame=worldClient_->acquireDisplay(match,worldDemand_,&lastDisplayRead);
@@ -326,7 +331,7 @@ public:
  // Adjacent actor pages enter this epoch in one bounded RPM call. A failed
  // speculative span poisons no page: normal per-page/field fallback remains.
  void prefetch(const std::vector<uint32_t>&addresses,size_t span,readfallback::Location location=readfallback::Location::current()){
-  if(worldFrame_)return; // Producer already owns the physical read set.
+  if(worldFrame_||publicationOnly_)return; // Producer already owns the physical read set.
   if(!canRead()||!span||span>4096)return;auto&wanted=prefetchPages_;wanted.clear();
   const size_t count=std::min<size_t>(addresses.size(),65536);wanted.reserve(count*2);
   for(size_t index=0;index<count;++index){uint32_t p=addresses[index];if(p<0x10000||uint64_t(p)+span>0x80000000ull)continue;
@@ -353,6 +358,7 @@ public:
  }
  bool read(uint32_t address,void*out,size_t size,readfallback::Location location=readfallback::Location::current()){
   if(worldFrame_)return frameRead(address,out,size);
+  if(publicationOnly_)return false;
   if(!canRead()||!out||address<0x10000||!size||size>4*1024*1024||uint64_t(address)+size>0x80000000ull){
    ++errors;lastReadError=!valid()?ERROR_INVALID_HANDLE:!canRead()?ERROR_ACCESS_DENIED:ERROR_INVALID_PARAMETER;
    lastFailedAddress=address;lastFailedSize=size;lastBytesRead=0;lastRegionQueried=false;return false;
@@ -390,6 +396,7 @@ public:
  }
 private:
  bool readLiveClassified(uint32_t address,void*out,size_t size,RemoteReadSource source,readfallback::Cause cause,readfallback::Location location){
+  if(publicationOnly_)return false;
   if(!canRead()||!out||address<0x10000||!size||size>32*1024*1024||uint64_t(address)+size>0x80000000ull){
    ++errors;lastReadError=!valid()?ERROR_INVALID_HANDLE:!canRead()?ERROR_ACCESS_DENIED:ERROR_INVALID_PARAMETER;
    lastFailedAddress=address;lastFailedSize=size;lastBytesRead=0;lastRegionQueried=false;return false;
