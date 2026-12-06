@@ -162,5 +162,28 @@ int main(){
    [&](um::Type&t){f.resolve(t);},load,type,1000,icon));
   assert(icon.ready&&icon.argb[0]==0xfffc0000u);
  }
+ // A temporary archive/INI probe must not suppress an otherwise valid
+ // native fallback. Upgrade in the background, preserve the front on a
+ // failed refresh, and never admit a completion for a different world.
+ {
+  Fixture f;f.setup(type);current=&f;unitpanelcameo::Cache decoder;
+  unitpanelcameo::Icon visible,attempt;
+  assert(decoder.loadOne([&](uint32_t at,void*out,size_t n){return f.read(at,out,n);},
+   [&](um::Type&t){t.cameo[0]=0;},load,type,1000,attempt));
+  unitpanelcameo::finishAttempt(attempt,1010,true,true);
+  assert(attempt.ready&&attempt.provisional&&attempt.argb[0]==0xff00ff00u);
+  assert(unitpanelcameo::adoptAttempt(visible,attempt)&&visible.ready);
+  assert(!unitpanelcameo::needsAttempt(visible,6009)&&unitpanelcameo::needsAttempt(visible,6010));
+  unitpanelcameo::Icon failed;
+  unitpanelcameo::finishAttempt(failed,6020,true,true);
+  assert(!failed.ready&&!unitpanelcameo::needsAttempt(failed,6519)&&unitpanelcameo::needsAttempt(failed,6520));
+  assert(!unitpanelcameo::adoptAttempt(visible,failed)&&visible.ready&&visible.provisional);
+  assert(visible.argb[0]==0xff00ff00u);
+  unitpanelcameo::finishAttempt(attempt,6530,true,false);
+  assert(!unitpanelcameo::adoptAttempt(visible,attempt)&&visible.ready&&!visible.provisional);
+  assert(!unitpanelcameo::needsAttempt(visible,50000));
+  unitpanelcameo::finishAttempt(attempt,7000,false,true);
+  assert(!attempt.ready&&!attempt.provisional&&!unitpanelcameo::needsAttempt(attempt,7249)&&unitpanelcameo::needsAttempt(attempt,7250));
+ }
  std::printf("unit-panel MIX: file first, native fallback, palette, session and throttle PASS\n");
 }
