@@ -154,7 +154,12 @@ public:
    return loadLoose(*bytes)?ArchiveByteBank::Bytes(bytes):ArchiveByteBank::Bytes{};
   }
   const ArchiveByteBank::Key key{root,fingerprint,name(nm)};
-  if(fingerprint&&!pending_){
+  if(fingerprint&&pending_){
+   // Previously pinned bytes remain valid for the retained revision, but
+   // do not read new archive offsets until the current directory is verified.
+   return archiveBytes().get(key);
+  }
+  if(fingerprint){
    auto bytes=archiveBytes().load(key,[&](std::vector<uint8_t>&out){return source.load(nm,out,readFile,0)&&!looseStamp(nm).exists;});
    return looseStamp(nm).exists?ArchiveByteBank::Bytes{}:bytes;
   }
