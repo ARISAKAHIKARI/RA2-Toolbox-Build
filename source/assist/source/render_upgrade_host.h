@@ -94,7 +94,16 @@ static asyncwork::Recurring<Request,Observation> samplingWorker([](const Request
  if(!token||token->key.scenario!=before.scenario||token->key.house!=before.house)return {};
  auto bank=external::radar::sharedScene(sampleReader,r.pid,r.match,r.reveal,GetTickCount(),external::radar::SceneConsumer::Main,true,r.profile.particles,r.profile.lasers);
  if(!bank||!bank->sourceFrame||!bank->sourceFrame->key.sameWorld(token->key)||
-    bank->revealOptions!=r.profile.revealUnits||!bank->markerScanValid)return {};
+    bank->revealOptions!=r.profile.revealUnits||!bank->markerScanValid){
+  static DWORD diagnosticAt=0;const DWORD now=GetTickCount();
+  if(!diagnosticAt||DWORD(now-diagnosticAt)>=5000){
+   diagnosticAt=now;
+   const auto misses=sampleReader.drainDisplayMisses();
+   if(!misses.empty())critical(L"display-miss-detail consumer=main-scene format=address/bytes/count/status/requirement"+misses);
+   critical(L"main-scene-health bank="+std::to_wstring(bool(bank))+L" complete="+std::to_wstring(sampleReader.worldFrameComplete())+L" match="+std::to_wstring(r.match));
+  }
+  return {};
+ }
  if(last&&last->current==bank&&renderpresentation::sameProjection(last->view,before)){timings.add(1,0);return {};}
  pipelineperf::Scope capture(timings,2);
  auto out=std::make_shared<Observation>();out->request=r;out->view=before;out->frameSignalState=0;
