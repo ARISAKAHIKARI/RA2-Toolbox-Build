@@ -65,10 +65,13 @@ static bool checked=false,good=false,coreReached=false;
 static uint32_t signatureRetryAt=0;
 static unsigned published=0;
 static void publishSnapshot(uint32_t){++published;}
+// This fixture exercises the production admission branch, not QPC timing.
+#define FEATURE_MEASURE(stage,expression) (expression)
 static void activation(uint32_t now){
 #include STARTUP_GATE
  coreReached=true;
 }
+#undef FEATURE_MEASURE
 struct CommandResult {int result,count;};
 static CommandResult command(int c){int result=1,n=0;uint32_t house=0x10000;
  if(false){}
