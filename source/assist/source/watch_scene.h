@@ -54,13 +54,17 @@ public:
     (!source||bank->sourceFrame->key.sameWorld(source->key))&&
     external::radar::supportsEffects(*bank,profile_.particles,profile_.lasers)?bank:nullptr;
   };
-  external::radar::FrameScope worldScope(reader_,epoch);
+  // Cargo classification reads weapon/type metadata as well as passenger
+  // links. Request both groups in the sealed Scene token before scanning.
+  const uint32_t demand=worldframe::Visual|worldframe::HostVisualPassengers|
+   (danger&&!autoSuppressed?uint32_t(worldframe::HostVisualCombat):0u);
+  external::radar::FrameScope worldScope(reader_,epoch,{},demand);
   std::shared_ptr<const external::radar::Frame> bank;
   std::optional<external::radar::FrameScope<Reader>> recoveryScope;
   if(!worldScope){
    bank=recoverScene();
    if(!bank)return failed(Timings::FrameUnavailable);
-   recoveryScope.emplace(reader_,epoch,bank->sourceFrame);
+   recoveryScope.emplace(reader_,epoch,bank->sourceFrame,demand);
    if(!*recoveryScope)return failed(Timings::FrameUnavailable);
   }
   auto proof=[&](uint32_t p,void*out,size_t n){return external::radar::completeFrame(reader_)&&fresh(p,out,n);};
@@ -80,7 +84,7 @@ public:
    if(!bank)bank=recoverScene();
   }
   if(!bank)return failed(Timings::SceneUnavailable);
-  external::radar::FrameScope sceneScope(reader_,epoch,bank->sourceFrame);
+  external::radar::FrameScope sceneScope(reader_,epoch,bank->sourceFrame,demand);
   if(!sceneScope)return failed(Timings::FrameUnavailable);
   if(!recent(*bank))return failed(Timings::SceneStale);
   sharedSource=true;
