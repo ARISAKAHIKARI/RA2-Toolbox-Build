@@ -380,6 +380,18 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     }
    }
    wait=cadence.next(now);
+   if constexpr(!TacticalOnly){
+    // Limit expensive Scene acquisition rather than the presentation clock.
+    // Soft 384 MiB/s acquisition target and 60% producer duty target; the
+    // independent viewport, tactical model and native command lanes retain
+    // their original cadence. Fresh data is never replaced with stale fields.
+    if(health.readBytes){
+     const uint32_t bytesPeriod=uint32_t((uint64_t(health.readBytes)*1000+402653183)/402653184);
+     const uint32_t work=uint32_t(GetTickCount()-now);
+     const uint32_t period=std::clamp(std::max(bytesPeriod,(work*5+2)/3),16u,66u);
+     wait=std::max(wait,DWORD(period>work?period-work:1));
+    }
+   }
   }
  }
  void reap(){
