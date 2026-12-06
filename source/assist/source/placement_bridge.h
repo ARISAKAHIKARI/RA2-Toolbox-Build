@@ -490,7 +490,13 @@ static bool redrawRevealTest(){
  const uint32_t tactical=get<uint32_t>(0x887324);
  struct Area {int x,y,w,h;};Area area{};
  if(tactical<0x10000||!riskRenderContextReady()||!debugentries::pattern(debugentries::Kind::Call,0x6D2790,signature,sizeof signature,read)||!read(0x886FA0,&area,sizeof area)||area.w<=0||area.h<=0||area.w>16384||area.h>16384)return false;
- call<void>(0x6D2790,tactical,area,false);return true;
+ // Dirty rectangles alone may reuse the old composed terrain/shroud surface.
+ // Use the same verified full redraw entry as the native refresh feature.
+ static const uint8_t fullRedraw[]={0xA1,0x24,0x73,0x88,0x00,0x85,0xC0,0x74,0x07,0xC6,0x80,0x7D,0x0D,0x00,0x00,0x01,0x8B,0x44,0x24,0x04,0x85,0xC0,0x74,0x13,0x83,0x79,0x0C,0x02,0x74,0x03,0x89,0x41,0x0C,0xB9,0xE8,0xF7,0x87,0x00,0xE8,0xA5,0x47,0x08,0x00,0xC2,0x04,0x00};
+ if(!debugentries::pattern(debugentries::Kind::Call,0x4F42F0,fullRedraw,sizeof fullRedraw,read))return false;
+ call<void>(0x6D2790,tactical,area,false);
+ call<void>(0x4F42F0,0x87F7E8,2);
+ return true;
 }
 static bool directMapRevealReady(){
  if(revealSignature())return true;
