@@ -16,6 +16,7 @@
 #include "read_page_budget.h"
 #include "read_fallback_diagnostics.h"
 #include "../../shared/source/world_frame_transport.h"
+#include "../../shared/source/world_frame_artwork_win.h"
 namespace external {
 // Read-only handle. No allocation, injection, protection or write API for the game.
 enum class RemoteReadSource : unsigned { VisualCapture, PageFill, Prefetch, Fresh, ExplicitLive, Count };
@@ -75,6 +76,7 @@ struct ReaderDiagnostics {
 // A session belongs to one sampling task/thread. Parallel tasks use separate
 // sessions; only the immutable connection is shared, never cache/diagnostics.
 class ProcessReader : public ReaderDiagnostics {
+ worldframe::artwork::Reader artworkReader_;
  std::shared_ptr<const ProcessConnection> connection_;
  std::shared_ptr<worldframe::Client> worldClient_;worldframe::Token worldFrame_;
  // Borrow only from the currently pinned immutable publication. A full page
@@ -303,6 +305,13 @@ public:
   const bool ok=work();return ok&&worldComplete_;
  }
  void markWorldIncomplete(){worldComplete_=false;}
+ // Raw art is optional to a world observation. Its absence never triggers
+ // a read of the game process or marks the dynamic world as incomplete.
+ bool readPublishedResource(uint32_t address,void*out,size_t size){
+  if(!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key))return false;
+  if(worldFrame_->read(address,out,size))return true;
+  return artworkReader_.read(worldFrame_->key,address,out,size);
+ }
  bool worldFrameComplete()const{return worldFrame_&&worldComplete_;}
  uint32_t worldFrameSerial()const{return worldFrame_?worldFrame_->key.serial:0;}
  int worldLogicFrame()const{return worldFrame_?worldFrame_->key.frame:-1;}
