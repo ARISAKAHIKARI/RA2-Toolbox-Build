@@ -2,6 +2,7 @@
 #include "world_frame.h"
 #include <windows.h>
 #include <cwchar>
+#include <string>
 #include <map>
 #include <memory>
 #include <vector>
@@ -52,11 +53,13 @@ public:
  }
 };
 class Reader:public Mapping {
+ Key tried_{};uint32_t retryAt_=0;
 public:
  bool read(const Key&key,uint32_t p,void*out,size_t n){
   if(!out||!range(p,n)||!key.pid||!key.match)return false;
   if(!head_||!key_.sameWorld(key)){
-   close();const auto name=mappingName(key);
+   const auto now=GetTickCount();if(tried_.sameWorld(key)&&int32_t(now-retryAt_)<0)return false;
+   tried_=key;retryAt_=now+50;close();const auto name=mappingName(key);
    handle_=OpenFileMappingW(FILE_MAP_READ,FALSE,name.c_str());
    if(!handle_)return false;
    head_=static_cast<Header*>(MapViewOfFile(handle_,FILE_MAP_READ,0,0,sizeof(Header)+Capacity));
