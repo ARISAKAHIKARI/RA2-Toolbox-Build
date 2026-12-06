@@ -34,6 +34,9 @@ namespace external { namespace cameraassets {
 // observation windows and real-scene minimap without sharing mutable readers.
 template<class Reader>class Context {
  Reader&reader_;uint32_t process_=0,match_=0;
+ uint32_t rawRevision_=0;
+ template<class R>static auto rawRevision(R&r,int)->decltype(r.publishedResourceRevision()){return r.publishedResourceRevision();}
+ template<class R>static uint32_t rawRevision(R&,long){return 0;}
  uint64_t presentationRevision_=0;uint32_t presentationTheater_=0;bool presentationRevisionKnown_=false;
  bool lastPaletteLive_=false,terrainPaletteLive_=false,presentation_=false,presentationVplFresh_=false;
  bool colorPrecision_=false,gpuPresentation_=false,voxelRelight_=true,spriteRelight_=true;
@@ -77,7 +80,7 @@ public:
   bool imagePath(wchar_t*out,DWORD*n)const{return reader->imagePath(out,n);}
   template<class R>static auto generationOf(R&r,int)->decltype(uint64_t(r.generation())){return uint64_t(r.generation());}
   template<class R>static uint64_t generationOf(R&,long){return 0;}
-  uint64_t generation()const{return generationOf(*reader,0);}
+  uint64_t generation()const{return generationOf(*reader,0)^(uint64_t(Context::rawRevision(*reader,0))*0xD6E8FEB86659FD93ull);}
  };
  Read read;
  ResourceRead resourceRead;
@@ -107,8 +110,9 @@ public:
  // any live resource lookup; shared bounded installation caches stay shared.
  void retire(){clearWorldCaches();process_=match_=0;files.clear();}
  void identity(uint32_t process,uint32_t match,bool lighting=true){
-  if(process_!=process||match_!=match)clearWorldCaches();
-  process_=process;match_=match;
+  const uint32_t raw=rawRevision(reader_,0);
+  if(process_!=process||match_!=match||rawRevision_!=raw){clearWorldCaches();files.clear();artINI.clear();rulesINI.clear();iniReady=false;buildingMask.reset();maskRevision=~uint64_t(0);}
+  process_=process;match_=match;rawRevision_=raw;
   if(lighting)update();else updateFiles();
  }
 
@@ -120,7 +124,7 @@ void update(){updateFiles();vpl();}
 // complete front after this checked snapshot; legacy cache users retain the
 // last key on a transient read failure. identity() retires it across worlds.
 bool revisionChecked(uint64_t&out){uint32_t theater=0;if(!read(0x822CF8,&theater,sizeof theater)||theater>=6)return false;
- out=files.revision()^(uint64_t(theater+1)*0x9e3779b97f4a7c15ull)^
+ out=files.revision()^(uint64_t(rawRevision_)*0xD6E8FEB86659FD93ull)^(uint64_t(theater+1)*0x9e3779b97f4a7c15ull)^
     (paletteRange_==pixelupgrade::PaletteRange::FullRGB?0x45e391acbbdb1891ull:0)^(detail_?0x312df964ba273d19ull:0)^(detail_?uint64_t(presentationRasterScale())*0xf7e71b69894eb76bull:0)^(colorPrecision_?0x5a730c99b194d6e3ull:0);
  presentationRevision_=out;presentationTheater_=theater;presentationRevisionKnown_=true;return true;}
 uint64_t revision(){uint64_t value=0;return revisionChecked(value)?value:presentationRevision_;}
@@ -347,7 +351,7 @@ bool resourceSprite(uint32_t type,uint32_t pointer,const std::array<uint32_t,256
  if(namedOnly)return false;std::string filename;if(!shapeBytes(type,pointer,bytes,filename,overlay))return false;return assets::shp(bytes.view(),frame,pal,out);
 }
 bool tile(uint32_t type,unsigned sub,const std::array<uint32_t,256>&pal,external::voxel::Image&out){
- const uint32_t resource=word(type+0xA4);const SharedTileKey key{process_,match_,type,resource,sub,files.revision(),pal};
+ const uint32_t resource=word(type+0xA4);const SharedTileKey key{process_,match_,type,resource,sub,files.revision()^(uint64_t(rawRevision_)*0xD6E8FEB86659FD93ull),pal};
  if(process_){auto cached=sharedTiles_.get(key);
   if(cached){out=*cached;return true;}
  }
