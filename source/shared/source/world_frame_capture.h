@@ -541,6 +541,26 @@ public:
    }block(0x89EA40,12*9*sizeof(float));
   }
   if(visuals){
+   // Scene consumers read these globals and native rendering lookup tables
+   // from the sealed observation, including when no effect is currently drawn.
+   // Do not leave them implicit in unrelated actor/vector page coverage.
+   if(displayGraphSource(frame_.key)||frame_.controlSource){
+    struct Span {uint32_t address;size_t bytes;};
+    static constexpr Span sceneGlobals[]={
+     {0xA9FA98,0x1C}, // sceneextras::Chrono, includes phase at A9FAB0
+     {0xB73550,4},    // frozen-building observation
+     {0x89C41C,0x60}, // beacon/radar frame counts and SHP references
+     {0x8A0DD0,24},   // native packed colour format
+     {0xA8EB78,4},    // effect detail
+     {0x859094,4097u*4},{0x8610B4,4097u*4},
+     {0x84F084,10241u*4},{0x8650BC,16384u*4},
+     {0xB725CC,1},{0xB4669C,180000},{0xB45E68,2004},{0xB46648,52}
+    };
+    for(const auto&span:sceneGlobals){
+     block(span.address,span.bytes);
+     if(!frame_.prefetch(live_,span.address,span.bytes))return false;
+    }
+   }
    for(uint32_t table:{0xA8E988u,0xA8E9A8u,0xA83DC8u,0xA80208u,0x8B4190u,0xABC878u,0xB04A60u,0xA8EC38u,0xAC1678u,0x88A0F0u,0xABCB78u,0x887388u,0x8B3D10u,0xB04DA8u,0x8A0E88u}){
     if(!vector(table,65536,list))continue;
     for(uint32_t p:list){if(!working())return false;block(p,0x400);
