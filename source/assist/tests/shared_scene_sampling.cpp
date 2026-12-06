@@ -2,6 +2,8 @@
 #undef NDEBUG
 #endif
 #include "../../external_reader/source/shared_scene.h"
+#include "../../shared/source/world_frame_display_capture.h"
+#include <set>
 #include "../source/watch_current_anchor.h"
 #include <cassert>
 #include <cstdio>
@@ -39,12 +41,13 @@ worldframe::Token token(uint32_t serial,int frame,uint32_t tick,uint32_t omitted
 }
 struct Reader {
  worldframe::Token current,latest;bool complete=true;size_t reads=0,liveReads=0;uint32_t demand=worldframe::Base;
+ std::set<std::pair<uint32_t,size_t>> missing;
  explicit Reader(worldframe::Token sample):current(sample),latest(std::move(sample)){}
  bool read(uint32_t p,void*out,size_t n){++reads;if(!worldframe::range(p,n))return false;
-  const bool ok=current&&current->read(p,out,n);if(!ok)complete=false;return ok;
+  const bool ok=current&&current->read(p,out,n);if(!ok){complete=false;missing.emplace(p,n);}return ok;
  }
  bool readOptional(uint32_t p,void*out,size_t n){++reads;if(!worldframe::range(p,n))return false;
-  const bool ok=current&&current->read(p,out,n);if(!ok&&(!current||!current->observed(p,n)))complete=false;return ok;
+  const bool ok=current&&current->read(p,out,n);if(!ok&&(!current||!current->observed(p,n))){complete=false;missing.emplace(p,n);}return ok;
  }
  bool readFresh(uint32_t p,void*out,size_t n){return read(p,out,n);}
  bool readLive(uint32_t,void*,size_t){++liveReads;return false;}
@@ -62,7 +65,27 @@ auto acquire(radar::SharedSceneProvider<Reader>&provider,Reader&r,radar::SceneCo
 }
 }
 int main(){
- using namespace external;setup();auto first=token(1,10,100);
+ using namespace external;
+ // Drive the actual consumer with the exact sparse producer graph, never
+ // the artificial all-address snapshot used by the remaining unit tests.
+ setup();put(0xA8B230,0x700000u);put(0xA8ED84,10);
+ worldframe::Key boundary;boundary.pid=1;boundary.owner=2;boundary.match=3;
+ boundary.frame=10;boundary.tick=100;boundary.scenario=0x700000;boundary.cells=Cells;
+ boundary.house=House;boundary.cellCount=512*512;boundary.session=0;
+ auto producer=std::make_unique<worldframe::DisplayCapture>();
+ auto raw=[](uint32_t at,void*out,size_t n){if(uint64_t(at)+n>memory.size())return false;std::memcpy(out,memory.data()+at,n);return true;};
+ const auto*captured=producer->capture(boundary,worldframe::Visual|worldframe::Passengers,raw,[]{return 100u;},[]{return true;});
+ assert(captured);
+ auto sparse=std::make_shared<worldframe::Snapshot>();
+ assert(sparse->import(captured->key,captured->counters,captured->pages.data(),captured->pages.size()));
+ producer.reset();
+ radar::SceneBank contractBank;radar::SharedSceneProvider<Reader>contractProvider(contractBank);Reader contract(sparse);
+ auto observed=acquire(contractProvider,contract,radar::SceneConsumer::Watch,100,true,true);
+ for(const auto&m:contract.missing)std::fprintf(stderr,"Scene producer contract missing %08X/%zu\n",m.first,m.second);
+ assert(observed&&contract.complete&&contract.liveReads==0&&observed->markerScanValid&&observed->markers.size()==1);
+ assert(observed->terrain&&observed->terrain->art[Edge].cell==Cell&&observed->posesPrepared);
+ std::puts("PASS sparse Runtime graph -> shared Scene consumer (no Host fill)");
+ setup();auto first=token(1,10,100);
  radar::SceneBank bank;radar::SharedSceneProvider<Reader>provider(bank);
  std::array<Reader,3>readers{{Reader(first),Reader(first),Reader(first)}};
  std::array<std::shared_ptr<const radar::Frame>,3>frames;
