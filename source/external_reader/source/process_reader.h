@@ -10,6 +10,8 @@
 #include <vector>
 #include <algorithm>
 #include <new>
+#include <string>
+#include <cwchar>
 #include "process_connection.h"
 #include "read_page_budget.h"
 #include "read_fallback_diagnostics.h"
@@ -43,6 +45,26 @@ struct ReaderDiagnostics {
  uint32_t reads=0,errors=0,pageHits=0,pageMisses=0,pageFallbacks=0,prefetchedPages=0,prefetchMisses=0,pageEvictions=0,pageCurrentEvictions=0,pageBudgetDenials=0,pageAllocationFailures=0,emergencyPageReads=0,pagePressureRetired=0;
  // Read-only diagnostics: do not change access rights or game memory.
  uint32_t worldMissingReads=0,worldUnreadableReads=0,worldInvalidReads=0,worldFirstMissingAddress=0,worldLastMissingAddress=0;
+ // Fixed-size window histogram: diagnostic only, never requests more pages.
+ struct DisplayMiss {uint32_t address=0;size_t bytes=0;uint32_t count=0;bool observed=false,optional=false;};
+ std::array<DisplayMiss,128> displayMissDetail{};
+ uint32_t displayMissOverflow=0;
+ void recordDisplayMiss(uint32_t address,size_t bytes,bool observed,bool optional){
+  for(auto&entry:displayMissDetail){
+   if(!entry.count){entry={address,bytes,1,observed,optional};return;}
+   if(entry.address==address&&entry.bytes==bytes&&entry.observed==observed&&entry.optional==optional){++entry.count;return;}
+  }
+  ++displayMissOverflow;
+ }
+ std::wstring drainDisplayMisses(){
+  std::wstring out;
+  for(auto&entry:displayMissDetail){if(!entry.count)break;
+   wchar_t part[96];swprintf(part,96,L" %08X/%llu/%u/%ls/%ls",entry.address,(unsigned long long)entry.bytes,entry.count,entry.observed?L"unreadable":L"missing",entry.optional?L"optional":L"required");
+   out+=part;entry={};
+  }
+  if(displayMissOverflow)out+=L" overflow="+std::to_wstring(displayMissOverflow);
+  displayMissOverflow=0;return out;
+ }
  DWORD lastOpenError=0,lastReadError=0,lastRegionQueryError=0;
  uint32_t lastFailedAddress=0;
  size_t lastFailedSize=0;
@@ -82,7 +104,9 @@ class ProcessReader : public ReaderDiagnostics {
    for(uint32_t page=base;uint64_t(page)<uint64_t(address)+size;page+=4096)requestWorldPage(page);
   }
   if(worldFrame_->read(address,out,size)){++pageHits;++totalSealedHits;return true;}
-  ++errors;const bool observed=worldFrame_->observed(address,size);if(!optional||!observed){worldComplete_=false;if(observed)++worldUnreadableReads;else ++worldMissingReads;
+  ++errors;const bool observed=worldFrame_->observed(address,size);
+  if(worldframe::displayGraphSource(worldFrame_->key))recordDisplayMiss(address,size,observed,optional);
+  if(!optional||!observed){worldComplete_=false;if(observed)++worldUnreadableReads;else ++worldMissingReads;
    if(!worldFirstMissingAddress)worldFirstMissingAddress=address;worldLastMissingAddress=address;
    // Display misses are diagnostics, never a request for the next snapshot.
    if(worldframe::displayGraphSource(worldFrame_->key))return false;
