@@ -1938,8 +1938,8 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
   const bool watch=(enabled&&extra.watchEnabled)||extra.watchSecondary;
   const bool radar=(enabled&&minimapEnabled)||minimapSecondary;
   uint32_t sceneDemand=0;
-  if(watch||radar||(enabled&&renderUpgradeEnabled))sceneDemand|=worldframe::Visual|worldframe::HostVisualPassengers;
-  if(watch&&extra.watchDanger)sceneDemand|=worldframe::HostVisualCombat;
+  if(watch||radar||(enabled&&(renderUpgradeEnabled||external::presentation::settings().get().profile.revealUnits!=0)))sceneDemand|=worldframe::Visual|worldframe::HostVisualPassengers;
+  if(watch)sceneDemand|=worldframe::HostVisualCombat;
   if(enabled&&extra.formationEnabled&&formationDisplayRequested())sceneDemand|=worldframe::Resources;
   if(sceneDemand)externalReader.subscribeDisplay(sceneDemand);
  }
@@ -2469,15 +2469,28 @@ static DWORD requestedAt=0;
 static void hide(){
  if(submission.invalidate()){worker.invalidate();requested={};requestedToken=0;requestedAt=0;overlaycompositor::host().hide(Layer);}
 }
-static bool update(){
+static bool update(const worldframe::ViewportFrame*viewport=nullptr){
  const auto desired=renderupgrade::informationContext;
- const auto&view=renderupgrade::viewLease.view();
- if(!formationhost::visible()||!desired.token||desired.match!=commandMatch()||!view.valid()||
-    !nativeviewhost::stable(shared,view.transform)){hide();return false;}
+ const auto&retainedView=renderupgrade::viewLease.view();
+ // A valid current viewport can drive geometry placeholders even while the
+ // scene renderer is waiting for its own resource/radar preparation.
+ const auto&view=viewport&&viewport->display.visible()&&viewport->world.match==desired.match&&
+  viewport->world.pid==pid&&viewport->view.valid()&&viewport->view.cameraX==desired.cameraX&&
+  viewport->view.cameraY==desired.cameraY?viewport->view:retainedView;
+ if(!formationhost::visible()){hide();return false;}
+ const auto reject=[&](const wchar_t*reason){
+  static DWORD last=0;const DWORD now=GetTickCount();if(!last||DWORD(now-last)>=1000){
+   last=now;critical(L"formation-render-gate reason="+std::wstring(reason)+L" match="+std::to_wstring(commandMatch())+
+    L" desiredMatch="+std::to_wstring(desired.match)+L" contextToken="+std::to_wstring(desired.token)+
+    L" units="+std::to_wstring(formationhost::geometry?formationhost::geometry->count:0));
+  }hide();return false;
+ };
+ if(!desired.token||desired.match!=commandMatch())return reject(L"compositor-context");
+ if(!view.valid()||!nativeviewhost::stable(shared,view.transform))return reject(L"viewport");
  const auto committed=overlaycompositor::host().capture(uintptr_t(game),pid);
- if(committed.token!=desired.token){hide();return false;}
+ if(committed.token!=desired.token)return reject(L"context-not-committed");
  const auto context=renderUpgradeEnabled?committed:desired;
- viewport::Scale scale;if(!scale.set(view.screenW,view.screenH,context.width,context.height)){hide();return false;}
+ viewport::Scale scale;if(!scale.set(view.screenW,view.screenH,context.width,context.height))return reject(L"raster-size");
  auto drawing=formationhost::drawing(view.transform,context.cameraX,context.cameraY,view.screenW,view.screenH);
  const auto frame=worker.get();
  bool presented=false;
@@ -2501,7 +2514,7 @@ static bool update(){
   const int y0=std::clamp(int(std::floor(y*scale.y)),0,context.height),y1=std::clamp(int(std::ceil((y+h)*scale.y)),0,context.height);
   if(x1>x0&&y1>y0){left=std::min(left,x0);top=std::min(top,y0);right=std::max(right,x1);bottom=std::max(bottom,y1);}
  });
- if(right<=left||bottom<=top){hide();return false;}
+ if(right<=left||bottom<=top)return reject(L"empty-clipped-bounds");
  auto draw=[drawing,scale,left,top](Graphics&g){
   g.SetSmoothingMode(SmoothingModeAntiAlias);g.ScaleTransform(scale.x,scale.y);
   g.TranslateTransform(-float(left)/scale.x,-float(top)/scale.y);formationhost::draw(g,drawing);
@@ -2572,7 +2585,7 @@ static void paint(){
  {pipelineperf::Scope handoff(timings,2);readtrace::Scope probe(externalReader.readFallback,readtrace::Site::RenderHandoff);
   renderupgrade::update(origin,r,displayState,paintView);}
  // The input publication and live viewport are sufficient for the preview.
- const bool independentFormation=[&]{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::FormationDisplay);return formationoverlay::update();}();
+ const bool independentFormation=[&]{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::FormationDisplay);return formationoverlay::update(viewportReady?&viewport:nullptr);}();
  // The map and watch windows consume their own immutable scene and viewport.
  // Never make their scheduling conditional on Tactical's projection revision.
  const bool battlefield=displayState.visible();
