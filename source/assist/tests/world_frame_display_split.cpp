@@ -132,8 +132,21 @@ static void sceneGlobalCoverage(){
  mem.put(0xA9FAB0,2);
  mem.put(0x859094,0.5f);
  mem.put(0x8650BC+16383*4,uint32_t(1234));
+ // Exact addresses reported by the subsequent real-game failure.
+ mem.put(0x7EAF1C,7);mem.put(0x7EAF5C,3);
+ std::array<uint8_t,5> jump{{0xE9,0,0,0,0}};
+ constexpr uint32_t cloakTarget=0x720100;
+ int32_t delta=int32_t(cloakTarget-0x45455B-5);std::memcpy(jump.data()+1,&delta,4);
+ mem.put(0x45455B,jump);
+ mem.put(cloakTarget,uint32_t(0x3D4C158B));
+ constexpr uint32_t sequence=0x740100,infantryType=0x760100,loco=0x780100;
+ mem.put(InactiveInfantry+0x6C0,infantryType);mem.put(infantryType+0xE3C,sequence);
+ mem.put(sequence+41*36+8,9);
+ mem.put(ActorA+0x674,loco);mem.put(loco+0x18,3);
+ mem.put(0x8871E0,uint32_t(0x790100));mem.put(0x790100+0x1700,0.5);
+ mem.put(House+0x16054,4);
  worldframe::DisplayCapture producer;
- const auto capture=[&]{return producer.capture(k,worldframe::Base|worldframe::Visual,Read{&mem},[]{return 104u;},[]{return true;});};
+ const auto capture=[&]{return producer.capture(k,worldframe::Base|worldframe::Visual|worldframe::Passengers,Read{&mem},[]{return 104u;},[]{return true;});};
  const auto* frame=capture();assert(frame&&frame->sealed());
  int phase=0;float first=0;uint32_t last=0;
  assert(frame->read(0xA9FAB0,&phase,4)&&phase==2);
@@ -142,6 +155,13 @@ static void sceneGlobalCoverage(){
  assert(frame->observed(0x859094,4097*4)&&frame->observed(0x8610B4,4097*4));
  assert(frame->observed(0x84F084,10241*4)&&frame->observed(0x8650BC,16384*4));
  assert(frame->observed(0xB4669C,180000)&&frame->observed(0xB45E68,2004));
+ assert(frame->observed(0x45455B,5)&&frame->observed(cloakTarget,12));
+ assert(frame->observed(0x7EAEFC,32*4)&&frame->read(0x7EAF1C,&phase,4)&&phase==7);
+ assert(frame->read(0x7EAF5C,&phase,4)&&phase==3);
+ assert(frame->observed(sequence,42*36));
+ assert(frame->observed(loco,0x30)&&frame->observed(0x790100+0x1700,16));
+ assert(frame->read(House+0x16054,&phase,4)&&phase==4);
+
  // A missing required range must not be advertised as a complete Scene.
  mem.denied.push_back({0x859094,4});
  assert(!capture()&&producer.status==worldframe::DisplayCapture::Status::Incomplete);
