@@ -6,7 +6,9 @@
 #include <vector>
 
 namespace worldframe { namespace artwork {
-enum Kind:uint32_t {Shape,Tile,Voxel,Name};
+enum Kind:uint32_t {Shape,Tile,Voxel,Name,Raw,WideName,Font,Strings,IniRoot,IniSection,IniEntries,ArchiveNode,VoxelRaw,KindCount};
+inline constexpr const wchar_t* kindNames[]={L"shp",L"tmp",L"vxl-hva",L"name",L"raw",L"wide-name",L"font",L"csf",L"ini-root",L"ini-section",L"ini-entries",L"mix-index",L"vxl"};
+static_assert(sizeof(kindNames)/sizeof(*kindNames)==KindCount);
 struct Root {
  Kind kind;uint32_t address,second=0;
  bool operator<(const Root&o)const{return std::tie(kind,address,second)<std::tie(o.kind,o.address,o.second);}
@@ -16,12 +18,17 @@ inline uint32_t word(const uint8_t*p){uint32_t v=0;std::memcpy(&v,p,4);return v;
 constexpr size_t MaxArt=8u*1024u*1024u;
 // Capture only the actual resource's validated byte extent. In particular,
 // never copy arbitrary neighboring heap pages into the long-lived bank.
-template<class Read,class Bank>bool captureName(Read read,Bank&bank,uint32_t p){
- if(bank.contains(p,1))return true;
- for(size_t n=1;n<=128;++n){
-  uint8_t c=0;if(!read(p+uint32_t(n-1),&c,1))return false;
-  if(!c)return bank.capture(read,p,n);
- }return false;
+template<class Read,class Bank>bool captureName(Read read,Bank&bank,uint32_t p,size_t limit=128,unsigned width=1){
+ if(!limit||limit>8192||(width!=1&&width!=2)||!range(p,width))return false;
+ // Read bounded blocks, but publish exactly through the terminator.
+ for(size_t off=0;off<limit;){
+  uint8_t raw[64]{};size_t n=std::min({size_t(64),limit-off,size_t(4096-((p+off)&4095))});
+  n-=n%width;if(!n)n=width;
+  if(!range(p+uint32_t(off),n)||!read(p+uint32_t(off),raw,n)){n=width;if(!read(p+uint32_t(off),raw,n))return false;}
+  for(size_t i=0;i<n;i+=width)if(!raw[i]&&(width==1||!raw[i+1]))return bank.capture(read,p,off+i+width);
+  off+=n;
+ }
+ return false;
 }
 template<class Read,class Bank>bool captureShape(Read read,Bank&bank,uint32_t p){
  uint8_t h[8]{};if(!range(p,16)||!read(p,h,sizeof h))return false;
@@ -31,7 +38,6 @@ template<class Read,class Bank>bool captureShape(Read read,Bank&bank,uint32_t p)
  const unsigned count=half(h+6);
  if(half(h)||!half(h+2)||half(h+2)>2048||!half(h+4)||half(h+4)>2048||!count||count>8192)return false;
  const size_t directory=8+size_t(count)*24;
- if(bank.contains(p,directory))return true;
  std::vector<uint8_t> headers(directory);if(!read(p,headers.data(),headers.size()))return false;
  if(std::memcmp(h,headers.data(),8))return false;
  // SHP offsets refer to one contiguous allocation. Determine each stored
@@ -64,7 +70,8 @@ template<class Read,class Bank>bool captureTile(Read read,Bank&bank,uint32_t p,u
  uint32_t frame=0;if(!read(p+16+(sub%(h[0]*h[1]))*4,&frame,4))return false;
  if(!frame)return true;
  uint8_t header[52]{};if(!read(frame,header,sizeof header))return false;
- const auto flags=word(header+36);size_t end=52+900*((flags&2)?2:1);
+ const auto flags=word(header+36);if((flags&2)&&word(header+12)!=952)return false;
+ size_t end=52+900*((flags&2)?2:1);
  if(flags&1){
   const auto w=word(header+28),h=word(header+32),offset=word(header+8),z=word(header+16);
   if(!w||!h||w>512||h>512||offset<end||offset>MaxArt||size_t(w)*h>MaxArt-offset)return false;
@@ -82,31 +89,125 @@ template<class Read,class Bank>bool captureVoxel(Read read,Bank&bank,uint32_t p,
   bank.capture(read,lib[5],size_t(lib[2])*164)&&bank.capture(read,lib[6],lib[3])&&
   bank.capture(read,motion[3],size_t(motion[1])*motion[2]*48);
 }
+// These are the raw native layouts used by the Host's archive, font, CSF
+// and LiveINI readers. Child jobs are discovered by Runtime, never by Host
+// misses. Separate jobs bound the work and collect failures independently.
+template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const Root&r,Add add){
+ const auto cap=[&](uint32_t p,size_t n){return n&&n<=MaxArt&&range(p,n)&&bank.capture(read,p,n);};
+ const auto get=[&](uint32_t p,uint32_t&v){return range(p,4)&&read(p,&v,4);};
+ switch(r.kind){
+ case Raw:return cap(r.address,r.second);
+ case WideName:return captureName(read,bank,r.address,r.second?r.second:8192,2);
+ case Font:{
+  uint32_t f=0;uint32_t d[9]{};
+  if(!get(r.address+4,f)||!range(f,36)||!read(f,d,36)||
+     !d[0]||d[0]>256||!d[1]||d[1]>32||!d[2]||d[2]>128||!d[4]||d[4]>65536||
+     d[5]<1+d[1]*d[2]||d[5]>8192||uint64_t(d[4])*d[5]>MaxArt)return false;
+  add({Raw,d[6],65536*2});add({Raw,d[7],d[4]*d[5]});
+  return cap(r.address,0x24)&&cap(f,36);
+ }
+ case Strings:{
+  uint32_t h[4]{};if(!read(r.address,h,sizeof h)||!h[0]||h[0]>131072||!h[1]||h[1]>262144||
+    !range(h[2],size_t(h[0])*40)||!range(h[3],size_t(h[1])*4))return false;
+  bool ok=cap(r.address,sizeof h);
+  add({Raw,h[2],h[0]*40});add({Raw,h[3],h[1]*4});
+  // The local UI looks up these labels; dynamic message/timer text lives in
+  // the world snapshot and is deliberately not retained by address.
+  std::vector<uint8_t> labels(size_t(h[0])*40);
+  if(!read(h[2],labels.data(),labels.size()))return false;
+  for(uint32_t j=0;j<h[0];++j){
+   const auto*p=labels.data()+size_t(j)*40;char key[33]{};
+   for(unsigned k=0;k<32&&p[k];++k)key[k]=char(p[k]>='a'&&p[k]<='z'?p[k]-32:p[k]);
+   if(std::strcmp(key,"TXT_PRI")&&std::strcmp(key,"TXT_PRIMARY")&&std::strcmp(key,"TXT_POWER_DRAIN2")&&std::strcmp(key,"MSG:BLACKOUTTIMER"))continue;
+   const uint32_t index=word(p+36);uint32_t value=0;
+   if(index<h[1]&&get(h[3]+index*4,value))add({WideName,value,8192});else ok=false;
+  }
+  return ok;
+ }
+ case ArchiveNode:{
+  uint32_t d[9]{};if(!read(r.address,d,sizeof d))return false;
+  if(!d[1])return cap(r.address,sizeof d);
+  add({ArchiveNode,d[1],0});add({Name,d[3],1024});
+  if(d[5]&&d[5]<=65535)add({Raw,d[8],d[5]*12});
+  return cap(r.address,sizeof d);
+ }
+ case IniRoot:
+ case IniSection:{
+  const bool root=r.kind==IniRoot;uint32_t h[3]{},name=0,vt=0;
+  if(root&&(!get(r.address,vt)||vt!=0x7E1AF4))return false;
+  const auto at=r.address+(root?0x28u:0x2Cu);
+  if(!read(at,h,sizeof h)||h[1]>16384||h[2]<h[1]||h[2]>65536||(!root&&!get(r.address+0xC,name)))return false;
+  if(!root)add({Name,name,128});
+  bool ok=cap(r.address,root?0x34:0x38);
+  if(!h[1])return ok;
+  if(!range(h[0],size_t(h[1])*8))return false;
+  std::vector<uint32_t> table(size_t(h[1])*2);if(!read(h[0],table.data(),table.size()*4))return false;
+  add({Raw,h[0],h[1]*8});
+  if(root){for(size_t i=1;i<table.size();i+=2)add({IniSection,table[i],0});}
+  else for(uint32_t first=0;first<h[1];first+=16)add({IniEntries,h[0]+first*8,std::min(16u,h[1]-first)});
+  return ok;
+ }
+ case IniEntries:{
+  if(!r.second||r.second>16)return false;
+  std::array<uint32_t,32> table{};if(!read(r.address,table.data(),size_t(r.second)*8))return false;
+  bool ok=true;
+  for(unsigned i=0;i<r.second;++i){
+   const auto p=table[i*2+1];uint32_t kv[2]{};
+   if(!range(p,0x14)||!read(p+0xC,kv,8)){ok=false;continue;}
+   ok=cap(p+0xC,8)&&ok;
+   add({Name,kv[0],128});add({Name,kv[1],4096});
+  }
+  return ok;
+ }
+ case VoxelRaw:{
+  uint32_t d[7]{};if(!read(r.address,d,sizeof d)||uint8_t(d[0])||!d[1]||d[1]>32||d[2]!=d[1]||!d[3]||d[3]>MaxArt)return false;
+  add({Raw,d[5],d[2]*164});add({Raw,d[6],d[3]});return cap(r.address,sizeof d);
+ }
+ default:return false;
+ }
+}
+enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull};
+struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
  Key world_{};std::set<Root> known_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::deque<Job> queue_;
-public:
- void reset(){world_={};known_.clear();queue_.clear();}
- void collect(const Key&key,const std::vector<Root>&roots){
-  if(!world_.sameWorld(key)){world_=key;known_.clear();queue_.clear();}
-  for(const auto&r:roots)if(r.address>=0x10000&&known_.size()<16384&&known_.insert(r).second)queue_.push_back({r,0,0});
+ uint32_t dropped_=0;
+ void add(Root r){
+  if(r.address<0x10000||r.address>=0x80000000u)return;
+  if(known_.count(r))return;
+  if(known_.size()>=131072){++dropped_;return;}
+  known_.insert(r);queue_.push_back({r,0,0});
  }
- template<class Read,class Bank,class Clock>void work(Read read,Bank&bank,Clock clock){
-  const auto start=clock();const auto max=std::min<size_t>(8,queue_.size());
+public:
+ void reset(){world_={};known_.clear();queue_.clear();dropped_=0;}
+ void collect(const Key&key,const std::vector<Root>&roots){
+  if(!world_.sameWorld(key)){reset();world_=key;}
+  for(const auto&r:roots)add(r);
+ }
+ template<class Read,class Bank,class Clock,class Notify>void work(Read read,Bank&bank,Clock clock,Notify notify){
+  const auto start=clock();const auto max=std::min<size_t>(16,queue_.size());
   for(size_t i=0;i<max&&!queue_.empty()&&uint32_t(clock()-start)<4;++i){
    Job job=queue_.front();queue_.pop_front();const Root r=job.root;
    if(job.failures&&int32_t(clock()-job.retryAt)<0){queue_.push_back(job);continue;}
+   uint32_t failedAt=0,failedBytes=0;
+   auto checked=[&](uint32_t at,void*out,size_t n){
+    const bool ok=read(at,out,n);if(!ok&&!failedAt){failedAt=at;failedBytes=uint32_t(n);}return ok;
+   };
    bool ok=false;
-   // Successfully captured roots are never read again. Transient failures
-   // receive at most two delayed retries; no consumer feedback is involved.
    switch(r.kind){
-    case Shape:ok=captureShape(read,bank,r.address);break;
-    case Tile:ok=captureTile(read,bank,r.address,r.second);break;
-    case Voxel:ok=captureVoxel(read,bank,r.address,r.second);break;
-    case Name:ok=captureName(read,bank,r.address);break;
+    case Shape:ok=captureShape(checked,bank,r.address);break;
+    case Tile:ok=captureTile(checked,bank,r.address,r.second);break;
+    case Voxel:ok=captureVoxel(checked,bank,r.address,r.second);break;
+    case Name:ok=captureName(checked,bank,r.address,r.second?r.second:128);break;
+    default:ok=metadata(checked,bank,r,[&](Root child){add(child);});break;
    }
-   if(!ok&&++job.failures<3){job.retryAt=clock()+500*job.failures;queue_.push_back(job);}
+   if(ok){notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
+   ++job.failures;notify(Report{r,job.failures<3?Result::Retry:Result::Failed,job.failures,failedAt,failedBytes});
+   if(job.failures<3){job.retryAt=clock()+500*job.failures;queue_.push_back(job);}
   }
+  if(dropped_){notify(Report{{Raw,0,0},Result::InventoryFull,dropped_,0,0});dropped_=0;}
  }
+ template<class Read,class Bank,class Clock>void work(Read read,Bank&bank,Clock clock){work(read,bank,clock,[](const Report&){});}
  size_t pending()const{return queue_.size();}
+ size_t discovered()const{return known_.size();}
 };
 }}
