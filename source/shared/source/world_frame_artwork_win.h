@@ -78,7 +78,7 @@ public:
   handle_=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,
      DWORD(sizeof(Header)+Capacity),name.c_str());
   if(!handle_)return false;const bool existing=GetLastError()==ERROR_ALREADY_EXISTS;
-  head_=static_cast<Header*>(MapViewOfFile(handle_,FILE_MAP_WRITE,0,0,sizeof(Header)+Capacity));
+  head_=static_cast<Header*>(MapViewOfFile(handle_,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)+Capacity));
   if(!head_){close();return false;}
   if(!existing){head_->world=key;head_->used=0;head_->count=0;MemoryBarrier();head_->magic=Magic;}
   if(head_->magic!=Magic||!head_->world.sameWorld(key)){close();return false;}
