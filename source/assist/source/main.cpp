@@ -494,6 +494,19 @@ static void logSamplingHealth(DWORD now){
  static DWORD producerLogAt=0;
  if(pid&&(!producerLogAt||DWORD(now-producerLogAt)>=5000)){
   producerLogAt=now;
+  external::displayaudit::collector().drain([](const std::wstring&line){autolog::write(line);});
+  static worldframe::artwork::Reader artAudit;
+  worldframe::ViewportFrame auditViewport;
+  if(externalReader.displayViewport(incoming.match,auditViewport)){
+   artAudit.drainReports(auditViewport.world,[&](const worldframe::artwork::Report&r,uint32_t revision){
+    const auto k=unsigned(r.root.kind);
+    autolog::write(L"artwork-producer-miss pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+
+     L" revision="+std::to_wstring(revision)+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
+     L" root="+hex32(r.root.address)+L" detail="+hex32(r.root.second)+L" status="+std::to_wstring(unsigned(r.result))+
+     L" attempts="+std::to_wstring(r.attempts)+L" readAddress="+hex32(r.failedAddress)+L" bytes="+std::to_wstring(r.failedBytes));
+   });
+   autolog::write(L"artwork-producer-audit revision="+std::to_wstring(artAudit.revision())+L" overflow="+std::to_wstring(artAudit.reportOverflow()));
+  }else if(!pid)artAudit.close();
   for(bool tactical:{false,true}){worldframe::DisplayHealth h;if(!externalReader.displayProducerHealth(tactical,h))continue;
    autolog::write(L"display-producer lane="+std::wstring(tactical?L"tactical":L"scene")+L" pid="+std::to_wstring(pid)+
     L" match="+std::to_wstring(h.match)+L" stage="+worldframe::displayStageName(h.stage)+L" frame="+std::to_wstring(h.frame)+
@@ -610,7 +623,6 @@ static void logSamplingHealth(DWORD now){
    }
    if(!misses.empty())autolog::write(L"sampling-display-misses"+context+misses);
  }
- external::displayaudit::collector().drain([](const std::wstring&line){autolog::write(line);});
  beginReaderWindow();
 
  // Version 112: detailed failure reasons and worker throughput, again only
