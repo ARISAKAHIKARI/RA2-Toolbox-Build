@@ -522,6 +522,26 @@ public:
   block(0x87F7E8,0x1500);block(frame_.key.scenario,0x1300);house(frame_.key.house);
   // Resource consumers share the native sidebar's four cameo strips with
   // Runtime instead of faulting these pages into an independent Host scan.
+  if(resourceArt()){
+   // Mutable binding roots are captured in the current graph. Only the
+   // referenced static byte extents enter the independently published bank.
+   block(0xABEFD8,16);block(0x887048,4);block(0x887180,0x34);
+   block(0x89C4D0,4);block(0xB1CF6C,16);
+   artworkRoot(artwork::ArchiveNode,value<uint32_t>(0xABEFE0));
+   artworkRoot(artwork::IniRoot,0x887180);
+   const auto rulesIni=value<uint32_t>(0x887048);block(rulesIni,0x34);artworkRoot(artwork::IniRoot,rulesIni);
+   const auto font=value<uint32_t>(0x89C4D0);block(font,0x24);block(value<uint32_t>(font+4),36);artworkRoot(artwork::Font,font);
+   artworkRoot(artwork::Strings,0xB1CF6C);
+   block(0x887640,4);const auto mouse=value<uint32_t>(0x887640);if(range(mouse,0x44)){
+    block(mouse,0x44);block(value<uint32_t>(mouse),20);
+    const auto shape=value<uint32_t>(mouse+4);shapeReference(shape);
+    const auto resolved=value<uint16_t>(shape)==0xffff?value<uint32_t>(shape+12):shape;
+    const auto cursorFrame=value<int>(mouse+8,-1);
+    if(range(resolved,8)&&cursorFrame>=0&&cursorFrame<8192){
+     block(resolved,8);block(resolved+8+uint32_t(cursorFrame)*24,24);
+    }
+   }
+  }
   if(demand_&Resources){
    if(resourceArt())sceneConverter(value<uint32_t>(0x87F6B0));
    block(0x87F7E8+0x1500,0x53A0-0x1500);
@@ -599,7 +619,7 @@ public:
   else if(demand_&TypeCatalogue)for(uint32_t table:CatalogueTables)catalogueTypes(table,scratch_->docks);
   if(demand_&(Bullets|Visual)){
    if(!vector(0xA8ED40,16384,list))return false;
-   for(uint32_t p:list){if(!working())return false;block(p,0x200);auxiliary(value<uint32_t>(p+0xAC),0x400);enqueue(value<uint32_t>(p+0xB0));enqueue(value<uint32_t>(p+0x10C));}
+   for(uint32_t p:list){if(!working())return false;block(p,0x200);const auto t=value<uint32_t>(p+0xAC);auxiliary(t,0x400);shapeType(t);if(sceneArt()&&range(t,0x400)&&value<uint8_t>(t+0x236))voxelReference(t+0xB0);enqueue(value<uint32_t>(p+0xB0));enqueue(value<uint32_t>(p+0x10C));}
   }
   // The map pointer inventory is shared; mutable Cell pages are selected by
   // actual consumer demand, not an unconditional per-frame whole-map sweep.
@@ -665,7 +685,7 @@ public:
     sceneSchemeVector(0xB054D0);
     for(uint32_t at:{0x87F6BCu,0x87F6C0u,0x87F6C4u,0x87F6C8u})sceneConverter(value<uint32_t>(at));
     if(vector(0xA8E318,4096,list))for(uint32_t p:list){auxiliary(p,0x400);shapeType(p);}
-    for(uint32_t at:{0x89E760u,0x89E794u,0x89E790u,0x89DDBCu,0x89DDC8u,0xAC147Cu})shapeReference(value<uint32_t>(at));
+    for(uint32_t at:{0x89E760u,0x89E794u,0x89E790u,0x89DDBCu,0x89DDC8u,0xAC147Cu,0x89C474u,0x89C478u})shapeReference(value<uint32_t>(at));
 
    }
    for(uint32_t table:{0xA8E988u,0xA8E9A8u,0xA83DC8u,0xA80208u,0x8B4190u,0xABC878u,0xB04A60u,0xA8EC38u,0xAC1678u,0x88A0F0u,0xABCB78u,0x887388u,0x8B3D10u,0xB04DA8u,0x8A0E88u}){
@@ -673,10 +693,12 @@ public:
     for(uint32_t p:list){if(!working())return false;block(p,0x400);
      if(table==0xA8E988){const auto t=value<uint32_t>(p+0xC8);auxiliary(t,0x400);shapeType(t);}
      if(table==0xA8E9A8)animation(p);
-     if(table==0x887388){auxiliary(value<uint32_t>(p+0x104),0x400);house(value<uint32_t>(p+0x10C));}
+     if(table==0x887388){const auto t=value<uint32_t>(p+0x104);auxiliary(t,0x400);if(range(t,0x400))artworkRoot(artwork::VoxelRaw,value<uint32_t>(t+0xB0));house(value<uint32_t>(p+0x10C));}
      if(table==0x8B3D10){const int count=value<int>(p+0x6C),capacity=value<int>(p+0x64);const uint32_t items=value<uint32_t>(p+0x60);
-      if(count>0&&count<=64&&capacity>=count&&capacity<=4096){block(items,size_t(count)*16);for(int i=0;i<count;++i)auxiliary(value<uint32_t>(items+i*16),0x400);}}
-     if(table==0xA83DC8||table==0xA80208){const auto t=value<uint32_t>(p+0xAC);auxiliary(t,0x400);shapeType(t);}
+      if(count>0&&count<=64&&capacity>=count&&capacity<=4096){block(items,size_t(count)*16);for(int i=0;i<count;++i){const auto t=value<uint32_t>(items+i*16);auxiliary(t,0x400);shapeType(t);}}}
+     if(table==0xA83DC8||table==0xA80208){const auto t=value<uint32_t>(p+0xAC);auxiliary(t,0x400);shapeType(t);if(table==0xA83DC8&&range(t,0x318)){
+      const auto system=value<uint32_t>(p+0x124);block(system,0x100);const auto colors=value<uint32_t>(t+0x2BC);const int count=value<int>(t+0x2C8);if(count>=2&&count<=4096&&range(colors,size_t(count)*4)){block(colors,size_t(count)*4);for(int i=0;i<count;++i)block(value<uint32_t>(colors+i*4),3);}
+     }}
      if(table==0xA8EC38){const int count=value<int>(p+0x148);if(count>=3&&count<=6)block(value<uint32_t>(p+0x14C),size_t(count)*8);}
     }
    }
