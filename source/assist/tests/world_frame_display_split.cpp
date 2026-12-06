@@ -126,7 +126,29 @@ static void plannedDisplayUI(){
  assert(display->read(tabCount,&count,4)&&count==17);
  std::puts("PASS first tactical publication contains selection, aircraft and cameo dependencies without Host recovery");
 }
+static void sceneGlobalCoverage(){
+ using namespace fixture;
+ Memory mem;setup(mem);auto k=key();
+ mem.put(0xA9FAB0,2);
+ mem.put(0x859094,0.5f);
+ mem.put(0x8650BC+16383*4,uint32_t(1234));
+ worldframe::DisplayCapture producer;
+ const auto capture=[&]{return producer.capture(k,worldframe::Base|worldframe::Visual,Read{&mem},[]{return 104u;},[]{return true;});};
+ const auto* frame=capture();assert(frame&&frame->sealed());
+ int phase=0;float first=0;uint32_t last=0;
+ assert(frame->read(0xA9FAB0,&phase,4)&&phase==2);
+ assert(frame->read(0x859094,&first,4)&&first==0.5f);
+ assert(frame->read(0x8650BC+16383*4,&last,4)&&last==1234);
+ assert(frame->observed(0x859094,4097*4)&&frame->observed(0x8610B4,4097*4));
+ assert(frame->observed(0x84F084,10241*4)&&frame->observed(0x8650BC,16384*4));
+ assert(frame->observed(0xB4669C,180000)&&frame->observed(0xB45E68,2004));
+ // A missing required range must not be advertised as a complete Scene.
+ mem.denied.push_back({0x859094,4});
+ assert(!capture()&&producer.status==worldframe::DisplayCapture::Status::Incomplete);
+ std::puts("PASS Scene transition and effect-table coverage with required-byte rejection");
+}
 int main(){
+ sceneGlobalCoverage();
  plannedCrates();
  plannedDisplayUI();
  batchedTerrainMaterials();
