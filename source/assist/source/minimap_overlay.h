@@ -218,7 +218,7 @@ static bool presentation(int width,int height,std::shared_ptr<const external::ra
  const auto&g=frame->terrain->geo;
  worldframe::ViewportFrame viewport;
  if(!observed){
-  if(!externalReader.displayViewport(displayMatch(),viewport)||!viewport.display.visible()||
+  if(!frame->sourceFrame||!externalReader.displayViewport(frame->sourceFrame->key.match,viewport)||!viewport.display.visible()||
      !viewport.view.valid()||!nativeviewhost::stable(shared,viewport.view.transform)||viewport.bounds!=g.bounds||
      !frame->sourceFrame||!viewport.world.sameWorld(frame->sourceFrame->key))return false;
   observed=&viewport.view;
@@ -274,12 +274,13 @@ static void placePanel(bool second,int x,int y,int width,int height,const extern
  auto&world=second?secondaryWorld:primaryWorld;
  if(!panel){WNDCLASSW cls{};cls.lpfnWndProc=proc;cls.hInstance=GetModuleHandleW(nullptr);cls.lpszClassName=L"RA2DataRadar127";cls.hCursor=nullptr;RegisterClassW(&cls);panel=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST|WS_EX_LAYERED,cls.lpszClassName,second?L"第二显示器小地图":L"战术小地图",WS_POPUP,0,0,1,1,nullptr,nullptr,cls.hInstance,nullptr);if(panel)SetLayeredWindowAttributes(panel,0,255,LWA_ALPHA);}
  if(!panel)return;RECT old{};GetWindowRect(panel,&old);
- bool compatible=frame&&world.same(uintptr_t(game),pid,displayMatch(),minimapMode,*frame);
+ const uint32_t match=frame&&frame->sourceFrame?frame->sourceFrame->key.match:0;
+ bool compatible=match&&world.same(uintptr_t(game),pid,match,minimapMode,*frame);
  bool visible=IsWindowVisible(panel)!=FALSE;
  // Retention is only for this exact displayed world/reveal policy. A new
  // worker can publish before the UI observes its intermediate empty state.
  if(!compatible){if(dragWindow==panel)cancelDrag();if(visible)ShowWindow(panel,SW_HIDE);visible=false;keep.suspend();gate.invalidate();}
- bool repair=keep.due(GetTickCount(),true,{uintptr_t(game),pid,displayMatch(),width,height},visible);
+ bool repair=keep.due(GetTickCount(),true,{uintptr_t(game),pid,match,width,height},visible);
  bool moved=old.left!=x||old.top!=y||old.right-old.left!=width||old.bottom-old.top!=height;
  if(!view)return;
  std::shared_ptr<const external::radar::Scene>image;radargate::Visual visual;if(!presentation(width,height,image,visual,view))return;
@@ -289,7 +290,7 @@ static void placePanel(bool second,int x,int y,int width,int height,const extern
   const bool changed=gate.needsVisual(visual)||!gpu.ready(width,height)||gpu.pending;
   if((changed||repair||!visible)&&!gpu.present(panel,*image,visual)){keep.submitted(false);return;}
   if(repair||moved||!visible){bool placed=overlaystack::place(panel,overlaystack::Layer::Minimap,x,y,width,height,SWP_NOACTIVATE|SWP_NOREDRAW|SWP_SHOWWINDOW)!=FALSE;keep.submitted(placed);if(!placed)return;}
-  gate.committedVisual(visual);world.commit(uintptr_t(game),pid,displayMatch(),minimapMode,*frame);return;
+  gate.committedVisual(visual);world.commit(uintptr_t(game),pid,match,minimapMode,*frame);return;
  }
  bool changed=gate.needsVisual(visual)||!buffer.ready(width,height);
  if(changed){HDC dc=GetDC(panel);bool ready=dc&&buffer.stage(dc,*image,visual);if(dc)ReleaseDC(panel,dc);if(!ready){keep.submitted(false);return;}}
@@ -299,13 +300,16 @@ static void placePanel(bool second,int x,int y,int width,int height,const extern
  // positioning-triggered redraw/erasure; WM_PAINT copies the completed front.
  if(repair||moved||!visible){bool placed=overlaystack::place(panel,overlaystack::Layer::Minimap,x,y,width,height,SWP_NOACTIVATE|SWP_NOREDRAW|SWP_SHOWWINDOW)!=FALSE;keep.submitted(placed);if(!placed)return;}
  if(changed||repair||moved||!visible||!buffer.painted){buffer.painted=false;
-  if(InvalidateRect(panel,nullptr,FALSE)){UpdateWindow(panel);if(buffer.painted){gate.committedVisual(visual);world.commit(uintptr_t(game),pid,displayMatch(),minimapMode,*frame);}else{keep.submitted(false);if(!compatible)ShowWindow(panel,SW_HIDE);}}
+  if(InvalidateRect(panel,nullptr,FALSE)){UpdateWindow(panel);if(buffer.painted){gate.committedVisual(visual);world.commit(uintptr_t(game),pid,match,minimapMode,*frame);}else{keep.submitted(false);if(!compatible)ShowWindow(panel,SW_HIDE);}}
   else keep.submitted(false);
  }
 }
 static void update(POINT origin,const RECT&client,const external::display::State&display,
  const nativeviewhost::Transform&transform,nativeviewhost::PaintView&paintView){
- bool valid=display.visible()&&pid&&snap.renderStatus==1&&snap.width>=320&&snap.height>=200;
+ const auto*viewport=paintView.frame();
+ const bool verified=viewport&&viewport->world.pid==pid&&viewport->view.valid()&&viewport->world.match;
+ const int screenW=verified?viewport->view.screenW:0,screenH=verified?viewport->view.screenH:0;
+ bool valid=display.visible()&&pid&&verified&&screenW>=320&&screenH>=200;
  bool primary=valid&&enabled&&minimapEnabled&&foregroundGame()&&!snap.chat&&client.right>=320&&client.bottom>=200;
  auto target=minimapSecondary?secondaryMonitor.get(game,ui,GetTickCount()):secondarydisplay::Target{};
  bool secondary=valid&&minimapSecondary&&target.available();
@@ -313,7 +317,7 @@ static void update(POINT origin,const RECT&client,const external::display::State
  auto latest=worker.get();if(latest&&latest->terrain)lastGeometry=latest->terrain->geo;
  double rw=lastGeometry.valid()?lastGeometry.rawWidth:1,rh=lastGeometry.valid()?lastGeometry.rawHeight:1;if(minimapMode==1)rw*=2;double aspect=rw/rh;
  auto native=minimapMode==1?lastGeometry.nativeViewport():external::mapbounds::NativeViewport{};
- auto layout=primary?radarlayout::place(snap.width,snap.height,client.right,client.bottom,minimapScale,minimapPosition,minimapX,minimapY,aircraftButtonBox,aspect,minimapAlignX,minimapAlignY,native.width,native.height):radarlayout::Layout{};
+ auto layout=primary?radarlayout::place(screenW,screenH,client.right,client.bottom,minimapScale,minimapPosition,minimapX,minimapY,aircraftButtonBox,aspect,minimapAlignX,minimapAlignY,native.width,native.height):radarlayout::Layout{};
  if(primary&&!layout.valid){primary=false;hidePrimary();}
  radarlayout::Box secondaryBox;
  if(secondary){
@@ -327,8 +331,8 @@ static void update(POINT origin,const RECT&client,const external::display::State
  // smaller game-panel raster into a blurry preview.
  int width=std::max(primary?layout.destination.w:0,secondary?secondaryBox.w:0);
  int height=std::max(primary?layout.destination.h:0,secondary?secondaryBox.h:0);
- worker.set({pid,displayMatch(),informationFPS(),uint32_t(extra.renderReveal||assist::shroudpolicy::fullPreview(extra.mapStrategy)),minimapMode,std::min(2048,width-2),std::min(2048,height-2),renderVulkanEnabled,external::presentation::settings().get()});
- frame=worker.get();if(!frame||!frame->terrain){cancelDrag();hidePrimary();hideSecondary();return;}if(dragging&&dragMatch!=commandMatch())cancelDrag();
+ worker.set({pid,viewport->world.match,informationFPS(),uint32_t(extra.renderReveal||assist::shroudpolicy::fullPreview(extra.mapStrategy)),minimapMode,std::min(2048,width-2),std::min(2048,height-2),renderVulkanEnabled,external::presentation::settings().get()});
+ frame=worker.get();if(!frame||!frame->terrain||!frame->sourceFrame||!viewport->world.sameWorld(frame->sourceFrame->key)){cancelDrag();hidePrimary();hideSecondary();return;}if(dragging&&dragMatch!=commandMatch())cancelDrag();
  const auto*view=paintView.observe(shared,transform);
  const auto&geometry=frame->terrain->geo;
  if(!view)logViewportFallback(ViewportConsumer::Minimap,L"skip-update",external::mainview::readStatusName(paintView.readStatus()),GetTickCount());
