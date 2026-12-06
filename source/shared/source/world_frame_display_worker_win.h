@@ -260,7 +260,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     if(profile)blocked(!boundaryReady?DisplayStage::Boundary:!optionsReady?DisplayStage::Options:DisplayStage::Cancelled);
     wait=100;
     if(!profile&&capture&&uint32_t(now-idleAt)>1000){
-     writer.disconnect();artBank.close();artPending.reset();capture.reset();sampler.reset();prepared.reset();lastPrepared.reset();
+     writer.disconnect();capture.reset();sampler.reset();prepared.reset();lastPrepared.reset();
      reads.clear();published=false;
     }
     continue;
@@ -352,8 +352,8 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     if(published)gapSince=finishedAt;
     if constexpr(!TacticalOnly){
      if(published&&frame&&(profile&(Visual|Resources))&&current()&&artBank.bind(frame->key)){
+      if(!artBank.validate(readLocal,GetTickCount())&&artBank.rotate())artPending.reset();
       artPending.collect(frame->key,capture->artworkRoots());
-      artPending.work(readLocal,artBank,[]{return GetTickCount();});
      }
     }
     using CaptureStatus=DisplayCapture::Status;
@@ -373,6 +373,11 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     // A still-reusable publication can immediately satisfy returning demand.
     health.stage=DisplayStage::Ready;health.updated=now;health.profile=profile;
     gapSince=now;writer.reportDisplayHealth(health);
+   }
+   if constexpr(!TacticalOnly){
+    if(current()&&(profile&(Visual|Resources))&&artBank.revision()){
+     artPending.work(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);});
+    }
    }
    wait=cadence.next(now);
   }
