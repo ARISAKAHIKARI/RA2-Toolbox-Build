@@ -36,6 +36,7 @@ template<class Read,class Bank>bool captureShape(Read read,Bank&bank,uint32_t p)
  if(std::memcmp(h,headers.data(),8))return false;
  // SHP offsets refer to one contiguous allocation. Determine each stored
  // frame's actual end from its row lengths (without pixel decompression).
+ uint32_t lastOffset=0;for(unsigned i=0;i<count;++i){const auto*f=headers.data()+8+i*24;if(half(f+4)&&half(f+6))lastOffset=std::max(lastOffset,word(f+20));}
  size_t end=directory;
  for(unsigned i=0;i<count;++i){
   const auto*f=headers.data()+8+i*24;
@@ -46,10 +47,7 @@ template<class Read,class Bank>bool captureShape(Read read,Bank&bank,uint32_t p)
   if(word(f+8)&2){
    // Only the final extent needs RLE inspection. For earlier frames, the
    // following frame offset already proves their bytes are in the blob.
-   uint32_t next=0;
-   for(unsigned j=0;j<count;++j){const auto q=word(headers.data()+8+j*24+20);
-    if(q>off&&(!next||q<next))next=q;}
-   if(next){end=std::max(end,size_t(next));continue;}
+   if(off<lastOffset){end=std::max(end,size_t(lastOffset));continue;}
    for(size_t row=0;row<height;++row){
     uint16_t len=0;if(at>MaxArt-2||!range(p,at+2)||!read(p+uint32_t(at),&len,2)||len<2||len>8192||len>MaxArt-at)return false;
     at+=len;
@@ -85,24 +83,28 @@ template<class Read,class Bank>bool captureVoxel(Read read,Bank&bank,uint32_t p,
   bank.capture(read,motion[3],size_t(motion[1])*motion[2]*48);
 }
 class Pending {
- Key world_{};std::set<Root> known_;std::deque<Root> queue_;
+ Key world_{};std::set<Root> known_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::deque<Job> queue_;
 public:
+ void reset(){world_={};known_.clear();queue_.clear();}
  void collect(const Key&key,const std::vector<Root>&roots){
   if(!world_.sameWorld(key)){world_=key;known_.clear();queue_.clear();}
-  for(const auto&r:roots)if(r.address>=0x10000&&known_.size()<16384&&known_.insert(r).second)queue_.push_back(r);
+  for(const auto&r:roots)if(r.address>=0x10000&&known_.size()<16384&&known_.insert(r).second)queue_.push_back({r,0,0});
  }
  template<class Read,class Bank,class Clock>void work(Read read,Bank&bank,Clock clock){
   const auto start=clock();const auto max=std::min<size_t>(8,queue_.size());
   for(size_t i=0;i<max&&!queue_.empty()&&uint32_t(clock()-start)<4;++i){
-   const Root r=queue_.front();queue_.pop_front();
-   // Raw spans are attempted at most once for this loaded identity. The
-   // next newly observed reference target receives a distinct root.
+   Job job=queue_.front();queue_.pop_front();const Root r=job.root;
+   if(job.failures&&int32_t(clock()-job.retryAt)<0){queue_.push_back(job);continue;}
+   bool ok=false;
+   // Successfully captured roots are never read again. Transient failures
+   // receive at most two delayed retries; no consumer feedback is involved.
    switch(r.kind){
-    case Shape:captureShape(read,bank,r.address);break;
-    case Tile:captureTile(read,bank,r.address,r.second);break;
-    case Voxel:captureVoxel(read,bank,r.address,r.second);break;
-    case Name:captureName(read,bank,r.address);break;
+    case Shape:ok=captureShape(read,bank,r.address);break;
+    case Tile:ok=captureTile(read,bank,r.address,r.second);break;
+    case Voxel:ok=captureVoxel(read,bank,r.address,r.second);break;
+    case Name:ok=captureName(read,bank,r.address);break;
    }
+   if(!ok&&++job.failures<3){job.retryAt=clock()+500*job.failures;queue_.push_back(job);}
   }
  }
  size_t pending()const{return queue_.size();}
