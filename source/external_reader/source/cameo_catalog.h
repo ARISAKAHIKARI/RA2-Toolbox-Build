@@ -15,6 +15,15 @@ public:
   if(load("ARTMD.INI",bytes)||load("ART.INI",bytes))art_.parse(bytes);
   loaded_=true;
  }
+ template<class Pin>void updatePinned(Pin pin,uint64_t revision){
+  if(loaded_&&revision_==revision)return;
+  if(revision_!=revision){clear();revision_=revision;}
+  auto rules=pin("RULESMD.INI");if(!rules)rules=pin("RULES.INI");
+  auto art=pin("ARTMD.INI");if(!art)art=pin("ART.INI");
+  const bool rulesReady=rules_.parsePinned(std::move(rules));
+  const bool artReady=art_.parsePinned(std::move(art));
+  loaded_=rulesReady&&artReady;
+ }
  std::string resolve(const std::string&id,const std::string&nativeImage,const std::string&nativeCameo,
                      bool elite=false,bool forecast=false)const{
   auto current=name(nativeCameo);
@@ -63,6 +72,15 @@ public:
  template<class Load>std::string resolve(Load load,uint64_t revision,uint64_t generation,
   const std::string&id,const std::string&image,const std::string&cameo,bool forecast=false){
   catalog_.update(load,revision);
+  return resolveCurrent(generation,id,image,cameo,forecast);
+ }
+ template<class Pin>std::string resolvePinned(Pin pin,uint64_t revision,uint64_t generation,
+  const std::string&id,const std::string&image,const std::string&cameo,bool forecast=false){
+  catalog_.updatePinned(pin,revision);
+  return resolveCurrent(generation,id,image,cameo,forecast);
+ }
+private:
+ std::string resolveCurrent(uint64_t generation,const std::string&id,const std::string&image,const std::string&cameo,bool forecast){
   catalog_.live([this,generation](bool rules,const std::string&s,const std::string&k,std::string&out){
    uint32_t object=LiveINI::ArtObject;
    if(rules&&!read_(LiveINI::RulesPointer,&object,4))return false;

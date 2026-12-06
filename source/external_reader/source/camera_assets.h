@@ -127,7 +127,7 @@ bool cameo(const char*name,std::vector<uint8_t>&out){updateFiles();return files.
 uint32_t word(uint32_t p){uint32_t v=0;read(p,&v,4);return v;}
 std::string text(uint32_t p,unsigned n){return external::assets::text(read,p,n);}
 std::string theater(int field,int size){uint32_t n=presentationTheater_;if(!presentationRevisionKnown_&&(!read(0x822CF8,&n,sizeof n)||n>=6))return {};return text(0x7E1B78+n*112+field,size);}
-external::assets::EffectiveINI<ResourceRead> artINI,rulesINI;uint64_t iniRevision=~uint64_t(0);
+external::assets::EffectiveINI<ResourceRead> artINI,rulesINI;uint64_t iniRevision=~uint64_t(0);bool iniReady=false;
  std::shared_ptr<const external::voxel::Image> buildingMask;bool buildingMaskBiased=false;uint64_t maskRevision=~uint64_t(0);
  external::assets::RuntimeCameos<ResourceRead> cameoCatalog;external::voxel::Vpl voxelLight;uint64_t voxelRevision=~uint64_t(0);
  uint32_t voxelCheck=0;bool voxelChecked=false,voxelNative=false;
@@ -143,7 +143,7 @@ external::assets::EffectiveINI<ResourceRead> artINI,rulesINI;uint64_t iniRevisio
   updateFiles();
   const auto now=GetTickCount64();cameoCatalog.beginPresentation(now);
   const auto image=t.ptr>=0x10000?external::assets::text(resourceRead,t.ptr+0x1F8,25):std::string{};
-  auto file=cameoCatalog.resolve([&](const char*n,std::vector<uint8_t>&b){return files.load(n,b);},files.revision(),files.revision()^(now/5000),t.id,image,t.cameo,forecast);
+  auto file=cameoCatalog.resolvePinned([&](const char*n){return files.pin(n);},files.revision(),files.revision()^(now/5000),t.id,image,t.cameo,forecast);
   memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
  }
  void vpl(bool force=false){
@@ -161,9 +161,12 @@ external::assets::EffectiveINI<ResourceRead> artINI,rulesINI;uint64_t iniRevisio
   if(voxelLight.ready())return;
   std::vector<uint8_t>b;if(files.load("VOXELS.VPL",b))voxelLight.load(b);
  }
-void metadata(){uint64_t revision=files.revision();uint64_t generation=revision^(GetTickCount64()/5000);artINI.generation(generation);rulesINI.generation(generation);if(revision==iniRevision)return;iniRevision=revision;artINI.clear();rulesINI.clear();std::vector<uint8_t>b;
- if(files.load("ARTMD.INI",b)||files.load("ART.INI",b))artINI.parse(b);
- if(files.load("RULESMD.INI",b)||files.load("RULES.INI",b))rulesINI.parse(b);
+void metadata(){uint64_t revision=files.revision();uint64_t generation=revision^(GetTickCount64()/5000);artINI.generation(generation);rulesINI.generation(generation);if(revision==iniRevision&&iniReady)return;
+ if(revision!=iniRevision){iniRevision=revision;iniReady=false;artINI.clear();rulesINI.clear();}
+ auto art=files.pin("ARTMD.INI");if(!art)art=files.pin("ART.INI");
+ auto rules=files.pin("RULESMD.INI");if(!rules)rules=files.pin("RULES.INI");
+ const bool artReady=artINI.parsePinned(std::move(art)),rulesReady=rulesINI.parsePinned(std::move(rules));
+ iniReady=artReady&&rulesReady;
 }
 std::string artName(uint32_t type){metadata();std::string stem=text(type+0x1F8,25);if(stem.empty()){auto id=text(type+0x24,24);stem=rulesINI.get(id,"IMAGE");if(stem.empty())stem=id;}return external::assets::name(stem);}
 ArtSections artSections(uint32_t type){

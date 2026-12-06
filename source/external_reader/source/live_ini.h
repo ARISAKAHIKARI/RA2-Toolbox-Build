@@ -116,6 +116,7 @@ public:
  EffectiveINI(Read read,uint32_t address,bool indirect=false):read_(read),address_(address),indirect_(indirect){}
  void clear(){disk_.clear();live_.clear();}
  void parse(const std::vector<uint8_t>&bytes){disk_.parse(bytes);}
+ bool parsePinned(ArchiveByteBank::Bytes bytes){return disk_.parsePinned(std::move(bytes));}
  void generation(uint64_t n){generation_=n;}
  void beginPresentation(uint64_t now=0,uint64_t retryInterval=0){live_.beginPresentation(now,retryInterval);}
  LiveINI::IndexDiagnostics indexDiagnostics()const{return live_.indexDiagnostics();}

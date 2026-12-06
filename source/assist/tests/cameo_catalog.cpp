@@ -20,6 +20,27 @@ int main(){
  std::map<std::string,std::string> ini{{"RULESMD.INI","[E1]\nImage=GI\n[LONG]\nImage=LongArt\n[ALIAS]\nImage=Root\n[EMPTY]\nImage=NoIcon\n"},
  {"ARTMD.INI","[GI]\nCameo=giicon\nAltCameo=gielite.shp\n[LongArt]\nCameo=long_mod_specific_infantry_icon.shp\n[Root]\nImage=Final\n[Final]\nCameo=aliasicon.shp\n[NoIcon]\nCameo=none\n[LOOP]\nImage=LOOP\n"}};
  auto load=[&](const char*n,std::vector<uint8_t>&b){auto i=ini.find(n);if(i==ini.end())return false;b.assign(i->second.begin(),i->second.end());return true;};
+ // Parse a shared immutable file once across art/Rules and cameo readers.
+ {
+  auto make=[](const std::string&v){return std::make_shared<const std::vector<uint8_t>>(v.begin(),v.end());};
+  auto source=make("[GI]\nCameo=shared.shp\nEmpty=\n");
+  ArtINI first,second;assert(first.parsePinned(source)&&second.parsePinned(source));
+  assert(first.parsedPin()&&first.parsedPin()==second.parsedPin());
+  std::string empty;assert(first.find("gi","empty",empty)&&empty.empty());
+  auto replacement=make("[GI]\nCameo=changed.shp\n");
+  assert(second.parsePinned(replacement)&&first.parsedPin()!=second.parsedPin());
+  assert(first.get("GI","CAMEO")=="shared.shp"&&second.get("GI","CAMEO")=="changed.shp");
+  const std::string extra="[GI]\nCameo=local.shp\n";first.parse({extra.begin(),extra.end()});
+  assert(first.get("GI","CAMEO")=="local.shp"&&second.get("GI","CAMEO")=="changed.shp");
+  CameoCatalog pinned;auto rules=make("[E1]\nImage=GI\n");
+  pinned.updatePinned([&](const char*n)->ArchiveByteBank::Bytes{
+   if(std::string(n)=="RULESMD.INI")return rules;
+   if(std::string(n)=="ARTMD.INI")return source;
+   return {};
+  },1);
+  assert(pinned.resolve("E1","","")=="SHARED.SHP");
+  first.clear();assert(first.get("GI","CAMEO").empty());
+ }
  CameoCatalog c;c.update(load,1);
  assert(c.resolve("E1","E1","LIVEOVERRIDE")== "LIVEOVERRIDE.SHP");
  assert(c.resolve("E1","E1","")== "GIICON.SHP");
