@@ -24,6 +24,7 @@ class SamplingTask {
  struct AssetReader {
   external::ReadSession& reader;
   bool imagePath(wchar_t*p,DWORD*n){return reader.imagePath(p,n);}
+  uint64_t generation()const{return reader.generation();}
   bool readFresh(uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);}
  };
  inline static thread_local SamplingTask* current_=nullptr;

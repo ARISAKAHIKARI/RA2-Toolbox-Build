@@ -215,7 +215,7 @@ class DirectoryBank {
 public:
  using Key=std::pair<std::wstring,uint64_t>;
  using Pin=std::shared_ptr<const Directory>;
- struct Acquisition {Pin directory;bool pending=false;};
+ struct Acquisition {Pin directory;bool pending=false,complete=false;};
 private:
  struct Entry {Pin directory;size_t bytes;uint64_t used;};
  std::mutex mutex_;
@@ -232,7 +232,7 @@ public:
   {
    std::lock_guard<std::mutex>lock(mutex_);
    auto found=entries_.find(key);
-   if(found!=entries_.end()){found->second.used=++serial_;return {found->second.directory,false};}
+   if(found!=entries_.end()){found->second.used=++serial_;return {found->second.directory,false,true};}
    if(!building_.insert(key).second)return {{},true};
   }
   Flight flight{*this,key};
@@ -241,7 +241,7 @@ public:
   // never poisoning other contexts' shared resource cache.
   if(!build(*next)||!next->count())return {next,false};
   const auto bytes=next->storageBytes();
-  if(bytes>budget_)return {next,false};
+  if(bytes>budget_)return {next,false,true};
   std::vector<Pin> retired;
   {
    std::lock_guard<std::mutex>lock(mutex_);
@@ -251,7 +251,7 @@ public:
    }
    entries_.emplace(key,Entry{next,bytes,++serial_});bytes_+=bytes;
   }
-  return {next,false};
+  return {next,false,true};
  }
 };
 inline DirectoryBank& archiveDirectories(){static DirectoryBank bank;return bank;}

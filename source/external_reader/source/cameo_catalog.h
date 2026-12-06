@@ -7,6 +7,7 @@ class CameoCatalog {
  ArtINI rules_,art_;std::function<bool(bool,const std::string&,const std::string&,std::string&)> live_;uint64_t revision_=0;bool loaded_=false;
  static bool usable(const std::string&s){auto n=name(s);return !n.empty()&&n!="NONE"&&n!="<NONE>"&&safe(n);}
 public:
+ bool ready()const{return loaded_;}
  void live(std::function<bool(bool,const std::string&,const std::string&,std::string&)> read){live_=std::move(read);}
  void clear(){rules_.clear();art_.clear();revision_=0;loaded_=false;}
  template<class Load>void update(Load load,uint64_t revision){
@@ -63,6 +64,7 @@ template<class Read>class RuntimeCameos {
  Read read_;CameoCatalog catalog_;LiveINI rules_,art_;
 public:
  explicit RuntimeCameos(Read read):read_(read){}
+ bool ready()const{return catalog_.ready();}
  void clear(){catalog_.clear();rules_.clear();art_.clear();}
  // UI icon queries may happen repeatedly before the live Rules/Art index
  // finishes loading. Bound only failed full-index bootstraps; a changed

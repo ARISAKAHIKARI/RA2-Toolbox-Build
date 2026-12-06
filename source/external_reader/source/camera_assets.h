@@ -75,6 +75,9 @@ public:
   bool operator()(uint32_t p,void*out,size_t n)const{return bytes(*reader,p,out,n,0);}
   bool readFresh(uint32_t p,void*out,size_t n)const{return operator()(p,out,n);}
   bool imagePath(wchar_t*out,DWORD*n)const{return reader->imagePath(out,n);}
+  template<class R>static auto generationOf(R&r,int)->decltype(uint64_t(r.generation())){return uint64_t(r.generation());}
+  template<class R>static uint64_t generationOf(R&,long){return 0;}
+  uint64_t generation()const{return generationOf(*reader,0);}
  };
  Read read;
  ResourceRead resourceRead;

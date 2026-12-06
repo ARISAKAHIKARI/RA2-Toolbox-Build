@@ -2,8 +2,53 @@
 #include "game_archive.h"
 #include <windows.h>
 namespace external { namespace assets {
+// Share one completed resource observation across Host consumers. The
+// directory contains no process pointers; its live-index discovery must
+// nevertheless be scoped to the exact connection and match.
+struct SourceObservation {
+ DirectoryBank::Pin directory;
+ uint64_t fingerprint=0,metadata=0;
+ uint32_t observed=0;
+ bool complete=false,pending=false;
+};
+class SourceObservationBank {
+public:
+ using Key=std::tuple<std::wstring,uint32_t,uint32_t,uint64_t>;
+private:
+ std::mutex mutex_;
+ std::map<Key,SourceObservation> entries_;
+ std::set<Key> building_;
+ struct Flight {SourceObservationBank&bank;const Key&key;~Flight(){std::lock_guard<std::mutex>lock(bank.mutex_);bank.building_.erase(key);}};
+public:
+ template<class Observe>SourceObservation acquire(const Key&key,uint32_t now,Observe observe){
+  // Legacy readers without a connection generation cannot safely share
+  // process-derived observations across PID reuse.
+  if(!std::get<3>(key))return observe();
+  {
+   std::lock_guard<std::mutex>lock(mutex_);
+   auto hit=entries_.find(key);
+   if(hit!=entries_.end()&&uint32_t(now-hit->second.observed)<5000)return hit->second;
+   if(!building_.insert(key).second){SourceObservation pending;pending.pending=true;return pending;}
+  }
+  Flight flight{*this,key};auto result=observe();
+  if(result.complete){
+   std::lock_guard<std::mutex>lock(mutex_);
+   if(entries_.size()>=16&&!entries_.count(key)){
+    auto oldest=std::max_element(entries_.begin(),entries_.end(),[&](const auto&a,const auto&b){
+     return uint32_t(now-a.second.observed)<uint32_t(now-b.second.observed);
+    });entries_.erase(oldest);
+   }
+   entries_[key]=result;
+  }
+  return result;
+ }
+};
+inline SourceObservationBank& sourceObservations(){static SourceObservationBank bank;return bank;}
 class Files {
- std::wstring root;DirectoryBank::Pin directory;uint32_t last=0,epoch=0,process=0;uint64_t fingerprint=0,metadataFingerprint=0;
+ std::wstring root;DirectoryBank::Pin directory;uint32_t last=0,epoch=0,process=0,interval_=5000;uint64_t fingerprint=0,metadataFingerprint=0,connection_=0;
+ bool pending_=false,complete_=false,attempted_=false;
+ template<class R>static auto connection(R&r,int)->decltype(uint64_t(r.generation())){return uint64_t(r.generation());}
+ template<class R>static uint64_t connection(R&,long){return 0;}
  struct LooseStamp {
   uint64_t size=0,modified=0,created=0;bool exists=false;
   bool operator==(const LooseStamp&o)const{return size==o.size&&modified==o.modified&&created==o.created&&exists==o.exists;}
@@ -22,15 +67,19 @@ class Files {
   LARGE_INTEGER pos;pos.QuadPart=offset;DWORD got=0;bool ok=SetFilePointerEx(f,pos,nullptr,FILE_BEGIN)&&ReadFile(f,out,DWORD(n),&got,nullptr)&&got==n;CloseHandle(f);return ok;
  }
 public:
- void clear(){root.clear();directory.reset();last=epoch=process=0;fingerprint=metadataFingerprint=0;}
+ void clear(){root.clear();directory.reset();last=epoch=process=0;fingerprint=metadataFingerprint=connection_=0;pending_=complete_=attempted_=false;interval_=5000;}
  template<class Reader>void update(Reader&r,uint32_t pid,uint32_t match){
-  uint32_t now=GetTickCount();if(pid==process&&match==epoch&&last&&uint32_t(now-last)<5000)return;
-  if(pid!=process||match!=epoch)clear();process=pid;epoch=match;last=now;
+  const uint32_t now=GetTickCount();const auto generation=connection(r,0);
+  if(pid==process&&match==epoch&&connection_==generation&&attempted_&&uint32_t(now-last)<interval_)return;
+  if(pid!=process||match!=epoch||connection_!=generation)clear();process=pid;epoch=match;connection_=generation;
+  attempted_=true;last=now;
   wchar_t path[32768]{};DWORD n=32768;if(!r.imagePath(path,&n)){clear();return;}root=path;size_t slash=root.find_last_of(L"\\/");if(slash==std::wstring::npos){clear();return;}root.resize(slash+1);
+  auto observe=[&]()->SourceObservation{
   struct Stamp {Slice slice;uint64_t time;};std::vector<Stamp> stamps;
   WIN32_FIND_DATAW info{};HANDLE search=FindFirstFileW((root+L"*.mix").c_str(),&info);if(search!=INVALID_HANDLE_VALUE){do{if(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;std::wstring w=info.cFileName;if(w.size()>127||std::any_of(w.begin(),w.end(),[](wchar_t c){return c>127;}))continue;stamps.push_back({{std::string(w.begin(),w.end()),0,(uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow},(uint64_t(info.ftLastWriteTime.dwHighDateTime)<<32)|info.ftLastWriteTime.dwLowDateTime});}while(stamps.size()<512&&FindNextFileW(search,&info));FindClose(search);}
   std::sort(stamps.begin(),stamps.end(),[](const auto&a,const auto&b){return a.slice.file<b.slice.file;});
-  auto memory=[&](uint32_t p,void*out,size_t n){return r.readFresh(p,out,n);};auto decoded=indices(memory);
+  bool observedAll=true;
+  auto memory=[&](uint32_t p,void*out,size_t n){const bool ok=r.readFresh(p,out,n);observedAll=observedAll&&ok;return ok;};auto decoded=indices(memory);
   // Re-scan metadata, but do not repeat RSA/Blowfish and index reads every five
   // seconds while the installation and game's decoded directory are unchanged.
   uint64_t next=14695981039346656037ull;auto fold=[&](const void*p,size_t n){const auto*b=static_cast<const uint8_t*>(p);for(size_t i=0;i<n;++i){next^=b[i];next*=1099511628211ull;}};
@@ -46,23 +95,31 @@ public:
    const bool exists=GetFileAttributesExW(p.c_str(),GetFileExInfoStandard,&attr)&&!(attr.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY);
    foldMetadata(&exists,sizeof exists);if(exists){foldMetadata(&attr.ftLastWriteTime,sizeof attr.ftLastWriteTime);foldMetadata(&attr.nFileSizeHigh,sizeof attr.nFileSizeHigh);foldMetadata(&attr.nFileSizeLow,sizeof attr.nFileSizeLow);}
   }
-  metadataFingerprint=metadata;
-  if(next==fingerprint&&directory&&directory->count())return;
+  if(observedAll&&complete_&&next==fingerprint&&directory&&directory->count())
+   return {directory,next,metadata,now,true,false};
   const auto result=archiveDirectories().acquire({root,next},[&](Directory&target){
-   bool complete=true;
+   bool complete=observedAll;
    target.build(std::move(files),std::move(decoded),[&](auto&nm,uint64_t at,void*out,size_t n){
     const bool ok=read(nm,at,out,n);complete=complete&&ok;return ok;
    });return complete;
   });
+  return {result.directory,next,metadata,now,observedAll&&result.complete,result.pending};
+  };
+  const auto result=sourceObservations().acquire({root,pid,match,generation},now,observe);
+  pending_=result.pending;complete_=result.complete;
   if(result.pending){
-   // No stale index may be used for a changed fingerprint. Loose files
-   // remain independently readable. Retry the shared directory in 250ms.
-   directory.reset();fingerprint=0;last=now-4750;return;
+   // An unverified new observation must not publish an old index as new.
+   directory.reset();fingerprint=0;interval_=250;return;
   }
-  directory=result.directory;fingerprint=next;
+  directory=result.directory;metadataFingerprint=result.metadata;
+  // A private partial directory may serve the old compatibility fallback,
+  // but must not fill the global archive byte bank with partial precedence.
+  fingerprint=result.complete?result.fingerprint:0;
+  last=result.observed;interval_=result.complete?5000:1000;
  }
  size_t count()const{return directory?directory->count():0;}
  DirectoryBank::Pin directoryPin()const{return directory;}
+ bool pending()const{return pending_;}
  uint64_t revision()const{return fingerprint^(metadataFingerprint*0x9e3779b97f4a7c15ull)^(uint64_t(process)<<32)^epoch;}
  ArchiveByteBank::Bytes pin(const std::string&nm){
   if(root.empty()||!safe(nm))return {};

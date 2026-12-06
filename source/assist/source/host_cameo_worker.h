@@ -20,6 +20,7 @@ struct ResourceReader {
  }
  bool readFresh(uint32_t at,void*out,size_t n){return readLive(at,out,n);}
  bool imagePath(wchar_t*out,DWORD*n){return connection&&QueryFullProcessImageNameW(connection->handle,0,out,n);}
+ uint64_t generation()const{return connection?connection->generation:0;}
 };
 struct Request {
  std::shared_ptr<const external::ProcessConnection> connection;
@@ -52,11 +53,14 @@ public:
   }
   if(!world(r))return result;
   assets_.identity(r.connection->pid,r.match,false);
+  if(assets_.files.pending())return result;
   // The existing file callback is a plain function pointer. Bind it only
   // within this worker invocation; no global Host asset context is borrowed.
   struct Bind {Decoder*&slot;Bind(Decoder*&s,Decoder*p):slot(s){slot=p;}~Bind(){slot=nullptr;}} bind(active_,this);
   auto read=[&](uint32_t at,void*out,size_t n){return reader_.readLive(at,out,n);};
-  decoder_.loadOne(read,[&](um::Type&t){assets_.resolveCameo(t);},&files,r.type,GetTickCount(),result->icon);
+  bool metadataPending=false;
+  decoder_.loadOne(read,[&](um::Type&t){assets_.resolveCameo(t);metadataPending=!assets_.cameoCatalog.ready();},&files,r.type,GetTickCount(),result->icon);
+  if(metadataPending||assets_.files.pending()){decoder_.clear();result->icon.ready=false;}
   if(!world(r))result->icon.ready=false;
   return result;
  }

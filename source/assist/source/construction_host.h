@@ -196,8 +196,9 @@ void paintIcon(HDC dc,int index,int x,int y,bool gray){
   static thread_local um::Snapshot palette{};
   static thread_local uint8_t buffer[32+256*1024];
   palette.paletteReady=0;
+  if(assets.files.pending())return false;
   if(!um::readCameoWithMetadata(read,[&](um::Type& candidate){assets.resolveCameo(candidate,forecast);},
-   icons,type,palette,buffer,sizeof buffer,loadPanelAsset))return false;
+   icons,type,palette,buffer,sizeof buffer,loadPanelAsset)||assets.files.pending()||!assets.cameoCatalog.ready())return false;
   for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
   return true;
  });

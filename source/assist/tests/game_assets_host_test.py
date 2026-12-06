@@ -33,11 +33,12 @@ body=r'''
 #include "source/external_reader/source/game_archive.h"
 static std::map<std::string,std::vector<uint8_t>> disk;
 static std::map<std::string,DWORD> fileStamp;
-static int fileReads=0,rawReads=0;
+static int fileReads=0,rawReads=0,sourceScans=0;
 static std::vector<uint8_t> memory(0x1000000);
 static DWORD clockValue=1000,pid=1;static bool imagePathAvailable=true;static uint32_t commandMatch(){return 1;}
 namespace external {struct ReadSession {
  uint32_t missingField=0;
+ uint64_t generation()const{return 1;}
  bool complete=true;
  bool imagePath(wchar_t*p,DWORD*n){if(!imagePathAvailable)return false;std::wcscpy(p,L"C:\\Game\\gamemd.exe");*n=std::wcslen(p);return true;}
  bool readFresh(uint32_t p,void*out,size_t n){++rawReads;if((missingField&&p==missingField)||uint64_t(p)+n>memory.size()){complete=false;return false;}memcpy(out,memory.data()+p,n);return true;}
@@ -56,7 +57,7 @@ bool ReadFile(HANDLE h,void*out,DWORD n,DWORD*got,void*){++fileReads;auto&f=*sta
 bool CloseHandle(HANDLE h){delete static_cast<OpenFile*>(h);return true;}
 struct Search {std::vector<std::string> names;size_t at=0;};
 bool FindNextFileW(HANDLE h,WIN32_FIND_DATAW*out){auto&s=*static_cast<Search*>(h);if(s.at==s.names.size())return false;auto&n=s.names[s.at++];*out={};std::wstring w(n.begin(),n.end());std::wcscpy(out->cFileName,w.c_str());out->nFileSizeLow=disk.at(n).size();return true;}
-HANDLE FindFirstFileW(const wchar_t*,WIN32_FIND_DATAW*out){auto*s=new Search;for(auto&[n,b]:disk)if(n.size()>=4&&n.substr(n.size()-4)==".MIX")s->names.push_back(n);if(FindNextFileW(s,out))return s;delete s;return INVALID_HANDLE_VALUE;}
+HANDLE FindFirstFileW(const wchar_t*,WIN32_FIND_DATAW*out){++sourceScans;auto*s=new Search;for(auto&[n,b]:disk)if(n.size()>=4&&n.substr(n.size()-4)==".MIX")s->names.push_back(n);if(FindNextFileW(s,out))return s;delete s;return INVALID_HANDLE_VALUE;}
 bool FindClose(HANDLE h){delete static_cast<Search*>(h);return true;}
 #include "source/assist/source/game_assets_host.h"
 #include "source/external_reader/source/camera_raster.h"
@@ -306,6 +307,12 @@ int main(int argc,char**argv){
  // Separate renderer contexts must reuse the same already loaded archive bytes.
  {gameassets::Context second(externalReader);second.identity(pid,commandMatch());const int before=fileReads;
   assert(gameassets::files.directoryPin()&&second.files.directoryPin()==gameassets::files.directoryPin());
+  {external::assets::Files first,peer;const int beforeProbe=sourceScans,beforeReads=rawReads;
+   first.update(externalReader,pid,987);assert(sourceScans==beforeProbe+1&&rawReads>beforeReads);
+   const int observedReads=rawReads;peer.update(externalReader,pid,987);
+   assert(sourceScans==beforeProbe+1&&rawReads==observedReads&&peer.directoryPin()==first.directoryPin());
+   peer.update(externalReader,pid,988);assert(sourceScans==beforeProbe+2);
+  }
   std::vector<uint8_t> shared;assert(second.files.load("CUSTOMTEM.PAL",shared)&&shared==bytes&&fileReads==before);
   auto a=gameassets::files.pin("CUSTOMTEM.PAL"),b=second.files.pin("CUSTOMTEM.PAL");assert(a&&a==b&&fileReads==before);
   // A stable loose override has one shared owner; same-size modifications
