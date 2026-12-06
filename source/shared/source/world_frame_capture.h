@@ -182,6 +182,7 @@ template<class Read>class CaptureGraph {
   const int rows=value<int>(p+0x16C),bpp=value<int>(p+4);
   const auto data=value<uint32_t>(p+0x170);
   if(bpp==2&&rows>0&&rows<=256&&range(data,size_t(rows)*512))block(data,size_t(rows)*512);
+  const auto row=value<uint32_t>(p+0x174);if(bpp==2&&range(row,512))block(row,512);
  }
  void sceneSchemeVector(uint32_t p){
   if(!range(p,24)||!scratch_->sceneSchemes.insert(p).second)return;
@@ -580,6 +581,10 @@ public:
      {0x8A0DD0,24},   // native packed colour format
      {0xA8EB78,4},    // effect detail
      {0x7EAEFC,32*4}, // infantry facing-to-sequence direction table
+     {0x8192B8,21*4},{0x819310,21*4}, // building foundation dimensions
+     {0x822CF8,4},{0x7E1B78,6*112}, // theatre index and descriptors
+     {0x89DDC8,4},{0x87F6C8,4}, // repair effect shape and converter
+     {0xABBED0,768}, // native terrain palette
      {0x89E740,0x88}, // height and ramp constants
      {0x81C900,20*40}, // ramp floor coefficients
      {0xB43188,21*16},{0xB45188,21*48}, // voxel ramp transforms
@@ -607,7 +612,7 @@ public:
     block(frame_.key.scenario+0x352C,20);
     const auto rules=value<uint32_t>(0x8871E0);if(rules>=0x10000)block(rules+0x1700,16);
     sceneSchemeVector(0xB054D0);
-    for(uint32_t at:{0x87F6BCu,0x87F6C0u,0x87F6C4u})sceneConverter(value<uint32_t>(at));
+    for(uint32_t at:{0x87F6BCu,0x87F6C0u,0x87F6C4u,0x87F6C8u})sceneConverter(value<uint32_t>(at));
     if(vector(0xA8E318,4096,list))for(uint32_t p:list)auxiliary(p,0x400);
 
    }
