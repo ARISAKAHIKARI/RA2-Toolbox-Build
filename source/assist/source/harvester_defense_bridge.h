@@ -309,13 +309,21 @@ static bool minerDefenseAttack(MinerDefenseJob&j,uint32_t target,uint32_t house,
  if(j.target&&target!=j.target)j.previousTargetPointer=predecessor;
  j.target=target;j.targetPointer=pointer;j.targetType=type;j.targetTypeID=typeID;j.restoreMission=-1;return true;
 }
-static const planner::Actor* minerDefenseChoose(const planner::Actor&source,uint32_t retired=0){
+static const planner::Actor* minerDefenseChoose(const planner::Actor&source,uint32_t retired=0,uint32_t liveHouse=0){
  const planner::Actor*best=nullptr;int64_t score=INT64_MAX;int range=0;
  for(const auto&w:source.weapons)range=std::max(range,w.range);
  range+=std::clamp(int(sh->minerDefenseRangeCells),0,minerdefense::MaxExtraCells)*256;
  minerDefenseEnemies.nearby(source.x,source.y,range,[&](int n){const auto&t=planningWorld.actors[n];
   if(t.id==retired||!minerdefense::inRange(source,t,int(sh->minerDefenseRangeCells)))return;const int64_t d=minerdefense::distance(source,t);
-  if(d<score||(d==score&&(!best||t.id<best->id))){best=&t;score=d;}
+  if(d<score||(d==score&&(!best||t.id<best->id))){
+    // An active episode can see an older tactical grid. Never let a dead,
+    // moved or otherwise invalid replacement prevent restoration of work.
+    if(liveHouse){planner::Actor victim{};uint32_t p=0,type=0,typeID=0;
+     if(!minerDefenseVictim(t.id,liveHouse,victim,p,type,typeID)||
+        !minerdefense::inRange(source,victim,int(sh->minerDefenseRangeCells)))return;
+    }
+    best=&t;score=d;
+   }
  });return best;
 }
 static bool minerDefenseRestored(const MinerDefenseJob&j,const OreHarvestState&s,uint32_t house){
@@ -426,7 +434,13 @@ static bool minerDefenseResume(MinerDefenseJob&j,uint32_t house,int frame,DWORD 
   if(minerDefenseSend(j,house,frame,now,5,0,0,0)){j.returningToWait=false;return false;}return false;
  }
  if(j.restoreMission>=0&&(frame-j.sentFrame<12||DWORD(now-j.sentAt)<350))return false;
- if(j.restoreMission>=0&&j.retries>=3)return true;
+ if(j.restoreMission>=0&&j.retries>=3){
+   // A successfully queued event is not evidence that harvesting resumed.
+   // While enabled, keep recovering real work at a reduced rate until the
+   // existing bounded restore deadline; never flood the native event queue.
+   if(!sh->minerDefenseEnabled||!j.identity.harvester||j.restoreMission==5)return true;
+   if(frame-j.sentFrame<60||DWORD(now-j.sentAt)<1500)return false;
+  }
  if(j.managedQueue&&(sh->flags&AutoOreReturn)&&j.waitCell&&state.cargo>0&&oreHarvestRefinery(j.identity,house)>=0){
   const uint32_t cell=readMapCell(int(j.waitCell%1000),int(j.waitCell/1000));uint32_t occupation=~0u;int land=-1;
   if(cell&&oreHarvestRead(cell+0x124,occupation)&&oreHarvestRead(cell+0xEC,land)&&!(occupation&0x9Fu)&&land!=2&&land!=7){
@@ -532,7 +546,7 @@ static bool minerDefenseTick(uint32_t house,int frame,DWORD now){
     if(frame-j.sentFrame<12||DWORD(now-j.sentAt)<350)continue;
     if(j.retries<3&&issued<6&&minerDefenseAttack(j,j.target,house,frame,now,true)){++j.retries;++issued;continue;}
     if(j.retries<3)continue;minerDefenseBeginRestore(j,frame,now);
-   }else if(const auto*next=minerDefenseChoose(source,ended?j.target:0)){
+   }else if(const auto*next=minerDefenseChoose(source,j.target,house)){
     if(issued<6&&minerDefenseAttack(j,next->id,house,frame,now,false)){j.retries=0;++issued;}continue;
    }else minerDefenseBeginRestore(j,frame,now);
   }

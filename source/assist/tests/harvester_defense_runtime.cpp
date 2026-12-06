@@ -426,6 +426,24 @@ int main(int argc,char**argv){
   attackStarted();observeAttack();step();addDrone2();kill();step();CHECK(events.size()==2&&events.back().mission==1&&events.back().b==Drone2ID);
   observeAttack(Drone2);step();kill(Drone2);step();CHECK(events.size()==3&&sh->minerDefenseAttacks==2);harvestTuple(events.back());
  });
+ run("post_kill_stale_grid_cannot_reselect_dead_victim",[]{
+  attackStarted();observeAttack();step();kill();step(1,16,false);
+  CHECK(events.size()==2&&minerDefensePending()&&minerDefenseJobs.at(MinerID).restoring);harvestTuple(events.back());
+  observe(events.back());step();CHECK(!minerDefensePending());
+ });
+ run("post_kill_stale_grid_skips_other_dead_candidates",[]{
+  attackStarted();observeAttack();addDrone2();step();kill();kill(Drone2);step(1,16,false);
+  CHECK(events.size()==2&&minerDefensePending());harvestTuple(events.back());
+  observe(events.back());step();CHECK(!minerDefensePending());
+ });
+ run("post_kill_restore_retries_are_paced_not_false_completion",[]{
+  attackStarted();observeAttack();step();kill();step();CHECK(events.size()==2);
+  observeGuard();for(int n=0;n<3;++n)step(12,350);
+  CHECK(events.size()==5&&minerDefensePending());
+  step(12,350);CHECK(events.size()==5&&minerDefensePending());
+  step(60,1500);CHECK(events.size()==6&&minerDefensePending());harvestTuple(events.back());
+  observe(events.back());step();CHECK(!minerDefensePending());
+ });
  run("retarget_delivery_lag_preserves_previous_owned_attack",[]{
   attackStarted();observeAttack();step();position(Drone,70*256,62*256);addDrone2();step();CHECK(events.size()==2&&events.back().b==Drone2ID);
   // The first enemy is still alive. The just-queued replacement Attack has
