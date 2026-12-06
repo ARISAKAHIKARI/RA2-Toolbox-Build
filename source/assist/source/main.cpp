@@ -3147,7 +3147,7 @@ static void updateModeStatus(DWORD now){
  int phase=!enabled?1:!game?2:snap.status<0?3:(snap.status!=1||(shared&&commandMatch()&&snap.commandStatus!=1))?4:0;
  static int oldPhase=-1;static DWORD last; if(phase==oldPhase&&DWORD(now-last)<200)return;oldPhase=phase;last=now;publishSuiteDisplay();updateControlModeStatus(now);
  {const auto text=hardwareBudgetStatus();
-  SetWindowTextW(GetDlgItem(ui,9473),text.c_str());}
+  setDisplayCaption(GetDlgItem(ui,9473),text.c_str());}
  auto riskText=[&](bool wanted,int state)->std::wstring{if(state==-2)return L"启用或关闭失败，请查看日志";if(state==-1)return L"不支持此游戏版本";if(!wanted)return state==1?L"等待恢复":L"关闭";return phase?L"等待游戏就绪":state==1?L"已启用（实验性）":L"等待生效";};
  std::wstring enhancement=L"高危 · 科技加强：";
  if(shared&&shared->techEnhanceStatus<0)enhancement+=shared->techEnhanceCount?L"仍有未还原字段（"+std::to_wstring(shared->techEnhanceCount)+L" 项），请查看日志":L"字段不兼容或已被修改，请查看日志";
@@ -3157,70 +3157,70 @@ static void updateModeStatus(DWORD now){
  else if(!shared||phase)enhancement+=L"等待游戏就绪";
  else if(shared->techEnhanceStatus==1)enhancement+=L"已启用（"+std::to_wstring(shared->techEnhanceCount)+L" 项）";
  else enhancement+=L"等待生效";
- SetWindowTextW(GetDlgItem(ui,9098),enhancement.c_str());
+ setDisplayCaption(GetDlgItem(ui,9098),enhancement.c_str());
  {const int p=shared?shared->techEnhanceParameterStatus:0;const wchar_t*label=p==1?L"已安装":p==2?L"等待安装／恢复":p==-1?L"原生入口不兼容":p==-2?L"没有空闲硬件断点":p==-3?L"Windows 线程操作失败":p==-4?L"断点已被其他工具改变":p==-5?L"线程归属不匹配":p==-6?L"与当前科技模式不兼容":p==-7?L"当前生产未完成，等待安全切换":p==-8?L"Ares 已替换原生比较流程，请选择规则模式":L"关闭";
   std::wstring text=std::wstring(L"科技加强参数拦截：")+label;
   if(shared){text+=L" · 占用 "+std::to_wstring(shared->techEnhanceParameterSlots)+L" 槽 · 命中 "+std::to_wstring(shared->techEnhanceParameterExceptions)+L" 次";if(p<0)text+=L" · 错误 "+std::to_wstring(shared->techEnhanceParameterError);}
   if(shared&&extra.techProductionCompatibility)text+=L" · 额外许可放行 "+std::to_wstring(shared->techProductionEnhancePasses)+L" 次";
-  SetWindowTextW(GetDlgItem(ui,9471),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9471),p<0);
+  setDisplayCaption(GetDlgItem(ui,9471),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9471),p<0);
  }
 
  {const int s=shared?shared->mapVisibilityStatus:0;
   std::wstring text=L"硬件黑幕显示：";
   text+=s==-6?L"请先关闭其他地图显示／揭示模式":s==-1?L"原生显示入口不兼容":s==-2?L"没有空闲硬件断点":s<0?L"断点配置或还原失败":!extra.mapVisibility?(s?L"等待释放槽位":L"关闭"):s==1?L"已启用 · 1 槽":L"等待游戏就绪";
   if(shared&&extra.mapVisibility)text+=L" · 命中 "+std::to_wstring(shared->mapVisibilityExceptions)+L" 次";
-  SetWindowTextW(GetDlgItem(ui,9493),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9493),s<0);
+  setDisplayCaption(GetDlgItem(ui,9493),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9493),s<0);
  }
  {const int s=shared?shared->superweaponGrantStatus:0;
   std::wstring text=L"持续授予超武：";
   text+=!extra.superweaponGrant?L"关闭（已有授予保留本局）":s==-1?L"原生函数不兼容":s==-2?L"超武／玩家身份不匹配":s==-3?L"原生授予结果异常":phase||s!=1?L"等待游戏就绪":L"已启用";
   if(extra.superweaponGrant&&s==1&&shared)text+=L" · "+std::to_wstring(shared->superweaponGrantCount)+L" 项 · 游戏帧 "+std::to_wstring(shared->superweaponGrantFrame);
-  SetWindowTextW(GetDlgItem(ui,9491),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9491),extra.superweaponGrant&&s<0);
+  setDisplayCaption(GetDlgItem(ui,9491),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9491),extra.superweaponGrant&&s<0);
  }
  {const int s=shared?shared->singlePlayerFPSStatus:0;std::wstring text=L"单机游戏 FPS：";
   text+=!extra.singlePlayerFPS?L"原版速度":s==-6?L"联机不生效":s==-1?L"原生限速入口不兼容":s==-2?L"没有空闲硬件断点":s<0?L"限速配置失败":s==1?L"目标 "+std::to_wstring(extra.singlePlayerFPS)+L" FPS":L"等待单机游戏就绪";
-  SetWindowTextW(GetDlgItem(ui,9495),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9495),s<0&&s!=-6);
+  setDisplayCaption(GetDlgItem(ui,9495),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9495),s<0&&s!=-6);
  }
  {const bool live=shared&&!phase&&commandFresh(now);const uint32_t active=live?shared->minerDefenseActive:0;
   const auto&participants=featureTypes.filters[featuretypes::SpiderDefense];
   std::wstring text=L"点杀蜘蛛：";
   text+=!extra.minerDefenseEnabled?(active?L"正在恢复工作":L"关闭"):active?L"正在处理 "+std::to_wstring(active)+L" 个单位":participants.custom&&!participants.count?L"清单为空，未选择参与单位":!live?L"等待对局与连接就绪":L"监视中";
   if(live&&(extra.minerDefenseEnabled||active))text+=L" · 已下达点杀 "+std::to_wstring(shared->minerDefenseAttacks)+L" 次 / 已下达恢复 "+std::to_wstring(shared->minerDefenseResumes)+L" 次";
-  SetWindowTextW(GetDlgItem(ui,9498),text.c_str());
+  setDisplayCaption(GetDlgItem(ui,9498),text.c_str());
  }
  {const bool live=shared&&!phase&&commandFresh(now);const bool overflow=live&&shared->missileManualOverflow;
   std::wstring text=L"防空火控：";
   text+=!extra.missileDefense?(live&&shared->missileHeld?L"正在结束旧火控":L"关闭"):!live?L"等待对局与连接就绪":overflow?L"已暂停，手动优先记录已满。手动任务完成后可关闭再开启火控。":L"监视中";
   if(live&&extra.missileDefense&&!overflow)text+=L" · 参与单位 "+std::to_wstring(shared->missileSources)+L" / 空中目标 "+std::to_wstring(shared->missileTargets);
-  SetWindowTextW(GetDlgItem(ui,9499),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9499),extra.missileDefense&&overflow);
+  setDisplayCaption(GetDlgItem(ui,9499),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9499),extra.missileDefense&&overflow);
  }
  updatePlacementEventUI();
  std::wstring riskStatus=extra.placementImplementation==buildingmodes::PlacementEvent?
   std::wstring(L"原生事件放置：")+(!buildAnywhereMode?L"关闭":phase?L"等待游戏就绪":snap.placementStatus==2?L"已就绪；自动匹配当前建筑／防御栏，按配置键预览，左键放置":snap.placementStatus<0?L"旧补丁未能还原或版本不兼容，未启用":L"等待旧补丁还原并启用"):
   L"高危 · 随处建造："+riskText(buildAnywhereMode,snap.placementStatus);
  std::wstring airStatus=L"飞机路径点：";airStatus+=!extra.nativeAirWaypoints?L"关闭":phase?L"等待游戏就绪":snap.nativeAirStatus==2?L"原生规划事件 · 按游戏路径点键":snap.nativeAirStatus<0?L"等待旧补丁恢复或版本不支持":L"等待原生事件入口";
- SetWindowTextW(GetDlgItem(ui,866),airStatus.c_str());
+ setDisplayCaption(GetDlgItem(ui,866),airStatus.c_str());
  {const bool live=shared&&!phase&&commandFresh(now);const int state=live?shared->inputUnlockStatus:3;
   std::wstring text=L"保持操作权限：";text+=!extra.keepInputUnlocked?L"关闭":!live||state==3?L"等待游戏命令就绪":state<0?L"未能解除输入锁，请查看游戏版本与连接":L"已启用";
   if(live&&extra.keepInputUnlocked)text+=L" · 已解除 "+std::to_wstring(shared->inputUnlockCount)+L" 次输入锁";
   if(live&&extra.keepInputUnlocked)text+=shared->triggerInputStatus==1?L" · 重复锁定拦截已就绪":L" · 重复锁定拦截未就绪";
-  SetWindowTextW(GetDlgItem(ui,9537),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9537),extra.keepInputUnlocked&&live&&state<0);
+  setDisplayCaption(GetDlgItem(ui,9537),text.c_str());setConsoleRuntimeError(GetDlgItem(ui,9537),extra.keepInputUnlocked&&live&&state<0);
   std::wstring camera=L"触发视角保护：";camera+=!extra.blockTriggerCamera?L"关闭":!live?L"等待游戏":shared->triggerInputStatus==1?L"已就绪":shared->triggerInputStatus<0?L"未就绪（槽位、入口或线程不可用）":L"等待安装";
   if(live&&extra.blockTriggerCamera)camera+=L" · 已拦截 "+std::to_wstring(shared->triggerCameraBlocked)+L" 次";
-  SetWindowTextW(GetDlgItem(ui,9539),camera.c_str());
+  setDisplayCaption(GetDlgItem(ui,9539),camera.c_str());
   std::wstring queue=L"操控私有队列：";queue+=!extra.privateOutMode?L"原实现":!live?L"等待游戏":privateout::statusText(shared->privateOutStatus);
   if(live)queue+=L" · 待发 "+std::to_wstring(shared->privateOutPending)+L" · 已接管 "+std::to_wstring(shared->privateOutAccepted)+L" · 已提交 "+std::to_wstring(shared->privateOutSent)+L" · 拒绝 "+std::to_wstring(shared->privateOutRejected)+L" · 取消 "+std::to_wstring(shared->privateOutCancelled);
-  SetWindowTextW(GetDlgItem(ui,9751),queue.c_str());
+  setDisplayCaption(GetDlgItem(ui,9751),queue.c_str());
   std::wstring sell=L"联机快捷键变卖：";sell+=!live?L"等待游戏":shared->sellDirectStatus<0?L"请求未发送（目标失效或发送条件不满足）":shared->sellDirectPending?L"等待发送时机":L"已就绪";
   if(live)sell+=L" · 已发 "+std::to_wstring(shared->sellDirectSent)+L" · 待发 "+std::to_wstring(shared->sellDirectPending)+L" · 拒绝 "+std::to_wstring(shared->sellDirectRejected);
   if(extra.privateOutMode)sell=L"联机快捷键变卖：使用上方操控私有队列的状态与计数";
-  SetWindowTextW(GetDlgItem(ui,9540),playertest::SellAvailable?sell.c_str():L"快捷键变卖：暂不可用");}
+  setDisplayCaption(GetDlgItem(ui,9540),playertest::SellAvailable?sell.c_str():L"快捷键变卖：暂不可用");}
  {std::wstring text=L"绑弹步兵自动上车：";text+=!extra.bombBoardEnabled?L"关闭":phase?L"等待对局":L"监视中";
   if(shared&&extra.bombBoardEnabled&&!phase)text+=L" · 发现 "+std::to_wstring(shared->bombBoardActive)+L" / 已下令 "+std::to_wstring(shared->bombBoardIssued)+L" / 待匹配 "+std::to_wstring(shared->bombBoardWaiting);
-  SetWindowTextW(GetDlgItem(ui,9532),text.c_str());}
+  setDisplayCaption(GetDlgItem(ui,9532),text.c_str());}
  {const uint32_t active=moorders::gestureEnabled(extra.moFeatures,extra.formationEnabled);const auto invalid=moorders::gestureInvalid(extra.moGestures,active),conflict=moorders::gestureConflicts(extra.moGestures,active);
   const wchar_t*names[]={L"模糊下令",L"区域目标分配",L"自定义巡逻圈",L"快速占位"};std::wstring text=invalid?L"无效按住键（请使用持续按住）：":conflict?L"重复配置，冲突项暂停接管：":L"按键配置：无冲突";
-  uint32_t mask=invalid?invalid:conflict;for(int i=0;i<4;++i)if(mask&(1u<<i)){text+=names[i];text+=L" ";}SetWindowTextW(GetDlgItem(ui,9460),text.c_str());}
+  uint32_t mask=invalid?invalid:conflict;for(int i=0;i<4;++i)if(mask&(1u<<i)){text+=names[i];text+=L" ";}setDisplayCaption(GetDlgItem(ui,9460),text.c_str());}
  {std::wstring text=L"手势下令：";const int state=shared?int32_t(shared->moOrderStatus):0;
   if(!shared||phase)text+=L"等待游戏命令就绪";
   else if(state==-16)text+=L"已停止后续下令；已提交的原生计划节点不会撤销";
@@ -3236,16 +3236,16 @@ static void updateModeStatus(DWORD now){
   else if(state==3)text+=L"等待目标区域的统一样本";
   else text+=L"等待操作";
   if(shared&&(shared->moOrderAccepted||shared->moOrderRejected))text+=L" · 已提交 "+std::to_wstring(shared->moOrderAccepted)+L" / 已跳过 "+std::to_wstring(shared->moOrderRejected);
-  SetWindowTextW(GetDlgItem(ui,9461),text.c_str());}
- SetWindowTextW(GetDlgItem(ui,807),riskStatus.c_str());
+  setDisplayCaption(GetDlgItem(ui,9461),text.c_str());}
+ setDisplayCaption(GetDlgItem(ui,807),riskStatus.c_str());
  std::wstring renderText=(extra.mapStrategy!=0)?L"高危 · 地图显示：":L"地图显示：";renderText+=extra.mapStrategy==3?(autoRevealDone&&autoRevealDone==commandMatch()?L"自动地图全开已执行":L"等待自动地图全开"):snap.renderRevealStatus==-2?L"启用或关闭失败，请查看日志":!extra.renderReveal?L"关闭":phase?L"等待游戏就绪":snap.renderRevealStatus==1?L"已启用":L"等待生效";
- SetWindowTextW(GetDlgItem(ui,809),renderText.c_str());
- {int c=shared?shared->smallMapClampStatus:0;const wchar_t*status=c==1?L"已安装单轴／双轴修正":c==2?L"当前地图无需修正":c==3?L"等待有效几何":c==-2?L"入口冲突或还原未完成":L"关闭";SetWindowTextW(GetDlgItem(ui,9464),(std::wstring(L"小图相机：")+status).c_str());}
+ setDisplayCaption(GetDlgItem(ui,809),renderText.c_str());
+ {int c=shared?shared->smallMapClampStatus:0;const wchar_t*status=c==1?L"已安装单轴／双轴修正":c==2?L"当前地图无需修正":c==3?L"等待有效几何":c==-2?L"入口冲突或还原未完成":L"关闭";setDisplayCaption(GetDlgItem(ui,9464),(std::wstring(L"小图相机：")+status).c_str());}
  {const int s=shared?shared->nativePipStatus:0;const wchar_t*text=s==3?L"跟随单位":s==2?L"固定区域":s==1?L"等待战场绘制":s==-1?L"当前渲染布局不兼容":s==-2?L"离屏资源尚未就绪":s<0?L"异常已暂停":L"关闭";
-  std::wstring status=std::wstring(L"原生画中画：")+text;if(shared&&s>1)status+=L" · 绘制 "+std::to_wstring(shared->nativePipMicros)+L" μs · 累计 "+std::to_wstring(shared->nativePipFrames)+L" 帧";SetWindowTextW(GetDlgItem(ui,uilayout::NativePipStatus),status.c_str());setConsoleRuntimeError(GetDlgItem(ui,uilayout::NativePipStatus),s<0);}
- {int s=shared?shared->sidebarStatus:0;const wchar_t*status=s==1?L"已全部隐藏":s==3?L"只保留雷达":s==2?L"等待绘制安全点":s==-1?L"不支持当前显示几何":s==-2?L"版本或 Hook 冲突":s==-3?L"原生布局切换失败":L"完整";SetWindowTextW(GetDlgItem(ui,9407),(std::wstring(L"侧边栏：")+status).c_str());}
+  std::wstring status=std::wstring(L"原生画中画：")+text;if(shared&&s>1)status+=L" · 绘制 "+std::to_wstring(shared->nativePipMicros)+L" μs · 累计 "+std::to_wstring(shared->nativePipFrames)+L" 帧";setDisplayCaption(GetDlgItem(ui,uilayout::NativePipStatus),status.c_str());setConsoleRuntimeError(GetDlgItem(ui,uilayout::NativePipStatus),s<0);}
+ {int s=shared?shared->sidebarStatus:0;const wchar_t*status=s==1?L"已全部隐藏":s==3?L"只保留雷达":s==2?L"等待绘制安全点":s==-1?L"不支持当前显示几何":s==-2?L"版本或 Hook 冲突":s==-3?L"原生布局切换失败":L"完整";setDisplayCaption(GetDlgItem(ui,9407),(std::wstring(L"侧边栏：")+status).c_str());}
  {int p=shared?shared->pauseViewStatus:0;const wchar_t*status=p==1?L"运行中":p==2?L"已暂停":p==3?L"等待前进一帧":p==-1?L"仅支持单机／战役":p==-2?L"版本或 Hook 冲突":p==-3?L"原生暂停调用失败":p==-4?L"跨过多帧，已暂停":L"关闭";
-  std::wstring text=std::wstring(L"逐帧操作：")+status;SetWindowTextW(GetDlgItem(ui,9406),text.c_str());}
+  std::wstring text=std::wstring(L"逐帧操作：")+status;setDisplayCaption(GetDlgItem(ui,9406),text.c_str());}
  {int z=shared?shared->viewZoomStatus:viewzoom::Waiting;std::wstring text=L"视角缩放：";
   if(!shared)text+=extra.viewZoomEnabled?L"等待连接":L"关闭";
   else switch(z){case viewzoom::Off:text+=L"100%";break;case viewzoom::Applied:text+=(viewzoom::caption(shared->viewZoomApplied)?std::wstring(viewzoom::caption(shared->viewZoomApplied)):std::to_wstring(shared->viewZoomApplied)+L"%")+L" · "+std::to_wstring(shared->viewZoomWidth)+L" × "+std::to_wstring(shared->viewZoomHeight);break;
@@ -3268,21 +3268,21 @@ static void updateModeStatus(DWORD now){
    !fresh?(requested?L"等待对局及连接就绪":L"关闭"):state==2?L"正在处理待发事件并恢复":
    state==1?(requested?L"已启用（实验性）":L"正在关闭"):requested?L"等待适配启用":L"关闭";};
   std::wstring network=L"高危 · 事件所属方保留：";if(shared&&shared->networkHouseStatus<0)network+=stateText(extra.networkHouseRequested(),shared->networkHouseStatus);else if(extra.basicControlRequested()){network+=L"当前控制模式下不请求启用";if(shared&&shared->networkHouseStatus)network+=L"（旧状态待还原或检查）";}else network+=stateText(extra.networkHouseRequested(),shared?shared->networkHouseStatus:0);
-  SetWindowTextW(GetDlgItem(ui,9188),network.c_str());
+  setDisplayCaption(GetDlgItem(ui,9188),network.c_str());
   std::wstring sell=L"高危 · 原生变卖鼠标指针：";
   if(fresh&&extra.nativeSellCursor&&eventdelivery::isMultiplayer(incoming.session)&&!networkHouseReady()&&shared->nativeSellCursorStatus==0)sell+=L"等待事件所属方保留已启用";
   else if(shared&&nativesell::failureText(shared->nativeSellCursorStatus))sell+=nativesell::failureText(shared->nativeSellCursorStatus);
   else sell+=stateText(extra.nativeSellCursor,shared?shared->nativeSellCursorStatus:0);
-  SetWindowTextW(GetDlgItem(ui,9190),sell.c_str());
+  setDisplayCaption(GetDlgItem(ui,9190),sell.c_str());
   std::wstring mega=L"高危 · 原生成功入口观察：";mega+=stateText(extra.nativeMegaGateway,shared?shared->nativeMegaGatewayStatus:0);
-  SetWindowTextW(GetDlgItem(ui,9192),mega.c_str());
+  setDisplayCaption(GetDlgItem(ui,9192),mega.c_str());
   std::wstring owner=L"高危 · 控制命令所属方：";
   if(shared&&shared->controlCommandOwnerStatus<0)owner+=stateText(extra.commandOwnerRequested(),shared->controlCommandOwnerStatus);
   else if(extra.basicControlRequested())owner+=L"当前控制模式下不请求启用";
   else if(extra.controlCommandOwner&&!extra.controlAll)owner+=L"等待开启跨玩家操控";
   else if(fresh&&extra.commandOwnerRequested()&&eventdelivery::isMultiplayer(incoming.session)&&!networkHouseReady())owner+=L"等待事件所属方保留已启用";
   else owner+=stateText(extra.commandOwnerRequested(),shared?shared->controlCommandOwnerStatus:0);
-  SetWindowTextW(GetDlgItem(ui,9194),owner.c_str());
+  setDisplayCaption(GetDlgItem(ui,9194),owner.c_str());
   const int cs=shared?shared->crcMapShadowStatus:0;std::wstring crc=L"高危 · 全图 CRC 原值镜像：";
   if(cs==-4||cs==-3)crc+=L"原值不可信，请在新对局揭示前开启";
   else if(cs==-5)crc+=L"仅支持联机的自动地图全开";
@@ -3291,9 +3291,9 @@ static void updateModeStatus(DWORD now){
   else if(!fresh)crc+=extra.crcMapShadow?L"等待新对局及连接":L"关闭";
   else if(cs==1){crc+=extra.crcMapShadow?L"实验已启用":L"正在关闭";crc+=L" · 跟踪"+std::to_wstring(shared->crcMapShadowTracked)+L"方 · 替代"+std::to_wstring(shared->crcMapShadowSubstitutions)+L"次";}
   else crc+=extra.crcMapShadow?L"等待适配":L"关闭";
-  SetWindowTextW(GetDlgItem(ui,9197),crc.c_str());
+  setDisplayCaption(GetDlgItem(ui,9197),crc.c_str());
  }
- SetWindowTextW(GetDlgItem(ui,813),(L"步兵强制进入建筑（暂不可用）："+(extra.c4Test&&snap.c4TestStatus==1&&!phase&&infantryEntryResultMatch==commandMatch()&&!infantryEntryResult.empty()?infantryEntryResult:riskText(extra.c4Test,snap.c4TestStatus))).c_str());
+ setDisplayCaption(GetDlgItem(ui,813),(L"步兵强制进入建筑（暂不可用）："+(extra.c4Test&&snap.c4TestStatus==1&&!phase&&infantryEntryResultMatch==commandMatch()&&!infantryEntryResult.empty()?infantryEntryResult:riskText(extra.c4Test,snap.c4TestStatus))).c_str());
  std::wstring progress=snap.techError==-44?L"高危 · 科技规则数据尚未完成应用或恢复，不能视为已关闭；请查看日志。\n":snap.techError==-43?L"当前科技模式仍生效；请完成并放置或取消相应生产后等待切换。\n":
   snap.techOpen==5?L"实验性 · 原生面板参数拦截（不改指令／规则）：":snap.techOpen==4?L"高危 · 原生面板规则数据模式：":snap.techOpen>0?L"高危旧模式 · 生产进度：":techMode&&techImplementation==buildingmodes::TechParameters?L"等待参数拦截模式就绪：":techMode&&techImplementation==buildingmodes::TechData?L"高危 · 等待规则数据模式就绪：":L"生产进度：";
  if(shared&&(techImplementation==buildingmodes::TechParameters||snap.techOpen==5)){
@@ -3314,7 +3314,7 @@ static void updateModeStatus(DWORD now){
    progress+=(j==1?L"\n":L"   ");
   }
  }else progress+=L"未启用 / 等待游戏";
- SetWindowTextW(GetDlgItem(ui,815),progress.c_str());
+ setDisplayCaption(GetDlgItem(ui,815),progress.c_str());
  const wchar_t*phaseText=phase==1?L"已暂停":phase==2?L"未连接":phase==3?L"暂不可用":commandMatch()?L"等待游戏恢复":L"正在读取对局";
  std::wstring nt=!phase&&snap.nativeHookStatus<0?L"战术暂不可用，相关功能已停用":L"";
  if(!phase&&commandQueue.size)nt+=L" | 待处理命令 "+std::to_wstring(commandQueue.size);
