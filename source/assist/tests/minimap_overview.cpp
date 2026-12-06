@@ -55,6 +55,15 @@ int main(){
  assert(overview.offsetX==60&&overview.offsetY==63&&overview.rawWidth==120&&overview.rawHeight==121&&overview.projectionAdjusted);
  assert(overview.sourceWidth()==120&&overview.sourceHeight()==114&&overview.sourceOffsetX()==59&&overview.sourceOffsetY()==69);
  radar::Geometry again;assert(radar::tacticalOverviewProjection(overview,again)&&again.same(overview));
+ radar::Geometry schematic;assert(radar::schematicOverviewProjection(overview,schematic));
+ assert(schematic.offsetX==60&&schematic.offsetY==69&&schematic.rawWidth==120&&schematic.rawHeight==115);
+ assert(schematic.sourceWidth()==native.rawWidth&&schematic.sourceHeight()==native.rawHeight);
+ auto terrain=std::make_shared<radar::Terrain>();terrain->geo=overview;terrain->colors.resize(512*512);terrain->art.resize(1);
+ radar::Frame diagramFrame;diagramFrame.terrain=terrain;radar::Marker marker;marker.x=32*256;marker.y=38*256;diagramFrame.markers.push_back(marker);
+ radar::SchematicProjection diagramProjection;diagramProjection.apply(diagramFrame);
+ assert(diagramFrame.terrain->geo.same(schematic)&&diagramFrame.terrain->art.empty()&&terrain->geo.same(overview)&&terrain->art.size()==1);
+ double u=0,v=0;schematic.project(32,38,u,v);assert(diagramFrame.markers[0].u==u&&diagramFrame.markers[0].v==v);
+
  // Every normal-sized viewport reaches both camera edges, including odd
  // dimensions. Native Radar's smaller crop would clip the upper strip.
  for(auto size:{std::pair{1280,720},std::pair{1279,719},std::pair{2400,1440}}){
