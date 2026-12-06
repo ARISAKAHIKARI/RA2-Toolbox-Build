@@ -48,7 +48,10 @@ template<class Read,class Resolve> class Sampler {
   // Palette is a resource, not a per-frame world fact. Verify periodically,
   // with the same original source preference, rather than at every sample.
   if(paletteAttempted&&uint32_t(tick-paletteAt)<uint32_t(state.paletteReady?5000:250))return;
-  paletteAttempted=true;paletteAt=tick;state.paletteReady=0;readCameoPalette(artReader(),state,files);
+  paletteAttempted=true;paletteAt=tick;
+  // readCameoPalette only replaces pixels on success. Keep the previously
+  // verified same-round palette when shared archive metadata is pending.
+  readCameoPalette(artReader(),state,files);
  }
  bool types(bool buildings) {
   // Artwork survives a match. Rebuilding Type pointers must not start a new
@@ -219,22 +222,22 @@ public:
     // incomplete while archives or live Art INI were still being loaded.
     // Re-resolve from the original native name, not a previously erased
     // or incorrectly normalized name. Keep the attempt budget unchanged.
+    Type candidate=t;
     if(resolveCameo&&art&&used){
      char original[25]{};
      if(art(t.ptr+1750,original,24)){
-      Type candidate=t;memset(candidate.cameo,0,sizeof candidate.cameo);
+      memset(candidate.cameo,0,sizeof candidate.cameo);
       memcpy(candidate.cameo,original,sizeof original);
       resolveCameo(candidate,state.match);
       if(candidate.cameo[0]&&!sameAscii(candidate.cameo,"none")&&!sameAscii(candidate.cameo,"<none>")){
        if(strcmp(candidate.cameo,t.cameo)){
-        memcpy(t.cameo,candidate.cameo,sizeof t.cameo);
-        t.iconReady=0;t.iconCached=0;if(cache)cache->restore(t,state);
+        candidate.iconReady=0;candidate.iconCached=0;if(cache)cache->restore(candidate,state);
        }
       }
      }
     }
-    if(t.iconReady==1||loadIcon(t)){
-     --budget;if(used&&missing)state.missingIcons--;
+    if(candidate.iconReady==1||loadIcon(candidate)){
+     t=candidate;--budget;if(used&&missing)state.missingIcons--;
      if(cache)t.iconCached=cache->remember(t,state);
     }
    }
