@@ -12,6 +12,8 @@ struct SharedReadView {
  bool operator()(uint32_t p,void*out,size_t n,Location site=Location::current())const{return reader->read(p,out,n,site);}
  bool fresh(uint32_t p,void*out,size_t n,Location site=Location::current())const{return reader->readFresh(p,out,n,site);}
  bool live(uint32_t p,void*out,size_t n,Location site=Location::current())const{return reader->readLive(p,out,n,site);}
+ // Only explicitly identified immutable artwork calls use this domain.
+ bool resource(uint32_t p,void*out,size_t n,Location site=Location::current())const{return reader->readLive(p,out,n,site);}
  bool optional(uint32_t p,void*out,size_t n,Location site=Location::current())const{return reader->readOptional(p,out,n,site);}
  template<class Work>bool isolatedVisual(Work work)const{return reader->isolatedVisual(work);}
  void retainWorldPages(const std::vector<uint32_t>&pages)const{reader->retainWorldPages(pages);}
