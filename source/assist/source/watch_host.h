@@ -27,13 +27,13 @@ static external::ReadSession renderReader;
 static external::cameraassets::Context<external::ReadSession> renderAssets(renderReader);
 static watchscene::Renderer<external::ReadSession,decltype(renderAssets)> renderer(renderReader,renderAssets);
 static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared_ptr<const Result>{
- static watchpresentation::Metric queue,work,sampling,preparation,draws[3];static uint64_t reused=0,missing=0,unreadable=0,invalid=0;static std::array<uint64_t,decltype(renderer)::Timings::FailureCount> reasons{};static uint32_t firstMissing=0,lastMissing=0,reported=0;
+ static watchpresentation::Metric queue,work,sampling,preparation,draws[3];static uint64_t reused=0,missing=0,unreadable=0,invalid=0,emptyJobs=0,visibleJobs=0;static std::array<uint64_t,decltype(renderer)::Timings::FailureCount> reasons{};static uint32_t firstMissing=0,lastMissing=0,reported=0;
  static readtrace::Counts previousRemote{};
  static uint64_t previousLive=0,previousSealedHits=0;
  const auto liveCalls=[] {return renderReader.remoteBySource[unsigned(external::RemoteReadSource::ExplicitLive)].calls;};
  const auto beginWindow=[&](uint32_t at){
   reported=at;queue=work=sampling=preparation={};for(auto&d:draws)d={};
-  reused=missing=unreadable=invalid=0;reasons={};firstMissing=lastMissing=0;
+  reused=missing=unreadable=invalid=emptyJobs=visibleJobs=0;reasons={};firstMissing=lastMissing=0;
   previousRemote={renderReader.totalRemoteCalls,renderReader.totalRemoteRequestedBytes,renderReader.totalRemoteFailures};
   previousLive=liveCalls();previousSealedHits=renderReader.totalSealedHits;
  };
@@ -48,7 +48,7 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
  const auto&t=renderer.timings;sampling.add(t.sample,updated);if(t.prepared)preparation.add(t.prepare,t.prepareComplete);for(int i=0;i<3;++i)if(t.attempted[i]){draws[i].add(t.draw[i],t.drawComplete[i]);reused+=t.reused[i];}
  ++reasons[t.failure];missing+=renderReader.worldMissingReads;unreadable+=renderReader.worldUnreadableReads;invalid+=renderReader.worldInvalidReads;
  if(renderReader.worldFirstMissingAddress){if(!firstMissing)firstMissing=renderReader.worldFirstMissingAddress;lastMissing=renderReader.worldLastMissingAddress;}
- unsigned directViews=0;for(const auto&v:renderer.views)directViews+=bool(v.scene)&&bool(v.scene->gpu);
+ unsigned directViews=0,visibleViews=0;for(const auto&v:renderer.views){directViews+=bool(v.scene)&&bool(v.scene->gpu);visibleViews+=v.shown&&bool(v.scene);}if(updated){if(visibleViews)++visibleJobs;else ++emptyJobs;}
  const uint32_t finished=GetTickCount();if(uint32_t(finished-reported)>=5000){char line[1200];std::snprintf(line,sizeof line,
   "watch render jobs=%llu fail=%llu direct=%u shared=%d reused=%llu source-age=%u ms queue=%.2f/max%.2f sample=%.2f prepare=%.2f/fail%llu draw=%.2f/%.2f/%.2f total=%.2f/max%.2f reasons[frame/scene/stale/terrain/anchor/prepare/draw/incomplete/danger]=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu danger-target=%d missing-reads=%llu unreadable-reads=%llu invalid-reads=%llu first=%08X last=%08X",
   (unsigned long long)work.count,(unsigned long long)work.failed,directViews,renderer.sharedSource,(unsigned long long)reused,watchpresentation::queueDelay(finished,renderer.sourceTick),queue.average(),queue.maximum,sampling.average(),preparation.average(),(unsigned long long)preparation.failed,draws[0].average(),draws[1].average(),draws[2].average(),work.average(),work.maximum,
@@ -61,6 +61,8 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
    L" rpmFailures="+std::to_wstring(renderReader.totalRemoteFailures-previousRemote.failures)+
    L" explicitLiveCalls="+std::to_wstring(liveCalls()-previousLive)+
    L" sealedHits="+std::to_wstring(renderReader.totalSealedHits-previousSealedHits));
+  critical(L"watch display-outcome visibleJobs="+std::to_wstring(visibleJobs)+L" emptyJobs="+std::to_wstring(emptyJobs));
+  const auto misses=renderReader.drainDisplayMisses();if(!misses.empty())critical(L"display-miss-detail consumer=watch format=address/bytes/count/status/requirement"+misses);
   beginWindow(finished);
  }
  if(!updated)return {};
