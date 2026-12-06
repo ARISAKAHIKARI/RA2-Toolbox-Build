@@ -23,12 +23,18 @@ def fixture():
   assert m.u.reg_read(UC_X86_REG_ECX)==m.r(0x887324);m.redraw.append(area);m.ret(0,5)
  for at in (0x47F03D,0x47F279):m.u.hook_add(UC_HOOK_CODE,original,begin=at,end=at)
  m.u.hook_add(UC_HOOK_CODE,redraw,begin=0x6D2790,end=0x6D2790)
+ m.full_redraw=[]
+ def full_redraw(uc,at,size,_):
+  sp=m.u.reg_read(UC_X86_REG_ESP);assert m.r(sp+4)==2
+  assert m.u.reg_read(UC_X86_REG_ECX)==0x87F7E8
+  m.full_redraw.append(2);m.ret(0,1)
+ m.u.hook_add(UC_HOOK_CODE,full_redraw,begin=0x4F42F0,end=0x4F42F0)
  m.u.mem_write(0x886FA0,struct.pack('<4i',0,0,640,480))
  s=state(m);s.renderReveal=1;save(m,s);s=m.hook();assert s.data.renderRevealStatus==1
  return m
 for boundary in ('menu','dialog','tactical_inactive','observer','defeated','house','frame_back','frame_ahead','mode','run_flag','chat'):
  try:
-  m=fixture();assert len(m.redraw)==1
+  m=fixture();assert len(m.redraw)==1 and len(m.full_redraw)==1
   if boundary=='menu':m.w(0xa8eda0,1)
   elif boundary=='dialog':m.w(0xa8ed8c,1)
   elif boundary=='tactical_inactive':m.b(0xa8e378,0)
@@ -82,5 +88,13 @@ for stop in (False,True):
   assert len(m.redraw)==2,('redraw_after_stop',stop,len(m.redraw))
   rows.append({'case':'stop' if stop else 'disable','status':'PASS'})
  except Exception as e:rows.append({'case':'stop' if stop else 'disable','status':'FAIL','error':repr(e)});traceback.print_exc()
+try:
+ m=fixture();assert len(m.full_redraw)==1
+ for mode in (2,1,0):
+  s=state(m);s.renderReveal=mode;save(m,s);before=len(m.full_redraw);m.hook()
+  assert len(m.full_redraw)==before+1 and len(m.full_redraw)==len(m.redraw)
+  m.hook();assert len(m.full_redraw)==before+1
+ rows.append({'case':'full_redraw_on_each_mode_change','status':'PASS'})
+except Exception as e:rows.append({'case':'full_redraw_on_each_mode_change','status':'FAIL','error':repr(e)});traceback.print_exc()
 Path(a.output).write_text(json.dumps({'dll_sha256':hashlib.sha256(Path(a.dll).read_bytes()).hexdigest(),'scope':__doc__,'results':rows},indent=2)+'\n')
 raise SystemExit(any(x['status']!='PASS' for x in rows))
