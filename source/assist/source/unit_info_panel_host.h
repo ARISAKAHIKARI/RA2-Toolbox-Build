@@ -10,6 +10,7 @@
 #include "../../external_reader/source/unit_info_panel_model.h"
 #include "../../shared/source/overlay_stack.h"
 #include "unit_info_panel_cameos.h"
+#include "host_cameo_worker.h"
 #include "unit_info_panel_layout.h"
 
 // RA2 Toolbox's original unit panel implementation. No MO source/assets,
@@ -53,7 +54,7 @@ class Panel {
   }
  } paintBuffer_;
  external::unitpanel::Model model_{};
- uint64_t signature_=0;DWORD lastGoodAt_=0;unitpanelcameo::Cache cameos_{};uint32_t cameoRevision_=0;
+ uint64_t signature_=0;DWORD lastGoodAt_=0;uint32_t cameoRevision_=0;
  bool folded_=false;
  int page_=0,focused_=-1,width_=390,height_=40;
  int magnetronMode_=unitmodes::Hidden;void(*magnetronChanged_)(int)=nullptr;
@@ -135,7 +136,7 @@ class Panel {
  }
  void cameo(Gdiplus::Graphics&g,TextPainter&text,uint32_t type,int kind,int x,int y,
             const std::array<uint16_t,40>&nm,int w=CellW,int h=CellH){
-  if(const auto*icon=cameos_.get(type)){
+  if(const auto*icon=hostcameo::manager().get(type)){
    auto*buf=reinterpret_cast<BYTE*>(const_cast<uint32_t*>(icon->argb.data()));
    Gdiplus::Bitmap bmp(um::IW,um::IH,um::IW*4,PixelFormat32bppARGB,buf);
    g.DrawImage(&bmp,Gdiplus::Rect(x,y,w,h),0,0,um::IW,um::IH,Gdiplus::UnitPixel);
@@ -356,16 +357,29 @@ public:
  void dolphinMode(int mode,void(*changed)(int)){const bool dirty=mode!=dolphinMode_||changed!=dolphinChanged_;dolphinMode_=mode;dolphinChanged_=changed;if(dirty)invalidate();}
  void aswMode(int mode,void(*changed)(int)){const bool dirty=mode!=aswMode_||changed!=aswChanged_;aswMode_=mode;aswChanged_=changed;if(dirty)invalidate();}
  void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,int(unitmodes::Hidden),int(unitmodes::Combined));if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
- template<class Read,class Resolve>void refreshCameos(
-        const external::unitpanel::Model&model,Read read,Resolve resolve,
-        um::AssetLoad files,uint32_t pid,uint32_t match,DWORD now){
-  const auto before=cameos_.revision();
-  cameos_.refresh(model,read,resolve,files,pid,match,now);
-  if(cameos_.revision()!=before)invalidate();
+ void refreshCameos(const external::unitpanel::Model&model,
+        std::shared_ptr<const external::ProcessConnection> connection,
+        uint32_t scenario,uint32_t cells,DWORD now){
+  auto&assets=hostcameo::manager();
+  assets.identity(std::move(connection),model.match,scenario,cells);assets.poll(now);
+  if(cameoRevision_!=assets.revision()){cameoRevision_=assets.revision();invalidate();}
+  if(folded_||model.selected<=0||model.groupCount<=0)return;
+  // Visible page first; one miss in flight, no time-based artificial delay
+  // after successful loading. No synchronous fallback on the caller.
+  if(model.selected==1){
+   if(assets.request(model.single.type,now))return;
+   const int first=std::max(0,page_)*panelmetrics::CargoPerPage;
+   for(int i=first;i<std::min(model.passengerCount,first+panelmetrics::CargoPerPage);++i)
+    if(assets.request(model.passenger[i].type,now))return;
+  }else{
+   const int first=std::max(0,page_)*9;
+   for(int i=first;i<std::min(model.groupCount,first+9);++i)
+    if(assets.request(model.groups[i].type,now))return;
+  }
  }
  void hide(){lastGoodAt_=0;modeReady_=modeInputReady_=false;if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
  void miss(uint32_t match=0){modeInputReady_=false;if((!match||match==model_.match)&&lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
- void destroy(){if(window_){DestroyWindow(window_);window_=nullptr;}paintBuffer_.reset();cameos_.clear();model_={};signature_=0;}
+ void destroy(){if(window_){DestroyWindow(window_);window_=nullptr;}paintBuffer_.reset();hostcameo::manager().retire();model_={};signature_=0;}
  void update(const external::unitpanel::Model&model,int x,int bottom,int availableWidth,bool modeInputReady=true,bool modeDisplayReady=true){
   if(model.selected==0){hide();return;} // confirmed empty, not a transient read miss
   if(model.selected<0||model.groupCount<=0||availableWidth<150){miss();return;}

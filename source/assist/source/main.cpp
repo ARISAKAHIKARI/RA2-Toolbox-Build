@@ -1573,7 +1573,8 @@ static void releaseBridge(){
  else{if(hook)gameinput::release(gameentry::Client::Assist,hook);if(shared)UnmapViewOfFile(shared);if(mapping)CloseHandle(mapping);}
  hook=0;shared=nullptr;mapping=nullptr;module=nullptr;lastData=attachAt=lastPulse=0;incoming={};snapshotSeq=~0u;lastReceiptWrite=lastReceiptMatch=0;reapBridges();
 }
-static void detach(const wchar_t*reason=L"unspecified"){logResourcePressure(L"detach-begin",true);renderupgrade::retireSession();watchhost::retireSession();overlaycompositor::host().retireSession();clearPassengerDisplay();watchwindows::hide();minimap::clear();hideAircraftButton();resetConstruction();resetAirPath();resetPlacementEvent();hotkeyPending.clear();pointerMatches.clear();
+static void retireHostCameos();
+static void detach(const wchar_t*reason=L"unspecified"){retireHostCameos();logResourcePressure(L"detach-begin",true);renderupgrade::retireSession();watchhost::retireSession();overlaycompositor::host().retireSession();clearPassengerDisplay();watchwindows::hide();minimap::clear();hideAircraftButton();resetConstruction();resetAirPath();resetPlacementEvent();hotkeyPending.clear();pointerMatches.clear();
  resetPlanning();submittedPlan.clear();worldRevision=-1;plannerAck=0;hasSelection=false;selectionAck=0;
  DWORD exitCode=0;bool exitKnown=gameProcess&&GetExitCodeProcess(gameProcess,&exitCode);
  critical(L"detach pid="+std::to_wstring(pid)+L" reason="+reason+L" hostEnabled="+std::to_wstring(enabled)+L" processExitCode="+(exitKnown?hex32(exitCode):L"unavailable")+
@@ -2498,6 +2499,7 @@ static bool update(){
 }
 #include "sidebar_overlay.h"
 #include "unit_info_panel_host.h"
+static void retireHostCameos(){hostcameo::manager().retire();}
 static void hideSidebarOverlay(){sidebaroverlay::invalidate();}
 // Presentation uses only the completed tactical selection model. Command
 // execution still has its independent freshness and native identity guards.
@@ -2686,11 +2688,8 @@ static void paint(){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!foregroundGame()||snap.chat)return;
    if(unitmodes::dolphinAllowed(next,extra.dolphinPierce))send(SetPanelDolphin,next,0,0,false,panelMagnetronReceipt);
   });
-  if(!retainedPanel())unitpanelhost::panel.refreshCameos(selectionModel,
-   [](uint32_t at,void*out,size_t n){return externalWorldSource&&externalWorldSource->read(at,out,n);},
-   [](um::Type&t){gameassets::resolveCameo(t);},
-   &gameassets::cameo,
-   pid,selectionModel.match,GetTickCount());
+  if(!retainedPanel()&&externalWorldSource)unitpanelhost::panel.refreshCameos(selectionModel,
+   externalReader.connectionIdentity(),externalWorldSource->key.scenario,externalWorldSource->key.cells,GetTickCount());
   unitpanelhost::panel.update(selectionModel,screenX,screenBottom,available,panelStateReady,panelModesVisible);
  }else if(unitPanelEnabled){panelMagnetronReceipt=panelMagnetronMatch=0;
   if(externalWorldSource&&externalWorldSource->tacticalDisplay&&(externalWorldSource->tacticalDisplay->unavailable&external::presentation::Tactical::Panel))unitpanelhost::panel.hide();
@@ -4127,7 +4126,7 @@ if(id==991){wchar_t query[128]{};GetWindowTextW(featureSearch,query,128);std::ws
  setStatus(L"正在退出；恢复最多等待 2 秒，超时跳过。");
  SetWindowTextW(GetAncestor(w,GA_ROOT),L"红警工具箱 · 正在退出（恢复最多等待 2 秒）…");
  SetTimer(w,BridgeCloseTimer,100,nullptr);return 0;
- case WM_DESTROY:unitpanelhost::panel.destroy();shutdownPlatformHookProbe();shutdownGameProcessSelectionUI();formationoverlay::worker.shutdown();renderupgrade::shutdown();worldrender::worker.shutdown();sidebaroverlay::worker.shutdown();formationhost::shutdown();specialoverlayhost::shutdown();watchhost::shutdown();watchwindows::destroy();minimap::destroy();destroyAircraftButton();destroyConstruction();KillTimer(w,AutoSaveTimer);KillTimer(w,BridgeCloseTimer);
+ case WM_DESTROY:unitpanelhost::panel.destroy();hostcameo::manager().shutdown();shutdownPlatformHookProbe();shutdownGameProcessSelectionUI();formationoverlay::worker.shutdown();renderupgrade::shutdown();worldrender::worker.shutdown();sidebaroverlay::worker.shutdown();formationhost::shutdown();specialoverlayhost::shutdown();watchhost::shutdown();watchwindows::destroy();minimap::destroy();destroyAircraftButton();destroyConstruction();KillTimer(w,AutoSaveTimer);KillTimer(w,BridgeCloseTimer);
 #if defined(RA2_UNIFIED) && defined(RA2_CONSOLE_WEBVIEW2)
  if(!consoleClosePrepared)
 #endif

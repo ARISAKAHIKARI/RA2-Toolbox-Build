@@ -153,5 +153,14 @@ int main(){
   run(c,f,m,1179);assert(!c.get(second));
   run(c,f,m,1180);assert(c.get(second));
  }
+ // Direct decoder entry is reusable by the asynchronous owner without
+ // synthesizing a selection model or waiting for the old 180ms throttle.
+ {
+  Fixture f;f.setup(type);f.files["CAMEO.PAL"]=Fixture::colors();f.files["MODUNIT.SHP"]=Fixture::shape(9);
+  current=&f;unitpanelcameo::Cache decoder;unitpanelcameo::Icon icon;
+  assert(decoder.loadOne([&](uint32_t at,void*out,size_t n){return f.read(at,out,n);},
+   [&](um::Type&t){f.resolve(t);},load,type,1000,icon));
+  assert(icon.ready&&icon.argb[0]==0xfffc0000u);
+ }
  std::printf("unit-panel MIX: file first, native fallback, palette, session and throttle PASS\n");
 }

@@ -77,6 +77,11 @@ class Cache {
 public:
  void clear(){pid_=match_=0;nextReadAt_=paletteRetryAt_=0;paletteReady_=false;icons_.clear();++revision_;}
  uint32_t revision()const{return revision_;}
+ // Worker-owned decoder entry. No panel model, scheduling or UI mutation.
+ template<class Read,class Resolve>bool loadOne(Read read,Resolve resolve,um::AssetLoad files,uint32_t type,uint32_t now,Icon&out){
+  out={};out.retryAt=now;
+  return palette(read,now,files)&&readIcon(read,resolve,files,type,out);
+ }
  const Icon* get(uint32_t type)const{
   auto it=icons_.find(type);return it!=icons_.end()&&it->second.ready?&it->second:nullptr;
  }
