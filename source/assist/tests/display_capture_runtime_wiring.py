@@ -66,6 +66,14 @@ assert all(reason in capture_reasons for reason in (
 ))
 assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);" in bridge
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
+assert "selectionCommand(house,now,!runtimeDirectActions||commandRosterReady())" in bridge
+selection=(root/"type_select_bridge.h").read_text(encoding="utf-8")
+assert "if(runtimeDirectActions){if(!collect(true))return -12;}" in selection
+assert "if(native&&all.count&&!directory)return false;" in selection
+assert "worldByID(ids[i])!=p||!own(p,house)" in selection
+assert "graphBlock((selectionPending&&!nativeCatalogue)||planPending||cooperativePending" in bridge
+assert "case SelectType: case SelectVariant:" in (root/"command_sampling.h").read_text(encoding="utf-8")
+assert "planningWorld.count=planningWorld.intentCount=planningWorld.refineryCount=planningWorld.combatCount=0" in (root/"external_orders_bridge.h").read_text(encoding="utf-8")
 intent_dispatch=bridge.split("FEATURE_MEASURE(Superweapon, superweaponGrantTick(house,frame,now));",1)[1].split("FEATURE_MEASURE(NativePlacement, nativePlacementTick(now));",1)[0]
 deferred=intent_dispatch.split("if(!deferIndexedWork)FEATURE_MEASURE(Input, consumeSubmittedIntents(house,frame,now));\n else{",1)[1]
 assert "selectionCommand(house,now,false)" in deferred and "expireDeferredPointer(frame,now)" in deferred

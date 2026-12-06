@@ -22,7 +22,12 @@ static bool oreMiner(uint32_t type){return type&&oreTypeAllowed(type,true)&&
 static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial,planningWorldPublication;
 static int pausedOreFrame=-1;static uint32_t pausedOreInputSerial=0;
 static void oreHarvestReset();
-static void clearOreOrders(){oreHarvestReset();oreConfigRevision=-1;oreConfig={};manualVersions.clear();planningFrame=pausedOreFrame=-1;inputSerial=planningSerial=pausedOreInputSerial=0;snap.oreQueued=snap.oreDocking=snap.oreIssued=snap.oreManual=0;}
+static void clearOreOrders(){oreHarvestReset();oreConfigRevision=-1;oreConfig={};manualVersions.clear();
+ // Retire only the active prefixes; avoid clearing the large backing arrays.
+ // A new match must not trigger a drain publication for the previous match.
+ planningWorld.match=0;planningWorld.frame=-1;planningWorld.count=planningWorld.intentCount=planningWorld.refineryCount=planningWorld.combatCount=0;
+ planningCapture.match=0;planningCapture.frame=-1;planningCapture.count=planningCapture.intentCount=planningCapture.refineryCount=planningCapture.combatCount=0;
+ planningFrame=pausedOreFrame=-1;inputSerial=planningSerial=pausedOreInputSerial=0;snap.oreQueued=snap.oreDocking=snap.oreIssued=snap.oreManual=0;}
 static void cancelOreJob(uint32_t pointer){if(worldObjects.contains(pointer)){int k=kind(pointer);uint32_t type=typeOf(pointer,k);bool miner=k==2&&type&&(minerDefenseMiner(type)||(refreshOreConfig()&&oreMiner(type)));uint32_t id=get<uint32_t>(pointer+0x10);
   manualVersions.change(id,miner?pointer:0,miner);pauseMissileForManual(id,pointer);releaseAutoOwner(id);minerDefenseForget(id);++inputSerial;}}
 static void observePausedOre(uint32_t house,int frame){

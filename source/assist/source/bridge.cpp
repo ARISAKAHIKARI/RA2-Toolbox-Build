@@ -2303,7 +2303,7 @@ static void shiftScene(int dx,int dy){
 #include "construction_runtime_queue.h"
 static void consumeSubmittedIntents(uint32_t house,int frame,DWORD now){
  crcMapShadowTick();networkSenderTick(sh->networkHousePreserve!=0);nativeSellCursorTick();controlObjectOwnerTick();controlCommandOwnerTick();nativeMegaGatewayTick();
- selectionCommand(house,now,!runtimeDirectActions||!worldFrameBoundaryOnly);uiSoundCommand(now);
+ selectionCommand(house,now,!runtimeDirectActions||commandRosterReady());uiSoundCommand(now);
  // Preserve the ordering of the known-good path: input observers first,
  // then command / planner / cooperative requests.
  uint32_t inputFlags=modeFlags()|((unloadCount||queuedUnload.count)?NativeOrders:0);
@@ -2734,7 +2734,7 @@ static void tick(){
   capturepolicy::graphBlock(!sh->externalDisplay,capturepolicy::LegacyDisplay)|
   capturepolicy::graphBlock((sh->flags&~capturepolicy::NativeDirectFlags)!=0,capturepolicy::UnknownFlags)|
   capturepolicy::graphBlock(capturepolicy::pointerNeedsGraph(sh->flags,sh->pointer),capturepolicy::PointerGraph)|
-  capturepolicy::graphBlock(selectionPending||planPending||cooperativePending,capturepolicy::PendingMailbox)|
+  capturepolicy::graphBlock((selectionPending&&!nativeCatalogue)||planPending||cooperativePending,capturepolicy::PendingMailbox)|
   capturepolicy::graphBlock(!directCommand,capturepolicy::GraphCommand)|
   capturepolicy::graphBlock(repairCalculationPending,capturepolicy::RepairResult)|
   capturepolicy::graphBlock(sh->computeApplied!=compute::All,capturepolicy::MixedCompute)|

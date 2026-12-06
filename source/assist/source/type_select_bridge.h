@@ -67,16 +67,23 @@ static int selectTypes(uint32_t house,const uint8_t* mask,bool global){
  }
  if(!types)return -4;
  static uint32_t candidates[16384],ids[16384];int count=0;
- SampleReadScope sample;if(!sample||!commandRosterReady())return -12;
- Vec all{};if(!sampleRoster(0xA8EC78,all))return -12;
- for(int i=0;i<all.count&&count<16384;++i){
-  const uint32_t p=item(all,i);if(!p||!own(p,house))continue;
-  const int k=kind(p);if(k<0||k==3||!wanted.contains(typeOf(p,k)))continue;
-  const uint32_t id=get<uint32_t>(p+0x10);if(!id)continue;
-  candidates[count]=p;ids[count++]=id;
- }
- if(!sample.complete())return -12;
- sample.finish();
+ const auto collect=[&](bool native){
+  if(!commandRosterReady())return false;
+  Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
+  const auto directory=native?nativeRosterView(all):NativeRosterView{};
+  // A failed native roster proof is not permission to scan a partial list.
+  if(native&&all.count&&!directory)return false;
+  for(int i=0;i<all.count&&count<16384;++i){
+   const uint32_t p=directory?directory.pointers[directory.ordinal(i)]:item(all,i);
+   if(!p||!own(p,house))continue;
+   const int k=kind(p);if(k<0||k==3||!wanted.contains(typeOf(p,k)))continue;
+   const uint32_t id=get<uint32_t>(p+0x10);if(!id)continue;
+   candidates[count]=p;ids[count++]=id;
+  }
+  return true;
+ };
+ if(runtimeDirectActions){if(!collect(true))return -12;}
+ else {SampleReadScope sample;if(!sample||!collect(false)||!sample.complete())return -12;}
  if(!count)return 0;
  const uint32_t tactical=get<uint32_t>(0x887324);if(!global&&!tactical)return -4;
  unselect();int selected=0;

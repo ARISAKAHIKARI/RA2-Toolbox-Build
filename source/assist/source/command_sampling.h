@@ -20,6 +20,7 @@ constexpr DirectInput directInput(int command){
  case Cheer: case Taunt: case ClearBeacons:
  case SelectSuper: case SelectIron: case SelectChrono: case ProduceDeferred:
   return DirectInput::Local;
+ case SelectType: case SelectVariant:
  case AutoBoard: case SmartUnload: case AirPathMove: case ProduceReserved: case AttackOwnGround: case SetPanelMagnetron: case SetPanelStance: case SetPanelASW: case SetPanelDolphin:
   return DirectInput::Roster;
  default:
