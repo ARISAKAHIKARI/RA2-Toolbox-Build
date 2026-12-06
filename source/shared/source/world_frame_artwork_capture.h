@@ -16,6 +16,9 @@ struct Root {
 inline uint16_t half(const uint8_t*p){uint16_t v=0;std::memcpy(&v,p,2);return v;}
 inline uint32_t word(const uint8_t*p){uint32_t v=0;std::memcpy(&v,p,4);return v;}
 constexpr size_t MaxArt=8u*1024u*1024u;
+struct StaticSpan{uint32_t address,bytes;bool wave;};
+inline constexpr StaticSpan StaticTables[]={{0x859094,4097*4,false},{0x8610B4,4097*4,false},{0x84F084,10241*4,false},{0x8650BC,16384*4,false},{0xB4669C,180000,true},{0xB45E68,2004,true},{0xB46648,52,true}};
+inline bool staticTable(uint32_t p,size_t n){for(const auto&t:StaticTables)if(p>=t.address&&uint64_t(p)+n<=uint64_t(t.address)+t.bytes)return true;return false;}
 // Capture only the actual resource's validated byte extent. In particular,
 // never copy arbitrary neighboring heap pages into the long-lived bank.
 template<class Read,class Bank>bool captureName(Read read,Bank&bank,uint32_t p,size_t limit=128,unsigned width=1){
