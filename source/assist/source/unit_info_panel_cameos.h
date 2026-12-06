@@ -11,7 +11,7 @@
 // Select the actual cameo via the game's live Rules/Art metadata and the
 // existing game-assets MIX / loose-file loader. If the file is unavailable or
 // malformed, preserve the native TypeClass SHP pointer as a safe fallback.
-// Only immutable image data is read via readLive(), outside WorldFrameScope.
+// Production icon reads come only from a pinned Runtime publication and its raw art bank.
 // Decode at most one new type per 180ms; no reads or decoding in WM_PAINT.
 // No files/images are copied from MO Enhancement.
 namespace unitpanelcameo {
