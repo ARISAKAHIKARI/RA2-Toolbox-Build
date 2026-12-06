@@ -64,6 +64,22 @@ int main(){
  assert(!reader.read(Base,&current,1)&&!reader.readFresh(Base,&current,1)&&!reader.readLive(Base,&current,1)&&!reader.readPublishedResource(Base,&current,1)&&reader.reads==0);
  external::displayaudit::setDiagnostic(false);assert(!external::displayaudit::diagnosticEnabled());
  std::puts("PASS publication-only reader denies unbound reads, explicit live reads and prefetch even in diagnostic mode");
+ // The production artwork mapping must resolve exact terminator extents
+ // without asking for 64 adjacent bytes or fabricating zero padding.
+ {
+  worldframe::Key key{};key.pid=GetCurrentProcessId();key.owner=key.pid;key.match=1;key.scenario=Base;key.cells=Base+4096;
+  worldframe::artwork::Writer producer;worldframe::artwork::Reader consumer;assert(producer.bind(key));
+  const char word[]="ImageName";
+  auto raw=[&](uint32_t p,void*out,size_t n){if(p!=Base||n!=sizeof word)return false;std::memcpy(out,word,n);return true;};
+  assert(producer.capture(raw,Base,sizeof word));assert(consumer.pin(key));
+  std::string value;std::array<char,64> oversize{};
+  assert(!consumer.readPinned(key,Base,oversize.data(),oversize.size()));
+  assert(consumer.stringPinned(key,Base,64,value)&&value=="ImageName");
+  assert(consumer.stringPinned(key,Base+5,64,value)&&value=="Name");
+  assert(!consumer.stringPinned(key,Base,4,value)&&value.empty());
+  assert(!consumer.stringPinned(key,Base+sizeof word,64,value)&&value.empty());
+  std::puts("PASS exact native string publication without speculative overread");
+ }
  reader.close();assert(VirtualFree(memory,0,MEM_RELEASE));
 }
 
