@@ -13,11 +13,12 @@ namespace worldframe { namespace artwork {
 // retiring a generation never overwrites bytes still used by a renderer.
 constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525432;
 struct Entry {uint32_t address,bytes,offset;};
-struct Directory {Key world;volatile LONG revision;uint32_t magic;};
+struct ReportEvent {Report report;uint32_t revision;};
+struct Directory {Key world;volatile LONG revision;uint32_t magic;volatile LONG reportCount,reportOverflow;ReportEvent reports[MaxReports];};
 struct Header {
  Key world;uint32_t revision,magic,used;
- volatile LONG count,reportCount,reportOverflow;
- Entry entries[MaxEntries];Report reports[MaxReports];
+ volatile LONG count;
+ Entry entries[MaxEntries];
 };
 inline std::wstring mappingName(const Key&k){
  wchar_t name[256];
@@ -51,7 +52,7 @@ protected:
  }
  void closeData(){
   if(head_)UnmapViewOfFile(head_);if(handle_)CloseHandle(handle_);
-  head_=nullptr;handle_=nullptr;seen_=reported_=revision_=0;index_.clear();
+  head_=nullptr;handle_=nullptr;seen_=revision_=0;index_.clear();
  }
  bool openData(uint32_t revision,DWORD access){
   if(head_&&revision_==revision)return true;
@@ -70,7 +71,7 @@ public:
  ~Mapping(){close();}
  void close(){
   closeData();if(directory_)UnmapViewOfFile(directory_);if(directoryHandle_)CloseHandle(directoryHandle_);
-  directory_=nullptr;directoryHandle_=nullptr;key_={};
+  directory_=nullptr;directoryHandle_=nullptr;key_={};reported_=0;
  }
  uint32_t revision()const{return revision_;}
 };
@@ -99,12 +100,12 @@ public:
  }
  bool read(const Key&key,uint32_t p,void*out,size_t n){return pin(key)&&readPinned(key,p,out,n);}
  template<class Log>void drainReports(const Key&key,Log log){
-  if(!pin(key))return;
-  const LONG n=head_->reportCount;MemoryBarrier();
+  pin(key);if(!directory_||!key_.sameWorld(key))return;
+  const LONG n=directory_->reportCount;MemoryBarrier();
   if(n<0||uint32_t(n)>MaxReports)return;
-  for(;reported_<uint32_t(n);++reported_)log(head_->reports[reported_],revision_);
+  for(;reported_<uint32_t(n);++reported_){const auto&e=directory_->reports[reported_];log(e.report,e.revision);}
  }
- uint32_t reportOverflow()const{return head_?uint32_t(head_->reportOverflow):0;}
+ uint32_t reportOverflow()const{return directory_?uint32_t(directory_->reportOverflow):0;}
 };
 class Writer:public Mapping {
  uint32_t validationAt_=0,validationIndex_=0,validationOffset_=0;
@@ -117,7 +118,7 @@ class Writer:public Mapping {
    if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(handle);continue;}
    auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)+Capacity));
    if(!head){CloseHandle(handle);return false;}
-   head->world=key_;head->revision=next;head->used=0;head->count=0;head->reportCount=0;head->reportOverflow=0;
+   head->world=key_;head->revision=next;head->used=0;head->count=0;
    MemoryBarrier();head->magic=Magic;MemoryBarrier();
    closeData();head_=head;handle_=handle;revision_=next;
    validationAt_=validationIndex_=validationOffset_=0;
@@ -132,7 +133,7 @@ public:
   if(!directoryHandle_)return false;const bool existing=GetLastError()==ERROR_ALREADY_EXISTS;
   directory_=static_cast<Directory*>(MapViewOfFile(directoryHandle_,FILE_MAP_ALL_ACCESS,0,0,sizeof(Directory)));
   if(!directory_){close();return false;}
-  if(!existing){directory_->world=key;directory_->revision=0;MemoryBarrier();directory_->magic=Magic;}
+  if(!existing){directory_->world=key;directory_->revision=0;directory_->reportCount=0;directory_->reportOverflow=0;MemoryBarrier();directory_->magic=Magic;}
   if(directory_->magic!=Magic||!directory_->world.sameWorld(key)){close();return false;}
   // A restarted producer must not inherit pointer identities without proof.
   return createGeneration();
@@ -167,10 +168,10 @@ public:
   }return true;
  }
  void report(const Report&r){
-  if(!head_||r.result==Result::Ready)return;
-  const LONG at=head_->reportCount;
-  if(at<0||uint32_t(at)>=MaxReports){InterlockedIncrement(&head_->reportOverflow);return;}
-  head_->reports[at]=r;MemoryBarrier();InterlockedExchange(&head_->reportCount,at+1);
+  if(!directory_||r.result==Result::Ready)return;
+  const LONG at=directory_->reportCount;
+  if(at<0||uint32_t(at)>=MaxReports){InterlockedIncrement(&directory_->reportOverflow);return;}
+  directory_->reports[at]={r,revision_};MemoryBarrier();InterlockedExchange(&directory_->reportCount,at+1);
  }
  bool contains(uint32_t p,size_t n)const{return head_&&covering(p,n);}
  uint32_t entries()const{return seen_;}
