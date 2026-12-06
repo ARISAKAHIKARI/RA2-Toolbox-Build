@@ -94,17 +94,20 @@ template<class Read>static bool followTracks(Read read,int slot=-1){return follo
 static void reset(){suspended=false;worker.invalidate();applied.reset();++controls;for(auto&t:tracks)t={};for(auto&v:views)v={};autoSuppressed=false;shown=false;lifetime.reset();lifetimeSource.reset();lifetimeReady=false;pendingPin={};}
 static void retireSession(){reset();process=epoch=0;worker.retire([]{renderer.reset();renderReader.close();renderAssets.retire();renderer.process=renderer.epoch=renderer.sourceTick=0;});}
 static void suspend(){if(suspended)return;suspended=true;worker.invalidate();applied.reset();++controls;for(auto&v:views)v.shown=false;shown=false;}
-static bool synchronizeWorld(){
+static bool synchronizeWorld(const worldframe::ViewportFrame*viewport=nullptr){
  const auto source=externalWorldSource;
- if(!source||!externalReader.acceptsDisplayFrame(source))return false;
- if(source==lifetimeSource&&process==pid)return lifetimeReady;
- const auto&key=source->key;
+ const bool published=source&&externalReader.acceptsDisplayFrame(source);
+ // The viewport is itself a Runtime-owned observation. A missing Tactical
+ // panel snapshot must not prevent independent camera work from starting.
+ if(!published&&(!viewport||!viewport->display.visible()||viewport->world.pid!=pid))return false;
+ if(!viewport&&published&&source==lifetimeSource&&process==pid)return lifetimeReady;
+ const auto&key=viewport?viewport->world:source->key;
  auto next=lifetime;
  const assist::worldlife::Sample sample{key.scenario,key.cells,int(key.cellCount),key.frame,key.session,1,true};
  auto decision=next.observe(pid,key.match,sample);
  if(decision.clear)reset();
  else if(decision.rebind){worker.invalidate();++controls;applied.reset();}
- lifetime=next;lifetimeSource=source;lifetimeReady=decision.ready;process=pid;
+ lifetime=next;lifetimeSource=published?source:worldframe::Token{};lifetimeReady=decision.ready;process=pid;
  if(decision.ready)epoch=key.match;
  return lifetimeReady;
 }
@@ -150,7 +153,7 @@ static void pin(uint32_t key){
  pendingPin={};
  acceptPin(key,std::move(captured));
 }
-static void update(uint32_t now){
+static void update(uint32_t now,const worldframe::ViewportFrame*viewport=nullptr){
  auto selection=external::presentation::settings().get();static uint64_t selectedRevision=~uint64_t(0);
  if(selectedRevision!=selection.revision){selectedRevision=selection.revision;worker.invalidate();++controls;applied.reset();for(auto&v:views)v={};}
 
@@ -159,10 +162,11 @@ static void update(uint32_t now){
  uint8_t options=uint8_t(primary||secondary)|(uint8_t(bool(extra.watchDanger))<<1);
  if(options!=trackingOptions){trackingOptions=options;worker.invalidate();++controls;}
  if((!primary&&!secondary)||!extra.watchDanger)autoSuppressed=false;
- if((!primary&&!secondary)||snap.renderStatus!=1||snap.width<360||snap.height<320){suspend();return;}
+ const bool viewportReady=viewport&&viewport->display.visible()&&viewport->world.pid==pid&&viewport->view.valid();
+ if((!primary&&!secondary)||(!viewportReady&&snap.renderStatus!=1)||snap.width<360||snap.height<320){suspend();return;}
  const bool tracking=std::any_of(std::begin(tracks),std::end(tracks),[](const auto&track){return bool(track);});
  if(!pendingPin.pid&&!tracking&&(!extra.watchDanger||autoSuppressed)){suspend();return;}
- if(!synchronizeWorld()){
+ if(!synchronizeWorld(viewportReady?viewport:nullptr)){
   if(process!=pid||!externalData||externalData->match!=epoch)suspend();
   return;
  }
