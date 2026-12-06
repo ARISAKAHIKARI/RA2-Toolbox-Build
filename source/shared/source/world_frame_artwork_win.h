@@ -107,6 +107,16 @@ public:
   const auto*e=covering(p,n);if(!e){sync();e=covering(p,n);if(!e)return false;}
   std::memcpy(out,data()+e->offset+(p-e->address),n);return true;
  }
+ // Strings are published through their terminator, not as padded 64-byte
+ // buffers. Never interpret bytes after the published extent.
+ bool stringPinned(const Key&key,uint32_t p,size_t limit,std::string&out){
+  out.clear();if(!head_||!key_.sameWorld(key)||!limit||limit>8192||!range(p,1))return false;
+  const auto*e=covering(p,1);if(!e){sync();e=covering(p,1);}if(!e)return false;
+  const size_t count=std::min(limit,size_t(end(*e)-p));
+  const auto*first=reinterpret_cast<const char*>(data()+e->offset+(p-e->address));
+  const auto*last=static_cast<const char*>(std::memchr(first,0,count));
+  if(!last)return false;out.assign(first,size_t(last-first));return true;
+ }
  bool read(const Key&key,uint32_t p,void*out,size_t n){return pin(key)&&readPinned(key,p,out,n);}
  template<class Log>void drainReports(const Key&key,Log log){
   pin(key);if(!directory_||!key_.sameWorld(key))return;
