@@ -6,6 +6,8 @@
 #include <vector>
 #include <string>
 #include <utility>
+#include <cwchar>
+#include <cstdint>
 namespace external {namespace displayaudit {
 enum class Reason:unsigned {Missing,Unreadable,OptionalMissing,OptionalUnreadable,ResourceMissing,BlockedRemote,Unbound,Invalid,Count};
 inline const wchar_t*name(Reason r){
