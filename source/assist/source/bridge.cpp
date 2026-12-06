@@ -2562,7 +2562,10 @@ static void tick(){
  if(worldGone){if(soundPending){MemoryBarrier();sh->uiSoundAck=sh->uiSoundRequest;}cancelCooperativePlan(-3);if(lastHouse||snap.status!=0){reset();worldCleanupPending=!featureRestorationComplete();}sessionTracker.update(false,0,-1,-1);lastHouse=0;lastFrame=-1;commandDormant=false;snap.status=0;snap.bridgeStatus=1;snap.commandStatus=0;snap.labels=0;snap.swCount=0;if(sh->request!=sh->ack){sh->result=-3;sh->count=0;pendingAck=sh->request;pendingAckReady=true;}if(selectionPending){sh->selectResult=-3;sh->selectCount=0;MemoryBarrier();sh->selectAck=sh->selectRequest;}if(planPending){sh->planResult=-3;sh->planAccepted=0;sh->planAcceptedMask=sh->planRejectedMask=0;MemoryBarrier();sh->planAck=sh->planRequest;}}
  else {
  const bool replaced=worldChange==worldlife::Change::Start||worldChange==worldlife::Change::Replaced||worldChange==worldlife::Change::Rewind;
+ LARGE_INTEGER resetBegin{},resetEnd{};
+ if(replaced&&runtimeDiag.enabled)QueryPerformanceCounter(&resetBegin);
  if(replaced){if(worldChange==worldlife::Change::Rewind)crcMapShadowRewind(sessionTracker.epoch+1);if(lastHouse)cancelCooperativePlan(-3);reset();worldCleanupPending=!featureRestorationComplete();sessionTracker.update(false,0,-1,-1);lastHouse=0;commandDormant=false;if(worldCleanupPending){snap.commandStatus=activation::CleanupPending;publishSnapshot(now);return;}}
+ if(resetBegin.QuadPart)QueryPerformanceCounter(&resetEnd);
  // A missing House/roster read is uncertainty within this confirmed world.
  // Keep both the command epoch and owned hooks until identity is readable.
  if(authority==worldlife::Authority::Unknown){snap.status=1;snap.bridgeStatus=1;snap.frame=frame;snap.session=sessionMode;deferObservation(now,activation::AuthorityUnknown);return;}
@@ -2575,7 +2578,12 @@ static void tick(){
  applyCommandComputeEpoch();
  // Local playable state above is sufficient; do not wait for remote FrameInfo.
  snap.frame=frame;snap.match=match;snap.session=sessionMode;snap.status=1;snap.bridgeStatus=1;
- if(runtimeDiag.enabled)runtimeDiag.context(GetTickCount(),match,frame);
+ if(runtimeDiag.enabled){
+  runtimeDiag.context(GetTickCount(),match,frame);
+  // Record the cold reset AFTER switching diagnostic epochs; otherwise the
+  // first new-match report drops the cost of retiring the previous world.
+  if(resetBegin.QuadPart)runtimeDiag.elapsed(featurediag::WorldReset,micros(resetBegin,resetEnd,frequency));
+ }
  // Function entries are checked by their actual consumers. This startup
  // boundary only retains fail-closed handling for unclassified future probes;
  // world, protocol, authority and owned-hook cleanup gates remain independent.
@@ -2595,7 +2603,7 @@ static void tick(){
   suspendedSnapshot(now,worldSample.running&&display.visible(),authority==worldlife::Authority::ViewOnly?activation::ViewOnly:!worldSample.running?activation::Paused:activation::DisplayHidden);return;
  }
  commandDormant=false;
- techEnhancementTick(now);techEnhanceParametersTick(house,now);mapVisibilityParametersTick(house);
+ FEATURE_MEASURE(StartupRules,(techEnhancementTick(now),techEnhanceParametersTick(house,now),mapVisibilityParametersTick(house)));
  // The experiment flag is not part of the native Type hash. Invalidate the
  // projection on either edge even if actual TechLevel is unchanged.
  static bool airportExperimentPreviously=false;
@@ -2699,6 +2707,12 @@ static void tick(){
   capturepolicy::graphBlock(hostDemand&&hostDemand!=uint32_t(worldframe::Base|worldframe::HostDisplayOnly),capturepolicy::HostGraph)|
   capturepolicy::graphBlock(!hostDemand&&localPageDemand,capturepolicy::LocalPageDemand);
  const bool directRuntime=directGraphBlockers==0;
+ // Failed Host-only graph requests used to restart on every simulation frame.
+ // This gate never applies to a command graph or native dependency recovery.
+ static capturepolicy::BackgroundGraphRetry backgroundGraphRetry;
+ const bool backgroundGraph=capturepolicy::backgroundGraphOnly(nativeCatalogue,directGraphBlockers,
+  cmd||inputEdgeWork||resultsDue,localPageDemand);
+ if(!backgroundGraph)backgroundGraphRetry.clear();
  // Display-only demand publishes a zero-page world boundary. The Host
  // VisualCache independently samples the read-only display graph; it never
  // becomes a source of Runtime commands or action-planning authority.
@@ -2717,7 +2731,15 @@ static void tick(){
  else if(!idleWithoutGraph&&(sharedWorldWanted||frameDue||inputEdgeWork||cmd||resultsDue||fastDue||newMatch||hostFrameCaptureWanted(now))){
   // Reuse the ABI's existing reserved 32-bit word; never read it for control.
   sh->reservedAssist91Tail=directGraphBlockers;
-  FEATURE_MEASURE(WorldCapture, captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,false,areaPlan));
+  const auto graphConnection=worldFrameServer.connection();
+  const uint64_t graphRevision=(uint64_t(worldFrameServer.requestedRevision())<<32)|runtimeDemandRevision;
+  const auto graphNow=GetTickCount();
+  if(backgroundGraph&&backgroundGraphRetry.defer(match,worldDemand,graphConnection,graphRevision,graphNow)){
+   FEATURE_MEASURE(BackgroundGraphDeferred,true);
+  }else{
+   const bool captured=FEATURE_MEASURE(WorldCapture, captureWorldFrame(readLiveWorld,worldSample,house,now,worldDemand,false,areaPlan));
+   if(backgroundGraph)backgroundGraphRetry.record(match,worldDemand,graphConnection,graphRevision,GetTickCount(),captured);
+  }
  }
  if(!nativeCatalogue&&(worldFrame.catalogue.attempted||worldFrameCandidate.catalogue.attempted)){
   ObservationReadScope sample;

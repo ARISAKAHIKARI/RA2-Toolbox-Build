@@ -23,6 +23,24 @@ enum GraphBlocker : uint32_t {
  HostGraph=1u<<16,LocalPageDemand=1u<<17
 };
 constexpr uint32_t graphBlock(bool blocked,GraphBlocker reason){return blocked?uint32_t(reason):0u;}
+// The only graph consumer is a non-command Host request. Do not pace a
+// graph needed by any native action, new dependency, or pending mailbox.
+constexpr bool backgroundGraphOnly(bool nativeCatalogue,uint32_t blockers,bool urgent,bool localPages){
+ return nativeCatalogue&&blockers==uint32_t(HostGraph)&&!urgent&&!localPages;
+}
+struct BackgroundGraphRetry {
+ uint32_t match=0,demand=0,at=0,delay=0;uint64_t connection=0,revision=0;
+ bool same(uint32_t m,uint32_t d,uint64_t c,uint64_t r)const{return match==m&&demand==d&&connection==c&&revision==r;}
+ bool defer(uint32_t m,uint32_t d,uint64_t c,uint64_t r,uint32_t now)const{
+  return delay&&same(m,d,c,r)&&uint32_t(now-at)<delay;
+ }
+ void clear(){*this={};}
+ void record(uint32_t m,uint32_t d,uint64_t c,uint64_t r,uint32_t now,bool complete){
+  if(complete){clear();return;}
+  const uint32_t prior=same(m,d,c,r)?delay:0;
+  match=m;demand=d;connection=c;revision=r;at=now;delay=prior?(prior<64?prior*2:64):16;
+ }
+};
 inline bool pointerNeedsGraph(uint32_t flags,const pointerinput::Mailbox& request){
  if(request.request==request.ack)return false;
  const auto&intent=request.intent;

@@ -2,9 +2,27 @@
 #define WORLD_FRAME_FIXTURE_ONLY
 #include "world_frame_core.cpp"
 #include "../../external_reader/source/shared_reader.h"
+#include "../source/world_capture_admission.h"
 namespace authority {
 using namespace fixture;
 void run(){
+ {
+  using namespace assist::capturepolicy;
+  CHECK(backgroundGraphOnly(true,HostGraph,false,false));
+  CHECK(!backgroundGraphOnly(true,HostGraph|TechState,false,false));
+  CHECK(!backgroundGraphOnly(true,HostGraph,true,false));
+  CHECK(!backgroundGraphOnly(true,HostGraph,false,true));
+  CHECK(!backgroundGraphOnly(false,HostGraph,false,false));
+  BackgroundGraphRetry retry;CHECK(!retry.defer(7,1,2,3,100));
+  retry.record(7,1,2,3,100,false);CHECK(retry.defer(7,1,2,3,115));
+  CHECK(!retry.defer(7,1,2,3,116));CHECK(!retry.defer(8,1,2,3,101));
+  CHECK(!retry.defer(7,2,2,3,101));CHECK(!retry.defer(7,1,3,3,101));CHECK(!retry.defer(7,1,2,4,101));
+  retry.record(7,1,2,3,116,false);CHECK(retry.delay==32&&retry.defer(7,1,2,3,147));
+  retry.record(7,1,2,3,148,false);retry.record(7,1,2,3,212,false);CHECK(retry.delay==64);
+  retry.record(7,1,2,3,276,true);CHECK(!retry.defer(7,1,2,3,277));
+  retry.record(7,1,2,3,0xfffffff8u,false);CHECK(retry.defer(7,1,2,3,2));CHECK(!retry.defer(7,1,2,3,8));
+ }
+
  // The independently published reservation facts must distinguish a
  // successful empty tab from a failed read; no partial observation escapes.
  {
