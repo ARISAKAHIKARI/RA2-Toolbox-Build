@@ -277,7 +277,8 @@ static void update(POINT origin,const RECT&client,const external::display::State
  const bool requested=sceneRequested||unifiedOverlayEnabled||harvesterCounterEnabled||powerDeltaEnabled||formationhost::visible();
  const bool visible=requested&&enabled&&foregroundGame()&&!snap.chat&&pid&&game&&
   (!displayState.readable||displayState.visible());
- const uint32_t viewNow=GetTickCount(),match=displayMatch();
+ const auto*viewport=paintView.frame();
+ const uint32_t viewNow=GetTickCount(),match=viewport&&viewport->world.pid==pid&&viewport->world.match?viewport->world.match:displayMatch();
  if(!sceneRequested)suspendScene();
  if(!visible){
   overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,0,0,false,false,informationFPS());
@@ -352,11 +353,11 @@ static void update(POINT origin,const RECT&client,const external::display::State
  // overlay. Never disable that overlay merely because the monitor switched
  // out of its configured 4K mode.
  const auto renderPath=physicalpresentation::renderPath(physical,renderPhysicalOutput);
- auto context=overlaycompositor::host().configure(uintptr_t(game),pid,displayMatch(),client.right,client.bottom,
+ auto context=overlaycompositor::host().configure(uintptr_t(game),pid,match,client.right,client.bottom,
   visible?view.cameraX:0,visible?view.cameraY:0,visible,false,informationFPS(),radarReady,nativeviewhost::key(view.transform));
  informationContext=context;
  if(!radarReady){progress=0;return;}
- sidebarhud::update(pid,displayMatch(),view,context,harvesterCounterEnabled,powerDeltaEnabled);
+ sidebarhud::update(pid,match,view,context,harvesterCounterEnabled,powerDeltaEnabled);
  if(!sceneRequested){progress=0;return;}
  active=true;
  const auto area=view.physical();
@@ -366,7 +367,7 @@ static void update(POINT origin,const RECT&client,const external::display::State
  // Scaling is explicit. Physical output never silently enables xBRZ.
  const int effectiveScale=effectiveRenderScale();
  verifiedScaleSetting=effectiveScale;verifiedPhysicalSetting=renderPhysicalOutput;
- Request request{generation,effectiveRenderInterpolation(),effectiveRenderDetail(),effectiveRenderPrecision(),pid,displayMatch(),GetTickCount(),right-left,bottom-top,
+ Request request{generation,effectiveRenderInterpolation(),effectiveRenderDetail(),effectiveRenderPrecision(),pid,match,GetTickCount(),right-left,bottom-top,
   uint32_t(extra.renderReveal||assist::shroudpolicy::fullPreview(extra.mapStrategy)),
   effectiveRenderPalette(),effectiveScale,view,context};
  request.displayRate=informationFPS();request.profile=selected.profile;request.gpu=selected.profile.gpu;request.decodeBudgetMs=std::clamp(500./informationFPS(),1.,6.);
