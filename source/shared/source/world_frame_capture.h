@@ -107,14 +107,14 @@ struct CaptureScratch {
   std::array<uint64_t,64> subtiles{}; // 64x64 maximum shape
  };
  std::unordered_map<uint32_t,TileDependencies> displayTiles;
- std::unordered_set<uint32_t> sceneConverters,sceneSchemes,artReferences;
+ CaptureSet sceneConverters,sceneSchemes,artReferences,artTypes,buildingArtTypes,voxelSites;
  std::vector<artwork::Root> artworkRoots;
  std::set<artwork::Root> uniqueArtworkRoots;
  std::vector<uint32_t> displayTileTypes,displayOverlayTypes,displaySmudgeTypes;
  struct CellMaterials {uint32_t tile=0,overlay=0,smudge=0,rubble=0,effect=0;uint8_t subtile=0;};
  std::vector<CellMaterials> displayMaterials;
  std::vector<uint32_t> displayMaterialPages;
- std::unordered_set<uint32_t> displayMaterialSeen;
+ CaptureSet displayMaterialSeen;
  Key technoKey{};uint32_t technoItems=0;int technoCount=-1;
  // A saved roster is only a pointer LIST, never a native command grant.
  // Match every source identity dimension before reusing its bytes.
@@ -127,9 +127,9 @@ struct CaptureScratch {
  // Retained worker-owned buffer: enough to read 32 contiguous actor pages
  // with one OS call. No allocation, sort, or page scan on game callbacks.
  std::array<uint8_t,32*PageSize>pageScratch{};
- explicit CaptureScratch(PageAllocator allocator={}):actors(allocator),types(allocator),small(allocator),houses(allocator){}
- void reset(){actors.clear();types.clear();small.clear();houses.clear();displayTiles.clear();sceneConverters.clear();sceneSchemes.clear();artReferences.clear();artworkRoots.clear();uniqueArtworkRoots.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
- bool valid()const{return actors.valid()&&types.valid()&&small.valid()&&houses.valid();}
+ explicit CaptureScratch(PageAllocator allocator={}):actors(allocator),types(allocator),small(allocator),houses(allocator),sceneConverters(allocator),sceneSchemes(allocator),artReferences(allocator),artTypes(allocator),buildingArtTypes(allocator),voxelSites(allocator),displayMaterialSeen(allocator){}
+ void reset(){actors.clear();types.clear();small.clear();houses.clear();displayTiles.clear();sceneConverters.clear();sceneSchemes.clear();artReferences.clear();artTypes.clear();buildingArtTypes.clear();voxelSites.clear();displayMaterialSeen.clear();artworkRoots.clear();uniqueArtworkRoots.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
+ bool valid()const{return actors.valid()&&types.valid()&&small.valid()&&houses.valid()&&sceneConverters.valid()&&sceneSchemes.valid()&&artReferences.valid()&&artTypes.valid()&&buildingArtTypes.valid()&&voxelSites.valid()&&displayMaterialSeen.valid();}
 };
 // These layouts are inherited from the supported YR readers, not new native
 // entry points. Capture discovers pointer dependencies without invoking any
@@ -183,10 +183,10 @@ template<class Read>class CaptureGraph {
   }else if(!artwork::half(h))artworkRoot(artwork::Shape,p);
  }
  void shapeType(uint32_t p){
-  if(sceneArt()&&range(p,0xA8))shapeReference(value<uint32_t>(p+0xA4));
+  if(sceneArt()&&range(p,0xA8)&&scratch_->artTypes.insert(p).second)shapeReference(value<uint32_t>(p+0xA4));
  }
  void voxelReference(uint32_t at){
-  if(!sceneArt())return;
+  if(!sceneArt()||!scratch_->voxelSites.insert(at).second)return;
   const uint32_t vxl=value<uint32_t>(at),hva=value<uint32_t>(at+4);
   if(range(vxl,28)&&range(hva,16))artworkRoot(artwork::Voxel,vxl,hva);
  }
@@ -415,7 +415,7 @@ template<class Read>class CaptureGraph {
   const uint32_t actorType=value<uint32_t>(p+(kind==3?0x520:kind==1?0x6C0:0x6C4));
   type(actorType);house(value<uint32_t>(p+0x21C));
   if(sceneArt()&&range(actorType,0x2000)){
-   if(kind==3){for(uint32_t offset:{0xE00u,0x1518u,0x14E4u,0x14FCu,0x14ECu,0x1504u,0x150Cu,0x14F4u})shapeReference(value<uint32_t>(actorType+offset));}
+   if(kind==3&&scratch_->buildingArtTypes.insert(actorType).second){for(uint32_t offset:{0xE00u,0x1518u,0x14E4u,0x14FCu,0x14ECu,0x1504u,0x150Cu,0x14F4u})shapeReference(value<uint32_t>(actorType+offset));}
    if(kind!=1){for(uint32_t offset:{0xB0u,0xB8u,0xC0u})voxelReference(actorType+offset);
     const int variant=value<int>(p+0x124,-1);if(variant>=0&&variant<18&&value<int>(actorType+0x808)>0){voxelReference(actorType+0xC8+uint32_t(variant)*8);voxelReference(actorType+0x158+uint32_t(variant)*8);}}
   }
