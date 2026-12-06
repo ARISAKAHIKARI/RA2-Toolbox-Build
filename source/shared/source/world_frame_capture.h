@@ -349,6 +349,13 @@ template<class Read>class CaptureGraph {
   if(kind<0)return;
   const uint32_t actorType=value<uint32_t>(p+(kind==3?0x520:kind==1?0x6C0:0x6C4));
   type(actorType);house(value<uint32_t>(p+0x21C));
+  if((demand_&Visual)&&displayGraphSource(frame_.key)){
+   if(kind==1)auxiliary(value<uint32_t>(actorType+0xE3C),42*36);
+   if(kind!=1){
+    for(uint32_t offset:{0xB4u,0xBCu})auxiliary(value<uint32_t>(actorType+offset),12);
+    if(kind==2)auxiliary(value<uint32_t>(p+0x674),0x30);
+   }
+  }
   // Watch classifies loaded units' weapon warheads without building the
   // full combat graph or adding work to Runtime command capture.
   if((frame_.controlSource||displayGraphSource(frame_.key))&&(demand_&Passengers)&&!(demand_&Combat)&&kind!=3&&
@@ -552,6 +559,13 @@ public:
      {0x89C41C,0x60}, // beacon/radar frame counts and SHP references
      {0x8A0DD0,24},   // native packed colour format
      {0xA8EB78,4},    // effect detail
+     {0x7EAEFC,32*4}, // infantry facing-to-sequence direction table
+     {0x89E740,0x88}, // height and ramp constants
+     {0x81C900,20*40}, // ramp floor coefficients
+     {0xB43188,21*16},{0xB45188,21*48}, // voxel ramp transforms
+     {0xAC13BC,4},{0xAA0E28,4},{0xAA10B0,4},
+     {0xABDC50,0x148}, // native dummy Cell at map edges
+     {0x45455B,5},{0x703A09,5}, // optional cloak policy signatures
      {0x859094,4097u*4},{0x8610B4,4097u*4},
      {0x84F084,10241u*4},{0x8650BC,16384u*4},
      {0xB725CC,1},{0xB4669C,180000},{0xB45E68,2004},{0xB46648,52}
@@ -560,6 +574,18 @@ public:
      block(span.address,span.bytes);
      if(!frame_.prefetch(live_,span.address,span.bytes))return false;
     }
+    // A compatible mod may redirect the optional policy probe. Observe
+    // precisely the target signature, not the entire executable image.
+    for(uint32_t site:{0x45455Bu,0x703A09u}){
+     std::array<uint8_t,5> branch{};
+     if(!frame_.capture(live_,site,branch.data(),branch.size())||branch[0]!=0xE9)continue;
+     int32_t delta=0;std::memcpy(&delta,branch.data()+1,4);
+     const int64_t target=int64_t(site)+5+delta;
+     if(target>=0x10000&&target<=0x7FFFFFF0)block(uint32_t(target),12);
+    }
+    if(vector(0x8B4138,65536,list)){} // tunnel type pointer inventory
+    if(vector(0xA8E318,4096,list))for(uint32_t p:list)auxiliary(p,0x400);
+
    }
    for(uint32_t table:{0xA8E988u,0xA8E9A8u,0xA83DC8u,0xA80208u,0x8B4190u,0xABC878u,0xB04A60u,0xA8EC38u,0xAC1678u,0x88A0F0u,0xABCB78u,0x887388u,0x8B3D10u,0xB04DA8u,0x8A0E88u}){
     if(!vector(table,65536,list))continue;
