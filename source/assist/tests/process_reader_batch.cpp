@@ -52,6 +52,13 @@ int main(){
  };
  auto scalar=sweep(false),batch=sweep(true);assert(batch.first*8<scalar.first);
  std::printf("PASS ProcessReader: cross-page cache/freshness/failure/eviction; 8192 Cell chunk pages=%zu RPM=%u; 20 fresh sweeps scalar RPM=%llu ms=%.3f, batch RPM=%llu ms=%.3f\n",pages,batchedCalls,(unsigned long long)scalar.first,scalar.second,(unsigned long long)batch.first,batch.second);
+ reader.forbidRemoteReads();reader.begin();
+ const auto blockedCalls=reader.reads;
+ assert(!reader.read(Base,&current,1)&&!reader.readFresh(Base,&current,1)&&!reader.readLive(Base,&current,1));
+ reader.prefetch(cells,observed.size());assert(reader.reads==blockedCalls);
+ assert(!reader.readPublishedResource(Base,&current,1));
+ reader.close();assert(reader.open(GetCurrentProcessId()));assert(!reader.read(Base,&current,1)&&reader.reads==0);
+ std::puts("PASS publication-only reader denies unbound reads, fresh reads, live reads and prefetch across reopen");
  reader.close();assert(VirtualFree(memory,0,MEM_RELEASE));
 }
 
