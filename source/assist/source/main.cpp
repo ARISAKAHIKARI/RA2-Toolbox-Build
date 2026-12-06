@@ -2582,7 +2582,7 @@ static void paint(){
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Minimap);
    minimap::update(origin,r,displayState,viewport.view.transform,paintView);}
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Watch);
-   watchhost::update(renderNow);watchwindows::update(origin,r,battlefield);}
+   watchhost::update(renderNow,&viewport);watchwindows::update(origin,r,battlefield);}
  }else if(displayState.readable&&!battlefield){
   minimap::hide();watchhost::suspend();watchwindows::hide();
  }
