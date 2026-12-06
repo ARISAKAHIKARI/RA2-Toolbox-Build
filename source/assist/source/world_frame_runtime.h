@@ -22,7 +22,7 @@ struct WorldFramePublication {
  size_t recovered(const worldframe::Key&,worldframe::RequestedSpan*,size_t){return 0;}
  void invalidateCatalogue(){}
  bool requestCatalogue(const worldframe::Key&){return false;}
- bool takeCatalogue(const worldframe::Key&,worldframe::Snapshot&){return false;}
+ bool takeCatalogue(const worldframe::Key&,worldframe::Snapshot&,worldframe::CatalogueRows* =nullptr){return false;}
 };
 #else
 // Runtime seals the command graph on the game thread. The worker transports

@@ -1427,6 +1427,39 @@ static bool scanTypes(bool direct=false,const std::array<std::vector<external::c
  std::fill(std::begin(techAllowed),std::end(techAllowed),0);std::copy_n(next.allowed,count,techAllowed);
  snap.typeCount=count;catalogueDirty=true;return true;
 }
+// Isolated catalogue rows and their sealed proof arrive as one worker result.
+// Only rule filtering and preservation of existing buildability state stay
+// on the game thread. Never use these rows as native command authority.
+static bool scanPreparedTypes(const worldframe::CatalogueRows& rows){
+ if(!sampleReadDepth||!sampleReadComplete||!sampleWorldSource||!sampleWorldSource->catalogue.isolated||rows.empty())return false;
+ struct Projection {Type types[MaxTypes];uint32_t pointers[MaxTypes];uint8_t allowed[MaxTypes];
+  std::array<std::pair<uint32_t,int>,MaxTypes> priorByPointer;};
+ static Projection next;
+ const int priorCount=std::min<int>(MaxTypes,std::max<int>(0,snap.typeCount));
+ auto& prior=next.priorByPointer;
+ for(int i=0;i<priorCount;++i)prior[i]={typePointers[i],i};
+ std::sort(prior.begin(),prior.begin()+priorCount);
+ const auto&tables=external::catalogue::TypeTables;const int kinds[]={3,16,40,7};
+ int count=0;
+ for(const auto&row:rows){
+  if(count>=MaxTypes)break;
+  const auto&probe=row.probe;const uint32_t type=probe.pointer;
+  const auto table=std::find(std::begin(tables),std::end(tables),row.table);
+  if(table==std::end(tables)||type<0x10000||row.index<0)return false;
+  const bool insignificant=probe.insignificant&&!techEnhancementCatalogueIncludesInsignificant(type,row.table,row.index,probe.level);
+  if(!validType(techEnhancementCatalogueLevel(type,probe.level),insignificant,probe.spawned!=0,probe.owners))continue;
+  auto&out=next.types[count];out={};std::memcpy(out.id,probe.id,23);std::memcpy(out.name,row.name,sizeof out.name);
+  out.kind=kinds[table-std::begin(tables)];out.index=row.index;out.naval=row.naval!=0;out.cost=row.cost;
+  next.pointers[count]=type;next.allowed[count]=0;
+  const auto old=std::lower_bound(prior.begin(),prior.begin()+priorCount,std::make_pair(type,0));
+  if(old!=prior.begin()+priorCount&&old->first==type)next.allowed[count]=techAllowed[old->second];
+  ++count;
+ }
+ if(!sampleReadComplete)return false;
+ std::copy_n(next.types,count,snap.types);std::copy_n(next.pointers,count,typePointers);
+ std::fill(std::begin(techAllowed),std::end(techAllowed),0);std::copy_n(next.allowed,count,techAllowed);
+ snap.typeCount=count;catalogueDirty=true;return true;
+}
 #include "sidebar.h"
 #include "tech_enhancement_bridge.h"
 #include "tech_data_bridge.h"
@@ -2624,12 +2657,13 @@ static void tick(){
  const auto areaPlan=!nativeCatalogue&&moOrdersNeedWorldSample()?moAreaCellPlan():worldframe::AreaCellPlan{};
  if(nativeCatalogue&&catalogueDue){
   static worldframe::Snapshot catalogue;
+  static worldframe::CatalogueRows catalogueRows;
   const auto catalogueKey=samplingKey(worldSample,house);
   bool updated=false;
-  if(worldFramePublication.takeCatalogue(catalogueKey,catalogue)){
+  if(worldFramePublication.takeCatalogue(catalogueKey,catalogue,&catalogueRows)){
    const auto observed=catalogue.catalogue;
    SampleReadScope sample(false,&catalogue);
-   if(sample&&((catalogueReady&&catalogueHash==observed.hash)||(FEATURE_MEASURE(Catalogue, scanTypes())&&sample.complete()))){
+   if(sample&&((catalogueReady&&catalogueHash==observed.hash)||(FEATURE_MEASURE(Catalogue, scanPreparedTypes(catalogueRows))&&sample.complete()))){
     catalogueHash=observed.hash;catalogueReady=true;catalogueAt=catalogue.key.tick;
     catalogueRequestedAt=0;worldFrameCatalogueProbeAt=now;updated=true;
    }

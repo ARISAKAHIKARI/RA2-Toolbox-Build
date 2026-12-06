@@ -10,23 +10,36 @@
 #include <unordered_map>
 
 namespace worldframe {
-inline void stampTypeCatalogue(Snapshot& snapshot,bool isolated=false){
+// Producer-local decoded metadata. Keep game rule decisions on the dispatcher.
+struct CatalogueRow {
+ external::catalogue::TypeProbe probe{};
+ uint32_t table=0;int index=0,cost=0;uint8_t naval=0;uint16_t name[40]{};
+};
+using CatalogueRows=std::vector<CatalogueRow>;
+inline void stampTypeCatalogue(Snapshot& snapshot,bool isolated=false,CatalogueRows* rows=nullptr){
+ if(rows)rows->clear();
  external::catalogue::Stamp stamp;
  const auto read=[&](uint32_t address,void*out,size_t bytes){return snapshot.read(address,out,bytes);};
  uint64_t projection=1469598103934665603ull;bool projectionComplete=true;
  const bool stamped=snapshot.sealed()&&!snapshot.overflow()&&external::catalogue::captureVisit(read,stamp,
-  [&](uint32_t,int,const external::catalogue::TypeProbe&probe){
+  [&](uint32_t table,int index,const external::catalogue::TypeProbe&probe){
    if(!isolated||!projectionComplete)return;
    const auto type=probe.pointer;uint32_t name=0,cost=0,vtable=0;uint8_t naval=0;
    projectionComplete=read(type,&vtable,4)&&read(type+0x60,&name,4)&&read(type+0x610,&cost,4)&&read(type+0xCCE,&naval,1);
    auto mix=[&](uint32_t value){projection=(projection^value)*1099511628211ull;};
    mix(vtable);mix(name);mix(cost);mix(naval);
-   if(projectionComplete&&name>=0x10000)for(unsigned n=0;n<39;++n){
+   if(!projectionComplete)return;
+   CatalogueRow row{};row.probe=probe;row.table=table;row.index=index;row.naval=naval;std::memcpy(&row.cost,&cost,4);
+   if(name>=0x10000)for(unsigned n=0;n<39;++n){
     uint16_t unit=0;if(!read(name+n*2,&unit,2)){mix(0x10000);break;}
     mix(unit);if(!unit)break;
+    row.name[n]=unit;
    }
+   if(!row.name[0])for(unsigned n=0;n<23&&probe.id[n];++n)row.name[n]=uint8_t(probe.id[n]);
+   if(rows)rows->push_back(row);
   });
  const bool complete=stamped&&projectionComplete;
+ if(rows&&!complete)rows->clear();
  snapshot.catalogue={complete?(isolated?stamp.hash^projection:stamp.hash):0,true,complete,isolated};
 }
 struct SceneGeometry {

@@ -94,7 +94,7 @@ public:
   if(!launch()||!catalogue_.request(key))return false;
   SetEvent(event_);return true;
  }
- bool takeCatalogue(const Key&key,Snapshot&catalogue){return catalogue_.take(key,catalogue);}
+ bool takeCatalogue(const Key&key,Snapshot&catalogue,CatalogueRows* rows=nullptr){return catalogue_.take(key,catalogue,rows);}
  // Targeted recovery is limited to missing-page hints. It never supplies
   // command observations; the game-thread CaptureGraph must re-read the data.
  bool requestRecovery(const Key&key,const RequestedSpan*fields,size_t count){

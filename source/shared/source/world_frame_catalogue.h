@@ -14,6 +14,7 @@ class CatalogueMailbox {
  uint32_t requestEpoch_=0,resultEpoch_=0;
  bool queued_=false,ready_=false;
  Snapshot staging_,completed_;
+ CatalogueRows stagingRows_,completedRows_;
  CaptureScratch scratch_;
 
  template<class Read>static bool observe(Read read,const Key&key,int&frame){
@@ -42,12 +43,12 @@ public:
   std::unique_lock<std::mutex> lock(gate_,std::try_to_lock);if(!lock.owns_lock())return false;
   requested_=key;requestEpoch_=epoch_.load(std::memory_order_acquire);queued_=true;return true;
  }
- bool take(const Key&current,Snapshot&out){
+ bool take(const Key&current,Snapshot&out,CatalogueRows* rows=nullptr){
   std::unique_lock<std::mutex> lock(gate_,std::try_to_lock);if(!lock.owns_lock()||!ready_)return false;
   ready_=false;
   if(resultEpoch_!=epoch_.load(std::memory_order_acquire)||!current.sameWorld(completed_.key)||
      current.frame<completed_.key.frame||uint32_t(current.tick-completed_.key.tick)>500)return false;
-  completed_.swap(out);return true;
+  completed_.swap(out);if(rows)completedRows_.swap(*rows);return true;
  }
  template<class Read,class Clock>void work(Read live,Clock now){
   Key key;uint32_t epoch;
@@ -65,10 +66,10 @@ public:
   key.frame=before;key.tick=started;staging_.reset(key);
   CaptureGraph<decltype(read)> capture(staging_,read,scratch_);
   if(!capture.captureCatalogue()||!staging_.seal()||!tablesStable(read,staging_)||!observe(read,key,after))return;
-  stampTypeCatalogue(staging_,true);if(!staging_.catalogue.complete)return;
+  stampTypeCatalogue(staging_,true,&stagingRows_);if(!staging_.catalogue.complete)return;
   std::lock_guard<std::mutex> lock(gate_);
   if(epoch!=epoch_.load(std::memory_order_acquire))return;
-  staging_.swap(completed_);resultEpoch_=epoch;ready_=true;
+  staging_.swap(completed_);stagingRows_.swap(completedRows_);resultEpoch_=epoch;ready_=true;
  }
 };
 }

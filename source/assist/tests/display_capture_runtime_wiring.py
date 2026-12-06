@@ -109,10 +109,11 @@ assert "snap.commandStatus=reason;" in deferred and "publishSnapshot(now)" in de
 assert not any(call in deferred for call in ("resetChildControl(","pointerTick(","retireWorldFrame(","captureWorldFrame("))
 assert "if(graphCatalogueDue)worldDemand|=worldframe::TypeCatalogue;" in bridge
 isolated=bridge.split("if(nativeCatalogue&&catalogueDue){",1)[1].split("uint32_t worldDemand=",1)[0]
-assert "worldFramePublication.takeCatalogue(catalogueKey,catalogue)" in isolated
+assert "worldFramePublication.takeCatalogue(catalogueKey,catalogue,&catalogueRows)" in isolated
 assert "worldFramePublication.requestCatalogue(catalogueKey)" in isolated
 assert "SampleReadScope sample(false,&catalogue)" in isolated
-assert "scanTypes()&&sample.complete()" in isolated and "readLiveWorld" not in isolated
+assert "scanPreparedTypes(catalogueRows))&&sample.complete()" in isolated and "readLiveWorld" not in isolated
+assert "stampTypeCatalogue(staging_,true,&stagingRows_)" in (shared/"world_frame_catalogue.h").read_text(encoding="utf-8")
 assert "if(!isolated)requestWorldRange(at,n)" in runtime
 assert "if(!isolated)rememberMissingWorldSpan(at,n)" in runtime
 assert "if(internal&&runtimeDirectActions)" in bridge
