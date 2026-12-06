@@ -139,6 +139,39 @@ struct Frame {uint8_t revealOptions=0;std::vector<Revealed> revealed;std::shared
  // A later renderer pins this token for lighting/visibility/material queries.
  worldframe::Token sourceFrame;
 };
+// Schematic map uses the flat native usable-cell footprint, not the
+// tactical camera's additional sky/height allowance. Keep this private
+// presentation geometry separate from the shared real-scene bank.
+inline bool schematicOverviewProjection(const Geometry&source,Geometry&out){
+ if(!source.valid())return false;
+ out=source;const auto&b=source.bounds;
+ out.backingWidth=source.sourceWidth();out.backingHeight=source.sourceHeight();
+ out.backingOffsetX=source.sourceOffsetX();out.backingOffsetY=source.sourceOffsetY();
+ out.offsetX=b.width-2*b.left;out.rawWidth=2*b.columns;
+ // The flat usable predicate admits x+y in (width+2*top,
+ // width+2*(top+rows)+2]. A cell diamond spans two native 15px rows.
+ out.offsetY=b.width+2*b.top+1;out.rawHeight=2*b.rows+3;
+ out.projectionAdjusted=true;
+ return out.valid();
+}
+class SchematicProjection {
+ std::weak_ptr<const Terrain> source_;std::shared_ptr<const Terrain> projected_;
+public:
+ void reset(){source_.reset();projected_.reset();}
+ void apply(Frame&frame){
+  if(!frame.terrain)return;
+  if(!projected_||source_.lock()!=frame.terrain){
+   Geometry geo;if(!schematicOverviewProjection(frame.terrain->geo,geo))return;
+   auto next=std::make_shared<Terrain>();next->geo=geo;next->reveal=frame.terrain->reveal;
+   next->wholeWorld=frame.terrain->wholeWorld;next->colors=frame.terrain->colors;
+   source_=frame.terrain;projected_=std::move(next);
+  }
+  frame.terrain=projected_;
+  for(auto&m:frame.markers)projected_->geo.project(double(m.x)/256,double(m.y)/256,m.u,m.v);
+  for(auto&m:frame.revealed)for(auto*entry:{&m.original,&m.shown})
+   projected_->geo.project(double(entry->x)/256,double(entry->y)/256,entry->u,entry->v);
+ }
+};
 inline bool supportsEffects(const Frame&frame,bool particles,bool lasers){return (!particles||(frame.effectMask&1))&&(!lasers||(frame.effectMask&2));}
 inline uint32_t terrainColor(int land,int level,bool fog){
  static constexpr uint32_t colors[]={0x66794b,0x85836c,0x285e86,0x70756d,0x999684,0xb7a843,0xb4a47c,0x77734d,0xb4cbd0,0x77766b,0x55584f,0x58703d};
@@ -283,8 +316,9 @@ public:
    if(!reveal)maskBits_[cursor_]={1,cell[0x12C],cell[0x140]};
    int level=int8_t(cell[0x11B]);if(real&&flat)pending_->baseColors[cursor_]=terrainColor(land,level,false);
    bool admitted=flat&&(!reveal||g.bounds.usable(x,y,level,cell[0x11C]!=0));
+   const bool diagramAdmitted=flat&&(wholeWorld_?g.bounds.usable(x,y,0,false):admitted);
    bool terrainSource=real&&(wholeWorld_||g.terrainSourceVisible(x,y,level));
-   if(!admitted&&!terrainSource&&(!real||!g.shroudSourceVisible(x,y)))continue;
+   if(!admitted&&!diagramAdmitted&&!terrainSource&&(!real||!g.shroudSourceVisible(x,y)))continue;
    int8_t shroud=reveal?-1:maskFrame(x,y,false),fog=reveal?-1:maskFrame(x,y,true);
    if(shroud<-2||shroud>46||fog<-2||fog>46){pendingIncomplete_=true;continue;}
    pending_->shade[cursor_]={shroud,fog};
@@ -297,7 +331,7 @@ public:
    const bool sourceVisible=reveal||shroud!=-2;
    if(!sourceVisible&&!terrainSource)continue;
    uint32_t color=terrainColor(land,level,!real&&!reveal&&fog!=-1);
-   if(admitted&&sourceVisible)pending_->colors[cursor_]=color;
+   if(diagramAdmitted&&sourceVisible)pending_->colors[cursor_]=terrainColor(land,level,!reveal&&fog!=-1);
    if(terrainSource&&!pending_->art.empty()){auto&a=pending_->art[cursor_];a.cell=p;a.sourceColor=color;a.sourceHidden=!sourceVisible;a.sub=cell[0x11A];a.level=int8_t(cell[0x11B]);a.overlayFrame=cell[0x11E];a.smudgeData=cell[0x11F];a.land=land;std::memcpy(&a.pixelFX,cell.data()+0xFC,4);std::memcpy(&a.flags,cell.data()+0x140,4);std::memcpy(&a.rubbleType,cell.data()+0x40,4);
     int smudge=-1,tile=-1,overlay=-1;std::memcpy(&smudge,cell.data()+0x48,4);std::memcpy(&tile,cell.data()+0x38,4);std::memcpy(&overlay,cell.data()+0x44,4);
     auto catalogueEntry=[&](const std::vector<uint32_t>&types,int index,uint32_t&out){if(index<0)return; if(size_t(index)>=types.size()||types[size_t(index)]<0x10000){pendingIncomplete_=true;return;}out=types[size_t(index)];};
