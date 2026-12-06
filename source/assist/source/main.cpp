@@ -1940,7 +1940,7 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
   uint32_t sceneDemand=0;
   if(watch||radar||(enabled&&(renderUpgradeEnabled||external::presentation::settings().get().profile.revealUnits!=0)))sceneDemand|=worldframe::Visual|worldframe::HostVisualPassengers;
   if(watch)sceneDemand|=worldframe::HostVisualCombat;
-  if(enabled&&extra.formationEnabled&&formationDisplayRequested())sceneDemand|=worldframe::Resources;
+  if(enabled&&extra.formationEnabled&&formationDisplayRequested())sceneDemand|=worldframe::Resources|worldframe::Visual;
   if(sceneDemand)externalReader.subscribeDisplay(sceneDemand);
  }
  if(!displayActive&&game&&IsIconic(game)&&shared&&commandMatch()&&commandFresh(now)){
