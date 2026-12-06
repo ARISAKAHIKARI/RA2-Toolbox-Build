@@ -174,14 +174,15 @@ struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedByt
 class Pending {
  Key world_{};std::set<Root> known_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::deque<Job> queue_;
  uint32_t dropped_=0;
+ std::array<uint32_t,KindCount> discoveredByKind_{},readyByKind_{},failedByKind_{};
  void add(Root r){
   if(r.address<0x10000||r.address>=0x80000000u)return;
   if(known_.count(r))return;
   if(known_.size()>=131072){++dropped_;return;}
-  known_.insert(r);queue_.push_back({r,0,0});
+  known_.insert(r);++discoveredByKind_[unsigned(r.kind)];queue_.push_back({r,0,0});
  }
 public:
- void reset(){world_={};known_.clear();queue_.clear();dropped_=0;}
+ void reset(){world_={};known_.clear();queue_.clear();dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
  void collect(const Key&key,const std::vector<Root>&roots){
   if(!world_.sameWorld(key)){reset();world_=key;}
   for(const auto&r:roots)add(r);
@@ -203,14 +204,17 @@ public:
     case Name:ok=captureName(checked,bank,r.address,r.second?r.second:128);break;
     default:ok=metadata(checked,bank,r,[&](Root child){add(child);});break;
    }
-   if(ok){notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
+   if(ok){++readyByKind_[unsigned(r.kind)];notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
    ++job.failures;notify(Report{r,job.failures<3?Result::Retry:Result::Failed,job.failures,failedAt,failedBytes});
-   if(job.failures<3){job.retryAt=clock()+500*job.failures;queue_.push_back(job);}
+   if(job.failures<3){job.retryAt=clock()+500*job.failures;queue_.push_back(job);}else ++failedByKind_[unsigned(r.kind)];
   }
   if(dropped_){notify(Report{{Raw,0,0},Result::InventoryFull,dropped_,0,0});dropped_=0;}
  }
  template<class Read,class Bank,class Clock>void work(Read read,Bank&bank,Clock clock){work(read,bank,clock,[](const Report&){});}
  size_t pending()const{return queue_.size();}
  size_t discovered()const{return known_.size();}
+ const auto&discoveredByKind()const{return discoveredByKind_;}
+ const auto&readyByKind()const{return readyByKind_;}
+ const auto&failedByKind()const{return failedByKind_;}
 };
 }}
