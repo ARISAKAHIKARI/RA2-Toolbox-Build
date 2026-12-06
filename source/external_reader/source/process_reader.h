@@ -106,6 +106,12 @@ class ProcessReader : public ReaderDiagnostics {
  }
  bool frameRead(uint32_t address,void*out,size_t size,bool optional=false,readfallback::Location where={}){
   if(!out||!worldframe::range(address,size)){audit(displayaudit::Reason::Invalid,address,size,where);++errors;if(!optional){worldComplete_=false;++worldInvalidReads;}return false;}
+  // Declared immutable lookup data is an explicit separate domain, never
+  // a fallback for missing dynamic bytes. Pending art does not poison a scene.
+  if(worldframe::displayGraphSource(worldFrame_->key)&&worldframe::artwork::staticTable(address,size)){
+   if(artworkReader_.readPinned(worldFrame_->key,address,out,size))return true;
+   audit(displayaudit::Reason::ResourceMissing,address,size,where);return false;
+  }
   const uint32_t base=address&~4095u;const size_t offset=address&4095u;
   if(size<=worldframe::PageSize-offset){
    if(const auto*page=fullWorldPage(base)){std::memcpy(out,page->bytes.data()+offset,size);++pageHits;++totalSealedHits;return true;}
