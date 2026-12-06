@@ -171,7 +171,32 @@ static void sceneGlobalCoverage(){
  assert(!capture()&&producer.status==worldframe::DisplayCapture::Status::Incomplete);
  std::puts("PASS Scene transition and effect-table coverage with required-byte rejection");
 }
+namespace {
+struct ArtFixtureBank {
+ std::map<uint32_t,std::vector<uint8_t>> entries;
+ bool contains(uint32_t p,size_t n)const{auto i=entries.find(p);return i!=entries.end()&&i->second.size()>=n;}
+ template<class Read>bool capture(Read read,uint32_t p,size_t n){
+  if(contains(p,n))return true;
+  std::vector<uint8_t> bytes(n);if(!read(p,bytes.data(),n))return false;
+  entries[p]=std::move(bytes);return true;
+ }
+};
+void rawArtworkOnce(){
+ using namespace worldframe::artwork;
+ constexpr uint32_t address=0xC10000;
+ std::array<uint8_t,36> shp{};shp[2]=2;shp[4]=2;shp[6]=1;shp[12]=2;shp[14]=2;shp[28]=32;shp[35]=91;
+ unsigned calls=0;auto read=[&](uint32_t p,void*out,size_t n){++calls;if(p<address||uint64_t(p)+n>uint64_t(address)+shp.size())return false;std::memcpy(out,shp.data()+p-address,n);return true;};
+ Pending pending;ArtFixtureBank bank;auto key=fixture::key();std::vector<Root> roots{{Shape,address,0}};
+ pending.collect(key,roots);pending.work(read,bank,[]{return 100u;});
+ assert(!pending.pending()&&bank.contains(address,36)&&bank.entries.at(address)[35]==91);
+ const auto first=calls;
+ for(unsigned i=0;i<120;++i){pending.collect(key,roots);pending.work(read,bank,[]{return 100u;});}
+ assert(calls==first);
+ std::puts("PASS Runtime raw artwork captures exact SHP extent once and does not recapture for repeated frames");
+}
+}
 int main(){
+ rawArtworkOnce();
  sceneGlobalCoverage();
  plannedCrates();
  plannedDisplayUI();
