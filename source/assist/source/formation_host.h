@@ -15,7 +15,8 @@ static external::ReadSession reader;static Assets assets(reader);static Engine e
 static asyncwork::Latest<Request,Frame> worker([](const Request&r)->std::shared_ptr<const Frame>{
  if(engine.process!=r.pid||engine.epoch!=r.match){engine.reset();reader.close();engine.process=r.pid;engine.epoch=r.match;}
  if(!reader.open(r.pid))return {};reader.begin();
- external::radar::FrameScope scope(reader,r.match,{},worldframe::Resources);if(!scope)return {};const auto source=reader.worldFrameToken();
+ // Formation art consumes the same sealed visual facts and destination-cell lighting as cameras.
+ external::radar::FrameScope scope(reader,r.match,{},worldframe::Resources|worldframe::Visual);if(!scope)return {};const auto source=reader.worldFrameToken();
  auto projection=r.projection;projection.zScale=r.preview->zScale;
  engine.requirePublishedFacts=true;
  static external::presentation::Profile applied;static bool have=false;if(!have||applied!=r.selection.profile){engine.reset();applied=r.selection.profile;have=true;}external::xbrzadapter::gpuPresentation(r.selection.profile.gpu);external::presentation::apply(r.selection.profile,assets,projection.width,projection.height,projection.width,projection.height);assets.beginPresentation();
