@@ -1,27 +1,14 @@
 #pragma once
 #include "unit_info_panel_cameos.h"
 #include "../../external_reader/source/camera_assets.h"
-#include "../../external_reader/source/process_connection.h"
+#include "../../external_reader/source/shared_reader.h"
 #include "../../shared/source/latest_worker.h"
 #include <memory>
 #include <map>
 
 namespace hostcameo {
-// Immutable connection, independent of the Host control reader and world
-// snapshot. Only static resource/Type metadata reads are allowed here.
-// Never use this reader for an actor, selection, order or dynamic world fact.
-struct ResourceReader {
- std::shared_ptr<const external::ProcessConnection> connection;
- bool readLive(uint32_t at,void*out,size_t n){
-  SIZE_T got=0;
-  return connection&&connection->readable&&out&&at>=0x10000&&n&&
-   uint64_t(at)+n<=0x80000000ull&&
-   ReadProcessMemory(connection->handle,reinterpret_cast<const void*>(uintptr_t(at)),out,n,&got)&&got==n;
- }
- bool readFresh(uint32_t at,void*out,size_t n){return readLive(at,out,n);}
- bool imagePath(wchar_t*out,DWORD*n){return connection&&QueryFullProcessImageNameW(connection->handle,0,out,n);}
- uint64_t generation()const{return connection?connection->generation:0;}
-};
+// HUD icons consume the same producer publication and raw artwork bank.
+using ResourceReader=external::ReadSession;
 struct Request {
  std::shared_ptr<const external::ProcessConnection> connection;
  uint32_t match=0,type=0,ticket=0,scenario=0,cells=0;
@@ -39,10 +26,9 @@ class Decoder {
   return active_&&active_->assets_.cameo(name,out);
  }
  bool world(const Request&r){
-  uint32_t scenario=0,cells=0;
-  return reader_.connection&&reader_.connection->alive()&&
-   reader_.readLive(0xA8B230,&scenario,4)&&scenario==r.scenario&&
-   reader_.readLive(0x87F924,&cells,4)&&cells==r.cells;
+  const auto token=reader_.worldFrameToken();
+  return token&&reader_.generation()==r.connection->generation&&token->key.match==r.match&&
+   token->key.scenario==r.scenario&&token->key.cells==r.cells&&reader_.acceptsDisplayFrame(token);
  }
 public:
  std::shared_ptr<const Completion> load(const Request&r){
@@ -50,9 +36,14 @@ public:
   result->icon.retryAt=GetTickCount();
   if(!r.connection||!r.match||!r.scenario||!r.cells)return result;
   if(generation_!=r.connection->generation||match_!=r.match){
-   assets_.retire();decoder_.clear();reader_.connection=r.connection;
+   assets_.retire();decoder_.clear();reader_.close();
    generation_=r.connection->generation;match_=r.match;
   }
+  reader_.forbidRemoteReads();
+  if(!reader_.open(r.connection->pid)||reader_.generation()!=r.connection->generation){result->outcome=Outcome::WorldMismatch;return result;}
+  reader_.setWorldDemand(worldframe::Resources);
+  external::WorldFrameScope scope(reader_,r.match);
+  if(!scope){result->outcome=Outcome::AssetPending;unitpanelcameo::finishAttempt(result->icon,GetTickCount(),true,true);return result;}
   if(!world(r)){result->outcome=Outcome::WorldMismatch;unitpanelcameo::finishAttempt(result->icon,GetTickCount(),false,false);return result;}
   assets_.identity(r.connection->pid,r.match,false);
   // A pending shared archive probe must not block loose-file or native SHP
@@ -60,7 +51,7 @@ public:
   // The existing file callback is a plain function pointer. Bind it only
   // within this worker invocation; no global Host asset context is borrowed.
   struct Bind {Decoder*&slot;Bind(Decoder*&s,Decoder*p):slot(s){slot=p;}~Bind(){slot=nullptr;}} bind(active_,this);
-  auto read=[&](uint32_t at,void*out,size_t n){return reader_.readLive(at,out,n);};
+  auto read=[&](uint32_t at,void*out,size_t n){return reader_.readPublishedResource(at,out,n);};
   bool metadataPending=false;
   decoder_.loadOne(read,[&](um::Type&t){assets_.resolveCameo(t);metadataPending=!assets_.cameoCatalog.ready();},&files,r.type,GetTickCount(),result->icon);
   const bool pending=metadataPending||assets_.files.pending();
@@ -71,7 +62,7 @@ public:
    (pending?Outcome::Provisional:Outcome::Ready):(pending?Outcome::AssetPending:Outcome::DecodeFailed);
   return result;
  }
- void retire(){assets_.retire();decoder_.clear();reader_.connection.reset();generation_=0;match_=0;}
+ void retire(){assets_.retire();decoder_.clear();reader_.close();generation_=0;match_=0;}
 };
 // Single shared Host service, used from the owner/UI thread. Each miss is
 // a bounded value request, with one outstanding load. No read, file open,
