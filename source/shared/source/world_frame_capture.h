@@ -109,6 +109,7 @@ struct CaptureScratch {
  std::unordered_map<uint32_t,TileDependencies> displayTiles;
  std::unordered_set<uint32_t> sceneConverters,sceneSchemes,artReferences;
  std::vector<artwork::Root> artworkRoots;
+ std::set<artwork::Root> uniqueArtworkRoots;
  std::vector<uint32_t> displayTileTypes,displayOverlayTypes,displaySmudgeTypes;
  struct CellMaterials {uint32_t tile=0,overlay=0,smudge=0,rubble=0,effect=0;uint8_t subtile=0;};
  std::vector<CellMaterials> displayMaterials;
@@ -127,7 +128,7 @@ struct CaptureScratch {
  // with one OS call. No allocation, sort, or page scan on game callbacks.
  std::array<uint8_t,32*PageSize>pageScratch{};
  explicit CaptureScratch(PageAllocator allocator={}):actors(allocator),types(allocator),small(allocator),houses(allocator){}
- void reset(){actors.clear();types.clear();small.clear();houses.clear();displayTiles.clear();sceneConverters.clear();sceneSchemes.clear();artReferences.clear();artworkRoots.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
+ void reset(){actors.clear();types.clear();small.clear();houses.clear();displayTiles.clear();sceneConverters.clear();sceneSchemes.clear();artReferences.clear();artworkRoots.clear();uniqueArtworkRoots.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
  bool valid()const{return actors.valid()&&types.valid()&&small.valid()&&houses.valid();}
 };
 // These layouts are inherited from the supported YR readers, not new native
@@ -169,7 +170,7 @@ template<class Read>class CaptureGraph {
  void auxiliary(uint32_t p,size_t n){if(working()&&p>=0x10000&&scratch_->small.insert(p).second)block(p,n);}
  bool sceneArt()const{return (demand_&Visual)&&displayGraphSource(frame_.key);}
  void artworkRoot(artwork::Kind kind,uint32_t address,uint32_t second=0){
-  if(sceneArt()&&address>=0x10000&&scratch_->artworkRoots.size()<16384)
+  if(sceneArt()&&address>=0x10000&&scratch_->artworkRoots.size()<16384&&scratch_->uniqueArtworkRoots.insert({kind,address,second}).second)
    scratch_->artworkRoots.push_back({kind,address,second});
  }
  void shapeReference(uint32_t p){
