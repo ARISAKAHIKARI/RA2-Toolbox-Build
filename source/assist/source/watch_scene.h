@@ -57,7 +57,7 @@ public:
   // Cargo classification reads weapon/type metadata as well as passenger
   // links. Request both groups in the sealed Scene token before scanning.
   const uint32_t demand=worldframe::Visual|worldframe::HostVisualPassengers|
-   (danger&&!autoSuppressed?uint32_t(worldframe::HostVisualCombat):0u);
+   ((wanted||(danger&&!autoSuppressed))?uint32_t(worldframe::HostVisualCombat):0u);
   external::radar::FrameScope worldScope(reader_,epoch,{},demand);
   std::shared_ptr<const external::radar::Frame> bank;
   std::optional<external::radar::FrameScope<Reader>> recoveryScope;
@@ -68,14 +68,23 @@ public:
    if(!*recoveryScope)return failed(Timings::FrameUnavailable);
   }
   auto proof=[&](uint32_t p,void*out,size_t n){return external::radar::completeFrame(reader_)&&fresh(p,out,n);};
-  bool manual=false;for(auto&t:tracks){external::watch::follow(read_,t,proof);manual|=bool(t);}
-  if(!manual&&danger&&!autoSuppressed){
+  bool manual=false;int autoSlot=-1;
+  std::array<external::watch::Target,3> excluded{};
+  for(int i=0;i<3;++i){auto&t=tracks[i];external::watch::follow(read_,t,proof);manual|=bool(t);excluded[i]=t.target;if(!t&&autoSlot<0)autoSlot=i;}
+  if(autoSlot>=0&&danger&&!autoSuppressed){
    const auto source=external::radar::sourceFrame(reader_);
    if(!source||source!=automaticSource_){
     external::watch::Target next;
-    if(!external::watch::chooseDanger(read_,automatic,next)||!external::radar::completeFrame(reader_))
-     return failed(Timings::DangerIncomplete);
-    automatic=next;automaticSource_=source;
+    // Optional reads remain inside this sealed snapshot; failure to classify
+    // one carrier does not invalidate the independent manual camera.
+    auto optional=[&](uint32_t p,void*out,size_t n){return read_.optional(p,out,n);};
+    if(external::watch::chooseDanger(optional,automatic,next,excluded.data(),excluded.size())){
+     automatic=next;automaticSource_=source;
+    }else{
+     timings.failure=Timings::DangerIncomplete;
+     if(!manual)return false;
+     automatic={};automaticSource_.reset();
+    }
    }
   }else{automatic={};automaticSource_.reset();}
   if(!manual&&!automatic)return empty();
@@ -92,7 +101,7 @@ public:
   sourceFrame_=bank->frame;
   motion_.observe(bank,clock());auto data=motion_.sampleLatest(clock(),profile_.motion,profile_.detail!=0);if(!data.terrain)return failed(Timings::TerrainUnavailable);
   std::array<external::watch::Anchor,3> centers;
-  for(int i=0;i<3;++i){auto target=tracks[i]?tracks[i].target:i==0?automatic:external::watch::Target{};if(!target&&!tracks[i].fixed)continue;
+  for(int i=0;i<3;++i){auto target=tracks[i]?tracks[i].target:i==autoSlot?automatic:external::watch::Target{};if(!target&&!tracks[i].fixed)continue;
    auto prior=views[i].frame.center;if(tracks[i]&&tracks[i].located)prior={tracks[i].spatial,tracks[i].x,tracks[i].y,tracks[i].z,true,tracks[i].spatialKind,tracks[i].discoveryFrame,tracks[i].searched,tracks[i].discoveryCursor,tracks[i].garrison};
    bool readable=true;auto checked=[&](uint32_t p,void*out,size_t n){const bool ok=read_(p,out,n);readable&=ok;return ok;};
    centers[i]=tracks[i].fixed?prior:external::watch::anchor(checked,target,prior);
@@ -121,7 +130,7 @@ public:
    else{const double right=std::max(coverage.x+coverage.width,x+Width),bottom=std::max(coverage.y+coverage.height,y+Height);coverage.x=std::min(coverage.x,x);coverage.y=std::min(coverage.y,y);coverage.width=right-coverage.x;coverage.height=bottom-coverage.y;}
   }
   gpuAttempted=gpuUsed=false;std::shared_ptr<const external::worldscene::Snapshot> world;std::unique_ptr<external::worldscene::InstanceOrder> ordered;bool prepared=false;
-  for(int i=0;i<3;++i){auto&v=views[i];auto target=tracks[i]?tracks[i].target:i==0?automatic:external::watch::Target{};
+  for(int i=0;i<3;++i){auto&v=views[i];auto target=tracks[i]?tracks[i].target:i==autoSlot?automatic:external::watch::Target{};
    if(!(target==v.frame.focus))v={};v.shown=bool(target)||bool(tracks[i]);if(!v.shown)continue;
    auto center=centers[i];if(!center.located)continue;
    auto next=v.frame;
@@ -129,7 +138,7 @@ public:
    double cx=(int64_t(center.x)-center.y)*30./256,cy=(int64_t(center.x)+center.y)*15./256-external::screenHeight(center.z,zscale)+external::camera::anchorY(center.kind);
    if(!next.bounds.clampCamera(cx,cy,Width,Height))continue;next.cameraX=cx;next.cameraY=cy;next.cameraReady=true;
    next.passengers.clear();next.dangerous=bool(automatic)&&target==automatic;
-   if(tracks[i]&&target)external::passengers::contents(read_,target.pointer,next.passengers,next.dangerous);
+   if(tracks[i]&&target){auto optional=[&](uint32_t p,void*out,size_t n){return read_.optional(p,out,n);};external::passengers::contents(optional,target.pointer,next.passengers,next.dangerous);}
    // Prepare the shared visible area once for all three cameras. Each camera
    // records the same pass sequence at its own current position; following a
    // fast target never translates pixels or invalidates native terrain pages.
