@@ -1,5 +1,5 @@
 #pragma once
-#include "world_frame.h"
+#include "world_frame_artwork_capture.h"
 #include <windows.h>
 #include <cwchar>
 #include <string>
@@ -8,22 +8,29 @@
 #include <vector>
 
 namespace worldframe { namespace artwork {
-// One append-only, world-scoped raw-art bank. Only Runtime's Scene worker
-// creates/writes it. Host opens FILE_MAP_READ; it never requests ranges.
-constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=32768,Magic=0x41525431;
+// One small directory per world and immutable append-only data generations.
+// Runtime is the only writer. Host pins a generation for one observation;
+// retiring a generation never overwrites bytes still used by a renderer.
+constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525432;
 struct Entry {uint32_t address,bytes,offset;};
-struct Header {Key world;volatile LONG count;uint32_t magic,used;Entry entries[MaxEntries];};
+struct Directory {Key world;volatile LONG revision;uint32_t magic;};
+struct Header {
+ Key world;uint32_t revision,magic,used;
+ volatile LONG count,reportCount,reportOverflow;
+ Entry entries[MaxEntries];Report reports[MaxReports];
+};
 inline std::wstring mappingName(const Key&k){
  wchar_t name[256];
- swprintf(name,256,L"Local\\RA2Toolbox.Art1.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
+ swprintf(name,256,L"Local\\RA2Toolbox.Art2.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
   k.pid,k.owner,k.match,k.scenario,k.cells,k.house,k.cellCount,uint32_t(k.session),k.generationLow,k.generationHigh,k.connectionLow,k.connectionHigh);
  return name;
 }
+inline std::wstring dataName(const Key&k,uint32_t revision){return mappingName(k)+L"."+std::to_wstring(revision);}
 class Mapping {
 protected:
- HANDLE handle_=nullptr;Header*head_=nullptr;Key key_{};
+ HANDLE directoryHandle_=nullptr,handle_=nullptr;Directory*directory_=nullptr;Header*head_=nullptr;Key key_{};
  std::map<uint32_t,Entry> index_;
- uint32_t seen_=0;
+ uint32_t seen_=0,reported_=0,revision_=0;
  uint8_t* data()const{return reinterpret_cast<uint8_t*>(head_)+sizeof(Header);}
  void sync(){
   if(!head_)return;const LONG n=head_->count;MemoryBarrier();
@@ -37,55 +44,102 @@ protected:
  }
  const Entry* covering(uint32_t p,size_t n)const{
   auto it=index_.upper_bound(p);
-  // Resource entries are contiguous blobs, with occasional smaller header
-  // entries inside them. Permit overlap without stitching unrelated bytes.
   while(it!=index_.begin()){--it;const auto&e=it->second;
    if(uint64_t(p)+n<=uint64_t(e.address)+e.bytes)return &e;
-   if(uint64_t(p)-e.address>8u*1024u*1024u)break;
+   if(uint64_t(p)-e.address>MaxArt)break;
   }return nullptr;
+ }
+ void closeData(){
+  if(head_)UnmapViewOfFile(head_);if(handle_)CloseHandle(handle_);
+  head_=nullptr;handle_=nullptr;seen_=reported_=revision_=0;index_.clear();
+ }
+ bool openData(uint32_t revision,DWORD access){
+  if(head_&&revision_==revision)return true;
+  closeData();if(!revision)return false;
+  const auto name=dataName(key_,revision);
+  handle_=OpenFileMappingW(access,FALSE,name.c_str());if(!handle_)return false;
+  head_=static_cast<Header*>(MapViewOfFile(handle_,access,0,0,sizeof(Header)+Capacity));
+  if(!head_||head_->magic!=Magic||head_->revision!=revision||!head_->world.sameWorld(key_)){closeData();return false;}
+  revision_=revision;sync();return true;
+ }
+ uint32_t advertised()const{
+  if(!directory_)return 0;const auto value=uint32_t(directory_->revision);MemoryBarrier();return value;
  }
 public:
  Mapping()=default;Mapping(const Mapping&)=delete;Mapping&operator=(const Mapping&)=delete;
  ~Mapping(){close();}
  void close(){
-  if(head_)UnmapViewOfFile(head_);if(handle_)CloseHandle(handle_);
-  head_=nullptr;handle_=nullptr;key_={};seen_=0;index_.clear();
+  closeData();if(directory_)UnmapViewOfFile(directory_);if(directoryHandle_)CloseHandle(directoryHandle_);
+  directory_=nullptr;directoryHandle_=nullptr;key_={};
  }
+ uint32_t revision()const{return revision_;}
 };
 class Reader:public Mapping {
  Key tried_{};uint32_t retryAt_=0;
 public:
- bool read(const Key&key,uint32_t p,void*out,size_t n){
-  if(!out||!range(p,n)||!key.pid||!key.match)return false;
-  if(!head_||!key_.sameWorld(key)){
+ // Pin once at a scope boundary. readPinned never changes generations.
+ bool pin(const Key&key){
+  if(!key.pid||!key.match)return false;
+  if(!directory_||!key_.sameWorld(key)){
    const auto now=GetTickCount();if(tried_.sameWorld(key)&&int32_t(now-retryAt_)<0)return false;
-   tried_=key;retryAt_=now+50;close();const auto name=mappingName(key);
-   handle_=OpenFileMappingW(FILE_MAP_READ,FALSE,name.c_str());
-   if(!handle_)return false;
-   head_=static_cast<Header*>(MapViewOfFile(handle_,FILE_MAP_READ,0,0,sizeof(Header)+Capacity));
-   if(!head_||head_->magic!=Magic||!head_->world.sameWorld(key)){close();return false;}
+   tried_=key;retryAt_=now+50;close();
+   directoryHandle_=OpenFileMappingW(FILE_MAP_READ,FALSE,mappingName(key).c_str());
+   if(!directoryHandle_)return false;
+   directory_=static_cast<Directory*>(MapViewOfFile(directoryHandle_,FILE_MAP_READ,0,0,sizeof(Directory)));
+   if(!directory_||directory_->magic!=Magic||!directory_->world.sameWorld(key)){close();return false;}
    key_=key;
   }
+  const uint32_t current=advertised();
+  return openData(current,FILE_MAP_READ);
+ }
+ bool readPinned(const Key&key,uint32_t p,void*out,size_t n){
+  if(!head_||!key_.sameWorld(key)||!out||!range(p,n))return false;
   sync();const auto*e=covering(p,n);if(!e)return false;
   std::memcpy(out,data()+e->offset+(p-e->address),n);return true;
  }
+ bool read(const Key&key,uint32_t p,void*out,size_t n){return pin(key)&&readPinned(key,p,out,n);}
+ template<class Log>void drainReports(const Key&key,Log log){
+  if(!pin(key))return;
+  const LONG n=head_->reportCount;MemoryBarrier();
+  if(n<0||uint32_t(n)>MaxReports)return;
+  for(;reported_<uint32_t(n);++reported_)log(head_->reports[reported_],revision_);
+ }
+ uint32_t reportOverflow()const{return head_?uint32_t(head_->reportOverflow):0;}
 };
 class Writer:public Mapping {
+ uint32_t validationAt_=0,validationIndex_=0,validationOffset_=0;
+ bool createGeneration(){
+  const uint32_t prior=advertised();
+  for(uint32_t step=1;step<=8;++step){
+   const uint32_t next=prior+step;if(!next)continue;
+   HANDLE handle=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,DWORD(sizeof(Header)+Capacity),dataName(key_,next).c_str());
+   if(!handle)return false;
+   if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(handle);continue;}
+   auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)+Capacity));
+   if(!head){CloseHandle(handle);return false;}
+   head->world=key_;head->revision=next;head->used=0;head->count=0;head->reportCount=0;head->reportOverflow=0;
+   MemoryBarrier();head->magic=Magic;MemoryBarrier();
+   closeData();head_=head;handle_=handle;revision_=next;
+   validationAt_=validationIndex_=validationOffset_=0;
+   InterlockedExchange(&directory_->revision,LONG(next));return true;
+  }return false;
+ }
 public:
  bool bind(const Key&key){
   if(head_&&key_.sameWorld(key))return true;
-  close();const auto name=mappingName(key);
-  handle_=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,
-     DWORD(sizeof(Header)+Capacity),name.c_str());
-  if(!handle_)return false;const bool existing=GetLastError()==ERROR_ALREADY_EXISTS;
-  head_=static_cast<Header*>(MapViewOfFile(handle_,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)+Capacity));
-  if(!head_){close();return false;}
-  if(!existing){head_->world=key;head_->used=0;head_->count=0;MemoryBarrier();head_->magic=Magic;}
-  if(head_->magic!=Magic||!head_->world.sameWorld(key)){close();return false;}
-  key_=key;sync();return true;
+  close();key_=key;
+  directoryHandle_=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(Directory),mappingName(key).c_str());
+  if(!directoryHandle_)return false;const bool existing=GetLastError()==ERROR_ALREADY_EXISTS;
+  directory_=static_cast<Directory*>(MapViewOfFile(directoryHandle_,FILE_MAP_ALL_ACCESS,0,0,sizeof(Directory)));
+  if(!directory_){close();return false;}
+  if(!existing){directory_->world=key;directory_->revision=0;MemoryBarrier();directory_->magic=Magic;}
+  if(directory_->magic!=Magic||!directory_->world.sameWorld(key)){close();return false;}
+  // A restarted producer must not inherit pointer identities without proof.
+  return createGeneration();
  }
+ bool rotate(){return directory_&&createGeneration();}
  template<class Read>bool capture(Read read,uint32_t p,size_t n){
-  if(!head_||!range(p,n)||n>8u*1024u*1024u)return false;
+  if(!head_||!range(p,n)||n>MaxArt)return false;
   if(covering(p,n))return true;
   if(seen_>=MaxEntries||head_->used>Capacity||n>Capacity-head_->used)return false;
   const uint32_t offset=head_->used;
@@ -95,6 +149,28 @@ public:
   InterlockedExchange(&head_->count,LONG(seen_+1));
   auto i=index_.find(p);if(i==index_.end()||i->second.bytes<=n)index_[p]=e;++seen_;
   return true;
+ }
+ // Bounded round-robin exact verification catches in-place reloads which
+ // preserve pointer/header identity. No per-frame full resource rereads.
+ // A mismatch retires the entire generation; it is never patched in place.
+ template<class Read>bool validate(Read read,uint32_t now){
+  if(!head_||!seen_||uint32_t(now-validationAt_)<50)return true;
+  validationAt_=now;size_t remaining=64*1024;unsigned calls=0;
+  std::array<uint8_t,4096> bytes{};
+  while(remaining&&calls<32&&seen_){
+   if(validationIndex_>=seen_){validationIndex_=validationOffset_=0;break;}
+   const auto e=head_->entries[validationIndex_];
+   if(validationOffset_>=e.bytes){++validationIndex_;validationOffset_=0;continue;}
+   const size_t n=std::min({bytes.size(),remaining,size_t(e.bytes-validationOffset_)});
+   if(!read(e.address+validationOffset_,bytes.data(),n)||std::memcmp(bytes.data(),data()+e.offset+validationOffset_,n))return false;
+   validationOffset_+=uint32_t(n);remaining-=n;++calls;
+  }return true;
+ }
+ void report(const Report&r){
+  if(!head_||r.result==Result::Ready)return;
+  const LONG at=head_->reportCount;
+  if(at<0||uint32_t(at)>=MaxReports){InterlockedIncrement(&head_->reportOverflow);return;}
+  head_->reports[at]=r;MemoryBarrier();InterlockedExchange(&head_->reportCount,at+1);
  }
  bool contains(uint32_t p,size_t n)const{return head_&&covering(p,n);}
  uint32_t entries()const{return seen_;}
