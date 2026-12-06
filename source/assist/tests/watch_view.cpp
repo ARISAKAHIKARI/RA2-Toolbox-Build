@@ -18,6 +18,16 @@ int main(){
  const uint32_t secondCargo=obj(engineerType,true,15,25,35);
  write(b+0x114,1);write(b+0x118,secondCargo);write(secondCargo+0x11C,b);
  assert(watch::choose(read,{},ta,true)==tb);
+ // A torn unrelated carrier must not veto a fully verified enemy.
+ write(cargo+0x30,cargo);
+ watch::Target focus;
+ assert(watch::chooseDanger(read,{},focus)&&focus==tb);
+ write(cargo+0x30,0u);
+ // A manually tracked carrier is excluded from the free automatic slot.
+ assert(watch::chooseDanger(read,{},focus,&tb,1)&&focus==ta);
+ auto failedCarrier=[&](uint32_t p,void*out,size_t n){if(p==a+0x114)return false;return read(p,out,n);};
+ assert(watch::chooseDanger(failedCarrier,{},focus)&&focus==tb);
+ assert(!watch::chooseDanger(failedCarrier,{},focus,&tb,1));
  write(local+0x5788,2u);assert(watch::choose(read,{},tb,true)==ta);write(local+0x5788,0u);
  write(b+0x114,0);write(b+0x118,0u);write(a+0x21C,enemy);
  assert(watch::manual(read)==tb);write(a+0x431,uint8_t(1));assert(watch::manual(read)==ta);write(a+0x431,uint8_t(0));
