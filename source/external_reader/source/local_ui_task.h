@@ -16,14 +16,16 @@ public:
  struct Image {nativefeedback::Rect bounds;std::shared_ptr<const std::vector<uint32_t>>pixels;};
  struct Result {Request request;mainview::View view;uint32_t sampledTick=0;std::array<Image,LayerCount>images;unsigned messages=0,timers=0,primary=0,rallies=0;worldframe::Token sourceFrame;};
 private:
+ template<class R>static auto publishedOnly(R&r,int)->decltype(r.forbidRemoteReads(),void()){r.forbidRemoteReads();}
+ template<class R>static void publishedOnly(R&,long){}
  Reader reader_;Engine engine_;uint32_t pid_=0,match_=0;std::function<uint32_t()>clock_;
  std::array<std::vector<nativefeedback::Primitive>,LayerCount>old_;std::array<Image,LayerCount>images_;
  asyncwork::Latest<Input,Result>worker_;
  std::shared_ptr<const Result>run(const Input&input){const auto&r=input.request;
   if(pid_!=r.pid||match_!=r.match){reader_.close();engine_.reset();for(auto&p:old_)p.clear();images_={};pid_=r.pid;match_=r.match;}
-  if(!reader_.open(r.pid))return {};reader_.begin();
+  publishedOnly(reader_,0);if(!reader_.open(r.pid))return {};reader_.begin();
   radar::FrameScope scope(reader_,r.match,input.sourceFrame,worldframe::Resources|worldframe::HostVisualPassengers);if(!scope)return {};
-  auto fresh=[&](uint32_t p,void*out,size_t n){return radar::liveRead(reader_,p,out,n);};worldui::WorldRead<Reader> world{&reader_};mainview::View before;
+  worldui::WorldRead<Reader> world{&reader_};auto fresh=world;mainview::View before;
   if(!mainview::sample(fresh,before,r.view.transform)||!mainview::sameViewport(before,r.view)||before.frame<r.view.frame)return {};uint32_t sampled=clock_();Plan plan;
   const auto source=radar::sourceFrame(reader_);auto observed=before;
   if(source){if(source->key.scenario!=before.scenario||source->key.house!=before.house||before.frame<source->key.frame||
