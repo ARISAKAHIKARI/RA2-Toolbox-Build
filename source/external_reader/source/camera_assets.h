@@ -64,13 +64,13 @@ public:
    return isolate(*reader,[&]{return (*this)(p,out,n);},0);
   }
  };
- // Native resource bytes have their own resource/pointer revision and decoded
+ // Runtime-published resource bytes have their own world identity and decoded
  // caches. They are not dynamic world facts and must never become per-frame
  // Runtime demands. Owner colors, object identities, poses, lights and live
  // converter palettes continue through Read and the pinned world payload.
  struct ResourceRead {
   Reader*reader;
-  template<class R>static auto bytes(R&r,uint32_t p,void*out,size_t n,int)->decltype(r.readLive(p,out,n)){return r.readLive(p,out,n);}
+  template<class R>static auto bytes(R&r,uint32_t p,void*out,size_t n,int)->decltype(r.readPublishedResource(p,out,n)){return r.readPublishedResource(p,out,n);}
   template<class R>static bool bytes(R&r,uint32_t p,void*out,size_t n,long){return r.readFresh(p,out,n);}
   bool operator()(uint32_t p,void*out,size_t n)const{return bytes(*reader,p,out,n,0);}
   bool readFresh(uint32_t p,void*out,size_t n)const{return operator()(p,out,n);}
