@@ -11,9 +11,9 @@
 #include <atomic>
 #include <algorithm>
 namespace external {namespace displayaudit {
-enum class Reason:unsigned {Missing,Unreadable,OptionalMissing,OptionalUnreadable,ResourceMissing,BlockedRemote,Unbound,Invalid,SupplementWorldOK,SupplementWorldFailed,SupplementResourceOK,SupplementResourceFailed,SupplementCached,SupplementDenied,Count};
+enum class Reason:unsigned {Missing,Unreadable,OptionalMissing,OptionalUnreadable,ResourceMissing,BlockedRemote,Unbound,Invalid,SupplementWorldOK,SupplementWorldFailed,SupplementResourceOK,SupplementResourceFailed,SupplementCached,SupplementDenied,SupplementCachedFailed,Count};
 inline const wchar_t*name(Reason r){
- static constexpr const wchar_t* names[]={L"world-missing",L"world-unreadable",L"optional-missing",L"optional-unreadable",L"resource-missing",L"blocked-remote",L"unbound",L"invalid",L"diagnostic-world-ok",L"diagnostic-world-failed",L"diagnostic-art-ok",L"diagnostic-art-failed",L"diagnostic-cache-hit",L"diagnostic-budget-denied"};
+ static constexpr const wchar_t* names[]={L"world-missing",L"world-unreadable",L"optional-missing",L"optional-unreadable",L"resource-missing",L"blocked-remote",L"unbound",L"invalid",L"diagnostic-world-ok",L"diagnostic-world-failed",L"diagnostic-art-ok",L"diagnostic-art-failed",L"diagnostic-cache-hit",L"diagnostic-budget-denied",L"diagnostic-cache-failed"};
  return names[unsigned(r)];
 }
 using Key=std::tuple<std::wstring,uint32_t,uint32_t,Reason,uint32_t,size_t,std::string,unsigned>;
