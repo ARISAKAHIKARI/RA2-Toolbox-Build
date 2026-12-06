@@ -77,6 +77,12 @@ public:
   template<class R>static bool bytes(R&r,uint32_t p,void*out,size_t n,long){return r.readFresh(p,out,n);}
   bool operator()(uint32_t p,void*out,size_t n)const{return bytes(*reader,p,out,n,0);}
   bool readFresh(uint32_t p,void*out,size_t n)const{return operator()(p,out,n);}
+  template<class R>static auto stringOf(R&r,uint32_t p,size_t limit,std::string&out,readfallback::Location where,int)
+   ->decltype(r.readPublishedString(p,limit,out,where)){return r.readPublishedString(p,limit,out,where);}
+  template<class R>static bool stringOf(R&r,uint32_t p,size_t limit,std::string&out,readfallback::Location,long){
+   return assets::resourceNameFallback([&](uint32_t at,void*dest,size_t n){return bytes(r,at,dest,n,0);},p,limit,out);
+  }
+  bool cstring(uint32_t p,size_t limit,std::string&out,readfallback::Location where=readfallback::Location::current())const{return stringOf(*reader,p,limit,out,where,0);}
   bool imagePath(wchar_t*out,DWORD*n)const{return reader->imagePath(out,n);}
   template<class R>static auto generationOf(R&r,int)->decltype(uint64_t(r.generation())){return uint64_t(r.generation());}
   template<class R>static uint64_t generationOf(R&,long){return 0;}
