@@ -14,7 +14,7 @@ struct Frame {uint32_t pid,match,tick;worldframe::Token sourceFrame;external::Pr
 static external::ReadSession reader;static Assets assets(reader);static Engine engine(reader,assets);
 static asyncwork::Latest<Request,Frame> worker([](const Request&r)->std::shared_ptr<const Frame>{
  if(engine.process!=r.pid||engine.epoch!=r.match){engine.reset();reader.close();engine.process=r.pid;engine.epoch=r.match;}
- if(!reader.open(r.pid))return {};reader.begin();
+ reader.forbidRemoteReads();if(!reader.open(r.pid))return {};reader.begin();
  // Formation art consumes the same sealed visual facts and destination-cell lighting as cameras.
  external::radar::FrameScope scope(reader,r.match,{},worldframe::Resources|worldframe::Visual);if(!scope)return {};const auto source=reader.worldFrameToken();
  auto projection=r.projection;projection.zScale=r.preview->zScale;
