@@ -4,6 +4,7 @@
 #include <cwchar>
 #include <string>
 #include <map>
+#include <iterator>
 #include <memory>
 #include <vector>
 
@@ -33,22 +34,30 @@ protected:
  std::map<uint32_t,Entry> index_;
  uint32_t seen_=0,reported_=0,revision_=0;
  uint8_t* data()const{return reinterpret_cast<uint8_t*>(head_)+sizeof(Header);}
+ static uint64_t end(const Entry&e){return uint64_t(e.address)+e.bytes;}
+ // Retain only maximal intervals. Their right endpoints are strictly
+ // increasing, so an absent address is one logarithmic lookup, never
+ // a backward scan through thousands of unrelated resource entries.
+ void insertCoverage(const Entry&e){
+  auto it=index_.lower_bound(e.address);
+  if(it!=index_.begin()&&end(std::prev(it)->second)>=end(e))return;
+  if(it!=index_.end()&&it->first==e.address&&end(it->second)>=end(e))return;
+  while(it!=index_.end()&&end(it->second)<=end(e))it=index_.erase(it);
+  index_.emplace_hint(it,e.address,e);
+ }
  void sync(){
   if(!head_)return;const LONG n=head_->count;MemoryBarrier();
   if(n<0||uint32_t(n)>MaxEntries)return;
   for(;seen_<uint32_t(n);++seen_){
    const Entry e=head_->entries[seen_];
    if(!range(e.address,e.bytes)||e.offset>Capacity||e.bytes>Capacity-e.offset)continue;
-   auto it=index_.find(e.address);
-   if(it==index_.end()||it->second.bytes<=e.bytes)index_[e.address]=e;
+   insertCoverage(e);
   }
  }
  const Entry* covering(uint32_t p,size_t n)const{
   auto it=index_.upper_bound(p);
-  while(it!=index_.begin()){--it;const auto&e=it->second;
-   if(uint64_t(p)+n<=uint64_t(e.address)+e.bytes)return &e;
-   if(uint64_t(p)-e.address>MaxArt)break;
-  }return nullptr;
+  if(it==index_.begin())return nullptr;
+  const auto&e=std::prev(it)->second;return uint64_t(p)+n<=end(e)?&e:nullptr;
  }
  void closeData(){
   if(head_)UnmapViewOfFile(head_);if(handle_)CloseHandle(handle_);
@@ -95,7 +104,7 @@ public:
  }
  bool readPinned(const Key&key,uint32_t p,void*out,size_t n){
   if(!head_||!key_.sameWorld(key)||!out||!range(p,n))return false;
-  sync();const auto*e=covering(p,n);if(!e)return false;
+  const auto*e=covering(p,n);if(!e){sync();e=covering(p,n);if(!e)return false;}
   std::memcpy(out,data()+e->offset+(p-e->address),n);return true;
  }
  bool read(const Key&key,uint32_t p,void*out,size_t n){return pin(key)&&readPinned(key,p,out,n);}
@@ -148,7 +157,7 @@ public:
   const Entry e{p,uint32_t(n),offset};
   head_->entries[seen_]=e;head_->used+=uint32_t(n);MemoryBarrier();
   InterlockedExchange(&head_->count,LONG(seen_+1));
-  auto i=index_.find(p);if(i==index_.end()||i->second.bytes<=n)index_[p]=e;++seen_;
+  insertCoverage(e);++seen_;
   return true;
  }
  // Bounded round-robin exact verification catches in-place reloads which
