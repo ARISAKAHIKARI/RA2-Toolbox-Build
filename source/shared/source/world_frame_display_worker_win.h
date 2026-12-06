@@ -232,7 +232,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   while(poll(wait)){
    const uint32_t owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire),now=GetTickCount();
    if(owner!=lastOwner||epoch!=lastEpoch){
-    writer.disconnect();artBank.close();published=false;
+    writer.disconnect();artBank.close();artPending.reset();published=false;
     sampler.reset();reads.clear();lastPrepared.reset();
     lastOwner=owner;lastEpoch=epoch;health={};gapSince=0;
    }
@@ -260,7 +260,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     if(profile)blocked(!boundaryReady?DisplayStage::Boundary:!optionsReady?DisplayStage::Options:DisplayStage::Cancelled);
     wait=100;
     if(!profile&&capture&&uint32_t(now-idleAt)>1000){
-     writer.disconnect();capture.reset();sampler.reset();prepared.reset();lastPrepared.reset();
+     writer.disconnect();artBank.close();artPending.reset();capture.reset();sampler.reset();prepared.reset();lastPrepared.reset();
      reads.clear();published=false;
     }
     continue;
