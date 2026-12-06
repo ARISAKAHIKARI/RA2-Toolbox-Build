@@ -73,7 +73,12 @@ public:
   if(pid==process&&match==epoch&&connection_==generation&&attempted_&&uint32_t(now-last)<interval_)return;
   if(pid!=process||match!=epoch||connection_!=generation)clear();process=pid;epoch=match;connection_=generation;
   attempted_=true;last=now;
-  wchar_t path[32768]{};DWORD n=32768;if(!r.imagePath(path,&n)){clear();return;}root=path;size_t slash=root.find_last_of(L"\\/");if(slash==std::wstring::npos){clear();return;}root.resize(slash+1);
+  wchar_t path[32768]{};DWORD n=32768;
+  if(!r.imagePath(path,&n)){pending_=true;interval_=250;return;}
+  std::wstring nextRoot=path;size_t slash=nextRoot.find_last_of(L"\\/");
+  if(slash==std::wstring::npos){pending_=true;interval_=250;return;}
+  nextRoot.resize(slash+1);
+  if(root!=nextRoot){directory.reset();fingerprint=metadataFingerprint=0;complete_=false;root=std::move(nextRoot);}
   auto observe=[&]()->SourceObservation{
   struct Stamp {Slice slice;uint64_t time;};std::vector<Stamp> stamps;
   WIN32_FIND_DATAW info{};HANDLE search=FindFirstFileW((root+L"*.mix").c_str(),&info);if(search!=INVALID_HANDLE_VALUE){do{if(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;std::wstring w=info.cFileName;if(w.size()>127||std::any_of(w.begin(),w.end(),[](wchar_t c){return c>127;}))continue;stamps.push_back({{std::string(w.begin(),w.end()),0,(uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow},(uint64_t(info.ftLastWriteTime.dwHighDateTime)<<32)|info.ftLastWriteTime.dwLowDateTime});}while(stamps.size()<512&&FindNextFileW(search,&info));FindClose(search);}
@@ -106,11 +111,14 @@ public:
   return {result.directory,next,metadata,now,observedAll&&result.complete,result.pending};
   };
   const auto result=sourceObservations().acquire({root,pid,match,generation},now,observe);
-  pending_=result.pending;complete_=result.complete;
-  if(result.pending){
-   // An unverified new observation must not publish an old index as new.
-   directory.reset();fingerprint=0;interval_=250;return;
+  pending_=result.pending||!result.complete;
+  if(!result.complete&&complete_&&directory){
+   // Retain the last verified same-identity index and revision until a
+   // complete replacement arrives. Do not promote a partial observation.
+   interval_=result.pending?250:1000;return;
   }
+  if(result.pending){interval_=250;return;}
+  complete_=result.complete;
   directory=result.directory;metadataFingerprint=result.metadata;
   // A private partial directory may serve the old compatibility fallback,
   // but must not fill the global archive byte bank with partial precedence.
@@ -146,7 +154,7 @@ public:
    return loadLoose(*bytes)?ArchiveByteBank::Bytes(bytes):ArchiveByteBank::Bytes{};
   }
   const ArchiveByteBank::Key key{root,fingerprint,name(nm)};
-  if(fingerprint){
+  if(fingerprint&&!pending_){
    auto bytes=archiveBytes().load(key,[&](std::vector<uint8_t>&out){return source.load(nm,out,readFile,0)&&!looseStamp(nm).exists;});
    return looseStamp(nm).exists?ArchiveByteBank::Bytes{}:bytes;
   }
