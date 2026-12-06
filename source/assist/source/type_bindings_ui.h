@@ -70,11 +70,11 @@ static void typeBindingFields(){
 static void fillTypeBindings(bool force){
  if(SendMessageW(typeList,CB_GETDROPPEDSTATE,0,0))return;
  static uint32_t previousRevision=~0u;if(!force&&previousRevision==catalogueRevision)return;previousRevision=catalogueRevision;
- static std::wstring previous;std::wstring hash=std::to_wstring(catalogueRevision);
- for(const auto&t:savedTypes.types){if(t.kind==7)continue;hash+=wide(t.id)+keyText(typeBinding(t.id))+(csUnits.count(t.id)?L"1":L"0");}
- if(!force&&hash==previous)return;previous=hash;
+ // Catalogue revision already guards the non-forced path. Explicit edit
+ // callers force refresh, so a second full string hash cannot avoid a rebuild.
  int old=selectedTypeIndex();std::string id=old>=0?savedTypes.types[old].id:"";
- SendMessageW(typeList,CB_RESETCONTENT,0,0);int chosen=0;
+ SendMessageW(typeList,WM_SETREDRAW,FALSE,0);SendMessageW(typeList,CB_RESETCONTENT,0,0);
+ SendMessageW(typeList,CB_INITSTORAGE,savedTypes.types.size(),savedTypes.types.size()*160);int chosen=0;
  for(size_t i=0;i<savedTypes.types.size();++i){auto&t=savedTypes.types[i];if(t.kind==7)continue;
   std::wstring line=std::wstring((const wchar_t*)t.name)+L" ["+wide(t.id)+L"] · "+keyText(typeBinding(t.id))+(csUnits.count(t.id)?L" · CS":L"");
   int members=typekeys::groupSize(typeBindings,typeBinding(t.id));if(members>1)line+=L" · 组合 "+std::to_wstring(members)+L" 种";
@@ -83,6 +83,7 @@ static void fillTypeBindings(bool force){
   if(pos>=0){SendMessageW(typeList,CB_SETITEMDATA,pos,i);if(id==t.id)chosen=pos;}
  }
  if(SendMessageW(typeList,CB_GETCOUNT,0,0)>0)SendMessageW(typeList,CB_SETCURSEL,chosen,0);
+ SendMessageW(typeList,WM_SETREDRAW,TRUE,0);InvalidateRect(typeList,nullptr,TRUE);
  typeBindingFields();
 }
 static void bindType(bool remove){

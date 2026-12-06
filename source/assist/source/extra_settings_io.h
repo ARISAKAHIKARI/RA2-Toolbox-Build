@@ -314,9 +314,11 @@ static bool readAdditionalControls(){
 static void fillExtraTypes(bool force=false){
  static uint32_t revision=~0u;if(!extraControls[QuotaType]||(!force&&revision==catalogueRevision))return;revision=catalogueRevision;
  int selected=int(SendMessageW(extraControls[QuotaType],CB_GETCURSEL,0,0));std::string keep=selected>=0&&selected<int(quotaTypeIDs.size())?quotaTypeIDs[selected]:"";
- SendMessageW(extraControls[QuotaType],CB_RESETCONTENT,0,0);quotaTypeIDs.clear();int restore=-1;
+ SendMessageW(extraControls[QuotaType],WM_SETREDRAW,FALSE,0);SendMessageW(extraControls[QuotaType],CB_RESETCONTENT,0,0);
+ SendMessageW(extraControls[QuotaType],CB_INITSTORAGE,savedTypes.types.size(),savedTypes.types.size()*128);quotaTypeIDs.clear();int restore=-1;
  for(const auto&t:savedTypes.types){std::string id=t.id;if(!typecatalog::validId(id))continue;std::wstring label=(const wchar_t*)t.name;label+=L" ["+wide(id.c_str())+L"]";int row=int(SendMessageW(extraControls[QuotaType],CB_ADDSTRING,0,(LPARAM)label.c_str()));if(row<0)continue;quotaTypeIDs.push_back(id);if(id==keep)restore=row;}
  if(restore>=0)SendMessageW(extraControls[QuotaType],CB_SETCURSEL,restore,0);
+ SendMessageW(extraControls[QuotaType],WM_SETREDRAW,TRUE,0);InvalidateRect(extraControls[QuotaType],nullptr,TRUE);
 }
 static uint32_t additionalFlags(){uint32_t f=extra.frozen?Frozen:0;if(techMode)f|=UnsafeTech;if(extra.antiTheft)f|=AntiTheft;if(extra.constructionQueue)f|=ReserveConstruction;if(extra.nativeAirWaypoints)f|=NativeAirWaypoints;if(extra.experimentalReveal)f|=ExperimentalReveal;if(extra.enter)f|=AdvancedEnter;if(extra.air)f|=AircraftSpread;if(extra.disk)f|=DiskPrimary;if(extra.sellDrained)f|=SellDrained;if(extra.sellVehicles)f|=SellVehicles;if(playertest::SellAvailable&&extra.sellEnemy)f|=SellEnemy;return f;}
 static void syncRefreshRate(){extra.scrollRefreshMode=0;if(!shared)return;

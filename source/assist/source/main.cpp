@@ -3566,7 +3566,7 @@ static void tick(){
   readtrace::Scope probe(externalReader.readFallback,readtrace::Site::StatusProbe);externalSampler.probe();
   setStatus(L"游戏已连接，正在更新单位信息。");
  }
- if(snap.match!=oldMatch){diag(L"match changed "+std::to_wstring(oldMatch)+L" -> "+std::to_wstring(snap.match));oldMatch=snap.match;notice=snap.noticeSerial;techEnabled=false;resetPlacementEvent();toastUntil=0;toastActive=false;fillTech(true);typeTap.clear();fillTypeBindings(true);autoRevealMatch=autoRevealDone=0;}
+ if(snap.match!=oldMatch){diag(L"match changed "+std::to_wstring(oldMatch)+L" -> "+std::to_wstring(snap.match));oldMatch=snap.match;notice=snap.noticeSerial;techEnabled=false;resetPlacementEvent();toastUntil=0;toastActive=false;typeTap.clear();autoRevealMatch=autoRevealDone=0;} // persistent catalogue lists are revision-driven, not match-driven
  if(autoRevealPID!=pid){autoRevealPID=pid;autoRevealMatch=autoRevealDone=autoRevealRetry=0;}
  if(autoRevealNewMatch&&extra.experimentalReveal&&int32_t(now-autoRevealRetry)>=0&&commandFresh(now)&&snap.status==1&&snap.match&&autoRevealMatch!=commandMatch()){
   if(queueCommand(RevealMap,0,0,commandMatch()))autoRevealMatch=commandMatch();
@@ -3574,7 +3574,16 @@ static void tick(){
  notice=snap.noticeSerial;
  syncTypeConfig();
  static DWORD panelTick;if(DWORD(now-panelTick)<200)return;panelTick=now;
- fillSW();fillTech();fillTypeBindings();fillExtraTypes(false);
+ // Record the actual cold-panel substage rather than attributing every
+ // startup spike to the entire control loop. Only log expensive calls.
+ const auto panelCall=[&](const wchar_t* name,auto work){
+  LARGE_INTEGER begin{},end{},frequency{};QueryPerformanceCounter(&begin);
+  work();QueryPerformanceCounter(&end);QueryPerformanceFrequency(&frequency);
+  const auto us=frequency.QuadPart?uint64_t(end.QuadPart-begin.QuadPart)*1000000ull/uint64_t(frequency.QuadPart):0;
+  if(us>=5000)autolog::write(std::wstring(L"host-panel-cost stage=")+name+L" match="+std::to_wstring(snap.match)+L" frame="+std::to_wstring(snap.frame)+L" us="+std::to_wstring(us)+L" catalogueRevision="+std::to_wstring(catalogueRevision)+L" savedTypes="+std::to_wstring(savedTypes.types.size()));
+ };
+ panelCall(L"superweapon",[]{fillSW();});panelCall(L"technology",[]{fillTech();});
+ panelCall(L"type-bindings",[]{fillTypeBindings();});panelCall(L"quota-types",[]{fillExtraTypes(false);});
  if(!activeToast(now)&&snap.readStatus==1){
   if(!commandFresh(now)||commandQueue.size||(shared&&shared->request!=shared->ack)){setStatus(commandWaitReason());return;}
   auto ms=[](uint32_t us){wchar_t text[24];swprintf(text,24,L"%.2f",us/1000.0);return std::wstring(text);};

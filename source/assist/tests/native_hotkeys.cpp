@@ -37,5 +37,19 @@ int main(){std::vector<uint8_t>b(0xC00000);auto put=[&](unsigned at,unsigned v){
  foreground=false;clockNow+=1000;
  assert(!nativekeyhost::current().held(nativekeys::Planning,down)&&externalReader.reads==foregroundReads);
  foreground=true;assert(nativekeyhost::current().held(nativekeys::Planning,down)&&externalReader.reads>foregroundReads);
- std::cout<<"PASS native bindings, invalid/torn table rejection and background read suspension\n";
+ // Unchanged table checks take a header, one bulk read, and a header.
+ auto before=externalReader.reads;clockNow+=250;
+ assert(nativekeyhost::current().held(nativekeys::Planning,down));
+ assert(externalReader.reads-before==3);
+ // Same header and same object, but an in-place key edit is visible.
+ put(0x900000+4*8,0x1000|'Z'|0x200);clockNow+=250;
+ assert(!nativekeyhost::current().held(nativekeys::Planning,down));
+ down['Z']=1;assert(nativekeyhost::current().held(nativekeys::Planning,down));
+ // A code-only change is revalidated on the slower metadata deadline.
+ b[0x500080]=0xE9;clockNow+=5000;
+ assert(!nativekeyhost::current().held(nativekeys::Planning,down));
+ b[0x500080]=0xB8;clockNow+=5000;assert(nativekeyhost::current().held(nativekeys::Planning,down));
+ put(0x87F684,5000);clockNow+=250;assert(!nativekeyhost::current().held(nativekeys::Planning,down));
+ put(0x87F684,5);clockNow+=250;assert(nativekeyhost::current().held(nativekeys::Planning,down));
+ std::cout<<"PASS native bindings, bulk unchanged check, in-place edit, metadata refresh, invalid/torn table rejection and background read suspension\n";
 }
