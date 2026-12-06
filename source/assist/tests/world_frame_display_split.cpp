@@ -130,6 +130,7 @@ static void sceneGlobalCoverage(){
  using namespace fixture;
  Memory mem;setup(mem);auto k=key();
  mem.put(0xA9FAB0,2);
+ mem.put(0xB2FB58,uint32_t(32));mem.put(0xB41178+8191,uint8_t(197));
  mem.put(0x859094,0.5f);
  mem.put(0x8650BC+16383*4,uint32_t(1234));
  // Exact addresses reported by the subsequent real-game failure.
@@ -152,6 +153,9 @@ static void sceneGlobalCoverage(){
  assert(frame->read(0xA9FAB0,&phase,4)&&phase==2);
  assert(frame->read(0x859094,&first,4)&&first==0.5f);
  assert(frame->read(0x8650BC+16383*4,&last,4)&&last==1234);
+ uint32_t vplCount=0;uint8_t vplLast=0;
+ assert(frame->read(0xB2FB58,&vplCount,4)&&vplCount==32);
+ assert(frame->observed(0xB41178,8192)&&frame->read(0xB41178+8191,&vplLast,1)&&vplLast==197);
  assert(frame->observed(0x859094,4097*4)&&frame->observed(0x8610B4,4097*4));
  assert(frame->observed(0x84F084,10241*4)&&frame->observed(0x8650BC,16384*4));
  assert(frame->observed(0xB4669C,180000)&&frame->observed(0xB45E68,2004));
