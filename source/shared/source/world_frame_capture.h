@@ -240,13 +240,13 @@ template<class Read>class CaptureGraph {
   if(inserted.second){
    auxiliary(t,0x400);
    int count=0;if(!read(t+0x2F0,&count,4))return false;
-   if(count<=1||count>64)return working();
-   uint32_t shape=0,h[2]{};
+   uint32_t shape=0,h[4]{};
    if(!read(t+0xA4,&shape,4))return false;
    if(shape<0x10000)return working();
    if(!read(shape,h,sizeof h))return false;
    if(!h[0]||!h[1]||h[0]>64||h[1]>64)return working();
    plan.shape=shape;plan.subtileCount=h[0]*h[1];
+   if(count>1&&count<=64){
    if(count>4){
     uint8_t ready=0;if(!read(0x89E7C7,&ready,1))return false;
     if(ready&&!frame_.prefetch(live_,0x89E620,64*4))return false;
@@ -257,15 +257,32 @@ template<class Read>class CaptureGraph {
     if(linked<0x10000||linked==next)break;
     auxiliary(linked,0x400);next=linked;
    }
+   }
   }
   if(!plan.subtileCount)return working();
   const unsigned index=sub%plan.subtileCount;
   const uint64_t bit=uint64_t(1)<<(index&63u);
   auto&known=plan.subtiles[index>>6];
   if(!(known&bit)){
-   uint32_t shapeFrame=0,flags=0;
-   if(!read(plan.shape+16+index*4,&shapeFrame,4))return false;
-   if(shapeFrame>=0x10000&&!read(shapeFrame+36,&flags,4))return false;
+   // The native foot-depth consumer needs the complete 16-byte TMP
+   // dimensions and the selected frame's height/extra offset, even when
+   // the tile has only one variation. Observe each possible linked shape
+   // once per used subtile; artwork pixel bytes remain in the asset domain.
+   uint32_t variant=t;const int count=std::clamp(value<int>(t+0x2F0),1,64);
+   for(int n=0;n<count&&variant>=0x10000;++n){
+    const uint32_t shape=value<uint32_t>(variant+0xA4);
+    if(shape>=0x10000){
+     uint32_t dims[4]{};
+     if(!read(shape,dims,sizeof dims))return false;
+     if(dims[0]>0&&dims[0]<=64&&dims[1]>0&&dims[1]<=64){
+      uint32_t shapeFrame=0;
+      if(!read(shape+16+(sub%(dims[0]*dims[1]))*4,&shapeFrame,4))return false;
+      if(shapeFrame>=0x10000&&!frame_.prefetch(live_,shapeFrame,52))return false;
+     }
+    }
+    const uint32_t next=value<uint32_t>(variant+0x2BC);
+    if(next==variant)break;variant=next;
+   }
    known|=bit;
   }
   return working();
@@ -585,6 +602,7 @@ public:
      {0x822CF8,4},{0x7E1B78,6*112}, // theatre index and descriptors
      {0x89DDC8,4},{0x87F6C8,4}, // repair effect shape and converter
      {0xABBED0,768}, // native terrain palette
+     {0xB2FB58,4},{0xB41178,32*256}, // live VPL count and native light table
      {0x89E740,0x88}, // height and ramp constants
      {0x81C900,20*40}, // ramp floor coefficients
      {0xB43188,21*16},{0xB45188,21*48}, // voxel ramp transforms
