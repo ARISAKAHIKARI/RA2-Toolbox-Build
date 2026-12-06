@@ -3,7 +3,7 @@
 #include <windows.h>
 namespace external { namespace assets {
 class Files {
- std::wstring root;Directory directory;uint32_t last=0,epoch=0,process=0;uint64_t fingerprint=0,metadataFingerprint=0;
+ std::wstring root;DirectoryBank::Pin directory;uint32_t last=0,epoch=0,process=0;uint64_t fingerprint=0,metadataFingerprint=0;
  struct LooseStamp {
   uint64_t size=0,modified=0,created=0;bool exists=false;
   bool operator==(const LooseStamp&o)const{return size==o.size&&modified==o.modified&&created==o.created&&exists==o.exists;}
@@ -22,7 +22,7 @@ class Files {
   LARGE_INTEGER pos;pos.QuadPart=offset;DWORD got=0;bool ok=SetFilePointerEx(f,pos,nullptr,FILE_BEGIN)&&ReadFile(f,out,DWORD(n),&got,nullptr)&&got==n;CloseHandle(f);return ok;
  }
 public:
- void clear(){root.clear();directory.clear();last=epoch=process=0;fingerprint=metadataFingerprint=0;}
+ void clear(){root.clear();directory.reset();last=epoch=process=0;fingerprint=metadataFingerprint=0;}
  template<class Reader>void update(Reader&r,uint32_t pid,uint32_t match){
   uint32_t now=GetTickCount();if(pid==process&&match==epoch&&last&&uint32_t(now-last)<5000)return;
   if(pid!=process||match!=epoch)clear();process=pid;epoch=match;last=now;
@@ -47,14 +47,28 @@ public:
    foldMetadata(&exists,sizeof exists);if(exists){foldMetadata(&attr.ftLastWriteTime,sizeof attr.ftLastWriteTime);foldMetadata(&attr.nFileSizeHigh,sizeof attr.nFileSizeHigh);foldMetadata(&attr.nFileSizeLow,sizeof attr.nFileSizeLow);}
   }
   metadataFingerprint=metadata;
-  if(next==fingerprint&&directory.count())return;
-  directory.build(std::move(files),std::move(decoded),[&](auto&nm,uint64_t at,void*out,size_t n){return read(nm,at,out,n);});fingerprint=next;
+  if(next==fingerprint&&directory&&directory->count())return;
+  const auto result=archiveDirectories().acquire({root,next},[&](Directory&target){
+   bool complete=true;
+   target.build(std::move(files),std::move(decoded),[&](auto&nm,uint64_t at,void*out,size_t n){
+    const bool ok=read(nm,at,out,n);complete=complete&&ok;return ok;
+   });return complete;
+  });
+  if(result.pending){
+   // No stale index may be used for a changed fingerprint. Loose files
+   // remain independently readable. Retry the shared directory in 250ms.
+   directory.reset();fingerprint=0;last=now-4750;return;
+  }
+  directory=result.directory;fingerprint=next;
  }
- size_t count()const{return directory.count();}
+ size_t count()const{return directory?directory->count():0;}
+ DirectoryBank::Pin directoryPin()const{return directory;}
  uint64_t revision()const{return fingerprint^(metadataFingerprint*0x9e3779b97f4a7c15ull)^(uint64_t(process)<<32)^epoch;}
  ArchiveByteBank::Bytes pin(const std::string&nm){
   if(root.empty()||!safe(nm))return {};
   const auto loose=looseStamp(nm);
+  static const Directory emptyDirectory;
+  const auto&source=directory?*directory:emptyDirectory;
   const auto readFile=[&](auto&file,uint64_t at,void*p,size_t n){return read(file,at,p,n);};
   if(loose.exists){
    // A newly created loose override always wins over a cached MIX member.
@@ -62,7 +76,7 @@ public:
    // Verify both bookends before publishing a new owner.
    if(!loose.size)return {};
    const auto loadLoose=[&](std::vector<uint8_t>&bytes){
-    return directory.load(nm,bytes,readFile,loose.size)&&looseStamp(nm)==loose;
+    return source.load(nm,bytes,readFile,loose.size)&&looseStamp(nm)==loose;
    };
    if(loose.cacheable()){
     // ':' cannot appear in safe resource names, so this namespace cannot
@@ -76,11 +90,11 @@ public:
   }
   const ArchiveByteBank::Key key{root,fingerprint,name(nm)};
   if(fingerprint){
-   auto bytes=archiveBytes().load(key,[&](std::vector<uint8_t>&out){return directory.load(nm,out,readFile,0)&&!looseStamp(nm).exists;});
+   auto bytes=archiveBytes().load(key,[&](std::vector<uint8_t>&out){return source.load(nm,out,readFile,0)&&!looseStamp(nm).exists;});
    return looseStamp(nm).exists?ArchiveByteBank::Bytes{}:bytes;
   }
   auto data=std::make_shared<std::vector<uint8_t>>();
-  if(!directory.load(nm,*data,readFile,0)||looseStamp(nm).exists)return {};
+  if(!source.load(nm,*data,readFile,0)||looseStamp(nm).exists)return {};
   return data;
  }
  bool load(const std::string&nm,SharedBytes&out){auto bytes=pin(nm);if(!bytes)return false;out=SharedBytes(std::move(bytes));return true;}

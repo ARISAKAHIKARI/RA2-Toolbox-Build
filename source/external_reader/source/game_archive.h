@@ -196,10 +196,63 @@ public:
   // in RA2MD.MIX's different LOCALMD.MIX.
   std::stable_sort(archives.begin(),archives.end(),[](auto&a,auto&b){return a.priority>b.priority;});
  }
- template<class Read>bool load(const std::string&nm,std::vector<uint8_t>&out,Read read,uint64_t looseSize){
+ template<class Read>bool load(const std::string&nm,std::vector<uint8_t>&out,Read read,uint64_t looseSize)const{
   out.clear();if(!safe(nm))return false;Slice s;if(looseSize)s={nm,0,looseSize};else if(!locate(nm,s))return false;
   if(!s.size||s.size>8*1024*1024)return false;std::vector<uint8_t> bytes(size_t(s.size),0);if(!read(s.file,s.offset,bytes.data(),bytes.size()))return false;out=std::move(bytes);return true;
  }
  size_t count()const{return archives.size();}
+ size_t storageBytes()const{
+  size_t bytes=sizeof(Directory)+archives.capacity()*sizeof(Archive)+live.capacity()*sizeof(LiveIndex);
+  for(const auto&a:archives)bytes+=a.entries.capacity()*sizeof(Entry)+a.name.capacity()+a.slice.file.capacity();
+  for(const auto&i:live)bytes+=i.entries.capacity()*sizeof(Entry)+i.name.capacity();
+  return bytes;
+ }
 };
+// Completed archive indices are immutable installation resources. A
+// consumer never waits for another consumer's disk IO; on a concurrent
+// cold miss it retries acquisition instead of building the same directory.
+class DirectoryBank {
+public:
+ using Key=std::pair<std::wstring,uint64_t>;
+ using Pin=std::shared_ptr<const Directory>;
+ struct Acquisition {Pin directory;bool pending=false;};
+private:
+ struct Entry {Pin directory;size_t bytes;uint64_t used;};
+ std::mutex mutex_;
+ std::map<Key,Entry> entries_;
+ std::set<Key> building_;
+ size_t bytes_=0,budget_;uint64_t serial_=0;
+ struct Flight {
+  DirectoryBank&bank;const Key&key;
+  ~Flight(){std::lock_guard<std::mutex>lock(bank.mutex_);bank.building_.erase(key);}
+ };
+public:
+ explicit DirectoryBank(size_t budget=64u*1024u*1024u):budget_(budget){}
+ template<class Build>Acquisition acquire(const Key&key,Build build){
+  {
+   std::lock_guard<std::mutex>lock(mutex_);
+   auto found=entries_.find(key);
+   if(found!=entries_.end()){found->second.used=++serial_;return {found->second.directory,false};}
+   if(!building_.insert(key).second)return {{},true};
+  }
+  Flight flight{*this,key};
+  auto next=std::make_shared<Directory>();
+  // Incomplete or unreadable directories remain private to the caller,
+  // never poisoning other contexts' shared resource cache.
+  if(!build(*next)||!next->count())return {next,false};
+  const auto bytes=next->storageBytes();
+  if(bytes>budget_)return {next,false};
+  std::vector<Pin> retired;
+  {
+   std::lock_guard<std::mutex>lock(mutex_);
+   while(!entries_.empty()&&(entries_.size()>=8||bytes>budget_-bytes_)){
+    auto oldest=std::min_element(entries_.begin(),entries_.end(),[](const auto&a,const auto&b){return a.second.used<b.second.used;});
+    retired.push_back(std::move(oldest->second.directory));bytes_-=oldest->second.bytes;entries_.erase(oldest);
+   }
+   entries_.emplace(key,Entry{next,bytes,++serial_});bytes_+=bytes;
+  }
+  return {next,false};
+ }
+};
+inline DirectoryBank& archiveDirectories(){static DirectoryBank bank;return bank;}
 }}

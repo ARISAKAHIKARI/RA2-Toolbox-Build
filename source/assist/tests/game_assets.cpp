@@ -40,6 +40,27 @@ int main(){
  std::map<std::string,std::vector<uint8_t>> disk;auto read=[&](const std::string&n,uint64_t at,void*out,size_t size){auto i=disk.find(name(n));if(i==disk.end()||at+size>i->second.size())return false;memcpy(out,i->second.data()+at,size_t(size));return true;};
  disk["RA2MD.MIX"]=mix("CAMEO.SHP",{1});disk["ECACHEMD01.MIX"]=mix("CAMEO.SHP",{2});disk["EXPANDMD01.MIX"]=mix("CAMEO.SHP",{3});disk["EXPANDMD99.MIX"]=mix("LOCALMD.MIX",mix("CAMEO.SHP",{4}));
  std::vector<Slice> files;for(auto&[n,b]:disk)files.push_back({n,0,b.size()});Directory d;d.build(files,{{"LOCALMD.MIX",{}}},read);std::vector<uint8_t> bytes;assert(d.load("cameo.shp",bytes,read,0)&&bytes==std::vector<uint8_t>{4});
+ // A directory build is shared by immutable owner, not copied per reader.
+ {DirectoryBank bank;DirectoryBank::Key key{L"game",123};
+  unsigned builds=0;auto build=[&](Directory&target){++builds;target.build(files,{},read);return true;};
+  auto first=bank.acquire(key,build);auto second=bank.acquire(key,build);
+  assert(first.directory&&first.directory==second.directory&&builds==1);
+  auto different=bank.acquire({L"game",124},build);assert(different.directory!=first.directory&&builds==2);
+  auto other=bank.acquire({L"other",123},build);assert(other.directory!=first.directory&&builds==3);
+  auto incomplete=bank.acquire({L"game",125},[&](Directory&target){build(target);return false;});
+  assert(incomplete.directory&&bank.acquire({L"game",125},build).directory!=incomplete.directory&&builds==5);
+  std::atomic<bool> entered{false},release{false};DirectoryBank::Acquisition completed;
+  std::thread worker([&]{completed=bank.acquire({L"game",126},[&](Directory&target){
+   entered.store(true);while(!release.load())std::this_thread::yield();return build(target);
+  });});
+  while(!entered.load())std::this_thread::yield();
+  auto pending=bank.acquire({L"game",126},build);assert(pending.pending&&!pending.directory);
+  release.store(true);worker.join();
+  assert(completed.directory&&bank.acquire({L"game",126},build).directory==completed.directory&&builds==6);
+  for(uint64_t i=130;i<142;++i)assert(bank.acquire({L"game",i},build).directory);
+  std::vector<uint8_t> retained;assert(first.directory->load("CAMEO.SHP",retained,read,0)&&retained==std::vector<uint8_t>{4});
+  std::cout<<"PASS shared MIX directory, concurrent nonblocking acquisition, installation/revision separation and immutable pins after eviction\n";
+ }
  disk["CAMEO.SHP"]={5};assert(d.load("cameo.shp",bytes,read,1)&&bytes==std::vector<uint8_t>{5});assert(!d.load("../x",bytes,read,1));
  // Native standard nested packs must load without a live node or selected
  // model having been loaded by the game's renderer.

@@ -305,6 +305,7 @@ int main(int argc,char**argv){
  for(int i=0;i<50;++i)assert(gameassets::files.load("CUSTOMTEM.PAL",bytes));assert(fileReads==reads);
  // Separate renderer contexts must reuse the same already loaded archive bytes.
  {gameassets::Context second(externalReader);second.identity(pid,commandMatch());const int before=fileReads;
+  assert(gameassets::files.directoryPin()&&second.files.directoryPin()==gameassets::files.directoryPin());
   std::vector<uint8_t> shared;assert(second.files.load("CUSTOMTEM.PAL",shared)&&shared==bytes&&fileReads==before);
   auto a=gameassets::files.pin("CUSTOMTEM.PAL"),b=second.files.pin("CUSTOMTEM.PAL");assert(a&&a==b&&fileReads==before);
   // A stable loose override has one shared owner; same-size modifications
