@@ -1931,6 +1931,18 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  using Options=external::presentation::Options;
  const bool displayActive=(enabled&&foregroundGame())||secondaryDisplayAvailable();
  if(!externalReader.valid())return;
+ // Declare the scene profile from enabled consumers, not only from workers
+ // that have already passed their viewport/geometry admission gates.
+ // Keep this lease separate from the Tactical lane and do not sample here.
+ if(displayActive&&overlayvisibility::visible()){
+  const bool watch=(enabled&&extra.watchEnabled)||extra.watchSecondary;
+  const bool radar=(enabled&&minimapEnabled)||minimapSecondary;
+  uint32_t sceneDemand=0;
+  if(watch||radar||(enabled&&renderUpgradeEnabled))sceneDemand|=worldframe::Visual|worldframe::HostVisualPassengers;
+  if(watch&&extra.watchDanger)sceneDemand|=worldframe::HostVisualCombat;
+  if(enabled&&extra.formationEnabled&&formationDisplayRequested())sceneDemand|=worldframe::Resources;
+  if(sceneDemand)externalReader.subscribeDisplay(sceneDemand);
+ }
  if(!displayActive&&game&&IsIconic(game)&&shared&&commandMatch()&&commandFresh(now)){
   externalReader.serviceIdleWorld();externalAt=0;externalSourceConfirmed=false;return;
  }
