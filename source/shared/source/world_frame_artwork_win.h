@@ -15,8 +15,8 @@ struct Entry {uint32_t address,bytes,offset;};
 struct Header {Key world;volatile LONG count;uint32_t magic,used;Entry entries[MaxEntries];};
 inline std::wstring mappingName(const Key&k){
  wchar_t name[256];
- swprintf(name,256,L"Local\\RA2Toolbox.Art1.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
-  k.pid,k.owner,k.match,k.scenario,k.generationLow,k.generationHigh,k.connectionLow,k.connectionHigh);
+ swprintf(name,256,L"Local\\RA2Toolbox.Art1.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
+  k.pid,k.owner,k.match,k.scenario,k.cells,k.house,k.cellCount,uint32_t(k.session),k.generationLow,k.generationHigh,k.connectionLow,k.connectionHigh);
  return name;
 }
 class Mapping {
