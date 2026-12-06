@@ -85,7 +85,7 @@ static asyncwork::Recurring<Request,Observation> samplingWorker([](const Request
  }
  if(last&&renderpresentation::sameProjection(last->view,r.view)&&
     sampleReader.unchangedWorldFrame(last->current->sourceFrame,GetTickCount())){timings.add(1,0);return {};}
- if(!sampleReader.open(r.pid))return {}; // open starts this reader epoch once.
+ sampleReader.forbidRemoteReads();if(!sampleReader.open(r.pid))return {}; // open starts this reader epoch once.
  external::radar::FrameScope scope(sampleReader,r.match,{},worldframe::Visual|worldframe::Resources|worldframe::HostVisualPassengers);if(!scope)return {};
  const auto token=sampleReader.worldFrameToken();
  if(last&&last->current->sourceFrame&&token&&worldframe::sameObservation(last->current->sourceFrame,token)&&renderpresentation::sameProjection(last->view,r.view)){timings.add(1,0);return {};}
@@ -129,7 +129,7 @@ static asyncwork::Recurring<Request,Frame> worker([](const Request&r)->std::shar
  auto unavailable=[]()->std::shared_ptr<const Frame>{return {};};
  if(process!=r.pid||epoch!=r.match){reader.close();renderer.reset();worldPipeline.reset();process=r.pid;epoch=r.match;hasFrameCompleteTime=false;}
  if(workerGeneration!=r.generation){workerGeneration=r.generation;hasFrameCompleteTime=false;preparationMotion.reset();worldPipeline.reset();}
- if(!reader.open(r.pid)){progress=-1;return unavailable();}
+ reader.forbidRemoteReads();if(!reader.open(r.pid)){progress=-1;return unavailable();}
  const auto before=r.view;
  Request sampledRequest=r;
  progress=1;
