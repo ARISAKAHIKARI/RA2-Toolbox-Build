@@ -233,7 +233,7 @@ public:
        if(strcmp(candidate.cameo,t.cameo)){
         candidate.iconReady=0;candidate.iconCached=0;if(cache)cache->restore(candidate,state);
        }
-      }
+      }else candidate=t;
      }
     }
     if(candidate.iconReady==1||loadIcon(candidate)){
