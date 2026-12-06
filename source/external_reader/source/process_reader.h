@@ -212,6 +212,7 @@ public:
  // even on a failed scope, a legacy helper or an unexpected resource miss.
  void forbidRemoteReads(){publicationOnly_=true;}
  void displayConsumer(const wchar_t*name){dependencyAudit_.consumer(name);}
+ uint32_t publishedResourceRevision()const{return artworkReader_.revision();}
  bool valid()const{return bool(connection_);}
  bool alive()const{return connection_&&connection_->alive();}
  bool canRead()const{return connection_&&connection_->readable;}
@@ -275,7 +276,7 @@ public:
    lastWorldBind=WorldBind::InvalidToken;return false;
   }
   lastWorldBind=WorldBind::Ready;
-  worldFrame_=std::move(frame);worldComplete_=true;worldSubscribedAt_=GetTickCount();return true;
+  worldFrame_=std::move(frame);if(worldframe::displayGraphSource(worldFrame_->key))artworkReader_.pin(worldFrame_->key);worldComplete_=true;worldSubscribedAt_=GetTickCount();return true;
  }
  bool unchangedWorldFrame(const worldframe::Token&frame,uint32_t now){
   // Full connection/liveness and demand maintenance still runs at least
@@ -324,7 +325,7 @@ public:
  // a read of the game process or marks the dynamic world as incomplete.
  bool readPublishedResource(uint32_t address,void*out,size_t size,readfallback::Location where=readfallback::Location::current()){
   if(!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)){audit(displayaudit::Reason::Unbound,address,size,where);return false;}
-  if(worldFrame_->read(address,out,size)||artworkReader_.read(worldFrame_->key,address,out,size))return true;
+  if(worldFrame_->read(address,out,size)||artworkReader_.readPinned(worldFrame_->key,address,out,size))return true;
   audit(displayaudit::Reason::ResourceMissing,address,size,where);return false;
  }
  bool worldFrameComplete()const{return worldFrame_&&worldComplete_;}
