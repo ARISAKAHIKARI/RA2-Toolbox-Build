@@ -84,7 +84,11 @@ struct Counters {uint32_t calls=0,bytes=0,pageHits=0,pageAttempts=0,rangeAttempt
 struct Page {
  uint32_t address=0,full=0;
  std::array<uint64_t,64> valid{},failed{};
- std::array<uint8_t,PageSize> bytes{};
+ std::array<uint8_t,PageSize> bytes;
+ Page()noexcept:bytes{}{}
+ // A successful bulk acquisition already owns every byte. Initialize the
+ // coverage metadata, then copy the actual payload without clearing it first.
+ Page(uint32_t at,const uint8_t*source)noexcept:address(at),full(1){std::memcpy(bytes.data(),source,PageSize);}
 };
 static_assert(sizeof(Key)==64&&sizeof(Page)==5128,"world sample wire layout");
 static_assert(std::is_trivially_copyable<Page>::value&&std::is_trivially_destructible<Page>::value&&std::is_nothrow_copy_constructible<Page>::value,"raw page storage lifetime");
@@ -127,6 +131,10 @@ public:
  // Import already owns a complete initialized wire page. Construct its copy
  // directly instead of zeroing the payload only to overwrite every byte.
  // Capture still uses append() so its unread/failed bytes start initialized.
+ bool appendFull(uint32_t at,const uint8_t*source)noexcept{
+  if(size_>=MaxPages||!reserve(size_+1))return false;
+  ::new(static_cast<void*>(data_+size_))Page(at,source);++size_;return true;
+ }
  bool append(const Page&source)noexcept{
   if(size_>=MaxPages||!reserve(size_+1))return false;
   ::new(static_cast<void*>(data_+size_))Page(source);++size_;return true;
@@ -221,6 +229,15 @@ class Snapshot {
   if(overflow_)return nullptr;
   if(!pages.append()){capacityFailure();return nullptr;}
   auto&p=pages.back();p.address=address;index_[slot]=uint32_t(pages.size());return &p;
+ }
+ // Cold runs were already read successfully into retained scratch. Avoid
+ // value-initializing the entire 5 KiB page before overwriting its payload.
+ bool addFull(uint32_t address,const uint8_t*bytes){
+  if(!indexFresh_){index_.fill(0);indexFresh_=true;}
+  uint32_t slot=bucket(address);
+  while(index_[slot]){auto&p=pages[index_[slot]-1];if(p.address==address)return false;slot=(slot+1)&(IndexSize-1);}
+  if(overflow_||!pages.appendFull(address,bytes))return capacityFailure();
+  index_[slot]=uint32_t(pages.size());return true;
  }
  // Return the first byte with different observation state, or end.
  // Skip uniform bitmap words without changing exact live-read boundaries.
@@ -408,8 +425,7 @@ public:
      ++counters.calls;counters.pageAttempts+=uint32_t(span);counters.bytes+=uint32_t(span*PageSize);
      if(live(addresses[begin],scratch,span*PageSize)){
       for(size_t i=0;i<span;++i){
-       auto*p=add(addresses[begin+i]);if(!p)return false;
-       p->full=1;std::memcpy(p->bytes.data(),scratch+i*PageSize,PageSize);
+       if(!addFull(addresses[begin+i],scratch+i*PageSize))return false;
       }
       return true;
      }
