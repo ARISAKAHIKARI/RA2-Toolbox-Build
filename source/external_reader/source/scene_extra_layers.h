@@ -31,7 +31,8 @@ class Layers {
   else if(mode==Animation)colors=g.template get<uint8_t>(type+0x35C)?assets.spritePalette(type,"",false,owner,pal):assets.particlePalette(pal);
   else if(mode==BeaconShape)colors=assets.debrisPalette(owner,pal);
   else if(mode==Rubble||mode==RubbleShadow||mode==Smudge||(mode>=FrozenBody&&mode<=Bib&&g.template get<uint8_t>(type+0x1702)))colors=assets.palette(true,pal);
-  else{auto file=assets::shapeName(read,shape);if(overlay&&file.empty()){auto names=assets.spriteNames(type,shape,true);if(!names.empty())file=names.front();}colors=assets.spritePalette(type,file,overlay,owner,pal);}
+  else{// SHP header/name is immutable artwork, not a world-state dependency.
+   auto file=assets::shapeName(resourceread::view(read),shape);if(overlay&&file.empty()){auto names=assets.spriteNames(type,shape,true);if(!names.empty())file=names.front();}colors=assets.spritePalette(type,file,overlay,owner,pal);}
   if(!colors&&mode==Smudge)colors=assets.palette(true,pal);if(colors&&complete)palettes_[paletteKey]=pal;}if(!colors||!complete)return {};
   Key key{type,shape,frame,owner,mode,flags};auto found=images_.find(key);if(found!=images_.end()&&found->second.palette==pal)return found->second.image;
   voxel::Image image;if(!assets.resourceSprite(type,shape,pal,frame,image,mode==Bib||(mode==Rubble&&shape==g.template get<uint32_t>(type+0x14F4)),overlay))return {};
@@ -45,7 +46,7 @@ class Layers {
   else if(mode==FrozenBody){image.flat=flags!=0;image.depthBias=flags?0:-float(g.template get<int>(type+0x1520));
    if(!flags){std::array<uint32_t,256>white{};white.fill(0xffffffffu);voxel::Image mask;int fw=1,fh=1;animations::foundation(checked,type,fw,fh);if(!complete)return {};
     if(fw<8){uint32_t pointer=g.template get<uint32_t>(0x89DDBC);if(!complete)return {};
-     if(pointer){if(!voxel::sprite(checked,pointer,white,mask,0,nullptr,255))return {};camera::buildingDepth(image,mask,fw,fh,g.template get<int>(type+0x1530),g.template get<int>(type+0x1534),true);}}}}
+     if(pointer){if(!voxel::sprite(resourceread::view(read),pointer,white,mask,0,nullptr,255))return {};camera::buildingDepth(image,mask,fw,fh,g.template get<int>(type+0x1530),g.template get<int>(type+0x1534),true);}}}}
   if(mode==Bib||mode==Smudge||mode==FrozenShadow||mode==OverlayShadow||mode==RubbleShadow||(mode==FrozenBody&&flags))image.nativeDepth.gradient=nativesurface::Gradient::Flat;
   if(mode==Animation)image.nativeDepth.gradient=image.flat?nativesurface::Gradient::Flat:nativesurface::Gradient::Vertical;
   if(mode==FrozenBody)image.nativeDepth.adjust=int(-image.depthBias);
