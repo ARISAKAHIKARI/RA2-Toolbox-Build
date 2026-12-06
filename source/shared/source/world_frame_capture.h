@@ -169,12 +169,13 @@ template<class Read>class CaptureGraph {
  }
  void auxiliary(uint32_t p,size_t n){if(working()&&p>=0x10000&&scratch_->small.insert(p).second)block(p,n);}
  bool sceneArt()const{return (demand_&Visual)&&displayGraphSource(frame_.key);}
+ bool resourceArt()const{return (demand_&(Visual|Resources))&&displayGraphSource(frame_.key);}
  void artworkRoot(artwork::Kind kind,uint32_t address,uint32_t second=0){
-  if(sceneArt()&&address>=0x10000&&scratch_->artworkRoots.size()<16384&&scratch_->uniqueArtworkRoots.insert({kind,address,second}).second)
+  if(resourceArt()&&address>=0x10000&&scratch_->artworkRoots.size()<16384&&scratch_->uniqueArtworkRoots.insert({kind,address,second}).second)
    scratch_->artworkRoots.push_back({kind,address,second});
  }
  void shapeReference(uint32_t p){
-  if(!sceneArt()||!range(p,16)||!scratch_->artReferences.insert(p).second)return;
+  if(!resourceArt()||!range(p,16)||!scratch_->artReferences.insert(p).second)return;
   uint8_t h[16]{};if(!frame_.capture(live_,p,h,sizeof h))return;
   if(artwork::half(h)==0xffff){
    artworkRoot(artwork::Name,artwork::word(h+8));
@@ -404,6 +405,7 @@ template<class Read>class CaptureGraph {
   if(!working()||p<0x10000||!scratch_->types.insert(p).second)return;block(p,0x2000);auxiliary(value<uint32_t>(p+0x60),128);
   if(demand_&Ore){auto&docks=scratch_->docks;if(vector(p+0x3E8,256,docks))for(uint32_t dock:docks)block(dock,0x2000);}
   if(sceneArt()){sceneSchemeVector(value<uint32_t>(p+0xDF0));shapeType(p);}
+  if(resourceArt()&&(demand_&Resources))shapeReference(value<uint32_t>(p+0x6F0));
   if(demand_&Combat)weaponDependencies(p);
  }
  void actor(uint32_t p){
@@ -521,6 +523,7 @@ public:
   // Resource consumers share the native sidebar's four cameo strips with
   // Runtime instead of faulting these pages into an independent Host scan.
   if(demand_&Resources){
+   if(resourceArt())sceneConverter(value<uint32_t>(0x87F6B0));
    block(0x87F7E8+0x1500,0x53A0-0x1500);
    // Local building and defense factories own their current products even
    // when those products are in limbo and absent from the Techno vector.
