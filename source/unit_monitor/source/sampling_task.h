@@ -36,9 +36,10 @@ class SamplingTask {
  std::unique_ptr<Sampler<external::SharedReadView,external::NoResolve>> sampler_;
  static bool load(const char*name,std::vector<uint8_t>&out){auto&c=*current_;AssetReader art{c.reader_};c.files_.update(art,c.pid_,c.match_);return c.files_.load(name,out);}
  static void resolve(Type&t,uint32_t match){
-  auto&c=*current_;c.match_=match;AssetReader art{c.reader_};c.files_.update(art,c.pid_,match);
+  auto&c=*current_;if(c.match_!=match){c.cameos_.clear();c.match_=match;}AssetReader art{c.reader_};c.files_.update(art,c.pid_,match);
   char image[26]{};art.readFresh(t.ptr+0x1F8,image,25);
-  auto file=c.cameos_.resolve(load,c.files_.revision(),c.files_.revision()^(GetTickCount64()/5000),t.id,image,t.cameo);
+  const auto now=GetTickCount64();c.cameos_.beginPresentation(now);
+  auto file=c.cameos_.resolve(load,c.files_.revision(),c.files_.revision()^(now/5000),t.id,image,t.cameo);
   memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
  }
  void reset(){sampler_.reset();files_.clear();cameos_.clear();reader_.close();lastWorld_={};sharedWorld_=false;match_=0;}

@@ -5,6 +5,7 @@
 #include "construction_buffer.h"
 #include "../../unit_monitor/source/icon_cache.h"
 #include "../../unit_monitor/source/cameo_reader.h"
+#include "../../unit_monitor/source/decoded_cameo_cache.h"
 // Host owns only an immutable copy of the Runtime FIFO for display.
 namespace buildreserve {
 struct Choice {int slot=0,index=0,tab=0;uint32_t type=0;bool future=false;};
@@ -175,6 +176,7 @@ static std::vector<construction::NativeBadge> nativeBadges(){
 }
 static external::ReadSession paintReader;static external::cameraassets::Context<external::ReadSession> paintAssets(paintReader);
 static bool loadPanelAsset(const char*n,std::vector<uint8_t>&b){return paintAssets.cameo(n,b);}
+static um::DecodedCameos decodedPanelIcons;
 struct PaintRequest {uint32_t pid,match,tick,house,parent,parentId;int activeTab,scroll,hoverChoice,hoverQueue,width,height;construction::Layout layout;construction::Book book;std::vector<Choice> choices;std::map<int,assist::Type> types;std::map<int,uint32_t> pointers;LOGFONTW font{};std::vector<uint8_t> visual,input;};
 struct Painted {PaintRequest request;std::vector<uint32_t> pixels;bool incomplete=false;};
 struct PanelPainter {
@@ -188,15 +190,19 @@ void paintIcon(HDC dc,int index,int x,int y,bool gray){
  type.category=t.kind==16?0:t.kind==40?1:t.kind==3?2:3;
  type.ptr=request.pointers.at(index);
  memcpy(type.id,t.id,sizeof type.id);type.id[sizeof type.id-1]=0;
- auto read=[&](uint32_t at,void*out,size_t size){return externalReader.readLive(at,out,size);};
- if(type.ptr>=0x10000&&!read(type.ptr+1750,type.cameo,24))type.cameo[0]=0;
- static thread_local um::Snapshot palette{};
- static thread_local uint8_t buffer[32+256*1024];
- palette.paletteReady=0;
- const bool ready=um::readCameoWithMetadata(read,[&](um::Type& candidate){assets.resolveCameo(candidate,forecast);},
-  icons,type,palette,buffer,sizeof buffer,loadPanelAsset);
+ const auto* ready=decodedPanelIcons.get(type.category,type.ptr,type.id,forecast,GetTickCount(),[&](auto&pixels){
+  auto read=[&](uint32_t at,void*out,size_t size){return externalReader.readLive(at,out,size);};
+  if(type.ptr>=0x10000&&!read(type.ptr+1750,type.cameo,24))type.cameo[0]=0;
+  static thread_local um::Snapshot palette{};
+  static thread_local uint8_t buffer[32+256*1024];
+  palette.paletteReady=0;
+  if(!um::readCameoWithMetadata(read,[&](um::Type& candidate){assets.resolveCameo(candidate,forecast);},
+   icons,type,palette,buffer,sizeof buffer,loadPanelAsset))return false;
+  for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
+  return true;
+ });
  RECT icon=rect(x,y,x+60,y+48);
- if(ready){uint32_t pixels[60*48];for(int i=0;i<60*48;++i){uint32_t color=palette.palette[type.icon[i]];if(gray){unsigned value=(((color>>16)&255)*3+((color>>8)&255)*6+(color&255))/10;color=(value<<16)|(value<<8)|value;}pixels[i]=color&0xFFFFFF;}
+ if(ready){uint32_t pixels[60*48];for(int i=0;i<60*48;++i){uint32_t color=(*ready)[i];if(gray){unsigned value=(((color>>16)&255)*3+((color>>8)&255)*6+(color&255))/10;color=(value<<16)|(value<<8)|value;}pixels[i]=color&0xFFFFFF;}
   BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=60;info.bmiHeader.biHeight=-48;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
   SetStretchBltMode(dc,COLORONCOLOR);StretchDIBits(dc,icon.left,icon.top,icon.right-icon.left,icon.bottom-icon.top,0,0,60,48,pixels,&info,DIB_RGB_COLORS,SRCCOPY);
  }else{incomplete=true;HBRUSH empty=CreateSolidBrush(gray?RGB(35,42,50):RGB(40,61,79));FillRect(dc,&icon,empty);DeleteObject(empty);SetTextColor(dc,RGB(226,231,200));DrawTextW(dc,(const wchar_t*)t.name,-1,&icon,DT_CENTER|DT_VCENTER|DT_WORDBREAK);}
@@ -209,7 +215,8 @@ void panelBox(HDC dc,RECT r,COLORREF fill,COLORREF edge,int radius=4){
 }
 };
 static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest&request)->std::shared_ptr<const Painted>{
- if(!paintReader.open(request.pid))return {};paintReader.begin();paintAssets.identity(request.pid,request.match);
+ if(!paintReader.open(request.pid))return {};paintReader.begin();paintAssets.identity(request.pid,request.match,false);
+ decodedPanelIcons.identity(paintReader.generation(),request.match,paintAssets.files.revision());
  // This worker paints only immutable Host-selected choices, names and icon
  // assets. It never authorizes production. A missing WorldFrame must not
  // block painting newly available technology or a changed reservation FIFO.

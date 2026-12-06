@@ -3,6 +3,7 @@
 // No game engine or proprietary artwork is needed.
 #include "../../external_reader/source/game_archive.h"
 #include "../../unit_monitor/source/cameo_reader.h"
+#include "../../unit_monitor/source/decoded_cameo_cache.h"
 #include <cassert>
 #include <array>
 #include <cstring>
@@ -134,4 +135,17 @@ void verify(){
  std::puts("PASS production/owned Cameo MIX: nested MOD priority, palette, bad file/native fallback and missing native pointer");
 }
 }
-int main(){verify();}
+int main(){verify();
+ um::DecodedCameos decoded;decoded.identity(1,2,3);unsigned loads=0;
+ auto good=[&](auto&pixels){++loads;pixels.fill(0xff123456);return true;};
+ auto bad=[&](auto&){++loads;return false;};
+ auto*p=decoded.get(1,0x120000,"GI",false,100,good);assert(p&&(*p)[0]==0xff123456&&loads==1);
+ assert(decoded.get(1,0x120000,"GI",false,101,bad)&&loads==1);
+ assert(!decoded.get(1,0x120000,"GI",true,101,bad)&&loads==2);
+ assert(!decoded.get(1,0x120000,"GI",true,1100,good)&&loads==2);
+ assert(decoded.get(1,0x120000,"GI",true,1101,good)&&loads==3);
+ decoded.identity(1,2,4);assert(decoded.get(1,0x120000,"GI",false,1102,good)&&loads==4);
+ decoded.identity(1,3,4);assert(decoded.get(1,0x120000,"GI",false,1103,good)&&loads==5);
+ decoded.identity(2,3,4);assert(decoded.get(1,0x120000,"GI",false,1104,good)&&loads==6);
+ std::puts("PASS decoded cameo reuse, forecast separation, retry and identity invalidation");
+}

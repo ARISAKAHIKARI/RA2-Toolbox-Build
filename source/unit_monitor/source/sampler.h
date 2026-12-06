@@ -25,9 +25,9 @@ template<class Read,class Resolve> class Sampler {
  using ArtRead=bool(*)(uint32_t,void*,size_t);
  TypeIndex typeIndex_;
  external::catalogue::Dependencies cataloguePages_;
- Read read; Resolve resolve;AssetLoad files=nullptr;CameoResolve resolveCameo=nullptr;ArtRead art=nullptr; IconCache* cache=nullptr; Snapshot state{};external::layout::Result probe_{}; roundstate::Stamp previous{}; bool haveRound=false; int iconCursor=0; uint32_t ticks=0,matchSerial=0,catalogueAt=0;uint64_t catalogueHash=0;bool catalogueReady=false; bool prevBuildings=true; uint32_t sidebarAt=0;bool sidebarKnown=false; uint8_t iconBuffer[32+256*1024]{}; int ownedBuffer[4096]{};
+ Read read; Resolve resolve;AssetLoad files=nullptr;CameoResolve resolveCameo=nullptr;ArtRead art=nullptr; IconCache* cache=nullptr; Snapshot state{};external::layout::Result probe_{}; roundstate::Stamp previous{}; bool haveRound=false; int iconCursor=0; uint32_t ticks=0,matchSerial=0,catalogueAt=0,paletteAt=0;bool paletteAttempted=false;uint64_t catalogueHash=0;bool catalogueReady=false; bool prevBuildings=true; uint32_t sidebarAt=0;bool sidebarKnown=false; uint8_t iconBuffer[32+256*1024]{}; int ownedBuffer[4096]{};
  const Snapshot& invalidate(uint32_t tick,bool forgetRound=false){
-  memset(&state,0,sizeof state);typeIndex_.clear();state.tick=tick;state.match=matchSerial;if(forgetRound)haveRound=false;catalogueReady=false;catalogueHash=0;iconCursor=0;sidebarKnown=false;sidebarAt=0;return state;
+  memset(&state,0,sizeof state);typeIndex_.clear();state.tick=tick;state.match=matchSerial;if(forgetRound)haveRound=false;catalogueReady=false;catalogueHash=0;iconCursor=0;sidebarKnown=false;sidebarAt=0;paletteAttempted=false;return state;
  }
  template<class T>T get(uint32_t a,T def={}) {T v{};return read(a,&v,sizeof(v))?v:def;}
  bool bytes(uint32_t a,void* p,size_t n){return read(a,p,n);}
@@ -44,7 +44,12 @@ template<class Read,class Resolve> class Sampler {
    if(alternate.cameo[0]&&strcmp(alternate.cameo,t.cameo)&&readCameoFile(alternate,files)){t=alternate;return true;}}
   return readCameo(artReader(),resolve,t,iconBuffer,sizeof iconBuffer,nullptr);
  }
- void palette(){state.paletteReady=0;readCameoPalette(artReader(),state,files);}
+ void palette(uint32_t tick){
+  // Palette is a resource, not a per-frame world fact. Verify periodically,
+  // with the same original source preference, rather than at every sample.
+  if(paletteAttempted&&uint32_t(tick-paletteAt)<uint32_t(state.paletteReady?5000:250))return;
+  paletteAttempted=true;paletteAt=tick;state.paletteReady=0;readCameoPalette(artReader(),state,files);
+ }
  bool types(bool buildings) {
   // Artwork survives a match. Rebuilding Type pointers must not start a new
   // disk scan or abandon the previous match's pending icon writes.
@@ -136,7 +141,7 @@ public:
   roundstate::Stamp start{},end{};
   if(!roundstate::capture(read,start,probe_))return invalidate(tick,probe_.stage==external::layout::Stage::WaitingForMatch);
   const bool newRound=!haveRound||!start.follows(previous);
-  if(newRound){memset(&state,0,sizeof state);sidebarKnown=false;sidebarAt=0;if(++matchSerial==0)++matchSerial;}
+  if(newRound){memset(&state,0,sizeof state);sidebarKnown=false;sidebarAt=0;paletteAttempted=false;if(++matchSerial==0)++matchSerial;}
   cataloguePages_.maintain(read);
   state.tick=tick;state.readErrors=0;state.playerCount=0;state.status=1;
   uint32_t local=start.local,observer=get<uint32_t>(0xAC1198);
@@ -152,7 +157,7 @@ public:
   // recover on the next sample instead of preserving a missing/wrong type.
   if(reload){if(!types(buildings))return invalidate(tick);prevBuildings=buildings;}
   orderSidebar(tick,reload);
-  palette();
+  palette(tick);
   // All lobby nodes, not just the single local Observer pointer: multiplayer supports multiple spectators.
   PtrList spectators;
   for(uint32_t node:vec(0xA8DA74,32))if(get<int>(node+0x6B)==-1)spectators.push_back(get<int>(node+0x6F,-1));
