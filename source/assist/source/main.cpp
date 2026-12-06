@@ -771,6 +771,26 @@ static void logBridgeHealth(bool force=false){
  static int previousCS=0;static uint32_t previousQueued=0,previousRejected=0;
  const DWORD now=GetTickCount();const auto h=gameinput::health(hook);
  static DWORD roundStarted=0;
+ // This is an observed tagged-wake gap, not a Runtime execution duration.
+ // Record both sides of a long pending-wake interval, including recovery.
+ static DWORD timingPid=0,observedCallbackTick=0,reportedStallTick=0;
+ static LONG observedCallbacks=0,observedDispatches=0;
+ static bool timingValid=false;
+ if(timingPid!=pid){timingPid=pid;timingValid=false;reportedStallTick=0;}
+ if(pid&&h.diagnosticValid&&h.callbacks){
+  const DWORD age=int32_t(now-h.callbackTick)<0?0u:DWORD(now-h.callbackTick);
+  if(timingValid&&h.callbacks!=observedCallbacks){
+   const DWORD gap=DWORD(h.callbackTick-observedCallbackTick);
+   // Only adjacent observed callbacks establish an actual inter-wake gap.
+   if(DWORD(h.callbacks-observedCallbacks)==1&&gap>=100&&incoming.frame<600&&incoming.status==1)
+    autolog::write(L"startup-wake-gap pid="+std::to_wstring(pid)+L" match="+std::to_wstring(incoming.match)+L" frame="+std::to_wstring(incoming.frame)+L" taggedGapMs="+std::to_wstring(gap)+L" dispatchDelta="+std::to_wstring(DWORD(h.dispatches-observedDispatches))+L" scope=tagged-wake-not-execution");
+  }
+  if(h.wakePending&&age>=100&&incoming.frame<600&&incoming.status==1&&(!reportedStallTick||reportedStallTick!=h.callbackTick)){
+   reportedStallTick=h.callbackTick;
+   autolog::write(L"startup-wake-pending pid="+std::to_wstring(pid)+L" match="+std::to_wstring(incoming.match)+L" frame="+std::to_wstring(incoming.frame)+L" callbackAgeMs="+std::to_wstring(age)+L" callbacks="+std::to_wstring(h.callbacks)+L" dispatches="+std::to_wstring(h.dispatches)+L" ready="+std::to_wstring(h.ready)+L" lastPublishedScanUs="+std::to_wstring(incoming.scanMicros)+L" scope=tagged-wake-not-execution");
+  }
+  timingValid=true;observedCallbackTick=h.callbackTick;observedCallbacks=h.callbacks;observedDispatches=h.dispatches;
+ }
  static DWORD nativePid=0,nativeSerial=0,probePid=0,probeAt=0;
  static uint32_t probeMatch=0;static std::wstring previousProbe;
  if(h.nativeValid&&h.nativeSerial&&(nativePid!=pid||nativeSerial!=h.nativeSerial)){

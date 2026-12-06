@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <type_traits>
 namespace assist::featurediag {
-constexpr uint32_t ProbeBit=1, LogBit=2, Schema=3;
+constexpr uint32_t ProbeBit=1, LogBit=2, Schema=4;
 enum Stage : unsigned {
  Dispatch, WorldCapture, UnitIndex, Catalogue, Input, Formation, MoOrders,
  Aircraft, BombBoard, LoadCalculation, AutoLoad, Repair, NativeOrders,
@@ -18,7 +18,7 @@ enum Stage : unsigned {
  HostCooperative, HostPointer, HostHotkey, HostConstruction, HostAirPath,
  PlannerCalculate, PlannerAdmission, PlannerReuse, PlannerDeferred, PlannerExpired,
  UnloadCalculation, PrivateDelivery, OrePauseObservation, SidebarProjection, HostResult, UnloadRoster,
- WorldReset, StartupRules, BackgroundGraphDeferred,
+ WorldReset, StartupRules, BackgroundGraphDeferred, DispatchGap, StartupAdmission, StartupSignatures,
  Count
 };
 inline constexpr const wchar_t* Names[Count]={
@@ -34,7 +34,7 @@ inline constexpr const wchar_t* Names[Count]={
  L"host-planner",L"host-cooperative",L"host-pointer",L"host-hotkey",
  L"host-construction",L"host-air-path",L"planner-calculate",L"planner-admission",
  L"planner-reuse",L"planner-deferred",L"planner-expired",L"unload-calculation",
- L"private-delivery",L"ore-pause-observation",L"sidebar-projection",L"host-result",L"unload-roster",L"world-reset",L"startup-rules",L"background-graph-deferred"
+ L"private-delivery",L"ore-pause-observation",L"sidebar-projection",L"host-result",L"unload-roster",L"world-reset",L"startup-rules",L"background-graph-deferred",L"dispatch-gap",L"startup-admission",L"startup-signatures"
 };
 struct Effects {
  uint32_t sent=0,queued=0,rejected=0,observed=0;
@@ -53,7 +53,7 @@ struct Report {
 struct Wire {volatile LONG seq=0;Report report{};};
 static_assert(sizeof(Row)==76 && sizeof(Report)==24+Count*76 && sizeof(Wire)==4+sizeof(Report),"cross-bit diagnostic layout");
 inline void mapName(wchar_t* out,uint32_t pid,uint32_t owner){
- const wchar_t prefix[]=L"Local\\RA2AssistFeatureDiag3_";unsigned n=0;
+ const wchar_t prefix[]=L"Local\\RA2AssistFeatureDiag4_";unsigned n=0;
  for(;prefix[n];++n)out[n]=prefix[n];
  const wchar_t hex[]=L"0123456789abcdef";
  for(int shift=28;shift>=0;shift-=4)out[n++]=hex[(pid>>shift)&15];

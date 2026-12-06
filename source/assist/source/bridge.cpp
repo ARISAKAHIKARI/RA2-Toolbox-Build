@@ -2616,12 +2616,13 @@ static void tick(){
   // Record the cold reset AFTER switching diagnostic epochs; otherwise the
   // first new-match report drops the cost of retiring the previous world.
   if(resetBegin.QuadPart)runtimeDiag.elapsed(featurediag::WorldReset,micros(resetBegin,resetEnd,frequency));
+  if(newMatch){LARGE_INTEGER admitted{};QueryPerformanceCounter(&admitted);runtimeDiag.elapsed(featurediag::StartupAdmission,micros(start,admitted,frequency));}
  }
  // Function entries are checked by their actual consumers. This startup
  // boundary only retains fail-closed handling for unclassified future probes;
  // world, protocol, authority and owned-hook cleanup gates remain independent.
  if(!checked&&(!signatureRetryAt||DWORD(now-signatureRetryAt)>=1000)){
-  signatureRetryAt=now;good=signatures();checked=good;
+  signatureRetryAt=now;good=FEATURE_MEASURE(StartupSignatures,signatures());checked=good;
  }
  if(!good){snap.commandStatus=3;publishSnapshot(now);return;}
  const auto display=external::display::inspect(read);
@@ -2967,7 +2968,30 @@ extern "C" unsigned BeginAssistCapture(){
 extern "C" void EndAssistCapture(unsigned token){
  gameentry::Request r{};r.module=gameentry::moduleIdentity();r.client=gameentry::Client::Assist;r.token=token;gameentry::leave(r);
 }
-extern "C" void AssistTick(){if(gameentry::active(gameentry::Client::Assist)){tick();publishFeatureDiagnostics();}}
+extern "C" void AssistTick(){
+ if(!gameentry::active(gameentry::Client::Assist))return;
+ // Measure the full tick, including all early-return paths before snapshot
+ // publication. Record after tick() because it can switch diagnostic epochs.
+ // The inter-tick gap includes native work, scheduling and idle cadence; it
+ // is NOT time spent inside this function or proof of a stalled simulation.
+ static LARGE_INTEGER frequency{},previousEnd{};
+ static uint32_t previousOwner=0,previousMatch=0;
+ const bool requested=runtimeDiag.enabled||(sh&&(sh->debugVisible&featurediag::LogBit));
+ LARGE_INTEGER begin{},end{};
+ if(requested){if(!frequency.QuadPart)QueryPerformanceFrequency(&frequency);QueryPerformanceCounter(&begin);}
+ tick();
+ if(runtimeDiag.enabled&&sh){
+  if(!frequency.QuadPart)QueryPerformanceFrequency(&frequency);
+  QueryPerformanceCounter(&end);
+  if(begin.QuadPart){
+   runtimeDiag.elapsed(featurediag::Dispatch,micros(begin,end,frequency));
+   if(previousEnd.QuadPart&&previousOwner==sh->owner&&previousMatch==match&&begin.QuadPart>=previousEnd.QuadPart)
+    runtimeDiag.elapsed(featurediag::DispatchGap,micros(previousEnd,begin,frequency));
+  }
+  publishFeatureDiagnostics();
+  QueryPerformanceCounter(&previousEnd);previousOwner=sh->owner;previousMatch=match;
+ }else{previousEnd={};previousOwner=previousMatch=0;publishFeatureDiagnostics();}
+}
 extern "C" void AssistFault(){runtimeDiag.interrupted();publishFeatureDiagnostics(true);fault=true;resetReservationQueue();resetChildControl();resetOwnGround();maintainTechParameters();superweaponGrantReset();restoreMapVisibilityParameters();restoreControlParameters();restoreTechEnhanceParameters();restoreTechParameters();restoreSidebarView();nativePlacementReset();nativePlacementCompletionReset();restorePauseView();restoreCrcMapShadow();restoreBuildTimeTooltip();restorePrivateOut();restoreNativeSellCursor();restoreNativeMegaGateway();restoreControlObjectOwner();restoreControlCommandOwner();restoreNetworkSender();restoreTechEnhancement();restorePlayerContext();faultContext={};nativeMegaQueueCallDepth=nativeObjectQueueCallDepth=0;resetMoOrders();resetDirectAir();resetDirectSell();resetBombBoard();restoreClickHooks();resetCooperativeState();resetFormation();resetMissileControl();resetBurstControl();resetDodgeControl();clearNativeOrders();restorePlacement();restoreTech();restoreCSHook();if(sh){sh->result=-10;InterlockedIncrement(&sh->seq);sh->data.status=-2;sh->data.bridgeStatus=-2;sh->data.commandStatus=0;sh->data.labels=0;MemoryBarrier();InterlockedIncrement(&sh->seq);sh->ack=sh->request;sh->selectResult=sh->planResult=-10;sh->selectAck=sh->selectRequest;sh->planAccepted=0;sh->planAcceptedMask=sh->planRejectedMask=0;sh->planAck=sh->planRequest;notifyHost();}}
 extern "C" void GuardedAssistTick();
 #include "native_message_policy.h"
