@@ -78,7 +78,7 @@ struct TestCondition {
 static int samplerResets=0,samplerSteps=0,sceneResets=0,diagramResets=0;static bool capacityFailure=false,markerFresh=true,markerScanValid=true,contextReadable=true,stepOk=true,worldSame=true,useSharedBank=false,readerOpen=true;static int actorCount=1;
 namespace external {
 namespace xbrzadapter{inline bool requested=false;inline void gpuPresentation(bool value){requested=value;}inline bool gpuUsed(){return false;}}
-struct ReadSession {void close(){}bool open(DWORD){return readerOpen;}void begin(){}bool readFresh(uint32_t,void*,size_t){return true;}template<class T>T get(uint32_t,T){return 1;}};
+struct ReadSession {void forbidRemoteReads(){}void close(){}bool open(DWORD){return readerOpen;}void begin(){}bool readFresh(uint32_t,void*,size_t){return true;}template<class T>T get(uint32_t,T){return 1;}};
 struct SharedReadView{ReadSession*reader;};
 namespace cameraassets {template<class Read>struct Context{explicit Context(Read&){}void identity(DWORD,uint32_t){}
  void presentationDetail(int){}void presentationGPU(bool){}void presentationResolution(int,int,int,int){}void presentationColorPrecision(bool){}void presentationPalette(pixelupgrade::PaletteRange){}void presentationLighting(bool,bool){}
