@@ -27,6 +27,7 @@ public:
  size_t readByteLimit()const{return MaxBytes*size_t(1+budgetLevel_);}
  unsigned budgetLevel()const{return budgetLevel_;}
  uint64_t terrainPlanBuilds()const{return scratch_.displayTopologyBuilds;}
+ const std::vector<artwork::Root>& artworkRoots()const{return scratch_.artworkRoots;}
  // Reuse the advertised bytes for a short pause. The old tick and serial
  // remain authoritative for display age and are never advanced here.
  bool reusable(const Key&boundary,uint32_t profile,uint32_t now)const{
