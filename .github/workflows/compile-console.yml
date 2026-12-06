@@ -144,7 +144,7 @@ jobs:
           g++ -std=c++17 -O1 -UNDEBUG source/assist/tests/autoload_reservation_state.cpp -o diagnostics/console-browser/autoload-reservation-state
           diagnostics/console-browser/autoload-reservation-state | tee diagnostics/console-browser/autoload-reservation-state.log
           python3 source/assist/tests/tactical_frame_sampling.py --out diagnostics/console-browser/tactical-frame-sampling
-          for name in autoload child_control_policy child_native_selection combat_query_policy native_hotkeys; do
+          for name in autoload child_control_policy child_native_selection combat_query_policy native_hotkeys live_ini; do
             g++ -std=c++17 -O1 -UNDEBUG "source/assist/tests/$name.cpp" -o "diagnostics/console-browser/$name"
             "diagnostics/console-browser/$name"
           done

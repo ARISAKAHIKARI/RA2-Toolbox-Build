@@ -7,8 +7,8 @@ static auto&files=context.files;static auto&failure=context.failure;
 static void update(){context.identity(pid,commandMatch());}
 static uint64_t revision(){return context.revision();}
 static std::wstring lightingStatus(){return context.voxelRevision==~uint64_t(0)?L"unrequested":context.voxelLight.ready()?L"VPL":L"Lambert-fallback";}
-static bool cameo(const char*n,std::vector<uint8_t>&b){update();return context.cameo(n,b);}
-static void resolveCameo(um::Type&t){update();context.resolveCameo(t);}
+static bool cameo(const char*n,std::vector<uint8_t>&b){context.identity(pid,commandMatch(),false);return context.cameo(n,b);}
+static void resolveCameo(um::Type&t){context.identity(pid,commandMatch(),false);context.resolveCameo(t);}
 static std::string text(uint32_t p,unsigned n){return context.text(p,n);}
 static bool palette(bool iso,std::array<uint32_t,256>&p){return context.palette(iso,p);}
 static int buildingFrame(uint32_t p,uint32_t t){return context.buildingFrame(p,t);}

@@ -99,18 +99,20 @@ public:
  int presentationRasterScale()const{return detail_?(resolution_.valid?resolution_.rasterScale:0):1;}
  void presentationPalette(pixelupgrade::PaletteRange mode){paletteRange_=mode;}
  explicit Context(Reader&r):reader_(r),read{&r},resourceRead{&r},artINI(resourceRead,external::assets::LiveINI::ArtObject),rulesINI(resourceRead,external::assets::LiveINI::RulesPointer,true),cameoCatalog(resourceRead){}
- void clearWorldCaches(){presentationRevision_=0;presentationRevisionKnown_=false;presentationPalettes_.clear();presentationArt_.clear();overlayPalettes_.clear();gpuPackets_.clear();voxelGeometry_.clear();gpuPalettes_.clear();gpuVplSnapshot_.reset();gpuVplSignature_=0;terrainPaletteLive_=presentation_=presentationVplFresh_=false;voxelLight={};voxelChecked=voxelNative=false;voxelRevision=~uint64_t(0);}
+ void clearWorldCaches(){cameoCatalog.clear();presentationRevision_=0;presentationRevisionKnown_=false;presentationPalettes_.clear();presentationArt_.clear();overlayPalettes_.clear();gpuPackets_.clear();voxelGeometry_.clear();gpuPalettes_.clear();gpuVplSnapshot_.reset();gpuVplSignature_=0;terrainPaletteLive_=presentation_=presentationVplFresh_=false;voxelLight={};voxelChecked=voxelNative=false;voxelRevision=~uint64_t(0);}
  // The reader is already closed. Drop per-session bytes without performing
  // any live resource lookup; shared bounded installation caches stay shared.
  void retire(){clearWorldCaches();process_=match_=0;files.clear();}
- void identity(uint32_t process,uint32_t match){
+ void identity(uint32_t process,uint32_t match,bool lighting=true){
   if(process_!=process||match_!=match)clearWorldCaches();
-  process_=process;match_=match;update();
+  process_=process;match_=match;
+  if(lighting)update();else updateFiles();
  }
 
 external::assets::Files files;
 std::string failure;
-void update(){files.update(resourceRead,process_,match_);vpl();}
+void updateFiles(){files.update(resourceRead,process_,match_);}
+void update(){updateFiles();vpl();}
 // An unavailable theatre is not theatre zero. A render may only replace its
 // complete front after this checked snapshot; legacy cache users retain the
 // last key on a transient read failure. identity() retires it across worlds.
@@ -121,7 +123,7 @@ bool revisionChecked(uint64_t&out){uint32_t theater=0;if(!read(0x822CF8,&theater
 uint64_t revision(){uint64_t value=0;return revisionChecked(value)?value:presentationRevision_;}
 uint64_t voxelLightingRevision()const{return voxelLight.signature();}
 bool voxelLightingAvailable()const{return !voxelRelight_||!presentation_||presentationVplFresh_;}
-bool cameo(const char*name,std::vector<uint8_t>&out){update();return files.load(name,out);}
+bool cameo(const char*name,std::vector<uint8_t>&out){updateFiles();return files.load(name,out);}
 uint32_t word(uint32_t p){uint32_t v=0;read(p,&v,4);return v;}
 std::string text(uint32_t p,unsigned n){return external::assets::text(read,p,n);}
 std::string theater(int field,int size){uint32_t n=presentationTheater_;if(!presentationRevisionKnown_&&(!read(0x822CF8,&n,sizeof n)||n>=6))return {};return text(0x7E1B78+n*112+field,size);}
@@ -138,9 +140,10 @@ external::assets::EffectiveINI<ResourceRead> artINI,rulesINI;uint64_t iniRevisio
   gpuVplSignature_=voxelLight.signature();
  }
  void resolveCameo(um::Type&t,bool forecast=false){
-  update();
+  updateFiles();
+  const auto now=GetTickCount64();cameoCatalog.beginPresentation(now);
   const auto image=t.ptr>=0x10000?external::assets::text(resourceRead,t.ptr+0x1F8,25):std::string{};
-  auto file=cameoCatalog.resolve([&](const char*n,std::vector<uint8_t>&b){return files.load(n,b);},files.revision(),files.revision()^(GetTickCount64()/5000),t.id,image,t.cameo,forecast);
+  auto file=cameoCatalog.resolve([&](const char*n,std::vector<uint8_t>&b){return files.load(n,b);},files.revision(),files.revision()^(now/5000),t.id,image,t.cameo,forecast);
   memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
  }
  void vpl(bool force=false){

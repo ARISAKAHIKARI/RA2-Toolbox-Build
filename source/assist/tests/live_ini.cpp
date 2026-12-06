@@ -52,6 +52,23 @@ int main(){
  m.text(0x16200,"");assert(icons.resolve(load,1,13,"E1","","").empty());
  m.text(0x16200,"none");assert(icons.resolve(load,1,14,"E1","","").empty());
  m.put(LiveINI::ArtObject,0);assert(icons.resolve(load,1,14,"E1","","")=="ONDISK.SHP");
+ // HUD icon lookup is explicitly opted into the bounded retry policy.
+ // A bad trailing section must not rebuild the entire live index per icon.
+ m.ini(LiveINI::ArtObject,"GI","Cameo","ready.shp");m.put(LiveINI::RulesPointer,0);
+ m.put(0x887180+0x2C,2);m.put(0x887180+0x30,2);m.put(0x1400C,0x17000);
+ m.put(0x1700C,0); // unreadable section name during cold bootstrap
+ RuntimeCameos<decltype(read)> hud(read);
+ hud.beginPresentation(1000);
+ assert(hud.resolve(load,1,20,"E1","","")=="ONDISK.SHP");
+ auto initial=hud.indexDiagnostics();assert(initial.builds==1&&initial.failures==1);
+ for(unsigned n=1;n<10;++n){hud.beginPresentation(1000+n*10);assert(hud.resolve(load,1,20,"E1","","")=="ONDISK.SHP");}
+ auto held=hud.indexDiagnostics();assert(held.builds==1&&held.failures==1&&held.failureReuses>0);
+ m.put(0x1700C,0x17500);m.text(0x17500,"OTHER");
+ hud.beginPresentation(1249);assert(hud.resolve(load,1,20,"E1","","")=="ONDISK.SHP");
+ hud.beginPresentation(1250);assert(hud.resolve(load,1,20,"E1","","")=="READY.SHP");
+ assert(hud.indexDiagnostics().builds==2);
+ hud.clear();m.text(0x16200,"newmatch.shp");hud.beginPresentation(1251);
+ assert(hud.resolve(load,1,20,"E1","","")=="NEWMATCH.SHP");
  // A key string ending at a readable allocation boundary still works.
  m.ini(0x12000,"GI","Cameo","edge");m.put(0x15010,uint32_t(m.b.size()-5));m.text(uint32_t(m.b.size()-5),"edge");
  assert(ini.get(read,0x12000,15,"GI","Cameo",out)&&out=="edge");
