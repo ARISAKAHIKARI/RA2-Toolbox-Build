@@ -39,7 +39,7 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
  };
  if(renderer.process!=r.pid||renderer.epoch!=r.match){renderer.reset();renderReader.close();renderer.process=r.pid;renderer.epoch=r.match;beginWindow(GetTickCount());}
  const double workAt=watchpresentation::now();queue.add(watchpresentation::queueDelay(GetTickCount(),r.tick));
- if(!renderReader.open(r.pid))return {};renderReader.begin();
+ renderReader.forbidRemoteReads();if(!renderReader.open(r.pid))return {};renderReader.begin();
  worldframe::ViewportFrame viewport;
  if(!renderReader.displayViewport(r.match,viewport)||!viewport.display.visible())return {};
  renderer.width=r.width;renderer.height=r.height;renderer.revealMap=r.reveal;renderer.danger=r.danger;
