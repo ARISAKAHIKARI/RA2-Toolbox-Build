@@ -12,10 +12,14 @@ namespace worldframe { namespace artwork {
 // One small directory per world and immutable append-only data generations.
 // Runtime is the only writer. Host pins a generation for one observation;
 // retiring a generation never overwrites bytes still used by a renderer.
-constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525432;
+constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525433;
 struct Entry {uint32_t address,bytes,offset;};
 struct ReportEvent {Report report;uint32_t revision;};
-struct Directory {Key world;volatile LONG revision;uint32_t magic;volatile LONG reportCount,reportOverflow;ReportEvent reports[MaxReports];};
+struct Progress {
+ uint32_t revision=0,pending=0,entries=0,bytes=0;
+ std::array<uint32_t,KindCount> discovered{},ready{},failed{};
+};
+struct Directory {Key world;volatile LONG revision;uint32_t magic;volatile LONG reportCount,reportOverflow,progressSeq;Progress progress;ReportEvent reports[MaxReports];};
 struct Header {
  Key world;uint32_t revision,magic,used;
  volatile LONG count;
@@ -23,7 +27,7 @@ struct Header {
 };
 inline std::wstring mappingName(const Key&k){
  wchar_t name[256];
- swprintf(name,256,L"Local\\RA2Toolbox.Art2.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
+ swprintf(name,256,L"Local\\RA2Toolbox.Art3.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
   k.pid,k.owner,k.match,k.scenario,k.cells,k.house,k.cellCount,uint32_t(k.session),k.generationLow,k.generationHigh,k.connectionLow,k.connectionHigh);
  return name;
 }
@@ -125,6 +129,7 @@ public:
   for(;reported_<uint32_t(n);++reported_){const auto&e=directory_->reports[reported_];log(e.report,e.revision);}
  }
  uint32_t reportOverflow()const{return directory_?uint32_t(directory_->reportOverflow):0;}
+ bool progress(Progress&out)const{if(!directory_)return false;const LONG before=directory_->progressSeq;if(before&1)return false;MemoryBarrier();out=directory_->progress;MemoryBarrier();return before==directory_->progressSeq&&out.revision==advertised();}
 };
 class Writer:public Mapping {
  uint32_t validationAt_=0,validationIndex_=0,validationOffset_=0;
@@ -152,7 +157,7 @@ public:
   if(!directoryHandle_)return false;const bool existing=GetLastError()==ERROR_ALREADY_EXISTS;
   directory_=static_cast<Directory*>(MapViewOfFile(directoryHandle_,FILE_MAP_ALL_ACCESS,0,0,sizeof(Directory)));
   if(!directory_){close();return false;}
-  if(!existing){directory_->world=key;directory_->revision=0;directory_->reportCount=0;directory_->reportOverflow=0;MemoryBarrier();directory_->magic=Magic;}
+  if(!existing){directory_->world=key;directory_->revision=0;directory_->reportCount=0;directory_->reportOverflow=0;directory_->progressSeq=0;directory_->progress={};MemoryBarrier();directory_->magic=Magic;}
   if(directory_->magic!=Magic||!directory_->world.sameWorld(key)){close();return false;}
   // A restarted producer must not inherit pointer identities without proof.
   return createGeneration();
@@ -185,6 +190,11 @@ public:
    if(!read(e.address+validationOffset_,bytes.data(),n)||std::memcmp(bytes.data(),data()+e.offset+validationOffset_,n))return false;
    validationOffset_+=uint32_t(n);remaining-=n;++calls;
   }return true;
+ }
+ void progress(const Pending&pending){
+  if(!directory_)return;InterlockedIncrement(&directory_->progressSeq);
+  directory_->progress={revision_,uint32_t(pending.pending()),entries(),bytes(),pending.discoveredByKind(),pending.readyByKind(),pending.failedByKind()};
+  MemoryBarrier();InterlockedIncrement(&directory_->progressSeq);
  }
  void report(const Report&r){
   if(!directory_||r.result==Result::Ready)return;
