@@ -75,6 +75,35 @@ static void plannedCrates(){
  verify(*fallback);
  std::puts("PASS first display graph contains active crate, overlay type, height and ramp; expired crate cell remains unobserved");
 }
+static void batchedTerrainMaterials(){
+ using namespace fixture;
+ Memory mem;setup(mem);auto k=key();k.cellCount=512*8;
+ mem.put(0x87F928,k.cellCount);
+ mem.put(0x87F7E8+0xF4,std::array<int,6>{4,4,0,0,4,4});
+ constexpr uint32_t cell=0xC12000,tile=0xC30000,overlay=0xC31000,smudge=0xC32000;
+ mem.put(Cells+(3*512+4)*4,cell);
+ mem.put(cell+0x38,0);mem.put(cell+0x44,0);mem.put(cell+0x48,0);
+ mem.vector(0xA8ED28,0xC40000,{tile});
+ mem.vector(0xA83D80,0xC41000,{overlay});
+ mem.vector(0xA8EC18,0xC42000,{smudge});
+ mem.put(tile+0x2F0,1);mem.put(overlay+0x2AA,uint8_t(1));mem.put(smudge+0x24,"SMUDGE");
+ worldframe::DisplayCapture worker;
+ const auto capture=[&]{return worker.capture(k,worldframe::Base|worldframe::Visual,Read{&mem},[]{return 104u;},[]{return true;});};
+ auto* frame=capture();uint8_t value=0;
+ assert(frame&&frame->read(overlay+0x2AA,&value,1)&&value==1);
+ assert(mem.requests(tile,3*worldframe::PageSize)==1);
+ assert(mem.requests(overlay,worldframe::PageSize)==0&&mem.requests(smudge,worldframe::PageSize)==0);
+ // A stable material address is not cached content: changes in the same
+ // game frame must be present in the next acquisition.
+ mem.put(overlay+0x2AA,uint8_t(7));mem.calls.clear();
+ frame=capture();assert(frame&&frame->read(overlay+0x2AA,&value,1)&&value==7);
+ assert(mem.requests(tile,3*worldframe::PageSize)==1&&worker.terrainPlanBuilds()==1);
+ // Speculative batch failure must not discard readable exact records.
+ mem.partialPages.insert(overlay);mem.calls.clear();
+ frame=capture();assert(frame&&frame->read(overlay+0x2AA,&value,1)&&value==7);
+ assert(mem.requests(tile,3*worldframe::PageSize)==1);
+ std::puts("PASS display terrain material batch, same-frame freshness and partial-page fallback");
+}
 static void plannedDisplayUI(){
  using namespace fixture;
  Memory memory;setup(memory);
@@ -100,6 +129,7 @@ static void plannedDisplayUI(){
 int main(){
  plannedCrates();
  plannedDisplayUI();
+ batchedTerrainMaterials();
  {using namespace fixture;
   Memory mem;setup(mem);auto k=key();k.cellCount=512*8;
   mem.put(0x87F928,k.cellCount);

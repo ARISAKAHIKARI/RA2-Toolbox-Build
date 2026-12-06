@@ -8,6 +8,7 @@
 #include "../../external_reader/source/map_bounds.h"
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace worldframe {
 // Producer-local decoded metadata. Keep game rule decisions on the dispatcher.
@@ -106,6 +107,10 @@ struct CaptureScratch {
  };
  std::unordered_map<uint32_t,TileDependencies> displayTiles;
  std::vector<uint32_t> displayTileTypes,displayOverlayTypes,displaySmudgeTypes;
+ struct CellMaterials {uint32_t tile=0,overlay=0,smudge=0,rubble=0,effect=0;uint8_t subtile=0;};
+ std::vector<CellMaterials> displayMaterials;
+ std::vector<uint32_t> displayMaterialPages;
+ std::unordered_set<uint32_t> displayMaterialSeen;
  Key technoKey{};uint32_t technoItems=0;int technoCount=-1;
  // A saved roster is only a pointer LIST, never a native command grant.
  // Match every source identity dimension before reusing its bytes.
@@ -286,6 +291,19 @@ template<class Read>class CaptureGraph {
    if(base>=0x10000&&!frame_.prefetch(live_,base+0x294,4))return false;
   }
   const auto at=[](const std::vector<uint32_t>&v,int n){return n>=0&&size_t(n)<v.size()?v[size_t(n)]:0u;};
+  // Separate current Cell discovery from material record acquisition. All
+  // dynamic Cell bytes are still freshly captured. Only the *addresses*
+  // of the distinct material records are gathered for bounded bulk reads.
+  // A material page can also contain mutable records, so never import old
+  // page bytes or treat a stable type pointer as proof of stable contents.
+  auto&materials=scratch_->displayMaterials;materials.clear();materials.reserve(indices.size());
+  auto&materialPages=scratch_->displayMaterialPages;materialPages.clear();
+  auto&seen=scratch_->displayMaterialSeen;seen.clear();
+  const auto warmMaterial=[&](uint32_t p){
+   if(!range(p,0x400)||!seen.insert(p).second)return;
+   for(uint32_t page=p&~4095u;uint64_t(page)<uint64_t(p)+0x400;page+=PageSize)
+    materialPages.push_back(page);
+  };
   for(uint32_t i:indices){
    const uint32_t p=cells[i];
    std::array<uint8_t,0x148> cell{};
@@ -296,9 +314,19 @@ template<class Read>class CaptureGraph {
    std::memcpy(&fx,cell.data()+0xFC,4);
    const bool clearTile=tile==65535;
    if(clearTile&&!read(0xAA10B0,&tile,4))return false;
-   if(!displayTileDependencies(read,at(tiles,tile),clearTile?0:cell[0x11A]))return false;
-   auxiliary(at(overlays,overlay),0x400);auxiliary(at(smudges,smudge),0x400);
-   auxiliary(rubble,0x400);auxiliary(fx,60);
+   const uint32_t tileType=at(tiles,tile),overlayType=at(overlays,overlay),smudgeType=at(smudges,smudge);
+   materials.push_back({tileType,overlayType,smudgeType,rubble,fx,uint8_t(clearTile?0:cell[0x11A])});
+   warmMaterial(tileType);warmMaterial(overlayType);warmMaterial(smudgeType);
+  }
+  for(uint32_t p:overlays)warmMaterial(p);
+  sortUniquePageAddresses(materialPages,scratch_->warmSortScratch);
+  frame_.prefetchPages(live_,materialPages,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false,32);
+  // Original exact dependency walk remains the authority, including its
+  // fallback on unreadable speculative pages and per-subtile variation links.
+  for(const auto& m:materials){
+   if(!displayTileDependencies(read,m.tile,m.subtile))return false;
+   auxiliary(m.overlay,0x400);auxiliary(m.smudge,0x400);
+   auxiliary(m.rubble,0x400);auxiliary(m.effect,60);
   }
   for(uint32_t p:overlays)auxiliary(p,0x400);
   return working();
