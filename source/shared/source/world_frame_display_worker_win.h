@@ -1,5 +1,6 @@
 #pragma once
 #include "world_frame_display_capture.h"
+#include "world_frame_artwork_win.h"
 #include "world_frame_transport.h"
 #include "../../external_reader/source/tactical_sampler.h"
 #include "../../external_reader/source/sidebar_shapes.h"
@@ -222,6 +223,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   Options publishedOptions;
   std::unique_ptr<external::presentation::Tactical> lastPrepared;
   DisplayHealth health;
+  artwork::Writer artBank;artwork::Pending artPending;
 
   uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0,gapSince=0;
   bool published=false;
@@ -230,7 +232,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   while(poll(wait)){
    const uint32_t owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire),now=GetTickCount();
    if(owner!=lastOwner||epoch!=lastEpoch){
-    writer.disconnect();published=false;
+    writer.disconnect();artBank.close();published=false;
     sampler.reset();reads.clear();lastPrepared.reset();
     lastOwner=owner;lastEpoch=epoch;health={};gapSince=0;
    }
@@ -348,6 +350,12 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     const auto finishedAt=GetTickCount();
     observeGap(finishedAt);
     if(published)gapSince=finishedAt;
+    if constexpr(!TacticalOnly){
+     if(published&&frame&&(profile&Visual)&&current()&&artBank.bind(frame->key)){
+      artPending.collect(frame->key,capture->artworkRoots());
+      artPending.work(readLocal,artBank,[]{return GetTickCount();});
+     }
+    }
     using CaptureStatus=DisplayCapture::Status;
     const auto reason=published?DisplayStage::Ready:frame?DisplayStage::Transport:
      capture->status==CaptureStatus::Cancelled?DisplayStage::Cancelled:
