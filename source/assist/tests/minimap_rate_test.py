@@ -107,6 +107,7 @@ struct NativeStats {int width=0,height=0;size_t pages=0,resident=0;};
 template<class Assets>struct SceneRenderer {StageStats stats;DecodeStats decode;const DecodeStats&decodeStats()const{return decode;}bool capacityExceeded()const{return capacityFailure;}void directPresentation(bool){}void outputSized(bool){}const StageStats&stageStats(){return stats;}NativeStats nativeStats(){return {};}
  void features(const presentation::Profile&){}bool feedbackVisibility(const std::vector<uint8_t>*&mask){mask=nullptr;return true;}void reset(){++sceneResets;}
  template<class Read>auto render(const Frame&frame,int w,int h,Read,Assets&,std::initializer_list<int>,unsigned,bool,bool,bool,bool){if(atRender)atRender();if(capacityFailure)return std::shared_ptr<Image>{};return std::make_shared<Image>(Image{w,h,int(frame.markers.size())});}};
+struct SchematicProjection {void reset(){}void apply(Frame&){} };
 struct DiagramRenderer {void reset(){++diagramResets;}auto render(std::shared_ptr<Terrain>,int w,int h){return std::make_shared<Image>(Image{w,h});}};
 template<class Read>struct Sampler {explicit Sampler(Read){}void effects(bool,bool){}void reset(){++samplerResets;}bool step(uint32_t,int,bool){++samplerSteps;clockMicros+=workMicros;return stepOk;}unsigned revision(){return 1;}Frame snapshot(DWORD,int){Frame frame;frame.markerScanValid=markerScanValid;if(markerScanValid&&actorCount)frame.markers.push_back(17);return frame;}};
 template<class Read>void preparePoses(Frame&,Read){}inline bool supportsEffects(const Frame&,bool,bool){return true;}
