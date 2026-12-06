@@ -488,7 +488,9 @@ static void logLoadedGameModules(){
   line+=std::wstring(entry.szModule)+L"@"+hex32(DWORD(uintptr_t(entry.modBaseAddr)))+L";";
  }while(Module32NextW(snapshot,&entry));CloseHandle(snapshot);autolog::write(line);
 }
+static void logHostCameoHealth(DWORD now);
 static void logSamplingHealth(DWORD now){
+ logHostCameoHealth(now);
  static DWORD producerLogAt=0;
  if(pid&&(!producerLogAt||DWORD(now-producerLogAt)>=5000)){
   producerLogAt=now;
@@ -2500,6 +2502,19 @@ static bool update(){
 #include "sidebar_overlay.h"
 #include "unit_info_panel_host.h"
 static void retireHostCameos(){hostcameo::manager().retire();}
+static void logHostCameoHealth(DWORD now){
+ static DWORD last=0;
+ if(!pid||(last&&DWORD(now-last)<5000))return;
+ last=now;
+ const auto d=hostcameo::manager().diagnostics();
+ autolog::write(L"hud-cameo-health pid="+std::to_wstring(pid)+
+  L" requests="+std::to_wstring(d.requests)+L" ready="+std::to_wstring(d.ready)+
+  L" provisional="+std::to_wstring(d.provisional)+L" pending="+std::to_wstring(d.pending)+
+  L" decodeFailed="+std::to_wstring(d.decodeFailed)+L" worldMismatch="+std::to_wstring(d.worldMismatch)+
+  L" invalid="+std::to_wstring(d.invalid)+L" identityRejected="+std::to_wstring(d.identityRejected)+
+  L" exceptions="+std::to_wstring(d.exceptions)+L" timeouts="+std::to_wstring(d.timeouts)+
+  L" resets="+std::to_wstring(d.resets)+L" scope=host-cameo-cumulative");
+}
 static void hideSidebarOverlay(){sidebaroverlay::invalidate();}
 // Presentation uses only the completed tactical selection model. Command
 // execution still has its independent freshness and native identity guards.
