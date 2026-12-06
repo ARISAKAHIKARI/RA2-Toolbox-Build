@@ -610,6 +610,7 @@ static void logSamplingHealth(DWORD now){
    }
    if(!misses.empty())autolog::write(L"sampling-display-misses"+context+misses);
  }
+ external::displayaudit::collector().drain([](const std::wstring&line){autolog::write(line);});
  beginReaderWindow();
 
  // Version 112: detailed failure reasons and worker throughput, again only
