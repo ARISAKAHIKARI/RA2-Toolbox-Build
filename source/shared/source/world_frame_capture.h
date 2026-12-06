@@ -525,6 +525,7 @@ public:
   if(resourceArt()){
    // Mutable binding roots are captured in the current graph. Only the
    // referenced static byte extents enter the independently published bank.
+   if(sceneArt()){const bool wave=value<uint8_t>(0xB725CC)!=0;for(const auto&t:artwork::StaticTables)if(!t.wave||wave)artworkRoot(artwork::Raw,t.address,t.bytes);}
    block(0xABEFD8,16);block(0x887048,4);block(0x887180,0x34);
    block(0x89C4D0,4);block(0xB1CF6C,16);
    artworkRoot(artwork::ArchiveNode,value<uint32_t>(0xABEFE0));
@@ -662,14 +663,13 @@ public:
      {0xAC13BC,4},{0xAA0E28,4},{0xAA10B0,4},
      {0xABDC50,0x148}, // native dummy Cell at map edges
      {0x45455B,5},{0x703A09,5}, // optional cloak policy signatures
-     {0x859094,4097u*4},{0x8610B4,4097u*4},
-     {0x84F084,10241u*4},{0x8650BC,16384u*4},
-     {0xB725CC,1},{0xB4669C,180000},{0xB45E68,2004},{0xB46648,52}
+     {0xB725CC,1}
     };
     for(const auto&span:sceneGlobals){
      block(span.address,span.bytes);
      if(!frame_.prefetch(live_,span.address,span.bytes))return false;
     }
+    if(!displayGraphSource(frame_.key))for(const auto&t:artwork::StaticTables){block(t.address,t.bytes);if(!frame_.prefetch(live_,t.address,t.bytes))return false;}
     // A compatible mod may redirect the optional policy probe. Observe
     // precisely the target signature, not the entire executable image.
     for(uint32_t site:{0x45455Bu,0x703A09u}){
