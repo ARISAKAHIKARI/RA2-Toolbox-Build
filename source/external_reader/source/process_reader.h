@@ -82,10 +82,66 @@ class ProcessReader : public ReaderDiagnostics {
  displayaudit::Session dependencyAudit_;
  uint32_t auditMatch_=0;
  void audit(displayaudit::Reason why,uint32_t at,size_t n,readfallback::Location where={}){
-  dependencyAudit_.record(pid(),worldFrame_?worldFrame_->key.match:auditMatch_,why,at,n,where);
+  dependencyAudit_.record(pid(),worldFrame_?worldFrame_->key.match:auditMatch_,why,at,n,where,worldFrame_?worldFrame_->key.frame:-1,worldFrame_?worldFrame_->key.serial:0);
  }
  std::shared_ptr<const ProcessConnection> connection_;
  std::shared_ptr<worldframe::Client> worldClient_;worldframe::Token worldFrame_;
+ struct DiagnosticBytes {bool ok=false;std::vector<uint8_t> bytes;};
+ using DiagnosticRange=std::tuple<bool,uint32_t,size_t>;
+ std::map<DiagnosticRange,DiagnosticBytes> diagnosticBytes_;
+ worldframe::Key diagnosticKey_{};uint32_t diagnosticEpoch_=0;size_t diagnosticUsed_=0;
+ void clearDiagnostic(){diagnosticBytes_.clear();diagnosticKey_={};diagnosticEpoch_=0;diagnosticUsed_=0;}
+ bool diagnosticRead(uint32_t at,void*out,size_t n,bool resource,readfallback::Location where){
+  const auto epoch=displayaudit::diagnosticEpoch();
+  if(!(epoch&1u)||!publicationOnly_||!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)||!canRead()||!out||!worldframe::range(at,n))return false;
+  const auto&key=worldFrame_->key;
+  if(diagnosticEpoch_!=epoch||!diagnosticKey_.sameWorld(key)||diagnosticKey_.serial!=key.serial||diagnosticKey_.frame!=key.frame){
+   clearDiagnostic();diagnosticEpoch_=epoch;diagnosticKey_=key;
+  }
+  const DiagnosticRange rangeKey{resource,at,n};
+  const auto found=diagnosticBytes_.find(rangeKey);
+  const auto success=resource?displayaudit::Reason::SupplementResourceOK:displayaudit::Reason::SupplementWorldOK;
+  const auto failure=resource?displayaudit::Reason::SupplementResourceFailed:displayaudit::Reason::SupplementWorldFailed;
+  if(found!=diagnosticBytes_.end()){
+   audit(found->second.ok?displayaudit::Reason::SupplementCached:failure,at,n,where);
+   if(found->second.ok&&displayaudit::diagnosticEpoch()==epoch){std::memcpy(out,found->second.bytes.data(),n);return true;}return false;
+  }
+  // Never issue an unbounded diagnostic scan. Every refusal is evidence.
+  constexpr size_t maxBytes=32u*1024u*1024u,maxRanges=8192;
+  if(n>maxBytes-diagnosticUsed_||diagnosticBytes_.size()>=maxRanges){
+   audit(displayaudit::Reason::SupplementDenied,at,n,where);return false;
+  }
+  auto&entry=diagnosticBytes_[rangeKey];entry.bytes.resize(n);diagnosticUsed_+=n;
+  SIZE_T got=0;++reads;
+  entry.ok=ReadProcessMemory(connection_->handle,(void*)(uintptr_t)at,entry.bytes.data(),n,&got)&&got==n;
+  recordRemote(RemoteReadSource::ExplicitLive,readfallback::Cause::ExplicitLive,where,n,entry.ok);
+  audit(entry.ok?success:failure,at,n,where);
+  if(!entry.ok||displayaudit::diagnosticEpoch()!=epoch)return false;
+  std::memcpy(out,entry.bytes.data(),n);return true;
+ }
+ bool diagnosticWorldRead(uint32_t at,void*out,size_t n,readfallback::Location where){
+  if(!displayaudit::diagnosticEnabled()||!publicationOnly_||!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key))return false;
+  if(n>32u*1024u*1024u){audit(displayaudit::Reason::SupplementDenied,at,n,where);return false;}
+  // Keep every known byte of the original observation. Split only at real
+  // coverage boundaries, record every missing run even if another fails.
+  const auto epoch=displayaudit::diagnosticEpoch();
+  std::vector<uint8_t> result(n);bool ok=true;
+  for(size_t offset=0;offset<n;){
+   const uint32_t p=at+uint32_t(offset),base=p&~4095u;const size_t inPage=p&4095u;
+   const size_t count=std::min(n-offset,size_t(4096-inPage));const auto*page=worldFrame_->find(base);
+   if(page&&page->full){std::memcpy(result.data()+offset,page->bytes.data()+inPage,count);offset+=count;continue;}
+   auto known=[&](size_t i){return page&&((page->valid[(inPage+i)>>6]>>((inPage+i)&63))&1u);};
+   for(size_t first=0;first<count;){
+    const bool available=known(first);size_t end=first+1;while(end<count&&known(end)==available)++end;
+    if(available)std::memcpy(result.data()+offset+first,page->bytes.data()+inPage+first,end-first);
+    else if(!diagnosticRead(p+uint32_t(first),result.data()+offset+first,end-first,false,where))ok=false;
+    first=end;
+   }
+   offset+=count;
+  }
+  if(!ok||displayaudit::diagnosticEpoch()!=epoch)return false;
+  std::memcpy(out,result.data(),n);return true;
+ }
  // Borrow only from the currently pinned immutable publication. A full page
  // already registered in this scope can serve subsequent narrow reads.
  const worldframe::Page* lastSealedPage_=nullptr;
@@ -110,7 +166,7 @@ class ProcessReader : public ReaderDiagnostics {
   // a fallback for missing dynamic bytes. Pending art does not poison a scene.
   if(worldframe::displayGraphSource(worldFrame_->key)&&worldframe::artwork::staticTable(address,size)){
    if(artworkReader_.readPinned(worldFrame_->key,address,out,size))return true;
-   audit(displayaudit::Reason::ResourceMissing,address,size,where);return false;
+   audit(displayaudit::Reason::ResourceMissing,address,size,where);return diagnosticRead(address,out,size,true,where);
   }
   const uint32_t base=address&~4095u;const size_t offset=address&4095u;
   if(size<=worldframe::PageSize-offset){
@@ -123,6 +179,7 @@ class ProcessReader : public ReaderDiagnostics {
   if(worldframe::displayGraphSource(worldFrame_->key)){
    recordDisplayMiss(address,size,observed,optional);
    audit(optional?(observed?displayaudit::Reason::OptionalUnreadable:displayaudit::Reason::OptionalMissing):(observed?displayaudit::Reason::Unreadable:displayaudit::Reason::Missing),address,size,where);
+   if(diagnosticWorldRead(address,out,size,where))return true;
   }
   if(!optional||!observed){worldComplete_=false;if(observed)++worldUnreadableReads;else ++worldMissingReads;
    if(!worldFirstMissingAddress)worldFirstMissingAddress=address;worldLastMissingAddress=address;
@@ -213,7 +270,7 @@ public:
   if(!connection_&&allowQueryOnly)connection_=acquireConnection(pid,false,lastOpenError);
   return valid();
  }
- void close(){endWorldFrame();artworkReader_.close();worldClient_.reset();if(query_)CloseHandle(query_);query_=nullptr;connection_.reset();clearPages();begin();}
+ void close(){endWorldFrame();clearDiagnostic();artworkReader_.close();worldClient_.reset();if(query_)CloseHandle(query_);query_=nullptr;connection_.reset();clearPages();begin();}
  // One-way gate: visual workers must not escape the producer boundary,
  // even on a failed scope, a legacy helper or an unexpected resource miss.
  void forbidRemoteReads(){publicationOnly_=true;}
@@ -282,7 +339,7 @@ public:
    lastWorldBind=WorldBind::InvalidToken;return false;
   }
   lastWorldBind=WorldBind::Ready;
-  worldFrame_=std::move(frame);if(worldframe::displayGraphSource(worldFrame_->key))artworkReader_.pin(worldFrame_->key);worldComplete_=true;worldSubscribedAt_=GetTickCount();return true;
+  worldFrame_=std::move(frame);if(!displayaudit::diagnosticEnabled())clearDiagnostic();if(worldframe::displayGraphSource(worldFrame_->key))artworkReader_.pin(worldFrame_->key);worldComplete_=true;worldSubscribedAt_=GetTickCount();return true;
  }
  bool unchangedWorldFrame(const worldframe::Token&frame,uint32_t now){
   // Full connection/liveness and demand maintenance still runs at least
@@ -332,7 +389,7 @@ public:
  bool readPublishedResource(uint32_t address,void*out,size_t size,readfallback::Location where=readfallback::Location::current()){
   if(!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)){audit(displayaudit::Reason::Unbound,address,size,where);return false;}
   if(worldFrame_->read(address,out,size)||artworkReader_.readPinned(worldFrame_->key,address,out,size))return true;
-  audit(displayaudit::Reason::ResourceMissing,address,size,where);return false;
+  audit(displayaudit::Reason::ResourceMissing,address,size,where);return diagnosticRead(address,out,size,true,where);
  }
  bool worldFrameComplete()const{return worldFrame_&&worldComplete_;}
  uint32_t worldFrameSerial()const{return worldFrame_?worldFrame_->key.serial:0;}
