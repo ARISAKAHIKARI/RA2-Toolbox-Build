@@ -106,6 +106,7 @@ struct CaptureScratch {
   std::array<uint64_t,64> subtiles{}; // 64x64 maximum shape
  };
  std::unordered_map<uint32_t,TileDependencies> displayTiles;
+ std::unordered_set<uint32_t> sceneConverters,sceneSchemes;
  std::vector<uint32_t> displayTileTypes,displayOverlayTypes,displaySmudgeTypes;
  struct CellMaterials {uint32_t tile=0,overlay=0,smudge=0,rubble=0,effect=0;uint8_t subtile=0;};
  std::vector<CellMaterials> displayMaterials;
@@ -124,7 +125,7 @@ struct CaptureScratch {
  // with one OS call. No allocation, sort, or page scan on game callbacks.
  std::array<uint8_t,32*PageSize>pageScratch{};
  explicit CaptureScratch(PageAllocator allocator={}):actors(allocator),types(allocator),small(allocator),houses(allocator){}
- void reset(){actors.clear();types.clear();small.clear();houses.clear();displayTiles.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
+ void reset(){actors.clear();types.clear();small.clear();houses.clear();displayTiles.clear();sceneConverters.clear();sceneSchemes.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
  bool valid()const{return actors.valid()&&types.valid()&&small.valid()&&houses.valid();}
 };
 // These layouts are inherited from the supported YR readers, not new native
@@ -171,7 +172,24 @@ template<class Read>class CaptureGraph {
  void house(uint32_t p){
   if(!working()||p<0x10000||!scratch_->houses.insert(p).second)return;block(p,0x5800);
   auxiliary(value<uint32_t>(p+0x34),0x400);
+  if((demand_&Visual)&&displayGraphSource(frame_.key))block(p+0x16054,4);
   for(uint32_t offset:{0x53ACu,0x53B0u,0x53B4u,0x53B8u,0x53BCu,0x53CCu})auxiliary(value<uint32_t>(p+offset),0x80);
+ }
+ void sceneConverter(uint32_t p){
+  if(!range(p,0x1B4)||!scratch_->sceneConverters.insert(p).second)return;
+  block(p,0x1B4);
+  const auto vt=value<uint32_t>(p);if(vt!=0x7E5358&&vt!=0x7ED0A4)return;
+  const int rows=value<int>(p+0x16C),bpp=value<int>(p+4);
+  const auto data=value<uint32_t>(p+0x170);
+  if(bpp==2&&rows>0&&rows<=256&&range(data,size_t(rows)*512))block(data,size_t(rows)*512);
+ }
+ void sceneSchemeVector(uint32_t p){
+  if(!range(p,24)||!scratch_->sceneSchemes.insert(p).second)return;
+  std::vector<uint32_t> schemes;
+  if(vector(p,512,schemes))for(uint32_t scheme:schemes){
+   if(!range(scheme,0x314))continue;
+   block(scheme,0x314);sceneConverter(value<uint32_t>(scheme+0x30C));
+  }
  }
  static constexpr uint32_t CatalogueTables[]={0xA8E348u,0xA83CE0u,0xA8B218u,0xA83C68u};
  bool catalogueTypes(uint32_t table,std::vector<uint32_t>&list){
@@ -308,7 +326,8 @@ template<class Read>class CaptureGraph {
    const uint32_t p=cells[i];
    std::array<uint8_t,0x148> cell{};
    if(!working()||!read(p,cell.data(),cell.size()))return false;
-   int tile=-1,overlay=-1,smudge=-1;uint32_t fx=0,rubble=0;
+   int tile=-1,overlay=-1,smudge=-1;uint32_t fx=0,rubble=0,converter=0;
+   std::memcpy(&converter,cell.data()+0x34,4);sceneConverter(converter);
    std::memcpy(&tile,cell.data()+0x38,4);std::memcpy(&rubble,cell.data()+0x40,4);
    std::memcpy(&overlay,cell.data()+0x44,4);std::memcpy(&smudge,cell.data()+0x48,4);
    std::memcpy(&fx,cell.data()+0xFC,4);
@@ -341,6 +360,7 @@ template<class Read>class CaptureGraph {
  void type(uint32_t p){
   if(!working()||p<0x10000||!scratch_->types.insert(p).second)return;block(p,0x2000);auxiliary(value<uint32_t>(p+0x60),128);
   if(demand_&Ore){auto&docks=scratch_->docks;if(vector(p+0x3E8,256,docks))for(uint32_t dock:docks)block(dock,0x2000);}
+  if((demand_&Visual)&&displayGraphSource(frame_.key))sceneSchemeVector(value<uint32_t>(p+0xDF0));
   if(demand_&Combat)weaponDependencies(p);
  }
  void actor(uint32_t p){
@@ -350,8 +370,8 @@ template<class Read>class CaptureGraph {
   const uint32_t actorType=value<uint32_t>(p+(kind==3?0x520:kind==1?0x6C0:0x6C4));
   type(actorType);house(value<uint32_t>(p+0x21C));
   if((demand_&Visual)&&displayGraphSource(frame_.key)){
-   if(kind==1)auxiliary(value<uint32_t>(actorType+0xE3C),42*36);
-   if(kind!=1){
+   if(kind==1&&actorType>=0x10000)auxiliary(value<uint32_t>(actorType+0xE3C),42*36);
+   if(kind!=1&&actorType>=0x10000){
     for(uint32_t offset:{0xB4u,0xBCu})auxiliary(value<uint32_t>(actorType+offset),12);
     if(kind==2)auxiliary(value<uint32_t>(p+0x674),0x30);
    }
@@ -583,7 +603,11 @@ public:
      const int64_t target=int64_t(site)+5+delta;
      if(target>=0x10000&&target<=0x7FFFFFF0)block(uint32_t(target),12);
     }
-    if(vector(0x8B4138,65536,list)){} // tunnel type pointer inventory
+    vector(0x8B4138,65536,list); // tunnel type pointer inventory
+    block(frame_.key.scenario+0x352C,20);
+    const auto rules=value<uint32_t>(0x8871E0);if(rules>=0x10000)block(rules+0x1700,16);
+    sceneSchemeVector(0xB054D0);
+    for(uint32_t at:{0x87F6BCu,0x87F6C0u,0x87F6C4u})sceneConverter(value<uint32_t>(at));
     if(vector(0xA8E318,4096,list))for(uint32_t p:list)auxiliary(p,0x400);
 
    }
