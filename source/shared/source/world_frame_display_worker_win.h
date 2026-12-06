@@ -351,7 +351,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     observeGap(finishedAt);
     if(published)gapSince=finishedAt;
     if constexpr(!TacticalOnly){
-     if(published&&frame&&(profile&Visual)&&current()&&artBank.bind(frame->key)){
+     if(published&&frame&&(profile&(Visual|Resources))&&current()&&artBank.bind(frame->key)){
       artPending.collect(frame->key,capture->artworkRoots());
       artPending.work(readLocal,artBank,[]{return GetTickCount();});
      }
