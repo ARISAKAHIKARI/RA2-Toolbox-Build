@@ -509,7 +509,14 @@ static void logSamplingHealth(DWORD now){
      L" root="+hex32(r.root.address)+L" detail="+hex32(r.root.second)+L" status="+std::to_wstring(unsigned(r.result))+
      L" attempts="+std::to_wstring(r.attempts)+L" readAddress="+hex32(r.failedAddress)+L" bytes="+std::to_wstring(r.failedBytes));
    });
-   autolog::write(L"artwork-producer-audit revision="+std::to_wstring(artAudit.revision())+L" overflow="+std::to_wstring(artAudit.reportOverflow()));
+   worldframe::artwork::Progress progress;
+   std::wstring report=L"artwork-producer-audit revision="+std::to_wstring(artAudit.revision())+L" overflow="+std::to_wstring(artAudit.reportOverflow());
+   if(artAudit.progress(progress)){
+    report+=L" pending="+std::to_wstring(progress.pending)+L" entries="+std::to_wstring(progress.entries)+L" bytes="+std::to_wstring(progress.bytes);
+    for(unsigned k=0;k<worldframe::artwork::KindCount;++k)
+     report+=L" "+std::wstring(worldframe::artwork::kindNames[k])+L"="+std::to_wstring(progress.ready[k])+L"/"+std::to_wstring(progress.discovered[k])+L"/"+std::to_wstring(progress.failed[k]);
+   }
+   autolog::write(report);
   }else if(!pid)artAudit.close();
   if(!dependencyLines.empty()){
    const int bytes=WideCharToMultiByte(CP_UTF8,0,dependencyLines.data(),int(dependencyLines.size()),nullptr,0,nullptr,nullptr);
