@@ -25,13 +25,7 @@ class LiveINI {
   return range(p,12)&&read(p,&out,12)&&validIndex(out);
  }
  template<class Read>static bool string(Read&read,uint32_t p,size_t limit,std::string&out){
-  out.clear();if(!range(p,1))return false;
-  for(size_t off=0;off<limit;){
-   size_t n=std::min<size_t>(64,std::min(limit-off,size_t(4096-((p+off)&4095))));char b[64];
-   if(!range(p+uint32_t(off),n))return false;
-   if(!read(p+uint32_t(off),b,n)){n=1;if(!read(p+uint32_t(off),b,1))return false;}
-   for(size_t i=0;i<n;++i){if(!b[i])return true;out.push_back(b[i]);}off+=n;
-  }out.clear();return false;
+  return resourceName(read,p,limit,out);
  }
  template<class Read>static bool table(Read&read,uint32_t at,Index&header,std::vector<uint32_t>&data){
   if(!index(read,at,header))return false;data.resize(size_t(header.count)*2);
