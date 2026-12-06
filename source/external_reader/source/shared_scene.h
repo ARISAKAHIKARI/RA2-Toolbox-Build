@@ -79,7 +79,7 @@ template<class Reader>class SharedSceneProvider {
  };
  struct Demand {uint32_t tick=0;uint8_t mask=0;bool present=false,real=false;};
  std::mutex producerMutex_;Reader*reader_=nullptr;Read read_{this};Sampler<Read>sampler_{read_};
- Key attempted_{};bool haveAttempt_=false,attemptedReal_=false;std::array<Demand,unsigned(SceneConsumer::Count)>demands_{};
+ Key attempted_{};bool haveAttempt_=false,attemptedReal_=false,retryable_=false,retried_=false;uint32_t attemptedAt_=0;uint8_t attemptedMask_=0;std::array<Demand,unsigned(SceneConsumer::Count)>demands_{};
  SceneBank&bank_;
 public:
  struct Statistics {uint64_t attempts=0,captures=0,reused=0,deferred=0,failed=0;};
@@ -129,9 +129,15 @@ public:
   // On a large map an admitted cold build can also finish its remaining
   // chunks from that source. Failed reads discard pending terrain.
   const bool continuing=token&&sampler_.preparingTerrain()&&!sampler_.hasTerrain()&&full==attemptedReal_;
-  if(haveAttempt_&&attempted_.same(key)&&(!full||attemptedReal_)&&!continuing){++statistics_.deferred;return {};}
+  const bool sameAttempt=haveAttempt_&&attempted_.same(key);
+  const bool upgraded=(full&&!attemptedReal_)||(mask&~attemptedMask_);
+  // A retry is permitted once for a transient local preparation failure,
+  // never for an immutable source with missing bytes. No Host page fill.
+  const bool retry=sameAttempt&&retryable_&&!retried_&&uint32_t(now-attemptedAt_)>=250;
+  if(sameAttempt&&!upgraded&&!continuing&&!retry){++statistics_.deferred;return {};}
+  if(!sameAttempt||upgraded)retried_=false;else if(retry)retried_=true;
   if(haveAttempt_&&full!=attemptedReal_)sampler_.reset();
-  attempted_=key;haveAttempt_=true;attemptedReal_=full;++statistics_.attempts;
+  attempted_=key;haveAttempt_=true;attemptedReal_=full;attemptedMask_=mask;attemptedAt_=now;retryable_=false;++statistics_.attempts;
   // One canonical overview domain works for all cameras. The original Radar
   // backing remains in Geometry::source* for live world-identity guards.
   sampler_.wholeWorld(true);sampler_.effects(mask&1,mask&2);
@@ -140,7 +146,7 @@ public:
   if(publishedDisplay&&sampler_.preparingTerrain())sampler_.discardIncomplete();
   const int terrainBudget=publishedDisplay?512*512:16384;
   if(!sampler_.step(reveal,terrainBudget,full,true,false,true,publishedDisplay)||!completeFrame(reader)){
-   sampler_.discardIncomplete();++statistics_.failed;return {};
+   retryable_=completeFrame(reader);sampler_.discardIncomplete();++statistics_.failed;return {};
   }
   if(!sampler_.hasTerrain()){++statistics_.deferred;return {};}
   auto frame=sampler_.snapshot(token?token->key.tick:now,key.world.frame,key.revealOptions);
@@ -151,7 +157,7 @@ public:
   frame.observedMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
   preparePoses(frame,read_);
   if(!frame.markerScanValid||!completeFrame(reader)||!sameWorld(frame,key.world)){
-   ++statistics_.failed;return {};
+   retryable_=completeFrame(reader);++statistics_.failed;return {};
   }
   bank=std::make_shared<const Frame>(std::move(frame));bank_.publish(pid,match,full,bank);++statistics_.captures;
   return supportsEffects(*bank,particles,lasers)&&(!real||!bank->terrain->art.empty())?bank:nullptr;
