@@ -2573,6 +2573,19 @@ static void paint(){
   renderupgrade::update(origin,r,displayState,paintView);}
  // The input publication and live viewport are sufficient for the preview.
  const bool independentFormation=[&]{readtrace::Scope probe(externalReader.readFallback,readtrace::Site::FormationDisplay);return formationoverlay::update();}();
+ // The map and watch windows consume their own immutable scene and viewport.
+ // Never make their scheduling conditional on Tactical's projection revision.
+ const bool battlefield=displayState.visible();
+ const DWORD renderNow=sampleRenderClock(shared);
+ if(battlefield&&viewportReady&&viewport.view.valid()){
+  pipelineperf::Scope panels(timings,3);
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Minimap);
+   minimap::update(origin,r,displayState,viewport.view.transform,paintView);}
+  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Watch);
+   watchhost::update(renderNow);watchwindows::update(origin,r,battlefield);}
+ }else if(displayState.readable&&!battlefield){
+  minimap::hide();watchhost::suspend();watchwindows::hide();
+ }
  nativeviewhost::Transform viewportTransform;
  if(!nativeviewhost::sampleTransform(shared,viewportTransform)||externalSampler.sampledViewport()!=viewportTransform){
   panelMagnetronReceipt=panelMagnetronMatch=0;
@@ -2587,17 +2600,6 @@ static void paint(){
  const auto passive=displayState.readable&&!displayState.visible()?overlaydisplay::State::Hidden:
   (externalData&&externalWorldSource&&snap.renderStatus==1?overlaydisplay::State::Ready:overlaydisplay::State::Hold);
  if(passive==overlaydisplay::State::Hidden){unitpanelhost::panel.hide();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
- const bool battlefield=displayState.visible();
- const DWORD renderNow=sampleRenderClock(shared);
- if(battlefield){
-  // These workers acquire their own world frames. Keep them eligible while
-  // the tactical text/marker projection waits for its next complete frame.
-  pipelineperf::Scope panels(timings,3);
-  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Minimap);
-   minimap::update(origin,r,displayState,viewportTransform,paintView);}
-  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::Watch);
-   watchhost::update(renderNow);watchwindows::update(origin,r,battlefield);}
- }
  if(passive==overlaydisplay::State::Hold){
   // Retain existing pixels only. Do not rebuild from a failed information
   // sample, refresh an input authorization, or renew the read-failure lease.
