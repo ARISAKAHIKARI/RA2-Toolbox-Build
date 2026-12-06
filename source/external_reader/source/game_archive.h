@@ -90,8 +90,8 @@ inline bool safe(const std::string&s){return !s.empty()&&s.size()<128&&s.find_fi
 // Read immutable resource names in page-bounded blocks. Fall back to exact
 // bytes only if a resource terminator lies next to inaccessible storage.
 // Never use this helper to supplement an incomplete dynamic world snapshot.
-template<class Read>bool resourceName(Read read,uint32_t address,size_t limit,std::string&out){
- out.clear();if(address<0x10000||!limit||limit>1024)return false;
+template<class Read>bool resourceNameFallback(Read read,uint32_t address,size_t limit,std::string&out){
+ out.clear();if(address<0x10000||!limit||limit>8192)return false;
  for(size_t done=0;done<limit;){
   if(uint64_t(address)+done>=0x80000000ull)return false;
   const auto at=address+uint32_t(done);
@@ -108,6 +108,12 @@ template<class Read>bool resourceName(Read read,uint32_t address,size_t limit,st
  }
  return false;
 }
+// A publication-aware reader knows the true end of the string. The
+// legacy callback remains for disk/synthetic fixtures and other readers.
+template<class Read>auto resourceNameImpl(Read&read,uint32_t address,size_t limit,std::string&out,int)
+ ->decltype(read.cstring(address,limit,out)){return read.cstring(address,limit,out);}
+template<class Read>bool resourceNameImpl(Read&read,uint32_t address,size_t limit,std::string&out,long){return resourceNameFallback(read,address,limit,out);}
+template<class Read>bool resourceName(Read read,uint32_t address,size_t limit,std::string&out){return resourceNameImpl(read,address,limit,out,0);}
 inline std::string archiveName(std::string s){auto p=s.find_last_of("/\\");if(p!=std::string::npos)s.erase(0,p+1);return safe(s)?name(s):std::string{};}
 inline std::vector<std::string> standardArchives(){
  std::vector<std::string> out={"RA2MD.MIX","RA2.MIX","LANGMD.MIX","LANGUAGE.MIX","CACHEMD.MIX","CACHE.MIX","LOCALMD.MIX","LOCAL.MIX","CONQMD.MIX","CONQUER.MIX","GENERICMD.MIX","GENERIC.MIX","CAMEOMD.MIX","CAMEO.MIX","ISOGENMD.MIX","ISOGEN.MIX"};
