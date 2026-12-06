@@ -15,6 +15,7 @@
 #include "process_connection.h"
 #include "read_page_budget.h"
 #include "read_fallback_diagnostics.h"
+#include "display_dependency_audit.h"
 #include "../../shared/source/world_frame_transport.h"
 #include "../../shared/source/world_frame_artwork_win.h"
 namespace external {
@@ -78,6 +79,11 @@ struct ReaderDiagnostics {
 class ProcessReader : public ReaderDiagnostics {
  worldframe::artwork::Reader artworkReader_;
  bool publicationOnly_=false;
+ displayaudit::Session dependencyAudit_;
+ uint32_t auditMatch_=0;
+ void audit(displayaudit::Reason why,uint32_t at,size_t n,readfallback::Location where={}){
+  dependencyAudit_.record(pid(),worldFrame_?worldFrame_->key.match:auditMatch_,why,at,n,where);
+ }
  std::shared_ptr<const ProcessConnection> connection_;
  std::shared_ptr<worldframe::Client> worldClient_;worldframe::Token worldFrame_;
  // Borrow only from the currently pinned immutable publication. A full page
@@ -98,8 +104,8 @@ class ProcessReader : public ReaderDiagnostics {
   if(!page||!page->full)return nullptr;
   lastSealedPage_=page;return page;
  }
- bool frameRead(uint32_t address,void*out,size_t size,bool optional=false){
-  if(!out||!worldframe::range(address,size)){++errors;if(!optional){worldComplete_=false;++worldInvalidReads;}return false;}
+ bool frameRead(uint32_t address,void*out,size_t size,bool optional=false,readfallback::Location where={}){
+  if(!out||!worldframe::range(address,size)){audit(displayaudit::Reason::Invalid,address,size,where);++errors;if(!optional){worldComplete_=false;++worldInvalidReads;}return false;}
   const uint32_t base=address&~4095u;const size_t offset=address&4095u;
   if(size<=worldframe::PageSize-offset){
    if(const auto*page=fullWorldPage(base)){std::memcpy(out,page->bytes.data()+offset,size);++pageHits;++totalSealedHits;return true;}
@@ -108,7 +114,10 @@ class ProcessReader : public ReaderDiagnostics {
   }
   if(worldFrame_->read(address,out,size)){++pageHits;++totalSealedHits;return true;}
   ++errors;const bool observed=worldFrame_->observed(address,size);
-  if(worldframe::displayGraphSource(worldFrame_->key))recordDisplayMiss(address,size,observed,optional);
+  if(worldframe::displayGraphSource(worldFrame_->key)){
+   recordDisplayMiss(address,size,observed,optional);
+   audit(optional?(observed?displayaudit::Reason::OptionalUnreadable:displayaudit::Reason::OptionalMissing):(observed?displayaudit::Reason::Unreadable:displayaudit::Reason::Missing),address,size,where);
+  }
   if(!optional||!observed){worldComplete_=false;if(observed)++worldUnreadableReads;else ++worldMissingReads;
    if(!worldFirstMissingAddress)worldFirstMissingAddress=address;worldLastMissingAddress=address;
    // Display misses are diagnostics, never a request for the next snapshot.
@@ -202,6 +211,7 @@ public:
  // One-way gate: visual workers must not escape the producer boundary,
  // even on a failed scope, a legacy helper or an unexpected resource miss.
  void forbidRemoteReads(){publicationOnly_=true;}
+ void displayConsumer(const wchar_t*name){dependencyAudit_.consumer(name);}
  bool valid()const{return bool(connection_);}
  bool alive()const{return connection_&&connection_->alive();}
  bool canRead()const{return connection_&&connection_->readable;}
@@ -235,7 +245,7 @@ public:
   return !frame||!worldClient_||worldClient_->displayRetired(frame);
  }
  bool beginWorldFrame(uint32_t match,worldframe::Token frame={}){
-  endWorldFrame();lastDisplayRead=worldframe::DisplayReadState::NotRequested;
+  endWorldFrame();auditMatch_=match;lastDisplayRead=worldframe::DisplayReadState::NotRequested;
   lastWorldBind=WorldBind::NoAccess;if(!canRead())return false;
   lastWorldBind=WorldBind::NoWorld;
   if(!worldClient_)worldClient_=worldframe::acquireClient(pid(),generation());
@@ -312,10 +322,10 @@ public:
  void markWorldIncomplete(){worldComplete_=false;}
  // Raw art is optional to a world observation. Its absence never triggers
  // a read of the game process or marks the dynamic world as incomplete.
- bool readPublishedResource(uint32_t address,void*out,size_t size){
-  if(!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key))return false;
-  if(worldFrame_->read(address,out,size))return true;
-  return artworkReader_.read(worldFrame_->key,address,out,size);
+ bool readPublishedResource(uint32_t address,void*out,size_t size,readfallback::Location where=readfallback::Location::current()){
+  if(!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)){audit(displayaudit::Reason::Unbound,address,size,where);return false;}
+  if(worldFrame_->read(address,out,size)||artworkReader_.read(worldFrame_->key,address,out,size))return true;
+  audit(displayaudit::Reason::ResourceMissing,address,size,where);return false;
  }
  bool worldFrameComplete()const{return worldFrame_&&worldComplete_;}
  uint32_t worldFrameSerial()const{return worldFrame_?worldFrame_->key.serial:0;}
@@ -325,7 +335,7 @@ public:
  // Keep address-to-storage bindings between observations, never their old
  // values. The first access in a new epoch refills the page from the game.
  // This avoids freeing/allocating thousands of 4 KiB nodes every frame.
- void begin(){worldMissingReads=worldUnreadableReads=worldInvalidReads=worldFirstMissingAddress=worldLastMissingAddress=0;const auto retired=trimUnderPressure();if(!++epoch_){clearPages();epoch_=1;}emergency_.epoch=0;growthBlocked_=failedTrackingBlocked_=false;failedPages_.clear();reads=errors=pageHits=pageMisses=pageFallbacks=prefetchedPages=prefetchMisses=pageEvictions=pageCurrentEvictions=pageBudgetDenials=pageAllocationFailures=emergencyPageReads=0;pagePressureRetired=uint32_t(retired);lastReadError=0;lastFailedAddress=0;lastFailedSize=0;lastBytesRead=0;lastRegionState=lastRegionProtect=0;lastRegionQueried=false;lastRegionQueryError=0;}
+ void begin(){dependencyAudit_.poll(GetTickCount());worldMissingReads=worldUnreadableReads=worldInvalidReads=worldFirstMissingAddress=worldLastMissingAddress=0;const auto retired=trimUnderPressure();if(!++epoch_){clearPages();epoch_=1;}emergency_.epoch=0;growthBlocked_=failedTrackingBlocked_=false;failedPages_.clear();reads=errors=pageHits=pageMisses=pageFallbacks=prefetchedPages=prefetchMisses=pageEvictions=pageCurrentEvictions=pageBudgetDenials=pageAllocationFailures=emergencyPageReads=0;pagePressureRetired=uint32_t(retired);lastReadError=0;lastFailedAddress=0;lastFailedSize=0;lastBytesRead=0;lastRegionState=lastRegionProtect=0;lastRegionQueried=false;lastRegionQueryError=0;}
  size_t cachedPageStorage()const{return pages_.size();}
  size_t pageBufferAllocations()const{return pageAllocations_;}
  // Adjacent actor pages enter this epoch in one bounded RPM call. A failed
@@ -357,8 +367,8 @@ public:
   }
  }
  bool read(uint32_t address,void*out,size_t size,readfallback::Location location=readfallback::Location::current()){
-  if(worldFrame_)return frameRead(address,out,size);
-  if(publicationOnly_)return false;
+  if(worldFrame_)return frameRead(address,out,size,false,location);
+  if(publicationOnly_){audit(displayaudit::Reason::Unbound,address,size,location);return false;}
   if(!canRead()||!out||address<0x10000||!size||size>4*1024*1024||uint64_t(address)+size>0x80000000ull){
    ++errors;lastReadError=!valid()?ERROR_INVALID_HANDLE:!canRead()?ERROR_ACCESS_DENIED:ERROR_INVALID_PARAMETER;
    lastFailedAddress=address;lastFailedSize=size;lastBytesRead=0;lastRegionQueried=false;return false;
@@ -383,11 +393,11 @@ public:
  // Immediate dynamic fields bypass page caching. Preserve the cursor's existing
  // 32 MiB resource limit, without increasing the normal cached read limit.
  bool readFresh(uint32_t address,void*out,size_t size,readfallback::Location location=readfallback::Location::current()){
-  if(worldFrame_)return frameRead(address,out,size);
+  if(worldFrame_)return frameRead(address,out,size,false,location);
   return readLiveClassified(address,out,size,RemoteReadSource::Fresh,readfallback::Cause::NoWorldScope,location);
  }
  bool readOptional(uint32_t address,void*out,size_t size,readfallback::Location location=readfallback::Location::current()){
-  return worldFrame_?frameRead(address,out,size,true):read(address,out,size,location);
+  return worldFrame_?frameRead(address,out,size,true,location):read(address,out,size,location);
  }
  // Explicit non-sample domain: current permission/UI guards and immutable
  // resource decoders. World consumers never use this as a missing-page fallback.
@@ -396,7 +406,7 @@ public:
  }
 private:
  bool readLiveClassified(uint32_t address,void*out,size_t size,RemoteReadSource source,readfallback::Cause cause,readfallback::Location location){
-  if(publicationOnly_)return false;
+  if(publicationOnly_){audit(displayaudit::Reason::BlockedRemote,address,size,location);return false;}
   if(!canRead()||!out||address<0x10000||!size||size>32*1024*1024||uint64_t(address)+size>0x80000000ull){
    ++errors;lastReadError=!valid()?ERROR_INVALID_HANDLE:!canRead()?ERROR_ACCESS_DENIED:ERROR_INVALID_PARAMETER;
    lastFailedAddress=address;lastFailedSize=size;lastBytesRead=0;lastRegionQueried=false;return false;
