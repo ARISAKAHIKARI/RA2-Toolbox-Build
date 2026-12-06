@@ -58,7 +58,12 @@ int main(){
  reader.prefetch(cells,observed.size());assert(reader.reads==blockedCalls);
  assert(!reader.readPublishedResource(Base,&current,1));
  reader.close();assert(reader.open(GetCurrentProcessId()));assert(!reader.read(Base,&current,1)&&reader.reads==0);
- std::puts("PASS publication-only reader denies unbound reads, fresh reads, live reads and prefetch across reopen");
+ assert(!external::displayaudit::diagnosticEnabled());
+ external::displayaudit::setDiagnostic(true);
+ assert(external::displayaudit::diagnosticEnabled());
+ assert(!reader.read(Base,&current,1)&&!reader.readFresh(Base,&current,1)&&!reader.readLive(Base,&current,1)&&!reader.readPublishedResource(Base,&current,1)&&reader.reads==0);
+ external::displayaudit::setDiagnostic(false);assert(!external::displayaudit::diagnosticEnabled());
+ std::puts("PASS publication-only reader denies unbound reads, explicit live reads and prefetch even in diagnostic mode");
  reader.close();assert(VirtualFree(memory,0,MEM_RELEASE));
 }
 
