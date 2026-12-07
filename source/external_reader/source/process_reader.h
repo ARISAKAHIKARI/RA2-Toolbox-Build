@@ -93,15 +93,23 @@ class ProcessReader : public ReaderDiagnostics {
  struct DiagnosticBytes {bool ok=false;std::vector<uint8_t> bytes;};
  using DiagnosticRange=std::tuple<bool,uint32_t,size_t>;
  std::map<DiagnosticRange,DiagnosticBytes> diagnosticBytes_;
- worldframe::Key diagnosticKey_{};uint32_t diagnosticEpoch_=0;size_t diagnosticUsed_=0;
- void clearDiagnostic(){diagnosticBytes_.clear();diagnosticKey_={};diagnosticEpoch_=0;diagnosticUsed_=0;}
+ worldframe::Key diagnosticKey_{};uint32_t diagnosticEpoch_=0,diagnosticResourceRevision_=0;size_t diagnosticUsed_=0;
+ std::map<uint32_t,std::string> diagnosticStrings_;size_t diagnosticStringBytes_=0;
+ void clearDiagnostic(){diagnosticBytes_.clear();diagnosticStrings_.clear();diagnosticKey_={};diagnosticEpoch_=diagnosticResourceRevision_=0;diagnosticUsed_=diagnosticStringBytes_=0;}
+ void prepareDiagnostic(uint32_t epoch,const worldframe::Key&key){
+  const auto revision=artworkReader_.revision();
+  if(diagnosticEpoch_!=epoch||!diagnosticKey_.sameWorld(key)||diagnosticResourceRevision_!=revision){
+   clearDiagnostic();diagnosticEpoch_=epoch;diagnosticResourceRevision_=revision;
+  }else if(diagnosticKey_.serial!=key.serial||diagnosticKey_.frame!=key.frame){
+   diagnosticBytes_.clear();diagnosticUsed_=0; // dynamic/raw observations only
+  }
+  diagnosticKey_=key;
+ }
  bool diagnosticRead(uint32_t at,void*out,size_t n,bool resource,readfallback::Location where){
   const auto epoch=displayaudit::diagnosticEpoch();
   if(!(epoch&1u)||!publicationOnly_||!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)||!canRead()||!out||!worldframe::range(at,n))return false;
   const auto&key=worldFrame_->key;
-  if(diagnosticEpoch_!=epoch||!diagnosticKey_.sameWorld(key)||diagnosticKey_.serial!=key.serial||diagnosticKey_.frame!=key.frame){
-   clearDiagnostic();diagnosticEpoch_=epoch;diagnosticKey_=key;
-  }
+  prepareDiagnostic(epoch,key);
   const DiagnosticRange rangeKey{resource,at,n};
   const auto found=diagnosticBytes_.find(rangeKey);
   const auto success=resource?displayaudit::Reason::SupplementResourceOK:displayaudit::Reason::SupplementWorldOK;
@@ -437,6 +445,15 @@ public:
   noteResourceMissing(address,1,uint32_t(limit));audit(displayaudit::Reason::ResourceMissing,address,1,where);
   if(!displayaudit::diagnosticEnabled())return false;
   const auto epoch=displayaudit::diagnosticEpoch();
+  prepareDiagnostic(epoch,worldFrame_->key);
+  // Only complete semantic strings are retained between frames, and only
+  // during this diagnostic session within the pinned artwork generation.
+  // Raw pointers, dynamic fields and partial ranges remain frame-scoped.
+  if(diagnosticResourceRevision_){auto cached=diagnosticStrings_.find(address);
+   if(cached!=diagnosticStrings_.end()&&cached->second.size()<limit&&displayaudit::diagnosticEpoch()==epoch){
+    out=cached->second;audit(displayaudit::Reason::SupplementCached,address,out.size()+1,where);return true;
+   }
+  }
   for(size_t done=0;done<limit;){
    const uint32_t p=address+uint32_t(done);char bytes[64]{};
    size_t count=std::min({size_t(64),limit-done,size_t(4096-(p&4095u))});
@@ -444,7 +461,13 @@ public:
     count=1;if(!diagnosticRead(p,bytes,1,true,where)){out.clear();return false;}
    }
    const auto*last=static_cast<const char*>(std::memchr(bytes,0,count));
-   if(last&&displayaudit::diagnosticEpoch()==epoch){out.append(bytes,size_t(last-bytes));return true;}
+   if(last&&displayaudit::diagnosticEpoch()==epoch){
+    out.append(bytes,size_t(last-bytes));
+    if(diagnosticResourceRevision_&&diagnosticStrings_.size()<16384&&out.size()+1<=8u*1024u*1024u-diagnosticStringBytes_){
+     auto inserted=diagnosticStrings_.emplace(address,out);if(inserted.second)diagnosticStringBytes_+=out.size()+1;
+    }
+    return true;
+   }
    if(last)break;out.append(bytes,count);done+=count;
   }
   out.clear();return false;
