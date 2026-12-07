@@ -87,6 +87,9 @@ public:
   bool imagePath(wchar_t*out,DWORD*n)const{return reader->imagePath(out,n);}
   template<class R>static auto generationOf(R&r,int)->decltype(uint64_t(r.generation())){return uint64_t(r.generation());}
   template<class R>static uint64_t generationOf(R&,long){return 0;}
+  template<class R>static auto progressOf(R&r,int)->decltype(r.publishedResourceProgress()){return r.publishedResourceProgress();}
+  template<class R>static uint64_t progressOf(R&,long){return 0;}
+  uint64_t progress()const{return progressOf(*reader,0);}
   uint64_t generation()const{return generationOf(*reader,0)^(uint64_t(Context::rawRevision(*reader,0))*0xD6E8FEB86659FD93ull);}
  };
  Read read;
@@ -135,6 +138,7 @@ bool revisionChecked(uint64_t&out){uint32_t theater=0;if(!read(0x822CF8,&theater
     (paletteRange_==pixelupgrade::PaletteRange::FullRGB?0x45e391acbbdb1891ull:0)^(detail_?0x312df964ba273d19ull:0)^(detail_?uint64_t(presentationRasterScale())*0xf7e71b69894eb76bull:0)^(colorPrecision_?0x5a730c99b194d6e3ull:0);
  presentationRevision_=out;presentationTheater_=theater;presentationRevisionKnown_=true;return true;}
 uint64_t revision(){uint64_t value=0;return revisionChecked(value)?value:presentationRevision_;}
+uint64_t resourceProgress()const{return resourceRead.progress();}
 uint64_t voxelLightingRevision()const{return voxelLight.signature();}
 bool voxelLightingAvailable()const{return !voxelRelight_||!presentation_||presentationVplFresh_;}
 bool cameo(const char*name,std::vector<uint8_t>&out){updateFiles();return files.load(name,out);}
