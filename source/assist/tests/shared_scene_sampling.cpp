@@ -102,20 +102,23 @@ int main(){
  std::array<watch::Anchor,3>anchors{};anchors[0].located=true;anchors[0].target={Body,7};anchors[0].x=40*256;anchors[0].y=41*256;anchors[0].kind=2;
  assert(watchscene::sampledAnchors(frame,anchors)&&anchors[0].located&&anchors[0].x==frame.markers[0].x&&anchors[0].y==frame.markers[0].y);
  anchors[0].target.id=8;assert(watchscene::sampledAnchors(frame,anchors)&&!anchors[0].located);
- // At high game FPS, a new logic frame can arrive in just 1-2 ms.
- // A displayed complete world can be reused for <33 actual milliseconds
- // (never as authoritative command input), then the new source is rendered.
+ // A newer pinned publication must be prepared immediately even within
+ // the former 32 ms reuse window. Repeated paints of the same token reuse
+ // its immutable scene, never the previous token's actor data.
  radar::SceneBank fastBank;radar::SharedSceneProvider<Reader>fastProvider(fastBank);
  Reader start(first);auto fastA=acquire(fastProvider,start,radar::SceneConsumer::Main,100);
  assert(fastA&&fastA->frame==10&&fastA->publishedTick==100);
  auto fastSource=token(88,21,111);Reader fastReader(fastSource);
  auto fastB=acquire(fastProvider,fastReader,radar::SceneConsumer::Watch,111);
- assert(fastB==fastA&&fastProvider.statistics().attempts==1);
- {radar::FrameScope draw(fastReader,3,fastB->sourceFrame);int x=0;
+ assert(fastB&&fastB!=fastA&&fastB->sourceFrame==fastSource&&fastProvider.statistics().attempts==2);
+ assert(fastB->markers.size()==1&&fastB->markers[0].x==40*256&&fastB->markers[0].y==41*256);
+ // An in-flight old paint retains its original source without preventing
+ // a later acquisition from consuming the current publication.
+ {radar::FrameScope draw(fastReader,3,fastA->sourceFrame);int x=0;
   assert(draw&&fastReader.read(Body+0x9C,&x,4)&&x==32*256);}
  assert(fastReader.current==fastSource);
  auto fastC=acquire(fastProvider,fastReader,radar::SceneConsumer::Watch,133);
- assert(fastC&&fastC!=fastA&&fastC->frame==21);
+ assert(fastC==fastB&&fastC->frame==21&&fastC->publishedTick==111);
  assert(fastProvider.statistics().attempts==2);
  // The source raw Runtime frame can predate the *completed* Host visual scan.
  // Publication age uses the real scan completion, not that older game tick.
