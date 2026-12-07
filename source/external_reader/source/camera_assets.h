@@ -128,6 +128,8 @@ public:
 
 external::assets::Files files;
 std::string failure;
+worldframe::ResourceDependency failedMaterialDependency_{};
+worldframe::ResourceDependency failedMaterialDependency()const{return failedMaterialDependency_;}
 void updateFiles(){files.update(resourceRead,process_,match_);}
 void update(){updateFiles();vpl();}
 // An unavailable theatre is not theatre zero. A render may only replace its
@@ -551,7 +553,7 @@ bool captureProjectile(uint32_t p,uint32_t type,uint32_t id,ActorArt&out){
  failure.clear();out=std::move(next);return true;
 }
 bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const external::visual::Pose*expected=nullptr,int displayKind=-1,uint32_t displayOwner=0,bool previewOnly=false){
- failure.clear();if(word(p+0x10)!=id){failure="actor-identity";return false;}ActorArt next;external::GameView game(read);const int actualKind=game.kind(p);const uint32_t actualType=game.type(p,actualKind),actualOwner=word(p+0x21C);if(actualKind<0||(displayKind<0&&actualType!=type))return false;next.kind=displayKind<0?actualKind:displayKind;next.type=type;uint32_t owner=displayKind<0?actualOwner:displayOwner;next.object=p;next.id=id;next.owner=owner;
+ failure.clear();failedMaterialDependency_={};if(word(p+0x10)!=id){failure="actor-identity";return false;}ActorArt next;external::GameView game(read);const int actualKind=game.kind(p);const uint32_t actualType=game.type(p,actualKind),actualOwner=word(p+0x21C);if(actualKind<0||(displayKind<0&&actualType!=type))return false;next.kind=displayKind<0?actualKind:displayKind;next.type=type;uint32_t owner=displayKind<0?actualOwner:displayOwner;next.object=p;next.id=id;next.owner=owner;
  bool commitBuildingMask=false;uint64_t nextMaskRevision=0;
  const auto sections=artSections(type);next.shadow=!rulesINI.yes(text(type+0x24,24),"NOSHADOW");next.flat=artYes(sections,"FLAT");
  if(next.kind==3){
@@ -613,7 +615,9 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
   if(!(turret?readPart(at,vxl):read(at,&vxl,4)))return PartCapture::Unavailable;
   if(!vxl&&!diskVoxel)return PartCapture::Absent;
   if(!(turret?readPart(at+4,hva):read(at+4,&hva,4)))return PartCapture::Unavailable;
+  const auto before=lastResourceDependency();
   voxel::Model model;if(!voxel::capturePart(resourceRead,vxl,hva,model,0,float(sx),float(sy))){
+   const auto after=lastResourceDependency();if(after.sequence!=before.sequence)failedMaterialDependency_=after;
    failure="actor-voxel-resource type="+text(type+0x24,24)+" image="+stem+" part="+(suffix.empty()?"BODY":suffix)+" disk-vxl="+std::to_string(diskVoxel)+" disk-hva="+std::to_string(diskHva)+" vxl="+std::to_string(vxl)+" hva="+std::to_string(hva);return PartCapture::Unavailable;
   }
   appendLive(std::move(model),tag);return PartCapture::Ready;
@@ -633,7 +637,8 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
     uint32_t vxl=0,hva=0;if(!readPart(at,vxl)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
     if(!vxl)continue;
     if(!readPart(at+4,hva)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
-    external::voxel::Model component;if(!external::voxel::capturePart(resourceRead,vxl,hva,component,0,float(sx),float(sy))){failure="actor-extra-voxel-resource type="+text(type+0x24,24)+" image="+stem+" slot="+std::to_string(at-type)+" vxl="+std::to_string(vxl)+" hva="+std::to_string(hva);if(!previewOnly)return false;next.previewPartial=true;continue;}
+    const auto before=lastResourceDependency();
+    external::voxel::Model component;if(!external::voxel::capturePart(resourceRead,vxl,hva,component,0,float(sx),float(sy))){const auto after=lastResourceDependency();if(after.sequence!=before.sequence)failedMaterialDependency_=after;failure="actor-extra-voxel-resource type="+text(type+0x24,24)+" image="+stem+" slot="+std::to_string(at-type)+" vxl="+std::to_string(vxl)+" hva="+std::to_string(hva);if(!previewOnly)return false;next.previewPartial=true;continue;}
     appendLive(std::move(component),at<type+0x158?1:2);
    }
   }else{
