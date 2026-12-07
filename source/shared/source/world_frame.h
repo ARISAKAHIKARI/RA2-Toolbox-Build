@@ -335,6 +335,18 @@ public:
    std::memcpy(dest,p->bytes.data()+offset,count);dest+=count;address+=uint32_t(count);n-=count;}
   return true;
  }
+ // A successfully captured range is different from a failed observation.
+ // Used by passive resource retry gates; no copies or remote reads.
+ bool readable(uint32_t address,size_t n)const{
+  if(!sealed_||!range(address,n))return false;
+  while(n){
+   const size_t offset=address&(PageSize-1),count=std::min<size_t>(n,PageSize-offset);
+   const auto*p=find(address&~(PageSize-1));
+   if(!p||!covered(*p,offset,count))return false;
+   address+=uint32_t(count);n-=count;
+  }
+  return true;
+ }
  bool observed(uint32_t address,size_t n)const{
   if(!sealed_||!range(address,n))return false;
   while(n){const size_t offset=address&(PageSize-1),count=std::min<size_t>(n,PageSize-offset);const auto*p=find(address&~(PageSize-1));
