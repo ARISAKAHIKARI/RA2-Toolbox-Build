@@ -93,7 +93,7 @@ static asyncwork::Recurring<Request,Observation> samplingWorker([](const Request
  const auto before=r.view;
  if(!token||token->key.scenario!=before.scenario||token->key.house!=before.house)return {};
  auto bank=external::radar::sharedScene(sampleReader,r.pid,r.match,r.reveal,GetTickCount(),external::radar::SceneConsumer::Main,true,r.profile.particles,r.profile.lasers);
- if(!bank||!bank->sourceFrame||!bank->sourceFrame->key.sameWorld(token->key)||
+ if(!bank||!bank->sourceFrame||!worldframe::sameObservation(bank->sourceFrame,token)||
     bank->revealOptions!=r.profile.revealUnits||!bank->markerScanValid){
   static DWORD diagnosticAt=0;const DWORD now=GetTickCount();
   if(!diagnosticAt||DWORD(now-diagnosticAt)>=5000){
@@ -213,7 +213,8 @@ static asyncwork::Recurring<Request,Frame> worker([](const Request&r)->std::shar
   }
   if(out->patches.empty())return unavailable();
  }else out->world=renderer.preparedWorld();
- if(!out->world)return unavailable();out->request=sampledRequest;out->paddingX=out->paddingY=0;out->assetRevision=assetRevision;out->logicFrame=data.frame;out->observationMs=observed->intervalMs;out->stateIntervalMs=observed->stateIntervalMs;out->frameSignalState=observed->frameSignalState;out->signalDelayMs=observed->signalDelayMs;
+ // The prepared world must describe the exact input pinned at draw start.
+ if(!out->world||!worldframe::sameObservation(out->world->state.sourceFrame,observed->current->sourceFrame))return unavailable();out->request=sampledRequest;out->paddingX=out->paddingY=0;out->assetRevision=assetRevision;out->logicFrame=data.frame;out->observationMs=observed->intervalMs;out->stateIntervalMs=observed->stateIntervalMs;out->frameSignalState=observed->frameSignalState;out->signalDelayMs=observed->signalDelayMs;
  out->gpuAttempted=external::xbrzadapter::gpuAttempted();out->gpuUsed=external::xbrzadapter::gpuUsed();
  const auto coverage=renderer.objectCoverage();out->drawnObjects=coverage.first;out->requestedObjects=coverage.second;
  out->readCalls=observed->readCalls;out->pageHits=observed->pageHits;out->prefetchedPages=observed->prefetchedPages;
