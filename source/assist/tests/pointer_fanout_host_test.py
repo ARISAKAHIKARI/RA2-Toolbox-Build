@@ -38,7 +38,8 @@ static void MemoryBarrier(){}template<class T>static void InterlockedIncrement(v
 static void wakeGame(){++wakes;}static void notify(const std::wstring&){++notifications;}
 static void critical(const std::wstring&){}
 namespace modernui{static std::wstring hotkeyName(WORD){return L"fixture";}}
-namespace external{namespace display{struct State{bool visible()const{return ::visible;}};template<class R>State inspectLive(R){return {};}}}
+static unsigned displayProbes=0;
+namespace external{namespace display{struct State{bool readable=false,shown=false;bool visible()const{return readable&&shown;}};template<class R>State inspectLive(R){++displayProbes;return {true,::visible};}}}
 namespace nativeviewhost{
 using Transform=nativeviewportprojection::Transform;
 static bool sampleTransform(Shared*,Transform&t){t={{0,0,640,560},{0,0,640,560},12,false};return true;}
@@ -75,6 +76,13 @@ static void initialize(){
  focused=visible=fresh=true;retryCooperative=false;shared->cooperativeRequest.serial=shared->cooperativePlan=shared->cooperativeAck=cooperativeDelivered=0;clockNow+=10;
 }
 int main(){
+ // The idle timer and Runtime notification share one observation, but a
+ // physical click must recheck a dialog that opened within that interval.
+ initialize();unsigned probes=displayProbes,unchanged=shared->pointer.request;
+ servicePointer();servicePointer();
+ assert(displayProbes==probes+1);
+ visible=false;capture();servicePointer();
+ assert(displayProbes==probes+2&&shared->pointer.request==unchanged&&!pointerMatches.active());
  initialize();capture();gameinput::event.operation=5;gameinput::event.keys['D']=gameinput::event.keys[VK_CONTROL]=1;
  hookSmartUnload=true;unloadKey='D'|(2<<8);unsigned beforeUnload=shared->pointer.request;
  servicePointer();assert(shared->pointer.request==beforeUnload);
