@@ -110,12 +110,12 @@ public:
   if(matches&&supportsEffects(*bank,particles,lasers)){
    ++statistics_.reused;return bank;
   }
-  // Display presentation may reuse one *complete* immutable visual bank
-  // for 32 real milliseconds even when the game has advanced many logic
-  // frames. Never mislabel it as the new frame or use it for commands.
-  // All identities and geometry are verified again by the view publisher.
-  if(bank&&bank->markerScanValid&&bank->revealOptions==key.revealOptions&&
-     bank->sourceFrame&&(!token||bank->sourceFrame->key.sameWorld(token->key))&&
+  // Legacy readers without a pinned publication may briefly reuse a bank.
+  // A managed reader must prepare its exact pinned observation: do not
+  // throttle a new Runtime publication by the previous bank's paint age.
+  // Existing consumers keep their immutable frame owner until paint ends.
+  if(!token&&bank&&bank->markerScanValid&&bank->revealOptions==key.revealOptions&&
+     bank->sourceFrame&&
      key.world.frame>bank->frame&&sameWorld(*bank,key.world)&&supportsEffects(*bank,particles,lasers)&&
      uint32_t(now-bank->publishedTick)<33&&
      (worldframe::displayGraphSource(bank->sourceFrame->key)||
