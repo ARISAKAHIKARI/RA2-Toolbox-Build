@@ -82,6 +82,24 @@ class ProcessReader : public ReaderDiagnostics {
  displayaudit::Session dependencyAudit_;
  uint32_t auditMatch_=0;
  worldframe::ResourceDependency resourceMissing_{};
+ bool readSealedString(uint32_t address,size_t limit,std::string&out)const{
+  out.clear();if(!worldFrame_||!limit||limit>8192||!worldframe::range(address,1))return false;
+  // Try the current sealed world first, without generating speculative misses.
+  std::string observed;size_t offset=0;
+  while(offset<limit&&worldframe::range(address+uint32_t(offset),1)){
+   const uint32_t p=address+uint32_t(offset);const size_t inPage=p&4095u;
+   const auto*page=worldFrame_->find(p&~4095u);if(!page)break;
+   const size_t count=std::min(limit-offset,size_t(4096-inPage));size_t n=0;
+   if(page->full)n=count;
+   else while(n<count&&worldframe::bit(page->valid,inPage+n))++n;
+   if(!n)break;
+   const auto*first=reinterpret_cast<const char*>(page->bytes.data()+inPage);
+   const auto*last=static_cast<const char*>(std::memchr(first,0,n));
+   if(last){observed.append(first,size_t(last-first));out.swap(observed);return true;}
+   observed.append(first,n);offset+=n;if(n<count)break;
+  }
+  return false;
+ }
  void noteResourceMissing(uint32_t address,size_t bytes,uint32_t stringLimit=0){
   if(worldFrame_)resourceMissing_={worldFrame_->key,resourceMissing_.sequence+1,artworkReader_.revision(),address,uint32_t(bytes),stringLimit};
  }
@@ -295,8 +313,8 @@ public:
   if(!publishedResourceProgress()||!d.sequence||!worldFrame_||!worldFrame_->key.sameWorld(d.world)||d.revision!=artworkReader_.revision())return false;
   // A subsequent snapshot may supply the dependency itself. Do not block
   // such a retry, and never use the latest global frame to test an older task.
-  if(worldFrame_->observed(d.address,d.bytes))return false;
-  if(d.stringLimit){std::string value;return !artworkReader_.stringPinned(worldFrame_->key,d.address,d.stringLimit,value);}
+  if(d.stringLimit){std::string value;return !readSealedString(d.address,d.stringLimit,value)&&!artworkReader_.stringPinned(worldFrame_->key,d.address,d.stringLimit,value);}
+  if(worldFrame_->readable(d.address,d.bytes))return false;
   return !artworkReader_.coversPinned(worldFrame_->key,d.address,d.bytes);
  }
  uint32_t publishedResourceRevision()const{return artworkReader_.revision();}
@@ -425,20 +443,7 @@ public:
   if(!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)){
    audit(displayaudit::Reason::Unbound,address,1,where);return false;
   }
-  // Try the current sealed world first, without generating speculative misses.
-  std::string observed;size_t offset=0;
-  while(offset<limit&&worldframe::range(address+uint32_t(offset),1)){
-   const uint32_t p=address+uint32_t(offset);const size_t inPage=p&4095u;
-   const auto*page=worldFrame_->find(p&~4095u);if(!page)break;
-   const size_t count=std::min(limit-offset,size_t(4096-inPage));size_t n=0;
-   if(page->full)n=count;
-   else while(n<count&&worldframe::bit(page->valid,inPage+n))++n;
-   if(!n)break;
-   const auto*first=reinterpret_cast<const char*>(page->bytes.data()+inPage);
-   const auto*last=static_cast<const char*>(std::memchr(first,0,n));
-   if(last){observed.append(first,size_t(last-first));out.swap(observed);return true;}
-   observed.append(first,n);offset+=n;if(n<count)break;
-  }
+  if(readSealedString(address,limit,out))return true;
   if(artworkReader_.stringPinned(worldFrame_->key,address,limit,out))return true;
   // A complete string dependency has one root and one bounded scan, rather
   // than a sequence of failed, overlapping 64-byte requests.
