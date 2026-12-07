@@ -78,7 +78,18 @@ int main(){
   assert(consumer.stringPinned(key,Base+5,64,value)&&value=="Name");
   assert(!consumer.stringPinned(key,Base,4,value)&&value.empty());
   assert(!consumer.stringPinned(key,Base+sizeof word,64,value)&&value.empty());
-  std::puts("PASS exact native string publication without speculative overread");
+  auto later=key;later.serial=key.serial+1;later.frame=key.frame+100;
+  assert(consumer.pin(later)&&consumer.stringPinned(key,Base,64,value)&&value=="ImageName");
+  const auto oldRevision=consumer.revision();const auto stamp=consumer.contentStamp();
+  assert(consumer.coversPinned(key,Base,sizeof word)&&!consumer.coversPinned(key,Base,sizeof word+1));
+  assert(producer.rotate()&&producer.revision()!=oldRevision);
+  // An already pinned reader must retain its generation even after rotation.
+  assert(consumer.revision()==oldRevision&&consumer.contentStamp()==stamp);
+  assert(consumer.stringPinned(key,Base,64,value)&&value=="ImageName");
+  worldframe::artwork::Reader newer;assert(newer.pin(later)&&newer.revision()!=oldRevision);
+  assert(!newer.stringPinned(later,Base,64,value));
+  assert(consumer.stringPinned(key,Base,64,value)&&value=="ImageName");
+  std::puts("PASS exact native string publication and retained old artwork while a new generation is published");
  }
  reader.close();assert(VirtualFree(memory,0,MEM_RELEASE));
 }
