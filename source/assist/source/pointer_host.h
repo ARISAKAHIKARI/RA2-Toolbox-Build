@@ -9,6 +9,11 @@ static void servicePointer(std::optional<external::display::State>* display=null
  static pointerinput::KeyOnlyEdges keyOnly;
  static pointerinput::Intent normalChildStart{},pendingChild{};static bool normalChildArmed=false,childPending=false;static uint32_t normalChildGeneration=0,pendingChildGeneration=0;
  static uint32_t readyPid=0,readyMatch=0,readyRevision=0;static DWORD readyAt=0;
+ // Timer and RuntimeNotify execute on the same Host window thread. Share
+ // the short idle admission observation, but never use it to admit input.
+ static external::display::State idleDisplay{};
+ static uint32_t idlePid=0,idleMatch=0,idleRevision=0,idleGeneration=0;
+ static DWORD idleAt=0;static bool idleValid=false;
  const DWORD capturedNow=GetTickCount();
  nativeviewportprojection::Transform viewport{};
  const bool localEligible=enabled&&shared&&!shared->stop&&readonly::commands(shared)&&!shared->viewZoomBusy&&
@@ -21,12 +26,29 @@ static void servicePointer(std::optional<external::display::State>* display=null
  const bool viewportStable=eligible&&nativeviewhost::sampleTransform(shared,viewport);
  // Never ask the target process for display facts when local admission
  // already excludes pointer input. Keep every actual input's live checks.
- bool inputReady=false;
+ bool inputReady=false,reusedIdle=false;
+ const auto refreshDisplay=[&](){
+  idleDisplay=external::display::inspectLive([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);});
+  idleAt=GetTickCount();idlePid=pid;idleMatch=commandMatch();idleRevision=settingsRevision;
+  idleGeneration=viewport.generation;idleValid=idleDisplay.readable;reusedIdle=false;
+  if(display)*display=idleDisplay;
+  return idleDisplay.visible();
+ };
  if(viewportStable&&!formationInputOwns()&&!runtimeMiddleOwnsNow()){
-  const auto state=external::display::inspectLive([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);});
-  if(display)*display=state;
-  inputReady=state.visible();
- }
+  reusedIdle=idleValid&&idlePid==pid&&idleMatch==commandMatch()&&idleRevision==settingsRevision&&
+   idleGeneration==viewport.generation&&DWORD(capturedNow-idleAt)<8;
+  if(reusedIdle){if(display)*display=idleDisplay;inputReady=idleDisplay.visible();}
+  else inputReady=refreshDisplay();
+ }else idleValid=false;
+ // All pending submissions and real input edges still use a fresh probe
+ // when the idle check was shared. A changed dialog cancels the gesture.
+ const auto admitInput=[&](){
+  if(!inputReady)return false;
+  if(!reusedIdle||refreshDisplay())return true;
+  inputReady=false;leftCaptured=normalChildArmed=childPending=false;keyOnly.ready=false;
+  pointerMatches.clear();gameinput::setPointerContext(hook,commandMatch(),false,viewport.generation);
+  return false;
+ };
  if(inputReady){readyPid=pid;readyMatch=commandMatch();readyRevision=settingsRevision;readyAt=capturedNow;}
  gameinput::setPointerContext(hook,commandMatch(),inputReady,viewport.generation);
  if(pointerMatches.active()&&(!inputReady||!extra.allHotkeys||pointerMatches.revision!=settingsRevision||
@@ -93,6 +115,7 @@ static void servicePointer(std::optional<external::display::State>* display=null
  }
  if(box.request!=box.ack)return;
  if(pointerMatches.waiting()){
+  if(!admitInput())return;
   if(DWORD(GetTickCount()-pointerMatches.capture.tick)>1500){pointerMatches.clear();notify(L"匹配组合已超时，未提交的操作已取消。");return;}
   // The previous cooperative request must be consumed, including retries,
   // before another mode can reuse the sole cooperative mailbox.
@@ -105,7 +128,7 @@ static void servicePointer(std::optional<external::display::State>* display=null
  const auto submitChild=[&](){
   if(!childPending||box.request!=box.ack)return false;
   childPending=false;
-  if(!inputReady||pendingChildGeneration!=viewport.generation||pendingChild.match!=commandMatch()||pendingChild.inputSerial!=box.cancelSerial||DWORD(GetTickCount()-pendingChild.tick)>150)return false;
+  if(!admitInput()||pendingChildGeneration!=viewport.generation||pendingChild.match!=commandMatch()||pendingChild.inputSerial!=box.cancelSerial||DWORD(GetTickCount()-pendingChild.tick)>150)return false;
   shared->pointerViewportGeneration=pendingChildGeneration;box.intent=pendingChild;MemoryBarrier();InterlockedIncrement((volatile LONG*)&box.request);wakeGame();return true;
  };
  if(submitChild())return;
@@ -114,6 +137,7 @@ static void servicePointer(std::optional<external::display::State>* display=null
  if(dropped)notify(L"输入过密，部分增强请求未接收。");
  const bool keyboardOnly=!hasMouse&&keyboardCount>0;
  if(!hasMouse&&!keyboardOnly)return;
+ if(!admitInput())return;
  if(keyboardOnly){
   DWORD hitPID=0;POINT hit{};RECT rect{};
   if(!GetCursorPos(&hit))return;GetWindowThreadProcessId(WindowFromPoint(hit),&hitPID);
