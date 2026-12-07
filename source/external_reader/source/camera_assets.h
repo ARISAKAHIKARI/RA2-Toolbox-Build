@@ -1,4 +1,5 @@
 #pragma once
+#include "../../shared/source/world_frame.h"
 #include "terrain_sprite.h"
 #include "read_fallback_diagnostics.h"
 #include "game_asset_files.h"
