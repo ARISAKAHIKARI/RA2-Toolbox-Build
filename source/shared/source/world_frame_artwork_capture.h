@@ -140,14 +140,16 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
   if(root&&(!get(r.address,vt)||vt!=0x7E1AF4))return false;
   const auto at=r.address+(root?0x28u:0x2Cu);
   if(!read(at,h,sizeof h)||h[1]>16384||h[2]<h[1]||h[2]>65536||(!root&&!get(r.address+0xC,name)))return false;
-  if(!root)add({Name,name,128});
+  // Publish section names and tables alongside their parent, not behind
+  // tens of thousands of independent INI value jobs.
   bool ok=cap(r.address,root?0x34:0x38);
+  if(!root)ok=captureName(read,bank,name,128)&&ok;
   if(!h[1])return ok;
   if(!range(h[0],size_t(h[1])*8))return false;
   std::vector<uint32_t> table(size_t(h[1])*2);if(!read(h[0],table.data(),table.size()*4))return false;
-  add({Raw,h[0],h[1]*8});
+  ok=cap(h[0],size_t(h[1])*8)&&ok;
   if(root){for(size_t i=1;i<table.size();i+=2)add({IniSection,table[i],0});}
-  else for(uint32_t first=0;first<h[1];first+=16)add({IniEntries,h[0]+first*8,std::min(16u,h[1]-first)});
+  else for(uint32_t first=0;first<h[1];first+=8)add({IniEntries,h[0]+first*8,std::min(8u,h[1]-first)});
   return ok;
  }
  case IniEntries:{
@@ -158,7 +160,11 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
    const auto p=table[i*2+1];uint32_t kv[2]{};
    if(!range(p,0x14)||!read(p+0xC,kv,8)){ok=false;continue;}
    ok=cap(p+0xC,8)&&ok;
-   add({Name,kv[0],128});add({Name,kv[1],4096});
+   // Capture the complete key/value dependency in this bounded batch.
+   // Retry only the batch; immutable extents already in the bank are reused.
+   const bool keyReady=captureName(read,bank,kv[0],128);
+   const bool valueReady=captureName(read,bank,kv[1],4096);
+   ok=keyReady&&valueReady&&ok;
   }
   return ok;
  }
@@ -172,26 +178,31 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
 enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull};
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
- Key world_{};std::set<Root> known_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::deque<Job> queue_;
+ Key world_{};std::set<Root> known_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
+ unsigned turn_=0;
+ static unsigned lane(Kind k){return k==IniEntries?2u:k==IniSection?1u:0u;}
+ // 8:4:4 weighted schedule, with unused capacity borrowed by ready lanes.
+ static constexpr unsigned schedule_[4]={0,1,0,2};
+ std::deque<Job>& select(){const unsigned wanted=schedule_[turn_++%4];if(!queues_[wanted].empty())return queues_[wanted];for(auto&q:queues_)if(!q.empty())return q;return queues_[0];}
  uint32_t dropped_=0;
  std::array<uint32_t,KindCount> discoveredByKind_{},readyByKind_{},failedByKind_{};
  void add(Root r){
   if(r.address<0x10000||r.address>=0x80000000u)return;
   if(known_.count(r))return;
   if(known_.size()>=131072){++dropped_;return;}
-  known_.insert(r);++discoveredByKind_[unsigned(r.kind)];queue_.push_back({r,0,0});
+  known_.insert(r);++discoveredByKind_[unsigned(r.kind)];queues_[lane(r.kind)].push_back({r,0,0});
  }
 public:
- void reset(){world_={};known_.clear();queue_.clear();dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
+ void reset(){world_={};known_.clear();for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
  void collect(const Key&key,const std::vector<Root>&roots){
   if(!world_.sameWorld(key)){reset();world_=key;}
   for(const auto&r:roots)add(r);
  }
  template<class Read,class Bank,class Clock,class Notify>void work(Read read,Bank&bank,Clock clock,Notify notify){
-  const auto start=clock();const auto max=std::min<size_t>(16,queue_.size());
-  for(size_t i=0;i<max&&!queue_.empty()&&uint32_t(clock()-start)<4;++i){
-   Job job=queue_.front();queue_.pop_front();const Root r=job.root;
-   if(job.failures&&int32_t(clock()-job.retryAt)<0){queue_.push_back(job);continue;}
+  const auto start=clock();const auto max=std::min<size_t>(16,pending());
+  for(size_t i=0;i<max&&pending()&&uint32_t(clock()-start)<4;++i){
+   auto&q=select();Job job=q.front();q.pop_front();const Root r=job.root;
+   if(job.failures&&int32_t(clock()-job.retryAt)<0){q.push_back(job);continue;}
    uint32_t failedAt=0,failedBytes=0;
    auto checked=[&](uint32_t at,void*out,size_t n){
     const bool ok=read(at,out,n);if(!ok&&!failedAt){failedAt=at;failedBytes=uint32_t(n);}return ok;
@@ -206,12 +217,13 @@ public:
    }
    if(ok){++readyByKind_[unsigned(r.kind)];notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
    ++job.failures;notify(Report{r,job.failures<3?Result::Retry:Result::Failed,job.failures,failedAt,failedBytes});
-   if(job.failures<3){job.retryAt=clock()+500*job.failures;queue_.push_back(job);}else ++failedByKind_[unsigned(r.kind)];
+   if(job.failures<3){job.retryAt=clock()+500*job.failures;queues_[lane(r.kind)].push_back(job);}else ++failedByKind_[unsigned(r.kind)];
   }
   if(dropped_){notify(Report{{Raw,0,0},Result::InventoryFull,dropped_,0,0});dropped_=0;}
  }
  template<class Read,class Bank,class Clock>void work(Read read,Bank&bank,Clock clock){work(read,bank,clock,[](const Report&){});}
- size_t pending()const{return queue_.size();}
+ size_t pending()const{return queues_[0].size()+queues_[1].size()+queues_[2].size();}
+ size_t pending(unsigned lane)const{return lane<queues_.size()?queues_[lane].size():0;}
  size_t discovered()const{return known_.size();}
  const auto&discoveredByKind()const{return discoveredByKind_;}
  const auto&readyByKind()const{return readyByKind_;}
