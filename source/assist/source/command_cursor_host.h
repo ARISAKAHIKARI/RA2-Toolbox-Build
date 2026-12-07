@@ -6,8 +6,11 @@ static void serviceCommandCursorHint(const std::optional<external::display::Stat
  using namespace commandcursor;
  if(!enabled||!shared||!commandFresh(GetTickCount())||!foregroundGame()||incoming.chat){clear();return;}
  if(formationInputOwns()||runtimeMiddleOwnsNow()){clear();return;}
- auto freshRead=[](uint32_t at,void*p,size_t n){return external::radar::liveRead(externalReader,at,p,n);};
- if(!(inputDisplay?*inputDisplay:external::display::inspectLive(freshRead)).visible()){clear();return;}
+ // Pointer input keeps its own admission checks. A passive hint must not
+ // start another live display probe when that service did not supply one.
+ if(inputDisplay){if(!inputDisplay->visible()){clear();return;}}
+ else {worldframe::ViewportFrame viewport{};
+  if(!commandMatch()||!externalReader.displayViewport(commandMatch(),viewport)||!viewport.display.visible()){clear();return;}}
  if(serviceOfflineToolCursor())return;
  uint8_t keys[256]{};gameinput::keySnapshot(hook,keys);
  if(serviceChildCursor(keys))return;
@@ -33,36 +36,41 @@ static void serviceCommandCursorHint(const std::optional<external::display::Stat
  if(scanAt&&scanPid==pid&&scanMatch==commandMatch()&&scanKeys==held&&scanRevision==settingsRevision&&uint32_t(now-scanAt)<32)return;
  scanAt=now;scanPid=pid;scanMatch=commandMatch();scanKeys=held;scanRevision=settingsRevision;
  if((previewReader.pid()!=pid||previewReader.generation()!=externalReader.generation())&&!previewReader.open(pid)){clear();return;}
+ previewReader.forbidRemoteReads();previewReader.displayConsumer(L"command-cursor");
  previewReader.begin();
- const uint32_t demand=worldframe::Resources|
+ // HostVisualBase explicitly covers the frozen native selection roster.
+ // This hint has no authority to submit commands, even with a complete graph.
+ const uint32_t demand=worldframe::Resources|worldframe::HostVisualBase|
    ((allowed&(pointerinput::Advanced|pointerinput::CS|pointerinput::Magnetron))?worldframe::HostVisualCombat:0)|
    ((allowed&pointerinput::Enter)?worldframe::HostVisualPassengers:0);
- external::radar::FrameScope worldScope(previewReader,commandMatch(),{},demand);if(!worldScope)return;
+ external::radar::FrameScope worldScope(previewReader,commandMatch(),{},demand);if(!worldScope){clear();return;}
  auto read=[&](uint32_t at,void*p,size_t n){return previewReader.read(at,p,n);};
- auto input=[&](uint32_t at,void*p,size_t n){return external::radar::liveRead(previewReader,at,p,n);};
  external::GameView<decltype(read)> view(read);
- external::GameView<decltype(input)> uiView(input);
- uint32_t house=view.template get<uint32_t>(0xA83D4C);int frame=view.template get<int>(0xA8ED84,-1);
+ const auto source=previewReader.worldFrameToken();
+ const uint32_t house=source?source->key.house:0;const int frame=source?source->key.frame:-1;
  // Native placement and native UI modes always retain their own cursor.
  uint8_t tools[5]{};
- if(house<0x10000||frame<0)return;
- if(!input(0x87F7E8+0x11B0,tools,sizeof tools)||tools[0]||tools[1]||tools[2]||tools[3]||tools[4]){clear();return;}
+ if(house<0x10000||frame<0){clear();return;}
+ if(!external::display::inspect(read).visible()||!read(0x87F7E8+0x11B0,tools,sizeof tools)||tools[0]||tools[1]||tools[2]||tools[3]||tools[4]){clear();return;}
  uint32_t eligible=0,enterTarget=0;
  external::EntryCapacity enterCapacity{};
- if(allowed&pointerinput::Enter)for(uint32_t q:view.vec(0xA8EC78)){
-  if(!view.live(q))continue;
-  uint32_t qt=view.type(q,view.kind(q));char id[24]{};
-  if(!qt||!read(qt+0x24,id,23)||!featuretypes::allowed(featureTypes,featuretypes::EnterTarget,id))continue;
-  auto capacity=view.capacity(q);if(capacity.maximum<=capacity.used)continue;
-  // Hover is an input fact. Only actual capacity candidates need this small
-  // live flag/identity check; no world object is reacquired for the hint.
-  uint8_t hovered=0;uint32_t identity=0;if(!input(q+0x431,&hovered,1))return;
-  if(hovered&&input(q+0x10,&identity,4)&&identity==view.template get<uint32_t>(q+0x10)){enterTarget=q;enterCapacity=capacity;break;}
+ if(allowed&pointerinput::Enter){
+  std::vector<uint32_t> roster;if(!view.vecChecked(0xA8EC78,roster,16384)){clear();return;}
+  for(uint32_t q:roster){
+   if(!view.live(q))continue;
+   // Reject non-hovered candidates before expensive capacity inspection.
+   uint8_t hovered=0;if(!read(q+0x431,&hovered,1)){clear();return;}
+   if(!hovered||!view.template get<uint32_t>(q+0x10))continue;
+   uint32_t qt=view.type(q,view.kind(q));char id[24]{};
+   if(!qt||!read(qt+0x24,id,23)||!featuretypes::allowed(featureTypes,featuretypes::EnterTarget,id))continue;
+   auto capacity=view.capacity(q);if(capacity.maximum<=capacity.used)continue;
+   enterTarget=q;enterCapacity=capacity;break;
+  }
  }
 
- std::vector<uint32_t>selected,selectedAfter;if(!uiView.vecChecked(0xA8ECB8,selected,pointerinput::MaxSources))return;
+ std::vector<uint32_t>selected;if(!view.vecChecked(0xA8ECB8,selected,pointerinput::MaxSources)){clear();return;}
  for(uint32_t p:selected){
-  uint32_t liveID=0;if(!input(p+0x10,&liveID,4))return;if(!liveID||liveID!=view.template get<uint32_t>(p+0x10))continue;
+  if(!view.template get<uint32_t>(p+0x10))continue;
   if(!view.live(p)||view.template get<uint32_t>(p+0x21C)!=house||view.template get<uint8_t>(p+0x1C8)||view.template get<uint32_t>(p+0x11C))continue;
   int k=view.kind(p);uint32_t t=view.type(p,k);char id[24]{};
   if(!t||!read(t+0x24,id,23))continue;
@@ -93,14 +101,11 @@ static void serviceCommandCursorHint(const std::optional<external::display::Stat
  else if(resolved&pointerinput::CS){mode=CS;binding=csHoldKey;}
  else if(resolved&pointerinput::Enter){mode=Enter;binding=extra.enterKey;}
  else if(resolved&pointerinput::Control){mode=Disk;binding=extra.diskKey;}
- uint32_t liveHouse=0;int liveFrame=-1;
- if(!external::radar::completeFrame(previewReader)||!input(0xA83D4C,&liveHouse,4)||!input(0xA8ED84,&liveFrame,4)||
-    !uiView.vecChecked(0xA8ECB8,selectedAfter,pointerinput::MaxSources)||selected!=selectedAfter)return;
- if(liveHouse!=house||liveFrame<frame){clear();return;}
- if(auto source=external::radar::sourceFrame(previewReader)){
-  uint32_t scenario=0,cells=0;if(!input(0xA8B230,&scenario,4)||!input(0x87F7E8+0x13C,&cells,4))return;
-  if(scenario!=source->key.scenario||cells!=source->key.cells){clear();return;}
-  if(liveFrame!=frame&&uint32_t(GetTickCount()-source->key.tick)>150)return;
- }
+ // All world facts came from this observation. Check transport identity,
+ // not a second independent live selection/hover scan. Runtime still
+ // revalidates the actual pointer intent before accepting any command.
+ if(!external::radar::completeFrame(previewReader)||!source||
+    source->key.match!=commandMatch()||source->key.pid!=pid||
+    !previewReader.acceptsDisplayFrame(source)){clear();return;}
  publish({pid,commandMatch(),GetTickCount(),binding,mode});
 }
