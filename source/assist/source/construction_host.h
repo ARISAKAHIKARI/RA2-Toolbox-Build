@@ -378,13 +378,18 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
  return DefWindowProcW(w,msg,wp,lp);
 }
 static void service(){
- if(extra.constructionQueue&&geometryReady&&!displayReady())suspendPanelObservation(L"display-not-ready");
+ static bool previous[4]{};static bool wasEnabled=false;
+ // An inactive panel has no native hotkey or sidebar observation demand.
+ // On activation, establish the current key baseline without a fake edge.
+ if(!extra.constructionQueue){wasEnabled=false;reset();return;}
+ if(geometryReady&&!displayReady())suspendPanelObservation(L"display-not-ready");
  pumpPaint();
- // Observe every service tick, before the slower catalogue refresh. Native
- // unavailable tabs may ignore the key, but the reservation tab still follows.
- static bool previous[4]{};uint8_t keys[256]{};nativekeyhost::down(keys);int requested=-1;
+ // Observe every active service tick before the slower catalogue refresh.
+ uint8_t keys[256]{};nativekeyhost::down(keys);int requested=-1;
  const auto&bindings=nativekeyhost::current();
- for(int tab=0;tab<4;++tab){bool down=bindings.held(nativekeys::Command(tab),keys);if(extra.constructionQueue&&usable()&&down&&!previous[tab])requested=tab;previous[tab]=down;}
+ const bool keyReady=usable();
+ for(int tab=0;tab<4;++tab){bool down=bindings.held(nativekeys::Command(tab),keys);if(wasEnabled&&keyReady&&down&&!previous[tab])requested=tab;previous[tab]=down;}
+ wasEnabled=true;
  construction::NativeObservation observed{};
  const bool nativeReady=displayReady()&&nativeObservation(observed);
  const int nativeTab=nativeReady?observed.tab:-1;
@@ -396,7 +401,6 @@ static void service(){
   if(count>=0&&count<=75&&nativeSidebarCount[watchTab]!=count){nativeSidebarCount[watchTab]=count;refreshed=0;}
  }
  const uint32_t now=GetTickCount();
- if(!extra.constructionQueue){reset();return;}
  if(lastPID!=pid){reset();lastPID=pid;wchar_t image[32768]{};DWORD length=32768;if(externalReader.imagePath(image,&length))icons.open(image,std::filesystem::path(root)/L"cache"/L"icons");}
  const auto oldRevision=queueRevision;const bool buildingsReady=observeRuntimeQueue();
  if(!buildingsReady){suspendPanelObservation(L"runtime-queue-unavailable");return;}
