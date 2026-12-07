@@ -129,6 +129,14 @@ template<class Assets>class SceneRenderer {
 
  std::map<std::pair<uint32_t,unsigned>,Cached> tiles_;
  std::map<ArtKey,typename Assets::ActorArt> art_;
+ struct FailedArt {worldframe::ResourceDependency dependency;std::string reason;};
+ std::map<ArtKey,FailedArt> failedArt_;
+ template<class A>static auto resourceProgress(const A&a,int)->decltype(a.resourceProgress()){return a.resourceProgress();}
+ template<class A>static uint64_t resourceProgress(const A&,long){return 0;}
+ template<class A>static auto failedDependency(const A&a,int)->decltype(a.failedMaterialDependency()){return a.failedMaterialDependency();}
+ template<class A>static worldframe::ResourceDependency failedDependency(const A&,long){return {};}
+ template<class A>static auto dependencyPending(A&a,const worldframe::ResourceDependency&d,int)->decltype(a.resourceDependencyPending(d)){return a.resourceDependencyPending(d);}
+ template<class A>static bool dependencyPending(A&,const worldframe::ResourceDependency&,long){return false;}
  std::map<ImageKey,SpriteCached> sprites_;
  std::map<ObjectKey,ImageKey> displayed_;size_t actorCursor_=0,transientCursor_=0;repairvisuals::Assets repairAssets_;
  std::shared_ptr<const Terrain> building_,complete_,blocked_;bool dynamicFailure_=false,materialsReady_=false;
@@ -214,8 +222,8 @@ public:
  }
  struct NativeStats {int width,height;size_t pages,resident;uint64_t cells,presents,partialBanks;};
  NativeStats nativeStats()const{return {background_.width(),background_.height(),background_.pageCount(),nativeBudget_->pages,nativeCells_,basePresents_,partialBanks_};}
- void reset(){trailLayers_.reset();extraLayers_.reset();gatherShapes_.reset();preparedWorld_.reset();worldShroud_={};gpuFrameReuse_.reset();outputPool_.clear();evaluatedPaint_.clear();evaluatedStamp_.clear();evaluationEpoch_=0;effectAlphas_.clear();voxelLightKnown_=false;tiles_.clear();art_.clear();sprites_.clear();displayed_.clear();actorCursor_=transientCursor_=0;repairAssets_.reset();clearBackground();coverage_={};coverageLocal_=false;width_=height_=0;spanX_=spanY_=0;revision_=0;terrainPaletteReady_=false;terrainPalette_={};nativeCells_=basePresents_=partialBanks_=0;gpuMaskBuilder_.reset();detailed_.reset();detailKey_=0;}
- void features(const presentation::Profile&p){if(p.voxelLighting!=features_.voxelLighting||p.spriteLighting!=features_.spriteLighting){art_.clear();sprites_.clear();displayed_.clear();voxelLightKnown_=false;}features_=p;}
+ void reset(){trailLayers_.reset();extraLayers_.reset();gatherShapes_.reset();preparedWorld_.reset();worldShroud_={};gpuFrameReuse_.reset();outputPool_.clear();evaluatedPaint_.clear();evaluatedStamp_.clear();evaluationEpoch_=0;effectAlphas_.clear();voxelLightKnown_=false;tiles_.clear();art_.clear();failedArt_.clear();sprites_.clear();displayed_.clear();actorCursor_=transientCursor_=0;repairAssets_.reset();clearBackground();coverage_={};coverageLocal_=false;width_=height_=0;spanX_=spanY_=0;revision_=0;terrainPaletteReady_=false;terrainPalette_={};nativeCells_=basePresents_=partialBanks_=0;gpuMaskBuilder_.reset();detailed_.reset();detailKey_=0;}
+ void features(const presentation::Profile&p){if(p.voxelLighting!=features_.voxelLighting||p.spriteLighting!=features_.spriteLighting){art_.clear();failedArt_.clear();sprites_.clear();displayed_.clear();voxelLightKnown_=false;}features_=p;}
  template<class Read>std::shared_ptr<const Scene> render(const Frame&frame,int width,int height,Read read,Assets&assets,SceneRegion region={},unsigned pixelScaleMode=0,bool refined=false,bool liveVoxels=true,bool highColorPrecision=false,bool forceFrame=false,double decodeBudgetMs=4.){
   const bool warming=!materialsReady_;materialsReady_=false;decodeStats_={};stageStats_={};requestedObjects_=drawnObjects_=0;
   const auto initialReads=readCount(read,0);stageStats_.readCountsKnown=initialReads.first;uint64_t readAt=initialReads.second,phaseReadAt=initialReads.second;
@@ -580,6 +588,9 @@ public:
    else{wanted.insert(i->second);++i;}}
   if(sprites_.size()>1024){for(auto i=sprites_.begin();i!=sprites_.end();)if(!wanted.count(i->first))i=sprites_.erase(i);else ++i;}
   if(art_.size()>512){for(auto i=art_.begin();i!=art_.end();)if(!artWanted.count(i->first))i=art_.erase(i);else ++i;}
+  const bool publicationResources=resourceProgress(assets,0)!=0;
+  if(!publicationResources)failedArt_.clear();
+  for(auto i=failedArt_.begin();i!=failedArt_.end();)if(!artWanted.count(i->first))i=failedArt_.erase(i);else ++i;
   std::set<ArtKey> invalidArts;stageStats_.artWanted=artWanted.size();
   const auto lightRevision=voxelRevision(assets,0);const bool voxelLightChanged=!lightRevision.first||!voxelLightKnown_||voxelLightRevision_!=lightRevision.second;
   voxelLightKnown_=lightRevision.first;voxelLightRevision_=lightRevision.second;
@@ -610,11 +621,14 @@ public:
   // start of the map must not starve an oil pump or construction-yard anim.
   std::vector<Marker> decodeMarkers=markers;
   for(const auto&m:markers)if(m.pose.frameFrom>=0){auto prior=m;prior.pose.frame=m.pose.frameFrom;prior.pose.frameFrom=-1;decodeMarkers.push_back(prior);}
-  auto decode=[&](const Marker&m,bool transition){if(unavailablePalettes.count(artKey(m)))return;auto existing=art_.find(artKey(m));if(liveVoxels&&existing!=art_.end()&&voxelArt(existing->second,0))return;auto&cached=sprites_[imageKey(m)];
+  auto decode=[&](const Marker&m,bool transition){if(unavailablePalettes.count(artKey(m)))return;auto existing=art_.find(artKey(m));if(liveVoxels&&existing!=art_.end()&&voxelArt(existing->second,0))return;
+   if(existing==art_.end()){auto missing=failedArt_.find(artKey(m));if(missing!=failedArt_.end()){if(dependencyPending(assets,missing->second.dependency,0))return;failedArt_.erase(missing);}}
+   auto&cached=sprites_[imageKey(m)];
    if(cached.ready&&!cached.image->incomplete){++decodeStats_.hits;return;}if(cached.retry&&int32_t(frame.tick-cached.retry)<0)return;
    ++work;++decodeStats_.attempts;voxel::Image image;std::shared_ptr<const voxel::Image>sharedImage;bool ready=false;auto source=art_.find(artKey(m));
    if(m.kind==4)ready=assets.overlay(m.type,game.template get<uint32_t>(m.type+0xA4),m.pose.frame,image,true);
-   else{if(source==art_.end()){typename Assets::ActorArt art;if((m.kind==8?voxelanims::captureArt(assets,m.object,m.type,m.id,art):m.kind==7?particles::captureArt(assets,m.object,m.type,m.id,art):m.kind==6?projectiles::captureArt(assets,m.object,m.type,m.id,art):m.kind==5?assets.captureAnimation(m.object,m.type,m.id,m.parent,m.parentId,art):captureActor(assets,m,art,0))&&artBytes+Assets::cost(art)<=rendermemory::Geometry){artBytes+=Assets::cost(art);source=art_.emplace(artKey(m),std::move(art)).first;}}
+   else{if(source==art_.end()){typename Assets::ActorArt art;if((m.kind==8?voxelanims::captureArt(assets,m.object,m.type,m.id,art):m.kind==7?particles::captureArt(assets,m.object,m.type,m.id,art):m.kind==6?projectiles::captureArt(assets,m.object,m.type,m.id,art):m.kind==5?assets.captureAnimation(m.object,m.type,m.id,m.parent,m.parentId,art):captureActor(assets,m,art,0))&&artBytes+Assets::cost(art)<=rendermemory::Geometry){artBytes+=Assets::cost(art);source=art_.emplace(artKey(m),std::move(art)).first;}
+     else if(publicationResources&&m.kind<4){const auto dep=failedDependency(assets,0);if(dep.sequence&&dependencyPending(assets,dep,0))failedArt_[artKey(m)]={dep,assetFailure(assets,0)};}}
     if(source!=art_.end()&&!(liveVoxels&&voxelArt(source->second,0)))ready=sharedActor(assets,source->second,m.pose,sharedImage,0);}
    size_t previous=camera::pixels(*cached.image),next=sharedImage?camera::pixels(*sharedImage):camera::pixels(image);
    if(ready&&pixels-previous+next<=rendermemory::PosePixels){if(!sharedImage){camera::opaque(image);sharedImage=std::make_shared<const voxel::Image>(std::move(image));}pixels=pixels-previous+next;cached.image=std::move(sharedImage);cached.ready=true;}
@@ -652,7 +666,12 @@ public:
    // A reader without revision support retains the conservative live path.
    std::set<ImageKey> rastered;size_t liveFaces=0;
    for(const auto&m:markers){auto source=art_.find(artKey(m));
-    if(source==art_.end()){if(m.pose.voxel&&m.kind<5){recordFailure(RenderFailure::MissingVoxelArt,m);stage(stageStats_.voxelMs,stageStats_.voxelReads);return {};}continue;}
+    if(source==art_.end()){if(m.pose.voxel&&m.kind<5){
+     if(stageStats_.failure==RenderFailure::None){recordFailure(RenderFailure::MissingVoxelArt,m);auto missing=failedArt_.find(artKey(m));if(missing!=failedArt_.end())stageStats_.assetFailure=missing->second.reason;}
+     // A valid observation can still draw every available material. Keep
+     // materialsReady false; the existing missing-actor marker path handles it.
+     if(!publicationResources){stage(stageStats_.voxelMs,stageStats_.voxelReads);return {};}
+    }continue;}
     if(!voxelArt(source->second,0))continue;auto key=imageKey(m);if(!rastered.insert(key).second)continue;
     auto cachedImage=sprites_.find(key);
     if(!voxelLightChanged&&cachedImage!=sprites_.end()&&cachedImage->second.ready&&!cachedImage->second.image->incomplete){++decodeStats_.hits;continue;}
