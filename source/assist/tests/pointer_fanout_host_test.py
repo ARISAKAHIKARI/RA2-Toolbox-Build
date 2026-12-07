@@ -38,8 +38,10 @@ static void MemoryBarrier(){}template<class T>static void InterlockedIncrement(v
 static void wakeGame(){++wakes;}static void notify(const std::wstring&){++notifications;}
 static void critical(const std::wstring&){}
 namespace modernui{static std::wstring hotkeyName(WORD){return L"fixture";}}
-static unsigned displayProbes=0;
+static unsigned displayProbes=0,viewportReads=0;
+static bool publishedVisible=true,publishedReady=true;
 namespace external{namespace display{struct State{bool readable=false,shown=false;bool visible()const{return readable&&shown;}};template<class R>State inspectLive(R){++displayProbes;return {true,::visible};}}}
+namespace worldframe{struct ViewportFrame{external::display::State display;};}
 namespace nativeviewhost{
 using Transform=nativeviewportprojection::Transform;
 static bool sampleTransform(Shared*,Transform&t){t={{0,0,640,560},{0,0,640,560},12,false};return true;}
@@ -51,7 +53,7 @@ static void capture(const pointerinput::Mailbox&){}
 static void order(const pointerinput::Mailbox&,int){}
 }
 static std::map<uint32_t,uint32_t> memory;
-static struct{bool readFresh(uint32_t at,void*out,size_t n){auto i=memory.find(at);if(i==memory.end()||n!=4)return false;std::memcpy(out,&i->second,4);return true;}}externalReader;
+static struct{bool displayViewport(uint32_t,worldframe::ViewportFrame&out){++viewportReads;out.display={true,publishedVisible};return publishedReady;}bool readFresh(uint32_t at,void*out,size_t n){auto i=memory.find(at);if(i==memory.end()||n!=4)return false;std::memcpy(out,&i->second,4);return true;}}externalReader;
 namespace gameinput{
 struct PointerPress{DWORD tick=0,serial=0;uint32_t match=0,viewportGeneration=0;int operation=0;POINT point{};int width=0,height=0;uint8_t keys[256]{};};
 static PointerPress event;static bool queued=false;
@@ -73,16 +75,18 @@ static void ack(int accepted=1){shared->pointer.ack=shared->pointer.request;shar
 static void initialize(){
  pointerMatches.clear();extra.allHotkeys=true;for(auto&b:extra.mouseButtons)b=0;extra.mouseButtons[pointerinput::MouseAdvanced]=extra.mouseButtons[pointerinput::MouseCS]=1;
  memory={{0xA83D4C,0x10000},{0xA8ED84,5},{0x887324,0x20000},{0x200B0,0},{0x200B4,0},{0x8A00A4,800},{0x8A00A8,600},{0xA8ECB8+16,1},{0xA8ECB8+4,0x30000},{0x30000,0x40000},{0x40010,10},{0x4021C,0x10000}};
- focused=visible=fresh=true;retryCooperative=false;shared->cooperativeRequest.serial=shared->cooperativePlan=shared->cooperativeAck=cooperativeDelivered=0;clockNow+=10;
+ focused=visible=fresh=publishedVisible=publishedReady=true;retryCooperative=false;shared->cooperativeRequest.serial=shared->cooperativePlan=shared->cooperativeAck=cooperativeDelivered=0;clockNow+=10;
 }
 int main(){
- // The idle timer and Runtime notification share one observation, but a
- // physical click must recheck a dialog that opened within that interval.
- initialize();unsigned probes=displayProbes,unchanged=shared->pointer.request;
- servicePointer();servicePointer();
- assert(displayProbes==probes+1);
+ // Idle services use published viewport state only, even across old
+ // polling intervals. A real click must still reject a newly opened dialog.
+ initialize();unsigned probes=displayProbes,unchanged=shared->pointer.request,views=viewportReads;
+ servicePointer();clockNow+=20;servicePointer();
+ assert(displayProbes==probes&&viewportReads==views+2);
  visible=false;capture();servicePointer();
- assert(displayProbes==probes+2&&shared->pointer.request==unchanged&&!pointerMatches.active());
+ assert(displayProbes==probes+1&&shared->pointer.request==unchanged&&!pointerMatches.active());
+ initialize();publishedReady=false;capture();servicePointer();
+ assert(displayProbes==probes+1&&shared->pointer.request==unchanged&&!pointerMatches.active());
  initialize();capture();gameinput::event.operation=5;gameinput::event.keys['D']=gameinput::event.keys[VK_CONTROL]=1;
  hookSmartUnload=true;unloadKey='D'|(2<<8);unsigned beforeUnload=shared->pointer.request;
  servicePointer();assert(shared->pointer.request==beforeUnload);
@@ -97,10 +101,10 @@ int main(){
  extra.c4Test=false;featureFlags=AdvancedInput|CustomCS;
 
  initialize();capture();servicePointer();auto first=shared->pointer.intent;assert(first.bindings&pointerinput::BatchStart);assert((first.bindings&7)==pointerinput::Advanced);
- ack();shared->cooperativeRequest.serial=9;unsigned request=shared->pointer.request;clockNow+=200;servicePointer();assert(shared->pointer.request==request); // not overwritten before host consumes it
+ ack();shared->cooperativeRequest.serial=9;unsigned request=shared->pointer.request;probes=displayProbes;clockNow+=200;servicePointer();assert(shared->pointer.request==request); // not overwritten before host consumes it
  cooperativeDelivered=9;shared->cooperativePlan=1;servicePointer();assert(shared->pointer.request==request);
- shared->cooperativeAck=1;retryCooperative=true;servicePointer();assert(shared->pointer.request==request);
- retryCooperative=false;servicePointer();assert(shared->pointer.request==request+1);auto second=shared->pointer.intent;
+ shared->cooperativeAck=1;retryCooperative=true;servicePointer();assert(shared->pointer.request==request&&displayProbes==probes);
+ retryCooperative=false;servicePointer();assert(shared->pointer.request==request+1&&displayProbes==probes+1);auto second=shared->pointer.intent;
  assert(second.bindings&pointerinput::BatchNext);assert((second.bindings&7)==pointerinput::CS);assert(pointerinput::sameCapture(first,second));assert(second.tick==first.tick); // no timestamp renewal
  ack();servicePointer();assert(!pointerMatches.active());
  initialize();capture();servicePointer();ack();++cancelSerial;request=shared->pointer.request;servicePointer();assert(!pointerMatches.active()&&shared->pointer.request==request);
