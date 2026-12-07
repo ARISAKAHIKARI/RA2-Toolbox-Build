@@ -9,11 +9,8 @@ static void servicePointer(std::optional<external::display::State>* display=null
  static pointerinput::KeyOnlyEdges keyOnly;
  static pointerinput::Intent normalChildStart{},pendingChild{};static bool normalChildArmed=false,childPending=false;static uint32_t normalChildGeneration=0,pendingChildGeneration=0;
  static uint32_t readyPid=0,readyMatch=0,readyRevision=0;static DWORD readyAt=0;
- // Timer and RuntimeNotify execute on the same Host window thread. Share
- // the short idle admission observation, but never use it to admit input.
- static external::display::State idleDisplay{};
- static uint32_t idlePid=0,idleMatch=0,idleRevision=0,idleGeneration=0;
- static DWORD idleAt=0;static bool idleValid=false;
+ // Idle admission consumes the Runtime-published viewport. A physical
+ // input or a ready follow-up submission still performs its live guard.
  const DWORD capturedNow=GetTickCount();
  nativeviewportprojection::Transform viewport{};
  const bool localEligible=enabled&&shared&&!shared->stop&&readonly::commands(shared)&&!shared->viewZoomBusy&&
@@ -24,27 +21,23 @@ static void servicePointer(std::optional<external::display::State>* display=null
  if(localEligible&&activation::observationDeferred(incoming.commandStatus)&&
     readyPid==pid&&readyMatch&&readyMatch==commandMatch()&&readyRevision==settingsRevision&&DWORD(capturedNow-readyAt)<=150)return;
  const bool viewportStable=eligible&&nativeviewhost::sampleTransform(shared,viewport);
- // Never ask the target process for display facts when local admission
- // already excludes pointer input. Keep every actual input's live checks.
- bool inputReady=false,reusedIdle=false;
- const auto refreshDisplay=[&](){
-  idleDisplay=external::display::inspectLive([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);});
-  idleAt=GetTickCount();idlePid=pid;idleMatch=commandMatch();idleRevision=settingsRevision;
-  idleGeneration=viewport.generation;idleValid=idleDisplay.readable;reusedIdle=false;
-  if(display)*display=idleDisplay;
-  return idleDisplay.visible();
- };
+ bool inputReady=false,liveChecked=false;
  if(viewportStable&&!formationInputOwns()&&!runtimeMiddleOwnsNow()){
-  reusedIdle=idleValid&&idlePid==pid&&idleMatch==commandMatch()&&idleRevision==settingsRevision&&
-   idleGeneration==viewport.generation&&DWORD(capturedNow-idleAt)<8;
-  if(reusedIdle){if(display)*display=idleDisplay;inputReady=idleDisplay.visible();}
-  else inputReady=refreshDisplay();
- }else idleValid=false;
- // All pending submissions and real input edges still use a fresh probe
- // when the idle check was shared. A changed dialog cancels the gesture.
+  worldframe::ViewportFrame published{};
+  const bool ready=externalReader.displayViewport(commandMatch(),published);
+  const auto state=ready?published.display:external::display::State{};
+  if(display)*display=state;
+  inputReady=state.visible();
+ }
+ // A published visible viewport is not permission to execute input.
+ // Check the actual edge once per invocation, not on every idle tick.
  const auto admitInput=[&](){
   if(!inputReady)return false;
-  if(!reusedIdle||refreshDisplay())return true;
+  if(liveChecked)return true;
+  liveChecked=true;
+  const auto state=external::display::inspectLive([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);});
+  if(display)*display=state;
+  if(state.visible())return true;
   inputReady=false;leftCaptured=normalChildArmed=childPending=false;keyOnly.ready=false;
   pointerMatches.clear();gameinput::setPointerContext(hook,commandMatch(),false,viewport.generation);
   return false;
@@ -115,7 +108,6 @@ static void servicePointer(std::optional<external::display::State>* display=null
  }
  if(box.request!=box.ack)return;
  if(pointerMatches.waiting()){
-  if(!admitInput())return;
   if(DWORD(GetTickCount()-pointerMatches.capture.tick)>1500){pointerMatches.clear();notify(L"匹配组合已超时，未提交的操作已取消。");return;}
   // The previous cooperative request must be consumed, including retries,
   // before another mode can reuse the sole cooperative mailbox.
@@ -123,6 +115,7 @@ static void servicePointer(std::optional<external::display::State>* display=null
      (shared->cooperativeRequest.serial!=cooperativeDelivered||shared->cooperativePlan!=shared->cooperativeAck||retryCooperative))return;
   pointerMatches.cooperativeBefore=shared->cooperativeRequest.serial;
   if(!viewportStable||viewport.generation!=pointerCaptureGeneration){pointerMatches.clear();return;}
+  if(!admitInput())return;
   shared->pointerViewportGeneration=pointerCaptureGeneration;box.intent=pointerMatches.next();MemoryBarrier();InterlockedIncrement((volatile LONG*)&box.request);wakeGame();return;
  }
  const auto submitChild=[&](){
