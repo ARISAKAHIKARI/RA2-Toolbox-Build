@@ -139,6 +139,12 @@ bool revisionChecked(uint64_t&out){uint32_t theater=0;if(!read(0x822CF8,&theater
  presentationRevision_=out;presentationTheater_=theater;presentationRevisionKnown_=true;return true;}
 uint64_t revision(){uint64_t value=0;return revisionChecked(value)?value:presentationRevision_;}
 uint64_t resourceProgress()const{return resourceRead.progress();}
+template<class R>static auto dependencyOf(R&r,int)->decltype(r.lastResourceDependency()){return r.lastResourceDependency();}
+template<class R>static worldframe::ResourceDependency dependencyOf(R&,long){return {};}
+template<class R>static auto pendingOf(R&r,const worldframe::ResourceDependency&d,int)->decltype(r.resourceDependencyPending(d)){return r.resourceDependencyPending(d);}
+template<class R>static bool pendingOf(R&,const worldframe::ResourceDependency&,long){return false;}
+worldframe::ResourceDependency lastResourceDependency()const{return dependencyOf(reader_,0);}
+bool resourceDependencyPending(const worldframe::ResourceDependency&d){return pendingOf(reader_,d,0);}
 uint64_t voxelLightingRevision()const{return voxelLight.signature();}
 bool voxelLightingAvailable()const{return !voxelRelight_||!presentation_||presentationVplFresh_;}
 bool cameo(const char*name,std::vector<uint8_t>&out){updateFiles();return files.load(name,out);}
