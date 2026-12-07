@@ -599,18 +599,21 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
   const int tag=turret?(suffix=="BARL"?2:1):0;
   assets::SharedBytes v,h;
   const bool diskVoxel=!stem.empty()&&files.load(stem+suffix+".VXL",v);
-  if(diskVoxel&&files.load(stem+suffix+".HVA",h)){
+  const bool diskHva=diskVoxel&&files.load(stem+suffix+".HVA",h);
+  if(diskHva){
    if(auto model=assets::sharedVxl(v,h,float(sx),float(sy),tag)){parts.push_back(std::move(model));return PartCapture::Ready;}
   }
   uint32_t vxl=0,hva=0;
   if(!(turret?readPart(at,vxl):read(at,&vxl,4)))return PartCapture::Unavailable;
   if(!vxl&&!diskVoxel)return PartCapture::Absent;
   if(!(turret?readPart(at+4,hva):read(at+4,&hva,4)))return PartCapture::Unavailable;
-  voxel::Model model;if(!voxel::capturePart(resourceRead,vxl,hva,model,0,float(sx),float(sy)))return PartCapture::Unavailable;
+  voxel::Model model;if(!voxel::capturePart(resourceRead,vxl,hva,model,0,float(sx),float(sy))){
+   failure="actor-voxel-resource type="+text(type+0x24,24)+" image="+stem+" part="+(suffix.empty()?"BODY":suffix)+" disk-vxl="+std::to_string(diskVoxel)+" disk-hva="+std::to_string(diskHva)+" vxl="+std::to_string(vxl)+" hva="+std::to_string(hva);return PartCapture::Unavailable;
+  }
   appendLive(std::move(model),tag);return PartCapture::Ready;
  };
  const auto body=next.kind==3?PartCapture::Absent:part("",type+0xB0,false);
- if(body==PartCapture::Unavailable){failure="actor-voxel-body";return false;}
+ if(body==PartCapture::Unavailable){if(failure.empty())failure="actor-voxel-body type="+text(type+0x24,24)+" image="+stem;return false;}
  if(body==PartCapture::Ready){
   if(!haveScaleX||!haveScaleY){failure="actor-voxel-scale";return false;}
   if(!spritePalette(type,"",false,owner,next.colors))return false;next.paletteLive=lastPaletteLive_;
@@ -624,14 +627,14 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
     uint32_t vxl=0,hva=0;if(!readPart(at,vxl)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
     if(!vxl)continue;
     if(!readPart(at+4,hva)){failure="actor-extra-voxel-slot";if(!previewOnly)return false;next.previewPartial=true;continue;}
-    external::voxel::Model component;if(!external::voxel::capturePart(resourceRead,vxl,hva,component,0,float(sx),float(sy))){failure="actor-extra-voxel-resource";if(!previewOnly)return false;next.previewPartial=true;continue;}
+    external::voxel::Model component;if(!external::voxel::capturePart(resourceRead,vxl,hva,component,0,float(sx),float(sy))){failure="actor-extra-voxel-resource type="+text(type+0x24,24)+" image="+stem+" slot="+std::to_string(at-type)+" vxl="+std::to_string(vxl)+" hva="+std::to_string(hva);if(!previewOnly)return false;next.previewPartial=true;continue;}
     appendLive(std::move(component),at<type+0x158?1:2);
    }
   }else{
    const auto turret=part("TUR",type+0xB8,true);
-   if(turret==PartCapture::Unavailable&&!previewOnly){failure="actor-voxel-component";return false;}
+   if(turret==PartCapture::Unavailable&&!previewOnly){if(failure.empty())failure="actor-voxel-component type="+text(type+0x24,24)+" image="+stem+" part=TUR";return false;}
    const auto barrel=part("BARL",type+0xC0,true);
-   if(turret==PartCapture::Unavailable||barrel==PartCapture::Unavailable){failure="actor-voxel-component";if(!previewOnly)return false;next.previewPartial=true;}
+   if(turret==PartCapture::Unavailable||barrel==PartCapture::Unavailable){if(failure.empty())failure="actor-voxel-component type="+text(type+0x24,24)+" image="+stem+" part=BARL";if(!previewOnly)return false;next.previewPartial=true;}
   }
   if(allDisk&&!next.previewPartial){next.sharedGeometry=assets::sharedComposition(parts);if(!next.sharedGeometry)return false;}
   else for(const auto&model:parts)next.model.faces.insert(next.model.faces.end(),model->faces.begin(),model->faces.end());
