@@ -1992,6 +1992,7 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  if(shared&&match&&!snap.chat&&(shared->techEnhance&3u)==3u&&(snap.session==0||snap.session==5))options.features|=Options::AirportRally;
  if(enabled&&match&&extra.superweaponPanel)options.features|=Options::SuperweaponPanel;
  if(viewportKnown)options.features|=Options::ViewportReady;
+ if(enabled&&shared&&match&&shared->offlineToolMask&&foregroundGame())options.features|=Options::OfflineToolCursor;
  if(enabled&&extra.passengerBubbles)options.features|=Options::InspectCargo;
  if(enabled&&extra.dangerPassengers)options.features|=Options::WarnCargo;
  if(extra.passengerOwn)options.features|=Options::OwnCargo;

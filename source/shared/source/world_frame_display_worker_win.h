@@ -45,6 +45,11 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     frame.display.tactical=0;
    }else{
     if(frame.view.scenario!=boundary.scenario||frame.view.house!=boundary.house||frame.view.frame<boundary.frame)return;
+    if(options.features&external::presentation::Options::OfflineToolCursor){
+     frame.offlineToolsReadable=readLocal(0x880998,frame.offlineTools,sizeof frame.offlineTools);
+     if(frame.offlineToolsReadable&&(frame.offlineTools[0]||frame.offlineTools[1]))
+      frame.offlineCursorReadable=readLocal(0x87F7E8+0x555C,frame.offlineCursorState,sizeof frame.offlineCursorState);
+    }
     frame.bounds=external::mapbounds::sample(readLocal);
     int w=0,h=0;uint8_t side=0;
     frame.radarReady=readLocal(0x7F5BF8,&w,4)&&readLocal(0x886F94,&h,4)&&readLocal(0xA8EB7C,&side,1)&&

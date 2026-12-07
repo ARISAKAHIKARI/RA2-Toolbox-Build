@@ -40,7 +40,8 @@ static void serviceCommandCursorHint(const std::optional<external::display::Stat
  previewReader.begin();
  // HostVisualBase explicitly covers the frozen native selection roster.
  // This hint has no authority to submit commands, even with a complete graph.
- const uint32_t demand=worldframe::Resources|worldframe::HostVisualBase|
+ // Eligibility uses actor/type data, not sidebar art or factory product resources.
+ const uint32_t demand=worldframe::HostVisualBase|
    ((allowed&(pointerinput::Advanced|pointerinput::CS|pointerinput::Magnetron))?worldframe::HostVisualCombat:0)|
    ((allowed&pointerinput::Enter)?worldframe::HostVisualPassengers:0);
  external::radar::FrameScope worldScope(previewReader,commandMatch(),{},demand);if(!worldScope){clear();return;}

@@ -17,7 +17,7 @@ namespace external::presentation {
 // The Host requests presentation options. Both processes build this fixed
 // layout without addresses into local memory or architecture-sized fields.
 struct Options {
- enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,ReadSuperweapons=16,ViewportReady=32,InspectCargo=64,WarnCargo=128,OwnCargo=256,AllCargo=512,DangerousCargo=1024,AirportRally=2048,SuperweaponPanel=4096};
+ enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,ReadSuperweapons=16,ViewportReady=32,InspectCargo=64,WarnCargo=128,OwnCargo=256,AllCargo=512,DangerousCargo=1024,AirportRally=2048,SuperweaponPanel=4096,OfflineToolCursor=8192};
  uint32_t flags=0,status=0,features=0;
  nativeviewportprojection::Transform transform{};
  uint32_t stoppedCount=0;

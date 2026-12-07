@@ -19,15 +19,26 @@ static bool offlineToolHint(const offlinetools::Point&p,offlinetools::Hint&h){
 }
 static bool serviceOfflineToolCursor(){
  if(!shared||!shared->offlineToolMask||!offlinetools::supportedSession(snap.session))return false;
- auto read=[](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);};
- const auto mode=offlinetools::current(read);if(!mode)return false;
+ // The passive preview consumes the same Runtime-owned viewport publication
+ // as the child cursor. Native tool clicks keep offlineToolPoint's live checks.
+ const uint32_t match=commandMatch();worldframe::ViewportFrame viewport{};
+ if(!match||!externalReader.displayViewport(match,viewport)||!viewport.offlineToolsReadable||
+    !offlinetools::supportedSession(viewport.world.session))return false;
+ const auto mode=offlinetools::mode(viewport.offlineTools);if(!mode)return false;
  auto clear=[](){commandcursor::clear();return true;};
- if(!readonly::commands(shared)||shared->viewZoomBusy||!(shared->offlineToolMask&uint32_t(mode)))return clear();
- POINT screen{},client{};RECT r{};nativeviewhost::Transform transform{};DWORD targetPid=0;
- if(!GetCursorPos(&screen)||!GetClientRect(game,&r)||!nativeviewhost::sampleTransform(shared,transform))return clear();
+ const auto&view=viewport.view;
+ if(!readonly::commands(shared)||shared->viewZoomBusy||!(shared->offlineToolMask&uint32_t(mode))||
+    !viewport.display.visible()||!view.valid()||!nativeviewhost::stable(shared,view.transform)||
+    !viewport.offlineCursorReadable||(viewport.offlineCursorState[0]&255)>1||
+    viewport.offlineCursorState[1]!=uint32_t(offlinetools::rejectedCursor(mode)))return clear();
+ POINT screen{},client{};RECT r{};DWORD targetPid=0;
+ if(!GetCursorPos(&screen)||!GetClientRect(game,&r)||r.right<=0||r.bottom<=0)return clear();
  GetWindowThreadProcessId(WindowFromPoint(screen),&targetPid);if(targetPid!=pid)return clear();
- client=screen;if(!ScreenToClient(game,&client))return clear();
- offlinetools::Point p{};if(!offlineToolPoint(p,client,r.right,r.bottom,transform.generation,mode))return clear();
+ client=screen;if(!ScreenToClient(game,&client)||client.x<0||client.y<0||client.x>=r.right||client.y>=r.bottom)return clear();
+ offlinetools::Point p{};p.match=match;p.house=view.house;p.frame=view.frame;
+ p.cameraX=view.cameraX;p.cameraY=view.cameraY;p.width=view.screenW;p.height=view.screenH;
+ p.generation=view.transform.generation;p.tool=mode;p.tick=GetTickCount();
+ p.x=int(int64_t(client.x)*p.width/r.right);p.y=int(int64_t(client.y)*p.height/r.bottom);
  static offlinetools::Point last{};static DWORD submitted=0;
  const auto now=GetTickCount();
  if(!offlinetools::samePoint(last,p)||DWORD(now-submitted)>=32){

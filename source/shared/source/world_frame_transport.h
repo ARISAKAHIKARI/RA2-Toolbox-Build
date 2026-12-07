@@ -12,7 +12,7 @@
 #include <unordered_map>
 
 namespace worldframe {
-constexpr uint32_t Magic=0x57465231u,TransportVersion=19,DataMagic=0x57464440u;
+constexpr uint32_t Magic=0x57465231u,TransportVersion=20,DataMagic=0x57464440u;
 constexpr LONG CommandSlots=2,DisplaySlots=3;
 enum class DisplayReadState : unsigned {
  NotRequested,Ready,ChannelUnavailable,NoSlot,PublicationRace,BadHeader,WrongWorld,ProfileMismatch,
@@ -40,6 +40,9 @@ struct ViewportFrame {
  bool radarReady=false;
  external::childoverlay::Sample children{};
  external::production::Progress productionProgress{};
+ // Passive native tool cursor observations; never a click permit.
+ bool offlineToolsReadable=false,offlineCursorReadable=false;
+ uint8_t offlineTools[5]{};uint32_t offlineCursorState[2]{};
 };
 struct ViewportSlot {volatile LONG seq=0;ViewportFrame frame{};};
 // Independent single-writer diagnostic records; never used for admission.
