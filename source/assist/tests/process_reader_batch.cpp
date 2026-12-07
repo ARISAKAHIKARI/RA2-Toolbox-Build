@@ -64,15 +64,38 @@ int main(){
  assert(!reader.read(Base,&current,1)&&!reader.readFresh(Base,&current,1)&&!reader.readLive(Base,&current,1)&&!reader.readPublishedResource(Base,&current,1)&&reader.reads==0);
  external::displayaudit::setDiagnostic(false);assert(!external::displayaudit::diagnosticEnabled());
  std::puts("PASS publication-only reader denies unbound reads, explicit live reads and prefetch even in diagnostic mode");
+ // Failed observations must not release a passive resource retry gate.
+ {
+  auto frame=std::make_unique<worldframe::Snapshot>();
+  worldframe::Key key{};frame->reset(key);
+  auto partial=[](uint32_t at,void*out,size_t n){
+   if(at!=Base+4095||n!=1)return false;
+   *static_cast<uint8_t*>(out)='A';return true;
+  };
+  assert(!frame->readable(Base+4095,1));
+  assert(frame->prefetch(partial,Base+4095,1));
+  assert(!frame->prefetch(partial,Base+4096,1));
+  assert(frame->seal());
+  assert(frame->observed(Base+4095,2));
+  assert(frame->readable(Base+4095,1));
+  assert(!frame->readable(Base+4096,1));
+  assert(!frame->readable(Base+4095,2));
+  assert(!frame->readable(Base+4097,1));
+  std::puts("PASS sealed readable coverage distinguishes failed, absent and successful bytes");
+ }
  // The production artwork mapping must resolve exact terminator extents
  // without asking for 64 adjacent bytes or fabricating zero padding.
  {
   worldframe::Key key{};key.pid=GetCurrentProcessId();key.owner=key.pid;key.match=1;key.scenario=Base;key.cells=Base+4096;
   worldframe::artwork::Writer producer;worldframe::artwork::Reader consumer;assert(producer.bind(key));
   const char word[]="ImageName";
-  auto raw=[&](uint32_t p,void*out,size_t n){if(p!=Base||n!=sizeof word)return false;std::memcpy(out,word,n);return true;};
-  assert(producer.capture(raw,Base,sizeof word));assert(consumer.pin(key));
+  auto raw=[&](uint32_t p,void*out,size_t n){if(p!=Base||n>sizeof word)return false;std::memcpy(out,word,n);return true;};
+  assert(producer.capture(raw,Base,4));assert(consumer.pin(key));
   std::string value;std::array<char,64> oversize{};
+  assert(!consumer.stringPinned(key,Base,64,value)&&value.empty());
+  assert(producer.capture(raw,Base,sizeof word));
+  // Existing short prefix must not hide the appended full extent.
+  assert(consumer.stringPinned(key,Base,64,value)&&value=="ImageName");
   assert(!consumer.readPinned(key,Base,oversize.data(),oversize.size()));
   assert(consumer.stringPinned(key,Base,64,value)&&value=="ImageName");
   assert(consumer.stringPinned(key,Base+5,64,value)&&value=="Name");
