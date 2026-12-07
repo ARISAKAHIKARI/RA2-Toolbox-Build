@@ -107,6 +107,10 @@ public:
   return openData(current,FILE_MAP_READ);
  }
  uint64_t contentStamp()const{if(!head_)return 0;const auto count=uint32_t(head_->count);MemoryBarrier();return (uint64_t(revision_)<<32)|count;}
+ bool coversPinned(const Key&key,uint32_t p,size_t n){
+  if(!head_||!key_.sameWorld(key)||!range(p,n))return false;
+  if(covering(p,n))return true;sync();return covering(p,n)!=nullptr;
+ }
  bool readPinned(const Key&key,uint32_t p,void*out,size_t n){
   if(!head_||!key_.sameWorld(key)||!out||!range(p,n))return false;
   const auto*e=covering(p,n);if(!e){sync();e=covering(p,n);if(!e)return false;}
