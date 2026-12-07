@@ -279,6 +279,10 @@ public:
  }
  void displayConsumer(const wchar_t*name){dependencyAudit_.consumer(name);}
  uint32_t publishedResourceRevision()const{return artworkReader_.revision();}
+ uint64_t publishedResourceProgress()const{
+  if(!publicationOnly_||!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)||displayaudit::diagnosticEnabled())return 0;
+  const auto stamp=artworkReader_.contentStamp();return stamp?stamp:1;
+ }
  bool valid()const{return bool(connection_);}
  bool alive()const{return connection_&&connection_->alive();}
  bool canRead()const{return connection_&&connection_->readable;}
