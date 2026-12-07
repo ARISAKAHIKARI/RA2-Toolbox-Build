@@ -14,6 +14,10 @@ class LiveINI {
  uint64_t presentationNow_=0,retryInterval_=0,failedAt_=0;
  uint64_t indexBuilds_=0,indexFailures_=0,indexFailureReuses_=0;
  std::map<std::string,uint32_t> sections_;
+ std::vector<uint32_t> sectionTable_;size_t sectionCursor_=1;uint64_t failedProgress_=0;
+ std::map<std::pair<std::string,std::string>,uint64_t> failedValues_;
+ template<class Read>static auto progress(Read&r,int)->decltype(uint64_t(r.progress())){return uint64_t(r.progress());}
+ template<class Read>static uint64_t progress(Read&,long){return 0;}
  std::map<std::pair<std::string,std::string>,Value> values_;
  static bool range(uint32_t p,size_t n){return p>=0x10000&&uint64_t(p)+n<=0x80000000ull;}
  static bool same(const Index&a,const Index&b){return a.table==b.table&&a.count==b.count&&a.capacity==b.capacity;}
@@ -64,27 +68,37 @@ public:
   boundedPresentation_=true;presentationNow_=now;retryInterval_=retryInterval;
   if(!retryInterval_||now<failedAt_||now-failedAt_>=retryInterval_)indexFailed_=false;
  }
- void clear(){root_=0;generation_=0;rootIndex_={};indexed_=false;indexFailed_=false;failedAt_=0;sections_.clear();values_.clear();}
+ void clear(){root_=0;generation_=0;rootIndex_={};indexed_=false;indexFailed_=false;failedAt_=0;sections_.clear();sectionTable_.clear();sectionCursor_=1;failedProgress_=0;failedValues_.clear();values_.clear();}
  template<class Read>bool get(Read read,uint32_t object,uint64_t generation,const std::string&section,const std::string&key,std::string&out){
   out.clear();if(section.empty()||key.empty()||section.size()>127||key.size()>127)return false;
   Index header;if(!root(read,object,header)){clear();return false;}
   if(object!=root_||generation!=generation_||!same(header,rootIndex_)){clear();root_=object;generation_=generation;rootIndex_=header;}
+  const uint64_t published=progress(read,0);
   if(!indexed_){
-   if(boundedPresentation_&&indexFailed_){++indexFailureReuses_;return false;}
+   if((published&&failedProgress_==published)||(!published&&boundedPresentation_&&indexFailed_)){++indexFailureReuses_;return false;}
    ++indexBuilds_;
    struct Attempt {bool&failed;uint64_t&failures;uint64_t&failedAt;uint64_t now;bool completed=false;
     ~Attempt(){if(!completed){failed=true;failedAt=now;++failures;}}
    } attempt{indexFailed_,indexFailures_,failedAt_,presentationNow_};
-   std::vector<uint32_t> entries;Index captured;if(!table(read,object+0x28,captured,entries)||!same(header,captured))return false;
-   std::map<std::string,uint32_t> next;
-   for(size_t i=1;i<entries.size();i+=2){uint32_t p=entries[i],np=0;std::string s;
-    if(!range(p,0x40)||!read(p+0xC,&np,4)||!string(read,np,128,s)||s.empty())return false;
-    if(!next.emplace(name(s),p).second)return false;
+   // Resume only within a versioned, immutable publication. A failed
+   // section does not throw away the preceding thousands of section names.
+   failedProgress_=published;
+   if(!published||sectionTable_.empty()){sections_.clear();sectionCursor_=1;
+    Index captured;if(!table(read,object+0x28,captured,sectionTable_)||!same(header,captured)){sectionTable_.clear();return false;}
    }
-   if(!unchanged(read,object,header))return false;sections_=std::move(next);indexed_=true;attempt.completed=true;
+   for(;sectionCursor_<sectionTable_.size();sectionCursor_+=2){
+    uint32_t p=sectionTable_[sectionCursor_],np=0;std::string s;
+    if(!range(p,0x40)||!read(p+0xC,&np,4)||!string(read,np,128,s)||s.empty())return false;
+    if(!sections_.emplace(name(s),p).second){sections_.clear();sectionTable_.clear();sectionCursor_=1;return false;}
+   }
+   if(!unchanged(read,object,header)){sections_.clear();sectionTable_.clear();sectionCursor_=1;return false;}
+   sectionTable_.clear();failedProgress_=0;indexed_=true;attempt.completed=true;
   }
   auto query=std::make_pair(name(section),name(key));auto found=values_.find(query);
   if(found!=values_.end()){if(!unchanged(read,object,header))return false;out=found->second.text;return found->second.found;}
+  if(published){auto failed=failedValues_.find(query);if(failed!=failedValues_.end()&&failed->second==published){++indexFailureReuses_;return false;}
+   if(failedValues_.size()>=8192)failedValues_.clear();failedValues_[query]=published;
+  }
   auto si=sections_.find(query.first);if(si==sections_.end())return false;
   uint32_t sectionPtr=si->second;std::vector<uint32_t> entries;Index captured;
   if(!table(read,sectionPtr+0x2C,captured,entries))return false;
@@ -99,7 +113,7 @@ public:
   Index after;uint32_t namePointer=0;std::string sectionName;
   if(!index(read,sectionPtr+0x2C,after)||!same(captured,after)||!unchanged(read,object,header)||
      !read(sectionPtr+0xC,&namePointer,4)||!string(read,namePointer,128,sectionName)||name(sectionName)!=query.first)return false;
-  if(values_.size()>=8192)values_.clear();values_[query]=result;out=result.text;return result.found;
+  failedValues_.erase(query);if(values_.size()>=8192)values_.clear();values_[query]=result;out=result.text;return result.found;
  }
 };
 // File fallback is used only when the live key is unavailable. An explicitly
