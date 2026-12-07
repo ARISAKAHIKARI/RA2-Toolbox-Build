@@ -81,6 +81,10 @@ class ProcessReader : public ReaderDiagnostics {
  bool publicationOnly_=false;
  displayaudit::Session dependencyAudit_;
  uint32_t auditMatch_=0;
+ worldframe::ResourceDependency resourceMissing_{};
+ void noteResourceMissing(uint32_t address,size_t bytes,uint32_t stringLimit=0){
+  if(worldFrame_)resourceMissing_={worldFrame_->key,resourceMissing_.sequence+1,artworkReader_.revision(),address,uint32_t(bytes),stringLimit};
+ }
  void audit(displayaudit::Reason why,uint32_t at,size_t n,readfallback::Location where={}){
   dependencyAudit_.record(pid(),worldFrame_?worldFrame_->key.match:auditMatch_,why,at,n,where,worldFrame_?worldFrame_->key.frame:-1,worldFrame_?worldFrame_->key.serial:0);
  }
@@ -278,6 +282,15 @@ public:
   publicationOnly_=true;
  }
  void displayConsumer(const wchar_t*name){dependencyAudit_.consumer(name);}
+ worldframe::ResourceDependency lastResourceDependency()const{return resourceMissing_;}
+ bool resourceDependencyPending(const worldframe::ResourceDependency&d){
+  if(!publishedResourceProgress()||!d.sequence||!worldFrame_||!worldFrame_->key.sameWorld(d.world)||d.revision!=artworkReader_.revision())return false;
+  // A subsequent snapshot may supply the dependency itself. Do not block
+  // such a retry, and never use the latest global frame to test an older task.
+  if(worldFrame_->observed(d.address,d.bytes))return false;
+  if(d.stringLimit){std::string value;return !artworkReader_.stringPinned(worldFrame_->key,d.address,d.stringLimit,value);}
+  return !artworkReader_.coversPinned(worldFrame_->key,d.address,d.bytes);
+ }
  uint32_t publishedResourceRevision()const{return artworkReader_.revision();}
  uint64_t publishedResourceProgress()const{
   if(!publicationOnly_||!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)||displayaudit::diagnosticEnabled())return 0;
@@ -397,7 +410,7 @@ public:
   if(!out||!worldframe::range(address,size))return false;
   if(!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)){audit(displayaudit::Reason::Unbound,address,size,where);return false;}
   if(worldFrame_->read(address,out,size)||artworkReader_.readPinned(worldFrame_->key,address,out,size))return true;
-  audit(displayaudit::Reason::ResourceMissing,address,size,where);return diagnosticRead(address,out,size,true,where);
+  noteResourceMissing(address,size);audit(displayaudit::Reason::ResourceMissing,address,size,where);return diagnosticRead(address,out,size,true,where);
  }
  bool readPublishedString(uint32_t address,size_t limit,std::string&out,readfallback::Location where=readfallback::Location::current()){
   out.clear();if(!limit||limit>8192||!worldframe::range(address,1))return false;
@@ -421,7 +434,7 @@ public:
   if(artworkReader_.stringPinned(worldFrame_->key,address,limit,out))return true;
   // A complete string dependency has one root and one bounded scan, rather
   // than a sequence of failed, overlapping 64-byte requests.
-  audit(displayaudit::Reason::ResourceMissing,address,1,where);
+  noteResourceMissing(address,1,uint32_t(limit));audit(displayaudit::Reason::ResourceMissing,address,1,where);
   if(!displayaudit::diagnosticEnabled())return false;
   const auto epoch=displayaudit::diagnosticEpoch();
   for(size_t done=0;done<limit;){
