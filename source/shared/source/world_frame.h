@@ -51,6 +51,8 @@ struct Key {
  bool sameWorld(const Key&o)const{return pid==o.pid&&owner==o.owner&&match==o.match&&scenario==o.scenario&&cells==o.cells&&house==o.house&&cellCount==o.cellCount&&session==o.session&&generationLow==o.generationLow&&generationHigh==o.generationHigh&&connectionLow==o.connectionLow&&connectionHigh==o.connectionHigh;}
  bool sameFrame(const Key&o)const{return sameWorld(o)&&frame==o.frame;}
 };
+// Host-local missing dependency, never an IPC request or command permit.
+struct ResourceDependency {Key world{};uint64_t sequence=0;uint32_t revision=0,address=0,bytes=0,stringLimit=0;};
 // Producer-local field request; not part of the serialized Key/Page layout.
 struct RequestedSpan {uint32_t address=0,bytes=0,tick=0;};
 // High bit of Key::demand marks a scene boundary that intentionally omitted
