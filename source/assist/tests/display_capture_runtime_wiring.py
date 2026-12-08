@@ -298,3 +298,12 @@ assert "duplicateDeferred=" in watch
 assert "validationResumeAt_=GetTickCount()+1000" in artwork
 assert "artPending.pending()||artBank.validationDue(GetTickCount())" in worker
 assert "uint32_t(now-threadProbeAt_)<250" in worker
+
+# Archive metadata excludes unrelated mutable fields. Minimap duplicate
+# throttling is scoped to an identical immutable source and resource stamp.
+archive=pending.split("case ArchiveNode:{",1)[1].split("case IniRoot:",1)[0]
+assert "for(unsigned i:{1u,3u,5u,8u})ok=cap(r.address+i*4,4)&&ok;" in archive
+minimap=(root/"minimap_overlay.h").read_text(encoding="utf-8")
+assert "attemptedScene.lock()==shared&&progress==attemptedProgress&&files==attemptedFiles" in minimap
+assert "if(ok&&!deferred&&(r.mode==1||previousScene.lock()!=shared))" in minimap
+assert "minimap prepare-dedup duplicateDeferred=" in minimap
