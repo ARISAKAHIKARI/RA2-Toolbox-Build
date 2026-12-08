@@ -125,13 +125,15 @@ public:
  uint64_t contentStamp()const{if(!head_)return 0;const auto count=uint32_t(head_->count);MemoryBarrier();return (uint64_t(revision_)<<32)|count;}
  bool coversPinned(const Key&key,uint32_t p,size_t n){
   if(!head_||!key_.sameWorld(key)||!range(p,n))return false;
-  const auto stamp=contentStamp();if(missing(p,n,false,stamp))return false;
+  const auto stamp=contentStamp();if(seen_!=uint32_t(stamp))sync();
+  if(missing(p,n,false,stamp))return false;
   if(covering(p,n))return true;sync();if(covering(p,n))return true;
   rememberMissing(p,n,false,stamp);return false;
  }
  bool readPinned(const Key&key,uint32_t p,void*out,size_t n){
   if(!head_||!key_.sameWorld(key)||!out||!range(p,n))return false;
-  const auto stamp=contentStamp();if(missing(p,n,false,stamp))return false;
+  const auto stamp=contentStamp();if(seen_!=uint32_t(stamp))sync();
+  if(missing(p,n,false,stamp))return false;
   const auto*e=covering(p,n);if(!e){sync();e=covering(p,n);if(!e){rememberMissing(p,n,false,stamp);return false;}}
   std::memcpy(out,data()+e->offset+(p-e->address),n);return true;
  }
@@ -146,7 +148,8 @@ public:
    const auto*last=static_cast<const char*>(std::memchr(first,0,count));
    if(!last)return false;out.assign(first,size_t(last-first));return true;
   };
-  const auto stamp=contentStamp();if(missing(p,limit,true,stamp))return false;
+  const auto stamp=contentStamp();if(seen_!=uint32_t(stamp))sync();
+  if(missing(p,limit,true,stamp))return false;
   if(lookup())return true;
   // A previously published prefix is not proof of a complete string.
   // Check newly appended extents in this generation, without re-pinning.
