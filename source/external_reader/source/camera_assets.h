@@ -58,7 +58,7 @@ template<class Reader>class Context {
  struct ArtSections {std::string base,image;};
  std::map<uint32_t,ArtSections>presentationArt_;
  uint64_t paletteSamples_=0,paletteSampleHits_=0;
- using SharedTileKey=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t,unsigned,uint64_t,std::array<uint32_t,256>>;
+ using SharedTileKey=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t,unsigned,uint64_t,uint64_t,uint64_t,uint32_t,uint32_t,uint32_t,std::string,std::array<uint32_t,256>>;
  inline static nativeimages::BasicBank<SharedTileKey> sharedTiles_{rendermemory::SharedTiles};
 public:
  struct Read {static constexpr bool SealedWorldReads=true;Reader*reader;bool operator()(uint32_t p,void*out,size_t n)const{return reader->readFresh(p,out,n);}
@@ -93,6 +93,9 @@ public:
   template<class R>static auto progressOf(R&r,int)->decltype(r.publishedResourceProgress()){return r.publishedResourceProgress();}
   template<class R>static uint64_t progressOf(R&,long){return 0;}
   uint64_t progress()const{return progressOf(*reader,0);}
+  template<class R>static auto extentOf(R&r,uint32_t p,int)->decltype(r.publishedExtentVersion(p)){return r.publishedExtentVersion(p);}
+  template<class R>static uint64_t extentOf(R&,uint32_t,long){return 0;}
+  uint64_t extentVersion(uint32_t p)const{return extentOf(*reader,p,0);}
   uint64_t generation()const{return generationOf(*reader,0)^(uint64_t(Context::inventoryRevision(*reader,0))*0xD6E8FEB86659FD93ull);}
  };
  Read read;
@@ -125,11 +128,12 @@ public:
  void identity(uint32_t process,uint32_t match,bool lighting=true){
   const uint32_t raw=rawRevision(reader_,0),inventory=inventoryRevision(reader_,0);
   const bool newInventory=process_!=process||match_!=match||inventoryRevision_!=inventory;
-  if(newInventory||rawRevision_!=raw){
-   // Shape-only repairs retain the verified archive/INI index. Image and
-   // presentation caches still invalidate on content revision changes.
-   clearWorldCaches();buildingMask.reset();maskRevision=~uint64_t(0);
-   if(newInventory){files.clear();artINI.clear();rulesINI.clear();iniReady=false;}
+  if(newInventory){clearWorldCaches();buildingMask.reset();maskRevision=~uint64_t(0);files.clear();artINI.clear();rulesINI.clear();iniReady=false;}
+  else if(rawRevision_!=raw){
+   // GPU packets and animated geometry are keyed by immutable model owners,
+   // exact palette and VPL identity. They cannot alias a recaptured model.
+   // Retain their bounded LRUs; discard only pointer/revision-bound state.
+   presentationRevisionKnown_=false;presentationPalettes_.clear();presentationArt_.clear();overlayPalettes_.clear();buildingMask.reset();maskRevision=~uint64_t(0);
   }
   process_=process;match_=match;rawRevision_=raw;inventoryRevision_=inventory;
   if(lighting)update();else updateFiles();
@@ -379,18 +383,29 @@ bool resourceSprite(uint32_t type,uint32_t pointer,const std::array<uint32_t,256
  if(namedOnly)return false;std::string filename;if(!shapeBytes(type,pointer,bytes,filename,overlay))return false;return assets::shp(bytes.view(),frame,pal,out);
 }
 bool tile(uint32_t type,unsigned sub,const std::array<uint32_t,256>&pal,external::voxel::Image&out){
- const uint32_t resource=word(type+0xA4);const SharedTileKey key{process_,match_,type,resource,sub,files.revision()^(uint64_t(rawRevision_)*0xD6E8FEB86659FD93ull),pal};
- if(process_){auto cached=sharedTiles_.get(key);
-  if(cached){out=*cached;return true;}
+ const uint32_t resource=word(type+0xA4);auto filename=text(type+0x2F5,14);
+ const auto fileRevision=files.revision(),connection=ResourceRead::generationOf(reader_,0);
+ // Disk tiles are immutable within the verified file inventory. A live
+ // tile key additionally proves its current directory link and exact
+ // published leaf identity; unrelated resource revisions are not inputs.
+ const SharedTileKey diskKey{process_,match_,type,resource,sub,fileRevision,connection,0,0,0,0,filename,pal};
+ if(process_&&!filename.empty())if(auto cached=sharedTiles_.get(diskKey)){out=*cached;return true;}
+ assets::SharedBytes bytes;std::string reason;
+ if(!filename.empty()&&files.load(filename,bytes)&&external::assets::tmp(bytes.view(),sub,pal,out,&reason)){
+  if(process_)sharedTiles_.put(diskKey,std::make_shared<const external::voxel::Image>(out));
+  return true;
  }
- auto retain=[&]{if(process_){
-  // Share the byte-bounded LRU policy used by actor images. One new tile must
-  // not discard every hot terrain palette/subtile binding in all view workers.
-  sharedTiles_.put(key,std::make_shared<const external::voxel::Image>(out));
- }return true;};
- assets::SharedBytes bytes;auto filename=text(type+0x2F5,14);std::string reason;
- if(!filename.empty()&&files.load(filename,bytes)&&external::assets::tmp(bytes.view(),sub,pal,out,&reason))return retain();
- if(external::terrain::tile(resourceRead,resource,sub,pal,out,&reason)){failure.clear();return retain();}
+ uint32_t h[4]{},frame=0;uint64_t version=0;
+ if(resourceRead(resource,h,sizeof h)&&h[0]&&h[1]&&h[0]<=64&&h[1]<=64&&h[2]==60&&h[3]==30&&
+    resourceRead(resource+16+(sub%(h[0]*h[1]))*4,&frame,4))
+  version=resourceRead.extentVersion(frame);
+ const SharedTileKey memoryKey{process_,match_,type,resource,sub,fileRevision,connection,version,frame,h[0],h[1],filename,pal};
+ if(process_&&version)if(auto cached=sharedTiles_.get(memoryKey)){out=*cached;failure.clear();return true;}
+ if(external::terrain::tile(resourceRead,resource,sub,pal,out,&reason)){
+  failure.clear();
+  if(process_&&version&&resourceRead.extentVersion(frame)==version)sharedTiles_.put(memoryKey,std::make_shared<const external::voxel::Image>(out));
+  return true;
+ }
  failure="tile-not-found:"+filename+" memory="+reason;return false;
 }
 bool shroud(bool fog,int frame,external::voxel::Image&out){
