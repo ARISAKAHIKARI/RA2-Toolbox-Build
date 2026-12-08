@@ -186,6 +186,8 @@ public:
   if(!openData(current,FILE_MAP_READ)){closeData();return false;}
   return true;
  }
+ // A leaf-only repair changes the content revision, not archive/INI inventory.
+ uint32_t inventoryRevision()const{return head_?head_->inventory:0;}
  uint64_t contentStamp()const{if(!head_)return 0;const auto count=uint32_t(head_->count);MemoryBarrier();return (uint64_t(revision_)<<32)|count;}
  bool coversPinned(const Key&key,uint32_t p,size_t n){
   if(!head_||!key_.sameWorld(key)||!range(p,n))return false;
