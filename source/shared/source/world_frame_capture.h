@@ -111,10 +111,12 @@ struct CaptureScratch {
  std::vector<artwork::Root> artworkRoots;
  artwork::RootSet uniqueArtworkRoots;
  std::vector<uint32_t> displayTileTypes,displayOverlayTypes,displaySmudgeTypes;
- struct CellMaterials {uint32_t tile=0,overlay=0,smudge=0,rubble=0,effect=0;uint8_t subtile=0;};
- std::vector<CellMaterials> displayMaterials;
+ // Exact per-observation dependency sets. No per-Cell material array
+ // and no sort of repeated tile/subtile pairs.
  std::vector<std::pair<uint32_t,uint8_t>> displayTilePairs;
- CaptureSet displayOverlaySeen,displaySmudgeSeen,displayRubbleSeen,displayEffectSeen;
+ artwork::RootSet displayTileSeen;
+ std::vector<uint32_t> displayShapeTypes,displayEffects,schemeScratch;
+ CaptureSet displayShapeSeen,displayEffectSeen;
  std::vector<uint32_t> displayMaterialPages;
  CaptureSet displayMaterialSeen;
  Key technoKey{};uint32_t technoItems=0;int technoCount=-1;
@@ -129,9 +131,9 @@ struct CaptureScratch {
  // Retained worker-owned buffer: enough to read 32 contiguous actor pages
  // with one OS call. No allocation, sort, or page scan on game callbacks.
  std::array<uint8_t,32*PageSize>pageScratch{};
- explicit CaptureScratch(PageAllocator allocator={}):actors(allocator),types(allocator),small(allocator),houses(allocator),sceneConverters(allocator),sceneSchemes(allocator),artReferences(allocator),artTypes(allocator),buildingArtTypes(allocator),voxelSites(allocator),displayMaterialSeen(allocator){}
- void reset(){actors.clear();types.clear();small.clear();houses.clear();displayTiles.clear();sceneConverters.clear();sceneSchemes.clear();artReferences.clear();artTypes.clear();buildingArtTypes.clear();voxelSites.clear();displayMaterialSeen.clear();artworkRoots.clear();uniqueArtworkRoots.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
- bool valid()const{return actors.valid()&&types.valid()&&small.valid()&&houses.valid()&&sceneConverters.valid()&&sceneSchemes.valid()&&artReferences.valid()&&artTypes.valid()&&buildingArtTypes.valid()&&voxelSites.valid()&&displayMaterialSeen.valid();}
+ explicit CaptureScratch(PageAllocator allocator={}):actors(allocator),types(allocator),small(allocator),houses(allocator),sceneConverters(allocator),sceneSchemes(allocator),artReferences(allocator),artTypes(allocator),buildingArtTypes(allocator),voxelSites(allocator),displayShapeSeen(allocator),displayEffectSeen(allocator),displayMaterialSeen(allocator){}
+ void reset(){actors.clear();types.clear();small.clear();houses.clear();displayTiles.clear();sceneConverters.clear();sceneSchemes.clear();artReferences.clear();artTypes.clear();buildingArtTypes.clear();voxelSites.clear();displayMaterialSeen.clear();displayShapeSeen.clear();displayEffectSeen.clear();displayTileSeen.clear();displayTilePairs.clear();displayShapeTypes.clear();displayEffects.clear();schemeScratch.clear();artworkRoots.clear();uniqueArtworkRoots.clear();queue.clear();list.clear();docks.clear();warmPages.clear();warmSortScratch.clear();technoRoster.clear();technoKey={};technoItems=0;technoCount=-1;}
+ bool valid()const{return actors.valid()&&types.valid()&&small.valid()&&houses.valid()&&sceneConverters.valid()&&sceneSchemes.valid()&&artReferences.valid()&&artTypes.valid()&&buildingArtTypes.valid()&&voxelSites.valid()&&displayShapeSeen.valid()&&displayEffectSeen.valid()&&displayMaterialSeen.valid();}
 };
 // These layouts are inherited from the supported YR readers, not new native
 // entry points. Capture discovers pointer dependencies without invoking any
@@ -213,7 +215,7 @@ template<class Read>class CaptureGraph {
  }
  void sceneSchemeVector(uint32_t p){
   if(!range(p,24)||!scratch_->sceneSchemes.insert(p).second)return;
-  std::vector<uint32_t> schemes;
+  auto&schemes=scratch_->schemeScratch;
   if(vector(p,512,schemes))for(uint32_t scheme:schemes){
    if(!range(scheme,0x314))continue;
    block(scheme,0x314);sceneConverter(value<uint32_t>(scheme+0x30C));
@@ -360,7 +362,11 @@ template<class Read>class CaptureGraph {
   // of the distinct material records are gathered for bounded bulk reads.
   // A material page can also contain mutable records, so never import old
   // page bytes or treat a stable type pointer as proof of stable contents.
-  auto&materials=scratch_->displayMaterials;materials.clear();materials.reserve(indices.size());
+  auto&pairs=scratch_->displayTilePairs;
+  auto&ts=scratch_->displayTileSeen;
+  auto&shapeTypes=scratch_->displayShapeTypes;auto&effects=scratch_->displayEffects;
+  auto&ss=scratch_->displayShapeSeen;auto&es=scratch_->displayEffectSeen;
+  const auto shapeDependency=[&](uint32_t p){if(p&&ss.insert(p).second)shapeTypes.push_back(p);};
   auto&materialPages=scratch_->displayMaterialPages;materialPages.clear();
   auto&seen=scratch_->displayMaterialSeen;seen.clear();
   const auto warmMaterial=[&](uint32_t p){
@@ -370,39 +376,39 @@ template<class Read>class CaptureGraph {
   };
   for(uint32_t i:indices){
    const uint32_t p=cells[i];
-   std::array<uint8_t,0x148> cell{};
-   if(!working()||!read(p,cell.data(),cell.size()))return false;
+   if(!working())return false;
+   // The full-page warmup already captured these bytes in THIS observation.
+   // Borrow only while extracting fields; graph expansion can move pages.
+   std::array<uint8_t,0x148> fallback;
+   const uint32_t offset=p&(PageSize-1);const auto*page=frame_.find(p-offset);
+   const uint8_t*cell=nullptr;
+   if(page&&page->full&&offset+fallback.size()<=PageSize){cell=page->bytes.data()+offset;++frame_.counters.pageHits;}
+   else{if(!read(p,fallback.data(),fallback.size()))return false;cell=fallback.data();}
    int tile=-1,overlay=-1,smudge=-1;uint32_t fx=0,rubble=0,converter=0;
-   std::memcpy(&converter,cell.data()+0x34,4);sceneConverter(converter);
-   std::memcpy(&tile,cell.data()+0x38,4);std::memcpy(&rubble,cell.data()+0x40,4);
-   std::memcpy(&overlay,cell.data()+0x44,4);std::memcpy(&smudge,cell.data()+0x48,4);
-   std::memcpy(&fx,cell.data()+0xFC,4);
+   std::memcpy(&converter,cell+0x34,4);
+   std::memcpy(&tile,cell+0x38,4);std::memcpy(&rubble,cell+0x40,4);
+   std::memcpy(&overlay,cell+0x44,4);std::memcpy(&smudge,cell+0x48,4);
+   std::memcpy(&fx,cell+0xFC,4);
    const bool clearTile=tile==65535;
+   const uint8_t sub=clearTile?0:cell[0x11A];
+   // No borrowed page pointer is accessed after graph expansion starts.
+   sceneConverter(converter);
    if(clearTile&&!read(0xAA10B0,&tile,4))return false;
    const uint32_t tileType=at(tiles,tile),overlayType=at(overlays,overlay),smudgeType=at(smudges,smudge);
-   materials.push_back({tileType,overlayType,smudgeType,rubble,fx,uint8_t(clearTile?0:cell[0x11A])});
+   if(tileType&&ts.insert({artwork::Tile,tileType,sub}).second)pairs.emplace_back(tileType,sub);
+   shapeDependency(overlayType);shapeDependency(smudgeType);shapeDependency(rubble);
+   if(fx&&es.insert(fx).second)effects.push_back(fx);
    warmMaterial(tileType);warmMaterial(overlayType);warmMaterial(smudgeType);
   }
-  for(uint32_t p:overlays)warmMaterial(p);
+  for(uint32_t p:overlays){warmMaterial(p);shapeDependency(p);}
   sortUniquePageAddresses(materialPages,scratch_->warmSortScratch);
   frame_.prefetchPages(live_,materialPages,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false,32);
   // Original exact dependency walk remains the authority, including its
   // fallback on unreadable speculative pages and per-subtile variation links.
-  auto&pairs=scratch_->displayTilePairs;pairs.clear();
-  auto&os=scratch_->displayOverlaySeen;auto&ss=scratch_->displaySmudgeSeen;
-  auto&rs=scratch_->displayRubbleSeen;auto&es=scratch_->displayEffectSeen;
-  os.clear();ss.clear();rs.clear();es.clear();
-  for(const auto& m:materials){
-   if(m.tile)pairs.emplace_back(m.tile,m.subtile);
-   if(m.overlay&&os.insert(m.overlay).second){auxiliary(m.overlay,0x400);shapeType(m.overlay);}
-   if(m.smudge&&ss.insert(m.smudge).second){auxiliary(m.smudge,0x400);shapeType(m.smudge);}
-   if(m.rubble&&rs.insert(m.rubble).second){auxiliary(m.rubble,0x400);shapeType(m.rubble);}
-   if(m.effect&&es.insert(m.effect).second)auxiliary(m.effect,60);
-  }
-  if(!os.valid()||!ss.valid()||!rs.valid()||!es.valid())return false;
-  std::sort(pairs.begin(),pairs.end());pairs.erase(std::unique(pairs.begin(),pairs.end()),pairs.end());
+  if(!ss.valid()||!es.valid())return false;
   for(const auto&pair:pairs)if(!displayTileDependencies(read,pair.first,pair.second))return false;
-  for(uint32_t p:overlays){auxiliary(p,0x400);shapeType(p);}
+  for(uint32_t p:shapeTypes){auxiliary(p,0x400);shapeType(p);}
+  for(uint32_t p:effects)auxiliary(p,60);
   return working();
  }
  void weaponDependencies(uint32_t p){
