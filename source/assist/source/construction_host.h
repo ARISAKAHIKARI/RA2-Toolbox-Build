@@ -191,12 +191,12 @@ void paintIcon(HDC dc,int index,int x,int y,bool gray){
  type.ptr=request.pointers.at(index);
  memcpy(type.id,t.id,sizeof type.id);type.id[sizeof type.id-1]=0;
  const auto* ready=decodedPanelIcons.get(type.category,type.ptr,type.id,forecast,GetTickCount(),[&](auto&pixels){
-  auto read=[&](uint32_t at,void*out,size_t size){return externalReader.readLive(at,out,size);};
+  auto read=[&](uint32_t at,void*out,size_t size){return externalReader.readPublishedResource(at,out,size);};
   if(type.ptr>=0x10000&&!read(type.ptr+1750,type.cameo,24))type.cameo[0]=0;
   static thread_local um::Snapshot palette{};
   static thread_local uint8_t buffer[32+256*1024];
   palette.paletteReady=0;
-  if(assets.files.pending())return false;
+  if(!externalReader.worldFrameToken()||assets.files.pending())return false;
   if(!um::readCameoWithMetadata(read,[&](um::Type& candidate){assets.resolveCameo(candidate,forecast);},
    icons,type,palette,buffer,sizeof buffer,loadPanelAsset)||assets.files.pending()||!assets.cameoCatalog.ready())return false;
   for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
@@ -216,7 +216,10 @@ void panelBox(HDC dc,RECT r,COLORREF fill,COLORREF edge,int radius=4){
 }
 };
 static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest&request)->std::shared_ptr<const Painted>{
- if(!paintReader.open(request.pid))return {};paintReader.begin();paintAssets.identity(request.pid,request.match,false);
+ paintReader.forbidRemoteReads();if(!paintReader.open(request.pid))return {};paintReader.begin();
+ paintReader.setWorldDemand(worldframe::Resources);
+ external::WorldFrameScope source(paintReader,request.match);
+ paintAssets.identity(request.pid,request.match,false);
  decodedPanelIcons.identity(paintReader.generation(),request.match,paintAssets.files.revision());
  // This worker paints only immutable Host-selected choices, names and icon
  // assets. It never authorizes production. A missing WorldFrame must not
@@ -308,6 +311,10 @@ static void requestPaint(){
  // The Runtime's queue/choice identity is the source of truth.
  auto request=std::make_shared<PaintRequest>(capturePaint());
  if(!samePaintWorld(*request))return;
+ // Keep the resource producer alive while a visible panel awaits its icons.
+ // This is a subscription only, not a Host memory read.
+ if(!paintedFrame||paintedFrame->incomplete||paintedFrame->request.visual!=request->visual)
+  externalReader.subscribeDisplay(worldframe::Resources);
  if(requestedPaint&&samePaintWorld(*requestedPaint)&&requestedPaint->visual==request->visual){
   // Failed/missing icons retry without making the ordinary stable panel a
   // permanent 10Hz raster job. A failed worker gets the same bounded retry.
