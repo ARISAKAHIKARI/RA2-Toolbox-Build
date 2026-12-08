@@ -721,6 +721,7 @@ static void publishDebugEntries(DWORD now){
 }
 static void publishReservationNative(DWORD now);
 static void publishSnapshot(DWORD now){
+ FEATURE_MEASURE(SnapshotPublish,([&]{
  publishReservationNative(now);
  const auto unitPanelState=captureUnitPanelState(now);
  sh->missileManualOverflow=missileManualOverflowed()?1u:0u;
@@ -743,6 +744,7 @@ static void publishSnapshot(DWORD now){
  MemoryBarrier();InterlockedIncrement(&sh->seq);
  if(pendingAckReady){MemoryBarrier();sh->ack=pendingAck;pendingAckReady=false;}
  notifyHost();
+ }()));
 }
 using Event=vanilla::Packet;
 static_assert(sizeof(Event)==111,"YRpp NetworkEvent ABI mismatch");
@@ -2542,13 +2544,15 @@ static void tick(){
  // The failed connection remains latched until explicit stop or a dead Host.
  // Retry retirement and publish failure without reopening ordinary work.
  if(fault){reset();maintainTechParameters();snap.status=snap.bridgeStatus=-2;snap.commandStatus=0;snap.labels=0;publishSnapshot(now);return;}
- if(serviceReadOnlyRuntime(now))return;
- if(!sh->superweaponGrant)superweaponGrantReset();
- maintainTechParameters();playerMaintenance();controlHouseFlagMaintenance();
- if((snap.techOpen||techPending||techDataPending())&&!(sh->flags&UnsafeTech))restoreTech();
- if(techDataRestoring&&techImplementation!=3)restoreTechData();
+ if(FEATURE_MEASURE(ReadOnlyService,serviceReadOnlyRuntime(now)))return;
+ FEATURE_MEASURE(TickMaintenance,([&]{
+  if(!sh->superweaponGrant)superweaponGrantReset();
+  maintainTechParameters();playerMaintenance();controlHouseFlagMaintenance();
+  if((snap.techOpen||techPending||techDataPending())&&!(sh->flags&UnsafeTech))restoreTech();
+  if(techDataRestoring&&techImplementation!=3)restoreTechData();
+ }()));
  const bool sharedWorldWanted=worldFrameServer.wanted(sh->owner,GetTickCount());
- const auto worldSample=worldlife::capture(readLiveWorld);const auto worldChange=hookWorld.observe(worldSample);
+ const auto worldSample=FEATURE_MEASURE(LifecycleProbe,worldlife::capture(readLiveWorld));const auto worldChange=hookWorld.observe(worldSample);
  if(worldChange==worldlife::Change::Same&&sharedWorldWanted&&worldFrameReady&&worldSample.valid()&&worldSample.scenario==worldFrame.key.scenario&&worldSample.cells==worldFrame.key.cells&&uint32_t(worldSample.count)==worldFrame.key.cellCount&&worldSample.session==worldFrame.key.session){uint32_t currentHouse=0;if(readLiveWorld(0xA83D4C,&currentHouse,4)&&currentHouse==worldFrame.key.house){auto observed=worldFrame.key;observed.frame=worldSample.frame;worldFrameServer.observe(observed,observed.frame==worldFrame.key.frame||(worldFrameBoundaryOnly&&worldFrameServer.demandMask()==uint32_t(worldframe::Base|worldframe::HostDisplayOnly)));}}
  if(worldCleanupPending){reset();worldCleanupPending=!featureRestorationComplete();if(worldCleanupPending){snap.commandStatus=activation::CleanupPending;publishSnapshot(now);return;}}
  if(worldChange==worldlife::Change::Unknown){snap.status=hookWorld.bound?1:0;snap.bridgeStatus=1;deferObservation(now,activation::WorldUnknown);return;}
@@ -2596,7 +2600,12 @@ static void tick(){
  const auto mailboxes=mailPending?capturepolicy::mailboxSerials(*sh):capturepolicy::MailboxSerials{};
  const bool mailDue=mailPending&&capturepolicy::mailboxDue(worldSample.frame,lastMailboxFrame,elapsed,mailboxes,lastMailboxes);
  const DWORD cadence=mailPending?std::max<DWORD>(period,4):period;
- if(worldChange==worldlife::Change::Same&&!inputEdgeWork&&!mailDue&&!frameDue&&!refreshDue&&!fastDue&&!indexRetryDue&&!childCursorPending()&&elapsed<cadence)return;
+ const bool skipTick=worldChange==worldlife::Change::Same&&!inputEdgeWork&&!mailDue&&!frameDue&&!refreshDue&&!fastDue&&!indexRetryDue&&!childCursorPending()&&elapsed<cadence;
+ if(runtimeDiag.enabled){
+  LARGE_INTEGER admitted{};QueryPerformanceCounter(&admitted);
+  runtimeDiag.elapsed(skipTick?featurediag::TickGateSkip:featurediag::TickGateAdmit,micros(start,admitted,frequency));
+ }
+ if(skipTick)return;
  lastMailboxes=mailboxes;lastMailboxFrame=worldSample.frame;last=now;fastSampleAt=preciseNow;
  indexedWorkDeferred=false;
  // Include admission and maintenance in game-thread timing.
