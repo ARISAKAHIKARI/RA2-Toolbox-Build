@@ -274,6 +274,9 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    if(writer.viewportHidden(boundary)){gapSince=0;blocked(DisplayStage::Hidden);wait=100;continue;}
    if(!capture)capture=std::make_unique<DisplayCapture>();
    if(!sampledWorld.sameWorld(boundary)){
+    // Pending artwork holds native addresses from its original world.
+    // Retire it before any new capture, even if that capture fails.
+    if constexpr(!TacticalOnly){artBank.close();artPending.reset();}
     sampledWorld=boundary;sampler.reset();reads.clear();lastPrepared.reset();published=false;health={};health.match=boundary.match;gapSince=now;
    }
    if(TacticalOnly&&(profile&HostVisualBase)&&!(options.features&Options::ViewportReady)){blocked(DisplayStage::ViewportPending);wait=16;continue;}
@@ -357,8 +360,13 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     if(published)gapSince=finishedAt;
     if constexpr(!TacticalOnly){
      if(published&&frame&&(profile&(Visual|Resources))&&current()&&artBank.bind(frame->key)){
-      if(!artBank.validate(readLocal,GetTickCount())&&artBank.rotate())artPending.reset();
-      artPending.collect(frame->key,capture->artworkRoots());
+      if(!artBank.validate(readLocal,GetTickCount())){
+       artPending.reset();
+       // A known-invalid generation must not accept more entries, even
+       // when allocation of its replacement fails.
+       if(!artBank.rotate())artBank.close();
+      }
+      if(artBank.revision())artPending.collect(frame->key,capture->artworkRoots());
      }
     }
     using CaptureStatus=DisplayCapture::Status;
@@ -380,7 +388,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     gapSince=now;writer.reportDisplayHealth(health);
    }
    if constexpr(!TacticalOnly){
-    if(current()&&(profile&(Visual|Resources))&&artBank.revision()){
+    if(current()&&(profile&(Visual|Resources))&&artBank.revision()&&writer.observes(sampledWorld)){
      artPending.work(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);});
      artBank.progress(artPending);
     }
