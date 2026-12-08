@@ -13,6 +13,7 @@ struct Root {
  Kind kind;uint32_t address,second=0;
  bool operator<(const Root&o)const{return std::tie(kind,address,second)<std::tie(o.kind,o.address,o.second);}
 };
+inline bool iniRootKind(Kind k){return k==IniRoot||k==IniSection||k==IniEntries;}
 inline bool sameRoot(const Root&a,const Root&b){return a.kind==b.kind&&a.address==b.address&&a.second==b.second;}
 // Worker-local exact root membership. Retain buckets across captures; a
 // generation reset invalidates membership, never any resource observation.
@@ -30,6 +31,14 @@ public:
  struct Insertion {bool second;};
  void clear(){size_=0;if(!++generation_){for(auto&e:entries_)e.generation=0;generation_=1;}}
  size_t size()const{return size_;}
+ template<class Predicate>void eraseIf(Predicate remove){
+  if(entries_.empty())return;
+  std::vector<Entry> next(entries_.size());size_t retained=0;
+  for(const auto&e:entries_)if(e.generation==generation_&&!remove(e.root)){
+   size_t i=hash(e.root)&(next.size()-1);while(next[i].generation)i=(i+1)&(next.size()-1);next[i]=e;++retained;
+  }
+  entries_.swap(next);size_=retained;
+ }
  bool count(const Root&r)const{return !entries_.empty()&&entries_[slot(r)].generation==generation_;}
  Insertion insert(const Root&r){
   if(count(r))return {false};
@@ -215,7 +224,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  default:return false;
  }
 }
-enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,Repaired,ValidationRetired,LocalInvalidated};
+enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,Repaired,ValidationRetired,LocalInvalidated,IniDomainInvalidated};
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
  CaptureScratch scratch_;
@@ -239,6 +248,15 @@ class Pending {
  }
 public:
  void reset(){world_={};known_.clear();lastRoots_.clear();for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
+ // INI topology changed: rediscover current root pointers, never retry
+ // obsolete sections/entries. Other queued resources retain their state.
+ void restartIni(const Key&key,const std::vector<Root>&roots){
+  if(!world_.sameWorld(key)){collect(key,roots);return;}
+  known_.eraseIf([](const Root&r){return iniRootKind(r.kind);});
+  for(auto&q:queues_)q.erase(std::remove_if(q.begin(),q.end(),[](const Job&job){return iniRootKind(job.root.kind);}),q.end());
+  for(Kind k:{IniRoot,IniSection,IniEntries}){discoveredByKind_[unsigned(k)]=readyByKind_[unsigned(k)]=failedByKind_[unsigned(k)]=0;}
+  lastRoots_.clear();collect(key,roots);
+ }
  // An admitted independent root lost its payload. Retry just that root,
  // without throwing away the discovery set or unrelated queued work.
  void retryRoot(Root r){
