@@ -175,8 +175,21 @@ class Writer:public Mapping {
  struct VerifyPage {uint32_t address=0;bool valid=false;std::array<uint8_t,4096> bytes;};
  using VerifyPages=std::array<VerifyPage,32>;
  std::unique_ptr<VerifyPages> validationPages_;
+ // Only independently captured, self-contained SHP files are eligible for
+ // local replacement. Shared/structural capture ownership revokes eligibility.
+ Root activeRoot_{KindCount,0,0};
+ std::map<uint32_t,Root> leafOwners_; // immutable data offset -> capture root
+ static bool sameRoot(const Root&a,const Root&b){return !(a<b)&&!(b<a);}
+ struct Replacement {
+  Entry expected{};std::vector<uint8_t>& bytes;
+  template<class Read>bool capture(Read read,uint32_t p,size_t n){
+   if(p!=expected.address||n!=expected.bytes)return false;
+   bytes.resize(n);return read(p,bytes.data(),n);
+  }
+ };
+ std::vector<uint8_t> replacement_;
 
- bool createGeneration(){
+ bool createGeneration(const Entry*repair=nullptr){
   const uint32_t prior=advertised();
   for(uint32_t step=1;step<=8;++step){
    const uint32_t next=prior+step;if(!next)continue;
@@ -186,9 +199,24 @@ class Writer:public Mapping {
    auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)+Capacity));
    if(!head){CloseHandle(handle);return false;}
    head->world=key_;head->revision=next;head->used=0;head->count=0;
+   if(repair){
+    // Rare copy-on-write publication, not a live recapture or reindex of
+    // the library. Keep offsets unchanged and the old mapping immutable.
+    head->used=head_->used;head->count=LONG(seen_);
+    std::memcpy(head->entries,head_->entries,size_t(seen_)*sizeof(Entry));
+    auto*target=reinterpret_cast<uint8_t*>(head)+sizeof(Header);
+    std::memcpy(target,data(),head->used);
+    std::memcpy(target+repair->offset,replacement_.data(),repair->bytes);
+   }
    MemoryBarrier();head->magic=Magic;MemoryBarrier();
-   closeData();head_=head;handle_=handle;revision_=next;
-   validationIndex_=validationOffset_=0;
+   if(repair){
+    UnmapViewOfFile(head_);CloseHandle(handle_);
+    ++validationIndex_;validationOffset_=0;
+   }else{
+    closeData();leafOwners_.clear();activeRoot_={KindCount,0,0};
+    validationIndex_=validationOffset_=0;
+   }
+   head_=head;handle_=handle;revision_=next;
    InterlockedExchange(&directory_->revision,LONG(next));return true;
   }return false;
  }
@@ -206,22 +234,47 @@ public:
   return createGeneration();
  }
  bool rotate(){return directory_&&createGeneration();}
+ void setCaptureRoot(Root r){activeRoot_=r;}
+ template<class Read>bool repairLeaf(Read read){
+  if(!head_||!directory_||validationIndex_>=seen_)return false;
+  const auto e=head_->entries[validationIndex_];
+  const auto owner=leafOwners_.find(e.offset);
+  if(owner==leafOwners_.end()||owner->second.kind!=Shape||owner->second.address!=e.address)return false;
+  const auto selected=index_.find(e.address);
+  if(selected==index_.end()||selected->second.offset!=e.offset||selected->second.bytes!=e.bytes)return false;
+  // Overlapping independently addressable extents must not be left stale.
+  if(selected!=index_.begin()&&end(std::prev(selected)->second)>e.address)return false;
+  const auto after=std::next(selected);
+  if(after!=index_.end()&&uint64_t(after->first)<end(e))return false;
+  Replacement candidate{e,replacement_};
+  if(!captureShape(read,candidate,e.address))return false;
+  if(!std::memcmp(replacement_.data(),data()+e.offset,e.bytes)){
+   ++validationIndex_;validationOffset_=0;return true;
+  }
+  return createGeneration(&e);
+ }
  template<class Read>bool capture(Read read,uint32_t p,size_t n){
   if(!head_||!range(p,n)||n>MaxArt)return false;
-  if(covering(p,n))return true;
+  if(const auto*existing=covering(p,n)){
+   const auto owner=leafOwners_.find(existing->offset);
+   if(owner!=leafOwners_.end()&&!sameRoot(owner->second,activeRoot_))leafOwners_.erase(owner);
+   return true;
+  }
   if(seen_>=MaxEntries||head_->used>Capacity||n>Capacity-head_->used)return false;
   const uint32_t offset=head_->used;
   if(!read(p,data()+offset,n))return false;
   const Entry e{p,uint32_t(n),offset};
   head_->entries[seen_]=e;head_->used+=uint32_t(n);MemoryBarrier();
   InterlockedExchange(&head_->count,LONG(seen_+1));
-  insertCoverage(e);++seen_;
+  insertCoverage(e);
+  if(activeRoot_.kind==Shape&&activeRoot_.address==p)leafOwners_.emplace(offset,activeRoot_);
+  ++seen_;
   return true;
  }
  // Exact round-robin verification catches in-place reloads. Each chunk
  // is bounded, but there is no byte/call quota or polling interval. Resume
  // the cursor next pass and never scan the same entry twice in one pass.
- // A mismatch retires the entire generation; it is never patched in place.
+ // A mismatch requests repair or retirement; it is never patched in place.
  template<class Read,class Continue>bool validateUntil(Read read,Continue more){
   if(!head_||!seen_)return true;
   std::array<uint8_t,64*1024> bytes;
