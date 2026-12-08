@@ -19,7 +19,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
  std::atomic<uint32_t> owner_{0},epoch_{1};
  std::atomic<bool> stopping_{false};
  HANDLE thread_=nullptr,event_=nullptr;HMODULE module_=nullptr;
- uint32_t launchAt_=0;bool launchTried_=false;
+ uint32_t launchAt_=0,threadProbeAt_=0;bool launchTried_=false;
  static bool readLocal(uint32_t address,void*out,size_t bytes){
   if(!out||!range(address,bytes))return false;
   SIZE_T received=0;
@@ -396,7 +396,8 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      const uint32_t bytesPeriod=uint32_t((uint64_t(health.readBytes)*1000+402653183)/402653184);
      period=std::max(period,std::clamp(std::max(bytesPeriod,(sceneWork*5+2)/3),16u,66u));
     }
-    if(current()&&(profile&(Visual|Resources))&&artBank.revision()&&writer.observes(sampledWorld)){
+    if(current()&&(profile&(Visual|Resources))&&artBank.revision()&&writer.observes(sampledWorld)&&
+       (artPending.pending()||artBank.validationDue(GetTickCount()))){
      // Keep a small sleep margin. Allow a minimal progress slice if Scene
      // consumes the full interval, so first-load jobs cannot starve forever.
      const uint64_t periodUs=uint64_t(period)*1000;
@@ -451,7 +452,14 @@ public:
  DisplayWorker()=default;DisplayWorker(const DisplayWorker&)=delete;DisplayWorker&operator=(const DisplayWorker&)=delete;
  ~DisplayWorker(){if(thread_)CloseHandle(thread_);if(event_)CloseHandle(event_);}
  void request(uint32_t owner){
-  if(!owner||!launch())return;
+  if(!owner)return;
+  const uint32_t now=GetTickCount();
+  // A stable subscription need not poll three kernel thread handles on
+  // every native callback. Recheck liveness periodically; owner changes,
+  // invalidation and stop retain their immediate lifecycle path.
+  if(thread_&&owner_.load(std::memory_order_acquire)==owner&&!stopping_.load(std::memory_order_acquire)&&uint32_t(now-threadProbeAt_)<250)return;
+  threadProbeAt_=now;
+  if(!launch())return;
   if(owner_.exchange(owner,std::memory_order_acq_rel)!=owner)SetEvent(event_);
  }
  void invalidate(){
