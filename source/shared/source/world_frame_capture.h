@@ -109,7 +109,7 @@ struct CaptureScratch {
  std::unordered_map<uint32_t,TileDependencies> displayTiles;
  CaptureSet sceneConverters,sceneSchemes,artReferences,artTypes,buildingArtTypes,voxelSites;
  std::vector<artwork::Root> artworkRoots;
- std::set<artwork::Root> uniqueArtworkRoots;
+ artwork::RootSet uniqueArtworkRoots;
  std::vector<uint32_t> displayTileTypes,displayOverlayTypes,displaySmudgeTypes;
  struct CellMaterials {uint32_t tile=0,overlay=0,smudge=0,rubble=0,effect=0;uint8_t subtile=0;};
  std::vector<CellMaterials> displayMaterials;
