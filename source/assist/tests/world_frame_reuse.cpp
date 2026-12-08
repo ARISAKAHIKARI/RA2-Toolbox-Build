@@ -244,6 +244,32 @@ void artworkStructuredLeafRepair(){
  CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.repairLeaf(read));
  std::puts("{\"case\":\"tmp_vxl_hva_leaf_repair_and_structural_rejection\",\"passed\":true}");
 }
+void artworkIniValueRepair(){
+ using namespace worldframe;using namespace worldframe::artwork;
+ currentPid=GamePid;auto k=key(100);k.generationLow=889;k.connectionLow=10;
+ constexpr uint32_t table=0x31000000,entry=0x32000000,name=0x33000000,value=0x34000000;
+ std::map<uint32_t,std::vector<uint8_t>> blocks;
+ blocks[table].resize(8);blocks[entry].resize(20);blocks[name]={'K',0};blocks[value]={'1',0};
+ const auto put=[&](uint32_t p,unsigned off,uint32_t v){std::memcpy(blocks[p].data()+off,&v,4);};
+ put(table,4,entry);put(entry,12,name);put(entry,16,value);
+ auto read=[&](uint32_t at,void*out,size_t n){
+  auto it=blocks.upper_bound(at);if(it==blocks.begin())return false;--it;
+  if(uint64_t(at)+n>uint64_t(it->first)+it->second.size())return false;
+  std::memcpy(out,it->second.data()+at-it->first,n);return true;
+ };
+ Writer writer;CHECK(writer.bind(k));CHECK(writer.capture(read,table,8));
+ const Root root{IniEntries,table,1};writer.setCaptureRoot(root);CHECK(metadata(read,writer,root,[](Root){}));writer.setCaptureRoot({KindCount,0,0});
+ currentPid=HostPid;Reader old;CHECK(old.pin(k));const auto inventory=old.inventoryRevision();
+ currentPid=GamePid;blocks[value]={'2','3',0};
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));CHECK(writer.entries()==4);
+ currentPid=HostPid;Reader next;CHECK(next.pin(k));CHECK(next.inventoryRevision()!=inventory);
+ std::string text;CHECK(next.stringPinned(k,value,128,text)&&text=="23");CHECK(old.stringPinned(k,value,128,text)&&text=="1");
+ currentPid=GamePid;CHECK(writer.validateUntil(read,[]{return true;}));
+ // Parent pointer replacement must not be accepted as a mere value change.
+ put(entry,16,value+1);blocks[value][0]='4';
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.repairLeaf(read));
+ std::puts("{\"case\":\"ini_value_local_repair_and_metadata_invalidation\",\"passed\":true}");
+}
 void artworkRootReuse(){
  using namespace worldframe::artwork;
  RootSet roots;
@@ -270,6 +296,6 @@ void concurrentReturns(){
  std::puts("{\"case\":\"concurrent_acquire_last_release\",\"publications\":1200,\"passed\":true}");
 }
 }
-int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
+int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
  std::printf("{\"case\":\"seqlock_interleavings\",\"passed\":true,\"checks\":%zu}\n",fixture::checks);
 }
