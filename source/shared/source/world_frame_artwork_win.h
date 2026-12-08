@@ -90,7 +90,23 @@ public:
 };
 class Reader:public Mapping {
  Key tried_{};uint32_t retryAt_=0;
+ // Direct-mapped negative coverage cache. Only exact requests in the same
+ // published content revision/count are reusable; collisions are misses.
+ // A new extent or world immediately makes old negative evidence unusable.
+ struct Missing {uint64_t stamp=0;uint32_t address=0,bytes=0;bool string=false;};
+ std::array<Missing,4096> missing_{};
+ Missing& missSlot(uint32_t p,size_t n,bool string){
+  const uint32_t h=(p*2654435761u)^(uint32_t(n)*2246822519u)^(string?3266489917u:0u);
+  return missing_[(h^(h>>16))&(missing_.size()-1)];
+ }
+ bool missing(uint32_t p,size_t n,bool string,uint64_t stamp){
+  const auto&e=missSlot(p,n,string);return stamp&&e.stamp==stamp&&e.address==p&&e.bytes==n&&e.string==string;
+ }
+ void rememberMissing(uint32_t p,size_t n,bool string,uint64_t stamp){
+  if(stamp&&stamp==contentStamp())missSlot(p,n,string)={stamp,p,uint32_t(n),string};
+ }
 public:
+ void close(){Mapping::close();missing_={};}
  // Pin once at a scope boundary. readPinned never changes generations.
  bool pin(const Key&key){
   if(!key.pid||!key.match)return false;
@@ -109,11 +125,14 @@ public:
  uint64_t contentStamp()const{if(!head_)return 0;const auto count=uint32_t(head_->count);MemoryBarrier();return (uint64_t(revision_)<<32)|count;}
  bool coversPinned(const Key&key,uint32_t p,size_t n){
   if(!head_||!key_.sameWorld(key)||!range(p,n))return false;
-  if(covering(p,n))return true;sync();return covering(p,n)!=nullptr;
+  const auto stamp=contentStamp();if(missing(p,n,false,stamp))return false;
+  if(covering(p,n))return true;sync();if(covering(p,n))return true;
+  rememberMissing(p,n,false,stamp);return false;
  }
  bool readPinned(const Key&key,uint32_t p,void*out,size_t n){
   if(!head_||!key_.sameWorld(key)||!out||!range(p,n))return false;
-  const auto*e=covering(p,n);if(!e){sync();e=covering(p,n);if(!e)return false;}
+  const auto stamp=contentStamp();if(missing(p,n,false,stamp))return false;
+  const auto*e=covering(p,n);if(!e){sync();e=covering(p,n);if(!e){rememberMissing(p,n,false,stamp);return false;}}
   std::memcpy(out,data()+e->offset+(p-e->address),n);return true;
  }
  // Strings are published through their terminator, not as padded 64-byte
@@ -127,10 +146,12 @@ public:
    const auto*last=static_cast<const char*>(std::memchr(first,0,count));
    if(!last)return false;out.assign(first,size_t(last-first));return true;
   };
+  const auto stamp=contentStamp();if(missing(p,limit,true,stamp))return false;
   if(lookup())return true;
   // A previously published prefix is not proof of a complete string.
   // Check newly appended extents in this generation, without re-pinning.
-  const auto prior=seen_;sync();return seen_!=prior&&lookup();
+  const auto prior=seen_;sync();if(seen_!=prior&&lookup())return true;
+  rememberMissing(p,limit,true,stamp);return false;
  }
  bool read(const Key&key,uint32_t p,void*out,size_t n){return pin(key)&&readPinned(key,p,out,n);}
  template<class Log>void drainReports(const Key&key,Log log){
