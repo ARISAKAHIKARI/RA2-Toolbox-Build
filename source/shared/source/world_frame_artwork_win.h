@@ -255,9 +255,19 @@ class Writer:public Mapping {
  Root activeRoot_{KindCount,0,0};
  std::map<uint32_t,Root> leafOwners_; // immutable data offset -> capture root
  static bool sameRoot(const Root&a,const Root&b){return !(a<b)&&!(b<a);}
+ struct Patch {Entry entry;std::vector<uint8_t> bytes;};
+ std::vector<Patch> siblings_;
+ bool independent(const Entry&e)const{
+  const auto selected=index_.find(e.address);
+  if(selected==index_.end()||selected->second.offset!=e.offset||selected->second.bytes!=e.bytes)return false;
+  if(selected!=index_.begin()&&end(std::prev(selected)->second)>e.address)return false;
+  const auto after=std::next(selected);
+  return after==index_.end()||uint64_t(after->first)>=end(e);
+ }
  struct Replacement {
   Writer& owner;Entry expected{};std::vector<uint8_t>& bytes;
   bool found=false,resizeAllowed=false;
+  Root root{KindCount,0,0};
   template<class Read>bool capture(Read read,uint32_t p,size_t n){
    if(!range(p,n)||n>MaxArt)return false;
    const auto*e=owner.covering(p,n);if(!e)return false;
@@ -270,7 +280,22 @@ class Writer:public Mapping {
    return true;
   }
   template<class Read>bool captureLeaf(Read read,uint32_t p,size_t n){
-   if(p!=expected.address)return capture(read,p,n);
+   if(p!=expected.address){
+    const auto*e=owner.covering(p,n);
+    if(!e||e->address!=p||e->bytes!=n||!owner.independent(*e))return capture(read,p,n);
+    const auto it=owner.leafOwners_.find(e->offset);
+    if(it==owner.leafOwners_.end()||!Writer::sameRoot(it->second,root))return capture(read,p,n);
+    // Only payloads with the same verified root can join the transaction.
+    // Repeated references must agree; unrelated/shared leaves stay proofs.
+    for(const auto&patch:owner.siblings_)if(patch.entry.offset==e->offset){
+     std::vector<uint8_t> check(n);return read(p,check.data(),n)&&check==patch.bytes;
+    }
+    Patch patch{*e,{}};patch.bytes.resize(n);
+    if(!read(p,patch.bytes.data(),n))return false;
+    const auto*prior=owner.entryData(*e);if(!prior)return false;
+    if(std::memcmp(prior,patch.bytes.data(),n))owner.siblings_.push_back(std::move(patch));
+    return true;
+   }
    if(found||(!resizeAllowed&&n!=expected.bytes)||!range(p,n)||n>MaxArt)return false;
    bytes.resize(n);found=read(p,bytes.data(),n);return found;
   }
@@ -289,7 +314,8 @@ class Writer:public Mapping {
    head->world=key_;head->revision=next;head->used=0;head->count=0;head->inventory=repair&&!metadataChanged?head_->inventory:next;head->layout=repair?head_->layout:next;
    std::memset(head->shardGeneration,0,sizeof head->shardGeneration);
    std::memset(head->shardUsed,0,sizeof head->shardUsed);
-   ShardView replacementShard;uint32_t repairedShard=0;Entry updated{};
+   std::array<ShardView,ShardCount> replacements;std::array<bool,ShardCount> changed{};
+   uint32_t repairedShard=0;Entry updated{};
    if(repair){
     if(!validExtent(*repair)||replacement_.empty()||replacement_.size()>MaxArt){
      UnmapViewOfFile(head);CloseHandle(handle);return false;
@@ -310,7 +336,7 @@ class Writer:public Mapping {
     }
     if(extra>Capacity-head_->used||
        (head_->shardGeneration[repairedShard]&&!shards_[repairedShard].matches(head_->shardGeneration[repairedShard]))||
-       !replacementShard.create(key_,next,repairedShard)){
+       !replacements[repairedShard].create(key_,next,repairedShard)){
      UnmapViewOfFile(head);CloseHandle(handle);return false;
     }
     updated.offset=repairedShard*ShardCapacity+local;
@@ -320,10 +346,25 @@ class Writer:public Mapping {
     std::memcpy(head->entries,head_->entries,size_t(seen_)*sizeof(Entry));
     std::memcpy(head->shardGeneration,head_->shardGeneration,sizeof head->shardGeneration);
     std::memcpy(head->shardUsed,head_->shardUsed,sizeof head->shardUsed);
-    if(head->shardUsed[repairedShard])std::memcpy(replacementShard.data(),shards_[repairedShard].data(),head->shardUsed[repairedShard]);
-    std::memcpy(replacementShard.data()+local,replacement_.data(),updated.bytes);
+    changed[repairedShard]=true;
+    if(head->shardUsed[repairedShard])std::memcpy(replacements[repairedShard].data(),shards_[repairedShard].data(),head->shardUsed[repairedShard]);
+    std::memcpy(replacements[repairedShard].data()+local,replacement_.data(),updated.bytes);
     head->shardUsed[repairedShard]=std::max(head->shardUsed[repairedShard],local+updated.bytes);
     head->shardGeneration[repairedShard]=next;
+    for(const auto&patch:siblings_){
+     const uint32_t shard=shardOf(patch.entry);
+     if(!validExtent(patch.entry)||patch.bytes.size()!=patch.entry.bytes){
+      UnmapViewOfFile(head);CloseHandle(handle);return false;
+     }
+     if(!changed[shard]){
+      if(!shards_[shard].matches(head_->shardGeneration[shard])||!replacements[shard].create(key_,next,shard)){
+       UnmapViewOfFile(head);CloseHandle(handle);return false;
+      }
+      std::memcpy(replacements[shard].data(),shards_[shard].data(),head_->shardUsed[shard]);
+      changed[shard]=true;head->shardGeneration[shard]=next;
+     }
+     std::memcpy(replacements[shard].data()+shardOffset(patch.entry),patch.bytes.data(),patch.entry.bytes);
+    }
     if(updated.bytes!=repair->bytes||updated.offset!=repair->offset){
      head->layout=next;head->entries[validationIndex_]=updated;
     }
@@ -331,7 +372,7 @@ class Writer:public Mapping {
    MemoryBarrier();head->magic=Magic;MemoryBarrier();
    if(repair){
     UnmapViewOfFile(head_);CloseHandle(handle_);
-    shards_[repairedShard].swap(replacementShard);
+    for(uint32_t i=0;i<ShardCount;++i)if(changed[i])shards_[i].swap(replacements[i]);
     if(updated.bytes!=repair->bytes||updated.offset!=repair->offset){
      const auto root=leafOwners_.find(repair->offset);
      if(root!=leafOwners_.end()){const Root saved=root->second;leafOwners_.erase(root);leafOwners_.emplace(updated.offset,saved);}
@@ -373,7 +414,8 @@ public:
   const auto after=std::next(selected);
   if(after!=index_.end()&&uint64_t(after->first)<end(e))return false;
   const Root root=owner->second;
-  Replacement candidate{*this,e,replacement_,false,root.kind==Shape||root.kind==IniEntries};bool complete=false;
+  siblings_.clear();
+  Replacement candidate{*this,e,replacement_,false,root.kind==Shape||root.kind==IniEntries,root};bool complete=false;
   switch(root.kind){
    case Shape:complete=captureShape(read,candidate,root.address);break;
    case Tile:complete=captureTile(read,candidate,root.address,root.second);break;
@@ -394,11 +436,11 @@ public:
    for(uint32_t i=0;i<seen_;++i)if(i!=validationIndex_){const auto&other=head_->entries[i];if(other.address<right&&end(other)>e.address)return false;}
   }
   const auto*prior=entryData(e);if(!prior)return false;
-  if(replacement_.size()==e.bytes&&!std::memcmp(replacement_.data(),prior,e.bytes)){
+  if(siblings_.empty()&&replacement_.size()==e.bytes&&!std::memcmp(replacement_.data(),prior,e.bytes)){
    ++validationIndex_;validationOffset_=0;return true;
   }
   if(!createGeneration(&e,root.kind==IniEntries))return false;
-  report({root,Result::Repaired,1,e.address,e.bytes});return true;
+  report({root,Result::Repaired,uint32_t(1+siblings_.size()),e.address,e.bytes});siblings_.clear();return true;
  }
  void reportValidationRetirement(){
   if(!head_||validationIndex_>=seen_)return;
