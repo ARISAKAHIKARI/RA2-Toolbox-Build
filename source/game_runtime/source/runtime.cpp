@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include "../../shared/source/runtime_protocol.h"
+#include "../../shared/source/game_core_isolation_win.h"
 #include "../../shared/source/runtime_fault.h"
 #include "../../shared/source/game_entry_client.h"
 #include "../../shared/source/runtime_fp_scope.h"
@@ -21,6 +22,7 @@ extern "C" __declspec(dllexport) const uint32_t GameRuntimeInfo[2]={runtime::Ver
 static runtime::Control* control;
 static HANDLE mapping,controller;
 static DWORD controllerID;static HWND frameWakeWindow;
+static coreisolation::RuntimeLease coreLease;
 extern "C" void RuntimeFrameReady(){
  auto*c=control;if(!c||!frameWakeWindow||!(c->enabled&runtime::Tactical)||DWORD(GetTickCount()-c->heartbeat)>500)return;
  InterlockedOr(&c->ready,runtime::Tactical);
@@ -120,7 +122,7 @@ static void CALLBACK watchdogProc(HWND,UINT,UINT_PTR,DWORD){
  // new user work. Cleanup belongs to this invocation only after its CAS wins.
  runtimeunwind::run([&]{
   if(!InterlockedCompareExchange(&dispatching,1,0)){
-   dispatchOwned=true;cleanup();
+   dispatchOwned=true;coreLease.maintain(controllerID,controller);cleanup();
    frameobserver::maintain(controller&&WaitForSingleObject(controller,0)==WAIT_TIMEOUT?controllerID:0);
   }
  },[&]{if(dispatchOwned)InterlockedExchange(&dispatching,0);fp.restore();});
@@ -165,7 +167,7 @@ static bool connect(DWORD owner,WakeTrace& trace){
  HANDLE p=OpenProcess(SYNCHRONIZE,FALSE,owner);
  if(!p||WaitForSingleObject(p,0)!=WAIT_TIMEOUT){trace.report(p?runtime::OwnerNotAlive:runtime::OwnerOpenFailed,p?0:GetLastError());if(p)CloseHandle(p);UnmapViewOfFile(c);CloseHandle(m);return false;}
  if(!ensureWatchdog(&failure)){trace.report(failure,GetLastError());CloseHandle(p);UnmapViewOfFile(c);CloseHandle(m);return false;}
- mapping=m;control=c;controller=p;controllerID=owner;ensureExceptionObserver();trace.report(runtime::Connected);return true;
+ mapping=m;control=c;controller=p;controllerID=owner;coreLease.maintain(controllerID,controller,true);ensureExceptionObserver();trace.report(runtime::Connected);return true;
 }
 // Classify input before entering FP isolation or the shared Runtime gate.
 // The 100 ms watchdog maintains inactive clients and frame-observer ownership
