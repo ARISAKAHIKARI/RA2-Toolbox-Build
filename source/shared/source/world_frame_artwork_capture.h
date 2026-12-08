@@ -52,14 +52,14 @@ template<class Bank,class Read>bool captureLeaf(Bank&bank,Read read,uint32_t p,s
 template<class Bank,class Read>bool captureLeaf(Bank&bank,Read read,uint32_t p,size_t n){return captureLeaf(bank,read,p,n,0);}
 // Capture only the actual resource's validated byte extent. In particular,
 // never copy arbitrary neighboring heap pages into the long-lived bank.
-template<class Read,class Bank>bool captureName(Read read,Bank&bank,uint32_t p,size_t limit=128,unsigned width=1){
+template<class Read,class Bank>bool captureName(Read read,Bank&bank,uint32_t p,size_t limit=128,unsigned width=1,bool leaf=false){
  if(!limit||limit>8192||(width!=1&&width!=2)||!range(p,width))return false;
  // Read bounded blocks, but publish exactly through the terminator.
  for(size_t off=0;off<limit;){
   uint8_t raw[64]{};size_t n=std::min({size_t(64),limit-off,size_t(4096-((p+off)&4095))});
   n-=n%width;if(!n)n=width;
   if(!range(p+uint32_t(off),n)||!read(p+uint32_t(off),raw,n)){n=width;if(!read(p+uint32_t(off),raw,n))return false;}
-  for(size_t i=0;i<n;i+=width)if(!raw[i]&&(width==1||!raw[i+1]))return bank.capture(read,p,off+i+width);
+  for(size_t i=0;i<n;i+=width)if(!raw[i]&&(width==1||!raw[i+1]))return leaf?captureLeaf(bank,read,p,off+i+width):bank.capture(read,p,off+i+width);
   off+=n;
  }
  return false;
@@ -201,7 +201,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
    // Capture the complete key/value dependency in this bounded batch.
    // Retry only the batch; immutable extents already in the bank are reused.
    const bool keyReady=captureName(read,bank,kv[0],128);
-   const bool valueReady=captureName(read,bank,kv[1],4096);
+   const bool valueReady=captureName(read,bank,kv[1],4096,1,true);
    ok=keyReady&&valueReady&&ok;
   }
   return ok;
