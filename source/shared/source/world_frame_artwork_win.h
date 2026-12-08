@@ -13,10 +13,10 @@ namespace worldframe { namespace artwork {
 // mapped payload shards. Runtime is the only writer; replacement publishes
 // a new metadata generation and only the changed shard. Pinned readers keep
 // their own handles to previous immutable payloads.
-constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525437;
+constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525438;
 constexpr uint32_t ShardCapacity=uint32_t(MaxArt),ShardCount=16;
 static_assert(ShardCapacity>=MaxArt&&uint64_t(ShardCapacity)*ShardCount<=0xffffffffu,"artwork shard offset encoding");
-struct Entry {uint32_t address,bytes,offset,domain=0;};
+struct Entry {uint32_t address,bytes,offset,domain=0;uint32_t contentRevision=0,contentId=0;};
 struct ReportEvent {Report report;uint32_t revision;};
 struct Progress {
  uint32_t revision=0,pending=0,entries=0,bytes=0;
@@ -31,7 +31,7 @@ struct Header {
 };
 inline std::wstring mappingName(const Key&k){
  wchar_t name[256];
- swprintf(name,256,L"Local\\RA2Toolbox.Art7.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
+ swprintf(name,256,L"Local\\RA2Toolbox.Art8.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
   k.pid,k.owner,k.match,k.scenario,k.cells,k.house,k.cellCount,uint32_t(k.session),k.generationLow,k.generationHigh,k.connectionLow,k.connectionHigh);
  return name;
 }
@@ -188,6 +188,13 @@ public:
  }
  // A leaf-only repair changes the content revision, not archive/INI inventory.
  uint32_t inventoryRevision()const{return head_?head_->inventory:0;}
+ // Exact extent identity survives relocation/compaction, but changes on
+ // any content replacement or new admission. Never identifies a missing range.
+ uint64_t extentVersion(const Key&key,uint32_t address,size_t bytes){
+  if(!head_||!key_.sameWorld(key)||!range(address,bytes))return 0;
+  sync();const auto*e=covering(address,bytes);
+  return e&&entryData(*e)?(uint64_t(e->contentRevision)<<32)|e->contentId:0;
+ }
  uint64_t contentStamp()const{if(!head_)return 0;const auto count=uint32_t(head_->count);MemoryBarrier();return (uint64_t(revision_)<<32)|count;}
  bool coversPinned(const Key&key,uint32_t p,size_t n){
   if(!head_||!key_.sameWorld(key)||!range(p,n))return false;
@@ -330,7 +337,7 @@ class Writer:public Mapping {
     if(!validExtent(*repair)||replacement_.empty()||replacement_.size()>MaxArt){
      UnmapViewOfFile(head);CloseHandle(handle);return false;
     }
-    updated=*repair;updated.bytes=uint32_t(replacement_.size());
+    updated=*repair;updated.bytes=uint32_t(replacement_.size());updated.contentRevision=next;updated.contentId=validationIndex_+1;
     const uint32_t oldShard=shardOf(*repair),oldLocal=shardOffset(*repair);
     repairedShard=oldShard;uint32_t local=oldLocal;
     // Reuse holes only inside a fresh copy-on-write shard. Appending into
@@ -396,9 +403,12 @@ class Writer:public Mapping {
      }
      std::memcpy(replacements[shard].data()+shardOffset(patch.entry),patch.bytes.data(),patch.entry.bytes);
     }
-    if(updated.bytes!=repair->bytes||updated.offset!=repair->offset){
-     head->layout=next;head->entries[validationIndex_]=updated;
+    head->entries[validationIndex_]=updated;
+    for(const auto&patch:siblings_)for(uint32_t i=0;i<seen_;++i)if(head->entries[i].offset==patch.entry.offset){
+     head->entries[i].contentRevision=next;head->entries[i].contentId=i+1;break;
     }
+    // Reader index entries cache versions as well as address coverage.
+    head->layout=next;
    }
    MemoryBarrier();head->magic=Magic;MemoryBarrier();
    if(repair){
@@ -407,8 +417,11 @@ class Writer:public Mapping {
     if(updated.bytes!=repair->bytes||updated.offset!=repair->offset){
      const auto root=leafOwners_.find(repair->offset);
      if(root!=leafOwners_.end()){const Root saved=root->second;leafOwners_.erase(root);leafOwners_.emplace(updated.offset,saved);}
-     index_.erase(repair->address);insertCoverage(updated);
     }
+    index_.erase(repair->address);insertCoverage(updated);
+    for(const auto&patch:siblings_){const auto it=index_.find(patch.entry.address);if(it!=index_.end()){
+     for(uint32_t i=0;i<seen_;++i)if(head->entries[i].offset==patch.entry.offset){it->second=head->entries[i];break;}
+    }}
     ++validationIndex_;validationOffset_=0;
    }else{
     closeData();leafOwners_.clear();activeRoot_={KindCount,0,0};sharedDomains_=0;
@@ -652,7 +665,7 @@ public:
   if(!shards_[shard].matches(head_->shardGeneration[shard]))return false;
   const uint32_t local=head_->shardUsed[shard],offset=shard*ShardCapacity+local;
   if(!read(p,shards_[shard].data()+local,n))return false;
-  const Entry e{p,uint32_t(n),offset,domain};
+  const Entry e{p,uint32_t(n),offset,domain,revision_,seen_+1};
   observeDomain(e);
   head_->entries[seen_]=e;head_->shardUsed[shard]+=uint32_t(n);head_->used+=uint32_t(n);MemoryBarrier();
   InterlockedExchange(&head_->count,LONG(seen_+1));
