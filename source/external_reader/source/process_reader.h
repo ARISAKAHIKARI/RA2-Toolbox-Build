@@ -319,6 +319,16 @@ public:
  }
  uint32_t publishedResourceRevision()const{return artworkReader_.revision();}
  uint32_t publishedResourceInventory()const{return artworkReader_.inventoryRevision();}
+ // A resource extent identity is usable only when no sealed world page
+ // can override any sub-read of it, and diagnostic fallback is disabled.
+ uint64_t publishedExtentVersion(uint32_t address){
+  if(!publishedResourceProgress())return 0;
+  uint32_t start=0,length=0;
+  const auto version=artworkReader_.extentVersion(worldFrame_->key,address,1,&start,&length);
+  if(!version||start!=address)return 0;
+  for(uint64_t p=start&~4095u;p<uint64_t(start)+length;p+=worldframe::PageSize)if(worldFrame_->find(uint32_t(p)))return 0;
+  return version;
+ }
  uint64_t publishedResourceProgress()const{
   if(!publicationOnly_||!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)||displayaudit::diagnosticEnabled())return 0;
   const auto stamp=artworkReader_.contentStamp();return stamp?stamp:1;
