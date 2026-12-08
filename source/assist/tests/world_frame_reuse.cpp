@@ -310,6 +310,30 @@ void artworkReuseHoles(){
  CHECK(old.readPinned(k,a+63,&value,1)&&value==11);CHECK(old.readPinned(k,b+32,&value,1)&&value==22);
  std::puts("{\"case\":\"artwork_reuses_internal_hole_without_overwriting_old_generation\",\"passed\":true}");
 }
+void artworkCompaction(){
+ using namespace worldframe;using namespace worldframe::artwork;
+ currentPid=GamePid;auto k=key(100);k.generationLow=891;k.connectionLow=10;
+ constexpr uint32_t raw=0x37000000,other=0x38000000;
+ auto read=[&](uint32_t at,void*out,size_t n){
+  if(at>=raw&&uint64_t(at)+n<=uint64_t(raw)+128){std::memset(out,0x61,n);return true;}
+  if(at>=other&&uint64_t(at)+n<=uint64_t(other)+32){std::memset(out,0x72,n);return true;}
+  return false;
+ };
+ Writer writer;CHECK(writer.bind(k));
+ CHECK(writer.capture(read,raw+16,32));CHECK(writer.capture(read,other,32));
+ currentPid=HostPid;Reader old;CHECK(old.pin(k));const auto inventory=old.inventoryRevision();
+ currentPid=GamePid;CHECK(writer.capture(read,raw,128));CHECK(writer.entries()==3&&writer.bytes()==192);
+ CHECK(writer.compact());CHECK(writer.entries()==2&&writer.bytes()==160);
+ CHECK(!writer.compact());
+ currentPid=HostPid;Reader next;CHECK(next.pin(k));CHECK(next.inventoryRevision()==inventory);
+ uint8_t value=0;CHECK(next.readPinned(k,raw,&value,1)&&value==0x61);
+ CHECK(next.readPinned(k,other+31,&value,1)&&value==0x72);
+ CHECK(old.readPinned(k,raw+16,&value,1)&&value==0x61);
+ // Old append-only generations may have observed the larger extent too;
+ // all of their already admitted bytes remain unchanged.
+ CHECK(old.readPinned(k,other+31,&value,1)&&value==0x72);
+ std::puts("{\"case\":\"artwork_compaction_preserves_selectable_extents_and_old_readers\",\"passed\":true}");
+}
 void artworkRootReuse(){
  using namespace worldframe::artwork;
  RootSet roots;
@@ -336,6 +360,6 @@ void concurrentReturns(){
  std::puts("{\"case\":\"concurrent_acquire_last_release\",\"publications\":1200,\"passed\":true}");
 }
 }
-int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkReuseHoles();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
+int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkReuseHoles();reuse::artworkCompaction();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
  std::printf("{\"case\":\"seqlock_interleavings\",\"passed\":true,\"checks\":%zu}\n",fixture::checks);
 }
