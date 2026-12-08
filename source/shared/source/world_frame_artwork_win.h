@@ -226,6 +226,16 @@ public:
   for(auto&page:*validationPages_)page.valid=false;
   while(more()&&validationIndex_<seen_){
    const auto e=head_->entries[validationIndex_];
+   // The append log contains historical extents superseded by larger
+   // coverage. No reader can select an extent removed from the maximal
+   // interval index. Validating its obsolete bytes is both wasted work
+   // and a possible false reason to retire the complete generation.
+   if(!validationOffset_){
+    const auto current=index_.find(e.address);
+    if(current==index_.end()||current->second.offset!=e.offset||current->second.bytes!=e.bytes){
+     ++validationIndex_;continue;
+    }
+   }
    if(validationOffset_>=e.bytes){++validationIndex_;validationOffset_=0;continue;}
    const uint32_t address=e.address+validationOffset_;
    const size_t remaining=e.bytes-validationOffset_;
