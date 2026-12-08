@@ -321,6 +321,12 @@ public:
  uint32_t publishedResourceInventory()const{return artworkReader_.inventoryRevision();}
  // A resource extent identity is usable only when no sealed world page
  // can override any sub-read of it, and diagnostic fallback is disabled.
+ // Match exactly the source precedence of readPublishedResource. A
+ // covered sealed range is not identified by an artwork extent version.
+ uint64_t publishedRangeVersion(uint32_t address,size_t bytes){
+  if(!publishedResourceProgress()||worldFrame_->readable(address,bytes))return 0;
+  return artworkReader_.extentVersion(worldFrame_->key,address,bytes);
+ }
  uint64_t publishedExtentVersion(uint32_t address){
   if(!publishedResourceProgress())return 0;
   uint32_t start=0,length=0;
