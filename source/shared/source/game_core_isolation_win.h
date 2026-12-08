@@ -21,25 +21,28 @@ inline bool supported(){
 // retains both the exact controller process object and the recovery mapping.
 // A dead Host can therefore never leave a pin with no recovery owner.
 class RuntimeLease {
- HANDLE mapping_=nullptr,owner_=nullptr;
+ HANDLE mapping_=nullptr,owner_=nullptr,thread_=nullptr;
  Wire* wire_=nullptr;
  DWORD_PTR original_=0,applied_=0;
  DWORD tid_=0,lastProbe_=0;
  void close(){
-  if(wire_)UnmapViewOfFile(wire_);if(mapping_)CloseHandle(mapping_);if(owner_)CloseHandle(owner_);
-  mapping_=owner_=nullptr;wire_=nullptr;original_=applied_=0;tid_=0;
+  if(wire_)UnmapViewOfFile(wire_);if(mapping_)CloseHandle(mapping_);if(owner_)CloseHandle(owner_);if(thread_)CloseHandle(thread_);
+  mapping_=owner_=thread_=nullptr;wire_=nullptr;original_=applied_=0;tid_=0;
  }
  bool restore(){
   if(!applied_)return true;
-  if(tid_!=GetCurrentThreadId())return false;
+  if(!thread_)return false;
+  const DWORD alive=WaitForSingleObject(thread_,0);
+  if(alive==WAIT_OBJECT_0){applied_=original_=0;return true;}
+  if(alive!=WAIT_TIMEOUT)return false;
   GROUP_AFFINITY current{};
-  if(!GetThreadGroupAffinity(GetCurrentThread(),&current))return false;
+  if(!GetThreadGroupAffinity(thread_,&current))return false;
   // Another program changed the affinity: do not overwrite its decision.
   if(current.Group==0&&current.Mask==applied_){
    DWORD_PTR process=0,system=0;
    if(!GetProcessAffinityMask(GetCurrentProcess(),&process,&system))return false;
    const DWORD_PTR eligible=original_&process;
-   if(!eligible||!SetThreadAffinityMask(GetCurrentThread(),eligible))return false;
+   if(!eligible||!SetThreadAffinityMask(thread_,eligible))return false;
   }
   applied_=original_=0;return true;
  }
@@ -49,7 +52,7 @@ public:
  void maintain(DWORD controllerId,HANDLE controller,bool force=false){
   if(wire_){
    const LONG state=InterlockedCompareExchange(&wire_->ready,0,0);
-   if(state==Applied&&WaitForSingleObject(owner_,0)==WAIT_TIMEOUT)return;
+   if(state==Applied&&tid_==GetCurrentThreadId()&&WaitForSingleObject(owner_,0)==WAIT_TIMEOUT)return;
    if(!restore())return; // retain recovery ownership and retry next watchdog
    InterlockedCompareExchange(&wire_->ready,Released,Applied);
    close();
@@ -73,7 +76,11 @@ public:
      !(mask&process&current.Mask)||WaitForSingleObject(owner_,0)!=WAIT_TIMEOUT){
    InterlockedCompareExchange(&wire_->ready,Rejected,Requested);close();return;
   }
-  tid_=tid;original_=SetThreadAffinityMask(GetCurrentThread(),mask);
+  // Retain a real thread object, not just its recyclable numeric ID.
+  if(!DuplicateHandle(GetCurrentProcess(),GetCurrentThread(),GetCurrentProcess(),&thread_,0,FALSE,DUPLICATE_SAME_ACCESS)){
+   InterlockedCompareExchange(&wire_->ready,Rejected,Requested);close();return;
+  }
+  tid_=tid;original_=SetThreadAffinityMask(thread_,mask);
   if(!original_){InterlockedCompareExchange(&wire_->ready,Rejected,Requested);close();return;}
   applied_=mask;
   // Cancellation racing the pin is repaired immediately, or on the next
