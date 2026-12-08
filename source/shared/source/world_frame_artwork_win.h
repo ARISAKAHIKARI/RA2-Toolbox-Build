@@ -13,10 +13,11 @@ namespace worldframe { namespace artwork {
 // mapped payload shards. Runtime is the only writer; replacement publishes
 // a new metadata generation and only the changed shard. Pinned readers keep
 // their own handles to previous immutable payloads.
-constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525435;
+constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525436;
 constexpr uint32_t ShardCapacity=uint32_t(MaxArt),ShardCount=16;
 static_assert(ShardCapacity>=MaxArt&&uint64_t(ShardCapacity)*ShardCount<=0xffffffffu,"artwork shard offset encoding");
-struct Entry {uint32_t address,bytes,offset;};
+struct Entry {uint32_t address,bytes,offset,domain=0;};
+constexpr uint32_t IniDomain=1;
 struct ReportEvent {Report report;uint32_t revision;};
 struct Progress {
  uint32_t revision=0,pending=0,entries=0,bytes=0;
@@ -31,7 +32,7 @@ struct Header {
 };
 inline std::wstring mappingName(const Key&k){
  wchar_t name[256];
- swprintf(name,256,L"Local\\RA2Toolbox.Art5.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
+ swprintf(name,256,L"Local\\RA2Toolbox.Art6.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
   k.pid,k.owner,k.match,k.scenario,k.cells,k.house,k.cellCount,uint32_t(k.session),k.generationLow,k.generationHigh,k.connectionLow,k.connectionHigh);
  return name;
 }
@@ -253,6 +254,15 @@ class Writer:public Mapping {
  // Only explicitly marked independent payloads qualify for local repair.
  // The parent capture must still prove all other dependencies unchanged.
  Root activeRoot_{KindCount,0,0};
+ // Sticky alias evidence prevents a domain withdrawal from breaking a
+ // consumer of a shared or overlapping extent. Reset only on a new bank.
+ bool iniShared_=false;
+ void observeDomain(const Entry&e){
+  if(iniShared_)return;
+  auto it=index_.lower_bound(e.address);
+  if(it!=index_.begin()){const auto&prior=std::prev(it)->second;if(end(prior)>e.address&&prior.domain!=e.domain){iniShared_=true;return;}}
+  for(;it!=index_.end()&&uint64_t(it->first)<end(e);++it)if(it->second.domain!=e.domain){iniShared_=true;return;}
+ }
  std::map<uint32_t,Root> leafOwners_; // immutable data offset -> capture root
  static bool sameRoot(const Root&a,const Root&b){return !(a<b)&&!(b<a);}
  struct Patch {Entry entry;std::vector<uint8_t> bytes;};
@@ -402,7 +412,7 @@ class Writer:public Mapping {
     }
     ++validationIndex_;validationOffset_=0;
    }else{
-    closeData();leafOwners_.clear();activeRoot_={KindCount,0,0};
+    closeData();leafOwners_.clear();activeRoot_={KindCount,0,0};iniShared_=false;
     validationIndex_=validationOffset_=0;completedAudits_=lastAuditAt_=0;auditCooling_=false;compactTriedRevision_=compactTriedCount_=0;
    }
    head_=head;handle_=handle;revision_=next;
@@ -569,6 +579,41 @@ public:
   }
   return false;
  }
+ // Withdraw the complete INI family, including old hidden extents, when
+ // the tree structure changes. Preserve every unrelated shard and byte.
+ // Cross-domain aliases are deliberately rejected, rather than guessed.
+ bool invalidateIni(){
+  if(!head_||!directory_||iniShared_||validationIndex_>=seen_)return false;
+  const Entry failed=head_->entries[validationIndex_];
+  if(failed.domain!=IniDomain)return false;
+  const uint32_t prior=advertised();
+  for(uint32_t step=1;step<=8;++step){
+   const uint32_t next=prior+step;if(!next)continue;
+   HANDLE handle=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,DWORD(sizeof(Header)),dataName(key_,next).c_str());
+   if(!handle)return false;
+   if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(handle);continue;}
+   auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)));
+   if(!head){CloseHandle(handle);return false;}
+   head->world=key_;head->revision=next;head->inventory=next;head->layout=next;
+   head->used=head_->used;
+   std::memcpy(head->shardGeneration,head_->shardGeneration,sizeof head->shardGeneration);
+   std::memcpy(head->shardUsed,head_->shardUsed,sizeof head->shardUsed);
+   uint32_t count=0;
+   for(uint32_t i=0;i<seen_;++i){
+    const auto&e=head_->entries[i];
+    if(e.domain==IniDomain)leafOwners_.erase(e.offset);
+    else head->entries[count++]=e;
+   }
+   head->count=LONG(count);MemoryBarrier();head->magic=Magic;MemoryBarrier();
+   UnmapViewOfFile(head_);CloseHandle(handle_);
+   head_=head;handle_=handle;revision_=next;seen_=count;
+   index_.clear();for(uint32_t i=0;i<seen_;++i)insertCoverage(head_->entries[i]);
+   validationIndex_=validationOffset_=0;auditCooling_=false;
+   InterlockedExchange(&directory_->revision,LONG(next));
+   report({{IniRoot,failed.address,0},Result::IniDomainInvalidated,1,failed.address,failed.bytes});return true;
+  }
+  return false;
+ }
  void reportValidationRetirement(){
   if(!head_||validationIndex_>=seen_)return;
   const auto e=head_->entries[validationIndex_];
@@ -576,7 +621,9 @@ public:
  }
  template<class Read>bool captureImpl(Read read,uint32_t p,size_t n,bool leaf){
   if(!head_||!range(p,n)||n>MaxArt)return false;
+  const uint32_t domain=iniRootKind(activeRoot_.kind)?IniDomain:0;
   if(const auto*existing=covering(p,n)){
+   if(existing->domain!=domain)iniShared_=true;
    const auto owner=leafOwners_.find(existing->offset);
    if(owner!=leafOwners_.end()&&(!leaf||!sameRoot(owner->second,activeRoot_)))leafOwners_.erase(owner);
    return true;
@@ -600,7 +647,8 @@ public:
   if(!shards_[shard].matches(head_->shardGeneration[shard]))return false;
   const uint32_t local=head_->shardUsed[shard],offset=shard*ShardCapacity+local;
   if(!read(p,shards_[shard].data()+local,n))return false;
-  const Entry e{p,uint32_t(n),offset};
+  const Entry e{p,uint32_t(n),offset,domain};
+  observeDomain(e);
   head_->entries[seen_]=e;head_->shardUsed[shard]+=uint32_t(n);head_->used+=uint32_t(n);MemoryBarrier();
   InterlockedExchange(&head_->count,LONG(seen_+1));
   insertCoverage(e);
