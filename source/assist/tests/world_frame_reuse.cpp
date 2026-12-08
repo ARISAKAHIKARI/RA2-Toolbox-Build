@@ -174,6 +174,7 @@ void artworkShardReplacement(){
  auto oldShapeMapping=mappings[shardName(k,oldRevision,1)].lock();
  CHECK(stableMapping&&oldShapeMapping&&stableMapping!=oldShapeMapping);
  currentPid=HostPid;Reader old;CHECK(old.pin(k));uint8_t value=0;
+ const auto inventory=old.inventoryRevision();CHECK(inventory==oldRevision);
  CHECK(old.readPinned(k,shape+32,&value,1)&&value==17);
  currentPid=GamePid;shp[32]=29;
  CHECK(!writer.validateUntil(read,[]{return true;}));
@@ -181,11 +182,11 @@ void artworkShardReplacement(){
  CHECK(writer.entries()==2&&writer.bytes()==ShardCapacity+shp.size());
  CHECK(!mappings[shardName(k,newRevision,0)].lock()); // no unrelated copy
  CHECK(mappings[shardName(k,newRevision,1)].lock()!=oldShapeMapping);
- currentPid=HostPid;Reader next;CHECK(next.pin(k));
+ currentPid=HostPid;Reader next;CHECK(next.pin(k));CHECK(next.inventoryRevision()==inventory);
  CHECK(next.readPinned(k,raw,&value,1)&&value==0x5a);
  CHECK(next.readPinned(k,shape+32,&value,1)&&value==29);
  CHECK(old.readPinned(k,shape+32,&value,1)&&value==17);
- CHECK(old.pin(k)&&old.readPinned(k,shape+32,&value,1)&&value==29);
+ CHECK(old.pin(k)&&old.readPinned(k,shape+32,&value,1)&&value==29);CHECK(old.inventoryRevision()==inventory);
  CHECK(mappings[shardName(k,oldRevision,0)].lock()==stableMapping);
  std::puts("{\"case\":\"artwork_shard_replacement_keeps_unrelated_mapping_and_pinned_old_bytes\",\"passed\":true}");
 }
