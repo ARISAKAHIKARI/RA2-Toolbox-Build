@@ -200,7 +200,20 @@ class Client {
  std::array<DataView,CommandSlots>data_;DataRef copiedData_{};LONG copiedSlot_=-1;
  uint64_t generation_=0;
  // Display imports never displace the immutable command token or mappings.
- struct DisplayCopy {std::mutex importMutex;Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies;DataRef ref{};LONG slot=-1;DisplayImportStats stats{};Key statsWorld{};};
+ // Reuse large fixed-capacity tactical payload storage only after the last
+ // reader has released it. Every publication still gets a fresh owner.
+ class TacticalPool {
+  using Payload=external::presentation::Tactical;
+  std::array<std::atomic<Payload*>,3> idle_{};
+  Payload* take(){for(auto&slot:idle_)if(auto*p=slot.exchange(nullptr,std::memory_order_acquire))return p;return new Payload;}
+  void give(Payload*p)noexcept{for(auto&slot:idle_){Payload*empty=nullptr;if(slot.compare_exchange_strong(empty,p,std::memory_order_release,std::memory_order_relaxed))return;}delete p;}
+  struct Return {std::shared_ptr<TacticalPool> pool;void operator()(Payload*p)noexcept{auto owner=std::move(pool);owner->give(p);}};
+ public:
+  TacticalPool(){for(auto&slot:idle_)slot.store(nullptr,std::memory_order_relaxed);}
+  ~TacticalPool(){for(auto&slot:idle_)delete slot.exchange(nullptr,std::memory_order_acquire);}
+  static std::shared_ptr<Payload> acquire(std::shared_ptr<TacticalPool>pool){auto*p=pool->take();return std::shared_ptr<Payload>(p,Return{std::move(pool)});}
+ };
+ struct DisplayCopy {std::mutex importMutex;Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies;std::shared_ptr<TacticalPool> tacticalCopies;DataRef ref{};LONG slot=-1;DisplayImportStats stats{};Key statsWorld{};};
  DisplayCopy displayCopy_,tacticalCopy_;
  struct Lease {
   std::array<uint32_t,7>ticks{};uint32_t used=0;
@@ -304,7 +317,7 @@ class Client {
   wantedDirty_=!wanted_.empty();havePublished_=havePruned_=false;expiryAfter_=0;demandDirty_=true;demandAfter_=0;return true;
  }
  void clearCopy(){latest_.reset();if(copies_)copies_->clear();copies_.reset();copiedSerial_=0;copiedSlot_=-1;copiedData_={};for(auto&view:data_)view.close();}
- static void clearDisplayCopy(DisplayCopy&copy){copy.latest.reset();if(copy.copies)copy.copies->clear();copy.copies.reset();copy.slot=-1;copy.ref={};for(auto&view:copy.data)view.close();}
+ static void clearDisplayCopy(DisplayCopy&copy){copy.latest.reset();if(copy.copies)copy.copies->clear();copy.copies.reset();copy.tacticalCopies.reset();copy.slot=-1;copy.ref={};for(auto&view:copy.data)view.close();}
  void clearDisplayCopy(){clearDisplayCopy(displayCopy_);clearDisplayCopy(tacticalCopy_);}
  void close(){clearCopy();clearDisplayCopy();notification_.reset();if(channel_)UnmapViewOfFile(channel_);channel_=nullptr;if(mapping_)CloseHandle(mapping_);mapping_=nullptr;}
  bool acceptsObserved(const Token&token,uint32_t now)const{
@@ -478,7 +491,8 @@ public:
    auto next=SnapshotPool::acquire(copy.copies);const bool ok=next->import(key,stats,copy.data[active].pages(),count);
    if(const auto*prepared=copy.data[active].tactical()){
     copy.stats.bytes+=sizeof(*prepared);
-    auto local=std::make_shared<external::presentation::Tactical>();
+    if(!copy.tacticalCopies)copy.tacticalCopies=std::make_shared<TacticalPool>();
+    auto local=TacticalPool::acquire(copy.tacticalCopies);
     std::memcpy(local.get(),prepared,sizeof(*local));next->tacticalDisplay=std::move(local);
    }
    const auto importUs=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-importAt).count();
