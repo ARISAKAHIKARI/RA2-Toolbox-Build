@@ -280,6 +280,36 @@ void artworkIniValueRepair(){
  CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.repairLeaf(read));
  std::puts("{\"case\":\"ini_value_local_repair_and_metadata_invalidation\",\"passed\":true}");
 }
+void artworkReuseHoles(){
+ using namespace worldframe;using namespace worldframe::artwork;
+ currentPid=GamePid;auto k=key(100);k.generationLow=890;k.connectionLow=10;
+ constexpr uint32_t a=0x35000000,b=0x36000000;
+ std::map<uint32_t,std::vector<uint8_t>> blocks;
+ const auto shape=[&](uint32_t p,unsigned width,uint8_t pixel){
+  auto&v=blocks[p];v.assign(32+width,0);v[2]=uint8_t(width);v[4]=1;v[6]=1;v[12]=uint8_t(width);v[14]=1;v[28]=32;
+  std::fill(v.begin()+32,v.end(),pixel);
+ };
+ shape(a,32,11);shape(b,1,22);
+ auto read=[&](uint32_t at,void*out,size_t n){
+  auto it=blocks.upper_bound(at);if(it==blocks.begin())return false;--it;
+  if(uint64_t(at)+n>uint64_t(it->first)+it->second.size())return false;
+  std::memcpy(out,it->second.data()+at-it->first,n);return true;
+ };
+ Writer writer;CHECK(writer.bind(k));
+ for(uint32_t p:{a,b}){writer.setCaptureRoot({Shape,p,0});CHECK(captureShape(read,writer,p));}
+ writer.setCaptureRoot({KindCount,0,0});CHECK(writer.bytes()==97);
+ currentPid=HostPid;Reader old;CHECK(old.pin(k));const auto inventory=old.inventoryRevision();
+ currentPid=GamePid;shape(a,1,33);CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
+ CHECK(writer.bytes()==97); // internal hole, not a live append target
+ shape(b,8,44);CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
+ CHECK(writer.bytes()==73); // second leaf moved into the hole, tail reclaimed
+ currentPid=HostPid;Reader next;CHECK(next.pin(k));CHECK(next.inventoryRevision()==inventory);
+ uint8_t value=0;CHECK(next.readPinned(k,a+32,&value,1)&&value==33);
+ CHECK(!next.readPinned(k,a+33,&value,1));
+ CHECK(next.readPinned(k,b+39,&value,1)&&value==44);
+ CHECK(old.readPinned(k,a+63,&value,1)&&value==11);CHECK(old.readPinned(k,b+32,&value,1)&&value==22);
+ std::puts("{\"case\":\"artwork_reuses_internal_hole_without_overwriting_old_generation\",\"passed\":true}");
+}
 void artworkRootReuse(){
  using namespace worldframe::artwork;
  RootSet roots;
@@ -306,6 +336,6 @@ void concurrentReturns(){
  std::puts("{\"case\":\"concurrent_acquire_last_release\",\"publications\":1200,\"passed\":true}");
 }
 }
-int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
+int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkReuseHoles();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
  std::printf("{\"case\":\"seqlock_interleavings\",\"passed\":true,\"checks\":%zu}\n",fixture::checks);
 }
