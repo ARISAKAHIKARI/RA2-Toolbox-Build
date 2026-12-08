@@ -36,9 +36,11 @@ namespace external { namespace cameraassets {
 // observation windows and real-scene minimap without sharing mutable readers.
 template<class Reader>class Context {
  Reader&reader_;uint32_t process_=0,match_=0;
- uint32_t rawRevision_=0;
+ uint32_t rawRevision_=0,inventoryRevision_=0;
  template<class R>static auto rawRevision(R&r,int)->decltype(r.publishedResourceRevision()){return r.publishedResourceRevision();}
  template<class R>static uint32_t rawRevision(R&,long){return 0;}
+ template<class R>static auto inventoryRevision(R&r,int)->decltype(r.publishedResourceInventory()){return r.publishedResourceInventory();}
+ template<class R>static uint32_t inventoryRevision(R&r,long){return rawRevision(r,0);}
  uint64_t presentationRevision_=0;uint32_t presentationTheater_=0;bool presentationRevisionKnown_=false;
  bool lastPaletteLive_=false,terrainPaletteLive_=false,presentation_=false,presentationVplFresh_=false;
  bool colorPrecision_=false,gpuPresentation_=false,voxelRelight_=true,spriteRelight_=true;
@@ -91,7 +93,7 @@ public:
   template<class R>static auto progressOf(R&r,int)->decltype(r.publishedResourceProgress()){return r.publishedResourceProgress();}
   template<class R>static uint64_t progressOf(R&,long){return 0;}
   uint64_t progress()const{return progressOf(*reader,0);}
-  uint64_t generation()const{return generationOf(*reader,0)^(uint64_t(Context::rawRevision(*reader,0))*0xD6E8FEB86659FD93ull);}
+  uint64_t generation()const{return generationOf(*reader,0)^(uint64_t(Context::inventoryRevision(*reader,0))*0xD6E8FEB86659FD93ull);}
  };
  Read read;
  ResourceRead resourceRead;
@@ -121,9 +123,15 @@ public:
  // any live resource lookup; shared bounded installation caches stay shared.
  void retire(){clearWorldCaches();process_=match_=0;files.clear();}
  void identity(uint32_t process,uint32_t match,bool lighting=true){
-  const uint32_t raw=rawRevision(reader_,0);
-  if(process_!=process||match_!=match||rawRevision_!=raw){clearWorldCaches();files.clear();artINI.clear();rulesINI.clear();iniReady=false;buildingMask.reset();maskRevision=~uint64_t(0);}
-  process_=process;match_=match;rawRevision_=raw;
+  const uint32_t raw=rawRevision(reader_,0),inventory=inventoryRevision(reader_,0);
+  const bool newInventory=process_!=process||match_!=match||inventoryRevision_!=inventory;
+  if(newInventory||rawRevision_!=raw){
+   // Shape-only repairs retain the verified archive/INI index. Image and
+   // presentation caches still invalidate on content revision changes.
+   clearWorldCaches();buildingMask.reset();maskRevision=~uint64_t(0);
+   if(newInventory){files.clear();artINI.clear();rulesINI.clear();iniReady=false;}
+  }
+  process_=process;match_=match;rawRevision_=raw;inventoryRevision_=inventory;
   if(lighting)update();else updateFiles();
  }
 
@@ -188,7 +196,7 @@ external::assets::EffectiveINI<ResourceRead> artINI,rulesINI;uint64_t iniRevisio
   if(voxelLight.ready())return;
   std::vector<uint8_t>b;if(files.load("VOXELS.VPL",b))voxelLight.load(b);
  }
-void metadata(){uint64_t revision=files.revision();uint64_t generation=revision^(rawRevision_?uint64_t(rawRevision_)*0xD6E8FEB86659FD93ull:GetTickCount64()/5000);artINI.generation(generation);rulesINI.generation(generation);if(revision==iniRevision&&iniReady)return;
+void metadata(){uint64_t revision=files.revision();uint64_t generation=revision^(inventoryRevision_?uint64_t(inventoryRevision_)*0xD6E8FEB86659FD93ull:GetTickCount64()/5000);artINI.generation(generation);rulesINI.generation(generation);if(revision==iniRevision&&iniReady)return;
  if(revision!=iniRevision){iniRevision=revision;iniReady=false;artINI.clear();rulesINI.clear();}
  auto art=files.pin("ARTMD.INI");if(!art)art=files.pin("ART.INI");
  auto rules=files.pin("RULESMD.INI");if(!rules)rules=files.pin("RULES.INI");
