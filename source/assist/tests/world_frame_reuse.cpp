@@ -137,9 +137,57 @@ void displayBaseMembership(){
  currentPid=HostPid;auto restored=client->acquireDisplay(7,Resources);CHECK(restored&&restored->pages.size()==0&&restored->pageCount()==3);
  CHECK(restored->read(initial[2].address,&value,1)&&value==3);
  CHECK(!restored->read(changed[2].address,&value,1));
+ // Persistent delta pages earn a new base by copy-cost amortization. The
+ // original base remains readable through older Host tokens and slots.
+ const auto originalBase=channel()->displaySlots[channel()->displayActive].baseData;
+ for(unsigned repeat=0;repeat<3;++repeat){
+  currentPid=GamePid;++k.serial;++k.frame;k.tick=++fixture::clock;
+  CHECK(source.import(k,{},changed.data(),changed.size()));control.observe(k);CHECK(display.publish(source));
+  currentPid=HostPid;auto updated=client->acquireDisplay(7,Resources);CHECK(updated&&updated->pageCount()==3);
+  CHECK(updated->read(changed[2].address,&value,1)&&value==9);
+  CHECK(!updated->read(initial[2].address,&value,1));
+  CHECK(updated->pages.size()==(repeat==2?0:2));
+ }
+ CHECK(!sameData(originalBase,channel()->displaySlots[channel()->displayActive].baseData));
+ CHECK(restored->read(initial[2].address,&value,1)&&value==3);
  currentPid=GamePid;display.disconnect();control.disconnect();currentPid=HostPid;
  CHECK(first->read(initial[2].address,&value,1)&&value==3);
  std::puts("{\"case\":\"display_static_base_exact_membership_and_old_tokens\",\"passed\":true}");
+}
+void artworkShardReplacement(){
+ using namespace worldframe;
+ using namespace worldframe::artwork;
+ currentPid=GamePid;auto k=key(100);k.generationLow=777;k.connectionLow=10;
+ constexpr uint32_t raw=0x20000000,shape=0x30000000;
+ std::array<uint8_t,33> shp{};
+ shp[2]=1;shp[4]=1;shp[6]=1;shp[12]=1;shp[14]=1;shp[28]=32;shp[32]=17;
+ auto read=[&](uint32_t at,void*out,size_t n){
+  if(at>=raw&&uint64_t(at)+n<=uint64_t(raw)+ShardCapacity){std::memset(out,0x5a,n);return true;}
+  if(at>=shape&&uint64_t(at)+n<=uint64_t(shape)+shp.size()){std::memcpy(out,shp.data()+at-shape,n);return true;}
+  return false;
+ };
+ Writer writer;CHECK(writer.bind(k));
+ CHECK(writer.capture(read,raw,ShardCapacity));
+ writer.setCaptureRoot({Shape,shape,0});CHECK(captureShape(read,writer,shape));writer.setCaptureRoot({KindCount,0,0});
+ const auto oldRevision=writer.revision();
+ auto stableMapping=mappings[shardName(k,oldRevision,0)].lock();
+ auto oldShapeMapping=mappings[shardName(k,oldRevision,1)].lock();
+ CHECK(stableMapping&&oldShapeMapping&&stableMapping!=oldShapeMapping);
+ currentPid=HostPid;Reader old;CHECK(old.pin(k));uint8_t value=0;
+ CHECK(old.readPinned(k,shape+32,&value,1)&&value==17);
+ currentPid=GamePid;shp[32]=29;
+ CHECK(!writer.validateUntil(read,[]{return true;}));
+ CHECK(writer.repairLeaf(read));const auto newRevision=writer.revision();CHECK(newRevision!=oldRevision);
+ CHECK(writer.entries()==2&&writer.bytes()==ShardCapacity+shp.size());
+ CHECK(!mappings[shardName(k,newRevision,0)].lock()); // no unrelated copy
+ CHECK(mappings[shardName(k,newRevision,1)].lock()!=oldShapeMapping);
+ currentPid=HostPid;Reader next;CHECK(next.pin(k));
+ CHECK(next.readPinned(k,raw,&value,1)&&value==0x5a);
+ CHECK(next.readPinned(k,shape+32,&value,1)&&value==29);
+ CHECK(old.readPinned(k,shape+32,&value,1)&&value==17);
+ CHECK(old.pin(k)&&old.readPinned(k,shape+32,&value,1)&&value==29);
+ CHECK(mappings[shardName(k,oldRevision,0)].lock()==stableMapping);
+ std::puts("{\"case\":\"artwork_shard_replacement_keeps_unrelated_mapping_and_pinned_old_bytes\",\"passed\":true}");
 }
 void concurrentReturns(){
  auto pool=std::make_shared<worldframe::SnapshotPool>();std::atomic<unsigned>done{0},failures{0};
@@ -153,6 +201,6 @@ void concurrentReturns(){
  std::puts("{\"case\":\"concurrent_acquire_last_release\",\"publications\":1200,\"passed\":true}");
 }
 }
-int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::concurrentReturns();fixture::mappingInterleavings();
+int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::concurrentReturns();fixture::mappingInterleavings();
  std::printf("{\"case\":\"seqlock_interleavings\",\"passed\":true,\"checks\":%zu}\n",fixture::checks);
 }
