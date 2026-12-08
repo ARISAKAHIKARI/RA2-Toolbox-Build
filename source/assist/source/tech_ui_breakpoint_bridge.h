@@ -261,7 +261,12 @@ static bool configure(){
   if(desired){failure=int(service.state);fullFailureRetry.defer();}if(enhancementDesired)enhancementFailure=int(service.state);service.retire();publish();return false;
  }
  const DWORD now=sh?sampleClock(sh):GetTickCount();
- if(!wanted){service.retire();attempted=0;retryAt=0;refusedGroups=0;}
+ if(!wanted){
+  // No owner, no resources and an Off state already prove retirement.
+  // Keep all real restoration/error paths; never rerun a settled teardown.
+  if(service.resources()||service.state!=techbp::Off||service.owner())service.retire();
+  attempted=0;retryAt=0;refusedGroups=0;
+ }
  else if(service.activeTags()!=wanted){
   if(attempted!=wanted||!retryAt||DWORD(now-retryAt)>=500){attempted=wanted;retryAt=now;resourceGroups|=wanted;service.configure(sites,wanted,callback);}
  }else if(!auditAt||DWORD(now-auditAt)>=500){auditAt=now;service.audit();}
