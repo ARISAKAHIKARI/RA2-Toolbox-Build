@@ -409,6 +409,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
       if(!artBank.repairLeaf(readLocal)){
        artwork::Root retry{};
        if(artBank.invalidateStandalone(retry))artPending.retryRoot(retry);
+       else if(published&&artBank.invalidateIni())artPending.restartIni(sampledWorld,capture->artworkRoots());
        else{
         artBank.reportValidationRetirement();
         artPending.reset();
