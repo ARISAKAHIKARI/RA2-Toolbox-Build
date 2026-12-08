@@ -403,13 +403,80 @@ class Writer:public Mapping {
     ++validationIndex_;validationOffset_=0;
    }else{
     closeData();leafOwners_.clear();activeRoot_={KindCount,0,0};
-    validationIndex_=validationOffset_=0;completedAudits_=lastAuditAt_=0;auditCooling_=false;
+    validationIndex_=validationOffset_=0;completedAudits_=lastAuditAt_=0;auditCooling_=false;compactTriedRevision_=compactTriedCount_=0;
    }
    head_=head;handle_=handle;revision_=next;
    InterlockedExchange(&directory_->revision,LONG(next));return true;
   }return false;
  }
+ // Compact one payload shard and discard only superseded metadata entries.
+ // No game reads, no pending job reset, no overwrite of published bytes.
+ // All still-selectable extents (including partially overlapping ones)
+ // retain their exact content and provenance.
+ uint32_t compactTriedRevision_=0,compactTriedCount_=0;
+ bool selected(const Entry&e)const{
+  const auto it=index_.find(e.address);
+  return it!=index_.end()&&it->second.offset==e.offset&&it->second.bytes==e.bytes;
+ }
 public:
+ bool compact(){
+  if(!head_||!directory_||!seen_)return false;
+  if(compactTriedRevision_==revision_&&compactTriedCount_==seen_)return false;
+  compactTriedRevision_=revision_;compactTriedCount_=seen_;
+  std::array<uint32_t,ShardCount> liveBytes{};uint32_t liveCount=0;
+  for(uint32_t i=0;i<seen_;++i){
+   const auto&e=head_->entries[i];if(!selected(e))continue;
+   if(!validExtent(e))return false;
+   liveBytes[shardOf(e)]+=e.bytes;++liveCount;
+  }
+  uint32_t target=ShardCount,waste=0;
+  for(uint32_t i=0;i<ShardCount;++i){
+   if(liveBytes[i]>head_->shardUsed[i])return false;
+   const uint32_t gap=head_->shardUsed[i]-liveBytes[i];
+   if(gap>waste){waste=gap;target=i;}
+  }
+  if(!waste&&liveCount==seen_)return false;
+  const uint32_t prior=advertised();
+  for(uint32_t step=1;step<=8;++step){
+   const uint32_t next=prior+step;if(!next)continue;
+   HANDLE handle=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,DWORD(sizeof(Header)),dataName(key_,next).c_str());
+   if(!handle)return false;
+   if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(handle);continue;}
+   auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)));
+   if(!head){CloseHandle(handle);return false;}
+   ShardView packed;
+   if(target<ShardCount&&liveBytes[target]&&
+      (!shards_[target].matches(head_->shardGeneration[target])||!packed.create(key_,next,target))){
+    UnmapViewOfFile(head);CloseHandle(handle);return false;
+   }
+   head->world=key_;head->revision=next;head->inventory=head_->inventory;head->layout=next;
+   head->used=head_->used-waste;
+   std::memcpy(head->shardGeneration,head_->shardGeneration,sizeof head->shardGeneration);
+   std::memcpy(head->shardUsed,head_->shardUsed,sizeof head->shardUsed);
+   uint32_t count=0,offset=0;
+   std::map<uint32_t,Root> owners;
+   for(uint32_t i=0;i<seen_;++i){
+    auto e=head_->entries[i];if(!selected(e))continue;
+    const auto owner=leafOwners_.find(e.offset);
+    if(shardOf(e)==target){
+     std::memcpy(packed.data()+offset,shards_[target].data()+shardOffset(e),e.bytes);
+     e.offset=target*ShardCapacity+offset;offset+=e.bytes;
+    }
+    if(owner!=leafOwners_.end())owners.emplace(e.offset,owner->second);
+    head->entries[count++]=e;
+   }
+   if(target<ShardCount){head->shardGeneration[target]=offset?next:0;head->shardUsed[target]=offset;}
+   head->count=LONG(count);MemoryBarrier();head->magic=Magic;MemoryBarrier();
+   UnmapViewOfFile(head_);CloseHandle(handle_);
+   if(target<ShardCount)shards_[target].swap(packed);
+   head_=head;handle_=handle;revision_=next;seen_=count;leafOwners_.swap(owners);
+   index_.clear();for(uint32_t i=0;i<seen_;++i)insertCoverage(head_->entries[i]);
+   validationIndex_=validationOffset_=0;
+   InterlockedExchange(&directory_->revision,LONG(next));
+   return true;
+  }
+  return false;
+ }
  bool bind(const Key&key){
   if(head_&&key_.sameWorld(key))return true;
   close();key_=key;
@@ -476,12 +543,18 @@ public:
    if(owner!=leafOwners_.end()&&(!leaf||!sameRoot(owner->second,activeRoot_)))leafOwners_.erase(owner);
    return true;
   }
-  if(seen_>=MaxEntries||head_->used>Capacity||n>Capacity-head_->used)return false;
+  if(seen_>=MaxEntries||head_->used>Capacity||n>Capacity-head_->used){
+   if(!compact()||seen_>=MaxEntries||head_->used>Capacity||n>Capacity-head_->used)return false;
+  }
   // First-fit packing never allocates storage for unrelated addresses.
   // Capacity is still the same 64 MiB of actual published bytes; shard
   // mappings are created lazily, with room for fragmentation.
   uint32_t shard=0;for(;shard<ShardCount;++shard)if(n<=ShardCapacity-head_->shardUsed[shard])break;
-  if(shard==ShardCount)return false;
+  if(shard==ShardCount){
+   if(!compact())return false;
+   for(shard=0;shard<ShardCount;++shard)if(n<=ShardCapacity-head_->shardUsed[shard])break;
+   if(shard==ShardCount)return false;
+  }
   if(!head_->shardGeneration[shard]){
    if(!shards_[shard].create(key_,revision_,shard))return false;
    head_->shardGeneration[shard]=revision_;
