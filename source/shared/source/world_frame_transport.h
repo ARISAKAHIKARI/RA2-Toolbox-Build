@@ -72,7 +72,8 @@ struct DisplayHealth {
 // Host-local counters, not part of the mapped transport.
 struct DisplayImportStats {
  uint32_t match=0,attempts=0,accepted=0,races=0,lastUs=0,maxUs=0;
- uint64_t totalUs=0,bytes=0;
+ uint64_t totalUs=0,bytes=0,baseBytes=0,deltaBytes=0,sharedPages=0,dynamicPages=0;
+ uint32_t baseImports=0;
 };
 struct DisplayHealthSlot {volatile LONG seq=0;DisplayHealth value{};};
 struct Channel {
@@ -498,13 +499,14 @@ public:
    if(!copy.statsWorld.sameWorld(key)){copy.stats={};copy.stats.match=key.match;copy.statsWorld=key;}
    const auto importAt=std::chrono::steady_clock::now();
    ++copy.stats.attempts;copy.stats.bytes+=uint64_t(dynamicCount)*sizeof(Page);
+   copy.stats.deltaBytes+=uint64_t(dynamicCount)*sizeof(Page);copy.stats.dynamicPages+=dynamicCount;copy.stats.sharedPages+=count-dynamicCount;
    auto next=SnapshotPool::acquire(copy.copies);bool ok=false;
    if(baseCount){
     if(!copy.staticBase||!copy.staticBase->key.sameWorld(key)||!sameData(copy.baseRef,baseRef)||copy.staticBase->pages.size()!=baseCount){
      DataView source;
      if(!source.open(key,sharedBaseSlot(tactical),baseRef)){report(DisplayReadState::MappingUnavailable);return {};}
      auto base=std::make_shared<Snapshot>();
-     copy.stats.bytes+=uint64_t(baseCount)*sizeof(Page);
+     copy.stats.bytes+=uint64_t(baseCount)*sizeof(Page);copy.stats.baseBytes+=uint64_t(baseCount)*sizeof(Page);++copy.stats.baseImports;
      if(!base->import(key,Counters{},source.pages(),baseCount)){report(DisplayReadState::ImportFailed);return {};}
      copy.staticBase=std::move(base);copy.baseRef=baseRef;
     }
