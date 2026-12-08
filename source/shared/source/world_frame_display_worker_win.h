@@ -1,4 +1,5 @@
 #pragma once
+#include "game_core_isolation_win.h"
 #include "world_frame_display_capture.h"
 #include "world_frame_artwork_win.h"
 #include "world_frame_transport.h"
@@ -188,6 +189,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   return true;
  }
  static DWORD WINAPI run(void*opaque){
+  coreisolation::applyRuntimeWorker();
   auto*self=static_cast<DisplayWorker*>(opaque);
   SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
   if constexpr(ViewportOnly)self->publishViewports();
