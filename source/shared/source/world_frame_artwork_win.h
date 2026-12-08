@@ -251,7 +251,14 @@ public:
   if(!std::memcmp(replacement_.data(),data()+e.offset,e.bytes)){
    ++validationIndex_;validationOffset_=0;return true;
   }
-  return createGeneration(&e);
+  const Root root=owner->second;
+  if(!createGeneration(&e))return false;
+  report({root,Result::Repaired,1,e.address,e.bytes});return true;
+ }
+ void reportValidationRetirement(){
+  if(!head_||validationIndex_>=seen_)return;
+  const auto e=head_->entries[validationIndex_];
+  report({{Raw,e.address,e.bytes},Result::ValidationRetired,1,e.address+validationOffset_,e.bytes-validationOffset_});
  }
  template<class Read>bool capture(Read read,uint32_t p,size_t n){
   if(!head_||!range(p,n)||n>MaxArt)return false;
