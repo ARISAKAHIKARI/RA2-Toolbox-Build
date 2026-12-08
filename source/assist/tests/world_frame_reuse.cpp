@@ -106,6 +106,41 @@ void failures(){
  CHECK(recovered->read(0x10000000,&value,4)&&value==0x03030303u);
  std::puts("{\"case\":\"growth_duplicate_page_and_control_block_failure_recovery\",\"passed\":true}");
 }
+void displayBaseMembership(){
+ using namespace worldframe;
+ currentPid=HostPid;fixture::clock+=10;auto client=acquireClient(GamePid,10);CHECK(!client->acquire(7));client->subscribe(1,Resources);
+ currentPid=GamePid;Server control;Server display(Server::Role::DisplayPublicationOnly);
+ CHECK(control.wanted(HostPid,fixture::clock)&&display.wanted(HostPid,fixture::clock));
+ Snapshot source;auto k=key(100);k.tick=fixture::clock;k.serial=1;k.generationLow=777;k.connectionLow=10;
+ k.demand=DisplayGraphKeyBit|ObservationOnlyKeyBit|Base|Resources;
+ std::array<Page,3> initial{};
+ for(unsigned i=0;i<3;++i){initial[i].address=0x10000000+i*PageSize;initial[i].full=1;initial[i].bytes.fill(uint8_t(i+1));}
+ CHECK(source.import(k,{},initial.data(),initial.size()));control.observe(k);CHECK(display.publish(source));
+ currentPid=HostPid;auto first=client->acquireDisplay(7,Resources);CHECK(first&&first->pageCount()==3&&first->pages.size()==0);
+ DisplayImportStats prior{};CHECK(client->tryDisplayImportStats(false,prior));
+ CHECK(prior.bytes==3*sizeof(Page)+sizeof(SharedPageMask));
+ currentPid=GamePid;++k.serial;++k.frame;k.tick=++fixture::clock;
+ auto changed=initial;changed[1].bytes.fill(8);changed[2].address+=PageSize;changed[2].bytes.fill(9);
+ CHECK(source.import(k,{},changed.data(),changed.size()));control.observe(k);CHECK(display.publish(source));
+ currentPid=HostPid;auto next=client->acquireDisplay(7,Resources);CHECK(next&&next->pageCount()==3&&next->pages.size()==2);
+ uint8_t value=0;CHECK(next->read(initial[0].address,&value,1)&&value==1);
+ CHECK(next->read(initial[1].address,&value,1)&&value==8);
+ CHECK(!next->read(initial[2].address,&value,1));
+ CHECK(next->read(changed[2].address,&value,1)&&value==9);
+ CHECK(first->read(initial[1].address,&value,1)&&value==2);
+ CHECK(first->read(initial[2].address,&value,1)&&value==3);
+ DisplayImportStats after{};CHECK(client->tryDisplayImportStats(false,after));
+ CHECK(after.bytes-prior.bytes==2*sizeof(Page)+sizeof(SharedPageMask));
+ CHECK(client->acquireDisplay(7,Resources)==next);
+ currentPid=GamePid;++k.serial;++k.frame;k.tick=++fixture::clock;
+ CHECK(source.import(k,{},initial.data(),initial.size()));control.observe(k);CHECK(display.publish(source));
+ currentPid=HostPid;auto restored=client->acquireDisplay(7,Resources);CHECK(restored&&restored->pages.size()==0&&restored->pageCount()==3);
+ CHECK(restored->read(initial[2].address,&value,1)&&value==3);
+ CHECK(!restored->read(changed[2].address,&value,1));
+ currentPid=GamePid;display.disconnect();control.disconnect();currentPid=HostPid;
+ CHECK(first->read(initial[2].address,&value,1)&&value==3);
+ std::puts("{\"case\":\"display_static_base_exact_membership_and_old_tokens\",\"passed\":true}");
+}
 void concurrentReturns(){
  auto pool=std::make_shared<worldframe::SnapshotPool>();std::atomic<unsigned>done{0},failures{0};
  auto worker=[pool,&done,&failures](unsigned offset){
@@ -118,6 +153,6 @@ void concurrentReturns(){
  std::puts("{\"case\":\"concurrent_acquire_last_release\",\"publications\":1200,\"passed\":true}");
 }
 }
-int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::concurrentReturns();fixture::mappingInterleavings();
+int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::concurrentReturns();fixture::mappingInterleavings();
  std::printf("{\"case\":\"seqlock_interleavings\",\"passed\":true,\"checks\":%zu}\n",fixture::checks);
 }
