@@ -19,8 +19,11 @@ static techdata::State techDataWorld(){
  if(!read(0xA8B230,&scenario,4)||!read(0xA8B238,&session,4)||!read(0xA8ED84,&frame,4))return techdata::State::Unavailable;
  return scenario==techDataScenario&&session==techDataSession&&frame>=techDataFrame?techdata::State::Current:techdata::State::Retired;
 }
-static bool techDataPending(){for(const auto&r:techDataRecords)if(r.owned)return true;return false;}
-static bool techDataOwns(uint32_t type){for(const auto&r:techDataRecords)if(r.owned&&r.identity.pointer==type)return true;return false;}
+// Scenario is assigned before the first capture/apply and cleared only after
+// a full ownership scan proves all records retired. Never infer retirement
+// from the user switch or from an unsuccessful native write.
+static bool techDataPending(){if(!techDataScenario)return false;for(const auto&r:techDataRecords)if(r.owned)return true;return false;}
+static bool techDataOwns(uint32_t type){if(!techDataScenario)return false;for(const auto&r:techDataRecords)if(r.owned&&r.identity.pointer==type)return true;return false;}
 static bool restoreTechData(){
  const auto world=techDataWorld();bool ok=true,changed=techDataPending();
  for(auto&r:techDataRecords)if(!techdata::restore(r,world,read,techDataWrite))ok=false;
