@@ -128,11 +128,16 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
   return ok;
  }
  case ArchiveNode:{
-  uint32_t d[9]{};if(!read(r.address,d,sizeof d))return false;
-  if(!d[1])return cap(r.address,sizeof d);
+  // Mirror game_archive::indices: publish the four fields used by the
+  // directory walker, not mutable loader bookkeeping in the same object.
+  uint32_t d[9]{};
+  for(unsigned i:{1u,3u,5u,8u})if(!get(r.address+i*4,d[i]))return false;
+  bool ok=true;
+  for(unsigned i:{1u,3u,5u,8u})ok=cap(r.address+i*4,4)&&ok;
+  if(!d[1])return ok;
   add({ArchiveNode,d[1],0});add({Name,d[3],1024});
   if(d[5]&&d[5]<=65535)add({Raw,d[8],d[5]*12});
-  return cap(r.address,sizeof d);
+  return ok;
  }
  case IniRoot:
  case IniSection:{
