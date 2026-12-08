@@ -190,7 +190,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  default:return false;
  }
 }
-enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,ValidationUnreadable,ValidationChanged,ValidationRetry,LocalRepair};
+enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,ValidationUnreadable,ValidationChanged,ValidationRetry,LocalRepair,RepairDeferred};
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
  template<class Bank>static auto beginRoot(Bank&bank,const Root&r,int)->decltype(bank.beginRoot(r),void()){bank.beginRoot(r);}
@@ -214,14 +214,14 @@ public:
  void reset(){world_={};known_.clear();for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
  // Requeue a single damaged leaf without resetting discovery, siblings,
  // or ongoing first-load jobs. Counters continue to describe distinct roots.
- bool retryLeaf(const Root&r){
-  if(!leafRepairable(r.kind))return false;
+ bool retryRoot(const Root&r){
   auto it=known_.find(r);if(it==known_.end())return false;
   if(it->second==State::Queued)return true;
   auto&count=it->second==State::Ready?readyByKind_[unsigned(r.kind)]:failedByKind_[unsigned(r.kind)];
   if(count)--count;
   it->second=State::Queued;queues_[lane(r.kind)].push_back({r,0,0});return true;
  }
+ bool retryLeaf(const Root&r){return leafRepairable(r.kind)&&retryRoot(r);}
  void collect(const Key&key,const std::vector<Root>&roots){
   if(!world_.sameWorld(key)){reset();world_=key;}
   for(const auto&r:roots)add(r);

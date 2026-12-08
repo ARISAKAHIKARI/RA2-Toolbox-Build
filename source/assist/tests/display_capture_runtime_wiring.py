@@ -178,7 +178,7 @@ assert "capture->capturePrepared(" in worker
 # capture attempt; a failed generation allocation must stop further writes.
 world_change=worker.split("if(!sampledWorld.sameWorld(boundary)){",1)[1].split("sampledWorld=boundary;",1)[0]
 assert "artBank.close();artPending.reset();" in world_change
-assert "if(!artBank.rotate())artBank.close();" in worker
+assert "if(!artBank.rotate())artBank.close();" not in worker
 assert "if(artBank.revision())artPending.collect(" in worker
 assert "artBank.revision()&&writer.observes(sampledWorld)" in worker
 # Resource work is after dynamic publication and shares the remaining
@@ -190,7 +190,7 @@ assert worker.index("artPending.workUntil(") < worker.index("artBank.validateUnt
 assert "const uint64_t spareUs=periodUs>sceneUs+2000?periodUs-sceneUs-2000:0;" in worker
 assert "elapsedUs(artAt)<budgetUs" in worker and "std::chrono::steady_clock" in worker
 assert "Result::ValidationChanged" in artwork and "Result::ValidationUnreadable" in artwork
-assert "artwork-rotation-trigger pid=" in main
+assert "artwork-validation-trigger pid=" in main
 assert "validationAt_" not in artwork and "while(more()&&validationIndex_<seen_)" in artwork
 assert "std::min<size_t>(16,pending())" not in pending
 assert "const auto max=pending();" in pending
@@ -316,12 +316,12 @@ assert "Result::ValidationUnreadable,2,at,uint32_t(n)" in artwork
 assert "artwork-validation-retry pid=" in main
 assert "return cap(r.address+4,4)&&cap(r.address+0x1C,4)&&cap(f,36);" in pending
 
-# Leaf repair creates an unpublished mapping, removes all root ranges, and
-# retains sibling coverage. An alias or parent root still uses full rotation.
-assert "if(!artBank.repairLeaf(artPending))" in worker
-assert "if(!pending.retryLeaf(invalid))" in artwork
-assert "if(it!=ranges.end()&&it->first<end(e))return false;" in artwork
-assert "adoptGeneration(handle,head,revision,std::move(roots),std::move(shared),cursor)" in artwork
-assert "if(sharedEntries_[i])return false;" in artwork
-assert "sharedEntries_[i]=1" in artwork
+# All resource kinds use component-local repair; shared/overlapping ranges
+# requeue their owners together. Never reset a bank on validation failure.
+assert "if(!artBank.repairAffected(artPending))artBank.deferRepair();" in worker
+assert "if(!pending.retryRoot(r))" in artwork
+assert "if(e.address<limit){join(furthest,i)" in artwork
+assert "adoptGeneration(handle,head,revision,std::move(roots),std::move(aliases),cursor)" in artwork
+assert "aliases_[covered->offset]" in artwork
 assert "artwork-local-repair pid=" in main
+assert "artwork-repair-deferred pid=" in main

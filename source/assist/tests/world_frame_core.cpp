@@ -1011,7 +1011,7 @@ void artworkMappingRepair(){
   Reader old,fresh;currentPid=HostPid;CHECK(old.pin(k));const auto prior=old.revision();
   std::string value;CHECK(old.stringPinned(k,a.address,128,value)&&value=="A");
   currentPid=GamePid;m.put(a.address,uint32_t(0x00000043));
-  CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(pending));
+  CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairAffected(pending));
   CHECK(writer.entries()==1&&pending.discovered()==2&&pending.pending()==1);
   currentPid=HostPid;CHECK(fresh.pin(k)&&fresh.revision()!=prior);
   CHECK(!fresh.stringPinned(k,a.address,128,value));
@@ -1020,11 +1020,22 @@ void artworkMappingRepair(){
   currentPid=GamePid;load();CHECK(writer.entries()==2&&pending.pending()==0);
   currentPid=HostPid;CHECK(fresh.stringPinned(k,a.address,128,value)&&value=="C");
   CHECK(old.stringPinned(k,a.address,128,value)&&value=="A");
-  // A distinct completed root silently sharing the same range forces the
-  // conservative fallback instead of dropping a sibling's dependency.
+  // A distinct completed root silently sharing the same range is repaired
+  // along with its owner, while the unrelated second name survives.
   currentPid=GamePid;pending.collect(k,{alias});load();CHECK(writer.entries()==2&&pending.discovered()==3);
   m.put(a.address,uint32_t(0x00000044));clock+=1001;
-  CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.repairLeaf(pending));
+  CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairAffected(pending));
+  CHECK(writer.entries()==1&&pending.pending()==2&&pending.discovered()==3);
+  load();CHECK(writer.entries()==2&&pending.pending()==0);
+  const auto repaired=writer.revision();
+  // Persistent unreadability retains the publication and does not reset
+  // the inventory. A future readable change can still be detected.
+  m.denied.push_back({a.address,2});clock+=1001;
+  CHECK(writer.validateUntil(read,[]{return true;}));clock+=51;
+  CHECK(writer.validateUntil(read,[]{return true;}));
+  CHECK(writer.revision()==repaired&&writer.entries()==2&&pending.pending()==0);
+  m.denied.clear();m.put(a.address,uint32_t(0x00000045));clock+=1001;
+  CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairAffected(pending));
  }
  currentPid=HostPid;CHECK(mappedBytes==0);
 }

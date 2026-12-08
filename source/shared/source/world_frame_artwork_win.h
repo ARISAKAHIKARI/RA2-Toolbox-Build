@@ -149,7 +149,9 @@ class Writer:public Mapping {
  uint32_t validationResumeAt_=0;bool validationCooling_=false;
  bool validationRetry_=false;uint32_t validationRetryAt_=0;
  Root activeRoot_{Raw,0,0},invalidRoot_{Raw,0,0};std::vector<Root> entryRoots_;
- std::vector<uint8_t> sharedEntries_;
+ // Offset-keyed reverse dependencies are producer-local. An alias that
+ // reused an extent without adding bytes must be repaired with its owner.
+ std::map<uint32_t,std::vector<Root>> aliases_;
 
  // Allocate an unadvertised replacement. Existing renderer mappings stay
  // immutable and reachable until the fully populated replacement is ready.
@@ -166,9 +168,9 @@ class Writer:public Mapping {
    replacementHandle=handle;replacement=head;revision=next;return true;
   }return false;
  }
- void adoptGeneration(HANDLE handle,Header*head,uint32_t revision,std::vector<Root> roots,std::vector<uint8_t> shared,uint32_t cursor=0){
+ void adoptGeneration(HANDLE handle,Header*head,uint32_t revision,std::vector<Root> roots,std::map<uint32_t,std::vector<Root>> aliases,uint32_t cursor=0){
   MemoryBarrier();head->magic=Magic;MemoryBarrier();
-  closeData();head_=head;handle_=handle;revision_=revision;entryRoots_=std::move(roots);sharedEntries_=std::move(shared);
+  closeData();head_=head;handle_=handle;revision_=revision;entryRoots_=std::move(roots);aliases_=std::move(aliases);
   validationIndex_=cursor;validationOffset_=0;validationCooling_=false;validationRetry_=false;
   activeRoot_=invalidRoot_={Raw,0,0};sync();
   InterlockedExchange(&directory_->revision,LONG(revision));
@@ -192,38 +194,58 @@ public:
   return createGeneration();
  }
  bool rotate(){return directory_&&createGeneration();}
- // Copy-on-write repair of a proven leaf. Never mutate the active mapping
- // or retain a different root's overlapping coverage of the invalid bytes.
- // Shared/parent roots fall back to full rediscovery; no stale alias is
- // silently retained. Unaffected bytes retain the normal sweep lifetime.
- bool repairLeaf(Pending&pending){
-  if(!directory_||!head_||!invalidRoot_.address||!leafRepairable(invalidRoot_.kind)||(entryRoots_.size()!=seen_||sharedEntries_.size()!=seen_))return false;
+ // Copy-on-write repair of one connected resource component. Roots sharing
+ // an extent, or overlapping byte ranges, are connected. Metadata parents
+ // are re-read by their original semantic jobs, which discover new children.
+ // Never discard unrelated roots or reset the pending inventory.
+ bool repairAffected(Pending&pending){
+  if(!directory_||!head_||!invalidRoot_.address||entryRoots_.size()!=seen_||validationIndex_>=seen_)return false;
   const Root invalid=invalidRoot_;
-  std::vector<std::pair<uint32_t,uint64_t>> ranges;
-  for(uint32_t i=0;i<seen_;++i)if(entryRoots_[i]==invalid){if(sharedEntries_[i])return false;const auto&e=head_->entries[i];ranges.emplace_back(e.address,end(e));}
-  if(ranges.empty())return false;
-  std::sort(ranges.begin(),ranges.end());size_t merged=0;
-  for(const auto&r:ranges){if(merged&&r.first<=ranges[merged-1].second)ranges[merged-1].second=std::max(ranges[merged-1].second,r.second);else ranges[merged++]=r;}
-  ranges.resize(merged);
-  for(uint32_t i=0;i<seen_;++i)if(!(entryRoots_[i]==invalid)){
-   const auto&e=head_->entries[i];auto it=std::lower_bound(ranges.begin(),ranges.end(),e.address,[](const auto&r,uint32_t at){return r.second<=at;});
-   if(it!=ranges.end()&&it->first<end(e))return false;
+  std::vector<uint32_t> parent(seen_),order(seen_);
+  for(uint32_t i=0;i<seen_;++i)parent[i]=order[i]=i;
+  const auto find=[&](uint32_t i){while(parent[i]!=i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
+  const auto join=[&](uint32_t a,uint32_t b){a=find(a);b=find(b);if(a!=b)parent[b]=a;};
+  std::map<Root,uint32_t> owners;
+  const auto link=[&](const Root&r,uint32_t i){auto inserted=owners.emplace(r,i);if(!inserted.second)join(i,inserted.first->second);};
+  for(uint32_t i=0;i<seen_;++i){
+   link(entryRoots_[i],i);
+   const auto alias=aliases_.find(head_->entries[i].offset);
+   if(alias!=aliases_.end())for(const auto&r:alias->second)link(r,i);
   }
+  // Sort once and connect overlapping intervals, including partially
+  // overlapping captures. Adjacent, nonoverlapping ranges are independent.
+  std::sort(order.begin(),order.end(),[&](uint32_t a,uint32_t b){return head_->entries[a].address<head_->entries[b].address;});
+  uint32_t furthest=order.front();uint64_t limit=end(head_->entries[furthest]);
+  for(size_t n=1;n<order.size();++n){const uint32_t i=order[n];const auto&e=head_->entries[i];
+   if(e.address<limit){join(furthest,i);if(end(e)>limit){furthest=i;limit=end(e);}}
+   else{furthest=i;limit=end(e);}
+  }
+  const uint32_t affected=find(validationIndex_);
+  std::vector<Root> retry;
+  for(const auto&owner:owners)if(find(owner.second)==affected)retry.push_back(owner.first);
   HANDLE handle=nullptr;Header*head=nullptr;uint32_t revision=0;
   if(!allocateGeneration(handle,head,revision))return false;
-  std::vector<Root> roots;roots.reserve(seen_);std::vector<uint8_t> shared;shared.reserve(seen_);uint32_t kept=0,cursor=0,used=0;
+  std::vector<Root> roots;roots.reserve(seen_);std::map<uint32_t,std::vector<Root>> aliases;
+  uint32_t kept=0,cursor=0,used=0;
   auto*dest=reinterpret_cast<uint8_t*>(head)+sizeof(Header);
   for(uint32_t i=0;i<seen_;++i){
-   if(entryRoots_[i]==invalid)continue;
+   if(find(i)==affected)continue;
    const auto&e=head_->entries[i];std::memcpy(dest+used,data()+e.offset,e.bytes);
-   head->entries[kept++]={e.address,e.bytes,used};used+=e.bytes;roots.push_back(entryRoots_[i]);shared.push_back(sharedEntries_[i]);
-   if(i<validationIndex_)++cursor;
+   head->entries[kept++]={e.address,e.bytes,used};roots.push_back(entryRoots_[i]);
+   const auto alias=aliases_.find(e.offset);if(alias!=aliases_.end())aliases.emplace(used,alias->second);
+   used+=e.bytes;if(i<validationIndex_)++cursor;
   }
-  if(!pending.retryLeaf(invalid)){UnmapViewOfFile(head);CloseHandle(handle);return false;}
+  for(const auto&r:retry)if(!pending.retryRoot(r)){UnmapViewOfFile(head);CloseHandle(handle);return false;}
   const uint32_t removed=seen_-kept;
   head->used=used;head->count=LONG(kept);
-  adoptGeneration(handle,head,revision,std::move(roots),std::move(shared),cursor);
+  adoptGeneration(handle,head,revision,std::move(roots),std::move(aliases),cursor);
   report({invalid,Result::LocalRepair,removed,kept,used});return true;
+ }
+ // If allocation fails, retain the immutable prior publication and retry
+ // the same changed extent later. Do not clear unrelated bytes or jobs.
+ void deferRepair(){
+  validationCooling_=true;validationResumeAt_=GetTickCount()+250;
+  report({invalidRoot_,Result::RepairDeferred,0,0,0});
  }
  void beginRoot(const Root&r){activeRoot_=r;}
  template<class Read>bool capture(Read read,uint32_t p,size_t n){
@@ -234,14 +256,14 @@ public:
    // could strand the sibling's already-completed job.
    const auto*first=head_->entries;const auto*last=first+seen_;
    const auto*it=std::lower_bound(first,last,covered->offset,[](const Entry&e,uint32_t offset){return e.offset<offset;});
-   if(it!=last&&it->offset==covered->offset){const size_t i=size_t(it-first);if(!(entryRoots_[i]==activeRoot_))sharedEntries_[i]=1;}
+   if(it!=last&&it->offset==covered->offset){const size_t i=size_t(it-first);if(activeRoot_.address&&!(entryRoots_[i]==activeRoot_)){auto&roots=aliases_[covered->offset];if(std::find(roots.begin(),roots.end(),activeRoot_)==roots.end())roots.push_back(activeRoot_);}}
    return true;
   }
   if(seen_>=MaxEntries||head_->used>Capacity||n>Capacity-head_->used)return false;
   const uint32_t offset=head_->used;
   if(!read(p,data()+offset,n))return false;
   const Entry e{p,uint32_t(n),offset};
-  entryRoots_.push_back(activeRoot_.address?activeRoot_:Root{Raw,p,uint32_t(n)});sharedEntries_.push_back(0);
+  entryRoots_.push_back(activeRoot_.address?activeRoot_:Root{Raw,p,uint32_t(n)});
   head_->entries[seen_]=e;head_->used+=uint32_t(n);MemoryBarrier();
   InterlockedExchange(&head_->count,LONG(seen_+1));
   insertCoverage(e);++seen_;
@@ -250,7 +272,7 @@ public:
  // Exact round-robin verification catches in-place reloads. Each chunk
  // is bounded, but there is no byte/call quota or polling interval. Resume
  // the cursor next pass and never scan the same entry twice in one pass.
- // A mismatch retires the entire generation; it is never patched in place.
+ // A mismatch requests a component repair; published bytes are never patched in place.
  bool validationDue(uint32_t now)const{return (!validationCooling_||int32_t(now-validationResumeAt_)>=0)&&(!validationRetry_||int32_t(now-validationRetryAt_)>=0);}
  template<class Read,class Continue>bool validateUntil(Read read,Continue more){
   if(!head_||!seen_||!validationDue(GetTickCount()))return true;
@@ -266,9 +288,12 @@ public:
     // A single failed OS read is not proof of changed content. Confirm
     // the exact same extent on a later maintenance pass, without advancing
     // the cursor or writing over the pinned generation. A persistent failure
-    // still retires the generation; actual changed bytes do so immediately.
+    // still preserves the last known bytes; only proven changes request repair.
     if(!validationRetry_){validationRetry_=true;validationRetryAt_=GetTickCount()+50;report({root,Result::ValidationRetry,1,at,uint32_t(n)});return true;}
-    validationRetry_=false;invalidRoot_=root;report({root,Result::ValidationUnreadable,2,at,uint32_t(n)});return false;
+    validationRetry_=false;report({root,Result::ValidationUnreadable,2,at,uint32_t(n)});
+    // No new bytes were observed. Retain the old resource and revisit on
+    // the next sweep, rather than block validation of all other resources.
+    ++validationIndex_;validationOffset_=0;continue;
    }
    validationRetry_=false;
    const auto*prior=data()+e.offset+validationOffset_;

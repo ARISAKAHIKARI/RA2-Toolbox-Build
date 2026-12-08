@@ -504,6 +504,9 @@ static void logSamplingHealth(DWORD now){
   if(externalReader.displayViewport(incoming.match,auditViewport)){
    artAudit.drainReports(auditViewport.world,[&](const worldframe::artwork::Report&r,uint32_t revision){
     const auto k=unsigned(r.root.kind);
+    if(r.result==worldframe::artwork::Result::RepairDeferred){
+     dependencyLog(L"artwork-repair-deferred pid="+std::to_wstring(pid)+L" revision="+std::to_wstring(revision)+L" root="+hex32(r.root.address));return;
+    }
     if(r.result==worldframe::artwork::Result::LocalRepair){
      dependencyLog(L"artwork-local-repair pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+L" root="+hex32(r.root.address)+L" removedEntries="+std::to_wstring(r.attempts)+L" retainedEntries="+std::to_wstring(r.failedAddress)+L" retainedBytes="+std::to_wstring(r.failedBytes));return;
     }
@@ -512,8 +515,8 @@ static void logSamplingHealth(DWORD now){
     }
     if(r.result==worldframe::artwork::Result::ValidationChanged||r.result==worldframe::artwork::Result::ValidationUnreadable){
      const bool changed=r.result==worldframe::artwork::Result::ValidationChanged;
-     const auto line=L"artwork-rotation-trigger pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+
-      L" reason="+(changed?L"byte-changed":L"read-failed")+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
+     const auto line=L"artwork-validation-trigger pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+
+      L" reason="+(changed?L"byte-changed":L"read-failed-retained")+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
       L" root="+hex32(r.root.address)+L" detail="+hex32(r.root.second)+L" address="+hex32(r.failedAddress)+L" bytes="+std::to_wstring(r.failedBytes)+
       (changed?L" old="+hex32(r.attempts>>8)+L" new="+hex32(r.attempts&255):L"");
      dependencyLog(line);return;
