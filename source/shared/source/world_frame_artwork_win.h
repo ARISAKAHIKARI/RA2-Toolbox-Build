@@ -13,7 +13,7 @@ namespace worldframe { namespace artwork {
 // mapped payload shards. Runtime is the only writer; replacement publishes
 // a new metadata generation and only the changed shard. Pinned readers keep
 // their own handles to previous immutable payloads.
-constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525434;
+constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525435;
 constexpr uint32_t ShardCapacity=uint32_t(MaxArt),ShardCount=16;
 static_assert(ShardCapacity>=MaxArt&&uint64_t(ShardCapacity)*ShardCount<=0xffffffffu,"artwork shard offset encoding");
 struct Entry {uint32_t address,bytes,offset;};
@@ -24,14 +24,14 @@ struct Progress {
 };
 struct Directory {Key world;volatile LONG revision;uint32_t magic;volatile LONG reportCount,reportOverflow,progressSeq;Progress progress;ReportEvent reports[MaxReports];};
 struct Header {
- Key world;uint32_t revision,magic,used,inventory;
+ Key world;uint32_t revision,magic,used,inventory,layout;
  volatile LONG count;
  uint32_t shardGeneration[ShardCount],shardUsed[ShardCount];
  Entry entries[MaxEntries];
 };
 inline std::wstring mappingName(const Key&k){
  wchar_t name[256];
- swprintf(name,256,L"Local\\RA2Toolbox.Art4.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
+ swprintf(name,256,L"Local\\RA2Toolbox.Art5.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
   k.pid,k.owner,k.match,k.scenario,k.cells,k.house,k.cellCount,uint32_t(k.session),k.generationLow,k.generationHigh,k.connectionLow,k.connectionHigh);
  return name;
 }
@@ -120,14 +120,14 @@ protected:
   const auto name=dataName(key_,revision);
   HANDLE handle=OpenFileMappingW(access,FALSE,name.c_str());if(!handle)return false;
   auto*head=static_cast<Header*>(MapViewOfFile(handle,access,0,0,sizeof(Header)));
-  if(!head||head->magic!=Magic||head->revision!=revision||!head->inventory||!head->world.sameWorld(key_)){
+  if(!head||head->magic!=Magic||head->revision!=revision||!head->inventory||!head->layout||!head->world.sameWorld(key_)){
    if(head)UnmapViewOfFile(head);CloseHandle(handle);return false;
   }
   const LONG count=head->count;MemoryBarrier();
   if(count<0||uint32_t(count)>MaxEntries){UnmapViewOfFile(head);CloseHandle(handle);return false;}
   // A local repair keeps the append-only metadata identity and existing
   // offsets. No need to rebuild the interval index or reopen stable shards.
-  const bool sameInventory=head_&&head_->inventory==head->inventory&&seen_<=uint32_t(count);
+  const bool sameInventory=head_&&head_->inventory==head->inventory&&head_->layout==head->layout&&seen_<=uint32_t(count);
   if(!sameInventory){index_.clear();seen_=0;}
   for(uint32_t i=0;i<ShardCount;++i)
    if(!shards_[i].matches(head->shardGeneration[i]))shards_[i].close();
@@ -257,7 +257,7 @@ class Writer:public Mapping {
  static bool sameRoot(const Root&a,const Root&b){return !(a<b)&&!(b<a);}
  struct Replacement {
   Writer& owner;Entry expected{};std::vector<uint8_t>& bytes;
-  bool found=false;
+  bool found=false,resizeAllowed=false;
   template<class Read>bool capture(Read read,uint32_t p,size_t n){
    if(!range(p,n)||n>MaxArt)return false;
    const auto*e=owner.covering(p,n);if(!e)return false;
@@ -271,7 +271,7 @@ class Writer:public Mapping {
   }
   template<class Read>bool captureLeaf(Read read,uint32_t p,size_t n){
    if(p!=expected.address)return capture(read,p,n);
-   if(found||n!=expected.bytes)return false;
+   if(found||(!resizeAllowed&&n!=expected.bytes)||!range(p,n)||n>MaxArt)return false;
    bytes.resize(n);found=read(p,bytes.data(),n);return found;
   }
  };
@@ -286,30 +286,57 @@ class Writer:public Mapping {
    if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(handle);continue;}
    auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)));
    if(!head){CloseHandle(handle);return false;}
-   head->world=key_;head->revision=next;head->used=0;head->count=0;head->inventory=repair?head_->inventory:next;
+   head->world=key_;head->revision=next;head->used=0;head->count=0;head->inventory=repair?head_->inventory:next;head->layout=repair?head_->layout:next;
    std::memset(head->shardGeneration,0,sizeof head->shardGeneration);
    std::memset(head->shardUsed,0,sizeof head->shardUsed);
-   ShardView replacementShard;uint32_t repairedShard=0;
+   ShardView replacementShard;uint32_t repairedShard=0;Entry updated{};
    if(repair){
-    repairedShard=shardOf(*repair);
-    if(!validExtent(*repair)||!shards_[repairedShard].matches(head_->shardGeneration[repairedShard])||
+    if(!validExtent(*repair)||replacement_.empty()||replacement_.size()>MaxArt){
+     UnmapViewOfFile(head);CloseHandle(handle);return false;
+    }
+    updated=*repair;updated.bytes=uint32_t(replacement_.size());
+    const uint32_t oldShard=shardOf(*repair),oldLocal=shardOffset(*repair);
+    repairedShard=oldShard;uint32_t local=oldLocal,extra=0;
+    if(updated.bytes>repair->bytes){
+     const uint32_t tail=head_->shardUsed[oldShard];
+     if(oldLocal+repair->bytes==tail&&updated.bytes<=ShardCapacity-oldLocal)
+      extra=updated.bytes-repair->bytes;
+     else{
+      for(repairedShard=0;repairedShard<ShardCount;++repairedShard)
+       if(updated.bytes<=ShardCapacity-head_->shardUsed[repairedShard])break;
+      if(repairedShard==ShardCount){UnmapViewOfFile(head);CloseHandle(handle);return false;}
+      local=head_->shardUsed[repairedShard];extra=updated.bytes;
+     }
+    }
+    if(extra>Capacity-head_->used||
+       (head_->shardGeneration[repairedShard]&&!shards_[repairedShard].matches(head_->shardGeneration[repairedShard]))||
        !replacementShard.create(key_,next,repairedShard)){
      UnmapViewOfFile(head);CloseHandle(handle);return false;
     }
-    // The metadata inventory and untouched shard IDs remain intact.
-    // Only the affected shard's committed prefix is copied.
-    head->used=head_->used;head->count=LONG(seen_);
+    updated.offset=repairedShard*ShardCapacity+local;
+    // Only the affected shard's committed prefix is copied. Old payload
+    // bytes are never changed, and resized extents get a new layout ID.
+    head->used=head_->used+extra;head->count=LONG(seen_);
     std::memcpy(head->entries,head_->entries,size_t(seen_)*sizeof(Entry));
     std::memcpy(head->shardGeneration,head_->shardGeneration,sizeof head->shardGeneration);
     std::memcpy(head->shardUsed,head_->shardUsed,sizeof head->shardUsed);
-    std::memcpy(replacementShard.data(),shards_[repairedShard].data(),head->shardUsed[repairedShard]);
-    std::memcpy(replacementShard.data()+shardOffset(*repair),replacement_.data(),repair->bytes);
+    if(head->shardUsed[repairedShard])std::memcpy(replacementShard.data(),shards_[repairedShard].data(),head->shardUsed[repairedShard]);
+    std::memcpy(replacementShard.data()+local,replacement_.data(),updated.bytes);
+    head->shardUsed[repairedShard]=std::max(head->shardUsed[repairedShard],local+updated.bytes);
     head->shardGeneration[repairedShard]=next;
+    if(updated.bytes!=repair->bytes||updated.offset!=repair->offset){
+     head->layout=next;head->entries[validationIndex_]=updated;
+    }
    }
    MemoryBarrier();head->magic=Magic;MemoryBarrier();
    if(repair){
     UnmapViewOfFile(head_);CloseHandle(handle_);
     shards_[repairedShard].swap(replacementShard);
+    if(updated.bytes!=repair->bytes||updated.offset!=repair->offset){
+     const auto root=leafOwners_.find(repair->offset);
+     if(root!=leafOwners_.end()){const Root saved=root->second;leafOwners_.erase(root);leafOwners_.emplace(updated.offset,saved);}
+     index_.erase(repair->address);insertCoverage(updated);
+    }
     ++validationIndex_;validationOffset_=0;
    }else{
     closeData();leafOwners_.clear();activeRoot_={KindCount,0,0};
@@ -346,7 +373,7 @@ public:
   const auto after=std::next(selected);
   if(after!=index_.end()&&uint64_t(after->first)<end(e))return false;
   const Root root=owner->second;
-  Replacement candidate{*this,e,replacement_};bool complete=false;
+  Replacement candidate{*this,e,replacement_,false,root.kind==Shape};bool complete=false;
   switch(root.kind){
    case Shape:complete=captureShape(read,candidate,root.address);break;
    case Tile:complete=captureTile(read,candidate,root.address,root.second);break;
@@ -355,8 +382,14 @@ public:
    default:return false;
   }
   if(!complete||!candidate.found)return false;
+  if(replacement_.size()!=e.bytes){
+   // Shrink/growth could expose superseded historical extents. Prove there
+   // is no overlap with ANY other published entry before changing layout.
+   const uint64_t right=uint64_t(e.address)+std::max<size_t>(e.bytes,replacement_.size());
+   for(uint32_t i=0;i<seen_;++i)if(i!=validationIndex_){const auto&other=head_->entries[i];if(other.address<right&&end(other)>e.address)return false;}
+  }
   const auto*prior=entryData(e);if(!prior)return false;
-  if(!std::memcmp(replacement_.data(),prior,e.bytes)){
+  if(replacement_.size()==e.bytes&&!std::memcmp(replacement_.data(),prior,e.bytes)){
    ++validationIndex_;validationOffset_=0;return true;
   }
   if(!createGeneration(&e))return false;
