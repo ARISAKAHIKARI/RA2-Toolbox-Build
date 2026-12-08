@@ -144,6 +144,9 @@ public:
 };
 class Writer:public Mapping {
  uint32_t validationIndex_=0,validationOffset_=0;
+ // A completed sweep is maintenance, not an endless consumer of idle time.
+ // No throughput quota while a sweep is active; new captures stay unrestricted.
+ uint32_t validationResumeAt_=0;bool validationCooling_=false;
  Root activeRoot_{Raw,0,0};std::vector<Root> entryRoots_;
 
  bool createGeneration(){
@@ -158,7 +161,7 @@ class Writer:public Mapping {
    head->world=key_;head->revision=next;head->used=0;head->count=0;
    MemoryBarrier();head->magic=Magic;MemoryBarrier();
    closeData();head_=head;handle_=handle;revision_=next;
-   validationIndex_=validationOffset_=0;entryRoots_.clear();activeRoot_={Raw,0,0};
+   validationIndex_=validationOffset_=0;validationCooling_=false;entryRoots_.clear();activeRoot_={Raw,0,0};
    InterlockedExchange(&directory_->revision,LONG(next));return true;
   }return false;
  }
@@ -194,8 +197,10 @@ public:
  // is bounded, but there is no byte/call quota or polling interval. Resume
  // the cursor next pass and never scan the same entry twice in one pass.
  // A mismatch retires the entire generation; it is never patched in place.
+ bool validationDue(uint32_t now)const{return !validationCooling_||int32_t(now-validationResumeAt_)>=0;}
  template<class Read,class Continue>bool validateUntil(Read read,Continue more){
-  if(!head_||!seen_)return true;
+  if(!head_||!seen_||!validationDue(GetTickCount()))return true;
+  validationCooling_=false;
   std::array<uint8_t,64*1024> bytes{};
   while(more()&&validationIndex_<seen_){
    const auto e=head_->entries[validationIndex_];
@@ -212,7 +217,7 @@ public:
    }
    validationOffset_+=uint32_t(n);
   }
-  if(validationIndex_>=seen_)validationIndex_=validationOffset_=0;
+  if(validationIndex_>=seen_){validationIndex_=validationOffset_=0;validationResumeAt_=GetTickCount()+1000;validationCooling_=true;}
   return true;
  }
  void progress(const Pending&pending){
