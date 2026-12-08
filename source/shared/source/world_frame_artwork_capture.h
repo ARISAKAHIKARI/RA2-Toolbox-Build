@@ -107,7 +107,9 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
      !d[0]||d[0]>256||!d[1]||d[1]>32||!d[2]||d[2]>128||!d[4]||d[4]>65536||
      d[5]<1+d[1]*d[2]||d[5]>8192||uint64_t(d[4])*d[5]>MaxArt)return false;
   add({Raw,d[6],65536*2});add({Raw,d[7],d[4]*d[5]});
-  return cap(r.address,0x24)&&cap(f,36);
+  // Native UI reads only these two wrapper fields. Other font-object
+  // state is not glyph data and must not invalidate the whole art bank.
+  return cap(r.address+4,4)&&cap(r.address+0x1C,4)&&cap(f,36);
  }
  case Strings:{
   uint32_t h[4]{};if(!read(r.address,h,sizeof h)||!h[0]||h[0]>131072||!h[1]||h[1]>262144||
@@ -183,7 +185,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  default:return false;
  }
 }
-enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,ValidationUnreadable,ValidationChanged};
+enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,ValidationUnreadable,ValidationChanged,ValidationRetry};
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
  template<class Bank>static auto beginRoot(Bank&bank,const Root&r,int)->decltype(bank.beginRoot(r),void()){bank.beginRoot(r);}

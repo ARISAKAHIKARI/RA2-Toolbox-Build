@@ -307,3 +307,11 @@ minimap=(root/"minimap_overlay.h").read_text(encoding="utf-8")
 assert "attemptedScene.lock()==shared&&progress==attemptedProgress&&files==attemptedFiles" in minimap
 assert "if(ok&&!deferred&&(r.mode==1||previousScene.lock()!=shared))" in minimap
 assert "minimap prepare-dedup duplicateDeferred=" in minimap
+
+# A transient read failure leaves the exact validation cursor intact and
+# is confirmed before a bank is discarded. A real byte mismatch is not ignored.
+assert "validationRetryAt_=GetTickCount()+50" in artwork
+assert "Result::ValidationRetry,1,at,uint32_t(n)" in artwork
+assert "Result::ValidationUnreadable,2,at,uint32_t(n)" in artwork
+assert "artwork-validation-retry pid=" in main
+assert "return cap(r.address+4,4)&&cap(r.address+0x1C,4)&&cap(f,36);" in pending

@@ -504,6 +504,9 @@ static void logSamplingHealth(DWORD now){
   if(externalReader.displayViewport(incoming.match,auditViewport)){
    artAudit.drainReports(auditViewport.world,[&](const worldframe::artwork::Report&r,uint32_t revision){
     const auto k=unsigned(r.root.kind);
+    if(r.result==worldframe::artwork::Result::ValidationRetry){
+     dependencyLog(L"artwork-validation-retry pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+L" root="+hex32(r.root.address)+L" address="+hex32(r.failedAddress)+L" bytes="+std::to_wstring(r.failedBytes));return;
+    }
     if(r.result==worldframe::artwork::Result::ValidationChanged||r.result==worldframe::artwork::Result::ValidationUnreadable){
      const bool changed=r.result==worldframe::artwork::Result::ValidationChanged;
      const auto line=L"artwork-rotation-trigger pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+

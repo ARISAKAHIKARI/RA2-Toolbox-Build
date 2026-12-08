@@ -147,6 +147,7 @@ class Writer:public Mapping {
  // A completed sweep is maintenance, not an endless consumer of idle time.
  // No throughput quota while a sweep is active; new captures stay unrestricted.
  uint32_t validationResumeAt_=0;bool validationCooling_=false;
+ bool validationRetry_=false;uint32_t validationRetryAt_=0;
  Root activeRoot_{Raw,0,0};std::vector<Root> entryRoots_;
 
  bool createGeneration(){
@@ -161,7 +162,7 @@ class Writer:public Mapping {
    head->world=key_;head->revision=next;head->used=0;head->count=0;
    MemoryBarrier();head->magic=Magic;MemoryBarrier();
    closeData();head_=head;handle_=handle;revision_=next;
-   validationIndex_=validationOffset_=0;validationCooling_=false;entryRoots_.clear();activeRoot_={Raw,0,0};
+   validationIndex_=validationOffset_=0;validationCooling_=false;validationRetry_=false;entryRoots_.clear();activeRoot_={Raw,0,0};
    InterlockedExchange(&directory_->revision,LONG(next));return true;
   }return false;
  }
@@ -197,7 +198,7 @@ public:
  // is bounded, but there is no byte/call quota or polling interval. Resume
  // the cursor next pass and never scan the same entry twice in one pass.
  // A mismatch retires the entire generation; it is never patched in place.
- bool validationDue(uint32_t now)const{return !validationCooling_||int32_t(now-validationResumeAt_)>=0;}
+ bool validationDue(uint32_t now)const{return (!validationCooling_||int32_t(now-validationResumeAt_)>=0)&&(!validationRetry_||int32_t(now-validationRetryAt_)>=0);}
  template<class Read,class Continue>bool validateUntil(Read read,Continue more){
   if(!head_||!seen_||!validationDue(GetTickCount()))return true;
   validationCooling_=false;
@@ -208,7 +209,15 @@ public:
    const size_t n=std::min(bytes.size(),size_t(e.bytes-validationOffset_));
    const auto at=e.address+validationOffset_;
    const auto root=validationIndex_<entryRoots_.size()?entryRoots_[validationIndex_]:Root{Raw,e.address,e.bytes};
-   if(!read(at,bytes.data(),n)){report({root,Result::ValidationUnreadable,0,at,uint32_t(n)});return false;}
+   if(!read(at,bytes.data(),n)){
+    // A single failed OS read is not proof of changed content. Confirm
+    // the exact same extent on a later maintenance pass, without advancing
+    // the cursor or writing over the pinned generation. A persistent failure
+    // still retires the generation; actual changed bytes do so immediately.
+    if(!validationRetry_){validationRetry_=true;validationRetryAt_=GetTickCount()+50;report({root,Result::ValidationRetry,1,at,uint32_t(n)});return true;}
+    validationRetry_=false;report({root,Result::ValidationUnreadable,2,at,uint32_t(n)});return false;
+   }
+   validationRetry_=false;
    const auto*prior=data()+e.offset+validationOffset_;
    if(std::memcmp(bytes.data(),prior,n)){
     size_t diff=0;while(diff<n&&bytes[diff]==prior[diff])++diff;
