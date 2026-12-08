@@ -31,13 +31,17 @@ body=r'''
 #include <iostream>
 #include <fstream>
 #include "source/external_reader/source/game_archive.h"
+#include "source/shared/source/world_frame.h"
 static std::map<std::string,std::vector<uint8_t>> disk;
 static std::map<std::string,DWORD> fileStamp;
 static int fileReads=0,rawReads=0,sourceScans=0;
 static std::vector<uint8_t> memory(0x1000000);
 static DWORD clockValue=1000,pid=1;static bool imagePathAvailable=true;static uint32_t commandMatch(){return 1;}
 namespace external {struct ReadSession {
- uint32_t missingField=0;
+ uint32_t missingField=0,rawRevision=0;
+ worldframe::artwork::Revisions domains{};
+ uint32_t publishedResourceRevision()const{return rawRevision;}
+ worldframe::artwork::Revisions publishedResourceRevisions()const{return domains;}
  uint64_t generation()const{return 1;}
  bool complete=true;
  bool imagePath(wchar_t*p,DWORD*n){if(!imagePathAvailable)return false;std::wcscpy(p,L"C:\\Game\\gamemd.exe");*n=std::wcslen(p);return true;}
@@ -108,6 +112,11 @@ int main(int argc,char**argv){
   resolution.presentationDetail(0);auto nativeRevision=resolution.revision();assert(resolution.presentationRasterScale()==1);
   assert(resolution.presentationResolution(100,80,300,240)&&resolution.presentationRasterScale()==1&&resolution.revision()==nativeRevision);
   assert(!resolution.presentationResolution(100,80,-1,80)&&resolution.presentationRasterScale()==1&&resolution.revision()==nativeRevision);
+ }
+ {gameassets::Context isolated(externalReader);isolated.identity(pid,41);const auto baseline=isolated.revision(),before=isolated.files.revision();
+  externalReader.rawRevision=1;isolated.identity(pid,41);assert(isolated.revision()==baseline&&isolated.files.revision()==before);
+  externalReader.domains.scene=2;externalReader.rawRevision=2;isolated.identity(pid,41);assert(isolated.revision()!=baseline&&isolated.files.revision()==before);
+  externalReader.domains={};externalReader.rawRevision=0;
  }
  std::cout<<"PASS production Context observed-resolution raster selection, same-scale revision reuse, unsupported-ratio fallback and native-detail isolation\n";
  gameassets::ActorArt art;assert(gameassets::captureActor(p,t,42,art));assert(!art.voxel&&!art.shape.empty());assert(art.colors[3]==0xff0c1824u);

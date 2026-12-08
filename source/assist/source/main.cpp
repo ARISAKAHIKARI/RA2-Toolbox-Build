@@ -527,7 +527,8 @@ static void logSamplingHealth(DWORD now){
      L" attempts="+std::to_wstring(r.attempts)+L" readAddress="+hex32(r.failedAddress)+L" bytes="+std::to_wstring(r.failedBytes));
    });
    worldframe::artwork::Progress progress;
-   std::wstring report=L"artwork-producer-audit revision="+std::to_wstring(artAudit.revision())+L" overflow="+std::to_wstring(artAudit.reportOverflow());
+   const auto domains=artAudit.revisions();
+   std::wstring report=L"artwork-producer-audit revision="+std::to_wstring(artAudit.revision())+L" sceneRevision="+std::to_wstring(domains.scene)+L" iniRevision="+std::to_wstring(domains.ini)+L" archiveRevision="+std::to_wstring(domains.archive)+L" overflow="+std::to_wstring(artAudit.reportOverflow());
    if(artAudit.progress(progress)){
     report+=L" pending="+std::to_wstring(progress.pending)+L" entries="+std::to_wstring(progress.entries)+L" bytes="+std::to_wstring(progress.bytes);
     for(unsigned k=0;k<worldframe::artwork::KindCount;++k)

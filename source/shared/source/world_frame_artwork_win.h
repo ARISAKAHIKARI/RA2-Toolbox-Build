@@ -23,7 +23,6 @@ struct Directory {Key world;volatile LONG revision;uint32_t magic;volatile LONG 
 // Mapping identity is separate from semantic invalidation. These versions
 // remain immutable for a pinned mapping; unknown Raw spans conservatively
 // affect all content domains.
-struct Revisions {uint32_t scene=0,ini=0,archive=0;};
 inline void changedDomain(Revisions&v,Kind kind,uint32_t revision){
  if(kind!=Font&&kind!=Strings&&kind!=WideName)v.scene=revision;
  if(kind==IniRoot||kind==IniSection||kind==IniEntries||kind==Raw)v.ini=revision;

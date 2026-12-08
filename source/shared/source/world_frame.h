@@ -14,6 +14,9 @@
 // live-reader fallback belongs in this type. The producer alone may fill pages.
 namespace external::presentation {struct Tactical;}
 namespace worldframe {
+// Independent content epochs of a pinned artwork mapping, also used by
+// portable renderer fixtures (no Win32 mapping declarations required).
+namespace artwork {struct Revisions {uint32_t scene=0,ini=0,archive=0;};}
 constexpr uint32_t Version=1,PageSize=4096,MaxPages=16384,IndexSize=32768;
 enum Demand:uint32_t {
  Base=1,Combat=2,Passengers=4,Ore=8,Bullets=16,Visual=32,Resources=64,HostDisplayOnly=128,
