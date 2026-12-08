@@ -65,7 +65,7 @@ template<class Assets>class SceneRenderer {
  template<class A>static void beginPalette(A&,long){}
  template<class A>static auto assetRevision(A&a,uint64_t&out,int)->decltype(a.revisionChecked(out),bool()){return a.revisionChecked(out);}
  template<class A>static bool assetRevision(A&a,uint64_t&out,long){out=a.revision();return true;}
- template<class A>static auto stableAssetRevision(A&a,int)->decltype(a.stableMaterialRevision(),std::pair<bool,uint64_t>{}){return {true,a.stableMaterialRevision()};}
+ template<class A>static auto stableAssetRevision(A&a,int)->decltype(std::make_pair(true,a.stableMaterialRevision())){return std::make_pair(true,a.stableMaterialRevision());}
  template<class A>static std::pair<bool,uint64_t> stableAssetRevision(A&,long){return {false,0};}
  template<class A>static auto beginArtProof(A&a,int)->decltype(a.beginArtProof(),void()){a.beginArtProof();}
  template<class A>static void beginArtProof(A&,long){}
@@ -137,7 +137,7 @@ template<class Assets>class SceneRenderer {
 
  std::map<std::pair<uint32_t,unsigned>,Cached> tiles_;
  std::map<ArtKey,typename Assets::ActorArt> art_;
- std::pair<bool,uint64_t> stableRevision_{};
+ decltype(stableAssetRevision(std::declval<Assets&>(),0)) stableRevision_{};
  struct FailedArt {worldframe::ResourceDependency dependency;std::string reason;};
  std::map<ArtKey,FailedArt> failedArt_;
  template<class A>static auto resourceProgress(const A&a,int)->decltype(a.resourceProgress()){return a.resourceProgress();}
