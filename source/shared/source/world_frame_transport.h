@@ -666,7 +666,7 @@ private:
   if(next->create(frame.key,sharedBaseSlot(tacticalRole()),grownCapacity(count))!=PublishError::None)return false;
   std::memcpy(next->pages(),frame.pages.data(),size_t(count)*sizeof(Page));
   staticIndex_.assign(IndexSize,0);
-  for(uint32_t i=0;i<count;++i){uint32_t at=bucket(frame.pages[i].address);while(staticIndex_[at])at=(at+1)&(IndexSize-1);staticIndex_[at]=i+1;}
+  for(uint32_t i=0;i<count;++i){uint32_t at=bucket(frame.pages.data()[i].address);while(staticIndex_[at])at=(at+1)&(IndexSize-1);staticIndex_[at]=i+1;}
   staticData_=std::move(next);staticCount_=count;staticWorld_=frame.key;stableDebt_=0;
   return true;
  }
@@ -676,7 +676,7 @@ private:
   }
   sharedMask_.fill(0);changedPages_.clear();
   for(uint32_t i=0;i<frame.pages.size();++i){
-   const auto&p=frame.pages[i];uint32_t at=bucket(p.address);bool shared=false;
+   const auto&p=frame.pages.data()[i];uint32_t at=bucket(p.address);bool shared=false;
    while(staticIndex_[at]){const uint32_t n=staticIndex_[at]-1;const auto&base=staticData_->pages()[n];
     if(base.address==p.address){if(!std::memcmp(&base,&p,sizeof(Page))){sharedMask_[n/64]|=uint64_t(1)<<(n%64);shared=true;}break;}
     at=(at+1)&(IndexSize-1);
@@ -692,7 +692,7 @@ private:
      prior->dynamicCount<=prior->data.capacity&&!changedPages_.empty()){
    priorDynamicIndex_.assign(IndexSize,0);
    for(uint32_t i=0;i<prior->dynamicCount;++i){uint32_t at=bucket(priorData->pages()[i].address);while(priorDynamicIndex_[at])at=(at+1)&(IndexSize-1);priorDynamicIndex_[at]=i+1;}
-   for(uint32_t i:changedPages_){const auto&p=frame.pages[i];uint32_t at=bucket(p.address);
+   for(uint32_t i:changedPages_){const auto&p=frame.pages.data()[i];uint32_t at=bucket(p.address);
     while(priorDynamicIndex_[at]){const auto&old=priorData->pages()[priorDynamicIndex_[at]-1];
      if(old.address==p.address){stable+=!std::memcmp(&old,&p,sizeof(Page));break;}at=(at+1)&(IndexSize-1);}
    }
