@@ -321,5 +321,7 @@ assert "return cap(r.address+4,4)&&cap(r.address+0x1C,4)&&cap(f,36);" in pending
 assert "if(!artBank.repairLeaf(artPending))" in worker
 assert "if(!pending.retryLeaf(invalid))" in artwork
 assert "if(it!=ranges.end()&&it->first<end(e))return false;" in artwork
-assert "adoptGeneration(handle,head,revision,std::move(roots),cursor)" in artwork
+assert "adoptGeneration(handle,head,revision,std::move(roots),std::move(shared),cursor)" in artwork
+assert "if(sharedEntries_[i])return false;" in artwork
+assert "sharedEntries_[i]=1" in artwork
 assert "artwork-local-repair pid=" in main

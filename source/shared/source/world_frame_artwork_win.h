@@ -149,6 +149,7 @@ class Writer:public Mapping {
  uint32_t validationResumeAt_=0;bool validationCooling_=false;
  bool validationRetry_=false;uint32_t validationRetryAt_=0;
  Root activeRoot_{Raw,0,0},invalidRoot_{Raw,0,0};std::vector<Root> entryRoots_;
+ std::vector<uint8_t> sharedEntries_;
 
  // Allocate an unadvertised replacement. Existing renderer mappings stay
  // immutable and reachable until the fully populated replacement is ready.
@@ -165,9 +166,9 @@ class Writer:public Mapping {
    replacementHandle=handle;replacement=head;revision=next;return true;
   }return false;
  }
- void adoptGeneration(HANDLE handle,Header*head,uint32_t revision,std::vector<Root> roots,uint32_t cursor=0){
+ void adoptGeneration(HANDLE handle,Header*head,uint32_t revision,std::vector<Root> roots,std::vector<uint8_t> shared,uint32_t cursor=0){
   MemoryBarrier();head->magic=Magic;MemoryBarrier();
-  closeData();head_=head;handle_=handle;revision_=revision;entryRoots_=std::move(roots);
+  closeData();head_=head;handle_=handle;revision_=revision;entryRoots_=std::move(roots);sharedEntries_=std::move(shared);
   validationIndex_=cursor;validationOffset_=0;validationCooling_=false;validationRetry_=false;
   activeRoot_=invalidRoot_={Raw,0,0};sync();
   InterlockedExchange(&directory_->revision,LONG(revision));
@@ -175,7 +176,7 @@ class Writer:public Mapping {
  bool createGeneration(){
   HANDLE handle=nullptr;Header*head=nullptr;uint32_t revision=0;
   if(!allocateGeneration(handle,head,revision))return false;
-  adoptGeneration(handle,head,revision,{});return true;
+  adoptGeneration(handle,head,revision,{},{});return true;
  }
 public:
  bool bind(const Key&key){
@@ -196,10 +197,10 @@ public:
  // Shared/parent roots fall back to full rediscovery; no stale alias is
  // silently retained. Unaffected bytes retain the normal sweep lifetime.
  bool repairLeaf(Pending&pending){
-  if(!directory_||!head_||!invalidRoot_.address||!leafRepairable(invalidRoot_.kind)||entryRoots_.size()!=seen_)return false;
+  if(!directory_||!head_||!invalidRoot_.address||!leafRepairable(invalidRoot_.kind)||(entryRoots_.size()!=seen_||sharedEntries_.size()!=seen_))return false;
   const Root invalid=invalidRoot_;
   std::vector<std::pair<uint32_t,uint64_t>> ranges;
-  for(uint32_t i=0;i<seen_;++i)if(entryRoots_[i]==invalid){const auto&e=head_->entries[i];ranges.emplace_back(e.address,end(e));}
+  for(uint32_t i=0;i<seen_;++i)if(entryRoots_[i]==invalid){if(sharedEntries_[i])return false;const auto&e=head_->entries[i];ranges.emplace_back(e.address,end(e));}
   if(ranges.empty())return false;
   std::sort(ranges.begin(),ranges.end());size_t merged=0;
   for(const auto&r:ranges){if(merged&&r.first<=ranges[merged-1].second)ranges[merged-1].second=std::max(ranges[merged-1].second,r.second);else ranges[merged++]=r;}
@@ -210,29 +211,37 @@ public:
   }
   HANDLE handle=nullptr;Header*head=nullptr;uint32_t revision=0;
   if(!allocateGeneration(handle,head,revision))return false;
-  std::vector<Root> roots;roots.reserve(seen_);uint32_t kept=0,cursor=0,used=0;
+  std::vector<Root> roots;roots.reserve(seen_);std::vector<uint8_t> shared;shared.reserve(seen_);uint32_t kept=0,cursor=0,used=0;
   auto*dest=reinterpret_cast<uint8_t*>(head)+sizeof(Header);
   for(uint32_t i=0;i<seen_;++i){
    if(entryRoots_[i]==invalid)continue;
    const auto&e=head_->entries[i];std::memcpy(dest+used,data()+e.offset,e.bytes);
-   head->entries[kept++]={e.address,e.bytes,used};used+=e.bytes;roots.push_back(entryRoots_[i]);
+   head->entries[kept++]={e.address,e.bytes,used};used+=e.bytes;roots.push_back(entryRoots_[i]);shared.push_back(sharedEntries_[i]);
    if(i<validationIndex_)++cursor;
   }
   if(!pending.retryLeaf(invalid)){UnmapViewOfFile(head);CloseHandle(handle);return false;}
   const uint32_t removed=seen_-kept;
   head->used=used;head->count=LONG(kept);
-  adoptGeneration(handle,head,revision,std::move(roots),cursor);
+  adoptGeneration(handle,head,revision,std::move(roots),std::move(shared),cursor);
   report({invalid,Result::LocalRepair,removed,kept,used});return true;
  }
  void beginRoot(const Root&r){activeRoot_=r;}
  template<class Read>bool capture(Read read,uint32_t p,size_t n){
   if(!head_||!range(p,n)||n>MaxArt)return false;
-  if(covering(p,n))return true;
+  if(const auto*covered=covering(p,n)){
+   // A second root may reuse an existing interval without adding an entry.
+   // Remember this hidden alias too, otherwise repairing the original root
+   // could strand the sibling's already-completed job.
+   const auto*first=head_->entries;const auto*last=first+seen_;
+   const auto*it=std::lower_bound(first,last,covered->offset,[](const Entry&e,uint32_t offset){return e.offset<offset;});
+   if(it!=last&&it->offset==covered->offset){const size_t i=size_t(it-first);if(!(entryRoots_[i]==activeRoot_))sharedEntries_[i]=1;}
+   return true;
+  }
   if(seen_>=MaxEntries||head_->used>Capacity||n>Capacity-head_->used)return false;
   const uint32_t offset=head_->used;
   if(!read(p,data()+offset,n))return false;
   const Entry e{p,uint32_t(n),offset};
-  entryRoots_.push_back(activeRoot_.address?activeRoot_:Root{Raw,p,uint32_t(n)});
+  entryRoots_.push_back(activeRoot_.address?activeRoot_:Root{Raw,p,uint32_t(n)});sharedEntries_.push_back(0);
   head_->entries[seen_]=e;head_->used+=uint32_t(n);MemoryBarrier();
   InterlockedExchange(&head_->count,LONG(seen_+1));
   insertCoverage(e);++seen_;

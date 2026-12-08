@@ -997,6 +997,37 @@ namespace fixture {
 std::shared_ptr<worldframe::Snapshot>publication(uint32_t serial,int frame,uint32_t value){
  Memory memory;memory.put(0x10000,value);memory.denied.push_back({0x12000,4096});auto s=std::make_shared<worldframe::Snapshot>();auto k=key(frame);k.serial=serial;k.tick=clock;k.generationLow=777;k.connectionLow=1;s->reset(k);Read read{&memory};CHECK(s->prefetch(read,0x10000,4096));CHECK(!s->prefetch(read,0x12000,4096));CHECK(s->seal());return s;
 }
+void artworkMappingRepair(){
+ using namespace worldframe::artwork;
+ CHECK(mappedBytes==0);
+ {
+  currentPid=GamePid;clock=100;Memory m;Read read{&m};Writer writer;Pending pending;
+  auto k=key();k.generationLow=777;k.connectionLow=1;
+  const Root a{Name,0x10000,128},b{Name,0x20000,128},alias{Name,0x10000,64};
+  m.put(a.address,uint32_t(0x00000041));m.put(b.address,uint32_t(0x00000042));
+  CHECK(writer.bind(k));pending.collect(k,{a,b});
+  auto load=[&]{pending.workUntil(read,writer,[&]{return clock;},[](const Report&){},[]{return true;});};
+  load();CHECK(writer.entries()==2&&pending.pending()==0);
+  Reader old,fresh;currentPid=HostPid;CHECK(old.pin(k));const auto prior=old.revision();
+  std::string value;CHECK(old.stringPinned(k,a.address,128,value)&&value=="A");
+  currentPid=GamePid;m.put(a.address,uint32_t(0x00000043));
+  CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(pending));
+  CHECK(writer.entries()==1&&pending.discovered()==2&&pending.pending()==1);
+  currentPid=HostPid;CHECK(fresh.pin(k)&&fresh.revision()!=prior);
+  CHECK(!fresh.stringPinned(k,a.address,128,value));
+  CHECK(fresh.stringPinned(k,b.address,128,value)&&value=="B");
+  CHECK(old.stringPinned(k,a.address,128,value)&&value=="A");
+  currentPid=GamePid;load();CHECK(writer.entries()==2&&pending.pending()==0);
+  currentPid=HostPid;CHECK(fresh.stringPinned(k,a.address,128,value)&&value=="C");
+  CHECK(old.stringPinned(k,a.address,128,value)&&value=="A");
+  // A distinct completed root silently sharing the same range forces the
+  // conservative fallback instead of dropping a sibling's dependency.
+  currentPid=GamePid;pending.collect(k,{alias});load();CHECK(writer.entries()==2&&pending.discovered()==3);
+  m.put(a.address,uint32_t(0x00000044));clock+=1001;
+  CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.repairLeaf(pending));
+ }
+ currentPid=HostPid;CHECK(mappedBytes==0);
+}
 void transport(){
  currentPid=HostPid;clock=100;auto client=worldframe::acquireClient(GamePid,1);CHECK(!client->acquire(7));CHECK(channel());
  client->subscribe(1,worldframe::Base);CHECK(channel()->demandMask==worldframe::Base);client->subscribe(2,worldframe::Visual);CHECK(channel()->demandMask==worldframe::Base);
@@ -1546,6 +1577,7 @@ int main(){
  }
  fixture::isolatedCatalogue();fixture::hostVisual();fixture::artworkLeafRetry();fixture::overlap();fixture::partial();fixture::graphs();fixture::speculativeBatchFaultIsolation();fixture::contiguousWarmBatch32();fixture::capacity();fixture::nothrowPages();
 #ifdef WORLD_FRAME_PLATFORM_FIXTURE
+ fixture::artworkMappingRepair();
 #ifdef WORLD_FRAME_PRODUCT_DISPLAY_FIXTURE
  fixture::canonicalDisplayTransport();
 #else
