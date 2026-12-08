@@ -2059,9 +2059,12 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  if(source==externalWorldSource){if(rebase())mergeExternal();return;}
  externalSampler.adoptDisplay(*prepared);
  externalWorldSource=source;
- externalPublished=prepared->state;externalData=&externalPublished;
+ // Rebase the newly adopted model before its single Host state copy.
+ // The ordinary camera-only path still uses rebase() above.
+ if(viewport&&viewport->view.valid()&&viewport->world.sameWorld(source->key)&&viewport->view.transform==transform)
+  externalSampler.rebaseCamera(viewport->view.cameraX,viewport->view.cameraY);
+ externalPublished=externalSampler.state();externalData=&externalPublished;
  if(++externalProjectionRevision==0)++externalProjectionRevision;
- rebase();
  mergeExternal();
  if(diagEnabled)attackRecorder.sample([](uint32_t p,void*out,size_t n){return externalReader.readOptional(p,out,n);},
   [](const std::string&s){critical(std::wstring(s.begin(),s.end()));},now,externalReader.generation(),externalData->match,
