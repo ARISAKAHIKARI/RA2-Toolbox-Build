@@ -180,6 +180,10 @@ struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedByt
 class Pending {
  Key world_{};std::set<Root> known_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
  unsigned turn_=0;
+ // Optional provenance sink used by the real publication bank. Lightweight
+ // test banks and other consumers need not implement root tracking.
+ template<class Bank>static auto captureRoot(Bank&bank,Root r,int)->decltype(bank.setCaptureRoot(r),void()){bank.setCaptureRoot(r);}
+ template<class Bank>static void captureRoot(Bank&,Root,long){}
  static unsigned lane(Kind k){return k==IniEntries?2u:k==IniSection?1u:0u;}
  // 8:4:4 weighted schedule, with unused capacity borrowed by ready lanes.
  static constexpr unsigned schedule_[4]={0,1,0,2};
@@ -211,6 +215,7 @@ public:
     const bool ok=read(at,out,n);if(!ok&&!failedAt){failedAt=at;failedBytes=uint32_t(n);}return ok;
    };
    bool ok=false;
+   captureRoot(bank,r,0);
    switch(r.kind){
     case Shape:ok=captureShape(checked,bank,r.address);break;
     case Tile:ok=captureTile(checked,bank,r.address,r.second);break;
@@ -218,6 +223,7 @@ public:
     case Name:ok=captureName(checked,bank,r.address,r.second?r.second:128);break;
     default:ok=metadata(checked,bank,r,[&](Root child){add(child);});break;
    }
+   captureRoot(bank,{KindCount,0,0},0);
    if(ok){++readyByKind_[unsigned(r.kind)];notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
    ++job.failures;notify(Report{r,job.failures<3?Result::Retry:Result::Failed,job.failures,failedAt,failedBytes});
    if(job.failures<3){job.retryAt=clock()+500*job.failures;queues_[lane(r.kind)].push_back(job);}else ++failedByKind_[unsigned(r.kind)];
