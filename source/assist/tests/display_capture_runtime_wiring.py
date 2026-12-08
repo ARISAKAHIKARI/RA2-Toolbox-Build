@@ -252,3 +252,16 @@ print("PASS UI catalogue commits only after complete projection")
 assert "return catalogueDependencies_.captureProjection(read_,[&](auto tracked){" in projection
 assert "GameView<decltype(tracked)> view(tracked);" in projection
 assert "read_(" not in projection
+
+# Reservation artwork is optional to the panel's input model. The paint worker
+# must consume a published resource scope and must never read live game memory.
+reservation=(root/"construction_host.h").read_text(encoding="utf-8")
+assert "paintReader.forbidRemoteReads()" in reservation
+assert "external::WorldFrameScope source(paintReader,request.match)" in reservation
+assert "externalReader.readPublishedResource(at,out,size)" in reservation
+assert "externalReader.readLive(" not in reservation
+watch=(root/"watch_host.h").read_text(encoding="utf-8")
+assert "const bool watch=watchhost::needsScene();" in main
+watch_demand=watch.split("static bool needsScene(){",1)[1].split("static std::shared_ptr",1)[0]
+assert "pendingPin.pid==pid" in watch_demand and "std::any_of" in watch_demand and "extra.watchDanger&&!autoSuppressed" in watch_demand
+print("PASS passive reservation assets and actual watch demand are publication-bound")
