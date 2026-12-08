@@ -169,8 +169,10 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
   uint32_t d[9]{};if(!read(r.address,d,sizeof d))return false;
   if(!d[1])return cap(r.address,sizeof d);
   add({ArchiveNode,d[1],0});add({Name,d[3],1024});
-  if(d[5]&&d[5]<=65535)add({Raw,d[8],d[5]*12});
-  return cap(r.address,sizeof d);
+  // The decoded MIX directory belongs to this node. Its table may change
+  // in place without a loader topology change; keep the node as proof.
+  if(!cap(r.address,sizeof d))return false;
+  return !d[5]||d[5]>65535||captureLeaf(bank,read,d[8],size_t(d[5])*12);
  }
  case IniRoot:
  case IniSection:{
