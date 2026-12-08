@@ -50,6 +50,7 @@
 #include "../../shared/source/command_cursor_hint.h"
 #include "../../shared/source/automatic_log.h"
 #include "sample_health_log.h"
+#include "game_core_isolation_host.h"
 #include "../../shared/source/game_build_diagnostics.h"
 #include <tlhelp32.h>
 #include "../../shared/source/message_query.h"
@@ -1618,8 +1619,19 @@ static void releaseBridge(){
  else{if(hook)gameinput::release(gameentry::Client::Assist,hook);if(shared)UnmapViewOfFile(shared);if(mapping)CloseHandle(mapping);}
  hook=0;shared=nullptr;mapping=nullptr;module=nullptr;lastData=attachAt=lastPulse=0;incoming={};snapshotSeq=~0u;lastReceiptWrite=lastReceiptMatch=0;reapBridges();
 }
+static coreisolation::HostLease gameCoreIsolation;
+static void syncGameCoreIsolation(){
+ if(!game||!pid||!gameThread)return;
+ DWORD actualPid=0;const DWORD actualTid=GetWindowThreadProcessId(game,&actualPid);
+ if(actualPid!=pid||actualTid!=gameThread)return;
+ if(!value(L"Performance",L"GameCoreIsolation",1)){
+  const bool restored=gameCoreIsolation.reset();critical(L"game-core-isolation disabled restore="+std::to_wstring(restored));return;
+ }
+ const auto result=gameCoreIsolation.attach(pid,gameThread);
+ if(result!=L"unchanged")critical(L"game-core-isolation pid="+std::to_wstring(pid)+L" tid="+std::to_wstring(gameThread)+L" "+result);
+}
 static void retireHostCameos();
-static void detach(const wchar_t*reason=L"unspecified"){retireHostCameos();logResourcePressure(L"detach-begin",true);renderupgrade::retireSession();watchhost::retireSession();overlaycompositor::host().retireSession();clearPassengerDisplay();watchwindows::hide();minimap::clear();hideAircraftButton();resetConstruction();resetAirPath();resetPlacementEvent();hotkeyPending.clear();pointerMatches.clear();
+static void detach(const wchar_t*reason=L"unspecified"){if(gameCoreIsolation.active()){const bool restored=gameCoreIsolation.reset();critical(L"game-core-isolation detach restore="+std::to_wstring(restored));}retireHostCameos();logResourcePressure(L"detach-begin",true);renderupgrade::retireSession();watchhost::retireSession();overlaycompositor::host().retireSession();clearPassengerDisplay();watchwindows::hide();minimap::clear();hideAircraftButton();resetConstruction();resetAirPath();resetPlacementEvent();hotkeyPending.clear();pointerMatches.clear();
  resetPlanning();submittedPlan.clear();worldRevision=-1;plannerAck=0;hasSelection=false;selectionAck=0;
  DWORD exitCode=0;bool exitKnown=gameProcess&&GetExitCodeProcess(gameProcess,&exitCode);
  critical(L"detach pid="+std::to_wstring(pid)+L" reason="+reason+L" hostEnabled="+std::to_wstring(enabled)+L" processExitCode="+(exitKnown?hex32(exitCode):L"unavailable")+
@@ -1836,6 +1848,7 @@ static bool attach(const external::discovery::Scan&scan,DWORD scanMs,uint64_t ex
  pid=c.pid;gameThread=c.thread;
  {readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::GameWindow);
   game=external::discovery::resolveYrppWindow(externalReader,pid,c.window,&gameThread,&gameWindowFromYrpp);}
+ syncGameCoreIsolation();
  {const auto process=externalReader.connectionIdentity();FILETIME created{},exited{},kernel{},user{};
   const uint64_t creation=process&&GetProcessTimes(process->handle,&created,&exited,&kernel,&user)?(uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime:0;
   nativeviewhost::bindProcess(pid,creation);}
@@ -3533,6 +3546,7 @@ static void tick(){
     if(!sameThread||!hook||gameinput::rebindWindow(hook,next)){
      if(!sameThread){releaseBridge();commandQueue.clear();sentAt=0;inFlightMatch=0;resetConstruction();resetAirPath();}
      game=next;gameThread=nextThread;gameWindowFromYrpp=authoritative;bridgeRetryAt=0;bridgeBlocked=false;bridgeAttempts=0;
+      syncGameCoreIsolation();
     }
    }else if(!next){game=nullptr;lastFind=now-2000;}
   }
@@ -3558,6 +3572,7 @@ static void tick(){
       if(shared&&gameThread!=nextThread){releaseBridge();commandQueue.clear();sentAt=0;inFlightMatch=0;}
       if(!hook||gameThread!=nextThread||gameinput::rebindWindow(hook,resolved)){
        game=resolved;gameThread=nextThread;
+        syncGameCoreIsolation();
        critical(L"read-only PID acquired game window "+std::to_wstring(pid));
       }
      }
