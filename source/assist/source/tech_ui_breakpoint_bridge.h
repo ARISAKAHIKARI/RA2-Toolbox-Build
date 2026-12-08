@@ -194,6 +194,16 @@ static void publishDebugBreakpointStates(){
    else if((failures[i]==techbp::System||service.state==techbp::System)&&service.lastError==ERROR_NOT_SUPPORTED){hook=Hook::Unavailable;reason=Reason::Unsupported;error=ERROR_NOT_SUPPORTED;}
    else if(failures[i]||service.state<0){hook=Hook::Unavailable;reason=Reason::Structural;error=failures[i]?failures[i]:int(service.state);}
   }
+  // Only publish an unchanged inactive row when the Debug page explicitly
+  // asks for live observations. A changed reason/error/policy, first row,
+  // or any owned/active site still gets the normal immediate publication.
+  if(hook==Hook::Inactive&&reason==Reason::NoRequest&&!(sh->debugVisible&featurediag::ProbeBit)){
+   const int index=debugentries::index(debugentries::id(Kind::Breakpoint,sites[i]));
+   if(index>=0){
+    const auto&o=debugentries::observations[index];
+    if(o.id&&o.hook==hook&&o.reason==reason&&o.error==error&&o.policyGeneration==debugentries::activePolicy.generation)continue;
+   }
+  }
   debugentries::installation(Kind::Breakpoint,sites[i],hook,reason,error);
  }
 }
