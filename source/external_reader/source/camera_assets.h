@@ -75,7 +75,7 @@ private:
    if(d.version!=version||(!version&&std::memcmp(d.exact.data(),out,n)))proof->complete=false;
    return;
   }
-  if(proof->deps.size()>=256||(!version&&(n>512||proof->copied+n>16384))){proof->complete=false;return;}
+  if(proof->deps.size()>=256||(!version&&(n>4096||proof->copied+n>16384))){proof->complete=false;return;}
   ArtDependency d{p,uint32_t(n),version,resource,{}};
   if(!version){const auto*bytes=static_cast<const uint8_t*>(out);d.exact.assign(bytes,bytes+n);proof->copied+=n;}
   proof->deps.push_back(std::move(d));
@@ -231,7 +231,7 @@ std::string artName(uint32_t type){metadata();std::string stem=text(type+0x1F8,2
 ArtSections artSections(uint32_t type){
  // Geometry, sprite names and palette lookup all use the same art binding
  // during this pinned render. A new presentation resolves it again.
- if(presentation_){auto found=presentationArt_.find(type);if(found!=presentationArt_.end())return found->second;}
+ if(presentation_&&!proof_.active){auto found=presentationArt_.find(type);if(found!=presentationArt_.end())return found->second;}
  auto base=artName(type);auto image=artINI.get(base,"IMAGE");
  image=!image.empty()&&external::assets::safe(image)?external::assets::name(image):base;
  ArtSections binding{std::move(base),std::move(image)};
@@ -295,7 +295,7 @@ bool spritePalette(uint32_t type,const std::string&file,bool overlay,uint32_t ow
  // Revalidate on the next presentation; do not repeat live INI traversal and
  // raw remote palette reads for every instance of an identical unit type.
  PaletteSampleKey key{type,owner,file,overlay,terrain};
- if(presentation_){auto found=presentationPalettes_.find(key);if(found!=presentationPalettes_.end()){out=found->second.colors;lastPaletteLive_=found->second.live;++paletteSampleHits_;return true;}}
+ if(presentation_&&!proof_.active){auto found=presentationPalettes_.find(key);if(found!=presentationPalettes_.end()){out=found->second.colors;lastPaletteLive_=found->second.live;++paletteSampleHits_;return true;}}
  ++paletteSamples_;if(!sampleSpritePalette(type,file,overlay,owner,out,terrain))return false;
  if(presentation_&&presentationPalettes_.size()<4096)presentationPalettes_.emplace(std::move(key),PaletteSample{out,lastPaletteLive_});return true;
 }
@@ -476,14 +476,15 @@ struct ActorArt {
  void endArtProof(ActorArt&a,bool ok){proof_.active=false;proof_.complete=proof_.complete&&ok&&!proof_.deps.empty();if(!proof_.complete)proof_.deps.clear();a.dependencies=std::move(proof_);proof_={};}
  bool artProofValid(const ActorArt&a){
   if(!resourceProgress()||!a.dependencies.complete)return false;
-  std::array<uint8_t,512> bytes;
+  std::array<uint8_t,4096> bytes;
   for(const auto&d:a.dependencies.deps){
    if(d.version){if(rangeVersion(reader_,d.address,d.bytes,0)!=d.version)return false;}
    else{if(d.bytes>bytes.size()||!(d.resource?resourceRead(d.address,bytes.data(),d.bytes):read(d.address,bytes.data(),d.bytes))||std::memcmp(bytes.data(),d.exact.data(),d.bytes))return false;}
   }
   return true;
  }
- uint64_t stableMaterialRevision()const{return presentationRevision_ ^ (uint64_t(rawRevision_)*0xD6E8FEB86659FD93ull) ^ (uint64_t(inventoryRevision_)*0xA0761D6478BD642Full);}
+ using StableMaterialKey=std::tuple<uint32_t,uint32_t,uint64_t,uint32_t,uint64_t,uint32_t,uint32_t,bool,int,int,bool,bool,bool>;
+ StableMaterialKey stableMaterialRevision()const{return {process_,match_,ResourceRead::generationOf(reader_,0),inventoryRevision_,files.revision(),presentationTheater_,uint32_t(resourceProgress()),paletteRange_==pixelupgrade::PaletteRange::FullRGB,detail_,presentationRasterScale(),colorPrecision_,voxelRelight_,spriteRelight_};}
 static void bindGeometryIdentity(ActorArt&a){
  if(a.sharedGeometry)a.geometryIdentity=std::shared_ptr<const uint8_t>(a.sharedGeometry,reinterpret_cast<const uint8_t*>(a.sharedGeometry.get()));
  else a.geometryIdentity=std::make_shared<const uint8_t>(0);
@@ -631,7 +632,7 @@ bool captureActor(uint32_t p,uint32_t type,uint32_t id,ActorArt&out,const extern
   int liveAdjust=0;if(!read(type+0x1520,&liveAdjust,4)){failure="building-z-adjust";return false;}if(std::abs(int64_t(liveAdjust))<=8192)next.zAdjust=liveAdjust;
   if(next.fw<8&&!next.flat){ // native 43D787 skips the cone for width >= 8
    nextMaskRevision=files.revision();
-   if(maskRevision==nextMaskRevision){next.depthMask=buildingMask;next.depthMaskBiased=buildingMaskBiased;}
+   if(maskRevision==nextMaskRevision&&!proof_.active){next.depthMask=buildingMask;next.depthMaskBiased=buildingMaskBiased;}
    else{uint32_t pointer=0;if(!read(0x89DDBC,&pointer,4)){failure="building-z-shape-pointer";return false;}
     std::vector<uint8_t>b;std::array<uint32_t,256>dummy{};dummy.fill(0xffffffff);auto mask=std::make_shared<external::voxel::Image>();
     const bool biased=external::voxel::sprite(resourceRead,pointer,dummy,*mask,0,nullptr,255);
