@@ -237,7 +237,12 @@ public:
  bool progress(Progress&out)const{if(!directory_)return false;const LONG before=directory_->progressSeq;if(before&1)return false;MemoryBarrier();out=directory_->progress;MemoryBarrier();return before==directory_->progressSeq&&out.revision==advertised();}
 };
 class Writer:public Mapping {
- uint32_t validationIndex_=0,validationOffset_=0;
+ uint32_t validationIndex_=0,validationOffset_=0,completedAudits_=0,lastAuditAt_=0;
+ bool auditCooling_=false;
+ // In-place modifications have no reliable loader event on all supported
+ // engines. Keep a complete audit, but do not start another unchanged
+ // inventory sweep on every scene tick. Match the existing metadata poll.
+ static constexpr uint32_t AuditIdleMs=5000;
  // Verification-only page reads, private to this worker and this pass.
  // The bank still stores exactly the admitted resource extents, never
  // neighbouring heap bytes. A failed page read falls back to the original
@@ -295,7 +300,7 @@ class Writer:public Mapping {
     ++validationIndex_;validationOffset_=0;
    }else{
     closeData();leafOwners_.clear();activeRoot_={KindCount,0,0};
-    validationIndex_=validationOffset_=0;
+    validationIndex_=validationOffset_=0;completedAudits_=lastAuditAt_=0;auditCooling_=false;
    }
    head_=head;handle_=handle;revision_=next;
    InterlockedExchange(&directory_->revision,LONG(next));return true;
@@ -370,8 +375,7 @@ public:
   ++seen_;
   return true;
  }
- // Exact round-robin verification catches in-place reloads. Each chunk
- // is bounded, but there is no byte/call quota or polling interval. Resume
+ // Exact round-robin verification catches in-place reloads. Resume
  // the cursor next pass and never scan the same entry twice in one pass.
  // A mismatch requests repair or retirement; it is never patched in place.
  template<class Read,class Continue>bool validateUntil(Read read,Continue more){
@@ -410,8 +414,17 @@ public:
    if(!prior||std::memcmp(observed,prior+validationOffset_,n))return false;
    validationOffset_+=uint32_t(n);
   }
-  if(validationIndex_>=seen_)validationIndex_=validationOffset_=0;
+  if(validationIndex_>=seen_){validationIndex_=validationOffset_=0;++completedAudits_;}
   return true;
+ }
+ template<class Read,class Continue>bool validateScheduled(Read read,Continue more,uint32_t now){
+  if(auditCooling_&&uint32_t(now-lastAuditAt_)<AuditIdleMs)return true;
+  auditCooling_=false;
+  if(!more())return true;
+  const uint32_t before=completedAudits_;
+  const bool ok=validateUntil(read,more);
+  if(ok&&completedAudits_!=before){lastAuditAt_=GetTickCount();auditCooling_=true;}
+  return ok;
  }
  void progress(const Pending&pending){
   if(!directory_)return;InterlockedIncrement(&directory_->progressSeq);
