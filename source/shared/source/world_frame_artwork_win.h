@@ -277,7 +277,7 @@ class Writer:public Mapping {
  };
  std::vector<uint8_t> replacement_;
 
- bool createGeneration(const Entry*repair=nullptr){
+ bool createGeneration(const Entry*repair=nullptr,bool metadataChanged=false){
   const uint32_t prior=advertised();
   for(uint32_t step=1;step<=8;++step){
    const uint32_t next=prior+step;if(!next)continue;
@@ -286,7 +286,7 @@ class Writer:public Mapping {
    if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(handle);continue;}
    auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)));
    if(!head){CloseHandle(handle);return false;}
-   head->world=key_;head->revision=next;head->used=0;head->count=0;head->inventory=repair?head_->inventory:next;head->layout=repair?head_->layout:next;
+   head->world=key_;head->revision=next;head->used=0;head->count=0;head->inventory=repair&&!metadataChanged?head_->inventory:next;head->layout=repair?head_->layout:next;
    std::memset(head->shardGeneration,0,sizeof head->shardGeneration);
    std::memset(head->shardUsed,0,sizeof head->shardUsed);
    ShardView replacementShard;uint32_t repairedShard=0;Entry updated{};
@@ -373,12 +373,17 @@ public:
   const auto after=std::next(selected);
   if(after!=index_.end()&&uint64_t(after->first)<end(e))return false;
   const Root root=owner->second;
-  Replacement candidate{*this,e,replacement_,false,root.kind==Shape};bool complete=false;
+  Replacement candidate{*this,e,replacement_,false,root.kind==Shape||root.kind==IniEntries};bool complete=false;
   switch(root.kind){
    case Shape:complete=captureShape(read,candidate,root.address);break;
    case Tile:complete=captureTile(read,candidate,root.address,root.second);break;
    case Voxel:complete=captureVoxel(read,candidate,root.address,root.second);break;
    case VoxelRaw:complete=metadata(read,candidate,root,[](Root){});break;
+   case IniEntries:
+    // Value changes are local only if the parent index and every other
+    // key/value reference in the batch are still exactly the same.
+    complete=root.second&&root.second<=16&&candidate.capture(read,root.address,size_t(root.second)*8)&&
+     metadata(read,candidate,root,[](Root){});break;
    default:return false;
   }
   if(!complete||!candidate.found)return false;
@@ -392,7 +397,7 @@ public:
   if(replacement_.size()==e.bytes&&!std::memcmp(replacement_.data(),prior,e.bytes)){
    ++validationIndex_;validationOffset_=0;return true;
   }
-  if(!createGeneration(&e))return false;
+  if(!createGeneration(&e,root.kind==IniEntries))return false;
   report({root,Result::Repaired,1,e.address,e.bytes});return true;
  }
  void reportValidationRetirement(){
