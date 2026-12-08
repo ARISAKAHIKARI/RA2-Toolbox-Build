@@ -182,7 +182,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  default:return false;
  }
 }
-enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull};
+enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,Repaired,ValidationRetired};
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
  CaptureScratch scratch_;
