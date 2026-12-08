@@ -21,6 +21,8 @@ struct Read {bool operator()(uint32_t at,void*out,size_t n)const{++calls;bytes+=
  bool readFresh(uint32_t at,void*out,size_t n){return (*this)(at,out,n);}
  bool imagePath(wchar_t*,DWORD*){return false;}
 };
+struct PublishedRead:Read {static uint64_t stamp;uint64_t progress()const{return stamp;}};
+uint64_t PublishedRead::stamp=0;
 struct Header {uint32_t table;int32_t count,capacity;};
 constexpr uint32_t Object=0x887180,Entries=0x100000,Sections=0x200000,Names=0x300000;
 static unsigned checks=0;
@@ -45,6 +47,14 @@ int main(){
  // Failed full-index work is bounded only for an opted-in presentation.
  initialize(64);installKeys();failAt=Names+63*0x80;LiveINI bounded;bounded.beginPresentation();check(!lookup(bounded));const auto first=bounded.indexDiagnostics();check(first.builds==1&&first.failures==1);failAt=0;check(!lookup(bounded));check(bounded.indexDiagnostics().failureReuses==1);bounded.beginPresentation();check(lookup(bounded));check(bounded.indexDiagnostics().builds==2); // No clock or five-second generation change.
  initialize(64);installKeys();failAt=Names+63*0x80;LiveINI immediate;check(!lookup(immediate));failAt=0;check(lookup(immediate));check(immediate.indexDiagnostics().builds==2&&immediate.indexDiagnostics().failureReuses==0);
+ // Unrelated artwork appends during one presentation must not restart a
+ // failed index. New progress is admitted on the next presentation.
+ initialize(64);installKeys();failAt=Names+63*0x80;LiveINI published;published.beginPresentation(1000,250);
+ PublishedRead::stamp=(uint64_t(1)<<32)|1;std::string sealedValue;
+ auto sealedLookup=[&]{return published.get(PublishedRead{},Object,1,"SECTION0000","PALETTE",sealedValue);};
+ check(!sealedLookup());for(int n=0;n<100;++n){++PublishedRead::stamp;check(!sealedLookup());}
+ check(published.indexDiagnostics().builds==1&&published.indexDiagnostics().failureReuses==100);
+ failAt=0;published.beginPresentation(1001,250);check(sealedLookup()&&sealedValue=="LIVE");check(published.indexDiagnostics().builds==2);
  // A root/header/generation replacement invalidates the failed bootstrap in
  // this same presentation, before its next-pass reset is needed.
  for(int variant=0;variant<5;++variant){initialize(64);installKeys();failAt=Names+63*0x80;LiveINI ini;ini.beginPresentation();check(!lookup(ini));failAt=0;
