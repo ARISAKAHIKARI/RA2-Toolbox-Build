@@ -62,7 +62,7 @@ template<class Reader>class Context {
  inline static nativeimages::BasicBank<SharedTileKey> sharedTiles_{rendermemory::SharedTiles};
 public:
  struct ArtDependency {uint32_t address=0,bytes=0;uint64_t version=0;bool resource=false;std::vector<uint8_t> exact;};
- struct ArtProof {bool active=false,complete=false;size_t copied=0;std::vector<ArtDependency> deps;};
+ struct ArtProof {bool active=false,complete=false;size_t copied=0;uint32_t admittedCount=0;std::vector<ArtDependency> deps;};
 private:
  ArtProof proof_;
  template<class R>static auto rangeVersion(R&r,uint32_t p,size_t n,int)->decltype(r.publishedRangeVersion(p,n)){return r.publishedRangeVersion(p,n);}
@@ -472,10 +472,11 @@ struct ActorArt {
  std::array<BuildingPart,external::buildings::PartCount> buildingParts;
  struct Gun {std::shared_ptr<const voxel::Model>geometry;gpuvoxel::PacketCache::Geometry identity;int frames=1;};std::array<Gun,2>guns;int gunX=0,gunY=0,gunZ=0;float gunOffset=0;bool hasGuns()const{return bool(guns[0].geometry)||bool(guns[1].geometry);}
 };
- void beginArtProof(){proof_.deps.clear();proof_.copied=0;proof_.active=true;proof_.complete=resourceProgress()!=0;}
- void endArtProof(ActorArt&a,bool ok){proof_.active=false;proof_.complete=proof_.complete&&ok&&!proof_.deps.empty();if(!proof_.complete)proof_.deps.clear();a.dependencies=std::move(proof_);proof_={};}
+ void beginArtProof(){proof_.deps.clear();proof_.copied=0;proof_.active=true;const auto progress=resourceProgress();proof_.complete=progress!=0;proof_.admittedCount=uint32_t(progress);}
+ void endArtProof(ActorArt&a,bool ok){proof_.active=false;proof_.complete=proof_.complete&&ok&&!proof_.deps.empty()&&proof_.admittedCount==uint32_t(resourceProgress());if(!proof_.complete)proof_.deps.clear();a.dependencies=std::move(proof_);proof_={};}
  bool artProofValid(const ActorArt&a){
-  if(!resourceProgress()||!a.dependencies.complete)return false;
+  const auto progress=resourceProgress();
+  if(!progress||!a.dependencies.complete||a.dependencies.admittedCount!=uint32_t(progress))return false;
   std::array<uint8_t,4096> bytes;
   for(const auto&d:a.dependencies.deps){
    if(d.version){if(rangeVersion(reader_,d.address,d.bytes,0)!=d.version)return false;}
