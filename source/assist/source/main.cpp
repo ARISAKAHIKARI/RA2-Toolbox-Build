@@ -1067,6 +1067,9 @@ static void pollOverlayVisibility(){
 static void wakeGame(){
  if(gameinput::wake(hook))lastPulse=GetTickCount();
 }
+static void wakeGamePeriodic(DWORD periodMs){
+ if(gameinput::wakePeriodic(hook,periodMs))lastPulse=GetTickCount();
+}
 // Secondary read-only displays keep their own lifetime when the game overlay
 // or command module is disabled. A missing/invalid world still stops rendering.
 static bool secondaryDisplayRequested(){return minimapSecondary||extra.watchSecondary;}
@@ -3511,7 +3514,7 @@ static void maintainReadOnlyBridge(DWORD now){
  shared->externalDisplay=1;shared->viewportHostCapabilities=nativeviewhost::capabilityRequest(shared);
  gameinput::setPointerContext(hook,commandMatch(),false);pointerMatches.clear();
  gameinput::setFastTactical(hook,false);gameinput::setFrameSampling(hook,true);
- if(DWORD(now-lastPulse)>=16)wakeGame();
+ if(DWORD(now-lastPulse)>=16)wakeGamePeriodic(16);
 }
 // Stop command work while preserving the shared read-only session and pins.
 static void pauseAssistControls(){
@@ -3643,7 +3646,7 @@ static void tick(){
   DWORD wakePeriod=shared->foreground?16:(shared->bombBoardEnabled||shared->minerDefenseEnabled||shared->minerDefenseActive||shared->dodgeEnabled||shared->dodgeActive||shared->missileEnabled||shared->missileHeld||((configured|shared->plannerTracking)&(AdvancedInput|MagnetronInput|AutoOreReturn|AirWaypoints|AntiTheft))?64:500);
   const bool minimized=IsIconic(game);
   if(minimized)wakePeriod=std::max<DWORD>(wakePeriod,125);
-  if(DWORD(now-lastPulse)>=wakePeriod)wakeGame();
+  if(DWORD(now-lastPulse)>=wakePeriod)wakeGamePeriodic(wakePeriod);
   {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::BridgeSnapshot);readSnapshot();}hideEmptyUnitPanel();schedulerDiagnostic();performanceDiagnostic();
   bridgeTiming.finish();
   {
