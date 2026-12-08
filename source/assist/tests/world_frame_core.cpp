@@ -918,7 +918,7 @@ uint32_t currentPid=HostPid,clock=100,lastError=0;size_t rpmCalls=0;
 Memory*gameMemory=nullptr;
 std::shared_ptr<ProcessRecord>process=std::make_shared<ProcessRecord>(ProcessRecord{GamePid,12345,true});
 std::map<std::wstring,std::weak_ptr<MappingRecord>>mappings;
-bool payloadName(const wchar_t*name){return std::wstring(name).find(L"Local\\RA2WorldData_")==0;}
+bool payloadName(const wchar_t*name){return std::wstring(name).find(L"Local\\RA2WorldData_v022")==0;}
 worldframe::Channel*channel(){wchar_t path[100];worldframe::name(path,GamePid,HostPid);auto entry=mappings.find(path);if(entry==mappings.end())return nullptr;auto mapped=entry->second.lock();return mapped?reinterpret_cast<worldframe::Channel*>(mapped->bytes.data()):nullptr;}
 std::shared_ptr<MappingRecord>payload(const worldframe::Slot&slot,unsigned index){wchar_t path[160];worldframe::dataName(path,slot.key,index,slot.data.allocation);auto found=mappings.find(path);return found==mappings.end()?nullptr:found->second.lock();}
 }
