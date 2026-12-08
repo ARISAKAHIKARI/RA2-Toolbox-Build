@@ -142,7 +142,10 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
   if(!read(at,h,sizeof h)||h[1]>16384||h[2]<h[1]||h[2]>65536||(!root&&!get(r.address+0xC,name)))return false;
   // Publish section names and tables alongside their parent, not behind
   // tens of thousands of independent INI value jobs.
-  bool ok=cap(r.address,root?0x34:0x38);
+  // Only publish the fields the INI reader actually consumes. Linked-list
+  // bookkeeping and unrelated native object fields are not immutable art.
+  bool ok=cap(at,sizeof h);
+  ok=cap(root?r.address:r.address+0xC,4)&&ok;
   if(!root)ok=captureName(read,bank,name,128)&&ok;
   if(!h[1])return ok;
   if(!range(h[0],size_t(h[1])*8))return false;
