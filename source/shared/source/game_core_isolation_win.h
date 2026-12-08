@@ -27,8 +27,11 @@ inline bool applyRuntimeWorker(){
  if(!mask||!host||!tid||tid==GetCurrentThreadId())return false;
  HANDLE owner=OpenProcess(SYNCHRONIZE,FALSE,host);if(!owner)return false;
  const bool alive=WaitForSingleObject(owner,0)==WAIT_TIMEOUT;CloseHandle(owner);
- DWORD_PTR process=0,system=0;
- return alive&&GetProcessAffinityMask(GetCurrentProcess(),&process,&system)&&
-  (mask&process)&&SetThreadAffinityMask(GetCurrentThread(),DWORD_PTR(mask)&process)!=0;
+ DWORD_PTR process=0,system=0;GROUP_AFFINITY original{};
+ // Never broaden an existing per-thread restriction imposed by the platform.
+ if(!alive||!GetProcessAffinityMask(GetCurrentProcess(),&process,&system)||
+    !GetThreadGroupAffinity(GetCurrentThread(),&original)||original.Group!=0)return false;
+ const DWORD_PTR eligible=DWORD_PTR(mask)&process&original.Mask;
+ return eligible&&(eligible==original.Mask||SetThreadAffinityMask(GetCurrentThread(),eligible)!=0);
 }
 }
