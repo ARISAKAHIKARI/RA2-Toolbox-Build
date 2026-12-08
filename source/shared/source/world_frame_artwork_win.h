@@ -144,6 +144,8 @@ public:
 };
 class Writer:public Mapping {
  uint32_t validationIndex_=0,validationOffset_=0;
+ Root activeRoot_{Raw,0,0};std::vector<Root> entryRoots_;
+
  bool createGeneration(){
   const uint32_t prior=advertised();
   for(uint32_t step=1;step<=8;++step){
@@ -156,7 +158,7 @@ class Writer:public Mapping {
    head->world=key_;head->revision=next;head->used=0;head->count=0;
    MemoryBarrier();head->magic=Magic;MemoryBarrier();
    closeData();head_=head;handle_=handle;revision_=next;
-   validationIndex_=validationOffset_=0;
+   validationIndex_=validationOffset_=0;entryRoots_.clear();activeRoot_={Raw,0,0};
    InterlockedExchange(&directory_->revision,LONG(next));return true;
   }return false;
  }
@@ -174,6 +176,7 @@ public:
   return createGeneration();
  }
  bool rotate(){return directory_&&createGeneration();}
+ void beginRoot(const Root&r){activeRoot_=r;}
  template<class Read>bool capture(Read read,uint32_t p,size_t n){
   if(!head_||!range(p,n)||n>MaxArt)return false;
   if(covering(p,n))return true;
@@ -181,6 +184,7 @@ public:
   const uint32_t offset=head_->used;
   if(!read(p,data()+offset,n))return false;
   const Entry e{p,uint32_t(n),offset};
+  entryRoots_.push_back(activeRoot_.address?activeRoot_:Root{Raw,p,uint32_t(n)});
   head_->entries[seen_]=e;head_->used+=uint32_t(n);MemoryBarrier();
   InterlockedExchange(&head_->count,LONG(seen_+1));
   insertCoverage(e);++seen_;
@@ -197,7 +201,15 @@ public:
    const auto e=head_->entries[validationIndex_];
    if(validationOffset_>=e.bytes){++validationIndex_;validationOffset_=0;continue;}
    const size_t n=std::min(bytes.size(),size_t(e.bytes-validationOffset_));
-   if(!read(e.address+validationOffset_,bytes.data(),n)||std::memcmp(bytes.data(),data()+e.offset+validationOffset_,n))return false;
+   const auto at=e.address+validationOffset_;
+   const auto root=validationIndex_<entryRoots_.size()?entryRoots_[validationIndex_]:Root{Raw,e.address,e.bytes};
+   if(!read(at,bytes.data(),n)){report({root,Result::ValidationUnreadable,0,at,uint32_t(n)});return false;}
+   const auto*prior=data()+e.offset+validationOffset_;
+   if(std::memcmp(bytes.data(),prior,n)){
+    size_t diff=0;while(diff<n&&bytes[diff]==prior[diff])++diff;
+    // Existing report layout: validation-change attempts packs old/new byte.
+    report({root,Result::ValidationChanged,(uint32_t(prior[diff])<<8)|bytes[diff],at+uint32_t(diff),1});return false;
+   }
    validationOffset_+=uint32_t(n);
   }
   if(validationIndex_>=seen_)validationIndex_=validationOffset_=0;
