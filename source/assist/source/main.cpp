@@ -807,6 +807,38 @@ static void logSamplingHealth(DWORD now){
    L" imageBankEntries="+std::to_wstring(imageStats.entries)+L" imageBankHits="+std::to_wstring(imageStats.hits)+
    L" imageBankMisses="+std::to_wstring(imageStats.misses));
  }
+// Sample the game thread from Host only, on the existing bridge-health cadence.
+// CPU time includes original game + Runtime, not just the instrumented callbacks.
+// The remaining wall time is NOT necessarily lock waiting (idle/ready/waiting
+// cannot be separated without scheduler events).
+static void logGameThreadCpu(DWORD now){
+ struct Sample {DWORD pid=0,tid=0,tick=0;uint32_t match=0;uint64_t birth=0,kernel=0,user=0;int frame=-1;};
+ static Sample prior;
+ if(!pid||!gameThread){prior={};return;}
+ HANDLE t=OpenThread(THREAD_QUERY_INFORMATION,FALSE,gameThread);
+ if(!t){prior={};autolog::write(L"game-thread-cpu unavailable error="+std::to_wstring(GetLastError()));return;}
+ FILETIME birth{},exit{},kernel{},user{};
+ const bool valid=GetProcessIdOfThread(t)==pid&&GetThreadTimes(t,&birth,&exit,&kernel,&user);
+ GROUP_AFFINITY affinity{};const bool affinityValid=GetThreadGroupAffinity(t,&affinity)!=FALSE;
+ CloseHandle(t);
+ if(!valid){prior={};return;}
+ const auto n=[](const FILETIME& f){return (uint64_t(f.dwHighDateTime)<<32)|f.dwLowDateTime;};
+ const Sample current{pid,gameThread,now,uint32_t(incoming.match),n(birth),n(kernel),n(user),incoming.frame};
+ if(prior.pid==current.pid&&prior.tid==current.tid&&prior.birth==current.birth&&prior.match==current.match&&
+    current.kernel>=prior.kernel&&current.user>=prior.user&&current.frame>=prior.frame){
+  const DWORD wall=DWORD(now-prior.tick);
+  if(wall){
+   const uint64_t kernelUs=(current.kernel-prior.kernel)/10,userUs=(current.user-prior.user)/10;
+   autolog::write(L"game-thread-cpu pid="+std::to_wstring(pid)+L" tid="+std::to_wstring(gameThread)+
+    L" match="+std::to_wstring(current.match)+L" intervalMs="+std::to_wstring(wall)+
+    L" userUs="+std::to_wstring(userUs)+L" kernelUs="+std::to_wstring(kernelUs)+
+    L" cpuUs="+std::to_wstring(userUs+kernelUs)+L" logicFrames="+std::to_wstring(int64_t(current.frame)-prior.frame)+
+    L" affinity="+(affinityValid?std::to_wstring(uint64_t(affinity.Mask)):L"unknown")+
+    L" scope=whole-game-thread");
+  }
+ }
+ prior=current;
+}
 static void logBridgeHealth(bool force=false){
  readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::BridgeDiagnostics);
  // Independent five-second interval, even when bridge-health logs more often
@@ -876,6 +908,7 @@ static void logBridgeHealth(bool force=false){
  previousSubscribed=h.subscribed;previousMatch=incoming.match;previousFault=h.faultSerial;previousStatus=incoming.status;
  previousCS=incoming.csConverted;previousQueued=incoming.queueSent;previousRejected=incoming.commandRejected;
  // This runs on the host UI thread. Runtime only writes fixed-size IPC fields.
+ logGameThreadCpu(now);
  autolog::write(std::wstring(L"bridge-health pid=")+std::to_wstring(pid)+L" expectedTid="+std::to_wstring(gameThread)+
   L" hwnd="+std::to_wstring(uintptr_t(game))+(gameWindowFromYrpp?L" windowSource=YRpp-0xB73550":L" windowSource=validated-fallback-or-none")+L" subscription="+std::to_wstring(hook)+
   L" hostEnabled="+std::to_wstring(enabled)+L" secondaryRequested="+std::to_wstring(secondaryDisplayRequested())+L" attachAttempts="+std::to_wstring(attachAttempts)+
