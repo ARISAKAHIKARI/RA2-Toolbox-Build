@@ -213,7 +213,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  default:return false;
  }
 }
-enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,Repaired,ValidationRetired};
+enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,Repaired,ValidationRetired,LocalInvalidated};
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
  CaptureScratch scratch_;
@@ -237,6 +237,15 @@ class Pending {
  }
 public:
  void reset(){world_={};known_.clear();lastRoots_.clear();for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
+ // An admitted independent root lost its payload. Retry just that root,
+ // without throwing away the discovery set or unrelated queued work.
+ void retryRoot(Root r){
+  if(!known_.count(r)){add(r);return;}
+  auto&q=queues_[lane(r.kind)];
+  for(auto&job:q)if(sameRoot(job.root,r)){job.failures=0;job.retryAt=0;return;}
+  auto&ready=readyByKind_[unsigned(r.kind)];if(ready)--ready;
+  q.push_back({r,0,0});
+ }
  void collect(const Key&key,const std::vector<Root>&roots){
   if(!world_.sameWorld(key)){reset();world_=key;}
   // Repeated scene publications frequently rediscover the exact same root
