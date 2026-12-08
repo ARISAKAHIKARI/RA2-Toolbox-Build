@@ -174,6 +174,13 @@ assert "if(!profile&&capture&&uint32_t(now-idleAt)>1000)" in worker
 assert "prepareCargo(prepared->cargo,state,options,reads" in worker
 assert "bool live(" not in worker
 assert "capture->capturePrepared(" in worker
+# A new world must retire old native artwork addresses before its first
+# capture attempt; a failed generation allocation must stop further writes.
+world_change=worker.split("if(!sampledWorld.sameWorld(boundary)){",1)[1].split("sampledWorld=boundary;",1)[0]
+assert "artBank.close();artPending.reset();" in world_change
+assert "if(!artBank.rotate())artBank.close();" in worker
+assert "if(artBank.revision())artPending.collect(" in worker
+assert "artBank.revision()&&writer.observes(sampledWorld)" in worker
 assert "frame->capture(live,address,out,size)" in worker
 assert "exactWanted" not in worker and "appendRequests(" not in worker
 assert "readDisplayRequests(" not in worker
