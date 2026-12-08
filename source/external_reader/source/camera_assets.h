@@ -61,10 +61,30 @@ template<class Reader>class Context {
  using SharedTileKey=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t,unsigned,uint64_t,uint64_t,uint64_t,uint32_t,uint32_t,uint32_t,std::string,std::array<uint32_t,256>>;
  inline static nativeimages::BasicBank<SharedTileKey> sharedTiles_{rendermemory::SharedTiles};
 public:
- struct Read {static constexpr bool SealedWorldReads=true;Reader*reader;bool operator()(uint32_t p,void*out,size_t n)const{return reader->readFresh(p,out,n);}
+ struct ArtDependency {uint32_t address=0,bytes=0;uint64_t version=0;bool resource=false;std::vector<uint8_t> exact;};
+ struct ArtProof {bool active=false,complete=false;size_t copied=0;std::vector<ArtDependency> deps;};
+private:
+ ArtProof proof_;
+ template<class R>static auto rangeVersion(R&r,uint32_t p,size_t n,int)->decltype(r.publishedRangeVersion(p,n)){return r.publishedRangeVersion(p,n);}
+ template<class R>static uint64_t rangeVersion(R&,uint32_t,size_t,long){return 0;}
+ static void record(ArtProof*proof,Reader&r,uint32_t p,const void*out,size_t n,bool ok,bool resource){
+  if(!proof||!proof->active||!proof->complete)return;
+  if(!ok||!out||!n||n>0xffffffffu){proof->complete=false;return;}
+  const uint64_t version=resource?rangeVersion(r,p,n,0):0;
+  for(const auto&d:proof->deps)if(d.address==p&&d.bytes==n&&d.resource==resource){
+   if(d.version!=version||(!version&&std::memcmp(d.exact.data(),out,n)))proof->complete=false;
+   return;
+  }
+  if(proof->deps.size()>=256||(!version&&(n>512||proof->copied+n>16384))){proof->complete=false;return;}
+  ArtDependency d{p,uint32_t(n),version,resource,{}};
+  if(!version){const auto*bytes=static_cast<const uint8_t*>(out);d.exact.assign(bytes,bytes+n);proof->copied+=n;}
+  proof->deps.push_back(std::move(d));
+ }
+public:
+ struct Read {static constexpr bool SealedWorldReads=true;Reader*reader;ArtProof*proof=nullptr;bool operator()(uint32_t p,void*out,size_t n)const{const bool ok=reader->readFresh(p,out,n);Context::record(proof,*reader,p,out,n,ok,false);return ok;}
   template<class R>static auto nullable(R&r,uint32_t p,void*out,size_t n,int)->decltype(r.readOptional(p,out,n)){return r.readOptional(p,out,n);}
   template<class R>static bool nullable(R&r,uint32_t p,void*out,size_t n,long){return r.readFresh(p,out,n);}
-  bool optional(uint32_t p,void*out,size_t n)const{return nullable(*reader,p,out,n,0);}
+  bool optional(uint32_t p,void*out,size_t n)const{const bool ok=nullable(*reader,p,out,n,0);Context::record(proof,*reader,p,out,n,ok,false);return ok;}
   template<class R,class Work>static auto isolate(R&r,Work work,int)->decltype(r.isolatedVisual(work)){return r.isolatedVisual(work);}
   template<class R,class Work>static bool isolate(R&,Work work,long){return work();}
   bool previewComponent(uint32_t p,void*out,size_t n)const{
@@ -76,17 +96,17 @@ public:
  // Runtime demands. Owner colors, object identities, poses, lights and live
  // converter palettes continue through Read and the pinned world payload.
  struct ResourceRead {
-  Reader*reader;
+  Reader*reader;ArtProof*proof=nullptr;
   template<class R>static auto bytes(R&r,uint32_t p,void*out,size_t n,int)->decltype(r.readPublishedResource(p,out,n)){return r.readPublishedResource(p,out,n);}
   template<class R>static bool bytes(R&r,uint32_t p,void*out,size_t n,long){return r.readFresh(p,out,n);}
-  bool operator()(uint32_t p,void*out,size_t n)const{return bytes(*reader,p,out,n,0);}
+  bool operator()(uint32_t p,void*out,size_t n)const{const bool ok=bytes(*reader,p,out,n,0);Context::record(proof,*reader,p,out,n,ok,true);return ok;}
   bool readFresh(uint32_t p,void*out,size_t n)const{return operator()(p,out,n);}
   template<class R>static auto stringOf(R&r,uint32_t p,size_t limit,std::string&out,readfallback::Location where,int)
    ->decltype(r.readPublishedString(p,limit,out,where)){return r.readPublishedString(p,limit,out,where);}
   template<class R>static bool stringOf(R&r,uint32_t p,size_t limit,std::string&out,readfallback::Location,long){
    return assets::resourceNameFallback([&](uint32_t at,void*dest,size_t n){return bytes(r,at,dest,n,0);},p,limit,out);
   }
-  bool cstring(uint32_t p,size_t limit,std::string&out,readfallback::Location where=readfallback::Location::current())const{return stringOf(*reader,p,limit,out,where,0);}
+  bool cstring(uint32_t p,size_t limit,std::string&out,readfallback::Location where=readfallback::Location::current())const{const bool ok=stringOf(*reader,p,limit,out,where,0);Context::record(proof,*reader,p,out.c_str(),out.size()+1,ok,true);return ok;}
   bool imagePath(wchar_t*out,DWORD*n)const{return reader->imagePath(out,n);}
   template<class R>static auto generationOf(R&r,int)->decltype(uint64_t(r.generation())){return uint64_t(r.generation());}
   template<class R>static uint64_t generationOf(R&,long){return 0;}
@@ -120,7 +140,7 @@ public:
  bool presentationResolution(int sourceWidth,int sourceHeight,int targetWidth,int targetHeight){resolution_=resolutionsampling::choose(sourceWidth,sourceHeight,targetWidth,targetHeight);return resolution_.valid;}
  int presentationRasterScale()const{return detail_?(resolution_.valid?resolution_.rasterScale:0):1;}
  void presentationPalette(pixelupgrade::PaletteRange mode){paletteRange_=mode;}
- explicit Context(Reader&r):reader_(r),read{&r},resourceRead{&r},artINI(resourceRead,external::assets::LiveINI::ArtObject),rulesINI(resourceRead,external::assets::LiveINI::RulesPointer,true),cameoCatalog(resourceRead){}
+ explicit Context(Reader&r):reader_(r),read{&r,&proof_},resourceRead{&r,&proof_},artINI(resourceRead,external::assets::LiveINI::ArtObject),rulesINI(resourceRead,external::assets::LiveINI::RulesPointer,true),cameoCatalog(resourceRead){}
  void clearWorldCaches(){cameoCatalog.clear();presentationRevision_=0;presentationRevisionKnown_=false;presentationPalettes_.clear();presentationArt_.clear();overlayPalettes_.clear();gpuPackets_.clear();voxelGeometry_.clear();gpuPalettes_.clear();gpuVplSnapshot_.reset();gpuVplSignature_=0;terrainPaletteLive_=presentation_=presentationVplFresh_=false;voxelLight={};voxelChecked=voxelNative=false;voxelRevision=~uint64_t(0);}
  // The reader is already closed. Drop per-session bytes without performing
  // any live resource lookup; shared bounded installation caches stay shared.
@@ -440,6 +460,7 @@ using DebrisModelKey=std::tuple<uint32_t,uint32_t,uint32_t,uint32_t,int,uint64_t
 inline static std::mutex debrisModelMutex_;inline static std::map<DebrisModelKey,std::weak_ptr<const voxel::Model>>debrisModels_;
 struct ActorArt {
  mutable bool sourceKnown=false;mutable nativeimages::Signature sourceSignature;mutable size_t capturedBytes=0;
+ ArtProof dependencies;
  external::voxel::Model model;std::shared_ptr<const voxel::Model>sharedGeometry;const voxel::Model&geometry()const{return sharedGeometry?*sharedGeometry:model;}assets::SharedBytes shape;std::array<uint32_t,256> colors{};
  // Disk models share their immutable geometry owner; unverified live
  // captures use a fresh nonce. Copies/moves preserve either identity.
@@ -451,6 +472,18 @@ struct ActorArt {
  std::array<BuildingPart,external::buildings::PartCount> buildingParts;
  struct Gun {std::shared_ptr<const voxel::Model>geometry;gpuvoxel::PacketCache::Geometry identity;int frames=1;};std::array<Gun,2>guns;int gunX=0,gunY=0,gunZ=0;float gunOffset=0;bool hasGuns()const{return bool(guns[0].geometry)||bool(guns[1].geometry);}
 };
+ void beginArtProof(){proof_.deps.clear();proof_.copied=0;proof_.active=true;proof_.complete=resourceProgress()!=0;}
+ void endArtProof(ActorArt&a,bool ok){proof_.active=false;proof_.complete=proof_.complete&&ok&&!proof_.deps.empty();if(!proof_.complete)proof_.deps.clear();a.dependencies=std::move(proof_);proof_={};}
+ bool artProofValid(const ActorArt&a){
+  if(!resourceProgress()||!a.dependencies.complete)return false;
+  std::array<uint8_t,512> bytes;
+  for(const auto&d:a.dependencies.deps){
+   if(d.version){if(rangeVersion(reader_,d.address,d.bytes,0)!=d.version)return false;}
+   else{if(d.bytes>bytes.size()||!(d.resource?resourceRead(d.address,bytes.data(),d.bytes):read(d.address,bytes.data(),d.bytes))||std::memcmp(bytes.data(),d.exact.data(),d.bytes))return false;}
+  }
+  return true;
+ }
+ uint64_t stableMaterialRevision()const{return presentationRevision_ ^ (uint64_t(rawRevision_)*0xD6E8FEB86659FD93ull) ^ (uint64_t(inventoryRevision_)*0xA0761D6478BD642Full);}
 static void bindGeometryIdentity(ActorArt&a){
  if(a.sharedGeometry)a.geometryIdentity=std::shared_ptr<const uint8_t>(a.sharedGeometry,reinterpret_cast<const uint8_t*>(a.sharedGeometry.get()));
  else a.geometryIdentity=std::make_shared<const uint8_t>(0);
@@ -478,7 +511,7 @@ static bool liveVoxel(const ActorArt&a){return a.voxel||a.hasGuns();}
    }
   }return true;
  }
-static size_t cost(const ActorArt&a){if(a.capturedBytes)return a.capturedBytes;if(a.sharedGeometry)return sizeof(ActorArt);size_t n=a.shape.size()+a.model.faces.size()*sizeof(external::voxel::Face);std::set<const voxel::Motion*>seen;for(const auto&face:a.model.faces)if(face.motion&&seen.insert(face.motion.get()).second)n+=face.motion->changes.capacity()*48;for(const auto&part:a.buildingParts)n+=part.shape.size();for(const auto&gun:a.guns)if(gun.geometry){n+=gun.geometry->faces.size()*sizeof(voxel::Face);for(const auto&face:gun.geometry->faces)if(face.motion&&seen.insert(face.motion.get()).second)n+=face.motion->changes.capacity()*48;}a.capturedBytes=std::max<size_t>(1,n);return n;}
+static size_t cost(const ActorArt&a){if(a.capturedBytes)return a.capturedBytes;size_t proofBytes=a.dependencies.deps.capacity()*sizeof(ArtDependency);for(const auto&d:a.dependencies.deps)proofBytes+=d.exact.capacity();if(a.sharedGeometry)return sizeof(ActorArt)+proofBytes;size_t n=proofBytes+a.shape.size()+a.model.faces.size()*sizeof(external::voxel::Face);std::set<const voxel::Motion*>seen;for(const auto&face:a.model.faces)if(face.motion&&seen.insert(face.motion.get()).second)n+=face.motion->changes.capacity()*48;for(const auto&part:a.buildingParts)n+=part.shape.size();for(const auto&gun:a.guns)if(gun.geometry){n+=gun.geometry->faces.size()*sizeof(voxel::Face);for(const auto&face:gun.geometry->faces)if(face.motion&&seen.insert(face.motion.get()).second)n+=face.motion->changes.capacity()*48;}a.capturedBytes=std::max<size_t>(1,n);return n;}
 static int integer(const std::string&s,int fallback=0){if(s.empty())return fallback;char*end=nullptr;long n=strtol(s.c_str(),&end,10);return end!=s.c_str()&&!*end?int(std::clamp(n,-8192l,8192l)):fallback;}
 void captureBuildingParts(uint32_t type,ActorArt&art){
  for(int i=0;i<external::buildings::PartCount;++i){auto&part=art.buildingParts[i];part.pointer=word(type+external::buildings::partOffsets[i]);if(part.pointer<0x10000){part.pointer=0;continue;}
