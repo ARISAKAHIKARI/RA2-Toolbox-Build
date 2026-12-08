@@ -504,9 +504,10 @@ public:
   if(after!=index_.end()&&uint64_t(after->first)<end(e))return false;
   const Root root=owner->second;
   siblings_.clear();
-  Replacement candidate{*this,e,replacement_,false,root.kind==Shape||root.kind==IniEntries,root};bool complete=false;
+  Replacement candidate{*this,e,replacement_,false,root.kind==Shape||root.kind==IniEntries||root.kind==WideName,root};bool complete=false;
   switch(root.kind){
    case Shape:complete=captureShape(read,candidate,root.address);break;
+   case WideName:complete=captureName(read,candidate,root.address,root.second?root.second:8192,2,true);break;
    case Tile:complete=captureTile(read,candidate,root.address,root.second);break;
    case Voxel:complete=captureVoxel(read,candidate,root.address,root.second);break;
    case VoxelRaw:complete=metadata(read,candidate,root,[](Root){});break;
@@ -528,7 +529,7 @@ public:
   if(siblings_.empty()&&replacement_.size()==e.bytes&&!std::memcmp(replacement_.data(),prior,e.bytes)){
    ++validationIndex_;validationOffset_=0;return true;
   }
-  if(!createGeneration(&e,root.kind==IniEntries))return false;
+  if(!createGeneration(&e,root.kind==IniEntries||root.kind==WideName))return false;
   report({root,Result::Repaired,uint32_t(1+siblings_.size()),e.address,e.bytes});siblings_.clear();return true;
  }
  void reportValidationRetirement(){
