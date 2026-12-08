@@ -176,8 +176,13 @@ void artworkShardReplacement(){
  currentPid=HostPid;Reader old;CHECK(old.pin(k));uint8_t value=0;
  const auto inventory=old.inventoryRevision();CHECK(inventory==oldRevision);
  CHECK(old.readPinned(k,shape+32,&value,1)&&value==17);
- currentPid=GamePid;shp[32]=29;
- CHECK(!writer.validateUntil(read,[]{return true;}));
+ currentPid=GamePid;
+ unsigned auditReads=0;auto auditRead=[&](uint32_t at,void*out,size_t n){++auditReads;return read(at,out,n);};
+ CHECK(writer.validateScheduled(auditRead,[]{return true;},fixture::clock));CHECK(auditReads>0);
+ auditReads=0;shp[32]=29;
+ CHECK(writer.validateScheduled(auditRead,[]{return true;},fixture::clock));CHECK(auditReads==0);
+ fixture::clock+=5000;
+ CHECK(!writer.validateScheduled(auditRead,[]{return true;},fixture::clock));CHECK(auditReads>0);
  CHECK(writer.repairLeaf(read));const auto newRevision=writer.revision();CHECK(newRevision!=oldRevision);
  CHECK(writer.entries()==2&&writer.bytes()==ShardCapacity+shp.size());
  CHECK(!mappings[shardName(k,newRevision,0)].lock()); // no unrelated copy
@@ -189,6 +194,20 @@ void artworkShardReplacement(){
  CHECK(old.pin(k)&&old.readPinned(k,shape+32,&value,1)&&value==29);CHECK(old.inventoryRevision()==inventory);
  CHECK(mappings[shardName(k,oldRevision,0)].lock()==stableMapping);
  std::puts("{\"case\":\"artwork_shard_replacement_keeps_unrelated_mapping_and_pinned_old_bytes\",\"passed\":true}");
+}
+void artworkRootReuse(){
+ using namespace worldframe::artwork;
+ RootSet roots;
+ for(uint32_t i=0;i<20000;++i)CHECK(roots.insert({Tile,0x10000+i*4,i%64}).second);
+ for(uint32_t i=0;i<20000;++i)CHECK(!roots.insert({Tile,0x10000+i*4,i%64}).second);
+ CHECK(roots.size()==20000);roots.clear();CHECK(!roots.size());
+ for(uint32_t i=0;i<20000;++i){
+  CHECK(!roots.count({Tile,0x10000+i*4,i%64}));
+  CHECK(roots.insert({Tile,0x10000+i*4,i%64}).second);
+ }
+ CHECK(roots.insert({Shape,0x10000,0}).second);
+ CHECK(roots.insert({Tile,0x10000,1}).second);
+ std::puts("{\"case\":\"artwork_root_membership_reuse\",\"passed\":true}");
 }
 void concurrentReturns(){
  auto pool=std::make_shared<worldframe::SnapshotPool>();std::atomic<unsigned>done{0},failures{0};
@@ -202,6 +221,6 @@ void concurrentReturns(){
  std::puts("{\"case\":\"concurrent_acquire_last_release\",\"publications\":1200,\"passed\":true}");
 }
 }
-int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::concurrentReturns();fixture::mappingInterleavings();
+int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
  std::printf("{\"case\":\"seqlock_interleavings\",\"passed\":true,\"checks\":%zu}\n",fixture::checks);
 }
