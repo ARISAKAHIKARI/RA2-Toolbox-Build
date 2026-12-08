@@ -113,6 +113,8 @@ struct CaptureScratch {
  std::vector<uint32_t> displayTileTypes,displayOverlayTypes,displaySmudgeTypes;
  struct CellMaterials {uint32_t tile=0,overlay=0,smudge=0,rubble=0,effect=0;uint8_t subtile=0;};
  std::vector<CellMaterials> displayMaterials;
+ std::vector<std::pair<uint32_t,uint8_t>> displayTilePairs;
+ CaptureSet displayOverlaySeen,displaySmudgeSeen,displayRubbleSeen,displayEffectSeen;
  std::vector<uint32_t> displayMaterialPages;
  CaptureSet displayMaterialSeen;
  Key technoKey{};uint32_t technoItems=0;int technoCount=-1;
@@ -386,11 +388,20 @@ template<class Read>class CaptureGraph {
   frame_.prefetchPages(live_,materialPages,scratch_->pageScratch.data(),scratch_->pageScratch.size(),false,32);
   // Original exact dependency walk remains the authority, including its
   // fallback on unreadable speculative pages and per-subtile variation links.
+  auto&pairs=scratch_->displayTilePairs;pairs.clear();
+  auto&os=scratch_->displayOverlaySeen;auto&ss=scratch_->displaySmudgeSeen;
+  auto&rs=scratch_->displayRubbleSeen;auto&es=scratch_->displayEffectSeen;
+  os.clear();ss.clear();rs.clear();es.clear();
   for(const auto& m:materials){
-   if(!displayTileDependencies(read,m.tile,m.subtile))return false;
-   auxiliary(m.overlay,0x400);auxiliary(m.smudge,0x400);shapeType(m.overlay);shapeType(m.smudge);
-   auxiliary(m.rubble,0x400);shapeType(m.rubble);auxiliary(m.effect,60);
+   if(m.tile)pairs.emplace_back(m.tile,m.subtile);
+   if(m.overlay&&os.insert(m.overlay).second){auxiliary(m.overlay,0x400);shapeType(m.overlay);}
+   if(m.smudge&&ss.insert(m.smudge).second){auxiliary(m.smudge,0x400);shapeType(m.smudge);}
+   if(m.rubble&&rs.insert(m.rubble).second){auxiliary(m.rubble,0x400);shapeType(m.rubble);}
+   if(m.effect&&es.insert(m.effect).second)auxiliary(m.effect,60);
   }
+  if(!os.valid()||!ss.valid()||!rs.valid()||!es.valid())return false;
+  std::sort(pairs.begin(),pairs.end());pairs.erase(std::unique(pairs.begin(),pairs.end()),pairs.end());
+  for(const auto&pair:pairs)if(!displayTileDependencies(read,pair.first,pair.second))return false;
   for(uint32_t p:overlays){auxiliary(p,0x400);shapeType(p);}
   return working();
  }
