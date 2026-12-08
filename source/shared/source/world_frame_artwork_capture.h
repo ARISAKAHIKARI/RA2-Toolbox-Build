@@ -198,9 +198,12 @@ public:
   if(!world_.sameWorld(key)){reset();world_=key;}
   for(const auto&r:roots)add(r);
  }
- template<class Read,class Bank,class Clock,class Notify>void work(Read read,Bank&bank,Clock clock,Notify notify){
-  const auto start=clock();const auto max=std::min<size_t>(16,pending());
-  for(size_t i=0;i<max&&pending()&&uint32_t(clock()-start)<4;++i){
+ // Visit the queued inventory at most once per pass so delayed retries
+ // cannot spin. There is no fixed task count: the caller supplies its
+ // remaining Scene time budget, checked between complete resource jobs.
+ template<class Read,class Bank,class Clock,class Notify,class Continue>void workUntil(Read read,Bank&bank,Clock clock,Notify notify,Continue more){
+  const auto max=pending();
+  for(size_t i=0;i<max&&pending()&&more();++i){
    auto&q=select();Job job=q.front();q.pop_front();const Root r=job.root;
    if(job.failures&&int32_t(clock()-job.retryAt)<0){q.push_back(job);continue;}
    uint32_t failedAt=0,failedBytes=0;
@@ -220,6 +223,9 @@ public:
    if(job.failures<3){job.retryAt=clock()+500*job.failures;queues_[lane(r.kind)].push_back(job);}else ++failedByKind_[unsigned(r.kind)];
   }
   if(dropped_){notify(Report{{Raw,0,0},Result::InventoryFull,dropped_,0,0});dropped_=0;}
+ }
+ template<class Read,class Bank,class Clock,class Notify>void work(Read read,Bank&bank,Clock clock,Notify notify){
+  const auto start=clock();workUntil(read,bank,clock,notify,[&]{return uint32_t(clock()-start)<4;});
  }
  template<class Read,class Bank,class Clock>void work(Read read,Bank&bank,Clock clock){work(read,bank,clock,[](const Report&){});}
  size_t pending()const{return queues_[0].size()+queues_[1].size()+queues_[2].size();}
