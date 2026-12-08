@@ -1,4 +1,5 @@
 #pragma once
+#include "game_core_isolation_win.h"
 #include "world_frame_publication.h"
 #include "world_frame_catalogue.h"
 #include "world_frame_recovery.h"
@@ -27,6 +28,7 @@ template<class Writer=Server>class AsyncPublisher {
   return ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<LPCVOID>(uintptr_t(at)),out,n,&received)&&received==n;
  }
  static DWORD WINAPI run(void*opaque){
+  coreisolation::applyRuntimeWorker();
   auto*self=static_cast<AsyncPublisher*>(opaque);
   {
    Writer writer(Server::Role::PublicationOnly);
