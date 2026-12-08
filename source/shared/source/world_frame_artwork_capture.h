@@ -43,6 +43,13 @@ constexpr size_t MaxArt=8u*1024u*1024u;
 struct StaticSpan{uint32_t address,bytes;bool wave;};
 inline constexpr StaticSpan StaticTables[]={{0x859094,4097*4,false},{0x8610B4,4097*4,false},{0x84F084,10241*4,false},{0x8650BC,16384*4,false},{0xB4669C,180000,true},{0xB45E68,2004,true},{0xB46648,52,true}};
 inline bool staticTable(uint32_t p,size_t n){for(const auto&t:StaticTables)if(p>=t.address&&uint64_t(p)+n<=uint64_t(t.address)+t.bytes)return true;return false;}
+// Only the terminal resource payload may be replaced independently. Parent
+// headers, pointer directories and shared structural ranges remain proofs,
+// not replacement candidates. Test banks retain their original interface.
+template<class Bank,class Read>auto captureLeaf(Bank&bank,Read read,uint32_t p,size_t n,int)
+ ->decltype(bank.captureLeaf(read,p,n)){return bank.captureLeaf(read,p,n);}
+template<class Bank,class Read>bool captureLeaf(Bank&bank,Read read,uint32_t p,size_t n,long){return bank.capture(read,p,n);}
+template<class Bank,class Read>bool captureLeaf(Bank&bank,Read read,uint32_t p,size_t n){return captureLeaf(bank,read,p,n,0);}
 // Capture only the actual resource's validated byte extent. In particular,
 // never copy arbitrary neighboring heap pages into the long-lived bank.
 template<class Read,class Bank>bool captureName(Read read,Bank&bank,uint32_t p,size_t limit=128,unsigned width=1){
@@ -95,7 +102,7 @@ template<class Read,class Bank>bool captureShape(Read read,Bank&bank,uint32_t p,
   }else{if(w*height>MaxArt-at)return false;at+=w*height;}
   end=std::max(end,at);
  }
- return end<=MaxArt&&bank.capture(read,p,end);
+ return end<=MaxArt&&captureLeaf(bank,read,p,end);
 }
 template<class Read,class Bank>bool captureTile(Read read,Bank&bank,uint32_t p,unsigned sub){
  uint32_t h[4]{};if(!range(p,sizeof h)||!read(p,h,sizeof h)||!h[0]||!h[1]||h[0]>64||h[1]>64||h[2]!=60||h[3]!=30)return false;
@@ -112,7 +119,7 @@ template<class Read,class Bank>bool captureTile(Read read,Bank&bank,uint32_t p,u
   end=std::max(end,size_t(offset)+size_t(w)*h);
   if((flags&2)&&z){if(z<52+1800||z>MaxArt||size_t(w)*h>MaxArt-z)return false;end=std::max(end,size_t(z)+size_t(w)*h);}
  }
- return bank.capture(read,frame,end);
+ return captureLeaf(bank,read,frame,end);
 }
 template<class Read,class Bank>bool captureVoxel(Read read,Bank&bank,uint32_t p,uint32_t hva){
  uint32_t lib[7]{},motion[4]{};
@@ -120,8 +127,8 @@ template<class Read,class Bank>bool captureVoxel(Read read,Bank&bank,uint32_t p,
     !lib[1]||lib[1]>32||lib[2]!=lib[1]||!lib[3]||lib[3]>MaxArt||motion[1]!=lib[1]||
     !motion[2]||motion[2]>4096||uint64_t(motion[1])*motion[2]*48>MaxArt)return false;
  return bank.capture(read,p,sizeof lib)&&bank.capture(read,hva,sizeof motion)&&
-  bank.capture(read,lib[5],size_t(lib[2])*164)&&bank.capture(read,lib[6],lib[3])&&
-  bank.capture(read,motion[3],size_t(motion[1])*motion[2]*48);
+  captureLeaf(bank,read,lib[5],size_t(lib[2])*164)&&captureLeaf(bank,read,lib[6],lib[3])&&
+  captureLeaf(bank,read,motion[3],size_t(motion[1])*motion[2]*48);
 }
 // These are the raw native layouts used by the Host's archive, font, CSF
 // and LiveINI readers. Child jobs are discovered by Runtime, never by Host
@@ -201,7 +208,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  }
  case VoxelRaw:{
   uint32_t d[7]{};if(!read(r.address,d,sizeof d)||uint8_t(d[0])||!d[1]||d[1]>32||d[2]!=d[1]||!d[3]||d[3]>MaxArt)return false;
-  add({Raw,d[5],d[2]*164});add({Raw,d[6],d[3]});return cap(r.address,sizeof d);
+  return cap(r.address,sizeof d)&&captureLeaf(bank,read,d[5],size_t(d[2])*164)&&captureLeaf(bank,read,d[6],d[3]);
  }
  default:return false;
  }
