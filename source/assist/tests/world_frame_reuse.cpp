@@ -370,6 +370,68 @@ void artworkLocalWithdrawal(){
  CHECK(old.readPinned(k,wide,&value,1)&&value=='A');
  std::puts("{\"case\":\"artwork_local_withdrawal_retry_and_csf_resize\",\"passed\":true}");
 }
+void artworkIniDomainRestart(){
+ using namespace worldframe;using namespace worldframe::artwork;
+ currentPid=GamePid;auto k=key(100);k.generationLow=893;k.connectionLow=10;
+ constexpr uint32_t ini=0x41000000,table=0x42000000,section=0x43000000,other=0x44000000,newTable=0x45000000;
+ std::map<uint32_t,std::vector<uint8_t>> blocks;
+ blocks[ini].resize(0x34);blocks[table].resize(8);blocks[newTable].resize(8);blocks[section].resize(0x38);blocks[other].assign(32,77);
+ auto put=[&](uint32_t p,unsigned off,uint32_t v){std::memcpy(blocks[p].data()+off,&v,4);};
+ put(ini,0,0x7E1AF4);put(ini,0x28,table);put(ini,0x2C,1);put(ini,0x30,1);put(table,4,section);
+ // A zero-count section still publishes its header and name.
+ constexpr uint32_t name=0x46000000;blocks[name]={'S',0};put(section,0xC,name);
+ auto read=[&](uint32_t at,void*out,size_t n){
+  auto it=blocks.upper_bound(at);if(it==blocks.begin())return false;--it;
+  if(uint64_t(at)+n>uint64_t(it->first)+it->second.size())return false;
+  std::memcpy(out,it->second.data()+at-it->first,n);return true;
+ };
+ Writer writer;CHECK(writer.bind(k));Pending pending;
+ const Root iniRoot{IniRoot,ini,0},rawRoot{Raw,other,32};
+ const std::vector<Root> roots{iniRoot,rawRoot};
+ pending.collect(k,roots);
+ for(int i=0;i<4&&pending.pending();++i)pending.workUntil(read,writer,[]{return fixture::clock;},[](const Report&){},[]{return true;});
+ CHECK(!pending.pending()&&writer.contains(section,0x38)&&writer.contains(other,32));
+ currentPid=HostPid;Reader old;CHECK(old.pin(k));auto inventory=old.inventoryRevision();
+ currentPid=GamePid;put(ini,0x28,newTable);put(ini,0x2C,0);
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.repairLeaf(read));CHECK(writer.invalidateIni());
+ pending.restartIni(k,roots);CHECK(pending.pending()==1);
+ currentPid=HostPid;Reader next;CHECK(next.pin(k));CHECK(next.inventoryRevision()!=inventory);
+ uint32_t ptr=0;uint8_t value=0;
+ CHECK(!next.readPinned(k,ini,&ptr,4));CHECK(!next.readPinned(k,section,&ptr,4));
+ CHECK(next.readPinned(k,other,&value,1)&&value==77);
+ CHECK(old.readPinned(k,ini+0x28,&ptr,4)&&ptr==table);
+ currentPid=GamePid;pending.workUntil(read,writer,[]{return fixture::clock;},[](const Report&){},[]{return true;});
+ CHECK(!pending.pending());currentPid=HostPid;CHECK(next.pin(k));
+ CHECK(next.readPinned(k,ini+0x28,&ptr,4)&&ptr==newTable);CHECK(!next.readPinned(k,section,&ptr,4));
+ // A non-INI consumer of the same extent blocks domain withdrawal.
+ currentPid=GamePid;CHECK(writer.capture(read,ini,4));put(ini,0x28,table);
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.invalidateIni());
+ std::puts("{\"case\":\"ini_domain_restart_retains_unrelated_resources_and_rejects_shared_aliases\",\"passed\":true}");
+}
+void artworkMixIndexRepair(){
+ using namespace worldframe;using namespace worldframe::artwork;
+ currentPid=GamePid;auto k=key(100);k.generationLow=894;k.connectionLow=10;
+ constexpr uint32_t node=0x47000000,child=0x48000000,name=0x49000000,table=0x4a000000;
+ std::map<uint32_t,std::vector<uint8_t>> blocks;
+ blocks[node].resize(36);blocks[table].resize(24);
+ auto put=[&](uint32_t p,unsigned off,uint32_t v){std::memcpy(blocks[p].data()+off,&v,4);};
+ put(node,4,child);put(node,12,name);put(node,20,2);put(node,32,table);put(table,0,10);
+ auto read=[&](uint32_t at,void*out,size_t n){
+  auto it=blocks.upper_bound(at);if(it==blocks.begin())return false;--it;
+  if(uint64_t(at)+n>uint64_t(it->first)+it->second.size())return false;
+  std::memcpy(out,it->second.data()+at-it->first,n);return true;
+ };
+ Writer writer;CHECK(writer.bind(k));Root root{ArchiveNode,node,0};
+ writer.setCaptureRoot(root);CHECK(metadata(read,writer,root,[](Root){}));writer.setCaptureRoot({KindCount,0,0});
+ currentPid=HostPid;Reader old;CHECK(old.pin(k));const auto inventory=old.inventoryRevision();
+ currentPid=GamePid;put(table,0,20);
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
+ currentPid=HostPid;Reader next;CHECK(next.pin(k));CHECK(next.inventoryRevision()!=inventory);
+ uint32_t v=0;CHECK(next.readPinned(k,table,&v,4)&&v==20);CHECK(old.readPinned(k,table,&v,4)&&v==10);
+ currentPid=GamePid;CHECK(writer.validateUntil(read,[]{return true;}));put(node,32,table+4);
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.repairLeaf(read));
+ std::puts("{\"case\":\"mix_index_local_repair_and_loader_topology_rejection\",\"passed\":true}");
+}
 void artworkRootReuse(){
  using namespace worldframe::artwork;
  RootSet roots;
@@ -396,6 +458,6 @@ void concurrentReturns(){
  std::puts("{\"case\":\"concurrent_acquire_last_release\",\"publications\":1200,\"passed\":true}");
 }
 }
-int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkReuseHoles();reuse::artworkCompaction();reuse::artworkLocalWithdrawal();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
+int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkReuseHoles();reuse::artworkCompaction();reuse::artworkLocalWithdrawal();reuse::artworkIniDomainRestart();reuse::artworkMixIndexRepair();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
  std::printf("{\"case\":\"seqlock_interleavings\",\"passed\":true,\"checks\":%zu}\n",fixture::checks);
 }
