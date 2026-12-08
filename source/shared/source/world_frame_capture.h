@@ -366,19 +366,27 @@ template<class Read>class CaptureGraph {
    for(uint32_t page=p&~4095u;uint64_t(page)<uint64_t(p)+0x400;page+=PageSize)
     materialPages.push_back(page);
   };
+  std::array<uint8_t,0x148> cellScratch;
   for(uint32_t i:indices){
    const uint32_t p=cells[i];
-   std::array<uint8_t,0x148> cell{};
-   if(!working()||!read(p,cell.data(),cell.size()))return false;
+   if(!working())return false;
+   // Most Cells were captured by the contiguous page warmup. Consume
+   // their fields in place, preserving full-record coverage. A split or
+   // partial page retains the exact old acquisition/failure behavior.
+   const uint8_t*cell=frame_.capturedFullSpan(p,cellScratch.size());
+   if(!cell){if(!read(p,cellScratch.data(),cellScratch.size()))return false;cell=cellScratch.data();}
    int tile=-1,overlay=-1,smudge=-1;uint32_t fx=0,rubble=0,converter=0;
-   std::memcpy(&converter,cell.data()+0x34,4);sceneConverter(converter);
-   std::memcpy(&tile,cell.data()+0x38,4);std::memcpy(&rubble,cell.data()+0x40,4);
-   std::memcpy(&overlay,cell.data()+0x44,4);std::memcpy(&smudge,cell.data()+0x48,4);
-   std::memcpy(&fx,cell.data()+0xFC,4);
+   std::memcpy(&converter,cell+0x34,4);
+   std::memcpy(&tile,cell+0x38,4);std::memcpy(&rubble,cell+0x40,4);
+   std::memcpy(&overlay,cell+0x44,4);std::memcpy(&smudge,cell+0x48,4);
+   std::memcpy(&fx,cell+0xFC,4);
+   const uint8_t subtile=cell[0x11A];
+   // No borrowed page pointer survives a dependency acquisition.
+   sceneConverter(converter);
    const bool clearTile=tile==65535;
    if(clearTile&&!read(0xAA10B0,&tile,4))return false;
    const uint32_t tileType=at(tiles,tile),overlayType=at(overlays,overlay),smudgeType=at(smudges,smudge);
-   materials.push_back({tileType,overlayType,smudgeType,rubble,fx,uint8_t(clearTile?0:cell[0x11A])});
+   materials.push_back({tileType,overlayType,smudgeType,rubble,fx,uint8_t(clearTile?0:subtile)});
    warmMaterial(tileType);warmMaterial(overlayType);warmMaterial(smudgeType);
   }
   for(uint32_t p:overlays)warmMaterial(p);
