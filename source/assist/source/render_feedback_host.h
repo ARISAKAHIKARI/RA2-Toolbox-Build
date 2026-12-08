@@ -18,12 +18,16 @@ static std::vector<nf::Primitive> oldPrimitives;
 static std::vector<nf::Stroke> oldStrokes;
 static std::shared_ptr<const std::vector<uint32_t>> selectionPixels;
 static nf::Rect selectionBounds;
+// Only a successfully prepared immutable scene may reuse interaction pixels.
+// Legacy/live fixture readers deliberately keep their original read behavior.
+static std::weak_ptr<const Frame> interactionScene;
+static Request interactionRequest{};
 static bool live=false,unsafeView=false,unsafeWorld=false;
 static bool nativeLeaseUnsafe=false;
 static void hide(){
  localUI.invalidate();
  overlaycompositor::host().replaceGroup({overlaycompositor::RenderUpgrade,SelectionLayer,CursorLayer,MessageLayer,TimerLayer,StatusLayer,RallyLayer,PlanningHighlightLayer},{});
- oldPrimitives.clear();oldStrokes.clear();selectionPixels.reset();selectionBounds={};nativeCutouts.reset();
+ oldPrimitives.clear();oldStrokes.clear();selectionPixels.reset();selectionBounds={};nativeCutouts.reset();interactionScene.reset();
  cursorCache.clear();foundationStencil.clear();nativeLeaseUnsafe=false;live=false;
 }
 static void shutdown(){hide();localUI.shutdown();}
@@ -48,7 +52,7 @@ static bool update(const Request&r,const std::shared_ptr<const Frame>&scene,int 
  unsafeView=unsafeWorld=false;if(!scene)return false;live=true;
  if(cursorPID!=r.pid||cursorEpoch!=r.match){cursorCache.clear();foundationStencil.clear();nativeCutouts.reset();cursorPID=r.pid;cursorEpoch=r.match;}
  if(selectionContext.token!=r.context.token||selectionContext.cameraX!=r.context.cameraX||selectionContext.cameraY!=r.context.cameraY){
-  selectionPixels.reset();oldPrimitives.clear();oldStrokes.clear();nativeCutouts.reset();
+  selectionPixels.reset();oldPrimitives.clear();oldStrokes.clear();nativeCutouts.reset();interactionScene.reset();
  }
  selectionContext=r.context;
  const auto source=sourceFrame(*scene,0);
@@ -63,13 +67,18 @@ static bool update(const Request&r,const std::shared_ptr<const Frame>&scene,int 
  }
  const auto&before=viewport.view;
  if(!renderpresentation::sameProjection(before,r.view)||before.frame<r.view.frame){unsafeView=unsafeWorld=true;return false;}
- external::worldui::Read read(world,fresh);if(!read.begin(scene->objects))return false;
  auto sampledView=r.view;if(source)sampledView.frame=source->key.frame;
+ const bool reuseInteractions=source&&interactionScene.lock()==scene&&
+  renderpresentation::compatible(interactionRequest,r);
  nf::Band band;std::vector<nf::Selected> selected;
- const bool bandOK=nf::band(fresh,r.view.tactical,band);
- const bool selectionOK=nf::selected(read,scene->objects,selected);
  std::vector<nf::Stroke> strokes;std::vector<nf::Rect> cutouts;
- const bool ordersOK=nf::actionLines(read,sampledView,r.width,r.height,strokes);
+ if(!reuseInteractions){
+  interactionScene.reset();
+  external::worldui::Read read(world,fresh);if(!read.begin(scene->objects))return false;
+  if(!nf::band(fresh,r.view.tactical,band)||!nf::selected(read,scene->objects,selected)||
+     !nf::actionLines(read,sampledView,r.width,r.height,strokes)||!read.stable()||
+     !external::radar::completeFrame(externalReader))return false;
+ }
  const bool nativeAligned=external::mainview::sameViewport(before,r.view);
  const bool placementOK=!nativeAligned||foundationStencil.capture(world,fresh,sampledView,r.width,r.height,cutouts);
  const bool nativeEffectsAligned=nativeAligned&&(!source||source->key.frame==before.frame);
@@ -80,7 +89,7 @@ static bool update(const Request&r,const std::shared_ptr<const Frame>&scene,int 
  // A failed native-effect mask must never retain an older transparent hole:
  // it could expose an unrelated pixel after the beam/animation has moved.
  if(!effectsOK){nativeCutouts.reset();return false;}
- if(!bandOK||!selectionOK||!ordersOK||!placementOK||!read.stable()||!external::radar::completeFrame(externalReader))return false;
+ if(!placementOK||!external::radar::completeFrame(externalReader))return false;
  // World feedback is projected for r.view; the band and cursor already use
  // screen coordinates. Camera motion alone does not tear either one. Native
  // placement/effect holes are different: the game pixels underneath must still be
@@ -93,13 +102,14 @@ static bool update(const Request&r,const std::shared_ptr<const Frame>&scene,int 
   if(same)for(size_t n=0;n<cutouts.size();++n){const auto&a=(*nativeCutouts)[n];const auto&b=cutouts[n];if(a.x!=b.x||a.y!=b.y||a.w!=b.w||a.h!=b.h){same=false;break;}}
   if(!same){auto spans=std::make_shared<std::vector<overlaycomposition::Rect>>();spans->reserve(cutouts.size());for(const auto&r:cutouts)spans->push_back({r.x,r.y,r.w,r.h});nativeCutouts=std::move(spans);}
  }
- {
+ if(!reuseInteractions){
   auto primitives=nf::selectionPrimitives(selected,band,{0,0,r.width,r.height},sx,sy,scene->yellow,scene->red);
   if(primitives.empty()&&strokes.empty()){selectionPixels.reset();oldPrimitives.clear();oldStrokes.clear();}
   else if(!selectionPixels||primitives!=oldPrimitives||strokes!=oldStrokes){
    nf::Canvas canvas;if(!nf::paintInteractions(primitives,strokes,canvas,selectionBounds))return false;
    selectionPixels=std::make_shared<const std::vector<uint32_t>>(std::move(canvas.pixels));oldPrimitives=std::move(primitives);oldStrokes=std::move(strokes);
   }
+  if(source){interactionScene=scene;interactionRequest=r;}
  }
  if(selectionPixels)layers.push_back({SelectionLayer,200,r.context,{left+selectionBounds.x,top+selectionBounds.y,selectionBounds.w,selectionBounds.h},true,255,selectionPixels});
  localUI.submit(r,scene->objects,source);
