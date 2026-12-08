@@ -1661,11 +1661,16 @@ static void syncGameCoreIsolation(){
  if(!game||!pid||!gameThread)return;
  DWORD actualPid=0;const DWORD actualTid=GetWindowThreadProcessId(game,&actualPid);
  if(actualPid!=pid||actualTid!=gameThread)return;
+ static DWORD reportedPid=0,reportedTid=0;static std::wstring reported;
+ std::wstring result;
  if(!value(L"Performance",L"GameCoreIsolation",1)){
-  const bool restored=gameCoreIsolation.reset();critical(L"game-core-isolation disabled restore="+std::to_wstring(restored));return;
+  if(gameCoreIsolation.active()){const bool restored=gameCoreIsolation.reset();result=L"disabled host-restored="+std::to_wstring(restored);}
+  else result=L"disabled";
+ }else result=gameCoreIsolation.attach(pid,gameThread);
+ if(result!=L"unchanged"&&(reportedPid!=pid||reportedTid!=gameThread||reported!=result)){
+  critical(L"game-core-isolation pid="+std::to_wstring(pid)+L" tid="+std::to_wstring(gameThread)+L" "+result);
+  reportedPid=pid;reportedTid=gameThread;reported=result;
  }
- const auto result=gameCoreIsolation.attach(pid,gameThread);
- if(result!=L"unchanged")critical(L"game-core-isolation pid="+std::to_wstring(pid)+L" tid="+std::to_wstring(gameThread)+L" "+result);
 }
 static void retireHostCameos();
 static void detach(const wchar_t*reason=L"unspecified"){if(gameCoreIsolation.active()){const bool restored=gameCoreIsolation.reset();critical(L"game-core-isolation detach restore="+std::to_wstring(restored));}retireHostCameos();logResourcePressure(L"detach-begin",true);renderupgrade::retireSession();watchhost::retireSession();overlaycompositor::host().retireSession();clearPassengerDisplay();watchwindows::hide();minimap::clear();hideAircraftButton();resetConstruction();resetAirPath();resetPlacementEvent();hotkeyPending.clear();pointerMatches.clear();
@@ -3572,6 +3577,8 @@ static void tick(){
   if(!enabled&&!secondaryDisplayRequested()){if(pid||shared)detach(L"host-disabled");clockState(false,informationFPS());return;}
  }
  pipelineperf::Scope targetTiming(timings,Target);
+ static DWORD lastCoreLeasePoll=0;
+ if(pid&&game&&gameThread&&DWORD(now-lastCoreLeasePoll)>=1000){lastCoreLeasePoll=now;syncGameCoreIsolation();}
  if(pid&&DWORD(now-lastProcessCheck)>=250){lastProcessCheck=now;
   readtrace::Scope probe(externalReader.readFallback,readtrace::Site::GameWindow);
   if(!externalReader.alive()){detach(L"target-exited");lastFind=now-2000;}
