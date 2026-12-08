@@ -291,3 +291,10 @@ assert "preparedSource_.lock()==bank" in watch_scene
 assert "progress==preparedProgress_" in watch_scene
 assert "timings.failureDeferred=true;return false;" in watch_scene
 assert "duplicateDeferred=" in watch
+
+# Completed artwork sweeps cool down; loading remains unthrottled except for
+# the existing spare-time deadline. A stable display subscription does not
+# repeatedly poll kernel thread handles on the game callback.
+assert "validationResumeAt_=GetTickCount()+1000" in artwork
+assert "artPending.pending()||artBank.validationDue(GetTickCount())" in worker
+assert "uint32_t(now-threadProbeAt_)<250" in worker
