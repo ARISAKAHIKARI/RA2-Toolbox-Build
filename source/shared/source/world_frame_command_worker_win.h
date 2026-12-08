@@ -1,4 +1,5 @@
 #pragma once
+#include "game_core_isolation_win.h"
 #include "world_frame_capture.h"
 #include "world_frame_command_policy.h"
 #include "world_frame_command_index.h"
@@ -73,6 +74,7 @@ class CommandCaptureWorker {
   candidate.tick=GetTickCount();return candidate;
  }
  static DWORD WINAPI run(void*opaque){
+  coreisolation::applyRuntimeWorker();
   auto*self=static_cast<CommandCaptureWorker*>(opaque);
   SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
   LARGE_INTEGER frequency{};
