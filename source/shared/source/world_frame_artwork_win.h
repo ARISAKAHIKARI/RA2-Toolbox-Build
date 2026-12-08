@@ -190,10 +190,12 @@ public:
  uint32_t inventoryRevision()const{return head_?head_->inventory:0;}
  // Exact extent identity survives relocation/compaction, but changes on
  // any content replacement or new admission. Never identifies a missing range.
- uint64_t extentVersion(const Key&key,uint32_t address,size_t bytes){
+ uint64_t extentVersion(const Key&key,uint32_t address,size_t bytes,uint32_t*start=nullptr,uint32_t*length=nullptr){
   if(!head_||!key_.sameWorld(key)||!range(address,bytes))return 0;
   sync();const auto*e=covering(address,bytes);
-  return e&&entryData(*e)?(uint64_t(e->contentRevision)<<32)|e->contentId:0;
+  if(!e||!entryData(*e))return 0;
+  if(start)*start=e->address;if(length)*length=e->bytes;
+  return (uint64_t(e->contentRevision)<<32)|e->contentId;
  }
  uint64_t contentStamp()const{if(!head_)return 0;const auto count=uint32_t(head_->count);MemoryBarrier();return (uint64_t(revision_)<<32)|count;}
  bool coversPinned(const Key&key,uint32_t p,size_t n){
