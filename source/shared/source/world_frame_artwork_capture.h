@@ -33,7 +33,13 @@ template<class Read,class Bank>bool captureName(Read read,Bank&bank,uint32_t p,s
  }
  return false;
 }
-template<class Read,class Bank>bool captureShape(Read read,Bank&bank,uint32_t p){
+// Scratch belongs to the serial resource worker. It is never published and
+// no resource holds a pointer into it after capture() returns.
+struct CaptureScratch {
+ std::vector<uint8_t> bytes;
+ std::vector<uint32_t> words;
+};
+template<class Read,class Bank>bool captureShape(Read read,Bank&bank,uint32_t p,CaptureScratch*scratch=nullptr){
  uint8_t h[8]{};if(!range(p,16)||!read(p,h,sizeof h))return false;
  // File reference wrappers are mutable loader bindings. They are part of
  // the current world observation, never retained in the immutable art bank.
@@ -41,7 +47,8 @@ template<class Read,class Bank>bool captureShape(Read read,Bank&bank,uint32_t p)
  const unsigned count=half(h+6);
  if(half(h)||!half(h+2)||half(h+2)>2048||!half(h+4)||half(h+4)>2048||!count||count>8192)return false;
  const size_t directory=8+size_t(count)*24;
- std::vector<uint8_t> headers(directory);if(!read(p,headers.data(),headers.size()))return false;
+ std::vector<uint8_t> local;auto&headers=scratch?scratch->bytes:local;
+ headers.resize(directory);if(!read(p,headers.data(),headers.size()))return false;
  if(std::memcmp(h,headers.data(),8))return false;
  // SHP offsets refer to one contiguous allocation. Determine each stored
  // frame's actual end from its row lengths (without pixel decompression).
@@ -95,7 +102,7 @@ template<class Read,class Bank>bool captureVoxel(Read read,Bank&bank,uint32_t p,
 // These are the raw native layouts used by the Host's archive, font, CSF
 // and LiveINI readers. Child jobs are discovered by Runtime, never by Host
 // misses. Separate jobs bound the work and collect failures independently.
-template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const Root&r,Add add){
+template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const Root&r,Add add,CaptureScratch*scratch=nullptr){
  const auto cap=[&](uint32_t p,size_t n){return n&&n<=MaxArt&&range(p,n)&&bank.capture(read,p,n);};
  const auto get=[&](uint32_t p,uint32_t&v){return range(p,4)&&read(p,&v,4);};
  switch(r.kind){
@@ -116,7 +123,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
   add({Raw,h[2],h[0]*40});add({Raw,h[3],h[1]*4});
   // The local UI looks up these labels; dynamic message/timer text lives in
   // the world snapshot and is deliberately not retained by address.
-  std::vector<uint8_t> labels(size_t(h[0])*40);
+  std::vector<uint8_t> local;auto&labels=scratch?scratch->bytes:local;labels.resize(size_t(h[0])*40);
   if(!read(h[2],labels.data(),labels.size()))return false;
   for(uint32_t j=0;j<h[0];++j){
    const auto*p=labels.data()+size_t(j)*40;char key[33]{};
@@ -146,7 +153,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
   if(!root)ok=captureName(read,bank,name,128)&&ok;
   if(!h[1])return ok;
   if(!range(h[0],size_t(h[1])*8))return false;
-  std::vector<uint32_t> table(size_t(h[1])*2);if(!read(h[0],table.data(),table.size()*4))return false;
+  std::vector<uint32_t> local;auto&table=scratch?scratch->words:local;table.resize(size_t(h[1])*2);if(!read(h[0],table.data(),table.size()*4))return false;
   ok=cap(h[0],size_t(h[1])*8)&&ok;
   if(root){for(size_t i=1;i<table.size();i+=2)add({IniSection,table[i],0});}
   else for(uint32_t first=0;first<h[1];first+=8)add({IniEntries,h[0]+first*8,std::min(8u,h[1]-first)});
@@ -178,6 +185,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
 enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull};
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
+ CaptureScratch scratch_;
  Key world_{};std::set<Root> known_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
  unsigned turn_=0;
  // Optional provenance sink used by the real publication bank. Lightweight
@@ -217,11 +225,11 @@ public:
    bool ok=false;
    captureRoot(bank,r,0);
    switch(r.kind){
-    case Shape:ok=captureShape(checked,bank,r.address);break;
+    case Shape:ok=captureShape(checked,bank,r.address,&scratch_);break;
     case Tile:ok=captureTile(checked,bank,r.address,r.second);break;
     case Voxel:ok=captureVoxel(checked,bank,r.address,r.second);break;
     case Name:ok=captureName(checked,bank,r.address,r.second?r.second:128);break;
-    default:ok=metadata(checked,bank,r,[&](Root child){add(child);});break;
+    default:ok=metadata(checked,bank,r,[&](Root child){add(child);},&scratch_);break;
    }
    captureRoot(bank,{KindCount,0,0},0);
    if(ok){++readyByKind_[unsigned(r.kind)];notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
