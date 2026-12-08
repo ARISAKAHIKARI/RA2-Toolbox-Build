@@ -532,6 +532,43 @@ public:
   if(!createGeneration(&e,root.kind==IniEntries||root.kind==WideName))return false;
   report({root,Result::Repaired,uint32_t(1+siblings_.size()),e.address,e.bytes});siblings_.clear();return true;
  }
+ // A standalone file/string that can no longer be captured must not
+ // invalidate unrelated resources. Remove its exact coverage atomically;
+ // the producer can subsequently rediscover or retry this root.
+ bool invalidateStandalone(Root&retry){
+  if(!head_||!directory_||validationIndex_>=seen_)return false;
+  const Entry e=head_->entries[validationIndex_];
+  const auto owner=leafOwners_.find(e.offset);
+  if(owner==leafOwners_.end()||(owner->second.kind!=Shape&&owner->second.kind!=WideName)||
+     owner->second.address!=e.address||!independent(e))return false;
+  // Do not resurrect a superseded interval through the deletion.
+  for(uint32_t i=0;i<seen_;++i)if(i!=validationIndex_){
+   const auto&other=head_->entries[i];if(other.address<end(e)&&end(other)>e.address)return false;
+  }
+  const Root root=owner->second;
+  const uint32_t prior=advertised();
+  for(uint32_t step=1;step<=8;++step){
+   const uint32_t next=prior+step;if(!next)continue;
+   HANDLE handle=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,DWORD(sizeof(Header)),dataName(key_,next).c_str());
+   if(!handle)return false;
+   if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(handle);continue;}
+   auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)));
+   if(!head){CloseHandle(handle);return false;}
+   head->world=key_;head->revision=next;head->inventory=root.kind==WideName?next:head_->inventory;head->layout=next;
+   head->used=head_->used;head->count=LONG(seen_-1);
+   std::memcpy(head->shardGeneration,head_->shardGeneration,sizeof head->shardGeneration);
+   std::memcpy(head->shardUsed,head_->shardUsed,sizeof head->shardUsed);
+   if(validationIndex_)std::memcpy(head->entries,head_->entries,size_t(validationIndex_)*sizeof(Entry));
+   if(validationIndex_+1<seen_)std::memcpy(head->entries+validationIndex_,head_->entries+validationIndex_+1,size_t(seen_-validationIndex_-1)*sizeof(Entry));
+   MemoryBarrier();head->magic=Magic;MemoryBarrier();
+   UnmapViewOfFile(head_);CloseHandle(handle_);
+   head_=head;handle_=handle;revision_=next;--seen_;
+   index_.erase(e.address);leafOwners_.erase(e.offset);validationOffset_=0;
+   InterlockedExchange(&directory_->revision,LONG(next));
+   retry=root;report({root,Result::LocalInvalidated,1,e.address,e.bytes});return true;
+  }
+  return false;
+ }
  void reportValidationRetirement(){
   if(!head_||validationIndex_>=seen_)return;
   const auto e=head_->entries[validationIndex_];
