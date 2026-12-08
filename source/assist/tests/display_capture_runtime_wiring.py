@@ -315,3 +315,11 @@ assert "Result::ValidationRetry,1,at,uint32_t(n)" in artwork
 assert "Result::ValidationUnreadable,2,at,uint32_t(n)" in artwork
 assert "artwork-validation-retry pid=" in main
 assert "return cap(r.address+4,4)&&cap(r.address+0x1C,4)&&cap(f,36);" in pending
+
+# Leaf repair creates an unpublished mapping, removes all root ranges, and
+# retains sibling coverage. An alias or parent root still uses full rotation.
+assert "if(!artBank.repairLeaf(artPending))" in worker
+assert "if(!pending.retryLeaf(invalid))" in artwork
+assert "if(it!=ranges.end()&&it->first<end(e))return false;" in artwork
+assert "adoptGeneration(handle,head,revision,std::move(roots),cursor)" in artwork
+assert "artwork-local-repair pid=" in main

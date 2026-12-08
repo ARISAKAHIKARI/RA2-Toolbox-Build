@@ -148,9 +148,11 @@ class Writer:public Mapping {
  // No throughput quota while a sweep is active; new captures stay unrestricted.
  uint32_t validationResumeAt_=0;bool validationCooling_=false;
  bool validationRetry_=false;uint32_t validationRetryAt_=0;
- Root activeRoot_{Raw,0,0};std::vector<Root> entryRoots_;
+ Root activeRoot_{Raw,0,0},invalidRoot_{Raw,0,0};std::vector<Root> entryRoots_;
 
- bool createGeneration(){
+ // Allocate an unadvertised replacement. Existing renderer mappings stay
+ // immutable and reachable until the fully populated replacement is ready.
+ bool allocateGeneration(HANDLE&replacementHandle,Header*&replacement,uint32_t&revision){
   const uint32_t prior=advertised();
   for(uint32_t step=1;step<=8;++step){
    const uint32_t next=prior+step;if(!next)continue;
@@ -160,11 +162,20 @@ class Writer:public Mapping {
    auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)+Capacity));
    if(!head){CloseHandle(handle);return false;}
    head->world=key_;head->revision=next;head->used=0;head->count=0;
-   MemoryBarrier();head->magic=Magic;MemoryBarrier();
-   closeData();head_=head;handle_=handle;revision_=next;
-   validationIndex_=validationOffset_=0;validationCooling_=false;validationRetry_=false;entryRoots_.clear();activeRoot_={Raw,0,0};
-   InterlockedExchange(&directory_->revision,LONG(next));return true;
+   replacementHandle=handle;replacement=head;revision=next;return true;
   }return false;
+ }
+ void adoptGeneration(HANDLE handle,Header*head,uint32_t revision,std::vector<Root> roots,uint32_t cursor=0){
+  MemoryBarrier();head->magic=Magic;MemoryBarrier();
+  closeData();head_=head;handle_=handle;revision_=revision;entryRoots_=std::move(roots);
+  validationIndex_=cursor;validationOffset_=0;validationCooling_=false;validationRetry_=false;
+  activeRoot_=invalidRoot_={Raw,0,0};sync();
+  InterlockedExchange(&directory_->revision,LONG(revision));
+ }
+ bool createGeneration(){
+  HANDLE handle=nullptr;Header*head=nullptr;uint32_t revision=0;
+  if(!allocateGeneration(handle,head,revision))return false;
+  adoptGeneration(handle,head,revision,{});return true;
  }
 public:
  bool bind(const Key&key){
@@ -180,6 +191,39 @@ public:
   return createGeneration();
  }
  bool rotate(){return directory_&&createGeneration();}
+ // Copy-on-write repair of a proven leaf. Never mutate the active mapping
+ // or retain a different root's overlapping coverage of the invalid bytes.
+ // Shared/parent roots fall back to full rediscovery; no stale alias is
+ // silently retained. Unaffected bytes retain the normal sweep lifetime.
+ bool repairLeaf(Pending&pending){
+  if(!directory_||!head_||!invalidRoot_.address||!leafRepairable(invalidRoot_.kind)||entryRoots_.size()!=seen_)return false;
+  const Root invalid=invalidRoot_;
+  std::vector<std::pair<uint32_t,uint64_t>> ranges;
+  for(uint32_t i=0;i<seen_;++i)if(entryRoots_[i]==invalid){const auto&e=head_->entries[i];ranges.emplace_back(e.address,end(e));}
+  if(ranges.empty())return false;
+  std::sort(ranges.begin(),ranges.end());size_t merged=0;
+  for(const auto&r:ranges){if(merged&&r.first<=ranges[merged-1].second)ranges[merged-1].second=std::max(ranges[merged-1].second,r.second);else ranges[merged++]=r;}
+  ranges.resize(merged);
+  for(uint32_t i=0;i<seen_;++i)if(!(entryRoots_[i]==invalid)){
+   const auto&e=head_->entries[i];auto it=std::lower_bound(ranges.begin(),ranges.end(),e.address,[](const auto&r,uint32_t at){return r.second<=at;});
+   if(it!=ranges.end()&&it->first<end(e))return false;
+  }
+  HANDLE handle=nullptr;Header*head=nullptr;uint32_t revision=0;
+  if(!allocateGeneration(handle,head,revision))return false;
+  std::vector<Root> roots;roots.reserve(seen_);uint32_t kept=0,cursor=0,used=0;
+  auto*dest=reinterpret_cast<uint8_t*>(head)+sizeof(Header);
+  for(uint32_t i=0;i<seen_;++i){
+   if(entryRoots_[i]==invalid)continue;
+   const auto&e=head_->entries[i];std::memcpy(dest+used,data()+e.offset,e.bytes);
+   head->entries[kept++]={e.address,e.bytes,used};used+=e.bytes;roots.push_back(entryRoots_[i]);
+   if(i<validationIndex_)++cursor;
+  }
+  if(!pending.retryLeaf(invalid)){UnmapViewOfFile(head);CloseHandle(handle);return false;}
+  const uint32_t removed=seen_-kept;
+  head->used=used;head->count=LONG(kept);
+  adoptGeneration(handle,head,revision,std::move(roots),cursor);
+  report({invalid,Result::LocalRepair,removed,kept,used});return true;
+ }
  void beginRoot(const Root&r){activeRoot_=r;}
  template<class Read>bool capture(Read read,uint32_t p,size_t n){
   if(!head_||!range(p,n)||n>MaxArt)return false;
@@ -215,14 +259,14 @@ public:
     // the cursor or writing over the pinned generation. A persistent failure
     // still retires the generation; actual changed bytes do so immediately.
     if(!validationRetry_){validationRetry_=true;validationRetryAt_=GetTickCount()+50;report({root,Result::ValidationRetry,1,at,uint32_t(n)});return true;}
-    validationRetry_=false;report({root,Result::ValidationUnreadable,2,at,uint32_t(n)});return false;
+    validationRetry_=false;invalidRoot_=root;report({root,Result::ValidationUnreadable,2,at,uint32_t(n)});return false;
    }
    validationRetry_=false;
    const auto*prior=data()+e.offset+validationOffset_;
    if(std::memcmp(bytes.data(),prior,n)){
     size_t diff=0;while(diff<n&&bytes[diff]==prior[diff])++diff;
     // Existing report layout: validation-change attempts packs old/new byte.
-    report({root,Result::ValidationChanged,(uint32_t(prior[diff])<<8)|bytes[diff],at+uint32_t(diff),1});return false;
+    invalidRoot_=root;report({root,Result::ValidationChanged,(uint32_t(prior[diff])<<8)|bytes[diff],at+uint32_t(diff),1});return false;
    }
    validationOffset_+=uint32_t(n);
   }

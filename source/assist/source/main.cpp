@@ -504,6 +504,9 @@ static void logSamplingHealth(DWORD now){
   if(externalReader.displayViewport(incoming.match,auditViewport)){
    artAudit.drainReports(auditViewport.world,[&](const worldframe::artwork::Report&r,uint32_t revision){
     const auto k=unsigned(r.root.kind);
+    if(r.result==worldframe::artwork::Result::LocalRepair){
+     dependencyLog(L"artwork-local-repair pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+L" root="+hex32(r.root.address)+L" removedEntries="+std::to_wstring(r.attempts)+L" retainedEntries="+std::to_wstring(r.failedAddress)+L" retainedBytes="+std::to_wstring(r.failedBytes));return;
+    }
     if(r.result==worldframe::artwork::Result::ValidationRetry){
      dependencyLog(L"artwork-validation-retry pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+L" root="+hex32(r.root.address)+L" address="+hex32(r.failedAddress)+L" bytes="+std::to_wstring(r.failedBytes));return;
     }

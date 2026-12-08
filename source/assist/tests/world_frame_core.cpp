@@ -416,6 +416,24 @@ void hostVisual(){
  std::printf("PASS Host visual isolation: control %u reads/%u bytes/%zu pages; 512 display pages stay external; frozen control, shared reuse, pause recovery, provenance and independent frame/world rejection\n",rawCalls,rawBytes,rawPages);
 }
 
+void artworkLeafRetry(){
+ using namespace worldframe::artwork;
+ struct Bank {
+  bool capture(const std::function<bool(uint32_t,void*,size_t)>&read,uint32_t at,size_t n){
+   std::vector<uint8_t> bytes(n);return read(at,bytes.data(),n);
+  }
+ };
+ Pending pending;Bank bank;uint32_t now=100;
+ const Root a{Name,0x10000,128},b{Name,0x20000,128};
+ std::function<bool(uint32_t,void*,size_t)> read=[](uint32_t,void*out,size_t n){std::memset(out,0,n);return true;};
+ pending.collect(key(),{a,b});pending.workUntil(read,bank,[&]{return now;},[](const Report&){},[]{return true;});
+ CHECK(pending.pending()==0&&pending.discovered()==2&&pending.readyByKind()[Name]==2);
+ CHECK(pending.retryLeaf(a)&&pending.retryLeaf(a)&&pending.pending()==1&&pending.readyByKind()[Name]==1);
+ CHECK(!pending.retryLeaf({IniRoot,0x10000,0})&&!pending.retryLeaf({Name,0x30000,128}));
+ pending.workUntil(read,bank,[&]{return now;},[](const Report&){},[]{return true;});
+ CHECK(pending.pending()==0&&pending.discovered()==2&&pending.readyByKind()[Name]==2);
+ CHECK(!leafRepairable(Raw)&&!leafRepairable(IniSection)&&leafRepairable(IniEntries));
+}
 void overlap(){
  Memory m;for(uint32_t i=0x10000;i<0x13000;++i)m.bytes[i]=uint8_t(i);
  worldframe::Snapshot s;s.reset(key());Read read{&m};std::array<uint8_t,24> out{};
@@ -1526,7 +1544,7 @@ int main(){
   CHECK(leases.retainStatus(0x10000,1103)==Result::Added);
   leases.clear();CHECK(leases.retainStatus(0x10000,1103)==Result::Added);
  }
- fixture::isolatedCatalogue();fixture::hostVisual();fixture::overlap();fixture::partial();fixture::graphs();fixture::speculativeBatchFaultIsolation();fixture::contiguousWarmBatch32();fixture::capacity();fixture::nothrowPages();
+ fixture::isolatedCatalogue();fixture::hostVisual();fixture::artworkLeafRetry();fixture::overlap();fixture::partial();fixture::graphs();fixture::speculativeBatchFaultIsolation();fixture::contiguousWarmBatch32();fixture::capacity();fixture::nothrowPages();
 #ifdef WORLD_FRAME_PLATFORM_FIXTURE
 #ifdef WORLD_FRAME_PRODUCT_DISPLAY_FIXTURE
  fixture::canonicalDisplayTransport();

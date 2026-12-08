@@ -1,6 +1,7 @@
 #pragma once
 #include "world_frame.h"
 #include <set>
+#include <map>
 #include <tuple>
 #include <deque>
 #include <vector>
@@ -12,7 +13,11 @@ static_assert(sizeof(kindNames)/sizeof(*kindNames)==KindCount);
 struct Root {
  Kind kind;uint32_t address,second=0;
  bool operator<(const Root&o)const{return std::tie(kind,address,second)<std::tie(o.kind,o.address,o.second);}
+ bool operator==(const Root&o)const{return kind==o.kind&&address==o.address&&second==o.second;}
 };
+// Only jobs without independently queued children can be repaired in
+// isolation. Raw may represent a parent pointer table; keep it conservative.
+inline bool leafRepairable(Kind k){return k==Shape||k==Tile||k==Voxel||k==Name||k==WideName||k==IniEntries;}
 inline uint16_t half(const uint8_t*p){uint16_t v=0;std::memcpy(&v,p,2);return v;}
 inline uint32_t word(const uint8_t*p){uint32_t v=0;std::memcpy(&v,p,4);return v;}
 constexpr size_t MaxArt=8u*1024u*1024u;
@@ -185,12 +190,13 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  default:return false;
  }
 }
-enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,ValidationUnreadable,ValidationChanged,ValidationRetry};
+enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,ValidationUnreadable,ValidationChanged,ValidationRetry,LocalRepair};
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
  template<class Bank>static auto beginRoot(Bank&bank,const Root&r,int)->decltype(bank.beginRoot(r),void()){bank.beginRoot(r);}
  template<class Bank>static void beginRoot(Bank&,const Root&,long){}
- Key world_{};std::set<Root> known_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
+ enum class State:uint8_t{Queued,Ready,Failed};
+ Key world_{};std::map<Root,State> known_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
  unsigned turn_=0;
  static unsigned lane(Kind k){return k==IniEntries?2u:k==IniSection?1u:0u;}
  // 8:4:4 weighted schedule, with unused capacity borrowed by ready lanes.
@@ -202,10 +208,20 @@ class Pending {
   if(r.address<0x10000||r.address>=0x80000000u)return;
   if(known_.count(r))return;
   if(known_.size()>=131072){++dropped_;return;}
-  known_.insert(r);++discoveredByKind_[unsigned(r.kind)];queues_[lane(r.kind)].push_back({r,0,0});
+  known_.emplace(r,State::Queued);++discoveredByKind_[unsigned(r.kind)];queues_[lane(r.kind)].push_back({r,0,0});
  }
 public:
  void reset(){world_={};known_.clear();for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
+ // Requeue a single damaged leaf without resetting discovery, siblings,
+ // or ongoing first-load jobs. Counters continue to describe distinct roots.
+ bool retryLeaf(const Root&r){
+  if(!leafRepairable(r.kind))return false;
+  auto it=known_.find(r);if(it==known_.end())return false;
+  if(it->second==State::Queued)return true;
+  auto&count=it->second==State::Ready?readyByKind_[unsigned(r.kind)]:failedByKind_[unsigned(r.kind)];
+  if(count)--count;
+  it->second=State::Queued;queues_[lane(r.kind)].push_back({r,0,0});return true;
+ }
  void collect(const Key&key,const std::vector<Root>&roots){
   if(!world_.sameWorld(key)){reset();world_=key;}
   for(const auto&r:roots)add(r);
@@ -231,9 +247,9 @@ public:
     case Name:ok=captureName(checked,bank,r.address,r.second?r.second:128);break;
     default:ok=metadata(checked,bank,r,[&](Root child){add(child);});break;
    }
-   if(ok){++readyByKind_[unsigned(r.kind)];notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
+   if(ok){known_.find(r)->second=State::Ready;++readyByKind_[unsigned(r.kind)];notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
    ++job.failures;notify(Report{r,job.failures<3?Result::Retry:Result::Failed,job.failures,failedAt,failedBytes});
-   if(job.failures<3){job.retryAt=clock()+500*job.failures;queues_[lane(r.kind)].push_back(job);}else ++failedByKind_[unsigned(r.kind)];
+   if(job.failures<3){job.retryAt=clock()+500*job.failures;queues_[lane(r.kind)].push_back(job);}else{known_.find(r)->second=State::Failed;++failedByKind_[unsigned(r.kind)];}
   }
   if(dropped_){notify(Report{{Raw,0,0},Result::InventoryFull,dropped_,0,0});dropped_=0;}
  }

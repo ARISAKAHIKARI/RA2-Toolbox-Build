@@ -410,10 +410,14 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      const auto verifyAt=Clock::now();
      health.artLoadMs=uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(verifyAt-artAt).count());
      if(!artBank.validateUntil(readLocal,more)){
-      artPending.reset();
-      // Never append to a known-invalid generation if replacement fails.
-      if(!artBank.rotate())artBank.close();
-      if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
+      // Unrelated leaves and pending jobs survive a localized repair.
+      // Parent/aliased ranges remain on the conservative full reset path.
+      if(!artBank.repairLeaf(artPending)){
+       artPending.reset();
+       // Never append to a known-invalid generation if replacement fails.
+       if(!artBank.rotate())artBank.close();
+       if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
+      }
      }
      health.artVerifyMs=elapsedMs(verifyAt);
      artBank.progress(artPending);
