@@ -437,6 +437,21 @@ inline bool wake(Subscription id){
  auto&h=host();std::lock_guard<std::recursive_mutex>lock(h.mutex);
  for(auto&l:h.leases)if(l.id==id&&id){post(h.targets[l.target],mask(l.client));return true;}return false;
 }
+// UI heartbeat fallback shares the tactical pulse's last grant, rather
+// than acting as a second periodic producer. Explicit command wake() is
+// intentionally unchanged. Both paths serialize through the Host mutex.
+inline bool wakePeriodic(Subscription id,DWORD periodMs){
+ auto&h=host();std::lock_guard<std::recursive_mutex>lock(h.mutex);
+ for(auto&l:h.leases)if(l.id&&l.id==id){
+  auto&t=h.targets[l.target];if(!t.control)return false;
+  const uint64_t now=preciseclock::micros();
+  if(l.client==gameentry::Client::Assist&&t.tacticalAt&&now>=t.tacticalAt&&
+     now-t.tacticalAt<uint64_t(periodMs)*1000&&!t.lastPostError)return true;
+  if(l.client==gameentry::Client::Assist)t.tacticalAt=now;
+  post(t,mask(l.client));return true;
+ }
+ return false;
+}
 inline bool release(gameentry::Client client,Subscription id){
  if(!id)return true;auto&h=host();std::lock_guard<std::recursive_mutex>lock(h.mutex);
  for(auto&l:h.leases)if(l.id==id){if(l.client!=client){SetLastError(ERROR_ACCESS_DENIED);return false;}
