@@ -548,7 +548,9 @@ static void logSamplingHealth(DWORD now){
     autolog::write(L"display-import lane="+std::wstring(tactical?L"tactical":L"scene")+L" pid="+std::to_wstring(pid)+
      L" match="+std::to_wstring(imported.match)+L" attempts="+std::to_wstring(imported.attempts)+L" accepted="+std::to_wstring(imported.accepted)+
      L" races="+std::to_wstring(imported.races)+L" lastUs="+std::to_wstring(imported.lastUs)+L" maxUs="+std::to_wstring(imported.maxUs)+
-     L" totalUs="+std::to_wstring(imported.totalUs)+L" bytes="+std::to_wstring(imported.bytes));
+     L" totalUs="+std::to_wstring(imported.totalUs)+L" bytes="+std::to_wstring(imported.bytes)+
+     L" baseImports="+std::to_wstring(imported.baseImports)+L" baseBytes="+std::to_wstring(imported.baseBytes)+
+     L" deltaBytes="+std::to_wstring(imported.deltaBytes)+L" sharedPages="+std::to_wstring(imported.sharedPages)+L" dynamicPages="+std::to_wstring(imported.dynamicPages));
   }
  }
  // Host only: no game-memory I/O, no file write on the native callback,
