@@ -13,6 +13,30 @@ struct Root {
  Kind kind;uint32_t address,second=0;
  bool operator<(const Root&o)const{return std::tie(kind,address,second)<std::tie(o.kind,o.address,o.second);}
 };
+inline bool sameRoot(const Root&a,const Root&b){return a.kind==b.kind&&a.address==b.address&&a.second==b.second;}
+// Worker-local exact root membership. Retain buckets across captures; a
+// generation reset invalidates membership, never any resource observation.
+class RootSet {
+ struct Entry {Root root{};uint32_t generation=0;};
+ std::vector<Entry> entries_;size_t size_=0;uint32_t generation_=1;
+ static uint32_t hash(const Root&r){uint32_t h=r.address^(r.second*0x9e3779b9u)^(uint32_t(r.kind)*0x85ebca6bu);h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;return h^(h>>16);}
+ size_t slot(const Root&r)const{size_t i=hash(r)&(entries_.size()-1);while(entries_[i].generation==generation_&&!sameRoot(entries_[i].root,r))i=(i+1)&(entries_.size()-1);return i;}
+ void grow(){
+  std::vector<Entry> next(entries_.empty()?64:entries_.size()*2);
+  for(const auto&e:entries_)if(e.generation==generation_){size_t i=hash(e.root)&(next.size()-1);while(next[i].generation)i=(i+1)&(next.size()-1);next[i]=e;}
+  entries_.swap(next);
+ }
+public:
+ struct Insertion {bool second;};
+ void clear(){size_=0;if(!++generation_){for(auto&e:entries_)e.generation=0;generation_=1;}}
+ size_t size()const{return size_;}
+ bool count(const Root&r)const{return !entries_.empty()&&entries_[slot(r)].generation==generation_;}
+ Insertion insert(const Root&r){
+  if(count(r))return {false};
+  if(entries_.empty()||size_>=entries_.size()/2)grow();
+  entries_[slot(r)]={r,generation_};++size_;return {true};
+ }
+};
 inline uint16_t half(const uint8_t*p){uint16_t v=0;std::memcpy(&v,p,2);return v;}
 inline uint32_t word(const uint8_t*p){uint32_t v=0;std::memcpy(&v,p,4);return v;}
 constexpr size_t MaxArt=8u*1024u*1024u;
@@ -186,7 +210,7 @@ enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,Repaired,Validation
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
  CaptureScratch scratch_;
- Key world_{};std::set<Root> known_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
+ Key world_{};RootSet known_;std::vector<Root> lastRoots_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
  unsigned turn_=0;
  // Optional provenance sink used by the real publication bank. Lightweight
  // test banks and other consumers need not implement root tracking.
@@ -205,10 +229,14 @@ class Pending {
   known_.insert(r);++discoveredByKind_[unsigned(r.kind)];queues_[lane(r.kind)].push_back({r,0,0});
  }
 public:
- void reset(){world_={};known_.clear();for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
+ void reset(){world_={};known_.clear();lastRoots_.clear();for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
  void collect(const Key&key,const std::vector<Root>&roots){
   if(!world_.sameWorld(key)){reset();world_=key;}
+  // Repeated scene publications frequently rediscover the exact same root
+  // list. No repeated inventory lookup or queue admission is needed.
+  if(lastRoots_.size()==roots.size()&&std::equal(roots.begin(),roots.end(),lastRoots_.begin(),sameRoot))return;
   for(const auto&r:roots)add(r);
+  lastRoots_=roots;
  }
  // Visit the queued inventory at most once per pass so delayed retries
  // cannot spin. There is no fixed task count: the caller supplies its
