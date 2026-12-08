@@ -167,7 +167,34 @@ static bool connect(DWORD owner,WakeTrace& trace){
  if(!ensureWatchdog(&failure)){trace.report(failure,GetLastError());CloseHandle(p);UnmapViewOfFile(c);CloseHandle(m);return false;}
  mapping=m;control=c;controller=p;controllerID=owner;ensureExceptionObserver();trace.report(runtime::Connected);return true;
 }
+// Classify input before entering FP isolation or the shared Runtime gate.
+// The 100 ms watchdog maintains inactive clients and frame-observer ownership
+// even if the game only removes ordinary non-input messages.
+static bool runtimeInputMessage(UINT m){
+ switch(m){
+  case WM_MOUSEMOVE:case WM_KEYDOWN:case WM_KEYUP:case WM_SYSKEYDOWN:case WM_SYSKEYUP:
+  case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:case WM_LBUTTONUP:
+  case WM_RBUTTONDOWN:case WM_RBUTTONDBLCLK:case WM_RBUTTONUP:
+  case WM_MBUTTONDOWN:case WM_MBUTTONDBLCLK:case WM_MBUTTONUP:
+  case WM_XBUTTONDOWN:case WM_XBUTTONDBLCLK:case WM_XBUTTONUP:return true;
+  default:return false;
+ }
+}
 extern "C" __declspec(dllexport) LRESULT CALLBACK GameRuntimeHook(int code,WPARAM wp,LPARAM lp){
+ // Do not even save the FP context for a message that the hook cannot consume.
+ if(code<0||wp!=PM_REMOVE||!lp)return CallNextHookEx(nullptr,code,wp,lp);
+ const auto* incoming=reinterpret_cast<const MSG*>(lp);
+ const bool tagged=incoming->message==WM_NULL&&incoming->wParam==runtime::WakeTag&&incoming->lParam;
+ const bool input=runtimeInputMessage(incoming->message);
+ // A racing ready grant is not consumed here: the producer still owns its
+ // tagged wake, and a later message will observe the pending bit.
+ // Before connection only a tagged wake can establish the transport.
+ // If watchdog ownership is missing/changed, keep the original slow path.
+ if(!tagged&&(!control||(!control->ready&&
+    (!(control->enabled&runtime::Tactical)||!input)&&
+    watchdog&&watchdogThread==GetCurrentThreadId())))
+  return CallNextHookEx(nullptr,code,wp,lp);
+
  // End isolation before chaining into any other module's Windows hook. SEH
  // finally also restores our infrastructure when a platform handler unwinds.
  RuntimeFPScope fp;bool dispatchOwned=false;
@@ -191,7 +218,7 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK GameRuntimeHook(int code,WPARA
         if(ready&runtime::Cursor)CursorRuntimeMessage(code,wp,lp);
         if(ready&runtime::Tactical)AssistRuntimeMessage(code,wp,lp);
         if(ready)NativeTooltipMaintain(true);
-        if((control->enabled&runtime::Tactical)&&(msg->message==WM_MOUSEMOVE||msg->message==WM_KEYDOWN||msg->message==WM_KEYUP||msg->message==WM_SYSKEYDOWN||msg->message==WM_SYSKEYUP||msg->message==WM_LBUTTONDOWN||msg->message==WM_LBUTTONDBLCLK||msg->message==WM_LBUTTONUP||msg->message==WM_RBUTTONDOWN||msg->message==WM_RBUTTONDBLCLK||msg->message==WM_RBUTTONUP||msg->message==WM_MBUTTONDOWN||msg->message==WM_MBUTTONDBLCLK||msg->message==WM_MBUTTONUP||msg->message==WM_XBUTTONDOWN||msg->message==WM_XBUTTONDBLCLK||msg->message==WM_XBUTTONUP))AssistRuntimeFilter((void*)lp);
+        if((control->enabled&runtime::Tactical)&&input)AssistRuntimeFilter((void*)lp);
         frameobserver::maintain(controllerID);
         if(ready)InterlockedIncrement(&control->dispatches);
        }else cleanup();
