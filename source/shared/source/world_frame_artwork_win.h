@@ -257,6 +257,7 @@ class Writer:public Mapping {
  static bool sameRoot(const Root&a,const Root&b){return !(a<b)&&!(b<a);}
  struct Patch {Entry entry;std::vector<uint8_t> bytes;};
  std::vector<Patch> siblings_;
+ std::vector<std::pair<uint32_t,uint32_t>> occupied_;
  bool independent(const Entry&e)const{
   const auto selected=index_.find(e.address);
   if(selected==index_.end()||selected->second.offset!=e.offset||selected->second.bytes!=e.bytes)return false;
@@ -322,19 +323,40 @@ class Writer:public Mapping {
     }
     updated=*repair;updated.bytes=uint32_t(replacement_.size());
     const uint32_t oldShard=shardOf(*repair),oldLocal=shardOffset(*repair);
-    repairedShard=oldShard;uint32_t local=oldLocal,extra=0;
+    repairedShard=oldShard;uint32_t local=oldLocal;
+    // Reuse holes only inside a fresh copy-on-write shard. Appending into
+    // holes of the live mapping could overwrite a pinned older generation.
+    // Include historical entries in occupancy, even if hidden by coverage.
     if(updated.bytes>repair->bytes){
-     const uint32_t tail=head_->shardUsed[oldShard];
-     if(oldLocal+repair->bytes==tail&&updated.bytes<=ShardCapacity-oldLocal)
-      extra=updated.bytes-repair->bytes;
-     else{
-      for(repairedShard=0;repairedShard<ShardCount;++repairedShard)
-       if(updated.bytes<=ShardCapacity-head_->shardUsed[repairedShard])break;
-      if(repairedShard==ShardCount){UnmapViewOfFile(head);CloseHandle(handle);return false;}
-      local=head_->shardUsed[repairedShard];extra=updated.bytes;
+     bool fitted=false;
+     for(uint32_t attempt=0;attempt<ShardCount;++attempt){
+      const uint32_t shard=(oldShard+attempt)%ShardCount;
+      occupied_.clear();
+      for(uint32_t i=0;i<seen_;++i){
+       const auto&e=head_->entries[i];
+       if(i==validationIndex_||shardOf(e)!=shard)continue;
+       occupied_.emplace_back(shardOffset(e),shardOffset(e)+e.bytes);
+      }
+      std::sort(occupied_.begin(),occupied_.end());
+      uint32_t at=0;
+      for(const auto&span:occupied_){
+       if(span.first>=at&&span.first-at>=updated.bytes)break;
+       at=std::max(at,span.second);
+      }
+      if(at>ShardCapacity||updated.bytes>ShardCapacity-at)continue;
+      const uint32_t high=std::max(head_->shardUsed[shard],at+updated.bytes);
+      if(high-head_->shardUsed[shard]>Capacity-head_->used)continue;
+      repairedShard=shard;local=at;fitted=true;break;
      }
+     if(!fitted){UnmapViewOfFile(head);CloseHandle(handle);return false;}
     }
-    if(extra>Capacity-head_->used||
+    uint32_t newHigh=local+updated.bytes;
+    for(uint32_t i=0;i<seen_;++i){
+     const auto&e=head_->entries[i];
+     if(i!=validationIndex_&&shardOf(e)==repairedShard)newHigh=std::max(newHigh,shardOffset(e)+e.bytes);
+    }
+    const uint64_t newUsed=uint64_t(head_->used)-head_->shardUsed[repairedShard]+newHigh;
+    if(newUsed>Capacity||
        (head_->shardGeneration[repairedShard]&&!shards_[repairedShard].matches(head_->shardGeneration[repairedShard]))||
        !replacements[repairedShard].create(key_,next,repairedShard)){
      UnmapViewOfFile(head);CloseHandle(handle);return false;
@@ -342,14 +364,14 @@ class Writer:public Mapping {
     updated.offset=repairedShard*ShardCapacity+local;
     // Only the affected shard's committed prefix is copied. Old payload
     // bytes are never changed, and resized extents get a new layout ID.
-    head->used=head_->used+extra;head->count=LONG(seen_);
+    head->used=uint32_t(newUsed);head->count=LONG(seen_);
     std::memcpy(head->entries,head_->entries,size_t(seen_)*sizeof(Entry));
     std::memcpy(head->shardGeneration,head_->shardGeneration,sizeof head->shardGeneration);
     std::memcpy(head->shardUsed,head_->shardUsed,sizeof head->shardUsed);
     changed[repairedShard]=true;
     if(head->shardUsed[repairedShard])std::memcpy(replacements[repairedShard].data(),shards_[repairedShard].data(),head->shardUsed[repairedShard]);
     std::memcpy(replacements[repairedShard].data()+local,replacement_.data(),updated.bytes);
-    head->shardUsed[repairedShard]=std::max(head->shardUsed[repairedShard],local+updated.bytes);
+    head->shardUsed[repairedShard]=newHigh;
     head->shardGeneration[repairedShard]=next;
     for(const auto&patch:siblings_){
      const uint32_t shard=shardOf(patch.entry);
