@@ -65,6 +65,14 @@ template<class Assets>class SceneRenderer {
  template<class A>static void beginPalette(A&,long){}
  template<class A>static auto assetRevision(A&a,uint64_t&out,int)->decltype(a.revisionChecked(out),bool()){return a.revisionChecked(out);}
  template<class A>static bool assetRevision(A&a,uint64_t&out,long){out=a.revision();return true;}
+ template<class A>static auto stableAssetRevision(A&a,int)->decltype(a.stableMaterialRevision(),std::pair<bool,uint64_t>{}){return {true,a.stableMaterialRevision()};}
+ template<class A>static std::pair<bool,uint64_t> stableAssetRevision(A&,long){return {false,0};}
+ template<class A>static auto beginArtProof(A&a,int)->decltype(a.beginArtProof(),void()){a.beginArtProof();}
+ template<class A>static void beginArtProof(A&,long){}
+ template<class A>static auto endArtProof(A&a,typename A::ActorArt&art,bool ok,int)->decltype(a.endArtProof(art,ok),void()){a.endArtProof(art,ok);}
+ template<class A>static void endArtProof(A&,typename A::ActorArt&,bool,long){}
+ template<class A>static auto artProofValid(A&a,const typename A::ActorArt&art,int)->decltype(a.artProofValid(art),bool()){return a.artProofValid(art);}
+ template<class A>static bool artProofValid(A&,const typename A::ActorArt&,long){return false;}
  template<class A>static auto gpuPresentation(const A&a,int)->decltype(bool(a.presentationGPU())){return a.presentationGPU();}
  template<class A>static bool gpuPresentation(const A&,long){return false;}
  template<class A>static auto refreshPalette(A&a,typename A::ActorArt&art,bool&changed,int)->decltype(a.refreshActorPalette(art,changed),bool()){return a.refreshActorPalette(art,changed);}
@@ -129,6 +137,7 @@ template<class Assets>class SceneRenderer {
 
  std::map<std::pair<uint32_t,unsigned>,Cached> tiles_;
  std::map<ArtKey,typename Assets::ActorArt> art_;
+ std::pair<bool,uint64_t> stableRevision_{};
  struct FailedArt {worldframe::ResourceDependency dependency;std::string reason;};
  std::map<ArtKey,FailedArt> failedArt_;
  template<class A>static auto resourceProgress(const A&a,int)->decltype(a.resourceProgress()){return a.resourceProgress();}
@@ -222,7 +231,7 @@ public:
  }
  struct NativeStats {int width,height;size_t pages,resident;uint64_t cells,presents,partialBanks;};
  NativeStats nativeStats()const{return {background_.width(),background_.height(),background_.pageCount(),nativeBudget_->pages,nativeCells_,basePresents_,partialBanks_};}
- void reset(){trailLayers_.reset();extraLayers_.reset();gatherShapes_.reset();preparedWorld_.reset();worldShroud_={};gpuFrameReuse_.reset();outputPool_.clear();evaluatedPaint_.clear();evaluatedStamp_.clear();evaluationEpoch_=0;effectAlphas_.clear();voxelLightKnown_=false;tiles_.clear();art_.clear();failedArt_.clear();sprites_.clear();displayed_.clear();actorCursor_=transientCursor_=0;repairAssets_.reset();clearBackground();coverage_={};coverageLocal_=false;width_=height_=0;spanX_=spanY_=0;revision_=0;terrainPaletteReady_=false;terrainPalette_={};nativeCells_=basePresents_=partialBanks_=0;gpuMaskBuilder_.reset();detailed_.reset();detailKey_=0;}
+ void reset(){trailLayers_.reset();extraLayers_.reset();gatherShapes_.reset();preparedWorld_.reset();worldShroud_={};gpuFrameReuse_.reset();outputPool_.clear();evaluatedPaint_.clear();evaluatedStamp_.clear();evaluationEpoch_=0;effectAlphas_.clear();voxelLightKnown_=false;tiles_.clear();art_.clear();failedArt_.clear();sprites_.clear();displayed_.clear();actorCursor_=transientCursor_=0;repairAssets_.reset();clearBackground();coverage_={};coverageLocal_=false;width_=height_=0;spanX_=spanY_=0;revision_=0;stableRevision_={};terrainPaletteReady_=false;terrainPalette_={};nativeCells_=basePresents_=partialBanks_=0;gpuMaskBuilder_.reset();detailed_.reset();detailKey_=0;}
  void features(const presentation::Profile&p){if(p.voxelLighting!=features_.voxelLighting||p.spriteLighting!=features_.spriteLighting){art_.clear();failedArt_.clear();sprites_.clear();displayed_.clear();voxelLightKnown_=false;}features_=p;}
  template<class Read>std::shared_ptr<const Scene> render(const Frame&frame,int width,int height,Read read,Assets&assets,SceneRegion region={},unsigned pixelScaleMode=0,bool refined=false,bool liveVoxels=true,bool highColorPrecision=false,bool forceFrame=false,double decodeBudgetMs=4.){
   const bool warming=!materialsReady_;materialsReady_=false;decodeStats_={};stageStats_={};requestedObjects_=drawnObjects_=0;
@@ -240,7 +249,18 @@ public:
   if(precision!=precision_){reset();precision_=precision;}
   beginPalette(assets,0);extraLayers_.begin();
   uint64_t currentRevision=0;if(!assetRevision(assets,currentRevision,0))return {};
-  if(revision_!=currentRevision){reset();revision_=currentRevision;}
+  const auto stable=stableAssetRevision(assets,0);
+  if(revision_!=currentRevision){
+   // Keep only decoded objects with complete exact dependency proofs,
+   // and only when non-artwork inputs (world, inventory, theatre, quality)
+   // remain unchanged. Scene composition is still rebuilt for the new revision.
+   decltype(art_) retained;
+   if(stable.first&&stableRevision_==stable){
+    for(auto it=art_.begin();it!=art_.end();){auto current=it++;if(artProofValid(assets,current->second,0))retained.insert(art_.extract(current));}
+   }
+   reset();art_.swap(retained);revision_=currentRevision;
+  }
+  stableRevision_=stable;
   if(region.active&&(!std::isfinite(region.x)||!std::isfinite(region.y)||!std::isfinite(region.width)||!std::isfinite(region.height)||region.width<=0||region.height<=0||std::abs(region.x)>1e7||std::abs(region.y)>1e7||region.width>32768||region.height>32768))return {};
   if(width!=width_||height!=height_||region.x!=region_.x||region.y!=region_.y||region.width!=region_.width||region.height!=region_.height||region.active!=region_.active||pixelScaleMode!=pixelScaleMode_||detail!=detailedBase_){width_=width;height_=height;region_=region;pixelScaleMode_=pixelScaleMode;detailedBase_=detail;baseScene_.reset();maskedBaseScene_.reset();maskSource_.reset();}
   const auto&domain=frame.terrain->geo;auto viewport=domain.nativeViewport();double exactX=viewport.width,exactY=viewport.height;
@@ -627,7 +647,7 @@ public:
    if(cached.ready&&!cached.image->incomplete){++decodeStats_.hits;return;}if(cached.retry&&int32_t(frame.tick-cached.retry)<0)return;
    ++work;++decodeStats_.attempts;voxel::Image image;std::shared_ptr<const voxel::Image>sharedImage;bool ready=false;auto source=art_.find(artKey(m));
    if(m.kind==4)ready=assets.overlay(m.type,game.template get<uint32_t>(m.type+0xA4),m.pose.frame,image,true);
-   else{if(source==art_.end()){typename Assets::ActorArt art;if((m.kind==8?voxelanims::captureArt(assets,m.object,m.type,m.id,art):m.kind==7?particles::captureArt(assets,m.object,m.type,m.id,art):m.kind==6?projectiles::captureArt(assets,m.object,m.type,m.id,art):m.kind==5?assets.captureAnimation(m.object,m.type,m.id,m.parent,m.parentId,art):captureActor(assets,m,art,0))&&artBytes+Assets::cost(art)<=rendermemory::Geometry){artBytes+=Assets::cost(art);source=art_.emplace(artKey(m),std::move(art)).first;}
+   else{if(source==art_.end()){typename Assets::ActorArt art;beginArtProof(assets,0);const bool captured=m.kind==8?voxelanims::captureArt(assets,m.object,m.type,m.id,art):m.kind==7?particles::captureArt(assets,m.object,m.type,m.id,art):m.kind==6?projectiles::captureArt(assets,m.object,m.type,m.id,art):m.kind==5?assets.captureAnimation(m.object,m.type,m.id,m.parent,m.parentId,art):captureActor(assets,m,art,0);endArtProof(assets,art,captured,0);if(captured&&artBytes+Assets::cost(art)<=rendermemory::Geometry){artBytes+=Assets::cost(art);source=art_.emplace(artKey(m),std::move(art)).first;}
      else if(publicationResources&&m.kind<4){const auto dep=failedDependency(assets,0);if(dep.sequence&&dependencyPending(assets,dep,0))failedArt_[artKey(m)]={dep,assetFailure(assets,0)};}}
     if(source!=art_.end()&&!(liveVoxels&&voxelArt(source->second,0)))ready=sharedActor(assets,source->second,m.pose,sharedImage,0);}
    size_t previous=camera::pixels(*cached.image),next=sharedImage?camera::pixels(*sharedImage):camera::pixels(image);
