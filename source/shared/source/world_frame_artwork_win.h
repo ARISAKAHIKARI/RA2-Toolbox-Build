@@ -9,10 +9,13 @@
 #include <vector>
 
 namespace worldframe { namespace artwork {
-// One small directory per world and immutable append-only data generations.
-// Runtime is the only writer. Host pins a generation for one observation;
-// retiring a generation never overwrites bytes still used by a renderer.
-constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525433;
+// One directory per world, append-only metadata generations and independently
+// mapped payload shards. Runtime is the only writer; replacement publishes
+// a new metadata generation and only the changed shard. Pinned readers keep
+// their own handles to previous immutable payloads.
+constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525434;
+constexpr uint32_t ShardCapacity=uint32_t(MaxArt),ShardCount=16;
+static_assert(ShardCapacity>=MaxArt&&uint64_t(ShardCapacity)*ShardCount<=0xffffffffu,"artwork shard offset encoding");
 struct Entry {uint32_t address,bytes,offset;};
 struct ReportEvent {Report report;uint32_t revision;};
 struct Progress {
@@ -23,21 +26,61 @@ struct Directory {Key world;volatile LONG revision;uint32_t magic;volatile LONG 
 struct Header {
  Key world;uint32_t revision,magic,used;
  volatile LONG count;
+ uint32_t shardGeneration[ShardCount],shardUsed[ShardCount];
  Entry entries[MaxEntries];
 };
 inline std::wstring mappingName(const Key&k){
  wchar_t name[256];
- swprintf(name,256,L"Local\\RA2Toolbox.Art3.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
+ swprintf(name,256,L"Local\\RA2Toolbox.Art4.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
   k.pid,k.owner,k.match,k.scenario,k.cells,k.house,k.cellCount,uint32_t(k.session),k.generationLow,k.generationHigh,k.connectionLow,k.connectionHigh);
  return name;
 }
 inline std::wstring dataName(const Key&k,uint32_t revision){return mappingName(k)+L"."+std::to_wstring(revision);}
+inline std::wstring shardName(const Key&key,uint32_t generation,uint32_t shard){
+ return dataName(key,generation)+L".s"+std::to_wstring(shard);
+}
+class ShardView {
+ HANDLE handle_=nullptr;uint8_t*bytes_=nullptr;uint32_t generation_=0;
+public:
+ ShardView()=default;ShardView(const ShardView&)=delete;ShardView&operator=(const ShardView&)=delete;
+ ~ShardView(){close();}
+ void close(){if(bytes_)UnmapViewOfFile(bytes_);if(handle_)CloseHandle(handle_);bytes_=nullptr;handle_=nullptr;generation_=0;}
+ void swap(ShardView&other){std::swap(handle_,other.handle_);std::swap(bytes_,other.bytes_);std::swap(generation_,other.generation_);}
+ uint8_t* data()const{return bytes_;}
+ bool matches(uint32_t generation)const{return bytes_&&generation&&generation_==generation;}
+ bool open(const Key&key,uint32_t generation,uint32_t shard){
+  if(matches(generation))return true;if(!generation||shard>=ShardCount)return false;
+  ShardView next;next.handle_=OpenFileMappingW(FILE_MAP_READ,FALSE,shardName(key,generation,shard).c_str());if(!next.handle_)return false;
+  next.bytes_=static_cast<uint8_t*>(MapViewOfFile(next.handle_,FILE_MAP_READ,0,0,ShardCapacity));if(!next.bytes_)return false;
+  next.generation_=generation;swap(next);return true;
+ }
+ bool create(const Key&key,uint32_t generation,uint32_t shard){
+  if(!generation||shard>=ShardCount)return false;
+  ShardView next;next.handle_=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,ShardCapacity,shardName(key,generation,shard).c_str());
+  if(!next.handle_||GetLastError()==ERROR_ALREADY_EXISTS)return false;
+  next.bytes_=static_cast<uint8_t*>(MapViewOfFile(next.handle_,FILE_MAP_ALL_ACCESS,0,0,ShardCapacity));if(!next.bytes_)return false;
+  next.generation_=generation;swap(next);return true;
+ }
+};
 class Mapping {
 protected:
  HANDLE directoryHandle_=nullptr,handle_=nullptr;Directory*directory_=nullptr;Header*head_=nullptr;Key key_{};
  std::map<uint32_t,Entry> index_;
  uint32_t seen_=0,reported_=0,revision_=0;
- uint8_t* data()const{return reinterpret_cast<uint8_t*>(head_)+sizeof(Header);}
+ std::array<ShardView,ShardCount> shards_;
+ static uint32_t shardOf(const Entry&e){return e.offset/ShardCapacity;}
+ static uint32_t shardOffset(const Entry&e){return e.offset%ShardCapacity;}
+ bool validExtent(const Entry&e)const{
+  const uint32_t shard=shardOf(e),offset=shardOffset(e);
+  return head_&&shard<ShardCount&&range(e.address,e.bytes)&&e.bytes<=ShardCapacity-offset&&
+   head_->shardGeneration[shard]&&head_->shardUsed[shard]<=ShardCapacity&&offset+e.bytes<=head_->shardUsed[shard];
+ }
+ const uint8_t* entryData(const Entry&e){
+  if(!validExtent(e))return nullptr;
+  const uint32_t shard=shardOf(e);
+  if(!shards_[shard].open(key_,head_->shardGeneration[shard],shard))return nullptr;
+  return shards_[shard].data()+shardOffset(e);
+ }
  static uint64_t end(const Entry&e){return uint64_t(e.address)+e.bytes;}
  // Retain only maximal intervals. Their right endpoints are strictly
  // increasing, so an absent address is one logarithmic lookup, never
@@ -54,7 +97,10 @@ protected:
   if(n<0||uint32_t(n)>MaxEntries)return;
   for(;seen_<uint32_t(n);++seen_){
    const Entry e=head_->entries[seen_];
-   if(!range(e.address,e.bytes)||e.offset>Capacity||e.bytes>Capacity-e.offset)continue;
+   if(!validExtent(e))continue;
+   // Pin every shard represented by the published prefix, including one
+   // not yet requested by this reader. Missing mappings fail closed.
+   const uint32_t shard=shardOf(e);shards_[shard].open(key_,head_->shardGeneration[shard],shard);
    insertCoverage(e);
   }
  }
@@ -64,6 +110,7 @@ protected:
   const auto&e=std::prev(it)->second;return uint64_t(p)+n<=end(e)?&e:nullptr;
  }
  void closeData(){
+  for(auto&shard:shards_)shard.close();
   if(head_)UnmapViewOfFile(head_);if(handle_)CloseHandle(handle_);
   head_=nullptr;handle_=nullptr;seen_=revision_=0;index_.clear();
  }
@@ -72,7 +119,7 @@ protected:
   closeData();if(!revision)return false;
   const auto name=dataName(key_,revision);
   handle_=OpenFileMappingW(access,FALSE,name.c_str());if(!handle_)return false;
-  head_=static_cast<Header*>(MapViewOfFile(handle_,access,0,0,sizeof(Header)+Capacity));
+  head_=static_cast<Header*>(MapViewOfFile(handle_,access,0,0,sizeof(Header)));
   if(!head_||head_->magic!=Magic||head_->revision!=revision||!head_->world.sameWorld(key_)){closeData();return false;}
   revision_=revision;sync();return true;
  }
@@ -127,7 +174,8 @@ public:
   if(!head_||!key_.sameWorld(key)||!range(p,n))return false;
   const auto stamp=contentStamp();if(seen_!=uint32_t(stamp))sync();
   if(missing(p,n,false,stamp))return false;
-  if(covering(p,n))return true;sync();if(covering(p,n))return true;
+  if(const auto*e=covering(p,n))return entryData(*e)!=nullptr;
+  sync();if(const auto*e=covering(p,n))return entryData(*e)!=nullptr;
   rememberMissing(p,n,false,stamp);return false;
  }
  bool readPinned(const Key&key,uint32_t p,void*out,size_t n){
@@ -135,16 +183,19 @@ public:
   const auto stamp=contentStamp();if(seen_!=uint32_t(stamp))sync();
   if(missing(p,n,false,stamp))return false;
   const auto*e=covering(p,n);if(!e){sync();e=covering(p,n);if(!e){rememberMissing(p,n,false,stamp);return false;}}
-  std::memcpy(out,data()+e->offset+(p-e->address),n);return true;
+  const auto*bytes=entryData(*e);if(!bytes)return false;
+  std::memcpy(out,bytes+(p-e->address),n);return true;
  }
  // Strings are published through their terminator, not as padded 64-byte
  // buffers. Never interpret bytes after the published extent.
  bool stringPinned(const Key&key,uint32_t p,size_t limit,std::string&out){
   out.clear();if(!head_||!key_.sameWorld(key)||!limit||limit>8192||!range(p,1))return false;
+  bool mappingUnavailable=false;
   auto lookup=[&](){
    const auto*e=covering(p,1);if(!e)return false;
    const size_t count=std::min(limit,size_t(end(*e)-p));
-   const auto*first=reinterpret_cast<const char*>(data()+e->offset+(p-e->address));
+   const auto*bytes=entryData(*e);if(!bytes){mappingUnavailable=true;return false;}
+   const auto*first=reinterpret_cast<const char*>(bytes+(p-e->address));
    const auto*last=static_cast<const char*>(std::memchr(first,0,count));
    if(!last)return false;out.assign(first,size_t(last-first));return true;
   };
@@ -154,7 +205,7 @@ public:
   // A previously published prefix is not proof of a complete string.
   // Check newly appended extents in this generation, without re-pinning.
   const auto prior=seen_;sync();if(seen_!=prior&&lookup())return true;
-  rememberMissing(p,limit,true,stamp);return false;
+  if(!mappingUnavailable)rememberMissing(p,limit,true,stamp);return false;
  }
  bool read(const Key&key,uint32_t p,void*out,size_t n){return pin(key)&&readPinned(key,p,out,n);}
  template<class Log>void drainReports(const Key&key,Log log){
@@ -193,24 +244,35 @@ class Writer:public Mapping {
   const uint32_t prior=advertised();
   for(uint32_t step=1;step<=8;++step){
    const uint32_t next=prior+step;if(!next)continue;
-   HANDLE handle=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,DWORD(sizeof(Header)+Capacity),dataName(key_,next).c_str());
+   HANDLE handle=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,DWORD(sizeof(Header)),dataName(key_,next).c_str());
    if(!handle)return false;
    if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(handle);continue;}
-   auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)+Capacity));
+   auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)));
    if(!head){CloseHandle(handle);return false;}
    head->world=key_;head->revision=next;head->used=0;head->count=0;
+   std::memset(head->shardGeneration,0,sizeof head->shardGeneration);
+   std::memset(head->shardUsed,0,sizeof head->shardUsed);
+   ShardView replacementShard;uint32_t repairedShard=0;
    if(repair){
-    // Rare copy-on-write publication, not a live recapture or reindex of
-    // the library. Keep offsets unchanged and the old mapping immutable.
+    repairedShard=shardOf(*repair);
+    if(!validExtent(*repair)||!shards_[repairedShard].matches(head_->shardGeneration[repairedShard])||
+       !replacementShard.create(key_,next,repairedShard)){
+     UnmapViewOfFile(head);CloseHandle(handle);return false;
+    }
+    // The metadata inventory and untouched shard IDs remain intact.
+    // Only the affected shard's committed prefix is copied.
     head->used=head_->used;head->count=LONG(seen_);
     std::memcpy(head->entries,head_->entries,size_t(seen_)*sizeof(Entry));
-    auto*target=reinterpret_cast<uint8_t*>(head)+sizeof(Header);
-    std::memcpy(target,data(),head->used);
-    std::memcpy(target+repair->offset,replacement_.data(),repair->bytes);
+    std::memcpy(head->shardGeneration,head_->shardGeneration,sizeof head->shardGeneration);
+    std::memcpy(head->shardUsed,head_->shardUsed,sizeof head->shardUsed);
+    std::memcpy(replacementShard.data(),shards_[repairedShard].data(),head->shardUsed[repairedShard]);
+    std::memcpy(replacementShard.data()+shardOffset(*repair),replacement_.data(),repair->bytes);
+    head->shardGeneration[repairedShard]=next;
    }
    MemoryBarrier();head->magic=Magic;MemoryBarrier();
    if(repair){
     UnmapViewOfFile(head_);CloseHandle(handle_);
+    shards_[repairedShard].swap(replacementShard);
     ++validationIndex_;validationOffset_=0;
    }else{
     closeData();leafOwners_.clear();activeRoot_={KindCount,0,0};
@@ -248,7 +310,8 @@ public:
   if(after!=index_.end()&&uint64_t(after->first)<end(e))return false;
   Replacement candidate{e,replacement_};
   if(!captureShape(read,candidate,e.address))return false;
-  if(!std::memcmp(replacement_.data(),data()+e.offset,e.bytes)){
+  const auto*prior=entryData(e);if(!prior)return false;
+  if(!std::memcmp(replacement_.data(),prior,e.bytes)){
    ++validationIndex_;validationOffset_=0;return true;
   }
   const Root root=owner->second;
@@ -268,10 +331,20 @@ public:
    return true;
   }
   if(seen_>=MaxEntries||head_->used>Capacity||n>Capacity-head_->used)return false;
-  const uint32_t offset=head_->used;
-  if(!read(p,data()+offset,n))return false;
+  // First-fit packing never allocates storage for unrelated addresses.
+  // Capacity is still the same 64 MiB of actual published bytes; shard
+  // mappings are created lazily, with room for fragmentation.
+  uint32_t shard=0;for(;shard<ShardCount;++shard)if(n<=ShardCapacity-head_->shardUsed[shard])break;
+  if(shard==ShardCount)return false;
+  if(!head_->shardGeneration[shard]){
+   if(!shards_[shard].create(key_,revision_,shard))return false;
+   head_->shardGeneration[shard]=revision_;
+  }
+  if(!shards_[shard].matches(head_->shardGeneration[shard]))return false;
+  const uint32_t local=head_->shardUsed[shard],offset=shard*ShardCapacity+local;
+  if(!read(p,shards_[shard].data()+local,n))return false;
   const Entry e{p,uint32_t(n),offset};
-  head_->entries[seen_]=e;head_->used+=uint32_t(n);MemoryBarrier();
+  head_->entries[seen_]=e;head_->shardUsed[shard]+=uint32_t(n);head_->used+=uint32_t(n);MemoryBarrier();
   InterlockedExchange(&head_->count,LONG(seen_+1));
   insertCoverage(e);
   if(activeRoot_.kind==Shape&&activeRoot_.address==p)leafOwners_.emplace(offset,activeRoot_);
@@ -314,7 +387,8 @@ public:
     if(cached.valid)observed=cached.bytes.data()+offset;
     else if(!read(address,bytes.data(),n))return false;
    }else if(!read(address,bytes.data(),n))return false;
-   if(std::memcmp(observed,data()+e.offset+validationOffset_,n))return false;
+   const auto*prior=entryData(e);
+   if(!prior||std::memcmp(observed,prior+validationOffset_,n))return false;
    validationOffset_+=uint32_t(n);
   }
   if(validationIndex_>=seen_)validationIndex_=validationOffset_=0;
