@@ -183,7 +183,8 @@ public:
    key_=key;
   }
   const uint32_t current=advertised();
-  return openData(current,FILE_MAP_READ);
+  if(!openData(current,FILE_MAP_READ)){closeData();return false;}
+  return true;
  }
  uint64_t contentStamp()const{if(!head_)return 0;const auto count=uint32_t(head_->count);MemoryBarrier();return (uint64_t(revision_)<<32)|count;}
  bool coversPinned(const Key&key,uint32_t p,size_t n){
