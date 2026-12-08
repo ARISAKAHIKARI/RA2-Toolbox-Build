@@ -1,4 +1,5 @@
 #pragma once
+#include "game_core_isolation_win.h"
 #include "world_frame_background_trial.h"
 #include <windows.h>
 #include <atomic>
@@ -46,6 +47,7 @@ class ShadowGraphWorker {
   return key;
  }
  static DWORD WINAPI threadMain(void*opaque){
+  coreisolation::applyRuntimeWorker();
   auto*self=static_cast<ShadowGraphWorker*>(opaque);
   SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
   {
