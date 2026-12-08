@@ -407,9 +407,9 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
       // Repair or withdraw an independently owned resource before
       // falling back to whole-generation retirement for structural changes.
       if(!artBank.repairLeaf(readLocal)){
-       artwork::Root retry{};
+       artwork::Root retry{};uint32_t domain=0;
        if(artBank.invalidateStandalone(retry))artPending.retryRoot(retry);
-       else if(published&&artBank.invalidateIni())artPending.restartIni(sampledWorld,capture->artworkRoots());
+       else if(published&&artBank.invalidateDomain(domain))artPending.restartDomain(sampledWorld,capture->artworkRoots(),domain);
        else{
         artBank.reportValidationRetirement();
         artPending.reset();
