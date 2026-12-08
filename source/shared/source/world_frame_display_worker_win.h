@@ -403,7 +403,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      artPending.workUntil(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);},more);
      const uint32_t verifyAt=GetTickCount();
      health.artLoadMs=verifyAt-artAt;
-     if(!artBank.validateUntil(readLocal,more)){
+     if(!artBank.validateScheduled(readLocal,more,verifyAt)){
       // Independent SHP leaves can replace just their verified extent,
       // preserving the pending inventory and every unaffected resource.
       // A structural change or failed repair still retires the generation.
