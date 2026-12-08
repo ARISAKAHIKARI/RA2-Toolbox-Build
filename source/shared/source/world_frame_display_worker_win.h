@@ -404,10 +404,14 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      const uint32_t verifyAt=GetTickCount();
      health.artLoadMs=verifyAt-artAt;
      if(!artBank.validateUntil(readLocal,more)){
-      artPending.reset();
-      // Never append to a known-invalid generation if replacement fails.
-      if(!artBank.rotate())artBank.close();
-      if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
+      // Independent SHP leaves can replace just their verified extent,
+      // preserving the pending inventory and every unaffected resource.
+      // A structural change or failed repair still retires the generation.
+      if(!artBank.repairLeaf(readLocal)){
+       artPending.reset();
+       if(!artBank.rotate())artBank.close();
+       if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
+      }
      }
      health.artVerifyMs=GetTickCount()-verifyAt;
      artBank.progress(artPending);
