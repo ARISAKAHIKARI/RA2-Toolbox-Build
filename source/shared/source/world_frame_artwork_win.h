@@ -143,7 +143,7 @@ public:
  bool progress(Progress&out)const{if(!directory_)return false;const LONG before=directory_->progressSeq;if(before&1)return false;MemoryBarrier();out=directory_->progress;MemoryBarrier();return before==directory_->progressSeq&&out.revision==advertised();}
 };
 class Writer:public Mapping {
- uint32_t validationAt_=0,validationIndex_=0,validationOffset_=0;
+ uint32_t validationIndex_=0,validationOffset_=0;
  bool createGeneration(){
   const uint32_t prior=advertised();
   for(uint32_t step=1;step<=8;++step){
@@ -156,7 +156,7 @@ class Writer:public Mapping {
    head->world=key_;head->revision=next;head->used=0;head->count=0;
    MemoryBarrier();head->magic=Magic;MemoryBarrier();
    closeData();head_=head;handle_=handle;revision_=next;
-   validationAt_=validationIndex_=validationOffset_=0;
+   validationIndex_=validationOffset_=0;
    InterlockedExchange(&directory_->revision,LONG(next));return true;
   }return false;
  }
@@ -186,21 +186,22 @@ public:
   insertCoverage(e);++seen_;
   return true;
  }
- // Bounded round-robin exact verification catches in-place reloads which
- // preserve pointer/header identity. No per-frame full resource rereads.
+ // Exact round-robin verification catches in-place reloads. Each chunk
+ // is bounded, but there is no byte/call quota or polling interval. Resume
+ // the cursor next pass and never scan the same entry twice in one pass.
  // A mismatch retires the entire generation; it is never patched in place.
- template<class Read>bool validate(Read read,uint32_t now){
-  if(!head_||!seen_||uint32_t(now-validationAt_)<50)return true;
-  validationAt_=now;size_t remaining=64*1024;unsigned calls=0;
-  std::array<uint8_t,4096> bytes{};
-  while(remaining&&calls<32&&seen_){
-   if(validationIndex_>=seen_){validationIndex_=validationOffset_=0;break;}
+ template<class Read,class Continue>bool validateUntil(Read read,Continue more){
+  if(!head_||!seen_)return true;
+  std::array<uint8_t,64*1024> bytes{};
+  while(more()&&validationIndex_<seen_){
    const auto e=head_->entries[validationIndex_];
    if(validationOffset_>=e.bytes){++validationIndex_;validationOffset_=0;continue;}
-   const size_t n=std::min({bytes.size(),remaining,size_t(e.bytes-validationOffset_)});
+   const size_t n=std::min(bytes.size(),size_t(e.bytes-validationOffset_));
    if(!read(e.address+validationOffset_,bytes.data(),n)||std::memcmp(bytes.data(),data()+e.offset+validationOffset_,n))return false;
-   validationOffset_+=uint32_t(n);remaining-=n;++calls;
-  }return true;
+   validationOffset_+=uint32_t(n);
+  }
+  if(validationIndex_>=seen_)validationIndex_=validationOffset_=0;
+  return true;
  }
  void progress(const Pending&pending){
   if(!directory_)return;InterlockedIncrement(&directory_->progressSeq);
