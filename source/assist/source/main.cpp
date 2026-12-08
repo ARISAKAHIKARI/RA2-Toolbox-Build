@@ -505,7 +505,7 @@ static void logSamplingHealth(DWORD now){
   if(externalReader.displayViewport(incoming.match,auditViewport)){
    artAudit.drainReports(auditViewport.world,[&](const worldframe::artwork::Report&r,uint32_t revision){
     const auto k=unsigned(r.root.kind);
-    const wchar_t* event=r.result==worldframe::artwork::Result::Repaired?L"artwork-producer-local-repair":r.result==worldframe::artwork::Result::ValidationRetired?L"artwork-producer-validation-retire":r.result==worldframe::artwork::Result::LocalInvalidated?L"artwork-producer-local-invalidate":L"artwork-producer-miss";
+    const wchar_t* event=r.result==worldframe::artwork::Result::Repaired?L"artwork-producer-local-repair":r.result==worldframe::artwork::Result::ValidationRetired?L"artwork-producer-validation-retire":r.result==worldframe::artwork::Result::LocalInvalidated?L"artwork-producer-local-invalidate":r.result==worldframe::artwork::Result::IniDomainInvalidated?L"artwork-producer-ini-domain-invalidate":L"artwork-producer-miss";
     dependencyLog(std::wstring(event)+L" pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+
      L" revision="+std::to_wstring(revision)+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
      L" root="+hex32(r.root.address)+L" detail="+hex32(r.root.second)+L" status="+std::to_wstring(unsigned(r.result))+
