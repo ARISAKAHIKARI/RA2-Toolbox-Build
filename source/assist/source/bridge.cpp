@@ -610,6 +610,7 @@ static void mapName(wchar_t*out,DWORD p){mappingName(out,p);}
 static HANDLE controllerProcess;static DWORD controllerPID,controllerCheckAt;
 // The policy cache belongs to the mapped Host session, not the match.
 static bool debugPolicySeen=false;
+static LONG debugPolicySourceSeq=0;
 static debugentries::Config debugPolicySource{};
 static void disconnect(){
  debugPolicySeen=false;
@@ -696,6 +697,7 @@ static void syncDebugPolicy(DWORD now){
  if(!sh)return;
  for(unsigned attempt=0;attempt<3;++attempt){
   const LONG before=InterlockedCompareExchange(&sh->debugPolicySeq,0,0);if(before&1)continue;
+  if(debugPolicySeen&&before==debugPolicySourceSeq)return;
   debugentries::Config next;memcpy(&next,&sh->debugPolicy,sizeof next);MemoryBarrier();
   if(before==InterlockedCompareExchange(&sh->debugPolicySeq,0,0)){
    // Host may publish an unchanged config with a new seqlock serial. Only
@@ -703,7 +705,7 @@ static void syncDebugPolicy(DWORD now){
    if(!debugPolicySeen||memcmp(&debugPolicySource,&next,sizeof next)){
     debugentries::applyPolicy(next);debugPolicySource=next;debugPolicySeen=true;
    }
-   break;
+   debugPolicySourceSeq=before;break;
   }
  }
 }
