@@ -165,6 +165,14 @@ public:
 };
 class Writer:public Mapping {
  uint32_t validationIndex_=0,validationOffset_=0;
+ // Verification-only page reads, private to this worker and this pass.
+ // The bank still stores exactly the admitted resource extents, never
+ // neighbouring heap bytes. A failed page read falls back to the original
+ // exact extent, so unrelated inaccessible bytes cannot invalidate art.
+ struct VerifyPage {uint32_t address=0;bool valid=false;std::array<uint8_t,4096> bytes;};
+ using VerifyPages=std::array<VerifyPage,32>;
+ std::unique_ptr<VerifyPages> validationPages_;
+
  bool createGeneration(){
   const uint32_t prior=advertised();
   for(uint32_t step=1;step<=8;++step){
@@ -213,12 +221,27 @@ public:
  // A mismatch retires the entire generation; it is never patched in place.
  template<class Read,class Continue>bool validateUntil(Read read,Continue more){
   if(!head_||!seen_)return true;
-  std::array<uint8_t,64*1024> bytes{};
+  std::array<uint8_t,64*1024> bytes;
+  if(!validationPages_)validationPages_=std::make_unique<VerifyPages>();
+  for(auto&page:*validationPages_)page.valid=false;
   while(more()&&validationIndex_<seen_){
    const auto e=head_->entries[validationIndex_];
    if(validationOffset_>=e.bytes){++validationIndex_;validationOffset_=0;continue;}
-   const size_t n=std::min(bytes.size(),size_t(e.bytes-validationOffset_));
-   if(!read(e.address+validationOffset_,bytes.data(),n)||std::memcmp(bytes.data(),data()+e.offset+validationOffset_,n))return false;
+   const uint32_t address=e.address+validationOffset_;
+   const size_t remaining=e.bytes-validationOffset_;
+   size_t n=std::min(bytes.size(),remaining);
+   const uint8_t*observed=bytes.data();
+   if(remaining<=4096){
+    const uint32_t base=address&~4095u;const unsigned offset=address&4095u;
+    n=std::min(remaining,size_t(4096-offset));
+    auto&cached=(*validationPages_)[(base>>12)&(validationPages_->size()-1)];
+    if(!cached.valid||cached.address!=base){
+     cached.address=base;cached.valid=read(base,cached.bytes.data(),cached.bytes.size());
+    }
+    if(cached.valid)observed=cached.bytes.data()+offset;
+    else if(!read(address,bytes.data(),n))return false;
+   }else if(!read(address,bytes.data(),n))return false;
+   if(std::memcmp(observed,data()+e.offset+validationOffset_,n))return false;
    validationOffset_+=uint32_t(n);
   }
   if(validationIndex_>=seen_)validationIndex_=validationOffset_=0;
