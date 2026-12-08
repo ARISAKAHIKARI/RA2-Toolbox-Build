@@ -420,7 +420,7 @@ class Writer:public Mapping {
  }
 public:
  bool compact(){
-  if(!head_||!directory_||!seen_)return false;
+  if(!head_||!directory_||(!seen_&&!head_->used))return false;
   if(compactTriedRevision_==revision_&&compactTriedCount_==seen_)return false;
   compactTriedRevision_=revision_;compactTriedCount_=seen_;
   std::array<uint32_t,ShardCount> liveBytes{};uint32_t liveCount=0;
