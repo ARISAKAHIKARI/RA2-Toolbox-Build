@@ -608,7 +608,11 @@ static void reset(bool retireHooks=true,bool preserveMissile=false){resetReserva
  snap.queueSent=snap.queueFull=snap.queueTimingFailure=snap.planDeferred=snap.queuedEvents=snap.observedEvents=snap.commandRejected=snap.receiptCancelled=snap.receiptExpired=snap.receiptDropped=0;snap.receiptWrite=snap.receiptCount=0;if(retireHooks)restoreClickHooks();resetCooperativeState();resetFormation();if(!preserveMissile)resetMissileControl();resetBurstControl();resetDodgeControl();if(retireHooks&&sh)sh->clickHookStatus=0;clearOreOrders();if(retireHooks)restorePlacement();nativeRosterDirectory.invalidate();indexedFrame=indexedCount=-1;globalVehicleScan.reset();outgoingFrame=-1;clearNativeOrders(retireHooks);snap.labels=snap.selected=snap.transports=snap.used=snap.capacity=snap.swCount=0;snap.unloadIssued=0;if(retireHooks){snap.nativeHookStatus=0;snap.techOpen=0;restoreTech();restoreCSHook();}clearFlashes();resetProduction();if(retireHooks)snap.inputPatchMask=0;resetRepairBatch();manualRepairPending=manualRepairNeedsInput=false;selectionReceipt.clear();for(auto&v:lastIdle)v=0;productionBaseline=false;snap.typeCount=0;snap.threatCount=snap.crateCount=crateCount=0;cratesOn=false;autoWas=false;snap.autoRepair=0;snap.repairTotal=0;if(retireHooks){snap.techVisible=snap.techUnavailable=0;snap.techError=techDataPending()?-44:0;}snap.crateHookStatus=snap.crateResultCount=0;snap.crateResultSerial=0;sceneResultSerial=0;if(retireHooks)snap.csHookStatus=0;snap.csConverted=0;loadLedger.clear();snap.loadUnits=snap.loadVehicles=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;if(retireHooks)memset(techAllowed,0,sizeof techAllowed);pendingRepairs.clear();}
 static void mapName(wchar_t*out,DWORD p){mappingName(out,p);}
 static HANDLE controllerProcess;static DWORD controllerPID,controllerCheckAt;
+// The policy cache belongs to the mapped Host session, not the match.
+static bool debugPolicySeen=false;
+static debugentries::Config debugPolicySource{};
 static void disconnect(){
+ debugPolicySeen=false;
  // reset attempts EVERY restoration even if one group must defer. Keep each
  // group's world identity and the transport until all ownership has retired.
  worldFrameServer.disconnect();restorePlayerContext();reset();
@@ -693,7 +697,14 @@ static void syncDebugPolicy(DWORD now){
  for(unsigned attempt=0;attempt<3;++attempt){
   const LONG before=InterlockedCompareExchange(&sh->debugPolicySeq,0,0);if(before&1)continue;
   debugentries::Config next;memcpy(&next,&sh->debugPolicy,sizeof next);MemoryBarrier();
-  if(before==InterlockedCompareExchange(&sh->debugPolicySeq,0,0)){debugentries::applyPolicy(next);break;}
+  if(before==InterlockedCompareExchange(&sh->debugPolicySeq,0,0)){
+   // Host may publish an unchanged config with a new seqlock serial. Only
+   // normalize and revalidate its catalogue when the actual payload changes.
+   if(!debugPolicySeen||memcmp(&debugPolicySource,&next,sizeof next)){
+    debugentries::applyPolicy(next);debugPolicySource=next;debugPolicySeen=true;
+   }
+   break;
+  }
  }
 }
 static void publishDebugEntries(DWORD now){
