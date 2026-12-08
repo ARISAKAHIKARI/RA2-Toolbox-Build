@@ -360,12 +360,6 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     if(published)gapSince=finishedAt;
     if constexpr(!TacticalOnly){
      if(published&&frame&&(profile&(Visual|Resources))&&current()&&artBank.bind(frame->key)){
-      if(!artBank.validate(readLocal,GetTickCount())){
-       artPending.reset();
-       // A known-invalid generation must not accept more entries, even
-       // when allocation of its replacement fails.
-       if(!artBank.rotate())artBank.close();
-      }
       if(artBank.revision())artPending.collect(frame->key,capture->artworkRoots());
      }
     }
@@ -387,25 +381,34 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     health.stage=DisplayStage::Ready;health.updated=now;health.profile=profile;
     gapSince=now;writer.reportDisplayHealth(health);
    }
+   // Compute the existing Scene throttle from dynamic work, before artwork.
+   // Use the remaining interval for resources, not a separate low byte quota.
+   const uint32_t sceneWork=uint32_t(GetTickCount()-now);
+   uint32_t period=sceneWork+cadence.next(now);
    if constexpr(!TacticalOnly){
+    if(health.readBytes){
+     const uint32_t bytesPeriod=uint32_t((uint64_t(health.readBytes)*1000+402653183)/402653184);
+     period=std::max(period,std::clamp(std::max(bytesPeriod,(sceneWork*5+2)/3),16u,66u));
+    }
     if(current()&&(profile&(Visual|Resources))&&artBank.revision()&&writer.observes(sampledWorld)){
-     artPending.work(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);});
+     // Keep a small sleep margin. Allow a minimal progress slice if Scene
+     // consumes the full interval, so first-load jobs cannot starve forever.
+     const uint32_t spare=period>sceneWork+2?period-sceneWork-2:0;
+     const uint32_t budget=std::max(spare,artPending.pending()?1u:0u);
+     const uint32_t artAt=GetTickCount();
+     const auto more=[&]{return uint32_t(GetTickCount()-artAt)<budget&&current()&&writer.observes(sampledWorld);};
+     artPending.workUntil(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);},more);
+     if(!artBank.validateUntil(readLocal,more)){
+      artPending.reset();
+      // Never append to a known-invalid generation if replacement fails.
+      if(!artBank.rotate())artBank.close();
+      if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
+     }
      artBank.progress(artPending);
     }
    }
-   wait=cadence.next(now);
-   if constexpr(!TacticalOnly){
-    // Limit expensive Scene acquisition rather than the presentation clock.
-    // Soft 384 MiB/s acquisition target and 60% producer duty target; the
-    // independent viewport, tactical model and native command lanes retain
-    // their original cadence. Fresh data is never replaced with stale fields.
-    if(health.readBytes){
-     const uint32_t bytesPeriod=uint32_t((uint64_t(health.readBytes)*1000+402653183)/402653184);
-     const uint32_t work=uint32_t(GetTickCount()-now);
-     const uint32_t period=std::clamp(std::max(bytesPeriod,(work*5+2)/3),16u,66u);
-     wait=std::max(wait,DWORD(period>work?period-work:1));
-    }
-   }
+   const uint32_t elapsed=uint32_t(GetTickCount()-now);
+   wait=period>elapsed?period-elapsed:1;
   }
  }
  void reap(){
