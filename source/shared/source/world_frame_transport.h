@@ -490,10 +490,17 @@ public:
    ++copy.stats.attempts;copy.stats.bytes+=uint64_t(count)*sizeof(Page);
    auto next=SnapshotPool::acquire(copy.copies);const bool ok=next->import(key,stats,copy.data[active].pages(),count);
    if(const auto*prepared=copy.data[active].tactical()){
-    copy.stats.bytes+=sizeof(*prepared);
-    if(!copy.tacticalCopies)copy.tacticalCopies=std::make_shared<TacticalPool>();
-    auto local=TacticalPool::acquire(copy.tacticalCopies);
-    std::memcpy(local.get(),prepared,sizeof(*local));next->tacticalDisplay=std::move(local);
+    // An identical presentation payload can share its immutable owner.
+    // Check only within the same world, and accept the result only after
+    // the existing transport seqlock proves the entire import stable.
+    const auto prior=copy.latest&&copy.latest->key.sameWorld(key)?copy.latest->tacticalDisplay:nullptr;
+    if(prior&&!std::memcmp(prior.get(),prepared,sizeof(*prepared)))next->tacticalDisplay=prior;
+    else{
+     copy.stats.bytes+=sizeof(*prepared);
+     if(!copy.tacticalCopies)copy.tacticalCopies=std::make_shared<TacticalPool>();
+     auto local=TacticalPool::acquire(copy.tacticalCopies);
+     std::memcpy(local.get(),prepared,sizeof(*local));next->tacticalDisplay=std::move(local);
+    }
    }
    const auto importUs=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-importAt).count();
    copy.stats.lastUs=uint32_t(importUs);copy.stats.maxUs=std::max(copy.stats.maxUs,copy.stats.lastUs);copy.stats.totalUs+=uint64_t(importUs);
