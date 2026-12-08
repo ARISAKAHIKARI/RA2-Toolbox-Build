@@ -159,7 +159,7 @@ void artworkShardReplacement(){
  using namespace worldframe::artwork;
  currentPid=GamePid;auto k=key(100);k.generationLow=777;k.connectionLow=10;
  constexpr uint32_t raw=0x20000000,shape=0x30000000;
- std::array<uint8_t,33> shp{};
+ std::vector<uint8_t> shp(33);
  shp[2]=1;shp[4]=1;shp[6]=1;shp[12]=1;shp[14]=1;shp[28]=32;shp[32]=17;
  auto read=[&](uint32_t at,void*out,size_t n){
   if(at>=raw&&uint64_t(at)+n<=uint64_t(raw)+ShardCapacity){std::memset(out,0x5a,n);return true;}
@@ -193,7 +193,56 @@ void artworkShardReplacement(){
  CHECK(old.readPinned(k,shape+32,&value,1)&&value==17);
  CHECK(old.pin(k)&&old.readPinned(k,shape+32,&value,1)&&value==29);CHECK(old.inventoryRevision()==inventory);
  CHECK(mappings[shardName(k,oldRevision,0)].lock()==stableMapping);
+ currentPid=GamePid;shp.resize(34);shp[12]=2;shp[33]=41;
+ // Resume the audit to its end, then start the next exact sweep.
+ CHECK(writer.validateUntil(read,[]{return true;}));
+ CHECK(!writer.validateUntil(read,[]{return true;}));
+ CHECK(writer.repairLeaf(read));CHECK(writer.entries()==2);
+ currentPid=HostPid;Reader grown;CHECK(grown.pin(k));CHECK(grown.inventoryRevision()==inventory);
+ CHECK(grown.readPinned(k,shape+33,&value,1)&&value==41);
+ CHECK(!next.readPinned(k,shape+33,&value,1));
+ currentPid=GamePid;shp[12]=1;shp.resize(33);
+ CHECK(writer.validateUntil(read,[]{return true;}));
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
+ currentPid=HostPid;CHECK(grown.pin(k));CHECK(!grown.readPinned(k,shape+33,&value,1));
+ CHECK(grown.inventoryRevision()==inventory);
+ CHECK(grown.readPinned(k,raw,&value,1)&&value==0x5a);
  std::puts("{\"case\":\"artwork_shard_replacement_keeps_unrelated_mapping_and_pinned_old_bytes\",\"passed\":true}");
+}
+void artworkStructuredLeafRepair(){
+ using namespace worldframe;using namespace worldframe::artwork;
+ currentPid=GamePid;auto k=key(100);k.generationLow=888;k.connectionLow=10;
+ constexpr uint32_t tile=0x21000000,frame=0x22000000,vxl=0x23000000,hva=0x24000000,sections=0x25000000,body=0x26000000,transforms=0x27000000;
+ std::map<uint32_t,std::vector<uint8_t>> blocks;
+ blocks[tile].resize(20);blocks[frame].resize(952);blocks[vxl].resize(28);blocks[hva].resize(16);blocks[sections].resize(164);blocks[body].resize(64);blocks[transforms].resize(48);
+ const auto put=[&](uint32_t p,unsigned off,uint32_t v){std::memcpy(blocks[p].data()+off,&v,4);};
+ put(tile,0,1);put(tile,4,1);put(tile,8,60);put(tile,12,30);put(tile,16,frame);
+ put(vxl,4,1);put(vxl,8,1);put(vxl,12,64);put(vxl,20,sections);put(vxl,24,body);
+ put(hva,4,1);put(hva,8,1);put(hva,12,transforms);
+ auto read=[&](uint32_t at,void*out,size_t n){
+  auto it=blocks.upper_bound(at);if(it==blocks.begin())return false;--it;
+  if(uint64_t(at)+n>uint64_t(it->first)+it->second.size())return false;
+  std::memcpy(out,it->second.data()+at-it->first,n);return true;
+ };
+ Writer writer;CHECK(writer.bind(k));writer.setCaptureRoot({Tile,tile,0});CHECK(captureTile(read,writer,tile,0));
+ writer.setCaptureRoot({Voxel,vxl,hva});CHECK(captureVoxel(read,writer,vxl,hva));writer.setCaptureRoot({KindCount,0,0});
+ const auto inventory=writer.revision();currentPid=HostPid;Reader old;CHECK(old.pin(k));
+ currentPid=GamePid;blocks[frame][60]=11;
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
+ currentPid=HostPid;Reader next;CHECK(next.pin(k));uint8_t value=0;CHECK(next.inventoryRevision()==inventory);
+ CHECK(next.readPinned(k,frame+60,&value,1)&&value==11);CHECK(old.readPinned(k,frame+60,&value,1)&&value==0);
+ currentPid=GamePid;blocks[body][5]=19;
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
+ currentPid=HostPid;CHECK(next.pin(k));CHECK(next.readPinned(k,body+5,&value,1)&&value==19);
+ currentPid=GamePid;blocks[transforms][4]=23;
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
+ currentPid=HostPid;CHECK(next.pin(k));CHECK(next.readPinned(k,transforms+4,&value,1)&&value==23);
+ CHECK(next.inventoryRevision()==inventory);
+ currentPid=GamePid;CHECK(writer.validateUntil(read,[]{return true;}));
+ // Both a leaf and its parent changed; a local update is not sufficient.
+ blocks[frame][60]=31;put(tile,16,frame+4);
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.repairLeaf(read));
+ std::puts("{\"case\":\"tmp_vxl_hva_leaf_repair_and_structural_rejection\",\"passed\":true}");
 }
 void artworkRootReuse(){
  using namespace worldframe::artwork;
@@ -221,6 +270,6 @@ void concurrentReturns(){
  std::puts("{\"case\":\"concurrent_acquire_last_release\",\"publications\":1200,\"passed\":true}");
 }
 }
-int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
+int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
  std::printf("{\"case\":\"seqlock_interleavings\",\"passed\":true,\"checks\":%zu}\n",fixture::checks);
 }
