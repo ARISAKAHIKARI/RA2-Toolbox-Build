@@ -24,7 +24,7 @@ struct Progress {
 };
 struct Directory {Key world;volatile LONG revision;uint32_t magic;volatile LONG reportCount,reportOverflow,progressSeq;Progress progress;ReportEvent reports[MaxReports];};
 struct Header {
- Key world;uint32_t revision,magic,used;
+ Key world;uint32_t revision,magic,used,inventory;
  volatile LONG count;
  uint32_t shardGeneration[ShardCount],shardUsed[ShardCount];
  Entry entries[MaxEntries];
@@ -116,12 +116,28 @@ protected:
  }
  bool openData(uint32_t revision,DWORD access){
   if(head_&&revision_==revision)return true;
-  closeData();if(!revision)return false;
+  if(!revision)return false;
   const auto name=dataName(key_,revision);
-  handle_=OpenFileMappingW(access,FALSE,name.c_str());if(!handle_)return false;
-  head_=static_cast<Header*>(MapViewOfFile(handle_,access,0,0,sizeof(Header)));
-  if(!head_||head_->magic!=Magic||head_->revision!=revision||!head_->world.sameWorld(key_)){closeData();return false;}
-  revision_=revision;sync();return true;
+  HANDLE handle=OpenFileMappingW(access,FALSE,name.c_str());if(!handle)return false;
+  auto*head=static_cast<Header*>(MapViewOfFile(handle,access,0,0,sizeof(Header)));
+  if(!head||head->magic!=Magic||head->revision!=revision||!head->inventory||!head->world.sameWorld(key_)){
+   if(head)UnmapViewOfFile(head);CloseHandle(handle);return false;
+  }
+  const LONG count=head->count;MemoryBarrier();
+  if(count<0||uint32_t(count)>MaxEntries){UnmapViewOfFile(head);CloseHandle(handle);return false;}
+  // A local repair keeps the append-only metadata identity and existing
+  // offsets. No need to rebuild the interval index or reopen stable shards.
+  const bool sameInventory=head_&&head_->inventory==head->inventory&&seen_<=uint32_t(count);
+  if(!sameInventory){index_.clear();seen_=0;}
+  for(uint32_t i=0;i<ShardCount;++i)
+   if(!shards_[i].matches(head->shardGeneration[i]))shards_[i].close();
+  if(head_)UnmapViewOfFile(head_);if(handle_)CloseHandle(handle_);
+  handle_=handle;head_=head;revision_=revision;
+  // Pin all advertised payload mappings at the scope boundary. A failure
+  // cannot authorize stale bytes: entryData checks each exact shard ID.
+  for(uint32_t i=0;i<ShardCount;++i)if(head_->shardGeneration[i])
+   shards_[i].open(key_,head_->shardGeneration[i],i);
+  sync();return true;
  }
  uint32_t advertised()const{
   if(!directory_)return 0;const auto value=uint32_t(directory_->revision);MemoryBarrier();return value;
@@ -249,7 +265,7 @@ class Writer:public Mapping {
    if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(handle);continue;}
    auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)));
    if(!head){CloseHandle(handle);return false;}
-   head->world=key_;head->revision=next;head->used=0;head->count=0;
+   head->world=key_;head->revision=next;head->used=0;head->count=0;head->inventory=repair?head_->inventory:next;
    std::memset(head->shardGeneration,0,sizeof head->shardGeneration);
    std::memset(head->shardUsed,0,sizeof head->shardUsed);
    ShardView replacementShard;uint32_t repairedShard=0;
