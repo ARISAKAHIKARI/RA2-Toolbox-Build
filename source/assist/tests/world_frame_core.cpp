@@ -424,7 +424,15 @@ void overlap(){
  CHECK(s.capture(read,0x10FF8,out.data(),24));CHECK(m.calls.size()==2&&m.calls[1].address==0x11000);
  CHECK(s.capture(read,0x11000,out.data(),24));CHECK(m.calls.size()==2);m.uniqueSuccessfulBytes();
  CHECK(s.counters.calls==2&&s.counters.pageAttempts==2&&s.counters.rangeAttempts==0&&s.counters.bytes==8192);
+ // The producer can borrow already warmed full bytes without a second
+ // native read. Cross-page, absent and sealed storage must fall back.
+ const auto hitsBefore=s.counters.pageHits;
+ const auto*span=s.capturedFullSpan(0x10013,24);
+ CHECK(span&&span[0]==0x13&&span[23]==0x2A);
+ CHECK(!s.capturedFullSpan(0x10FF8,24)&&!s.capturedFullSpan(0x12000,4));
+ CHECK(!s.capturedFullSpan(0x10000,0)&&s.counters.pageHits==hitsBefore+1&&m.calls.size()==2);
  CHECK(!s.read(0x10000,out.data(),4));CHECK(s.seal());
+ CHECK(!s.capturedFullSpan(0x10013,24));
  std::fill(m.bytes.begin()+0x10000,m.bytes.begin()+0x12000,0xFF);
  CHECK(s.read(0x10FF8,out.data(),24));for(unsigned i=0;i<24;++i)CHECK(out[i]==uint8_t(0xF8+i));
  // A second-page miss must leave the caller's entire result untouched.
@@ -486,6 +494,7 @@ void partial(){
  // Reuse already covered partial bytes, without a live read or a second
  // recovery attempt. Confirmed failed bytes must not be treated as hits.
  const auto hits=s.counters.pageHits;
+ CHECK(!s.capturedFullSpan(0x20010,16));
  CHECK(s.capture(read,0x20010,out.data(),16));
  CHECK(s.counters.pageHits==hits+1&&m.calls.size()==attempted);
  CHECK(!s.capture(read,0x2001C,out.data(),8));
