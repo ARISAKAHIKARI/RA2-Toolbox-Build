@@ -30,12 +30,13 @@ class Worker {
  std::shared_ptr<const external::radar::Frame> latest;
  void run(){
   external::ReadSession reader;reader.forbidRemoteReads();external::cameraassets::Context<external::ReadSession> assets(reader);external::radar::SceneRenderer<decltype(assets)> renderer;external::radar::DiagramRenderer diagram;external::radar::SchematicProjection schematic;external::sceneextras::Layers radarLayers;external::materialmotion::Timeline motion;uint64_t active=~uint64_t(0);Request activeRequest{};
-  std::weak_ptr<const external::radar::Frame> previousScene;
+  std::weak_ptr<const external::radar::Frame> previousScene,motionSource;
+  external::radar::Frame animated;
   DWORD diagnosticAt=0,missDiagnosticAt=0;pipelineperf::Window timings(L"minimap-worker",{L"total",L"sample",L"snapshot",L"diagram",L"render",L"publish"});
   for(;;){Request r;uint64_t token;{std::unique_lock<std::mutex> lock(mutex);cv.wait(lock,[&]{return stop||(!paused&&request.pid);});if(stop)return;r=request;token=generation;}
    const auto iterationStarted=std::chrono::steady_clock::now();
    pipelineperf::Scope total(timings,0,critical);
-   if(token!=active){if(r.pid!=activeRequest.pid||r.match!=activeRequest.match){reader.close();renderer.reset();diagram.reset();schematic.reset();radarLayers.reset();motion.reset();}else {if(r.mode!=activeRequest.mode)renderer.reset();if(r.gpu!=activeRequest.gpu||r.selection.revision!=activeRequest.selection.revision)renderer.reset();}activeRequest=r;active=token;previousScene.reset();}
+   if(token!=active){if(r.pid!=activeRequest.pid||r.match!=activeRequest.match){reader.close();renderer.reset();diagram.reset();schematic.reset();radarLayers.reset();motion.reset();motionSource.reset();animated={};}else {if(r.mode!=activeRequest.mode)renderer.reset();if(r.gpu!=activeRequest.gpu||r.selection.revision!=activeRequest.selection.revision)renderer.reset();}activeRequest=r;active=token;previousScene.reset();}
    external::xbrzadapter::gpuPresentation(r.gpu); // this worker owns its GPU state; native assets stay CPU-prepared
    std::shared_ptr<const external::radar::Frame> next,retired,renderedScene;
    if(reader.open(r.pid)){reader.begin();
@@ -68,7 +69,8 @@ class Worker {
       if(initial&&reader.worldFrameComplete()){std::shared_ptr<const external::radar::Frame> provisional=std::make_shared<external::radar::Frame>(data);{std::lock_guard<std::mutex> lock(mutex);if(token==generation)latest.swap(provisional);}}
       if(r.mode==1){
        const auto&profile=r.selection.profile;external::presentation::apply(profile,assets,data.terrain->geo.rawWidth*30,data.terrain->geo.rawHeight*15,r.width,r.height);renderer.features(profile);renderer.directPresentation(true);
-       motion.observe(data,external::materialmotion::now());auto animated=motion.sampleLatest(external::materialmotion::now(),profile.motion,profile.detail!=0);animated.tick=GetTickCount();
+       if(motionSource.lock()!=shared){motion.observe(*shared,external::materialmotion::now());motionSource=shared;}
+       motion.sampleLatestInto(animated,external::materialmotion::now(),profile.motion,profile.detail!=0);animated.tick=GetTickCount();
        renderer.outputSized(true);
        pipelineperf::Scope renderTime(timings,4);const auto renderStarted=std::chrono::steady_clock::now();const auto renderReadsAt=reader.reads,renderPagesAt=reader.prefetchedPages;
        auto scene=renderer.render(animated,r.width,r.height,external::SharedReadView{&reader},assets,{},unsigned(profile.scale),profile.detail!=0,true,profile.precision!=0,true);
