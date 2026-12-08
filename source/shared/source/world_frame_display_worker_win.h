@@ -408,6 +408,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
       // preserving the pending inventory and every unaffected resource.
       // A structural change or failed repair still retires the generation.
       if(!artBank.repairLeaf(readLocal)){
+       artBank.reportValidationRetirement();
        artPending.reset();
        if(!artBank.rotate())artBank.close();
        if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
