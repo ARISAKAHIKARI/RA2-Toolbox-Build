@@ -504,6 +504,14 @@ static void logSamplingHealth(DWORD now){
   if(externalReader.displayViewport(incoming.match,auditViewport)){
    artAudit.drainReports(auditViewport.world,[&](const worldframe::artwork::Report&r,uint32_t revision){
     const auto k=unsigned(r.root.kind);
+    if(r.result==worldframe::artwork::Result::ValidationChanged||r.result==worldframe::artwork::Result::ValidationUnreadable){
+     const bool changed=r.result==worldframe::artwork::Result::ValidationChanged;
+     const auto line=L"artwork-rotation-trigger pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+
+      L" reason="+(changed?L"byte-changed":L"read-failed")+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
+      L" root="+hex32(r.root.address)+L" detail="+hex32(r.root.second)+L" address="+hex32(r.failedAddress)+L" bytes="+std::to_wstring(r.failedBytes)+
+      (changed?L" old="+hex32(r.attempts>>8)+L" new="+hex32(r.attempts&255):L"");
+     dependencyLog(line);return;
+    }
     dependencyLog(L"artwork-producer-miss pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+
      L" revision="+std::to_wstring(revision)+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
      L" root="+hex32(r.root.address)+L" detail="+hex32(r.root.second)+L" status="+std::to_wstring(unsigned(r.result))+
@@ -532,8 +540,8 @@ static void logSamplingHealth(DWORD now){
     L" match="+std::to_wstring(h.match)+L" stage="+worldframe::displayStageName(h.stage)+L" frame="+std::to_wstring(h.frame)+
     L" attempts="+std::to_wstring(h.attempts)+L" captured="+std::to_wstring(h.captured)+L" published="+std::to_wstring(h.published)+
     L" failures="+std::to_wstring(h.failures)+L" consecutive="+std::to_wstring(h.consecutive)+L" maxConsecutive="+std::to_wstring(h.maxConsecutive)+
-    L" blocked="+std::to_wstring(h.blocked)+L" lastSuccessAgoMs="+std::to_wstring(h.lastSuccess?DWORD(now-h.lastSuccess):0)+L" neverPublished="+std::to_wstring(!h.lastSuccess)+
-    L" maxGapMs="+std::to_wstring(h.maxGapMs)+L" updatedAgoMs="+std::to_wstring(DWORD(now-h.updated))+
+    L" blocked="+std::to_wstring(h.blocked)+L" lastSuccessAgoMs="+std::to_wstring(h.lastSuccess?std::max<int32_t>(0,int32_t(now-h.lastSuccess)):0)+L" neverPublished="+std::to_wstring(!h.lastSuccess)+
+    L" maxGapMs="+std::to_wstring(h.maxGapMs)+L" updatedAgoMs="+std::to_wstring(std::max<int32_t>(0,int32_t(now-h.updated)))+
     L" captureMs="+std::to_wstring(h.captureMs)+L" modelMs="+std::to_wstring(h.modelMs)+L" publishMs="+std::to_wstring(h.publishMs)+
     L" calls="+std::to_wstring(h.calls)+L" readBytes="+std::to_wstring(h.readBytes)+L" pages="+std::to_wstring(h.pages)+L" budgetLevel="+std::to_wstring(h.budgetLevel)+
     L" missingGroups="+hex32(h.missingGroups)+L" firstModelReadFailure="+hex32(h.firstModelReadFailure)+L" profile="+hex32(h.profile)+
