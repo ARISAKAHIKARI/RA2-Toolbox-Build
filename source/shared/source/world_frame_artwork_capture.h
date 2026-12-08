@@ -138,7 +138,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  const auto get=[&](uint32_t p,uint32_t&v){return range(p,4)&&read(p,&v,4);};
  switch(r.kind){
  case Raw:return cap(r.address,r.second);
- case WideName:return captureName(read,bank,r.address,r.second?r.second:8192,2);
+ case WideName:return captureName(read,bank,r.address,r.second?r.second:8192,2,true);
  case Font:{
   uint32_t f=0;uint32_t d[9]{};
   if(!get(r.address+4,f)||!range(f,36)||!read(f,d,36)||
