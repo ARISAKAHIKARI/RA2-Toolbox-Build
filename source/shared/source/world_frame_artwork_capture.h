@@ -6,14 +6,16 @@
 #include <vector>
 
 namespace worldframe { namespace artwork {
-enum Kind:uint32_t {Shape,Tile,Voxel,Name,Raw,WideName,Font,Strings,IniRoot,IniSection,IniEntries,ArchiveNode,VoxelRaw,KindCount};
-inline constexpr const wchar_t* kindNames[]={L"shp",L"tmp",L"vxl-hva",L"name",L"raw",L"wide-name",L"font",L"csf",L"ini-root",L"ini-section",L"ini-entries",L"mix-index",L"vxl"};
+enum Kind:uint32_t {Shape,Tile,Voxel,Name,Raw,WideName,Font,Strings,IniRoot,IniSection,IniEntries,ArchiveNode,VoxelRaw,ArchiveName,StringsRaw,KindCount};
+inline constexpr const wchar_t* kindNames[]={L"shp",L"tmp",L"vxl-hva",L"name",L"raw",L"wide-name",L"font",L"csf",L"ini-root",L"ini-section",L"ini-entries",L"mix-index",L"vxl",L"mix-name",L"csf-table"};
 static_assert(sizeof(kindNames)/sizeof(*kindNames)==KindCount);
 struct Root {
  Kind kind;uint32_t address,second=0;
  bool operator<(const Root&o)const{return std::tie(kind,address,second)<std::tie(o.kind,o.address,o.second);}
 };
 inline bool iniRootKind(Kind k){return k==IniRoot||k==IniSection||k==IniEntries;}
+constexpr uint32_t IniDomain=1,ArchiveDomain=2,StringsDomain=3;
+inline uint32_t rootDomain(Kind k){return iniRootKind(k)?IniDomain:(k==ArchiveNode||k==ArchiveName)?ArchiveDomain:(k==Strings||k==StringsRaw||k==WideName)?StringsDomain:0;}
 inline bool sameRoot(const Root&a,const Root&b){return a.kind==b.kind&&a.address==b.address&&a.second==b.second;}
 // Worker-local exact root membership. Retain buckets across captures; a
 // generation reset invalidates membership, never any resource observation.
@@ -146,7 +148,8 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  const auto cap=[&](uint32_t p,size_t n){return n&&n<=MaxArt&&range(p,n)&&bank.capture(read,p,n);};
  const auto get=[&](uint32_t p,uint32_t&v){return range(p,4)&&read(p,&v,4);};
  switch(r.kind){
- case Raw:return cap(r.address,r.second);
+ case Raw:case StringsRaw:return cap(r.address,r.second);
+ case ArchiveName:return captureName(read,bank,r.address,r.second?r.second:1024);
  case WideName:return captureName(read,bank,r.address,r.second?r.second:8192,2,true);
  case Font:{
   uint32_t f=0;uint32_t d[9]{};
@@ -160,7 +163,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
   uint32_t h[4]{};if(!read(r.address,h,sizeof h)||!h[0]||h[0]>131072||!h[1]||h[1]>262144||
     !range(h[2],size_t(h[0])*40)||!range(h[3],size_t(h[1])*4))return false;
   bool ok=cap(r.address,sizeof h);
-  add({Raw,h[2],h[0]*40});add({Raw,h[3],h[1]*4});
+  add({StringsRaw,h[2],h[0]*40});add({StringsRaw,h[3],h[1]*4});
   // The local UI looks up these labels; dynamic message/timer text lives in
   // the world snapshot and is deliberately not retained by address.
   std::vector<uint8_t> local;auto&labels=scratch?scratch->bytes:local;labels.resize(size_t(h[0])*40);
@@ -177,7 +180,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  case ArchiveNode:{
   uint32_t d[9]{};if(!read(r.address,d,sizeof d))return false;
   if(!d[1])return cap(r.address,sizeof d);
-  add({ArchiveNode,d[1],0});add({Name,d[3],1024});
+  add({ArchiveNode,d[1],0});add({ArchiveName,d[3],1024});
   // The decoded MIX directory belongs to this node. Its table may change
   // in place without a loader topology change; keep the node as proof.
   if(!cap(r.address,sizeof d))return false;
@@ -224,7 +227,7 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  default:return false;
  }
 }
-enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,Repaired,ValidationRetired,LocalInvalidated,IniDomainInvalidated};
+enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,Repaired,ValidationRetired,LocalInvalidated,IniDomainInvalidated,ArchiveDomainInvalidated,StringsDomainInvalidated};
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
  CaptureScratch scratch_;
@@ -250,13 +253,15 @@ public:
  void reset(){world_={};known_.clear();lastRoots_.clear();for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
  // INI topology changed: rediscover current root pointers, never retry
  // obsolete sections/entries. Other queued resources retain their state.
- void restartIni(const Key&key,const std::vector<Root>&roots){
+ void restartDomain(const Key&key,const std::vector<Root>&roots,uint32_t domain){
+  if(!domain)return;
   if(!world_.sameWorld(key)){collect(key,roots);return;}
-  known_.eraseIf([](const Root&r){return iniRootKind(r.kind);});
-  for(auto&q:queues_)q.erase(std::remove_if(q.begin(),q.end(),[](const Job&job){return iniRootKind(job.root.kind);}),q.end());
-  for(Kind k:{IniRoot,IniSection,IniEntries}){discoveredByKind_[unsigned(k)]=readyByKind_[unsigned(k)]=failedByKind_[unsigned(k)]=0;}
+  known_.eraseIf([&](const Root&r){return rootDomain(r.kind)==domain;});
+  for(auto&q:queues_)q.erase(std::remove_if(q.begin(),q.end(),[&](const Job&job){return rootDomain(job.root.kind)==domain;}),q.end());
+  for(unsigned k=0;k<KindCount;++k)if(rootDomain(Kind(k))==domain){discoveredByKind_[k]=readyByKind_[k]=failedByKind_[k]=0;}
   lastRoots_.clear();collect(key,roots);
  }
+ void restartIni(const Key&key,const std::vector<Root>&roots){restartDomain(key,roots,IniDomain);}
  // An admitted independent root lost its payload. Retry just that root,
  // without throwing away the discovery set or unrelated queued work.
  void retryRoot(Root r){
