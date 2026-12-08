@@ -318,6 +318,7 @@ public:
   return !artworkReader_.coversPinned(worldFrame_->key,d.address,d.bytes);
  }
  uint32_t publishedResourceRevision()const{return artworkReader_.revision();}
+ worldframe::artwork::Revisions publishedResourceRevisions()const{return artworkReader_.revisions();}
  uint64_t publishedResourceProgress()const{
   if(!publicationOnly_||!worldFrame_||!worldframe::displayGraphSource(worldFrame_->key)||displayaudit::diagnosticEnabled())return 0;
   const auto stamp=artworkReader_.contentStamp();return stamp?stamp:1;

@@ -12,7 +12,7 @@ namespace worldframe { namespace artwork {
 // One small directory per world and immutable append-only data generations.
 // Runtime is the only writer. Host pins a generation for one observation;
 // retiring a generation never overwrites bytes still used by a renderer.
-constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525433;
+constexpr uint32_t Capacity=64u*1024u*1024u,MaxEntries=131072,MaxReports=131072,Magic=0x41525434;
 struct Entry {uint32_t address,bytes,offset;};
 struct ReportEvent {Report report;uint32_t revision;};
 struct Progress {
@@ -20,14 +20,23 @@ struct Progress {
  std::array<uint32_t,KindCount> discovered{},ready{},failed{};
 };
 struct Directory {Key world;volatile LONG revision;uint32_t magic;volatile LONG reportCount,reportOverflow,progressSeq;Progress progress;ReportEvent reports[MaxReports];};
+// Mapping identity is separate from semantic invalidation. These versions
+// remain immutable for a pinned mapping; unknown Raw spans conservatively
+// affect all content domains.
+struct Revisions {uint32_t scene=0,ini=0,archive=0;};
+inline void changedDomain(Revisions&v,Kind kind,uint32_t revision){
+ if(kind!=Font&&kind!=Strings&&kind!=WideName)v.scene=revision;
+ if(kind==IniRoot||kind==IniSection||kind==IniEntries||kind==Raw)v.ini=revision;
+ if(kind==ArchiveNode||kind==Name||kind==Raw)v.archive=revision;
+}
 struct Header {
- Key world;uint32_t revision,magic,used;
+ Key world;uint32_t revision,magic,used;Revisions revisions;
  volatile LONG count;
  Entry entries[MaxEntries];
 };
 inline std::wstring mappingName(const Key&k){
  wchar_t name[256];
- swprintf(name,256,L"Local\\RA2Toolbox.Art3.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
+ swprintf(name,256,L"Local\\RA2Toolbox.Art4.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X.%08X",
   k.pid,k.owner,k.match,k.scenario,k.cells,k.house,k.cellCount,uint32_t(k.session),k.generationLow,k.generationHigh,k.connectionLow,k.connectionHigh);
  return name;
 }
@@ -87,6 +96,7 @@ public:
   directory_=nullptr;directoryHandle_=nullptr;key_={};reported_=0;
  }
  uint32_t revision()const{return revision_;}
+ Revisions revisions()const{return head_?head_->revisions:Revisions{};}
 };
 class Reader:public Mapping {
  Key tried_{};uint32_t retryAt_=0;
@@ -164,7 +174,7 @@ class Writer:public Mapping {
    if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(handle);continue;}
    auto*head=static_cast<Header*>(MapViewOfFile(handle,FILE_MAP_ALL_ACCESS,0,0,sizeof(Header)+Capacity));
    if(!head){CloseHandle(handle);return false;}
-   head->world=key_;head->revision=next;head->used=0;head->count=0;
+   head->world=key_;head->revision=next;head->used=0;head->count=0;head->revisions={next,next,next};
    replacementHandle=handle;replacement=head;revision=next;return true;
   }return false;
  }
@@ -237,6 +247,8 @@ public:
   }
   for(const auto&r:retry)if(!pending.retryRoot(r)){UnmapViewOfFile(head);CloseHandle(handle);return false;}
   const uint32_t removed=seen_-kept;
+  // Advance only the domains touched by the full affected component.
+  head->revisions=head_->revisions;for(const auto&r:retry)changedDomain(head->revisions,r.kind,revision);
   head->used=used;head->count=LONG(kept);
   adoptGeneration(handle,head,revision,std::move(roots),std::move(aliases),cursor);
   report({invalid,Result::LocalRepair,removed,kept,used});return true;

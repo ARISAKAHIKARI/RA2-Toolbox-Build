@@ -325,3 +325,13 @@ assert "adoptGeneration(handle,head,revision,std::move(roots),std::move(aliases)
 assert "aliases_[covered->offset]" in artwork
 assert "artwork-local-repair pid=" in main
 assert "artwork-repair-deferred pid=" in main
+# A mapping replacement is not automatically a scene/archive/INI change.
+assert "head->revisions=head_->revisions" in artwork
+assert "changedDomain(head->revisions,r.kind,revision)" in artwork
+assert "publishedResourceRevisions()const" in (external/"process_reader.h").read_text(encoding="utf-8")
+assets=(external/"camera_assets.h").read_text(encoding="utf-8")
+assert "Context::resourceRevisions(*reader,0).archive" in assets
+assert "if(sceneRevision_!=revisions.scene)" in assets
+assert "if(iniContentRevision_!=revisions.ini)" in assets
+assert "out=files.revision()^(uint64_t(sceneRevision_)" in assets
+assert "match_!=match||rawRevision_!=raw" not in assets

@@ -999,6 +999,10 @@ std::shared_ptr<worldframe::Snapshot>publication(uint32_t serial,int frame,uint3
 }
 void artworkMappingRepair(){
  using namespace worldframe::artwork;
+ Revisions revisions{1,1,1};changedDomain(revisions,Font,2);CHECK(revisions.scene==1&&revisions.ini==1&&revisions.archive==1);
+ changedDomain(revisions,Voxel,3);CHECK(revisions.scene==3&&revisions.ini==1&&revisions.archive==1);
+ changedDomain(revisions,IniEntries,4);CHECK(revisions.scene==4&&revisions.ini==4&&revisions.archive==1);
+ changedDomain(revisions,Raw,5);CHECK(revisions.scene==5&&revisions.ini==5&&revisions.archive==5);
  CHECK(mappedBytes==0);
  {
   currentPid=GamePid;clock=100;Memory m;Read read{&m};Writer writer;Pending pending;
@@ -1008,12 +1012,14 @@ void artworkMappingRepair(){
   CHECK(writer.bind(k));pending.collect(k,{a,b});
   auto load=[&]{pending.workUntil(read,writer,[&]{return clock;},[](const Report&){},[]{return true;});};
   load();CHECK(writer.entries()==2&&pending.pending()==0);
-  Reader old,fresh;currentPid=HostPid;CHECK(old.pin(k));const auto prior=old.revision();
+  Reader old,fresh;currentPid=HostPid;CHECK(old.pin(k));const auto prior=old.revision();const auto initialDomains=old.revisions();
   std::string value;CHECK(old.stringPinned(k,a.address,128,value)&&value=="A");
   currentPid=GamePid;m.put(a.address,uint32_t(0x00000043));
   CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairAffected(pending));
   CHECK(writer.entries()==1&&pending.discovered()==2&&pending.pending()==1);
   currentPid=HostPid;CHECK(fresh.pin(k)&&fresh.revision()!=prior);
+  const auto domains=fresh.revisions();CHECK(domains.scene!=initialDomains.scene&&domains.archive!=initialDomains.archive&&domains.ini==initialDomains.ini);
+  CHECK(old.revisions().scene==initialDomains.scene);
   CHECK(!fresh.stringPinned(k,a.address,128,value));
   CHECK(fresh.stringPinned(k,b.address,128,value)&&value=="B");
   CHECK(old.stringPinned(k,a.address,128,value)&&value=="A");

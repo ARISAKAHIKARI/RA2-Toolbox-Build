@@ -36,9 +36,12 @@ namespace external { namespace cameraassets {
 // observation windows and real-scene minimap without sharing mutable readers.
 template<class Reader>class Context {
  Reader&reader_;uint32_t process_=0,match_=0;
- uint32_t rawRevision_=0;
+ uint32_t rawRevision_=0,sceneRevision_=0,iniContentRevision_=0;
+ uint64_t connection_=0;
  template<class R>static auto rawRevision(R&r,int)->decltype(r.publishedResourceRevision()){return r.publishedResourceRevision();}
  template<class R>static uint32_t rawRevision(R&,long){return 0;}
+ template<class R>static auto resourceRevisions(R&r,int)->decltype(r.publishedResourceRevisions()){return r.publishedResourceRevisions();}
+ template<class R>static worldframe::artwork::Revisions resourceRevisions(R&r,long){const auto v=rawRevision(r,0);return {v,v,v};}
  uint64_t presentationRevision_=0;uint32_t presentationTheater_=0;bool presentationRevisionKnown_=false;
  bool lastPaletteLive_=false,terrainPaletteLive_=false,presentation_=false,presentationVplFresh_=false;
  bool colorPrecision_=false,gpuPresentation_=false,voxelRelight_=true,spriteRelight_=true;
@@ -91,7 +94,7 @@ public:
   template<class R>static auto progressOf(R&r,int)->decltype(r.publishedResourceProgress()){return r.publishedResourceProgress();}
   template<class R>static uint64_t progressOf(R&,long){return 0;}
   uint64_t progress()const{return progressOf(*reader,0);}
-  uint64_t generation()const{return generationOf(*reader,0)^(uint64_t(Context::rawRevision(*reader,0))*0xD6E8FEB86659FD93ull);}
+  uint64_t generation()const{return generationOf(*reader,0)^(uint64_t(Context::resourceRevisions(*reader,0).archive)*0xD6E8FEB86659FD93ull);}
  };
  Read read;
  ResourceRead resourceRead;
@@ -119,11 +122,23 @@ public:
  void clearWorldCaches(){cameoCatalog.clear();presentationRevision_=0;presentationRevisionKnown_=false;presentationPalettes_.clear();presentationArt_.clear();overlayPalettes_.clear();gpuPackets_.clear();voxelGeometry_.clear();gpuPalettes_.clear();gpuVplSnapshot_.reset();gpuVplSignature_=0;terrainPaletteLive_=presentation_=presentationVplFresh_=false;voxelLight={};voxelChecked=voxelNative=false;voxelRevision=~uint64_t(0);}
  // The reader is already closed. Drop per-session bytes without performing
  // any live resource lookup; shared bounded installation caches stay shared.
- void retire(){clearWorldCaches();process_=match_=0;files.clear();}
+ void retire(){clearWorldCaches();process_=match_=rawRevision_=sceneRevision_=iniContentRevision_=0;connection_=0;files.clear();}
  void identity(uint32_t process,uint32_t match,bool lighting=true){
   const uint32_t raw=rawRevision(reader_,0);
-  if(process_!=process||match_!=match||rawRevision_!=raw){clearWorldCaches();files.clear();artINI.clear();rulesINI.clear();iniReady=false;buildingMask.reset();maskRevision=~uint64_t(0);}
-  process_=process;match_=match;rawRevision_=raw;
+  const auto revisions=resourceRevisions(reader_,0);const auto connection=ResourceRead::generationOf(reader_,0);
+  if(process_!=process||match_!=match||connection_!=connection){
+   clearWorldCaches();files.clear();artINI.clear();rulesINI.clear();iniReady=false;buildingMask.reset();maskRevision=~uint64_t(0);
+  }else{
+   if(sceneRevision_!=revisions.scene){
+    // Geometry/HVA and GPU packets own immutable input identities. Keep
+    // their byte-bounded caches; changed captures cannot hit an old key.
+    // Pointer-derived bindings are not immutable and must be refreshed.
+    presentationRevisionKnown_=false;presentationArt_.clear();presentationPalettes_.clear();overlayPalettes_.clear();
+    buildingMask.reset();maskRevision=~uint64_t(0);
+   }
+   if(iniContentRevision_!=revisions.ini){artINI.clear();rulesINI.clear();iniReady=false;cameoCatalog.clear();}
+  }
+  process_=process;match_=match;connection_=connection;rawRevision_=raw;sceneRevision_=revisions.scene;iniContentRevision_=revisions.ini;
   if(lighting)update();else updateFiles();
  }
 
@@ -137,7 +152,7 @@ void update(){updateFiles();vpl();}
 // complete front after this checked snapshot; legacy cache users retain the
 // last key on a transient read failure. identity() retires it across worlds.
 bool revisionChecked(uint64_t&out){uint32_t theater=0;if(!read(0x822CF8,&theater,sizeof theater)||theater>=6)return false;
- out=files.revision()^(uint64_t(rawRevision_)*0xD6E8FEB86659FD93ull)^(uint64_t(theater+1)*0x9e3779b97f4a7c15ull)^
+ out=files.revision()^(uint64_t(sceneRevision_)*0xD6E8FEB86659FD93ull)^(uint64_t(theater+1)*0x9e3779b97f4a7c15ull)^
     (paletteRange_==pixelupgrade::PaletteRange::FullRGB?0x45e391acbbdb1891ull:0)^(detail_?0x312df964ba273d19ull:0)^(detail_?uint64_t(presentationRasterScale())*0xf7e71b69894eb76bull:0)^(colorPrecision_?0x5a730c99b194d6e3ull:0);
  presentationRevision_=out;presentationTheater_=theater;presentationRevisionKnown_=true;return true;}
 uint64_t revision(){uint64_t value=0;return revisionChecked(value)?value:presentationRevision_;}
@@ -188,7 +203,7 @@ external::assets::EffectiveINI<ResourceRead> artINI,rulesINI;uint64_t iniRevisio
   if(voxelLight.ready())return;
   std::vector<uint8_t>b;if(files.load("VOXELS.VPL",b))voxelLight.load(b);
  }
-void metadata(){uint64_t revision=files.revision();uint64_t generation=revision^(rawRevision_?uint64_t(rawRevision_)*0xD6E8FEB86659FD93ull:GetTickCount64()/5000);artINI.generation(generation);rulesINI.generation(generation);if(revision==iniRevision&&iniReady)return;
+void metadata(){uint64_t revision=files.revision();uint64_t generation=revision^(iniContentRevision_?uint64_t(iniContentRevision_)*0xD6E8FEB86659FD93ull:GetTickCount64()/5000);artINI.generation(generation);rulesINI.generation(generation);if(revision==iniRevision&&iniReady)return;
  if(revision!=iniRevision){iniRevision=revision;iniReady=false;artINI.clear();rulesINI.clear();}
  auto art=files.pin("ARTMD.INI");if(!art)art=files.pin("ART.INI");
  auto rules=files.pin("RULESMD.INI");if(!rules)rules=files.pin("RULES.INI");
@@ -371,7 +386,7 @@ bool resourceSprite(uint32_t type,uint32_t pointer,const std::array<uint32_t,256
  if(namedOnly)return false;std::string filename;if(!shapeBytes(type,pointer,bytes,filename,overlay))return false;return assets::shp(bytes.view(),frame,pal,out);
 }
 bool tile(uint32_t type,unsigned sub,const std::array<uint32_t,256>&pal,external::voxel::Image&out){
- const uint32_t resource=word(type+0xA4);const SharedTileKey key{process_,match_,type,resource,sub,files.revision()^(uint64_t(rawRevision_)*0xD6E8FEB86659FD93ull),pal};
+ const uint32_t resource=word(type+0xA4);const SharedTileKey key{process_,match_,type,resource,sub,files.revision()^(uint64_t(sceneRevision_)*0xD6E8FEB86659FD93ull),pal};
  if(process_){auto cached=sharedTiles_.get(key);
   if(cached){out=*cached;return true;}
  }
@@ -499,7 +514,7 @@ bool captureAnimation(uint32_t p,uint32_t type,uint32_t id,uint32_t parent,uint3
 }
 bool debrisPalette(uint32_t owner,std::array<uint32_t,256>&out){lastPaletteLive_=false;if(owner>=0x10000){int index=int(word(owner+0x16054)),count=int(word(0xB054E0));uint32_t items=word(0xB054D4),scheme=index>=0&&index<count&&count<=512?word(items+index*4):0;uint8_t raw[768]{};if(scheme>=0x10000&&read(scheme+4,raw,sizeof raw)){for(int i=0;i<256;++i)out[i]=0xFF000000u|(uint32_t(raw[i*3])<<16)|(uint32_t(raw[i*3+1])<<8)|raw[i*3+2];out[0]=0;lastPaletteLive_=true;return true;}}return convertPalette(word(0x87F6BC),out)||paletteFile("UNITSNO.PAL",out);}
 bool captureVoxelAnimation(uint32_t p,uint32_t type,uint32_t id,ActorArt&out){voxelanims::State state;if(!voxelanims::capture(read,p,state)||state.id!=id||state.type!=type)return false;ActorArt next;next.object=p;next.type=type;next.id=id;next.owner=state.owner;next.kind=voxelanims::Kind;next.voxel=true;next.shadow=true;
- DebrisModelKey key{process_,match_,type,word(type+0xB0),state.section,files.revision()};{std::lock_guard<std::mutex>lock(debrisModelMutex_);auto found=debrisModels_.find(key);if(found!=debrisModels_.end())next.sharedGeometry=found->second.lock();}
+ DebrisModelKey key{process_,match_,type,word(type+0xB0),state.section,files.revision()^(uint64_t(sceneRevision_)*0xD6E8FEB86659FD93ull)};{std::lock_guard<std::mutex>lock(debrisModelMutex_);auto found=debrisModels_.find(key);if(found!=debrisModels_.end())next.sharedGeometry=found->second.lock();}
  if(!next.sharedGeometry){voxel::Model model;bool loaded=voxel::captureRaw(resourceRead,word(type+0xB0),model);if(!loaded){assets::SharedBytes v;auto stem=imageName(type);loaded=!stem.empty()&&files.load(stem+".VXL",v)&&assets::rawVxl(v.view(),model);}if(!loaded)return false;model.faces.erase(std::remove_if(model.faces.begin(),model.faces.end(),[&](const auto&f){return f.section!=state.section;}),model.faces.end());if(model.faces.empty())return false;next.sharedGeometry=std::make_shared<const voxel::Model>(std::move(model));std::lock_guard<std::mutex>lock(debrisModelMutex_);if(debrisModels_.size()>=4096)for(auto i=debrisModels_.begin();i!=debrisModels_.end();)if(i->second.expired())i=debrisModels_.erase(i);else ++i;if(debrisModels_.size()>=4096)debrisModels_.erase(debrisModels_.begin());debrisModels_[key]=next.sharedGeometry;}
  if(!debrisPalette(state.owner,next.colors))return false;next.paletteLive=lastPaletteLive_;next.geometryIdentity=std::make_shared<const uint8_t>(0);out=std::move(next);return true;}
 
