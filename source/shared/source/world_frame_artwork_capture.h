@@ -175,9 +175,11 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  default:return false;
  }
 }
-enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull};
+enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,ValidationUnreadable,ValidationChanged};
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
 class Pending {
+ template<class Bank>static auto beginRoot(Bank&bank,const Root&r,int)->decltype(bank.beginRoot(r),void()){bank.beginRoot(r);}
+ template<class Bank>static void beginRoot(Bank&,const Root&,long){}
  Key world_{};std::set<Root> known_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
  unsigned turn_=0;
  static unsigned lane(Kind k){return k==IniEntries?2u:k==IniSection?1u:0u;}
@@ -210,6 +212,7 @@ public:
    auto checked=[&](uint32_t at,void*out,size_t n){
     const bool ok=read(at,out,n);if(!ok&&!failedAt){failedAt=at;failedBytes=uint32_t(n);}return ok;
    };
+   beginRoot(bank,r,0);
    bool ok=false;
    switch(r.kind){
     case Shape:ok=captureShape(checked,bank,r.address);break;
