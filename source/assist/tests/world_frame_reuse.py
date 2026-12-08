@@ -41,7 +41,8 @@ build.check_returncode()
 run = subprocess.run([str(out / 'world-frame-reuse')], text=True, capture_output=True)
 (out / 'run.log').write_text(run.stdout + run.stderr)
 paths = ['source/shared/source/world_frame.h', 'source/shared/source/world_frame_pool.h',
-         'source/shared/source/world_frame_transport.h', 'source/assist/tests/world_frame_core.cpp',
+         'source/shared/source/world_frame_transport.h', 'source/shared/source/world_frame_artwork_win.h',
+         'source/shared/source/world_frame_artwork_capture.h', 'source/assist/tests/world_frame_core.cpp',
          'source/assist/tests/world_frame_reuse.cpp', 'source/assist/tests/world_frame_reuse.py']
 receipt = {'passed': run.returncode == 0, 'command': command, 'returncode': run.returncode,
            'asan_options': os.environ.get('ASAN_OPTIONS', ''),
