@@ -190,9 +190,8 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK GameRuntimeHook(int code,WPARA
  // tagged wake, and a later message will observe the pending bit.
  // Before connection only a tagged wake can establish the transport.
  // If watchdog ownership is missing/changed, keep the original slow path.
- if(!tagged&&(!control||(!control->ready&&
-    (!(control->enabled&runtime::Tactical)||!input)&&
-    watchdog&&watchdogThread==GetCurrentThreadId())))
+ if(!tagged&&watchdog&&watchdogThread==GetCurrentThreadId()&&
+    (!control||(!control->ready&&(!(control->enabled&runtime::Tactical)||!input))))
   return CallNextHookEx(nullptr,code,wp,lp);
 
  // End isolation before chaining into any other module's Windows hook. SEH
@@ -218,7 +217,7 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK GameRuntimeHook(int code,WPARA
         if(ready&runtime::Cursor)CursorRuntimeMessage(code,wp,lp);
         if(ready&runtime::Tactical)AssistRuntimeMessage(code,wp,lp);
         if(ready)NativeTooltipMaintain(true);
-        if((control->enabled&runtime::Tactical)&&input)AssistRuntimeFilter((void*)lp);
+        if((control->enabled&runtime::Tactical)&&runtimeInputMessage(msg->message))AssistRuntimeFilter((void*)lp);
         frameobserver::maintain(controllerID);
         if(ready)InterlockedIncrement(&control->dispatches);
        }else cleanup();
