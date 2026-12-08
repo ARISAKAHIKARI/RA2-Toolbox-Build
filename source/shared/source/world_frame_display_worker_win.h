@@ -396,16 +396,26 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      const uint32_t spare=period>sceneWork+2?period-sceneWork-2:0;
      const uint32_t budget=std::max(spare,artPending.pending()?1u:0u);
      const uint32_t artAt=GetTickCount();
+     health.artBudgetMs=budget;
      const auto more=[&]{return uint32_t(GetTickCount()-artAt)<budget&&current()&&writer.observes(sampledWorld);};
      artPending.workUntil(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);},more);
+     const uint32_t verifyAt=GetTickCount();
+     health.artLoadMs=verifyAt-artAt;
      if(!artBank.validateUntil(readLocal,more)){
       artPending.reset();
       // Never append to a known-invalid generation if replacement fails.
       if(!artBank.rotate())artBank.close();
       if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
      }
+     health.artVerifyMs=GetTickCount()-verifyAt;
      artBank.progress(artPending);
-    }
+     const uint32_t artMs=GetTickCount()-artAt;
+     ++health.artPasses;health.artOverruns+=artMs>budget;
+     health.artMaxMs=std::max(health.artMaxMs,artMs);
+     health.artLoadTotalMs+=health.artLoadMs;health.artVerifyTotalMs+=health.artVerifyMs;
+    }else health.artBudgetMs=health.artLoadMs=health.artVerifyMs=0;
+    health.sceneWorkMs=sceneWork;health.scenePeriodMs=period;
+    writer.reportDisplayHealth(health);
    }
    const uint32_t elapsed=uint32_t(GetTickCount()-now);
    wait=period>elapsed?period-elapsed:1;

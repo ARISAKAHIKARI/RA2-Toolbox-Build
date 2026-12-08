@@ -8,11 +8,12 @@
 #include "../../external_reader/source/prepared_display.h"
 #include <windows.h>
 #include <mutex>
+#include <chrono>
 #include <map>
 #include <unordered_map>
 
 namespace worldframe {
-constexpr uint32_t Magic=0x57465231u,TransportVersion=20,DataMagic=0x57464440u;
+constexpr uint32_t Magic=0x57465231u,TransportVersion=21,DataMagic=0x57464440u;
 constexpr LONG CommandSlots=2,DisplaySlots=3;
 enum class DisplayReadState : unsigned {
  NotRequested,Ready,ChannelUnavailable,NoSlot,PublicationRace,BadHeader,WrongWorld,ProfileMismatch,
@@ -58,11 +59,19 @@ struct DisplayHealth {
  uint32_t calls=0,readBytes=0,pages=0,captureMs=0,modelMs=0,publishMs=0,budgetLevel=0;
  uint32_t missingGroups=0,firstModelReadFailure=0,profile=0;
  int32_t frame=-1;
+ // Scene diagnostics only; never used for admission.
+ uint32_t sceneWorkMs=0,scenePeriodMs=0,artBudgetMs=0,artLoadMs=0,artVerifyMs=0;
+ uint32_t artPasses=0,artOverruns=0,artMaxMs=0,artLoadTotalMs=0,artVerifyTotalMs=0;
  void finish(DisplayStage result,uint32_t now){
   stage=result;updated=now;
   if(result==DisplayStage::Ready){++published;consecutive=0;lastSuccess=now;}
   else{++failures;++consecutive;maxConsecutive=std::max(maxConsecutive,consecutive);}
  }
+};
+// Host-local counters, not part of the mapped transport.
+struct DisplayImportStats {
+ uint32_t match=0,attempts=0,accepted=0,races=0,lastUs=0,maxUs=0;
+ uint64_t totalUs=0,bytes=0;
 };
 struct DisplayHealthSlot {volatile LONG seq=0;DisplayHealth value{};};
 struct Channel {
@@ -191,7 +200,7 @@ class Client {
  std::array<DataView,CommandSlots>data_;DataRef copiedData_{};LONG copiedSlot_=-1;
  uint64_t generation_=0;
  // Display imports never displace the immutable command token or mappings.
- struct DisplayCopy {std::mutex importMutex;Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies;DataRef ref{};LONG slot=-1;};
+ struct DisplayCopy {std::mutex importMutex;Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies;DataRef ref{};LONG slot=-1;DisplayImportStats stats{};Key statsWorld{};};
  DisplayCopy displayCopy_,tacticalCopy_;
  struct Lease {
   std::array<uint32_t,7>ticks{};uint32_t used=0;
@@ -463,21 +472,33 @@ public:
    }
    if(!copy.data[active].open(key,uint32_t(active)+slotOffset,ref)){report(DisplayReadState::MappingUnavailable);return {};}
    if(!copy.copies)copy.copies=std::make_shared<SnapshotPool>();
+   if(!copy.statsWorld.sameWorld(key)){copy.stats={};copy.stats.match=key.match;copy.statsWorld=key;}
+   const auto importAt=std::chrono::steady_clock::now();
+   ++copy.stats.attempts;copy.stats.bytes+=uint64_t(count)*sizeof(Page);
    auto next=SnapshotPool::acquire(copy.copies);const bool ok=next->import(key,stats,copy.data[active].pages(),count);
    if(const auto*prepared=copy.data[active].tactical()){
+    copy.stats.bytes+=sizeof(*prepared);
     auto local=std::make_shared<external::presentation::Tactical>();
     std::memcpy(local.get(),prepared,sizeof(*local));next->tacticalDisplay=std::move(local);
    }
-   MemoryBarrier();if(seq!=s.seq)continue;
+   const auto importUs=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-importAt).count();
+   copy.stats.lastUs=uint32_t(importUs);copy.stats.maxUs=std::max(copy.stats.maxUs,copy.stats.lastUs);copy.stats.totalUs+=uint64_t(importUs);
+   MemoryBarrier();if(seq!=s.seq){++copy.stats.races;continue;}
    if(!ok){report(DisplayReadState::ImportFailed);return {};}
    if(!acceptsObserved(next,now)){report(DisplayReadState::ObservationRejected);return {};}
    next->visualFrame=key.frame;next->visualTick=key.tick;next->visualSerial=key.serial;
-   copy.latest=std::move(next);copy.slot=active;copy.ref=ref;
+   copy.latest=std::move(next);copy.slot=active;copy.ref=ref;++copy.stats.accepted;
    report(DisplayReadState::Ready);return copy.latest;
   }
   auto fallback=copy.latest&&(!match||copy.latest->key.match==match)&&displayGraphCovers(copy.latest->key,demand)&&acceptsObserved(copy.latest,now)?copy.latest:Token{};
   report(fallback?DisplayReadState::Ready:failure);
   return fallback;
+ }
+ bool tryDisplayImportStats(bool tactical,DisplayImportStats&out){
+  auto&copy=tactical?tacticalCopy_:displayCopy_;
+  std::unique_lock<std::mutex>lock(copy.importMutex,std::try_to_lock);
+  if(!lock||!copy.stats.attempts)return false;
+  out=copy.stats;return true;
  }
  bool displayHealth(bool tactical,DisplayHealth&out){
    std::lock_guard<std::mutex>lock(mutex_);if(!valid(channel_,pid_,owner_))return false;

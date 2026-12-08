@@ -536,7 +536,17 @@ static void logSamplingHealth(DWORD now){
     L" maxGapMs="+std::to_wstring(h.maxGapMs)+L" updatedAgoMs="+std::to_wstring(DWORD(now-h.updated))+
     L" captureMs="+std::to_wstring(h.captureMs)+L" modelMs="+std::to_wstring(h.modelMs)+L" publishMs="+std::to_wstring(h.publishMs)+
     L" calls="+std::to_wstring(h.calls)+L" readBytes="+std::to_wstring(h.readBytes)+L" pages="+std::to_wstring(h.pages)+L" budgetLevel="+std::to_wstring(h.budgetLevel)+
-    L" missingGroups="+hex32(h.missingGroups)+L" firstModelReadFailure="+hex32(h.firstModelReadFailure)+L" profile="+hex32(h.profile));
+    L" missingGroups="+hex32(h.missingGroups)+L" firstModelReadFailure="+hex32(h.firstModelReadFailure)+L" profile="+hex32(h.profile)+
+    L" sceneWorkMs="+std::to_wstring(h.sceneWorkMs)+L" scenePeriodMs="+std::to_wstring(h.scenePeriodMs)+
+    L" artBudgetMs="+std::to_wstring(h.artBudgetMs)+L" artLoadMs="+std::to_wstring(h.artLoadMs)+L" artVerifyMs="+std::to_wstring(h.artVerifyMs)+
+    L" artPasses="+std::to_wstring(h.artPasses)+L" artOverruns="+std::to_wstring(h.artOverruns)+L" artMaxMs="+std::to_wstring(h.artMaxMs)+
+    L" artLoadTotalMs="+std::to_wstring(h.artLoadTotalMs)+L" artVerifyTotalMs="+std::to_wstring(h.artVerifyTotalMs));
+   worldframe::DisplayImportStats imported;
+   if(externalReader.tryDisplayImportStats(tactical,imported))
+    autolog::write(L"display-import lane="+std::wstring(tactical?L"tactical":L"scene")+L" pid="+std::to_wstring(pid)+
+     L" match="+std::to_wstring(imported.match)+L" attempts="+std::to_wstring(imported.attempts)+L" accepted="+std::to_wstring(imported.accepted)+
+     L" races="+std::to_wstring(imported.races)+L" lastUs="+std::to_wstring(imported.lastUs)+L" maxUs="+std::to_wstring(imported.maxUs)+
+     L" totalUs="+std::to_wstring(imported.totalUs)+L" bytes="+std::to_wstring(imported.bytes));
   }
  }
  // Host only: no game-memory I/O, no file write on the native callback,
