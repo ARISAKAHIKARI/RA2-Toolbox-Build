@@ -1,4 +1,5 @@
 #pragma once
+#include "../../shared/source/game_core_isolation_win.h"
 #include "construction_presentation.h"
 #include "../../shared/source/world_frame.h"
 #include <atomic>
@@ -25,6 +26,7 @@ class PresentationWorker {
    ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<LPCVOID>(uintptr_t(address)),out,bytes,&got)&&got==bytes;
  }
  static DWORD WINAPI run(void*opaque){
+  coreisolation::applyRuntimeWorker();
   auto&self=*static_cast<PresentationWorker*>(opaque);
   SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
   while(WaitForSingleObject(self.event_,INFINITE)==WAIT_OBJECT_0){
