@@ -404,14 +404,17 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      const uint32_t verifyAt=GetTickCount();
      health.artLoadMs=verifyAt-artAt;
      if(!artBank.validateScheduled(readLocal,more,verifyAt)){
-      // Independent SHP leaves can replace just their verified extent,
-      // preserving the pending inventory and every unaffected resource.
-      // A structural change or failed repair still retires the generation.
+      // Repair or withdraw an independently owned resource before
+      // falling back to whole-generation retirement for structural changes.
       if(!artBank.repairLeaf(readLocal)){
-       artBank.reportValidationRetirement();
-       artPending.reset();
-       if(!artBank.rotate())artBank.close();
-       if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
+       artwork::Root retry{};
+       if(artBank.invalidateStandalone(retry))artPending.retryRoot(retry);
+       else{
+        artBank.reportValidationRetirement();
+        artPending.reset();
+        if(!artBank.rotate())artBank.close();
+        if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
+       }
       }
      }
      health.artVerifyMs=GetTickCount()-verifyAt;
