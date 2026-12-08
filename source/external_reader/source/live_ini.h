@@ -14,7 +14,7 @@ class LiveINI {
  uint64_t presentationNow_=0,retryInterval_=0,failedAt_=0;
  uint64_t indexBuilds_=0,indexFailures_=0,indexFailureReuses_=0;
  std::map<std::string,uint32_t> sections_;
- std::vector<uint32_t> sectionTable_;size_t sectionCursor_=1;uint64_t failedProgress_=0;
+ std::vector<uint32_t> sectionTable_;size_t sectionCursor_=1;uint64_t failedProgress_=0,presentationProgress_=0;
  std::map<std::pair<std::string,std::string>,uint64_t> failedValues_;
  template<class Read>static auto progress(Read&r,int)->decltype(uint64_t(r.progress())){return uint64_t(r.progress());}
  template<class Read>static uint64_t progress(Read&,long){return 0;}
@@ -42,7 +42,7 @@ class LiveINI {
   // Render-only opt-in: coalesce the adjacent root fields into one read.
   // Keep both identity checks; an inaccessible intervening range must not
   // change the legacy result, so a failed bulk read uses the narrow reads.
-  if(boundedPresentation_&&retryInterval_){
+  if(boundedPresentation_&&retryInterval_&&!progress(read,0)){
    unsigned char raw[0x34];
    if(read(object,raw,sizeof raw)){
     static_assert(sizeof(Index)==12,"unexpected INI index layout");
@@ -65,15 +65,22 @@ public:
  // A new root/header/generation or clear() invalidates the failed attempt.
  // Other users retain immediate retry after any failed lookup.
  void beginPresentation(uint64_t now=0,uint64_t retryInterval=0){
-  boundedPresentation_=true;presentationNow_=now;retryInterval_=retryInterval;
+  boundedPresentation_=true;presentationNow_=now;retryInterval_=retryInterval;presentationProgress_=0;
   if(!retryInterval_||now<failedAt_||now-failedAt_>=retryInterval_)indexFailed_=false;
  }
- void clear(){root_=0;generation_=0;rootIndex_={};indexed_=false;indexFailed_=false;failedAt_=0;sections_.clear();sectionTable_.clear();sectionCursor_=1;failedProgress_=0;failedValues_.clear();values_.clear();}
+ void clear(){root_=0;generation_=0;rootIndex_={};indexed_=false;indexFailed_=false;failedAt_=0;sections_.clear();sectionTable_.clear();sectionCursor_=1;failedProgress_=presentationProgress_=0;failedValues_.clear();values_.clear();}
  template<class Read>bool get(Read read,uint32_t object,uint64_t generation,const std::string&section,const std::string&key,std::string&out){
   out.clear();if(section.empty()||key.empty()||section.size()>127||key.size()>127)return false;
   Index header;if(!root(read,object,header)){clear();return false;}
   if(object!=root_||generation!=generation_||!same(header,rootIndex_)){clear();root_=object;generation_=generation;rootIndex_=header;}
-  const uint64_t published=progress(read,0);
+  uint64_t published=progress(read,0);
+  // Resource entries can arrive while a single draw walks thousands of
+  // objects. Do not restart a failed index for every unrelated append.
+  // The next presentation admits the newest progress without a fixed delay.
+  if(published&&boundedPresentation_){
+   if(!presentationProgress_||(presentationProgress_>>32)!=(published>>32))presentationProgress_=published;
+   published=presentationProgress_;
+  }
   if(!indexed_){
    if((published&&failedProgress_==published)||(!published&&boundedPresentation_&&indexFailed_)){++indexFailureReuses_;return false;}
    ++indexBuilds_;
