@@ -279,3 +279,15 @@ assert feedback.index("if(source){interactionScene=scene;interactionRequest=r;}"
 assert "const bool nativeEffectsAligned=nativeAligned&&(!source||source->key.frame==before.frame);" in feedback
 assert "interactionScene.reset();" in feedback.split("static void hide(){",1)[1].split("static void shutdown()",1)[0]
 print("PASS sealed feedback reuse preserves independent native viewport and cursor checks")
+
+# Only semantic INI fields enter the immutable bank. Failures during a single
+# render cannot restart an index for each unrelated resource append.
+assert "bool ok=cap(at,sizeof h);" in pending
+assert "ok=cap(root?r.address:r.address+0xC,4)&&ok;" in pending
+ini=(external/"live_ini.h").read_text(encoding="utf-8")
+assert "published=presentationProgress_;" in ini
+watch_scene=(root/"watch_scene.h").read_text(encoding="utf-8")
+assert "preparedSource_.lock()==bank" in watch_scene
+assert "progress==preparedProgress_" in watch_scene
+assert "timings.failureDeferred=true;return false;" in watch_scene
+assert "duplicateDeferred=" in watch
