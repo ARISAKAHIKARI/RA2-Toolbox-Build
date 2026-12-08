@@ -19,6 +19,9 @@ struct Read {
  }
  bool readFresh(uint32_t at,void*out,size_t n){return (*this)(at,out,n);}
  bool imagePath(wchar_t*,DWORD*){return false;}
+ uint64_t progress=0,extent=0;
+ uint64_t publishedResourceProgress()const{return progress;}
+ uint64_t publishedRangeVersion(uint32_t at,size_t n){return at>=Shape&&uint64_t(at)+n<=Shape+64?extent:0;}
 };
 struct Materials {
  bool paletteReady=true,spriteReady=true;int count=2;
@@ -82,5 +85,21 @@ int main(){
  put(0x822CF8,uint32_t(6));assert(!context.revisionChecked(revision)&&context.revision()==old);
  put(0x822CF8,uint32_t(0));assert(context.revisionChecked(revision)&&revision!=old);
  failAt=0x822CF8;context.identity(7,8);revision=99;assert(!context.revisionChecked(revision)&&revision==99&&context.revision()==0);
+ // Exercise production proof capture rather than a second model of it.
+ failAt=0;read.progress=(uint64_t(1)<<32)|8;read.extent=101;
+ cameraassets::Context<Read>::ActorArt actor;uint32_t value=0;
+ put(Type+0x24,uint32_t(42));put(Shape,uint32_t(77));
+ context.beginArtProof();assert(context.read(Type+0x24,&value,4)&&value==42);
+ assert(context.resourceRead(Shape,&value,4)&&value==77);
+ context.endArtProof(actor,true);assert(actor.dependencies.complete&&context.artProofValid(actor));
+ read.progress=(uint64_t(2)<<32)|8;assert(context.artProofValid(actor)); // unrelated revision
+ read.extent=102;assert(!context.artProofValid(actor));
+ read.extent=101;put(Type+0x24,uint32_t(43));assert(!context.artProofValid(actor));
+ put(Type+0x24,uint32_t(42));assert(context.artProofValid(actor));
+ read.progress=(uint64_t(2)<<32)|9;assert(!context.artProofValid(actor)); // newly admitted metadata
+ read.progress=(uint64_t(2)<<32)|8;failAt=Shape;
+ context.beginArtProof();assert(!context.resourceRead(Shape,&value,4));context.endArtProof(actor,true);
+ assert(!actor.dependencies.complete&&!context.artProofValid(actor));failAt=0;
+ std::puts("PASS: exact actor proof, unchanged extent reuse, changed extent/field/admission rejection");
  std::puts("PASS: production material publication/recovery, full DWORD HWND frozen/cloak matrix, theatre revision without cache-key flashing");
 }
