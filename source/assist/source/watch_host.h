@@ -22,6 +22,14 @@ struct Result {uint32_t pid,match,control,tick;std::array<external::watch::Track
 static constexpr uint32_t PendingPinHorizonMs=10000;
 struct PendingPin {uint32_t pid=0,key=0,tick=0;external::watch::Track target;};
 static PendingPin pendingPin;
+// Keep cold-start demand for a real pin or enabled automatic tracking,
+// not merely for a checked camera preference with no consumer.
+static bool needsScene(){
+ const bool primary=enabled&&extra.watchEnabled&&foregroundGame()&&!snap.chat;
+ const bool secondary=extra.watchSecondary&&secondaryDisplayAvailable();
+ if(!primary&&!secondary)return false;
+ return pendingPin.pid==pid&&pid||std::any_of(std::begin(tracks),std::end(tracks),[](const auto&track){return bool(track);})||(extra.watchDanger&&!autoSuppressed);
+}
 static std::shared_ptr<const Result> applied;
 static external::ReadSession renderReader;
 static external::cameraassets::Context<external::ReadSession> renderAssets(renderReader);
