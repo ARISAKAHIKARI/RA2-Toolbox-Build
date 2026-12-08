@@ -27,9 +27,9 @@ inline bool adjacent(const visual::Pose&a,const visual::Pose&b){
 // Live presenters consume the newest memory snapshot immediately. Rendering
 // it again never waits for a new engine frame or moves actors back toward the
 // preceding observation. Raw 16-bit facing can still use fine VXL geometry.
-inline radar::Frame latest(const radar::Frame&frame,bool fine=true){
- if(!frame.terrain||!frame.markerScanValid||frame.frame<0)return {};
- auto out=frame;
+inline void latestInto(const radar::Frame&frame,radar::Frame&out,bool fine=true){
+ if(!frame.terrain||!frame.markerScanValid||frame.frame<0){out={};return;}
+ out=frame;
  for(auto&m:out.markers){
   m.pose.frameFrom=-1;m.pose.frameWeight=255;
   if(fine&&m.pose.voxel){
@@ -38,7 +38,9 @@ inline radar::Frame latest(const radar::Frame&frame,bool fine=true){
    m.pose.bodyFine=angle(body,body,1.);m.pose.turretFine=angle(turret,turret,1.);
   }
  }
- return out;
+}
+inline radar::Frame latest(const radar::Frame&frame,bool fine=true){
+ radar::Frame out;latestInto(frame,out,fine);return out;
 }
 class Timeline {
  radar::Frame previous_,current_;double observed_=0,interval_=0,motionInterval_=0;bool ready_=false;
@@ -70,14 +72,14 @@ public:
  // Display-only, zero-buffer motion from the latest two observed frames.
  // The horizon is at most one observed frame and 25 ms. Native poses, game
  // clocks, animation sequences, RNG and command queues are never advanced.
- radar::Frame sampleLatest(double at,bool enabled=true,bool fine=true)const{
-  if(!ready_||!std::isfinite(at))return {};
-  auto out=latest(current_,fine);
+ void sampleLatestInto(radar::Frame&out,double at,bool enabled=true,bool fine=true)const{
+  if(!ready_||!std::isfinite(at)){out={};return;}
+  latestInto(current_,out,fine);
   const double age=at-observed_,horizon=std::min(motionInterval_,25.);
   const double phase=enabled&&motionInterval_>0&&age>=0&&age<=std::max(motionInterval_*2.,50.)?std::min(age,horizon)/motionInterval_:0.;
   // latest() has already applied the fine facing and native-pose rules. With
   // zero display motion the former loop could not change any output field.
-  if(phase==0)return out;
+  if(phase==0)return;
   const int ticks=previous_.frame>=0?std::max(1,current_.frame-previous_.frame):1;
   for(auto&m:out.markers){auto it=prior_.find(key(m));if(it==prior_.end())continue;
    const auto&old=previous_.markers[it->second];if(!identity(old,m))continue;
@@ -91,7 +93,10 @@ public:
     auto turn=[&](bool turret){const auto a=raw(old,turret),b=raw(m,turret);int d=int(uint16_t(b-a));if(d>32767)d-=65536;return std::abs(d)<=8192?angle(a,b,1.+phase):angle(b,b,1.);};
     m.pose.bodyFine=turn(false);m.pose.turretFine=turn(true);
    }
-  }return out;
+  }
+ }
+ radar::Frame sampleLatest(double at,bool enabled=true,bool fine=true)const{
+  radar::Frame out;sampleLatestInto(out,at,enabled,fine);return out;
  }
  radar::Frame sample(double now,bool interpolate=true,bool fine=true)const{
   if(!ready_||!std::isfinite(now))return {};
