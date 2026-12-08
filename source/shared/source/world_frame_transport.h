@@ -13,7 +13,7 @@
 #include <unordered_map>
 
 namespace worldframe {
-constexpr uint32_t Magic=0x57465231u,TransportVersion=21,DataMagic=0x57464440u;
+constexpr uint32_t Magic=0x57465231u,TransportVersion=22,DataMagic=0x57464440u;
 constexpr LONG CommandSlots=2,DisplaySlots=3;
 enum class DisplayReadState : unsigned {
  NotRequested,Ready,ChannelUnavailable,NoSlot,PublicationRace,BadHeader,WrongWorld,ProfileMismatch,
@@ -29,7 +29,8 @@ inline const wchar_t* displayReadName(DisplayReadState state){
 struct DataRef {uint32_t capacity=0,allocation=0;};
 struct Slot {
  volatile LONG seq=0;uint32_t count=0;Key key{};Counters counters{};
- DataRef data{};
+ DataRef data{},baseData{};
+ uint32_t dynamicCount=0,baseCount=0;
 };
 struct ViewportFrame {
  Key world{};
@@ -109,22 +110,24 @@ static_assert(sizeof(DataHeader)==64&&sizeof(DataHeader)%alignof(Page)==0,"world
 static_assert(!(MaxPages&(MaxPages-1))&&sizeof(DataHeader)+size_t(MaxPages)*sizeof(Page)<0x7fffffffu,"bounded geometric data mapping");
 inline bool dataCapacity(uint32_t n){return n&&n<=MaxPages&&!(n&(n-1));}
 inline uint32_t grownCapacity(uint32_t needed){if(!needed||needed>MaxPages)return 0;uint32_t n=1;while(n<needed)n*=2;return n;}
+inline bool displayPayloadSlot(uint32_t slot){return slot>=CommandSlots&&slot<CommandSlots+2*DisplaySlots;}
+inline uint32_t sharedBaseSlot(bool tactical){return CommandSlots+2*DisplaySlots+(tactical?1u:0u);}
 inline uint32_t dataBytes(uint32_t capacity,uint32_t slot=0){
  return dataCapacity(capacity)?uint32_t(sizeof(DataHeader)+size_t(capacity)*sizeof(Page)+
-   (slot>=CommandSlots?sizeof(external::presentation::Tactical):0)):0;
+   (displayPayloadSlot(slot)?sizeof(external::presentation::Tactical)+sizeof(SharedPageMask):0)):0;
 }
 inline bool sameData(const DataRef&a,const DataRef&b){return a.capacity==b.capacity&&a.allocation==b.allocation;}
 inline void appendNumber(wchar_t*out,size_t&i,uint32_t n){wchar_t digits[10];unsigned at=0;do{digits[at++]=wchar_t(L'0'+n%10);n/=10;}while(n);while(at)out[i++]=digits[--at];}
 inline void name(wchar_t*out,uint32_t pid,uint32_t owner){
- const wchar_t*prefix=L"Local\\RA2WorldFrame_v019_";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldFrame_v022_";size_t i=0;while(*prefix)out[i++]=*prefix++;
  appendNumber(out,i,pid);out[i++]=L'_';appendNumber(out,i,owner);out[i]=0;
 }
 inline void notificationName(wchar_t*out,uint32_t pid,uint32_t owner,uint64_t connection){
- const wchar_t*prefix=L"Local\\RA2WorldReady_v019";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldReady_v022";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{pid,owner,uint32_t(connection),uint32_t(connection>>32)}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline void dataName(wchar_t*out,const Key&key,uint32_t slot,uint32_t allocation){
- const wchar_t*prefix=L"Local\\RA2WorldData_v019";size_t i=0;while(*prefix)out[i++]=*prefix++;
+ const wchar_t*prefix=L"Local\\RA2WorldData_v022";size_t i=0;while(*prefix)out[i++]=*prefix++;
  for(uint32_t n:{key.pid,key.owner,key.generationLow,key.generationHigh,key.connectionLow,key.connectionHigh,slot,allocation}){out[i++]=L'_';appendNumber(out,i,n);}out[i]=0;
 }
 inline bool valid(const Channel*c,uint32_t pid,uint32_t owner){return c&&c->magic==Magic&&c->version==TransportVersion&&c->bytes==sizeof(Channel)&&c->pid==pid&&c->owner==owner;}
@@ -150,6 +153,12 @@ public:
  Page*pages(){return view_?reinterpret_cast<Page*>(reinterpret_cast<uint8_t*>(view_)+sizeof(DataHeader)):nullptr;}
  const external::presentation::Tactical* tactical()const{
   return view_->tactical==1?reinterpret_cast<const external::presentation::Tactical*>(pages()+view_->capacity):nullptr;
+ }
+ void getSharedMask(SharedPageMask&out)const{
+  std::memcpy(out.data(),reinterpret_cast<const uint8_t*>(pages()+view_->capacity)+sizeof(external::presentation::Tactical),sizeof out);
+ }
+ void setSharedMask(const SharedPageMask&mask){
+  std::memcpy(reinterpret_cast<uint8_t*>(pages()+view_->capacity)+sizeof(external::presentation::Tactical),mask.data(),sizeof mask);
  }
  void setTactical(const external::presentation::Tactical*frame){
   view_->tactical=frame?1:0;
@@ -213,7 +222,7 @@ class Client {
   ~TacticalPool(){for(auto&slot:idle_)delete slot.exchange(nullptr,std::memory_order_acquire);}
   static std::shared_ptr<Payload> acquire(std::shared_ptr<TacticalPool>pool){auto*p=pool->take();return std::shared_ptr<Payload>(p,Return{std::move(pool)});}
  };
- struct DisplayCopy {std::mutex importMutex;Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies;std::shared_ptr<TacticalPool> tacticalCopies;DataRef ref{};LONG slot=-1;DisplayImportStats stats{};Key statsWorld{};};
+ struct DisplayCopy {std::mutex importMutex;Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies;std::shared_ptr<TacticalPool> tacticalCopies;Token staticBase;DataRef baseRef{},ref{};LONG slot=-1;DisplayImportStats stats{};Key statsWorld{};};
  DisplayCopy displayCopy_,tacticalCopy_;
  struct Lease {
   std::array<uint32_t,7>ticks{};uint32_t used=0;
@@ -317,7 +326,7 @@ class Client {
   wantedDirty_=!wanted_.empty();havePublished_=havePruned_=false;expiryAfter_=0;demandDirty_=true;demandAfter_=0;return true;
  }
  void clearCopy(){latest_.reset();if(copies_)copies_->clear();copies_.reset();copiedSerial_=0;copiedSlot_=-1;copiedData_={};for(auto&view:data_)view.close();}
- static void clearDisplayCopy(DisplayCopy&copy){copy.latest.reset();if(copy.copies)copy.copies->clear();copy.copies.reset();copy.tacticalCopies.reset();copy.slot=-1;copy.ref={};for(auto&view:copy.data)view.close();}
+ static void clearDisplayCopy(DisplayCopy&copy){copy.latest.reset();if(copy.copies)copy.copies->clear();copy.copies.reset();copy.tacticalCopies.reset();copy.staticBase.reset();copy.baseRef={};copy.slot=-1;copy.ref={};for(auto&view:copy.data)view.close();}
  void clearDisplayCopy(){clearDisplayCopy(displayCopy_);clearDisplayCopy(tacticalCopy_);}
  void close(){clearCopy();clearDisplayCopy();notification_.reset();if(channel_)UnmapViewOfFile(channel_);channel_=nullptr;if(mapping_)CloseHandle(mapping_);mapping_=nullptr;}
  bool acceptsObserved(const Token&token,uint32_t now)const{
@@ -465,18 +474,19 @@ public:
    const LONG active=activeSlot;
    if(active<0||active>=DisplaySlots){clearDisplayCopy(copy);report(DisplayReadState::NoSlot);return {};}
    const auto&s=slots[active];const LONG seq=s.seq;if(seq&1)continue;
-   MemoryBarrier();const Key key=s.key;const uint32_t count=s.count;const DataRef ref=s.data;const Counters stats=s.counters;
+   MemoryBarrier();const Key key=s.key;const uint32_t count=s.count,dynamicCount=s.dynamicCount,baseCount=s.baseCount;const DataRef ref=s.data,baseRef=s.baseData;const Counters stats=s.counters;
    MemoryBarrier();if(seq!=s.seq||active!=activeSlot)continue;
    if(key.pid!=pid_||key.owner!=owner_||!key.match||(match&&key.match!=match)||
       key.connectionLow!=uint32_t(generation_)||key.connectionHigh!=uint32_t(generation_>>32)){
     report(DisplayReadState::WrongWorld);return {};
    }
-   if(key.frame<0||!count||count>MaxPages||!dataCapacity(ref.capacity)||count>ref.capacity||!ref.allocation){
+   if(key.frame<0||!count||count>MaxPages||dynamicCount>count||!dataCapacity(ref.capacity)||dynamicCount>ref.capacity||!ref.allocation||
+      (baseCount?(!dataCapacity(baseRef.capacity)||baseCount>baseRef.capacity||!baseRef.allocation||count-dynamicCount>baseCount):(dynamicCount!=count||baseRef.capacity||baseRef.allocation))){
     report(DisplayReadState::BadHeader);return {};
    }
    if(tacticalDisplaySource(key)!=tactical||!displayGraphCovers(key,demand)){report(DisplayReadState::ProfileMismatch);return {};}
    if(copy.latest&&copy.slot==active&&sameData(copy.ref,ref)&&
-      !std::memcmp(&copy.latest->key,&key,sizeof key)&&copy.latest->pages.size()==count){
+      !std::memcmp(&copy.latest->key,&key,sizeof key)&&copy.latest->pageCount()==count){
     if(seq==s.seq&&active==activeSlot){
      if(acceptsObserved(copy.latest,now)){report(DisplayReadState::Ready);return copy.latest;}
      failure=DisplayReadState::ObservationRejected;
@@ -487,8 +497,20 @@ public:
    if(!copy.copies)copy.copies=std::make_shared<SnapshotPool>();
    if(!copy.statsWorld.sameWorld(key)){copy.stats={};copy.stats.match=key.match;copy.statsWorld=key;}
    const auto importAt=std::chrono::steady_clock::now();
-   ++copy.stats.attempts;copy.stats.bytes+=uint64_t(count)*sizeof(Page);
-   auto next=SnapshotPool::acquire(copy.copies);const bool ok=next->import(key,stats,copy.data[active].pages(),count);
+   ++copy.stats.attempts;copy.stats.bytes+=uint64_t(dynamicCount)*sizeof(Page);
+   auto next=SnapshotPool::acquire(copy.copies);bool ok=false;
+   if(baseCount){
+    if(!copy.staticBase||!copy.staticBase->key.sameWorld(key)||!sameData(copy.baseRef,baseRef)||copy.staticBase->pages.size()!=baseCount){
+     DataView source;
+     if(!source.open(key,sharedBaseSlot(tactical),baseRef)){report(DisplayReadState::MappingUnavailable);return {};}
+     auto base=std::make_shared<Snapshot>();
+     copy.stats.bytes+=uint64_t(baseCount)*sizeof(Page);
+     if(!base->import(key,Counters{},source.pages(),baseCount)){report(DisplayReadState::ImportFailed);return {};}
+     copy.staticBase=std::move(base);copy.baseRef=baseRef;
+    }
+    SharedPageMask mask{};copy.data[active].getSharedMask(mask);copy.stats.bytes+=sizeof mask;
+    ok=next->importDisplay(key,stats,copy.data[active].pages(),dynamicCount,copy.staticBase,mask,count);
+   }else ok=next->import(key,stats,copy.data[active].pages(),count);
    if(const auto*prepared=copy.data[active].tactical()){
     // An identical presentation payload can share its immutable owner.
     // Check only within the same world, and accept the result only after
@@ -625,6 +647,34 @@ private:
  HANDLE mapping_=nullptr;Channel*channel_=nullptr;uint32_t owner_=0,openAt_=0;
  HANDLE notification_=nullptr;uint32_t notificationAttempt_=0;bool notificationTried_=false;
  std::array<DataView,DisplaySlots>data_;
+ // The base is immutable for its world. Every new observation proves exact
+ // byte equality before referencing a page; changed or absent pages never
+ // borrow base bytes. This works even when a page mixes static/dynamic fields.
+ DataView staticData_;Key staticWorld_{};uint32_t staticCount_=0;
+ std::vector<uint32_t> staticIndex_,changedPages_;
+ SharedPageMask sharedMask_{};
+ void clearStatic(){staticData_.close();staticWorld_={};staticCount_=0;staticIndex_.clear();changedPages_.clear();}
+ template<class Frame>bool prepareShared(const Frame&frame){
+  if(!staticCount_||!staticWorld_.sameWorld(frame.key)){
+   clearStatic();
+   const uint32_t count=uint32_t(frame.pages.size());
+   if(staticData_.create(frame.key,sharedBaseSlot(tacticalRole()),grownCapacity(count))!=PublishError::None)return false;
+   std::memcpy(staticData_.pages(),frame.pages.data(),size_t(count)*sizeof(Page));
+   staticIndex_.assign(IndexSize,0);
+   for(uint32_t i=0;i<count;++i){uint32_t at=bucket(frame.pages[i].address);while(staticIndex_[at])at=(at+1)&(IndexSize-1);staticIndex_[at]=i+1;}
+   staticCount_=count;staticWorld_=frame.key;
+  }
+  sharedMask_.fill(0);changedPages_.clear();
+  for(uint32_t i=0;i<frame.pages.size();++i){
+   const auto&p=frame.pages[i];uint32_t at=bucket(p.address);bool shared=false;
+   while(staticIndex_[at]){const uint32_t n=staticIndex_[at]-1;const auto&base=staticData_.pages()[n];
+    if(base.address==p.address){if(!std::memcmp(&base,&p,sizeof(Page))){sharedMask_[n/64]|=uint64_t(1)<<(n%64);shared=true;}break;}
+    at=(at+1)&(IndexSize-1);
+   }
+   if(!shared)changedPages_.push_back(i);
+  }
+  return true;
+ }
  std::vector<uint32_t>requests_,requestScratch_;uint32_t requestRevision_=0;
  uint64_t connection_=0;
  bool clientAlive(uint32_t now)const{return channel_&&connectionMatches(channel_,uint32_t(connection_),uint32_t(connection_>>32))&&uint32_t(now-channel_->heartbeat)<=1000;}
@@ -636,7 +686,7 @@ private:
  }
  void closeNotification(){if(notification_)CloseHandle(notification_);notification_=nullptr;notificationTried_=false;}
  void signal(){if(notification_)SetEvent(notification_);}
- void close(){closeNotification();for(auto&view:data_)view.close();if(channel_)UnmapViewOfFile(channel_);channel_=nullptr;if(mapping_)CloseHandle(mapping_);mapping_=nullptr;owner_=0;connection_=0;requests_.clear();requestRevision_=0;}
+ void close(){closeNotification();clearStatic();for(auto&view:data_)view.close();if(channel_)UnmapViewOfFile(channel_);channel_=nullptr;if(mapping_)CloseHandle(mapping_);mapping_=nullptr;owner_=0;connection_=0;requests_.clear();requestRevision_=0;}
  void failed(PublishError error){if(channel_){channel_->publishError=uint32_t(error);channel_->publishSystemError=(error==PublishError::CreateMapping||error==PublishError::MapView)?GetLastError():0;++channel_->publishFailures;}}
 public:
  explicit Server(Role role=Role::Control):role_(role){}
@@ -801,26 +851,31 @@ public:
   }
   const LONG slot=(active+1)%slotCount;auto&out=slots[slot];
   const uint32_t count=uint32_t(frame.pages.size());DataView next;bool replace=false;
-  if(count){
-   const DataRef current=data_[slot].ref();replace=current.capacity<count||!data_[slot].matches(frame.key,uint32_t(slot)+slotOffset,current);
-   if(replace){const auto error=next.create(frame.key,uint32_t(slot)+slotOffset,grownCapacity(count));if(error!=PublishError::None){failed(error);return false;}}
+  const bool split=display&&prepareShared(frame);
+  const uint32_t dynamicCount=split?uint32_t(changedPages_.size()):count;
+  const uint32_t required=display?std::max(1u,dynamicCount):count;
+  if(required){
+   const DataRef current=data_[slot].ref();replace=current.capacity<required||!data_[slot].matches(frame.key,uint32_t(slot)+slotOffset,current);
+   if(replace){const auto error=next.create(frame.key,uint32_t(slot)+slotOffset,grownCapacity(required));if(error!=PublishError::None){failed(error);return false;}}
   }
   // Allocation failure above leaves both the active descriptor and its pages
   // untouched. No published sample receives an invented newer timestamp.
   if(!current())return false;
   InterlockedIncrement(&out.seq);if(replace)data_[slot].swap(next);
-  if(count){
-   std::memcpy(data_[slot].pages(),frame.pages.data(),size_t(count)*sizeof(Page));
-   if(display)data_[slot].setTactical(tactical);
+  if(required){
+   if(split){for(uint32_t i=0;i<dynamicCount;++i)std::memcpy(data_[slot].pages()+i,frame.pages.data()+changedPages_[i],sizeof(Page));}
+   else if(count)std::memcpy(data_[slot].pages(),frame.pages.data(),size_t(count)*sizeof(Page));
+   if(display){data_[slot].setTactical(tactical);if(split)data_[slot].setSharedMask(sharedMask_);}
   }
-  out.key=frame.key;out.counters=frame.counters;out.count=count;out.data=count?data_[slot].ref():DataRef{};
+  out.key=frame.key;out.counters=frame.counters;out.count=count;out.data=required?data_[slot].ref():DataRef{};
+  out.dynamicCount=dynamicCount;out.baseCount=split?staticCount_:0;out.baseData=split?staticData_.ref():DataRef{};
   MemoryBarrier();InterlockedIncrement(&out.seq);
   if(!current())return false;
   if(!connectionMatches(channel_,frame.key.connectionLow,frame.key.connectionHigh)){failed(PublishError::Identity);return false;}
   if(display&&(!observes(frame.key)||!(tacticalRole()?displayLaneDemand():displayDemandMask())))return false;
   channel_->publishError=uint32_t(PublishError::None);channel_->publishSystemError=0;InterlockedExchange(&activeSlot,slot);signal();return true;
  }
- void retire(){if(channel_&&role_==Role::Control){const LONG active=InterlockedExchange(&channel_->active,-1);const LONG display=InterlockedExchange(&channel_->displayActive,-1);InterlockedExchange(&channel_->tacticalActive,-1);InterlockedExchange(&channel_->viewportActive,-1);InterlockedIncrement(&channel_->observationSeq);channel_->observedTick=0;MemoryBarrier();InterlockedIncrement(&channel_->observationSeq);if(active>=0||display>=0)signal();}for(auto&view:data_)view.close();}
+ void retire(){if(channel_&&role_==Role::Control){const LONG active=InterlockedExchange(&channel_->active,-1);const LONG display=InterlockedExchange(&channel_->displayActive,-1);InterlockedExchange(&channel_->tacticalActive,-1);InterlockedExchange(&channel_->viewportActive,-1);InterlockedIncrement(&channel_->observationSeq);channel_->observedTick=0;MemoryBarrier();InterlockedIncrement(&channel_->observationSeq);if(active>=0||display>=0)signal();}clearStatic();for(auto&view:data_)view.close();}
  void disconnect(){clearDisplayCapture();retire();close();openAt_=0;}
 };
 }
