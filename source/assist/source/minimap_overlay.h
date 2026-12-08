@@ -30,12 +30,14 @@ class Worker {
  std::shared_ptr<const external::radar::Frame> latest;
  void run(){
   external::ReadSession reader;reader.forbidRemoteReads();external::cameraassets::Context<external::ReadSession> assets(reader);external::radar::SceneRenderer<decltype(assets)> renderer;external::radar::DiagramRenderer diagram;external::radar::SchematicProjection schematic;external::sceneextras::Layers radarLayers;external::materialmotion::Timeline motion;uint64_t active=~uint64_t(0);Request activeRequest{};
-  std::weak_ptr<const external::radar::Frame> previousScene;
+  std::weak_ptr<const external::radar::Frame> previousScene,attemptedScene;
+  uint64_t attemptedProgress=0,attemptedFiles=0,duplicateDeferred=0,failureDeferred=0;
+  std::chrono::steady_clock::time_point attemptedAt{};bool attemptedOk=false;
   DWORD diagnosticAt=0,missDiagnosticAt=0;pipelineperf::Window timings(L"minimap-worker",{L"total",L"sample",L"snapshot",L"diagram",L"render",L"publish"});
   for(;;){Request r;uint64_t token;{std::unique_lock<std::mutex> lock(mutex);cv.wait(lock,[&]{return stop||(!paused&&request.pid);});if(stop)return;r=request;token=generation;}
    const auto iterationStarted=std::chrono::steady_clock::now();
    pipelineperf::Scope total(timings,0,critical);
-   if(token!=active){if(r.pid!=activeRequest.pid||r.match!=activeRequest.match){reader.close();renderer.reset();diagram.reset();schematic.reset();radarLayers.reset();motion.reset();}else {if(r.mode!=activeRequest.mode)renderer.reset();if(r.gpu!=activeRequest.gpu||r.selection.revision!=activeRequest.selection.revision)renderer.reset();}activeRequest=r;active=token;previousScene.reset();}
+   if(token!=active){if(r.pid!=activeRequest.pid||r.match!=activeRequest.match){reader.close();renderer.reset();diagram.reset();schematic.reset();radarLayers.reset();motion.reset();}else {if(r.mode!=activeRequest.mode)renderer.reset();if(r.gpu!=activeRequest.gpu||r.selection.revision!=activeRequest.selection.revision)renderer.reset();}activeRequest=r;active=token;previousScene.reset();attemptedScene.reset();}
    external::xbrzadapter::gpuPresentation(r.gpu); // this worker owns its GPU state; native assets stay CPU-prepared
    std::shared_ptr<const external::radar::Frame> next,retired,renderedScene;
    if(reader.open(r.pid)){reader.begin();
@@ -48,8 +50,20 @@ class Worker {
     const bool ok=shared&&sceneScope&&external::radar::recentMarkers(*shared,external::radar::publicationContext(captured),GetTickCount());
     const auto sampleReads=reader.reads,samplePages=reader.prefetchedPages;
     sample.finish();
-    if(ok&&(r.mode==1||previousScene.lock()!=shared)){
-     pipelineperf::Scope snapshot(timings,2);auto data=*shared;if(r.mode!=1)schematic.apply(data);assets.identity(r.pid,r.match);snapshot.finish();
+    // Same publication + same resources: avoid repeating expensive real
+    // scene preparation. Motion may still refresh at 60Hz; incomplete
+    // resources get a bounded retry even when no new source is published.
+    uint64_t progress=0,files=0;bool deferred=false;
+    if(ok&&r.mode==1){
+     assets.identity(r.pid,r.match);progress=assets.resourceProgress();files=assets.files.revision();
+     if(progress&&attemptedScene.lock()==shared&&progress==attemptedProgress&&files==attemptedFiles){
+      const auto age=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-attemptedAt).count();
+      deferred=age<(attemptedOk?(r.selection.profile.motion?1000./60.:250.):100.);
+      if(deferred){if(attemptedOk)++duplicateDeferred;else ++failureDeferred;}
+     }
+    }
+    if(ok&&!deferred&&(r.mode==1||previousScene.lock()!=shared)){
+     pipelineperf::Scope snapshot(timings,2);auto data=*shared;if(r.mode!=1){schematic.apply(data);assets.identity(r.pid,r.match);}snapshot.finish();
      bool reusedDiagram=false;
      if(r.mode==1){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&external::radar::reusableRealScene(*latest,data,r.width,r.height)){data.map=latest->map;data.scene=latest->scene;reusedDiagram=true;}}
      if(!reusedDiagram){pipelineperf::Scope diagramTime(timings,3);radarLayers.begin();data.map=external::sceneextras::decorateRadar(diagram.render(data.terrain,r.width,r.height),data,external::SharedReadView{&reader},assets,radarLayers);}
@@ -72,6 +86,8 @@ class Worker {
        renderer.outputSized(true);
        pipelineperf::Scope renderTime(timings,4);const auto renderStarted=std::chrono::steady_clock::now();const auto renderReadsAt=reader.reads,renderPagesAt=reader.prefetchedPages;
        auto scene=renderer.render(animated,r.width,r.height,external::SharedReadView{&reader},assets,{},unsigned(profile.scale),profile.detail!=0,true,profile.precision!=0,true);
+       attemptedScene=shared;attemptedProgress=progress;attemptedFiles=files;attemptedAt=std::chrono::steady_clock::now();
+       attemptedOk=bool(scene)&&reader.worldFrameComplete()&&renderer.stageStats().failure==external::radar::RenderFailure::None;
        const DWORD diagnosticNow=GetTickCount();if(!diagnosticAt||DWORD(diagnosticNow-diagnosticAt)>=5000){diagnosticAt=diagnosticNow;const auto&s=renderer.stageStats();const auto n=renderer.nativeStats();wchar_t line[768];
         swprintf(line,768,L"minimap render ok=%d gpu=%d reused=%d diagram-reused=%d raster=%dx%d ground=%dx%d pages=%llu resident=%llu actors=%llu ms terrain=%.2f palette=%.2f decode=%.2f voxel=%.2f objects=%.2f resolve=%.2f effects=%.2f total=%.2f",bool(scene),external::xbrzadapter::gpuUsed(),s.reused,reusedDiagram,r.width,r.height,n.width,n.height,(unsigned long long)n.pages,(unsigned long long)n.resident,(unsigned long long)s.actors,s.terrainMs,s.palettesMs,s.decodeMs,s.voxelMs,s.objectsMs,s.resolveMs,s.effectsMs,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-renderStarted).count());critical(line);
         wchar_t io[256];swprintf(io,256,L"minimap reads shared=%d sample-rpm=%u sample-prefetched-pages=%u render-rpm=%u render-prefetched-pages=%u",bool(shared),sampleReads,samplePages,reader.reads-renderReadsAt,reader.prefetchedPages-renderPagesAt);critical(io);
@@ -102,7 +118,8 @@ class Worker {
       std::lock_guard<std::mutex>lock(mutex);if(token==generation&&latest==prior)retired=std::move(latest);
      }
     }
-   const DWORD missNow=GetTickCount();if(!missDiagnosticAt||DWORD(missNow-missDiagnosticAt)>=5000){missDiagnosticAt=missNow;const auto misses=reader.drainDisplayMisses();if(!misses.empty())critical(L"display-miss-detail consumer=minimap format=address/bytes/count/status/requirement"+misses);}
+   const DWORD missNow=GetTickCount();if(!missDiagnosticAt||DWORD(missNow-missDiagnosticAt)>=5000){missDiagnosticAt=missNow;const auto misses=reader.drainDisplayMisses();if(!misses.empty())critical(L"display-miss-detail consumer=minimap format=address/bytes/count/status/requirement"+misses);
+    critical(L"minimap prepare-dedup duplicateDeferred="+std::to_wstring(duplicateDeferred)+L" failureDeferred="+std::to_wstring(failureDeferred));duplicateDeferred=failureDeferred=0;}
    const bool current=next&&reader.acceptsDisplayFrame(next->sourceFrame);
    {pipelineperf::Scope publish(timings,5);std::lock_guard<std::mutex> lock(mutex);if(token==generation&&current){latest.swap(next);previousScene=renderedScene;}}
    next.reset();retired.reset();total.finish();
