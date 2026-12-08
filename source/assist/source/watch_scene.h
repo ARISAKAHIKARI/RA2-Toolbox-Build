@@ -24,6 +24,7 @@ template<class Reader,class Assets>class Renderer {
  uint32_t controls_=0;bool haveControls_=false;int sourceFrame_=-1;bool reveal_=false;
  worldframe::Token automaticSource_;
  external::presentation::Profile profile_;Observation motion_;
+ external::radar::Frame motionScratch_;
  static double clock(){return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 public:
  static constexpr int Width=external::watch::NativeViewWidth,Height=external::watch::NativeViewHeight;
@@ -35,7 +36,7 @@ public:
   enum Failure {None,FrameUnavailable,SceneUnavailable,SceneStale,TerrainUnavailable,AnchorUnavailable,PrepareFailed,DrawFailed,SourceIncomplete,DangerIncomplete,FailureCount};Failure failure=None;} timings;
  std::array<std::array<int,2>,3> outputSizes{{{{320,256}},{{320,256}},{{320,256}}}};
  Renderer(Reader&r,Assets&a):reader_(r),assets_(a),read_{&r}{}
- void reset(){motion_.reset();preparer_.reset();automaticSource_.reset();sourceFrame_=-1;haveControls_=false;automatic={};autoSuppressed=false;for(auto&t:tracks)t={};for(auto&v:views)v={};for(auto&s:scenes_)s.reset();}
+ void reset(){motion_.reset();motionScratch_={};preparer_.reset();automaticSource_.reset();sourceFrame_=-1;haveControls_=false;automatic={};autoSuppressed=false;for(auto&t:tracks)t={};for(auto&v:views)v={};for(auto&s:scenes_)s.reset();}
  void features(const external::presentation::Profile&p){if(p!=profile_){preparer_.reset();for(auto&s:scenes_)s.reset();for(auto&v:views)v.scene.reset();sourceFrame_=-1;profile_=p;}}
  void syncTracks(uint32_t revision,const std::array<external::watch::Track,3>&next,bool suppressed){if(haveControls_&&controls_==revision)return;std::copy(next.begin(),next.end(),tracks);autoSuppressed=suppressed;controls_=revision;haveControls_=true;}
  bool update(uint32_t now){
@@ -99,7 +100,7 @@ public:
   sharedSource=true;
   if(reveal_!=revealMap||bank->frame<sourceFrame_){motion_.reset();preparer_.reset();sourceFrame_=-1;for(auto&s:scenes_)s.reset();for(auto&v:views)v.scene.reset();}reveal_=revealMap;
   sourceFrame_=bank->frame;
-  motion_.observe(bank,clock());auto data=motion_.sampleLatest(clock(),profile_.motion,profile_.detail!=0);if(!data.terrain)return failed(Timings::TerrainUnavailable);
+  motion_.observe(bank,clock());auto&data=motionScratch_;motion_.sampleLatestInto(data,clock(),profile_.motion,profile_.detail!=0);if(!data.terrain)return failed(Timings::TerrainUnavailable);
   std::array<external::watch::Anchor,3> centers;
   for(int i=0;i<3;++i){auto target=tracks[i]?tracks[i].target:i==autoSlot?automatic:external::watch::Target{};if(!target&&!tracks[i].fixed)continue;
    auto prior=views[i].frame.center;if(tracks[i]&&tracks[i].located)prior={tracks[i].spatial,tracks[i].x,tracks[i].y,tracks[i].z,true,tracks[i].spatialKind,tracks[i].discoveryFrame,tracks[i].searched,tracks[i].discoveryCursor,tracks[i].garrison};
