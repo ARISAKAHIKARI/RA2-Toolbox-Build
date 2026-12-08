@@ -510,7 +510,7 @@ public:
    case WideName:complete=captureName(read,candidate,root.address,root.second?root.second:8192,2,true);break;
    case Tile:complete=captureTile(read,candidate,root.address,root.second);break;
    case Voxel:complete=captureVoxel(read,candidate,root.address,root.second);break;
-   case VoxelRaw:complete=metadata(read,candidate,root,[](Root){});break;
+   case VoxelRaw:case ArchiveNode:complete=metadata(read,candidate,root,[](Root){});break;
    case IniEntries:
     // Value changes are local only if the parent index and every other
     // key/value reference in the batch are still exactly the same.
@@ -529,7 +529,7 @@ public:
   if(siblings_.empty()&&replacement_.size()==e.bytes&&!std::memcmp(replacement_.data(),prior,e.bytes)){
    ++validationIndex_;validationOffset_=0;return true;
   }
-  if(!createGeneration(&e,root.kind==IniEntries||root.kind==WideName))return false;
+  if(!createGeneration(&e,root.kind==IniEntries||root.kind==WideName||root.kind==ArchiveNode))return false;
   report({root,Result::Repaired,uint32_t(1+siblings_.size()),e.address,e.bytes});siblings_.clear();return true;
  }
  // A standalone file/string that can no longer be captured must not
