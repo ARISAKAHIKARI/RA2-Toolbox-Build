@@ -116,7 +116,7 @@ using namespace assist;using namespace Gdiplus;
 extern "C" __declspec(dllexport) const uint32_t AssistHostProtocolInfo[2]={Version,sizeof(Shared)};
 extern "C" __declspec(dllexport) const MappingPrefixValue AssistHostMappingPrefix{};
 namespace renderupgrade {static void stop();static void retireSession();static void shutdown();}
-namespace watchhost {static void retireSession();}
+namespace watchhost {static void retireSession();static bool needsScene();}
 namespace minimap {static void hide();static void clear();static void destroy();}
 namespace watchwindows {static void hide();}
 static uint32_t computeRequested=compute::Fixed;
@@ -1978,7 +1978,7 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  // that have already passed their viewport/geometry admission gates.
  // Keep this lease separate from the Tactical lane and do not sample here.
  if(displayActive&&overlayvisibility::visible()){
-  const bool watch=(enabled&&extra.watchEnabled)||extra.watchSecondary;
+  const bool watch=watchhost::needsScene();
   const bool radar=(enabled&&minimapEnabled)||minimapSecondary;
   uint32_t sceneDemand=0;
   if(watch||radar||(enabled&&(renderUpgradeEnabled||external::presentation::settings().get().profile.revealUnits!=0)))sceneDemand|=worldframe::Visual|worldframe::HostVisualPassengers;
