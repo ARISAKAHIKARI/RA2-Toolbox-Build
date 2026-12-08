@@ -212,10 +212,17 @@ inline void mark(std::array<uint64_t,64>&bits,size_t at,size_t n){
   const uint64_t mask=count==64?~uint64_t(0):((uint64_t(1)<<count)-1)<<shift;
   bits[at>>6]|=mask;at+=count;n-=count;}
 }
+using SharedPageMask=std::array<uint64_t,MaxPages/64>;
+inline bool sharedPageBit(const SharedPageMask&mask,size_t index){return index<MaxPages&&((mask[index/64]>>(index%64))&1u);}
 class Snapshot {
  static constexpr size_t MaxVisualRepairPages=32;
  std::array<uint32_t,IndexSize> index_{};
  std::shared_ptr<const Snapshot> visualBase_;
+ // Display-only immutable base. Membership is per observation: absent or
+ // modified pages never become readable via a retained older publication.
+ std::shared_ptr<const Snapshot> displayBase_;
+ SharedPageMask displayMembership_{};
+ size_t displaySharedCount_=0;
  size_t addedVisualPages_=0;
  bool sealed_=false,overflow_=false,indexFresh_=true;
  bool capacityFailure(){overflow_=true;++counters.overflows;return false;}
@@ -291,20 +298,21 @@ public:
   tacticalDisplay.swap(other.tacticalDisplay);
   controlSource.swap(other.controlSource);
   visualBase_.swap(other.visualBase_);
+  displayBase_.swap(other.displayBase_);swap(displayMembership_,other.displayMembership_);swap(displaySharedCount_,other.displaySharedCount_);
   swap(addedVisualPages_,other.addedVisualPages_);
   swap(visualFrame,other.visualFrame);swap(visualTick,other.visualTick);
   swap(visualSerial,other.visualSerial);
  }
- void reset(const Key&next){tacticalDisplay.reset();controlSource.reset();visualBase_.reset();addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;key=next;counters={};catalogue={};areaRevision=0;pages.clear();index_.fill(0);indexFresh_=true;sealed_=overflow_=false;}
+ void reset(const Key&next){tacticalDisplay.reset();controlSource.reset();visualBase_.reset();displayBase_.reset();displaySharedCount_=0;addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;key=next;counters={};catalogue={};areaRevision=0;pages.clear();index_.fill(0);indexFresh_=true;sealed_=overflow_=false;}
  // No page buffer or key-index contents can become command authority on a
  // HostDisplayOnly Key. Defer clearing the large lookup until the next page add.
  void resetBoundary(const Key&next){
-  tacticalDisplay.reset();controlSource.reset();visualBase_.reset();addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;
+  tacticalDisplay.reset();controlSource.reset();visualBase_.reset();displayBase_.reset();displaySharedCount_=0;addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;
   key=next;counters={};catalogue={};areaRevision=0;pages.clear();indexFresh_=false;sealed_=overflow_=false;
  }
  bool sealed()const{return sealed_;}bool overflow()const{return overflow_;}
  bool seal(){sealed_=true;return !overflow_;}
- size_t pageCount()const{return visualBase_?visualBase_->pages.size()+addedVisualPages_:pages.size();}
+ size_t pageCount()const{return visualBase_?visualBase_->pages.size()+addedVisualPages_:pages.size()+displaySharedCount_;}
  const Page*find(uint32_t address)const{
   if(indexFresh_){
    uint32_t slot=bucket(address);
@@ -313,7 +321,9 @@ public:
     if(pages[i-1].address==address)return &pages[i-1];slot=(slot+1)&(IndexSize-1);
    }
   }
-  return visualBase_?visualBase_->find(address):nullptr;
+  if(visualBase_)return visualBase_->find(address);
+  if(displayBase_){const auto*p=displayBase_->find(address);if(p&&sharedPageBit(displayMembership_,size_t(p-displayBase_->pages.data())))return p;}
+  return nullptr;
  }
  bool read(uint32_t address,void*out,size_t n)const{
   if(!sealed_||!out||!range(address,n))return false;
@@ -475,8 +485,18 @@ public:
    index_[slot]=uint32_t(pages.size());
   }counters=stats;return seal();
  }
+ bool importDisplay(const Key&source,const Counters&stats,const Page*input,size_t count,
+  const std::shared_ptr<const Snapshot>&base,const SharedPageMask&membership,size_t total){
+  if(!displayGraphSource(source)||!observationOnlySource(source)||!base||base.get()==this||base->displayBase_||base->visualBase_||base->controlSource||
+     !base->sealed()||!base->key.sameWorld(source)||count>total||total>MaxPages)return false;
+  size_t shared=0;
+  for(size_t i=0;i<MaxPages;++i)if(sharedPageBit(membership,i)){if(i>=base->pages.size())return false;++shared;}
+  if(shared!=total-count||!import(source,stats,input,count))return false;
+  for(size_t i=0;i<pages.size();++i){const auto*p=base->find(pages[i].address);if(p&&sharedPageBit(membership,size_t(p-base->pages.data())))return false;}
+  displayBase_=base;displayMembership_=membership;displaySharedCount_=shared;return true;
+ }
  bool extendVisual(const std::shared_ptr<const Snapshot>&source){
-  if(!source||source.get()==this||source->controlSource||!source->sealed()||source->overflow())return false;
+  if(!source||source.get()==this||source->displayBase_||source->controlSource||!source->sealed()||source->overflow())return false;
   if(!import(source->key,source->counters,source->pages.data(),source->pages.size()))return false;
   controlSource=source;sealed_=false;return true;
  }
