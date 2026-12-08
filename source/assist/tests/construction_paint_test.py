@@ -108,7 +108,9 @@ static UINT SetDIBitsToDevice(HDC to,int,int,int w,int h,int,int,UINT,UINT,const
 }
 '''
 prefix+=r'''
-struct Reader{bool readLive(uint32_t address,void*out,size_t n){assert(address==0xA83D4C&&n==4);std::memcpy(out,&house,n);return true;}}externalReader;
+namespace worldframe {constexpr uint32_t Resources=1;}
+static unsigned resourceSubscriptions=0;
+struct Reader{void subscribeDisplay(uint32_t mask){assert(mask==worldframe::Resources);++resourceSubscriptions;}bool readLive(uint32_t address,void*out,size_t n){assert(address==0xA83D4C&&n==4);std::memcpy(out,&house,n);return true;}}externalReader;
 '''
 worker=r'''
 struct FakeWorker{unsigned submitted=0,invalidated=0;std::shared_ptr<const Painted> result;std::shared_ptr<PaintRequest> pending;
@@ -125,7 +127,7 @@ int main(){
  for(int n=0;n<8;++n){snap.types[n].index=n;snap.types[n].id[0]=char('A'+n);}
  assert(layout.set(2560,1440,3840,2160));layout.content(5,8);books[0].items={0,1,2,3,4};
  for(int i=0;i<8;++i)choices.push_back({i,i,0,0x600000u+unsigned(i)*0x1000,i>4});
- requestPaint();assert(paintWorker.submitted==1);resizePanel();paint();assert(!panelObject.visible&&positions==0&&blits==0);
+ requestPaint();assert(paintWorker.submitted==1&&resourceSubscriptions==1);resizePanel();paint();assert(!panelObject.visible&&positions==0&&blits==0);
  complete();pumpPaint();assert(panelObject.visible&&positions==1&&paintReady&&panelInputReady());paint();assert(blits==1);
  const auto first=visible.pixels;unsigned submissions=paintWorker.submitted;
  #ifdef OBSERVATION_GATE
@@ -138,7 +140,7 @@ int main(){
  // Background service/expose events keep one complete front frame, no new
  // raster, bitmap allocation or layer reordering while the content is stable.
  for(int i=0;i<1000;++i){now+=100;requestPaint();pumpPaint();resizePanel();paint();}
- assert(paintWorker.submitted==submissions&&positions==1&&allocations==1&&visible.pixels==first);
+ assert(paintWorker.submitted==submissions&&positions==1&&allocations==1&&visible.pixels==first&&resourceSubscriptions==1);
  const auto tabClick=[&](int tab){
   const int x=paintedLayout.width()*(2*tab+1)/8,y=paintedLayout.pointY(12);
   proc(window,WM_LBUTTONUP,0,LPARAM(uint32_t(x)|(uint32_t(y)<<16)));
