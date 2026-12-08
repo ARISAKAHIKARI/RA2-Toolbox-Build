@@ -12,6 +12,7 @@ public:
   if(!source||source==source_)return false;
   timeline_.observe(*source,at);source_=source;return true;
  }
+ void sampleLatestInto(external::radar::Frame&out,double at,bool motion,bool fine)const{timeline_.sampleLatestInto(out,at,motion,fine);}
  external::radar::Frame sampleLatest(double at,bool motion,bool fine)const{return timeline_.sampleLatest(at,motion,fine);}
 };
 }
