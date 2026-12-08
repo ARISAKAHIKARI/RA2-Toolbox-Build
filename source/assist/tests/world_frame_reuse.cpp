@@ -197,13 +197,13 @@ void artworkShardReplacement(){
  // Resume the audit to its end, then start the next exact sweep.
  CHECK(writer.validateUntil(read,[]{return true;}));
  CHECK(!writer.validateUntil(read,[]{return true;}));
- CHECK(writer.repairLeaf(read));CHECK(writer.entries()==2);
+ CHECK(writer.repairLeaf(read));CHECK(writer.entries()==2);CHECK(writer.bytes()==ShardCapacity+34);
  currentPid=HostPid;Reader grown;CHECK(grown.pin(k));CHECK(grown.inventoryRevision()==inventory);
  CHECK(grown.readPinned(k,shape+33,&value,1)&&value==41);
  CHECK(!next.readPinned(k,shape+33,&value,1));
  currentPid=GamePid;shp[12]=1;shp.resize(33);
  CHECK(writer.validateUntil(read,[]{return true;}));
- CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));CHECK(writer.bytes()==ShardCapacity+33);
  currentPid=HostPid;CHECK(grown.pin(k));CHECK(!grown.readPinned(k,shape+33,&value,1));
  CHECK(grown.inventoryRevision()==inventory);
  CHECK(grown.readPinned(k,raw,&value,1)&&value==0x5a);
@@ -238,6 +238,16 @@ void artworkStructuredLeafRepair(){
  CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
  currentPid=HostPid;CHECK(next.pin(k));CHECK(next.readPinned(k,transforms+4,&value,1)&&value==23);
  CHECK(next.inventoryRevision()==inventory);
+ currentPid=GamePid;CHECK(writer.validateUntil(read,[]{return true;}));
+ const auto beforeBatch=writer.revision();
+ blocks[body][5]=37;blocks[transforms][4]=42;
+ CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
+ CHECK(writer.revision()==beforeBatch+1);
+ currentPid=HostPid;Reader batch;CHECK(batch.pin(k));
+ CHECK(batch.readPinned(k,body+5,&value,1)&&value==37);
+ CHECK(batch.readPinned(k,transforms+4,&value,1)&&value==42);
+ CHECK(next.readPinned(k,body+5,&value,1)&&value==19);
+ CHECK(next.readPinned(k,transforms+4,&value,1)&&value==23);
  currentPid=GamePid;CHECK(writer.validateUntil(read,[]{return true;}));
  // Both a leaf and its parent changed; a local update is not sufficient.
  blocks[frame][60]=31;put(tile,16,frame+4);
