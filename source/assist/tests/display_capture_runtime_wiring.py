@@ -265,3 +265,15 @@ assert "const bool watch=watchhost::needsScene();" in main
 watch_demand=watch.split("static bool needsScene(){",1)[1].split("static std::shared_ptr",1)[0]
 assert "pendingPin.pid==pid" in watch_demand and "std::any_of" in watch_demand and "extra.watchDanger&&!autoSuppressed" in watch_demand
 print("PASS passive reservation assets and actual watch demand are publication-bound")
+
+# Feedback reuse is admitted only for the same completed immutable scene
+# and compatible view. Native viewport/cutout/cursor checks still execute.
+feedback=(root/"render_feedback_host.h").read_text(encoding="utf-8")
+assert "const bool reuseInteractions=source&&interactionScene.lock()==scene&&" in feedback
+assert "renderpresentation::compatible(interactionRequest,r)" in feedback
+assert feedback.index("if(!externalReader.displayViewport(")<feedback.index("const bool reuseInteractions=")
+assert feedback.index("if(!reuseInteractions){")<feedback.index("nf::selected(read,scene->objects,selected)")
+assert feedback.index("if(source){interactionScene=scene;interactionRequest=r;}")<feedback.index("GetCursorPos(&pos)")
+assert "const bool nativeEffectsAligned=nativeAligned&&(!source||source->key.frame==before.frame);" in feedback
+assert "interactionScene.reset();" in feedback.split("static void hide(){",1)[1].split("static void shutdown()",1)[0]
+print("PASS sealed feedback reuse preserves independent native viewport and cursor checks")
