@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <atomic>
 #include <algorithm>
+#include <array>
 namespace external {namespace displayaudit {
 enum class Reason:unsigned {Missing,Unreadable,OptionalMissing,OptionalUnreadable,ResourceMissing,BlockedRemote,Unbound,Invalid,SupplementWorldOK,SupplementWorldFailed,SupplementResourceOK,SupplementResourceFailed,SupplementCached,SupplementDenied,SupplementCachedFailed,Count};
 inline const wchar_t*name(Reason r){
@@ -69,6 +70,15 @@ public:
 inline Collector&collector(){static auto*c=new Collector;return *c;}
 class Session{
  Window local_;std::wstring consumer_=L"shared-host";uint32_t last_=0;
+ // Hot repeated misses increment their existing evidence directly, without
+ // path normalization, temporary strings or tree lookup on every read.
+ // std::map node addresses remain stable until flush(); reset before merge.
+ struct Hot {uint32_t pid=0,match=0,at=0;size_t bytes=0;Reason reason=Reason::Count;readfallback::Location site{};Evidence* evidence=nullptr;};
+ std::array<Hot,1024> hot_{};
+ Hot& slot(uint32_t pid,uint32_t match,Reason why,uint32_t at,size_t n,readfallback::Location where){
+  const auto h=uint64_t(at)*2654435761u^uint64_t(n)*2246822519u^uint64_t(where.line)*3266489917u^uint64_t(pid)*668265263u^uint64_t(match)*374761393u^unsigned(why)^uintptr_t(where.file);
+  return hot_[(h^(h>>20))&(hot_.size()-1)];
+ }
  static std::string file(readfallback::Location where){
   if(!where.file)return {};
   std::string name=where.file;const auto pos=name.find_last_of("/\\");return pos==name.npos?name:name.substr(pos+1);
@@ -77,9 +87,20 @@ public:
  ~Session(){flush();}
  void consumer(const wchar_t*name){if(consumer_!=name){flush();consumer_=name;}}
  void record(uint32_t pid,uint32_t match,Reason why,uint32_t at,size_t n,readfallback::Location where={},int32_t frame=-1,uint32_t serial=0){
-  local_.record({consumer_,pid,match,why,at,n,file(where),where.line},{1,frame,frame,serial,serial});
+  auto&h=slot(pid,match,why,at,n,where);
+  const Evidence next{1,frame,frame,serial,serial};
+  if(h.evidence&&h.pid==pid&&h.match==match&&h.reason==why&&h.at==at&&h.bytes==n&&h.site.file==where.file&&h.site.line==where.line){
+   h.evidence->add(next);return;
+  }
+  Key key{consumer_,pid,match,why,at,n,file(where),where.line};
+  auto it=local_.rows.find(key);
+  if(it==local_.rows.end()){
+   if(local_.rows.size()>=Window::Limit){++local_.overflow;return;}
+   it=local_.rows.emplace(std::move(key),Evidence{}).first;
+  }
+  it->second.add(next);h={pid,match,at,n,why,where,&it->second};
  }
- void flush(){collector().merge(local_);}
+ void flush(){hot_={};collector().merge(local_);}
  void poll(uint32_t now){if(uint32_t(now-last_)>=1000){last_=now;flush();}}
 };
 }}
