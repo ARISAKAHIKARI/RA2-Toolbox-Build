@@ -127,10 +127,10 @@ static bool pickupPair(const loading::Infantry&passenger,const loading::Vehicle&
 }
 static bool waitForBoarding(const loading::Infantry&passenger,const loading::Vehicle&vehicle,bool pickup=false){
  if(passenger.kind!=1||!manualVersions.trackable(passenger.id))return false;
- // A distant pair may first rendezvous. Its Enter still needs live native
- // approval after the carrier moves, just like ordinary boarding retries.
- return (pickup&&(loadVehicleOnly||!loading::pickupNearby(passenger.x,passenger.y,vehicle.x,vehicle.y)))||
-  loading::moving(loadingObservation(vehicle.object));
+ // An explicit pickup may reserve a compatible pair even when the
+ // current native Enter predicate is temporarily negative at close range.
+ // The reservation grants no Enter authority; retry checks native legality.
+ return pickup||loading::moving(loadingObservation(vehicle.object));
 }
 static void tracePickup(const loading::Reservation&r,loading::PickupTrace stage,uint32_t key,unsigned error=0){
  gateway::Receipt receipt{};
@@ -287,8 +287,17 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
  for(int j=0;j<nv;++j){
   if(!assigned[j])continue;
   const auto&v=vehicles[j];if(worldByID(v.id)!=v.object||!loadingObject(v.object,house,2))continue;
-  uint32_t type=typeOf(v.object,2),q=get<uint32_t>(v.object+0x118);room[j]=type?get<int>(type+0x5E0):0;int steps=0;
-  while(q>=0x10000&&steps++<256){int size=passengerSlots(q);if(!size){room[j]=0;break;}room[j]-=size;uint32_t next=get<uint32_t>(q+0x30);if(next==q){room[j]=0;break;}q=next;}if(q>=0x10000)room[j]=0;
+  // Prove each assigned carrier's actual occupied seats independently.
+  // Failed or inconsistent passenger chains must not appear as free seats.
+  bool readable=true;
+  auto checked=[&](uint32_t at,void*out,size_t bytes){
+   if(!readable)return false;
+   return readable=read(at,out,bytes);
+  };
+  external::GameView<decltype(checked)> current(checked);
+  const auto capacity=current.capacity(v.object);
+  if(!readable||capacity.singleVehicle||capacity.maximum<=0||capacity.used>capacity.maximum)continue;
+  room[j]=capacity.maximum-capacity.used;
   anyRoom|=room[j]>0;
  }
  if(anyRoom){
@@ -842,7 +851,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
      // approach rather than waiting indefinitely on the previous route.
      if(!candidateOnly&&r.pickup&&r.lastSent<0&&!incoming&&!loadQueryFailed&&
         !approaching&&r.rallyAttempts<loading::PickupRallyAttempts&&
-        (!loading::freeToBoardPickup(r,view)||(r.stationaryPickup&&!r.meetingAddress))){
+        (!loading::freeToBoardPickup(r,view)||!r.meetingAddress||loading::pickupStalled(r,now))){
       if(startPickupRally(house,r,view,now,true))--budget;
      }
     }
