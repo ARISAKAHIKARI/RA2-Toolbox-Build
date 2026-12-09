@@ -140,6 +140,20 @@ template<int Capacity=8192> struct LeaseArbiter {
    if(!current(l,match,frame,state.first,state.second))remove(i);else ++i;
   }
  }
+ // Metadata alone can prove expiry or manual supersession. An unavailable
+ // roster cannot prove actor disappearance; never substitute a zero pointer.
+ template<class Manual> void sweepMetadata(uint32_t match,int frame,Manual manual,
+                                          unsigned budget=MaxSweepPerFrame){
+  if(sweepStamped&&lastSweepMatch==match&&lastSweepFrame==frame)return;
+  sweepStamped=true;lastSweepMatch=match;lastSweepFrame=frame;
+  const unsigned limit=budget<unsigned(count)?budget:unsigned(count);
+  for(unsigned visited=0;count&&visited<limit;++visited){
+   if(sweepCursor>=count)sweepCursor=0;
+   const int i=sweepCursor;const auto&l=leases[i];
+   if(!current(l,match,frame,l.object,manual(l.actor)))remove(i);
+   else if(++sweepCursor>=count)sweepCursor=0;
+  }
+ }
  // One bounded pass per unique simulation frame. Timed-out or manually
  // superseded leases are also rejected directly by canIssue()/record(), so
  // deferring cleanup cannot authorize a stale order or steal manual control.
