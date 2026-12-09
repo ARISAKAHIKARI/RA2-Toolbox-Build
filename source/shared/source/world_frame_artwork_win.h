@@ -729,6 +729,7 @@ public:
   if(ok&&completedAudits_!=before){lastAuditAt_=GetTickCount();auditCooling_=true;}
   return ok;
  }
+ bool validationDue(uint32_t now)const{return !auditCooling_||uint32_t(now-lastAuditAt_)>=AuditIdleMs;}
  void progress(const Pending&pending){
   if(!directory_)return;InterlockedIncrement(&directory_->progressSeq);
   directory_->progress={revision_,uint32_t(pending.pending()),entries(),bytes(),pending.discoveredByKind(),pending.readyByKind(),pending.failedByKind()};
