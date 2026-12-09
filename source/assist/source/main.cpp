@@ -505,13 +505,11 @@ static void logSamplingHealth(DWORD now){
   if(externalReader.displayViewport(incoming.match,auditViewport)){
    artAudit.drainReports(auditViewport.world,[&](const worldframe::artwork::Report&r,uint32_t revision){
     const auto k=unsigned(r.root.kind);
-    if(r.result==worldframe::artwork::Result::ValidationChanged||r.result==worldframe::artwork::Result::ValidationUnreadable){
-     const bool changed=r.result==worldframe::artwork::Result::ValidationChanged;
-     const auto line=L"artwork-rotation-trigger pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+
-      L" reason="+(changed?L"byte-changed":L"read-failed")+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
-      L" root="+hex32(r.root.address)+L" detail="+hex32(r.root.second)+L" address="+hex32(r.failedAddress)+L" bytes="+std::to_wstring(r.failedBytes)+
-      (changed?L" old="+hex32(r.attempts>>8)+L" new="+hex32(r.attempts&255):L"");
-     dependencyLog(line);return;
+    if(r.result==worldframe::artwork::Result::ValidationRetired){
+     dependencyLog(L"artwork-rotation-trigger pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+
+      L" reason=leaf-repair-rejected-or-structural-change kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
+      L" root="+hex32(r.root.address)+L" detail="+hex32(r.root.second)+L" address="+hex32(r.failedAddress)+L" bytes="+std::to_wstring(r.failedBytes));
+     return;
     }
     const wchar_t* event=r.result==worldframe::artwork::Result::Repaired?L"artwork-producer-local-repair":r.result==worldframe::artwork::Result::ValidationRetired?L"artwork-producer-validation-retire":r.result==worldframe::artwork::Result::LocalInvalidated?L"artwork-producer-local-invalidate":r.result==worldframe::artwork::Result::IniDomainInvalidated?L"artwork-producer-ini-domain-invalidate":r.result==worldframe::artwork::Result::ArchiveDomainInvalidated?L"artwork-producer-mix-domain-invalidate":r.result==worldframe::artwork::Result::StringsDomainInvalidated?L"artwork-producer-csf-domain-invalidate":L"artwork-producer-miss";
     dependencyLog(std::wstring(event)+L" pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+
