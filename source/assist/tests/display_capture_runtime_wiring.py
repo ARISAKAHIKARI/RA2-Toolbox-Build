@@ -179,7 +179,7 @@ assert "capture->capturePrepared(" in worker
 world_change=worker.split("if(!sampledWorld.sameWorld(boundary)){",1)[1].split("sampledWorld=boundary;",1)[0]
 assert "artBank.close();artPending.reset();" in world_change
 assert "if(!artBank.rotate())artBank.close();" in worker
-assert "if(artBank.revision())artPending.collect(" in worker
+assert "if(published&&artBank.revision())artPending.collect(" in worker
 assert "artRevision&&writer.observes(sampledWorld)" in worker
 # Resource work is after dynamic publication and shares the remaining
 # interval. Verification resumes at its prior cursor and has no byte quota.
