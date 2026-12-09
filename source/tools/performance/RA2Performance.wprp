@@ -22,6 +22,20 @@
         <Stack Value="HardFault"/>
       </Stacks>
     </SystemProvider>
+    <SystemProvider Id="RA2Allocations">
+      <Keywords>
+        <Keyword Value="ProcessThread"/>
+        <Keyword Value="Loader"/>
+        <Keyword Value="VirtualAllocation"/>
+        <Keyword Value="VAMap"/>
+      </Keywords>
+      <Stacks>
+        <Stack Value="VirtualAllocation"/>
+        <Stack Value="VirtualFree"/>
+        <Stack Value="MapFile"/>
+        <Stack Value="UnMapFile"/>
+      </Stacks>
+    </SystemProvider>
     <SystemProvider Id="RA2CPU">
       <Keywords>
         <Keyword Value="ProcessThread"/>
@@ -41,6 +55,9 @@
     </SystemProvider>
     <Profile Id="RA2Faults.Verbose.Memory" Name="RA2Faults" Description="RA2 Host and Runtime fault attribution" LoggingMode="Memory" DetailLevel="Verbose">
       <Collectors><SystemCollectorId Value="RA2Kernel"><SystemProviderId Value="RA2Faults"/></SystemCollectorId></Collectors>
+    </Profile>
+    <Profile Id="RA2Allocations.Verbose.Memory" Name="RA2Allocations" Description="RA2 Host and Runtime virtual memory allocation and mapping churn" LoggingMode="Memory" DetailLevel="Verbose">
+      <Collectors><SystemCollectorId Value="RA2Kernel"><SystemProviderId Value="RA2Allocations"/></SystemCollectorId></Collectors>
     </Profile>
     <Profile Id="RA2CPU.Verbose.Memory" Name="RA2CPU" Description="RA2 Host and Runtime CPU and wait attribution" LoggingMode="Memory" DetailLevel="Verbose">
       <Collectors><SystemCollectorId Value="RA2Kernel"><SystemProviderId Value="RA2CPU"/></SystemCollectorId></Collectors>
