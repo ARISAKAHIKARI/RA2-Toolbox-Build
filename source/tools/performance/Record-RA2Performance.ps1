@@ -14,7 +14,7 @@ $principal=New-Object Security.Principal.WindowsPrincipal([Security.Principal.Wi
 if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Run this explicitly from an elevated PowerShell.'}
 $hostProcess=Get-Process -Id $HostPid
 $gameProcess=Get-Process -Id $GamePid
-$wpr=(Get-Command wpr.exe -CommandType Application -ErrorAction Stop).Source
+$wpr=(Get-Command wpr.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $profile=Join-Path $PSScriptRoot 'RA2Performance.wprp'
 if(-not (Test-Path -LiteralPath $profile -PathType Leaf)){throw 'Missing WPR profile.'}
 $instance='RA2Perf-'+[guid]::NewGuid().ToString('N')
