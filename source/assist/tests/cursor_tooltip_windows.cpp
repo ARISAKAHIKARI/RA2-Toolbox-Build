@@ -349,6 +349,18 @@ int main(int argc,char**argv){
  // Resource-only/inactive cursor must not install a game target slot.
  s=&cursorState;cursorState.state=0;held=nullptr;unsigned patches=patchCalls;
  NativeTooltipMaintain(true);assert(patchCalls==patches&&!tooltipOwned);s=nullptr;
+ // External tooltip owns only the text slot and never needs a compatible
+ // native layout. The native manager receives null, the Host receives text.
+ cursor(true);cursorState.tooltipExternal=1;
+ *(uint8_t*)nativetooltip::LayoutOriginal=0x90;NativeTooltipMaintain(true);
+ assert(tooltipOwned&&!layoutOwned&&cursorState.tooltipState==1);
+ assert(!tooltip(0)&&!wcscmp(cursorState.tooltip.text,unitName));
+ assert(!(cursorState.tooltipSeq&1)&&cursorState.tooltip.id==0);
+ assert(!tooltip(99)&&!cursorState.tooltip.text[0]);
+ cursor(true,-2);assert(!tooltip(0)&&!cursorState.tooltip.text[0]);
+ cursorState.tooltipExternal=0;cursor(false,0);NativeTooltipMaintain(false);
+ *(uint8_t*)nativetooltip::LayoutOriginal=nativetooltip::LayoutPrefix[0];
+ assert(NativeTooltipDetached());
  // Unknown native body refuses installation instead of overwriting a mod.
  cursor(true);*(uint8_t*)nativetooltip::LayoutOriginal=0x90;NativeTooltipMaintain(true);
  assert(tooltipOwned&&!layoutOwned&&cursorState.tooltipState==-1);
