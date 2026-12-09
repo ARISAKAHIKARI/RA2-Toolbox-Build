@@ -2857,7 +2857,10 @@ static void paint(){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!foregroundGame()||snap.chat)return;
    if(unitmodes::dolphinAllowed(next,extra.dolphinPierce))send(SetPanelDolphin,next,0,0,false,panelMagnetronReceipt);
   });
-  if(!retainedPanel()&&externalWorldSource)unitpanelhost::panel.refreshCameos(selectionModel,
+  // Retained selection is display-only, but its same-world icon demand must
+  // stay alive. The cameo worker validates generation/match/scenario/cells
+  // before and after decoding; this does not authorize a retained command.
+  if(externalWorldSource)unitpanelhost::panel.refreshCameos(selectionModel,
    externalReader.connectionIdentity(),externalWorldSource->key.scenario,externalWorldSource->key.cells,GetTickCount(),[]{externalReader.subscribeDisplay(worldframe::Resources);});
   unitpanelhost::panel.update(selectionModel,screenX,screenBottom,available,panelStateReady,panelModesVisible);
  }else if(unitPanelEnabled){panelMagnetronReceipt=panelMagnetronMatch=0;
