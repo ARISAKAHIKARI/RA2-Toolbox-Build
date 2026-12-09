@@ -824,7 +824,10 @@ static void logSamplingHealth(DWORD now){
    L" imageBankInsertions="+std::to_wstring(imageStats.insertions)+L" imageBankEvictions="+std::to_wstring(imageStats.evictions)+
    L" imageBankEvictedBytes="+std::to_wstring(imageStats.evictedBytes)+L" imageBankChurnBytes="+std::to_wstring(churn)+
    L" imageBankPressureEvictions="+std::to_wstring(imageStats.trimmed)+L" imageBankPressureBytes="+std::to_wstring(imageStats.trimmedBytes)+
-   L" imageBankRejected="+std::to_wstring(imageStats.rejected));
+   L" imageBankRejected="+std::to_wstring(imageStats.rejected)+
+   L" imageBankProtectedBytes="+std::to_wstring(imageStats.protectedBytes)+L" imageBankProtectedEntries="+std::to_wstring(imageStats.protectedEntries)+
+   L" imageBankPromotions="+std::to_wstring(imageStats.promotions)+L" imageBankDemotions="+std::to_wstring(imageStats.demotions)+
+   L" imageBankProtectedHits="+std::to_wstring(imageStats.protectedHits)+L" imageBankProbationHits="+std::to_wstring(imageStats.probationHits));
  }
 // Sample the game thread from Host only, on the existing bridge-health cadence.
 // CPU time includes original game + Runtime, not just the instrumented callbacks.

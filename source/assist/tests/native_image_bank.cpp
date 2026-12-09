@@ -21,6 +21,14 @@ int main(){
  pair.put(k1,tiny);pair.put(k2,tiny);assert(pair.get(k1)==tiny);pair.put(k1,tiny);pair.put(k3,tiny);
  assert(!pair.get(k2)&&pair.get(k1)==tiny&&pair.get(k3)==tiny&&pair.stats().entries==2);
  assert(pair.stats().insertions==3&&pair.stats().evictions==1&&pair.stats().evictedBytes==unit);
+ // One-pass animation/camera scan cannot evict repeated hot entries.
+ Bank segmented(unit*4);segmented.put(k1,tiny);segmented.put(k2,tiny);assert(segmented.get(k1)==tiny&&segmented.get(k2)==tiny);
+ for(unsigned i=4;i<100;++i){Key scan;scan.values[0]=i;segmented.put(scan,tiny);}
+ assert(segmented.get(k1)==tiny&&segmented.get(k2)==tiny&&segmented.stats().protectedEntries==2);
+ assert(segmented.stats().promotions==2&&segmented.stats().evictions>0&&segmented.stats().resident<=unit*4);
+ // Protected occupancy is bounded: a new second-use image demotes the oldest.
+ segmented.put(k3,tiny);assert(segmented.get(k3)==tiny);
+ assert(segmented.stats().protectedBytes<=segmented.limit()-segmented.limit()/4);
  // Pressure trims are bounded; active immutable references survive.
  Bank pressure(unit*4);pressure.put(k1,tiny);pressure.put(k2,tiny);pressure.put(k3,tiny);
  assert(pressure.get(k1)==tiny);
