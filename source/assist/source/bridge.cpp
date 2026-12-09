@@ -2901,7 +2901,16 @@ static void tick(){
  dolphinorders::tick(house,frame,needsIndex&&!deferIndexedWork);
  FEATURE_MEASURE(Aircraft, directair::tick(house,frame,now,!deferIndexedWork));
  if(!deferIndexedWork)FEATURE_MEASURE(BombBoard, bombboard::tick(house,frame));
- if(!deferIndexedWork||candidateInputFrame)FEATURE_MEASURE(LoadCalculation, loadingCalculationTick(house,now,deferIndexedWork));
+ // The saved boarding click is independent of candidate publication serial.
+ // Retry only while there is an eligible local observation and a pending
+ // plan, with a wall-clock floor to avoid re-scanning at dispatcher FPS.
+ static uint32_t loadPlanMatch=0,loadPlanAt=0;
+ static int loadPlanFrame=-1;
+ const bool localLoadPlanDue=localCandidate&&loadCalculationPending&&
+  (candidateInputFrame||loadPlanMatch!=match||
+    (loadPlanFrame!=frame&&DWORD(now-loadPlanAt)>=100));
+ if(localLoadPlanDue){loadPlanMatch=match;loadPlanFrame=frame;loadPlanAt=now;}
+ if(!deferIndexedWork||localLoadPlanDue)FEATURE_MEASURE(LoadCalculation, loadingCalculationTick(house,now,deferIndexedWork));
  FEATURE_MEASURE(Repair, repairTick(house,now,candidateInputFrame));
  if(!deferIndexedWork){FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,false,inputSerial,uint32_t(sh->featureConfigSeq)));FEATURE_MEASURE(NativeOrders, nativeOrdersTick(house,frame));}
  // Terminal receipts also release ownership. Observe only with a strict roster.
