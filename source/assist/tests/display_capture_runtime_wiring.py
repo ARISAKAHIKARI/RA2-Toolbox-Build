@@ -186,7 +186,7 @@ assert "artBank.revision()&&writer.observes(sampledWorld)" in worker
 artwork=(shared/"world_frame_artwork_win.h").read_text(encoding="utf-8")
 pending=(shared/"world_frame_artwork_capture.h").read_text(encoding="utf-8")
 assert worker.index("health.finish(reason,finishedAt)") < worker.index("artPending.workUntil(")
-assert worker.index("artPending.workUntil(") < worker.index("artBank.validateUntil(")
+assert worker.index("artPending.workUntil(") < worker.index("artBank.validateScheduled(")
 assert "const uint32_t spare=period>sceneWork+2?period-sceneWork-2:0;" in worker
 assert "const uint32_t budget=std::max(spare,artPending.pending()?1u:0u);" in worker
 assert "validationAt_" not in artwork and "while(more()&&validationIndex_<seen_)" in artwork
