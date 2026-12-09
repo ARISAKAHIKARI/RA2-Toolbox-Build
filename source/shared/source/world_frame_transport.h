@@ -663,10 +663,15 @@ private:
  // Each published slot owns its base mapping independently. Rebasing
  // cannot revoke a still-readable descriptor in another transport slot.
  std::array<std::shared_ptr<DataView>,DisplaySlots> slotBases_{};
- Key staticWorld_{};uint32_t staticCount_=0,stableDebt_=0;
+ Key staticWorld_{},streakWorld_{};uint32_t staticCount_=0,stableDebt_=0;
+ // A page must stay byte-identical for this many consecutive observations
+ // before it can pay for rebasing. Alternating transient pages cannot pool
+ // their two-frame matches into an artificial long-term benefit.
+ static constexpr unsigned StableObservations=32;
  std::vector<uint32_t> staticIndex_,changedPages_,priorDynamicIndex_;
+ std::vector<uint8_t> priorStreak_,nextStreak_;
  SharedPageMask sharedMask_{};
- void clearStatic(){staticData_.reset();for(auto&base:slotBases_)base.reset();staticWorld_={};staticCount_=stableDebt_=0;staticIndex_.clear();changedPages_.clear();priorDynamicIndex_.clear();}
+ void clearStatic(){staticData_.reset();for(auto&base:slotBases_)base.reset();staticWorld_={};streakWorld_={};staticCount_=stableDebt_=0;staticIndex_.clear();changedPages_.clear();priorDynamicIndex_.clear();priorStreak_.clear();nextStreak_.clear();}
  template<class Frame>bool installShared(const Frame&frame){
   auto next=std::make_shared<DataView>();
   const uint32_t count=uint32_t(frame.pages.size());
@@ -674,7 +679,7 @@ private:
   std::memcpy(next->pages(),frame.pages.data(),size_t(count)*sizeof(Page));
   staticIndex_.assign(IndexSize,0);
   for(uint32_t i=0;i<count;++i){uint32_t at=bucket(frame.pages.data()[i].address);while(staticIndex_[at])at=(at+1)&(IndexSize-1);staticIndex_[at]=i+1;}
-  staticData_=std::move(next);staticCount_=count;staticWorld_=frame.key;stableDebt_=0;
+  staticData_=std::move(next);staticCount_=count;staticWorld_=frame.key;stableDebt_=0;streakWorld_={};priorStreak_.clear();nextStreak_.clear();
   return true;
  }
  template<class Frame>bool prepareShared(const Frame&frame,const Slot*prior,const DataView*priorData){
@@ -690,20 +695,24 @@ private:
    }
    if(!shared)changedPages_.push_back(i);
   }
-  // Refresh only when exact unchanged delta pages have accumulated at
-  // least one base-sized copy of avoidable repeated traffic. No arbitrary
-  // timer or unconditional rebase. Volatile pages alone do not accrue debt.
-  uint32_t stable=0;
-  if(prior&&priorData&&!(prior->seq&1)&&prior->key.sameWorld(frame.key)&&
+  // Only sustained identical delta pages accrue copy-cost credit. Bind the
+  // streak vector to the actual prior published descriptor: failed or raced
+  // publication attempts must never extend a streak.
+  uint32_t stable=0;nextStreak_.assign(changedPages_.size(),1);
+  const bool contiguous=prior&&priorData&&!(prior->seq&1)&&prior->key.sameWorld(frame.key)&&
      sameData(prior->baseData,staticData_->ref())&&prior->dynamicCount&&
-     prior->dynamicCount<=prior->data.capacity&&!changedPages_.empty()){
+     prior->dynamicCount<=prior->data.capacity&&priorStreak_.size()==prior->dynamicCount&&
+     !std::memcmp(&prior->key,&streakWorld_,sizeof(Key));
+  if(contiguous&&!changedPages_.empty()){
    priorDynamicIndex_.assign(IndexSize,0);
    for(uint32_t i=0;i<prior->dynamicCount;++i){uint32_t at=bucket(priorData->pages()[i].address);while(priorDynamicIndex_[at])at=(at+1)&(IndexSize-1);priorDynamicIndex_[at]=i+1;}
-   for(uint32_t i:changedPages_){const auto&p=frame.pages.data()[i];uint32_t at=bucket(p.address);
-    while(priorDynamicIndex_[at]){const auto&old=priorData->pages()[priorDynamicIndex_[at]-1];
-     if(old.address==p.address){stable+=!std::memcmp(&old,&p,sizeof(Page));break;}at=(at+1)&(IndexSize-1);}
+   for(size_t j=0;j<changedPages_.size();++j){const auto&p=frame.pages.data()[changedPages_[j]];uint32_t at=bucket(p.address);
+    while(priorDynamicIndex_[at]){const auto n=priorDynamicIndex_[at]-1;const auto&old=priorData->pages()[n];
+     if(old.address==p.address){if(!std::memcmp(&old,&p,sizeof(Page))){nextStreak_[j]=uint8_t(std::min(StableObservations,unsigned(priorStreak_[n])+1));stable+=nextStreak_[j]==StableObservations;}break;}at=(at+1)&(IndexSize-1);}
    }
   }
+  else stableDebt_=0;
+  priorStreak_.swap(nextStreak_);streakWorld_=frame.key;
   const uint32_t count=uint32_t(frame.pages.size());
   stableDebt_=stable?std::min(count,stableDebt_+stable):0;
   if(stableDebt_>=count&&installShared(frame)){

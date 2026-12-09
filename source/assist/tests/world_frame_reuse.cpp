@@ -150,13 +150,23 @@ void displayBaseMembership(){
  // Persistent delta pages earn a new base by copy-cost amortization. The
  // original base remains readable through older Host tokens and slots.
  const auto originalBase=channel()->displaySlots[channel()->displayActive].baseData;
- for(unsigned repeat=0;repeat<3;++repeat){
+ // Two transient pages alternate changes so every adjacent observation
+ // shares one delta, but neither delta ever becomes persistently static.
+ auto transient=changed;
+ for(unsigned repeat=0;repeat<80;++repeat){
+  currentPid=GamePid;++k.serial;++k.frame;k.tick=++fixture::clock;
+  transient[1+repeat%2].bytes.fill(uint8_t(32+repeat));
+  CHECK(source.import(k,{},transient.data(),transient.size()));control.observe(k);CHECK(display.publish(source));
+  currentPid=HostPid;auto updated=client->acquireDisplay(7,Resources);CHECK(updated&&updated->pages.size()==2);
+  CHECK(sameData(originalBase,channel()->displaySlots[channel()->displayActive].baseData));
+ }
+ for(unsigned repeat=0;repeat<33;++repeat){
   currentPid=GamePid;++k.serial;++k.frame;k.tick=++fixture::clock;
   CHECK(source.import(k,{},changed.data(),changed.size()));control.observe(k);CHECK(display.publish(source));
   currentPid=HostPid;auto updated=client->acquireDisplay(7,Resources);CHECK(updated&&updated->pageCount()==3);
   CHECK(updated->read(changed[2].address,&value,1)&&value==9);
   CHECK(!updated->read(initial[2].address,&value,1));
-  CHECK(updated->pages.size()==(repeat==2?0:2));
+  CHECK(updated->pages.size()==(repeat==32?0:2));
  }
  CHECK(!sameData(originalBase,channel()->displaySlots[channel()->displayActive].baseData));
  CHECK(restored->read(initial[2].address,&value,1)&&value==3);

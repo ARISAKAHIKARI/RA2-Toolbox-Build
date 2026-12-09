@@ -374,7 +374,9 @@ int main(int argc,char**argv){
  gameassets::buildingPose(factory,factoryType,fp);assert(fp.doorFrame==4&&gameassets::renderActor(factoryArt,fp,image));assert(image.indices[0]==52&&image.depthBias==20&&image.attachments.size()==3);
  beyond=fp;beyond.frame=20;assert(gameassets::renderActor(factoryArt,beyond,image)&&image.indices[0]==68&&image.attachments[0].indices[0]==40);assert(gameassets::renderActor(factoryArt,fp,image));
  assert(image.attachments[0].indices[0]==20&&image.attachments[1].indices[0]==116&&image.attachments[2].indices[0]==184);assert(image.attachments[1].flat&&image.attachments[1].writeDepth&&image.attachments[1].depthBias==0);assert(image.attachments[2].flat&&!image.attachments[2].writeDepth&&image.attachments[2].depthBias==5);
- external::camera::Surface composite;assert(composite.reset(24,12));composite.blit(image,3,3,1,1,30,{},2);
+ // This compositing test asserts exact source RGB and depth ordering, not
+ // native packed-palette output (verified independently above).
+ external::camera::Surface composite;composite.precision(external::colorprecision::Mode::SmoothRGB);assert(composite.reset(24,12));composite.blit(image,3,3,1,1,30,{},2);
  for(const auto&part:image.attachments)assert(composite.color[3*24+3+part.x]==part.pixels[0]);assert(composite.color[3*24+3]==image.pixels[0]);
  auto doorPixel=image.attachments[2].pixels[0];word(memory,0xA8ED84,105);gameassets::buildingPose(factory,factoryType,fp);assert(fp.doorFrame==6&&gameassets::renderActor(factoryArt,fp,image)&&image.attachments[2].pixels[0]!=doorPixel); // body stays frame zero while the real door moves
  word(memory,factory+0xE4,links);word(memory,factory+0xE8,1);word(memory,links,unit);word(memory,unit,0x7F5C70);word(memory,unit+0x6C4,unitType);memory[unitType+0xD94]=1;
