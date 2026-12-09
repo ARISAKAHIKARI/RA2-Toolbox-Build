@@ -19,6 +19,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 source/assist/tests/world_frame_reuse.py --out /tmp/world-reuse
+          python3 source/assist/tests/world_frame_core_test.py
+          python3 source/assist/tests/display_capture_runtime_wiring.py
+          python3 source/assist/tests/game_assets_host_test.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
