@@ -404,6 +404,10 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     const uint64_t periodUs=uint64_t(period)*1000;
     const uint64_t spareUs=periodUs>sceneUs+2000?periodUs-sceneUs-2000:0;
     const uint32_t artRevision=artBank.revision();
+    // Recovery must run before the empty-queue gate, even while the next
+    // inventory audit is cooling down. It only admits observed roots.
+    if(current()&&(profile&(Visual|Resources))&&artRevision&&writer.observes(sampledWorld))
+     artPending.recoverObserved(now);
     const bool pendingArt=artPending.pending();
     const bool auditDue=artRevision&&artBank.validationDue(now);
     if(current()&&(profile&(Visual|Resources))&&artRevision&&writer.observes(sampledWorld)&&
