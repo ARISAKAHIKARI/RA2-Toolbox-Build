@@ -138,11 +138,26 @@ int main(int argc,char**argv){
  for(auto entry:std::vector<std::array<uint32_t,3>>{{cutOre,0,0xff585858},{liveOre,loadedOre,0xff585858},{cutDecor,0,0xff808080},{liveDecor,loadedOre,0xff808080}}){
   assert(gameassets::overlay(entry[0],entry[1],0,image));
   assert(image.width==4&&image.height==3&&image.pixels.size()==12);
-  external::camera::Surface dark,bright;assert(dark.reset(4,3,0xff000000)&&bright.reset(4,3,0xffffffff));
+  // The decoded source RGB is exact. SmoothRGB preserves it at neutral light;
+  // NativeSteps deliberately applies the game's stepped palette/packed colour.
+  external::camera::Surface dark,bright,nativeDark,nativeBright;
+  dark.precision(external::colorprecision::Mode::SmoothRGB);bright.precision(external::colorprecision::Mode::SmoothRGB);
+  assert(dark.reset(4,3,0xff000000)&&bright.reset(4,3,0xffffffff));
+  assert(nativeDark.reset(4,3,0xff000000)&&nativeBright.reset(4,3,0xffffffff));
   dark.blit(image,2,1,1,1,0,{});bright.blit(image,2,1,1,1,0,{});
+  nativeDark.blit(image,2,1,1,1,0,{});nativeBright.blit(image,2,1,1,1,0,{});
+  const auto nativePalette=external::lighting::palette(external::lighting::State{},image.objectPalette);
   for(size_t n=0;n<image.pixels.size();++n){
-   if(orePixels[n]){assert(image.pixels[n]==entry[2]&&image.indices[n]==3);assert(dark.color[n]==entry[2]&&bright.color[n]==entry[2]);}
-   else{assert(image.pixels[n]==0&&image.indices[n]==0);assert(dark.color[n]==0xff000000&&bright.color[n]==0xffffffff);}
+   if(orePixels[n]){
+    assert(image.pixels[n]==entry[2]&&image.indices[n]==3);
+    assert(dark.color[n]==entry[2]&&bright.color[n]==entry[2]);
+    const uint32_t expected=image.nativeDepth.enabled?nativePalette.apply(entry[2],3):entry[2];
+    assert(nativeDark.color[n]==expected&&nativeBright.color[n]==expected);
+   }else{
+    assert(image.pixels[n]==0&&image.indices[n]==0);
+    assert(dark.color[n]==0xff000000&&bright.color[n]==0xffffffff);
+    assert(nativeDark.color[n]==0xff000000&&nativeBright.color[n]==0xffffffff);
+   }
   }
  }
  // Deliberately translucent formation previews still use the decoder default.
