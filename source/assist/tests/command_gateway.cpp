@@ -38,4 +38,18 @@ int main(){
  auto multi=[](uint32_t id){return id==222?MissionState{true,2,2,0}:MissionState{true,2,2,0};};
  assert(ring.poll(12,107,521,multi,1)==0);
  assert(ring.poll(12,108,522,multi,1)==1);
+ // A receipt carries its submitted pointer/manual token, not a later
+ // identity resolved from a global roster. Unknown cannot acknowledge it.
+ MissionObserver<4> local;
+ local.record(12,123,456,7,110,600,{true,5,5,0},assist::taskarbiter::Owner::AutoLoad,0x123000,19);
+ bool visited=false;
+ auto probe=[&](const MissionTicket&t){
+  assert(t.receipt.unit==123&&t.object==0x123000&&t.manualVersion==19);
+  visited=true;return MissionState{};
+ };
+ assert(local.pollWithIdentityReceipts(12,111,601,probe,[](const Receipt&){})==0&&visited&&local.pending());
+ assert(local.pollWithIdentityReceipts(12,112,602,[](const MissionTicket&t){
+  assert(t.object==0x123000);return MissionState{true,7,7,0};
+ },[](const Receipt&r){assert(confirmed(r));})==1&&!local.pending());
+
 }
