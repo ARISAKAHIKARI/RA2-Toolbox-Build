@@ -1502,7 +1502,32 @@ void canonicalDisplayTransport(){
 #endif
 
 #ifndef WORLD_FRAME_FIXTURE_ONLY
+static void observedArtworkRecovery(){
+ using namespace worldframe::artwork;
+ struct Bank {
+  unsigned captures=0;
+  bool capture(const std::function<bool(uint32_t,void*,size_t)>&read,uint32_t p,size_t n){
+   uint8_t data[4]{};++captures;return n==sizeof data&&read(p,data,n);
+  }
+ } bank;
+ Pending pending;worldframe::Key key{};key.pid=1;key.match=1;
+ const Root ready{Raw,0x10000,4},active{Raw,0x20000,4},stale{Raw,0x30000,4};
+ bool loaded=false;uint32_t now=100;
+ const auto read=[&](uint32_t p,void*out,size_t n){if(p!=ready.address&&!loaded)return false;std::memset(out,0,n);return true;};
+ const auto run=[&]{pending.workUntil(read,bank,[&]{return now;},[](const Report&){},[]{return true;});};
+ pending.collect(key,{ready,active,stale});
+ run();now=600;run();now=1600;run();
+ CHECK(pending.pending()==0&&pending.failedByKind()[Raw]==2&&pending.readyByKind()[Raw]==1);
+ pending.collect(key,{ready,active});loaded=true;
+ now=6599;pending.recoverObserved(now);CHECK(pending.pending()==0);
+ now=11600;pending.recoverObserved(now);CHECK(pending.pending()==1);
+ const unsigned before=bank.captures;run();
+ CHECK(bank.captures==before+1&&pending.pending()==0&&pending.failedByKind()[Raw]==1&&pending.readyByKind()[Raw]==2);
+ ++key.match;pending.collect(key,{ready});CHECK(pending.failedByKind()[Raw]==0&&pending.pending()==1);
+ std::puts("PASS artwork recovery: empty queue, cooldown, active root only, world retirement");
+}
 int main(){
+ observedArtworkRecovery();
  // Repeated successful renewals must not create another lease, hide a
  // newly admitted dependency, or survive a clear/prune of its backing entry.
  {
