@@ -180,16 +180,16 @@ world_change=worker.split("if(!sampledWorld.sameWorld(boundary)){",1)[1].split("
 assert "artBank.close();artPending.reset();" in world_change
 assert "if(!artBank.rotate())artBank.close();" in worker
 assert "if(artBank.revision())artPending.collect(" in worker
-assert "artBank.revision()&&writer.observes(sampledWorld)" in worker
+assert "artRevision&&writer.observes(sampledWorld)" in worker
 # Resource work is after dynamic publication and shares the remaining
 # interval. Verification resumes at its prior cursor and has no byte quota.
 artwork=(shared/"world_frame_artwork_win.h").read_text(encoding="utf-8")
 pending=(shared/"world_frame_artwork_capture.h").read_text(encoding="utf-8")
 assert worker.index("health.finish(reason,finishedAt)") < worker.index("artPending.workUntil(")
 assert worker.index("artPending.workUntil(") < worker.index("artBank.validateScheduled(")
-assert "const uint32_t spare=period>sceneWork+2?period-sceneWork-2:0;" in worker
-assert "const uint32_t budget=std::max(spare,artPending.pending()?1u:0u);" in worker
-assert "validationAt_" not in artwork and "while(more()&&validationIndex_<seen_)" in artwork
+assert "const uint64_t spareUs=periodUs>sceneUs+2000?periodUs-sceneUs-2000:0;" in worker
+assert "const uint64_t budgetUs=std::max(spareUs,pendingArt?uint64_t(1000):uint64_t(0));" in worker
+assert "validationAt_" not in artwork and "while(more()&&validationIndex_<seen_)" in artwork and "bool validationDue(uint32_t now)const" in artwork
 assert "std::min<size_t>(16,pending())" not in pending
 assert "const auto max=pending();" in pending
 assert "frame->capture(live,address,out,size)" in worker
