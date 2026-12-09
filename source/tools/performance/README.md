@@ -11,7 +11,11 @@
 
 打开 ETL，在 WPA 按 capture.json 的 PID 和进程启动时间过滤。先看 Memory > Page Faults / Hard Faults（具体表名随 WPA 版本变化），按 Process、Thread ID、Fault Type、Stack 聚合；再看 CPU Usage (Sampled) 和 CPU Usage (Precise)。Runtime 位于游戏进程内，不是第三个进程；通过 GameRuntime.dll 模块栈、Runtime Scene/Tactical/Viewport/Command Capture 线程名及 Runtime.log 的 game-thread-cpu tid 区分。游戏原生函数与 Runtime 归属以调用栈证据为准。保留对应版本的 EXE/DLL 和符号；没有匹配符号时只能可靠到模块及地址偏移，不能虚构函数名。
 
-记录 capture.json、status.txt、ETL 及相同时间段的 Runtime.log、DisplayDependencies.log。ETW 是系统范围记录，可能包含其他程序和路径，分享前自行审阅。录制器不自动上传，不取消其他会话；正常退出或异常处理仅清理本次唯一实例。强制结束 PowerShell 后，可用 capture.json 中的 instance 执行 `wpr -cancel -instancename <instance>`。
+录制器还会生成 `process-counters.json`，仅在录制启动前及结束后读取 Host 和 Game+Runtime 的 CPU 时间（用户态/内核态）、工作集、私有内存、虚拟内存、句柄数及各存活线程的 CPU 时间。通过 PID/TID + 创建时间匹配前后记录，不能把中途退出或新建线程当作零消耗；threadErrors 或 valid=false 表示观测不完整。边界差值包含录制启动和停止成本，不代表 ETL 内精确的 CPU 时间，也不能用两个边界推断峰值内存。游戏原生线程与 Runtime 线程仍须结合 ETL 和线程名归因。
+
+`capture.json` 记录请求时长、实际录制时间窗（WPR 启动成功返回至请求停止前的外部观测）、状态/停止/清理退出码及失败原因；只有 WPR 停止成功且 ETL 非空才会标记 completed=true，这不代表没有事件丢失。检查 status.txt 和 WPA 的丢失事件及时间范围。
+
+记录 capture.json、process-counters.json、status.txt、ETL 及相同时间段的 Runtime.log、DisplayDependencies.log。ETW 是系统范围记录，可能包含其他程序和路径，分享前自行审阅。录制器不自动上传，不取消其他会话；正常退出或异常处理仅清理本次唯一实例。强制结束 PowerShell 后，可用 capture.json 中的 instance 执行 `wpr -cancel -instancename <instance>`。
 
 官方参考：
 - https://learn.microsoft.com/en-us/windows-hardware/test/wpt/wprcontrolprofiles-schema
