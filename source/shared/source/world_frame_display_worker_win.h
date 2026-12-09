@@ -8,6 +8,7 @@
 #include "../../external_reader/source/child_overlay_sample.h"
 #include "../../external_reader/source/feedback_orders.h"
 #include <atomic>
+#include <chrono>
 #include <memory>
 
 namespace worldframe {
@@ -27,6 +28,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
  }
  struct Cadence {
   unsigned step=0;
+  DWORD period(){constexpr DWORD periods[]={16,17,17};return periods[step++%3];}
   DWORD next(DWORD started){
    constexpr DWORD periods[]={16,17,17};
    const DWORD period=periods[step++%3],elapsed=GetTickCount()-started;
@@ -237,6 +239,10 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   Cadence cadence;
   DWORD wait=100;
   while(poll(wait)){
+   using Clock=std::chrono::steady_clock;
+   const auto iterationAt=Clock::now();
+   const auto elapsedUs=[](Clock::time_point at){return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-at).count());};
+   const auto elapsedMs=[&](Clock::time_point at){return uint32_t(elapsedUs(at)/1000);};
    const uint32_t owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire),now=GetTickCount();
    if(owner!=lastOwner||epoch!=lastEpoch){
     writer.disconnect();artBank.close();artPending.reset();published=false;
@@ -385,8 +391,9 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    }
    // Compute the existing Scene throttle from dynamic work, before artwork.
    // Use the remaining interval for resources, not a separate low byte quota.
-   const uint32_t sceneWork=uint32_t(GetTickCount()-now);
-   uint32_t period=sceneWork+cadence.next(now);
+   const uint64_t sceneUs=elapsedUs(iterationAt);
+   const uint32_t sceneWork=uint32_t((sceneUs+999)/1000);
+   uint32_t period=cadence.period();
    if constexpr(!TacticalOnly){
     if(health.readBytes){
      const uint32_t bytesPeriod=uint32_t((uint64_t(health.readBytes)*1000+402653183)/402653184);
@@ -395,15 +402,17 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     if(current()&&(profile&(Visual|Resources))&&artBank.revision()&&writer.observes(sampledWorld)){
      // Keep a small sleep margin. Allow a minimal progress slice if Scene
      // consumes the full interval, so first-load jobs cannot starve forever.
-     const uint32_t spare=period>sceneWork+2?period-sceneWork-2:0;
-     const uint32_t budget=std::max(spare,artPending.pending()?1u:0u);
-     const uint32_t artAt=GetTickCount();
-     health.artBudgetMs=budget;
-     const auto more=[&]{return uint32_t(GetTickCount()-artAt)<budget&&current()&&writer.observes(sampledWorld);};
+     const uint64_t periodUs=uint64_t(period)*1000;
+     const uint64_t spareUs=periodUs>sceneUs+2000?periodUs-sceneUs-2000:0;
+     const uint64_t budgetUs=std::max(spareUs,artPending.pending()?uint64_t(1000):uint64_t(0));
+     const auto artAt=Clock::now();
+     health.artBudgetMs=uint32_t((budgetUs+999)/1000);
+     const auto more=[&]{return elapsedUs(artAt)<budgetUs&&current()&&writer.observes(sampledWorld);};
      artPending.workUntil(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);},more);
-     const uint32_t verifyAt=GetTickCount();
-     health.artLoadMs=verifyAt-artAt;
-     if(!artBank.validateScheduled(readLocal,more,verifyAt)){
+     const auto verifyAt=Clock::now();
+     const uint32_t verifyTick=GetTickCount();
+     health.artLoadMs=elapsedMs(verifyAt);
+     if(!artBank.validateScheduled(readLocal,more,verifyTick)){
       // Repair or withdraw an independently owned resource before
       // falling back to whole-generation retirement for structural changes.
       if(!artBank.repairLeaf(readLocal)){
@@ -418,18 +427,19 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
        }
       }
      }
-     health.artVerifyMs=GetTickCount()-verifyAt;
+     health.artVerifyMs=elapsedMs(verifyAt);
      artBank.progress(artPending);
-     const uint32_t artMs=GetTickCount()-artAt;
-     ++health.artPasses;health.artOverruns+=artMs>budget;
+     const uint64_t artUs=elapsedUs(artAt);
+     const uint32_t artMs=uint32_t((artUs+999)/1000);
+     ++health.artPasses;health.artOverruns+=artUs>budgetUs;
      health.artMaxMs=std::max(health.artMaxMs,artMs);
      health.artLoadTotalMs+=health.artLoadMs;health.artVerifyTotalMs+=health.artVerifyMs;
     }else health.artBudgetMs=health.artLoadMs=health.artVerifyMs=0;
     health.sceneWorkMs=sceneWork;health.scenePeriodMs=period;
     writer.reportDisplayHealth(health);
    }
-   const uint32_t elapsed=uint32_t(GetTickCount()-now);
-   wait=period>elapsed?period-elapsed:1;
+   const uint64_t usedUs=elapsedUs(iterationAt),periodUs=uint64_t(period)*1000;
+   wait=periodUs>usedUs?DWORD(std::max<uint64_t>(1,(periodUs-usedUs+999)/1000)):1;
   }
  }
  void reap(){
