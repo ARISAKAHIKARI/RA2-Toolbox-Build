@@ -293,7 +293,7 @@ int main(int argc,char**argv){
  assert(broadSloped.attachments[0].pixels!=broadFlat.attachments[0].pixels&&"Cell ramp changes the shadow footprint independently of the hull draw matrix");
  gameassets::context.presentationGPU(true);assert(gameassets::renderActor(v,liveSlope,gpuVoxel)&&gpuVoxel.attachments.size()==1&&gpuVoxel.attachments[0].gpuRaster&&gpuVoxel.attachments[0].shadow);
  external::camera::Surface cpuFallback,expectedFallback;assert(cpuFallback.reset(128,128)&&expectedFallback.reset(128,128));cpuFallback.blit(gpuVoxel,64,64,1,1,100,{});expectedFallback.blit(cpuShadowed,64,64,1,1,100,{});
- assert(cpuFallback.color==expectedFallback.color&&cpuFallback.depth==expectedFallback.depth&&v.model.faces.data()==geometryData&&fileReads==slopeFileReads);
+ assert(cpuFallback.color==expectedFallback.color&&cpuFallback.depth==expectedFallback.depth&&cpuFallback.nativeZ==expectedFallback.nativeZ&&v.model.faces.data()==geometryData&&fileReads==slopeFileReads);
  gameassets::context.presentationGPU(false);v.shadow=false;
  std::cout<<"PASS production GPU VXL/flattened shadow deferral, current posture/color packet, bounded cache accounting and identical same-frame CPU fallback\n";
  std::cout<<"PASS production native Drive posture -> retained VXL model -> changed slope pixels without geometry decode or disk IO\n";
@@ -622,14 +622,23 @@ int main(int argc,char**argv){
   for(auto depth:image.depth)assert(std::isnan(depth));
   for(auto index:image.indices)assert(!index||index==expected);
   assert(std::any_of(image.pixels.begin(),image.pixels.end(),[](auto color){return color!=0;}));
-  external::camera::Surface blocked;blocked.reset(64,64,0xff888888);std::fill(blocked.depth.begin(),blocked.depth.end(),1e20f);blocked.blit(image,32,32,1,1,0,{});
+  external::camera::Surface blocked;assert(blocked.reset(64,64,0xff888888));std::fill(blocked.depth.begin(),blocked.depth.end(),1e20f);std::fill(blocked.nativeZ.begin(),blocked.nativeZ.end(),uint16_t(1));blocked.blit(image,32,32,1,1,0,{});
   assert(std::any_of(blocked.color.begin(),blocked.color.end(),[](auto color){return color!=0xff888888;})&&"non-flat VXL projectile does not read scene Z");
-  for(auto depth:blocked.depth)assert(depth==1e20f);
+  for(auto depth:blocked.depth)assert(depth==1e20f);for(auto z:blocked.nativeZ)assert(z==1);
  }
  memory[shotType+0x2F7]=1;assert(external::projectiles::capture(gameassets::context.read,shot,projectile)&&projectile.layer==1);
  assert(gameassets::captureProjectile(shot,shotType,9001,art)&&gameassets::renderActor(art,projectile.pose,image)&&image.flat&&image.depth.empty()&&!image.writeDepth);
- external::camera::Surface flatBlocked;flatBlocked.reset(64,64,0xff888888);std::fill(flatBlocked.depth.begin(),flatBlocked.depth.end(),1e20f);flatBlocked.blit(image,32,32,1,1,0,{});
+ // Native Z is authoritative: the float plane is deliberately permissive.
+ assert(image.nativeDepth.enabled&&!image.skipZ);
+ external::camera::Surface flatBlocked;assert(flatBlocked.reset(64,64,0xff888888));std::fill(flatBlocked.nativeZ.begin(),flatBlocked.nativeZ.end(),uint16_t(1));
+ const auto blockedDepth=flatBlocked.depth;flatBlocked.blit(image,32,32,1,1,0,{});
  for(auto color:flatBlocked.color)assert(color==0xff888888&&"Flat VXL projectile retains the native read-only scene Z test");
+ for(auto z:flatBlocked.nativeZ)assert(z==1);assert(flatBlocked.depth==blockedDepth);
+ // Conversely, restrictive legacy float Z must not hide an unobstructed native projectile.
+ external::camera::Surface flatOpen;assert(flatOpen.reset(64,64,0xff888888));std::fill(flatOpen.depth.begin(),flatOpen.depth.end(),1e20f);
+ const auto openZ=flatOpen.nativeZ;flatOpen.blit(image,32,32,1,1,0,{});
+ assert(std::any_of(flatOpen.color.begin(),flatOpen.color.end(),[](auto color){return color!=0xff888888;}));
+ assert(flatOpen.nativeZ==openZ);for(auto depth:flatOpen.depth)assert(depth==1e20f);
  memory[shotType+0x2F7]=0;assert(external::projectiles::capture(gameassets::context.read,shot,projectile)&&projectile.layer==3);
  // Ordinary VXL/SHP ColorScheme raw RGB changes retain model geometry.
  gameassets::ActorArt ordinary;ordinary.kind=2;ordinary.type=shotType;ordinary.owner=house;ordinary.voxel=true;ordinary.model=v.model;
