@@ -36,9 +36,14 @@ static loading::PassengerMobility loadingPassengerMobility(uint32_t p,int k){
 static uint32_t incomingVehicle(uint32_t p,const NativeRosterView& view=NativeRosterView(),int ordinal=-1){
  if(const auto* actor=nativeRosterBasic(view,ordinal,BasicCarrier|BasicMissions)){
   if(actor->carrier||(actor->mission!=7&&actor->queued!=7))return 0;
-  if(actor->queued==7){actor=nativeRosterBasic(view,ordinal,BasicQueuedTarget);if(actor->queuedTarget>=0x10000)return actor->queuedTarget;}
+  if(actor->queued==7){
+   actor=nativeRosterBasic(view,ordinal,BasicQueuedTarget);
+   if(actor&&actor->queuedTarget>=0x10000)return actor->queuedTarget;
+  }
   actor=nativeRosterBasic(view,ordinal,BasicDestination|BasicTarget);
-  return loading::enterDestination(actor->mission,actor->queued,0,actor->destination,actor->target);
+  if(actor)return loading::enterDestination(actor->mission,actor->queued,0,actor->destination,actor->target);
+  // A retired observation cannot provide additional cached fields. Fall
+  // through to the existing live observation instead of dereferencing null.
  }
  if(get<uint32_t>(p+0x11C))return 0;
  const int mission=get<int>(p+0xAC),queued=get<int>(p+0xB4);
@@ -299,7 +304,10 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
     if(actor?actor->owner!=house:!own(other,house))continue;
     const uint32_t target=incomingVehicle(other,directory,n);if(!target)continue;
     const int j=byPointer.find(target);if(j<0||room[j]<=0)continue;
-    if(actor&&!nativeRosterBasic(directory,n,BasicHealth|BasicMap|BasicLife)->live())continue;
+    if(actor){const auto*life=nativeRosterBasic(directory,n,BasicHealth|BasicMap|BasicLife);
+     if(!life)return false; // Unknown incoming seats must defer allocation.
+     if(!life->live())continue;
+    }
     const int size=passengerSlots(other);
     room[j]-=size?size:1024;pickupBusy[j]=true;
    }
