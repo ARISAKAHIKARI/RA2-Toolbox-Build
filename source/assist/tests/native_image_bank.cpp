@@ -20,16 +20,26 @@ int main(){
  limited.put(k1,tiny);auto unit=limited.stats().resident;Bank pair(unit*2);
  pair.put(k1,tiny);pair.put(k2,tiny);assert(pair.get(k1)==tiny);pair.put(k1,tiny);pair.put(k3,tiny);
  assert(!pair.get(k2)&&pair.get(k1)==tiny&&pair.get(k3)==tiny&&pair.stats().entries==2);
+ assert(pair.stats().insertions==3&&pair.stats().evictions==1&&pair.stats().evictedBytes==unit);
  // Pressure trims are bounded; active immutable references survive.
  Bank pressure(unit*4);pressure.put(k1,tiny);pressure.put(k2,tiny);pressure.put(k3,tiny);
  assert(pressure.get(k1)==tiny);
  assert(pressure.setBudget(unit,1)==unit&&pressure.stats().entries==2);
  assert(!pressure.get(k2)&&pressure.get(k1)==tiny);
  assert(pressure.setBudget(unit,1)==unit&&pressure.stats().entries==1);
+ assert(pressure.stats().trimmed==2&&pressure.stats().trimmedBytes==2*unit&&pressure.stats().evictions==0);
  pressure.setBudget(unit*4);pressure.put(k3,tiny);assert(pressure.get(k3)==tiny);
  using namespace external::rendermemory;
  assert(imagePressure(false,true,4096*MiB,true,500*MiB));
  assert(imagePressure(true,true,4096*MiB,true,1500*MiB));
  assert(!imagePressure(true,true,4096*MiB,true,3000*MiB));
+ assert(imageBudget(SharedImages,true,true,32768*MiB,true,32768*MiB,64*MiB)==PressuredImages);
+ assert(imageBudget(SharedImages,false,true,32768*MiB,true,32768*MiB,0)==SharedImages);
+ const auto grown=imageBudget(SharedImages,false,true,32768*MiB,true,32768*MiB,64*MiB);
+ assert(grown==(Wide?SharedImages+ImageGrowthStep:SharedImages));
+ assert(imageBudget(grown,false,true,32768*MiB,true,32768*MiB,0)==grown);
+ assert(imageBudget(grown,false,true,2048*MiB,true,32768*MiB,64*MiB)==SharedImages);
+ assert(imageBudget(ExpandedImages,false,true,32768*MiB,true,32768*MiB,64*MiB)==ExpandedImages);
+ assert(imageBudget(grown,false,true,32768*MiB,false,0,64*MiB)==SharedImages);
  std::cout<<"PASS native pre-scale image identity, 10000 concurrent shared reads, world/profile/palette isolation, bounded eviction and live ownership\n";
 }

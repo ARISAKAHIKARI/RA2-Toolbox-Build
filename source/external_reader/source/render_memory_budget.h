@@ -21,6 +21,19 @@ inline bool imagePressure(bool prior,bool ramKnown,uint64_t ramFree,bool commitK
  return false;
 }
 constexpr size_t PressuredImages=Wide?256*1024*1024:32*1024*1024;
+constexpr size_t ImageGrowthStep=256*MiB;
+constexpr size_t ExpandedImages=Wide?3ull*1024*1024*1024:SharedImages;
+// Increase the limit only when measured eviction churn and available physical
+// AND committed memory warrant it. Do not allocate to the limit proactively.
+inline size_t imageBudget(size_t prior,bool pressure,bool ramKnown,uint64_t ramFree,bool commitKnown,uint64_t commitFree,uint64_t evictedBytes){
+ if(pressure)return PressuredImages;
+ if(!Wide||!ramKnown||!commitKnown||ramFree<4096*MiB||commitFree<4096*MiB)return SharedImages;
+ size_t budget=prior<SharedImages?SharedImages:prior>ExpandedImages?ExpandedImages:prior;
+ if(evictedBytes>=32*MiB&&ramFree>=8192*MiB&&commitFree>=8192*MiB&&budget<ExpandedImages){
+  budget+=ImageGrowthStep;if(budget>ExpandedImages)budget=ExpandedImages;
+ }
+ return budget;
+}
 constexpr size_t PressuredFormationImages=Wide?8*1024*1024:4*1024*1024;
 constexpr size_t Geometry=Wide?512*1024*1024:128*1024*1024;
 constexpr size_t PosePixels=Wide?128*1024*1024:8*1024*1024;

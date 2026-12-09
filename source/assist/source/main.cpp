@@ -798,7 +798,10 @@ static void logSamplingHealth(DWORD now){
   const bool stressed=external::rendermemory::imagePressure(pressure.load(std::memory_order_relaxed),memoryOK,mem.ullAvailPhys,systemOK,commitFree);
   pressure.store(stressed,std::memory_order_relaxed);
   auto&imageBank=external::nativeimages::bank();
-  const size_t imageTrimmed=imageBank.setBudget(stressed?external::rendermemory::PressuredImages:external::rendermemory::SharedImages);
+  const auto before=imageBank.stats();static uint64_t lastEvictedBytes=0;
+  const auto churn=before.evictedBytes-lastEvictedBytes;lastEvictedBytes=before.evictedBytes;
+  const auto budget=external::rendermemory::imageBudget(imageBank.limit(),stressed,memoryOK,mem.ullAvailPhys,systemOK,commitFree,churn);
+  const size_t imageTrimmed=imageBank.setBudget(budget);
   const auto imageStats=imageBank.stats();
   DWORD handles=0;const bool handlesOK=GetProcessHandleCount(GetCurrentProcess(),&handles)!=FALSE;
   const auto mb=[](uint64_t bytes){return std::to_wstring(bytes/(1024*1024));};
@@ -817,7 +820,11 @@ static void logSamplingHealth(DWORD now){
    L" imagePressure="+std::to_wstring(stressed)+L" imageBankMiB="+mb(imageStats.resident)+
    L" imageBankLimitMiB="+mb(imageBank.limit())+L" imageTrimmedMiB="+mb(imageTrimmed)+
    L" imageBankEntries="+std::to_wstring(imageStats.entries)+L" imageBankHits="+std::to_wstring(imageStats.hits)+
-   L" imageBankMisses="+std::to_wstring(imageStats.misses));
+   L" imageBankMisses="+std::to_wstring(imageStats.misses)+
+   L" imageBankInsertions="+std::to_wstring(imageStats.insertions)+L" imageBankEvictions="+std::to_wstring(imageStats.evictions)+
+   L" imageBankEvictedBytes="+std::to_wstring(imageStats.evictedBytes)+L" imageBankChurnBytes="+std::to_wstring(churn)+
+   L" imageBankPressureEvictions="+std::to_wstring(imageStats.trimmed)+L" imageBankPressureBytes="+std::to_wstring(imageStats.trimmedBytes)+
+   L" imageBankRejected="+std::to_wstring(imageStats.rejected));
  }
 // Sample the game thread from Host only, on the existing bridge-health cadence.
 // CPU time includes original game + Runtime, not just the instrumented callbacks.
