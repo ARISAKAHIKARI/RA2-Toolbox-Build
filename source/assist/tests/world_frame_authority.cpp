@@ -81,10 +81,12 @@ void run(){
  using Options=external::presentation::Options;
  using Tactical=external::presentation::Tactical;
  prepared->options.features=Options::Enemies|Options::Panel|Options::InspectCargo;
- prepared->state.status=prepared->state.renderStatus=1;prepared->state.cameraX=42;
+ prepared->state.status=prepared->state.renderStatus=1;prepared->state.match=7;prepared->state.frame=10;prepared->state.sampledTick=100;prepared->state.cameraX=42;
+ prepared->enemies.match=7;prepared->enemies.frame=10;prepared->enemies.tick=100;
+ prepared->panel.match=7;prepared->panel.frame=10;
  prepared->complete=Tactical::Enemies|Tactical::Panel;
  CHECK(!displayWriter.publish(display,[]{return true;},prepared.get()));
- prepared->complete|=Tactical::Passengers;
+ prepared->finishCargo(true,nullptr);
  prepared->enemies.count=1;prepared->enemies.items[0].id=41;
  prepared->panel.selected=1;prepared->panel.single.id=42;
  prepared->cargo.count=1;prepared->cargo.bubbles[0].groupCount=1;
