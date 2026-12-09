@@ -504,11 +504,13 @@ int main(int argc,char**argv){
  // Both sources already exist at attach time: use the engine table directly.
  liveVpl(7);lighting.identity(pid,5);checkVoxel(7);assert(fileReads==reads);
  // File discovery can be unavailable while native memory remains readable.
- // Its revision is then zero in both matches, so identity must clear VPL
- // independently before a new process/match can inherit an old snapshot.
- imagePathAvailable=false;lighting.identity(pid,6);assert(lighting.files.revision()==0);checkVoxel(7);
+ // Revision includes process/match identity even without a verified directory.
+ // Assert unavailability directly and ensure no VPL survives a match switch.
+ imagePathAvailable=false;lighting.identity(pid,6);
+ assert(lighting.files.pending()&&!lighting.files.directoryPin());checkVoxel(7);
  word(memory,0xB2FB58,0);lighting.identity(pid,7);
- assert(!lighting.voxelLight.ready()&&"match identity must clear VPL even when file discovery has revision zero");
+ assert(lighting.files.pending()&&!lighting.files.directoryPin());
+ assert(!lighting.voxelLight.ready()&&"match identity must clear VPL with unavailable file discovery");
  liveVpl(3);clockValue+=1001;lighting.update();checkVoxel(3);
  word(memory,0xB2FB58,0);lighting.identity(pid+1,7);assert(!lighting.voxelLight.ready());imagePathAvailable=true;
  // Presentation capture is fresh on every pass, with no 1000ms delay;
