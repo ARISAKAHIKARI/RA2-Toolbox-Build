@@ -411,7 +411,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      artPending.workUntil(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);},more);
      const auto verifyAt=Clock::now();
      const uint32_t verifyTick=GetTickCount();
-     health.artLoadMs=elapsedMs(verifyAt);
+     health.artLoadMs=uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(verifyAt-artAt).count());
      if(!artBank.validateScheduled(readLocal,more,verifyTick)){
       // Repair or withdraw an independently owned resource before
       // falling back to whole-generation retirement for structural changes.
