@@ -309,9 +309,13 @@ int main(int argc,char**argv){
   shpVehicle.shape=archived?turretShape:std::vector<uint8_t>{};half(memory,shpActor+0x3A0,0);half(memory,shpActor+0x3A4,0);
   auto pose=external::visual::pose(game,shpActor,shpType,2,10);assert(pose.frame==0&&pose.turretFrame==12);external::voxel::Image first;
   assert(gameassets::renderActor(shpVehicle,pose,first)&&first.attachments.empty()&&!first.incomplete&&first.indices==std::vector<uint8_t>({5,8}));
-  external::camera::Surface surface;assert(surface.reset(64,64));surface.blit(first,20,20,1,1,100,{});size_t leftPixel=size_t(20+first.y)*64+20+first.x;assert(surface.color[leftPixel]==0xff00aa00&&surface.color[leftPixel+1]==0xffcc0000);
+  // Verify raw composition independently of the native palette's quantized output.
+  assert(first.pixels==std::vector<uint32_t>({0xff00aa00,0xffcc0000}));
+  external::camera::Surface surface;assert(surface.reset(64,64));surface.blit(first,20,20,1,1,100,{});size_t leftPixel=size_t(20+first.y)*64+20+first.x;
+  const auto palette=external::lighting::palette({},first.objectPalette);
+  assert(first.nativeDepth.enabled&&surface.color[leftPixel]==palette.apply(0xff00aa00,5)&&surface.color[leftPixel+1]==palette.apply(0xffcc0000,8));
   half(memory,shpActor+0x3A0,16*2048);half(memory,shpActor+0x3A4,16*2048);pose=external::visual::pose(game,shpActor,shpType,2,10);assert(pose.frame==0&&pose.turretFrame==28);
-  assert(gameassets::renderActor(shpVehicle,pose,image)&&image.indices==std::vector<uint8_t>({9,6}));assert(surface.reset(64,64));surface.blit(image,20,20,1,1,100,{});assert(surface.color[leftPixel]==0xffdddd00&&surface.color[leftPixel+1]==0xff0000bb);
+  assert(gameassets::renderActor(shpVehicle,pose,image)&&image.indices==std::vector<uint8_t>({9,6}));assert(image.pixels==std::vector<uint32_t>({0xffdddd00,0xff0000bb}));assert(surface.reset(64,64));surface.blit(image,20,20,1,1,100,{});assert(image.nativeDepth.enabled&&surface.color[leftPixel]==palette.apply(0xffdddd00,9)&&surface.color[leftPixel+1]==palette.apply(0xff0000bb,6));
   pose.turretFrame=1000;assert(gameassets::renderActor(shpVehicle,pose,image)&&image.incomplete&&gameassets::failure.find("vehicle-turret/decode:")==0);
  }
  std::cout<<"PASS SHP vehicle independent turret frame: archive/live same-shape palette and origin, transparent cutouts, unchanged hull and missing-turret retry\n";

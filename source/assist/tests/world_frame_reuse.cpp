@@ -472,6 +472,25 @@ void artworkMetadataDomains(){
  currentPid=HostPid;CHECK(next.pin(k));CHECK(!next.readPinned(k,csf,&value,1));CHECK(next.readPinned(k,other,&value,1)&&value==99);CHECK(old.readPinned(k,mix+4,&value,1)&&value==0);
  std::puts("{\"case\":\"mix_and_csf_domains_withdraw_independently\",\"passed\":true}");
 }
+void fixedRawLocalRepair(){
+ using namespace worldframe;using namespace worldframe::artwork;
+ currentPid=GamePid;auto k=key(100);k.generationLow=897;k.connectionLow=10;
+ constexpr uint32_t raw=0x54000000,other=0x55000000;
+ std::array<uint8_t,36> payload{};bool readable=true;
+ auto read=[&](uint32_t at,void*out,size_t n){
+  if(at>=raw&&uint64_t(at)+n<=uint64_t(raw)+payload.size()&&readable){std::memcpy(out,payload.data()+at-raw,n);return true;}
+  if(at>=other&&uint64_t(at)+n<=uint64_t(other)+16){std::memset(out,77,n);return true;}return false;
+ };
+ Writer writer;CHECK(writer.bind(k));const Root root{Raw,raw,uint32_t(payload.size())};writer.setCaptureRoot(root);CHECK(metadata(read,writer,root,[](Root){}));writer.setCaptureRoot({KindCount,0,0});CHECK(writer.capture(read,other,16));
+ currentPid=HostPid;Reader old;CHECK(old.pin(k));auto stable=old.extentVersion(k,other,16);auto prior=old.extentVersion(k,raw,36);CHECK(stable&&prior);
+ currentPid=GamePid;payload[4]=99;CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
+ currentPid=HostPid;Reader next;CHECK(next.pin(k));uint8_t value=0;CHECK(next.readPinned(k,raw+4,&value,1)&&value==99);CHECK(old.readPinned(k,raw+4,&value,1)&&value==0);CHECK(next.extentVersion(k,other,16)==stable&&next.extentVersion(k,raw,36)!=prior);
+ currentPid=GamePid;readable=false;CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.repairLeaf(read));Root retry{};CHECK(writer.invalidateStandalone(retry)&&sameRoot(retry,root));
+ currentPid=HostPid;CHECK(next.pin(k));CHECK(!next.readPinned(k,raw,&value,1)&&next.readPinned(k,other,&value,1)&&value==77&&next.extentVersion(k,other,16)==stable);
+ currentPid=GamePid;readable=true;writer.setCaptureRoot(retry);CHECK(metadata(read,writer,retry,[](Root){}));writer.setCaptureRoot({KindCount,0,0});
+ currentPid=HostPid;CHECK(next.pin(k));CHECK(next.readPinned(k,raw+4,&value,1)&&value==99);
+ std::puts("{\"case\":\"fixed_raw_repair_withdraw_retry\",\"passed\":true}");
+}
 void fontBindingsStayDynamic(){
  using namespace worldframe::artwork;
  uint32_t fields[9]={16,2,12,16,4,25,0x51000000,0x52000000,0};std::vector<Root> roots;
@@ -508,6 +527,6 @@ void concurrentReturns(){
  std::puts("{\"case\":\"concurrent_acquire_last_release\",\"publications\":1200,\"passed\":true}");
 }
 }
-int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkReuseHoles();reuse::artworkCompaction();reuse::artworkLocalWithdrawal();reuse::artworkIniDomainRestart();reuse::artworkMixIndexRepair();reuse::artworkResourceVersions();reuse::artworkMetadataDomains();reuse::fontBindingsStayDynamic();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
+int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkReuseHoles();reuse::artworkCompaction();reuse::artworkLocalWithdrawal();reuse::artworkIniDomainRestart();reuse::artworkMixIndexRepair();reuse::artworkResourceVersions();reuse::artworkMetadataDomains();reuse::fixedRawLocalRepair();reuse::fontBindingsStayDynamic();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
  std::printf("{\"case\":\"seqlock_interleavings\",\"passed\":true,\"checks\":%zu}\n",fixture::checks);
 }

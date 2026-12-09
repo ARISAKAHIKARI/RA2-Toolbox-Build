@@ -156,7 +156,10 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  const auto cap=[&](uint32_t p,size_t n){return n&&n<=MaxArt&&range(p,n)&&bank.capture(read,p,n);};
  const auto get=[&](uint32_t p,uint32_t&v){return range(p,4)&&read(p,&v,4);};
  switch(r.kind){
- case Raw:case StringsRaw:return cap(r.address,r.second);
+ // Only producer-declared fixed byte payloads qualify for local replacement.
+ // CSF tables are pointer/index topology and retain domain invalidation.
+ case Raw:return r.second&&r.second<=MaxArt&&range(r.address,r.second)&&captureLeaf(bank,read,r.address,r.second);
+ case StringsRaw:return cap(r.address,r.second);
  case ArchiveName:return captureName(read,bank,r.address,r.second?r.second:1024);
  case WideName:return captureName(read,bank,r.address,r.second?r.second:8192,2,true);
  case Font:{

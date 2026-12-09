@@ -534,6 +534,8 @@ public:
    case WideName:complete=captureName(read,candidate,root.address,root.second?root.second:8192,2,true);break;
    case Tile:complete=captureTile(read,candidate,root.address,root.second);break;
    case Voxel:complete=captureVoxel(read,candidate,root.address,root.second);break;
+   case Raw:
+    complete=root.address==e.address&&root.second==e.bytes&&metadata(read,candidate,root,[](Root){});break;
    case VoxelRaw:case ArchiveNode:complete=metadata(read,candidate,root,[](Root){});break;
    case IniEntries:
     // Value changes are local only if the parent index and every other
@@ -563,8 +565,8 @@ public:
   if(!head_||!directory_||validationIndex_>=seen_)return false;
   const Entry e=head_->entries[validationIndex_];
   const auto owner=leafOwners_.find(e.offset);
-  if(owner==leafOwners_.end()||(owner->second.kind!=Shape&&owner->second.kind!=WideName)||
-     owner->second.address!=e.address||!independent(e))return false;
+  if(owner==leafOwners_.end()||(owner->second.kind!=Shape&&owner->second.kind!=WideName&&owner->second.kind!=Raw)||
+     owner->second.address!=e.address||(owner->second.kind==Raw&&owner->second.second!=e.bytes)||!independent(e))return false;
   // Do not resurrect a superseded interval through the deletion.
   for(uint32_t i=0;i<seen_;++i)if(i!=validationIndex_){
    const auto&other=head_->entries[i];if(other.address<end(e)&&end(other)>e.address)return false;
@@ -637,7 +639,9 @@ public:
  void reportValidationRetirement(){
   if(!head_||validationIndex_>=seen_)return;
   const auto e=head_->entries[validationIndex_];
-  report({{Raw,e.address,e.bytes},Result::ValidationRetired,1,e.address+validationOffset_,e.bytes-validationOffset_});
+  const auto owner=leafOwners_.find(e.offset);
+  const Root source=owner!=leafOwners_.end()?owner->second:Root{e.domain==IniDomain?IniRoot:e.domain==ArchiveDomain?ArchiveNode:e.domain==StringsDomain?Strings:KindCount,e.address,e.bytes};
+  report({source,Result::ValidationRetired,1,e.address+validationOffset_,e.bytes-validationOffset_});
  }
  template<class Read>bool captureImpl(Read read,uint32_t p,size_t n,bool leaf){
   if(!head_||!range(p,n)||n>MaxArt)return false;
