@@ -6,8 +6,9 @@
 ```powershell
 .\source\tools\performance\Record-RA2Performance.ps1 -HostPid 1234 -GamePid 5678 -Mode Faults -Seconds 10
 .\source\tools\performance\Record-RA2Performance.ps1 -HostPid 1234 -GamePid 5678 -Mode CPU -Seconds 20
+.\source\tools\performance\Record-RA2Performance.ps1 -HostPid 1234 -GamePid 5678 -Mode Allocations -Seconds 10
 ```
-两个模式分开录制，尽量选择同样的复现阶段。Faults 使用 AllFaults、HardFaults、DemandZero、Transition、CopyOnWrite、硬缺页栈，以及虚拟分配和映射事件。CPU 使用采样 CPU、CSwitch、ReadyThread、硬缺页及磁盘事件。使用 256 MiB 初始循环缓冲配置，内核可调整实际缓冲数；默认十秒，最长六十秒，记录的是保留下来的时间窗，检查 status.txt 和 WPA 中事件丢失。录制期间有额外开销；不以它测量正常运行的绝对帧率。
+三个模式分开录制，尽量选择同样的复现阶段。Faults 使用 AllFaults、HardFaults、DemandZero、Transition、CopyOnWrite、硬缺页栈，以及虚拟分配和映射事件。CPU 使用采样 CPU、CSwitch、ReadyThread、硬缺页及磁盘事件。Allocations 单独记录 VirtualAllocation、VirtualFree、MapFile、UnMapFile 事件调用栈，不启用高频缺页事件，便于定位虚拟内存分配释放和映射抖动；它不是逐次 C++ 堆分配记录。使用 256 MiB 初始循环缓冲配置，内核可调整实际缓冲数；默认十秒，最长六十秒，记录的是保留下来的时间窗，检查 status.txt 和 WPA 中事件丢失。录制期间有额外开销；不以它测量正常运行的绝对帧率。
 
 打开 ETL，在 WPA 按 capture.json 的 PID 和进程启动时间过滤。先看 Memory > Page Faults / Hard Faults（具体表名随 WPA 版本变化），按 Process、Thread ID、Fault Type、Stack 聚合；再看 CPU Usage (Sampled) 和 CPU Usage (Precise)。Runtime 位于游戏进程内，不是第三个进程；通过 GameRuntime.dll 模块栈、Runtime Scene/Tactical/Viewport/Command Capture 线程名及 Runtime.log 的 game-thread-cpu tid 区分。游戏原生函数与 Runtime 归属以调用栈证据为准。保留对应版本的 EXE/DLL 和符号；没有匹配符号时只能可靠到模块及地址偏移，不能虚构函数名。
 
