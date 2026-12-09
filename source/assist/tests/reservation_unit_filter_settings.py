@@ -24,10 +24,12 @@ assert 'toggle(9796,L"显示已可生产单位（批量预定）",extra.construc
 assert "if(id==9796&&notification==BN_CLICKED)" in handler
 assert "case 817:case 9796:return require(s,{Need::Construction});" in dependencies
 assert "9180,895,817,9796,9096" in dependencies
-assert "construction::showReservationChoice(tab,native,queued,future,busyBuilding,extra.constructionShowNativeUnits)" in host
-assert "if(!source.complete()||(forecastAttempted&&!previewReady)){choices=std::move(previous);return;}" in host
+assert "view.showNativeUnits!=uint32_t(extra.constructionShowNativeUnits!=0)" in host
+assert "view.queueRevision!=queueRevision" in host
 assert "choicesMatch!=commandMatch()||choicesHouse!=house||choicesTab!=activeTab" in host
-assert "if(!nativeReady)return;" in host
+assert "choicesIncomplete=true;" in host and "choicesIncomplete=false;" in host
+assert "const bool nativeReady=displayReady()&&nativeObservation(observed);" in host
+assert "const int nativeTab=nativeReady?observed.tab:-1;" in host
 
 def branch(source, token):
     start = source.index(token)
