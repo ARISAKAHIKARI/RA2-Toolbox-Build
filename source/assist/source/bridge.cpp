@@ -2869,7 +2869,17 @@ static void tick(){
     int budget=recurringBudget(EventLane::Unload);
     FEATURE_MEASURE(UnloadAdmission, smartUnloadAdmissionTick(house,frame,budget,true));FEATURE_MEASURE(Unload, smartUnloadTick(house,frame,budget,true));
    }
-   if(candidateInputFrame&&loadLedger.count)FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,true,inputSerial,uint32_t(sh->featureConfigSeq)));
+   // Existing boarding reservations have their own bounded live admission.
+   // Do not require a fresh candidate publication merely to retry a valid
+   // identity cohort; candidateLoadAdmission still proves current seats,
+   // membership and the native frame before emitting Enter.
+   static uint32_t loadRetryMatch=0,loadRetryAt=0;
+   static int loadRetryFrame=-1;
+   if(loadLedger.count&&(candidateInputFrame||loadRetryMatch!=match||
+      (loadRetryFrame!=frame&&DWORD(now-loadRetryAt)>=16))){
+    loadRetryMatch=match;loadRetryFrame=frame;loadRetryAt=now;
+    FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,true,inputSerial,uint32_t(sh->featureConfigSeq)));
+   }
   }
   if(sh->planRequest!=sh->planAck){
    if(localCandidate&&snap.nativeHookStatus!=1)nativeHooksTick(modeFlags());
