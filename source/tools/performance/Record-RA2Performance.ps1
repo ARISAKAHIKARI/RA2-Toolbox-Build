@@ -4,7 +4,7 @@
 param(
  [Parameter(Mandatory=$true)][ValidateRange(1,2147483647)][int]$HostPid,
  [Parameter(Mandatory=$true)][ValidateRange(1,2147483647)][int]$GamePid,
- [ValidateSet('Faults','CPU')][string]$Mode='Faults',
+ [ValidateSet('Faults','CPU','Allocations')][string]$Mode='Faults',
  [ValidateRange(3,60)][int]$Seconds=10,
  [string]$OutputDirectory=(Join-Path (Get-Location) 'RA2Performance')
 )
