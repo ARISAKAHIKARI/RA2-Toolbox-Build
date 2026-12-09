@@ -72,5 +72,29 @@ int main(){
  // A key string ending at a readable allocation boundary still works.
  m.ini(0x12000,"GI","Cameo","edge");m.put(0x15010,uint32_t(m.b.size()-5));m.text(uint32_t(m.b.size()-5),"edge");
  assert(ini.get(read,0x12000,15,"GI","Cameo",out)&&out=="edge");
+ // Sealed publications share the section key directory across different
+ // lookups. Incomplete directories are never presented as negative keys.
+ struct PublishedRead {
+  Memory* memory;uint64_t* stamp;uint32_t* blocked;unsigned* keyReads;
+  uint64_t progress()const{return *stamp;}
+  bool operator()(uint32_t p,void*out,size_t n)const{
+   if(p==0x1500C||p==0x1510C)++*keyReads;
+   if(*blocked>=p&&uint64_t(*blocked)<uint64_t(p)+n)return false;
+   return (*memory)(p,out,n);
+  }
+ };
+ m.ini(0x12000,"GI","Cameo","first");m.index(0x1302C,0x1A000,2);
+ m.put(0x1A00C,0x15100);m.put(0x1510C,0x16300);m.put(0x15110,0x16400);
+ m.text(0x16300,"Palette");m.text(0x16400,"second");
+ uint64_t stamp=1;uint32_t blocked=0;unsigned keyReads=0;
+ PublishedRead sealed{&m,&stamp,&blocked,&keyReads};LiveINI indexed;
+ assert(indexed.get(sealed,0x12000,1,"GI","Cameo",out)&&out=="first"&&keyReads==2);
+ assert(indexed.get(sealed,0x12000,1,"GI","Palette",out)&&out=="second"&&keyReads==2);
+ assert(!indexed.get(sealed,0x12000,1,"GI","Missing",out)&&keyReads==2);
+ ++stamp;blocked=0x1510C;indexed.clear();keyReads=0;
+ assert(!indexed.get(sealed,0x12000,1,"GI","Cameo",out)&&keyReads==2);
+ assert(!indexed.get(sealed,0x12000,1,"GI","Palette",out)&&keyReads==2);
+ ++stamp;blocked=0;
+ assert(indexed.get(sealed,0x12000,1,"GI","Palette",out)&&out=="second"&&keyReads==4);
  std::cout<<"PASS live INI case lookup, bounded reads, invalid pointers/counts, concurrent index changes, empty values, cache generations and native/live/file precedence\n";
 }
