@@ -468,15 +468,15 @@ static void indexWorld(int frame){
   const uint32_t p=roster[i];if(p<0x10000)continue;
   if(native&&p>0x7ffffddfu){complete=false;continue;}
   uint32_t id=0;
-  if(native)id=get<uint32_t>(p+0x10);
-  else if(!read(p+0x10,&id,4)){complete=false;continue;}
+  // A single invalid actor address must not unwind the dispatcher.
+  // Failed identity evidence leaves the whole discovery index unknown.
+  if(!read(p+0x10,&id,4)){complete=false;continue;}
   const int classified=id&&indexedGlobalVehicles?kind(p):-1;
   if(native)nativeRosterDirectory.identity(i,id,classified);
   if(id)worldObjects.add(p,id);
   if(classified==2){
    uint32_t owner=0;
-   if(native)owner=get<uint32_t>(p+0x21C);
-   else if(!read(p+0x21C,&owner,4)){complete=false;continue;}
+   if(!read(p+0x21C,&owner,4)){complete=false;continue;}
    if(owner==lastHouse)globalVehicleCandidates[globalVehicleCandidateCount++]=p;
   }
  }
@@ -550,7 +550,11 @@ static bool refreshWorldIndex(int frame,bool executionGuards=true){
 // Identity-index publication already checked every UID. Avoid a second
 // fallible live UID read when deciding whether an automatic lease still exists.
 static void sweepActiveLeases(int frame){
- if(indexedFrame!=frame||!commandRosterReady()||!actorLeaseArbiter.count)return;
+ if(!actorLeaseArbiter.count)return;
+ if(indexedFrame!=frame||!commandRosterReady()){
+  actorLeaseArbiter.sweepMetadata(match,frame,[](uint32_t id){return manualVersions.get(id);});
+  return;
+ }
  // Tiny cohorts are deliberately rechecked on each callback: a manual
  // revision or a newly complete identity index can change within the SAME
  // game frame. The large-cohort budget must not regress that native priority.
@@ -563,8 +567,11 @@ static void sweepActiveLeases(int frame){
 // Mission receipts must not turn a failed mission/queue read into a valid
 // default-zero observation (e.g. a spurious mission 0 acknowledgement).
 static gateway::MissionState observeMissionReceipt(uint32_t id){
- if(indexedFrame!=snap.frame||!commandRosterReady())return {};
- const uint32_t p=worldObjects.byId(id);if(!p)return {};
+ if(sampleReadDepth||!gameentry::active(gameentry::Client::Assist))return {};
+ const bool strict=indexedFrame==snap.frame&&commandRosterReady();
+ if(!strict&&!candidateRosterReady())return {};
+ const uint32_t p=strict?worldObjects.byId(id):worldFrameCandidateRoster.objects->byId(id);
+ if(!p||p>0x7ffffdffu)return {};
  uint32_t currentID=0,carrier=0;int mission=-1,queued=-1;
  if(!readNativeFields(p+0x10,&currentID,sizeof currentID)||currentID!=id)return {};
  // Native receipt polling can combine the adjacent mission fields. Sealed
@@ -2847,7 +2854,7 @@ static void tick(){
   FEATURE_MEASURE(PrivateQueue, privateOutTick());FEATURE_MEASURE(PrivateQueue, servicePrivateOut());FEATURE_MEASURE(Sell, serviceDirectSell());
   // Release stale leases before any feature sends a new game order.
   sweepActiveLeases(frame);
- }
+ }else if(deferIndexedWork&&actorLeaseArbiter.count)sweepActiveLeases(frame);
  if(!deferIndexedWork){FEATURE_MEASURE(Sticky, stickyTick(false));FEATURE_MEASURE(OrePauseObservation, observePausedOre(house,frame));FEATURE_MEASURE(UnloadRoster, observeUnloadRoster(house,frame,now));}
  FEATURE_MEASURE(ViewZoom, viewZoomTick());FEATURE_MEASURE(SidebarView, sidebarViewTick());FEATURE_MEASURE(SmallMap, smallMapCameraTick());FEATURE_MEASURE(Radar, radarNavigationTick(now));if(nativePipJumpPending&&nativePipDemand())GuardedNativePipAction(4,0);FEATURE_MEASURE(Scroll, highScrollTick(preciseNow));
  // Only tick consumes feature requests; neither Hook callback can bypass
@@ -2913,8 +2920,9 @@ static void tick(){
  if(!deferIndexedWork||localLoadPlanDue)FEATURE_MEASURE(LoadCalculation, loadingCalculationTick(house,now,deferIndexedWork));
  FEATURE_MEASURE(Repair, repairTick(house,now,candidateInputFrame));
  if(!deferIndexedWork){FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,false,inputSerial,uint32_t(sh->featureConfigSeq)));FEATURE_MEASURE(NativeOrders, nativeOrdersTick(house,frame));}
- // Terminal receipts also release ownership. Observe only with a strict roster.
- if(!deferIndexedWork&&missionObserver.pending()){
+ // Receipt observation and timeout bookkeeping do not admit new orders.
+ // Missing identity evidence remains invalid, not a successful receipt.
+ if(missionObserver.pending()){
   gateway::MissionPollSamples<> samples;
   snap.observedEvents+=missionObserver.pollWithReceipts(match,frame,now,[&](uint32_t id){
    return samples.sample(id,observeMissionReceipt);
