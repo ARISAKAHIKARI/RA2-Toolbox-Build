@@ -102,7 +102,7 @@ static void finishLoadingReservation(const loading::Reservation&r,uint32_t sessi
 }
 static bool loadCalculationPending;static uint32_t loadTaskSeen;
 static bool loadCaptureWaiting;
-static uint32_t loadPickupOptions,loadPickupAt;
+static uint32_t loadPickupOptions;
 static bool loadVehicleOnly;
 struct LoadSelectedIdentity {uint32_t pointer,id,token;};
 static LoadSelectedIdentity loadSelection[4096];
@@ -345,13 +345,14 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   cancelUnloadPassenger(p.object);uint32_t ticket=0;
   // A delayed observation can plan and reserve an assignment. The retry
   // service proves up-to-date shared seat capacity before emitting Enter.
-  bool sent=canBoard&&!pickup&&!candidateOnly&&outgoingRoom()>0&&enterEvent(house,p.id,v.id,proof,&ticket);
+  const bool direct=canBoard&&(!pickup||pickupNearby(p.x,p.y,v.x,v.y));
+  bool sent=direct&&!candidateOnly&&outgoingRoom()>0&&enterEvent(house,p.id,v.id,proof,&ticket);
   const DWORD submittedAt=sampleClock(sh);
   Reservation job{p.object,p.id,v.object,v.id,p.slots,frame};job.lastSent=sent?frame:-1;job.lastAttempt=frame;job.attempts=sent?0:1;
   job.lastSentAt=sent?submittedAt:0;job.progressAt=submittedAt;job.retryAfterAt=submittedAt+(sent?loading::RetryIntervalMs:loading::FirstRetryMs);
   job.x=p.x;job.y=p.y;job.progress=frame;job.initial=initial;job.kind=p.kind;job.manualToken=tokens[i];job.ticket=ticket;job.queuedAt=sent?submittedAt:0;
   job.deploymentWait=job.deploymentParticipant=pending;
-  if(pickup){job.pickup=true;job.stationaryPickup=loadVehicleOnly;job.pickupAt=submittedAt;job.vehicleManual=loadPickupTokens[j];}
+  if(pickup&&!sent){job.pickup=true;job.stationaryPickup=loadVehicleOnly;job.pickupAt=submittedAt;job.vehicleManual=loadPickupTokens[j];}
   loadLedger.add(job);
   if(sent)++snap.loadIssued;else ++snap.loadWaiting;
  }
@@ -361,9 +362,8 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
 static void loadingCalculationTick(uint32_t house,DWORD now,bool candidateOnly=false){
  if(!loadCalculationPending)return;
  auto finish=[&](){loadCalculationPending=false;loadCaptureWaiting=false;};
- // If no full sample ever arrives, the saved click can finish through
- // ordinary candidate boarding without authorizing a carrier Move.
- if(loadPickupOptions&&loading::elapsed(now,loadPickupAt,3500))loadPickupOptions=0;
+ // Preserve the original pickup intent while waiting for authoritative
+ // capacity evidence. A later explicit input or world reset replaces it.
  const uint32_t completed=sh->loadComputed;
  if(compute::newer(completed,loadTaskSeen)){
   long seq=sh->loadResultSeq;if(!(seq&1)){MemoryBarrier();loadResultCopy=sh->loadResult;MemoryBarrier();
@@ -595,7 +595,7 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
  // A new physical press can replace an unresolved selection. Already queued
  // actors keep their own original seat reservation and manual version.
  if(!resume){loadFrames.clear();loadTaskSeen=sh->loadComputed;loadCalculationPending=loadCaptureWaiting=false;
-  loadPickupOptions=pickup&(AutoBoardPickupSelected|AutoBoardPickupVehiclesOnly);loadPickupAt=sampleClock(sh);
+  loadPickupOptions=pickup&(AutoBoardPickupSelected|AutoBoardPickupVehiclesOnly);
   loadPickupCount=0;loadVehicleOnly=false;
   snap.loadUnits=snap.loadVehicles=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;
   if(!captureLoadSelection())return -4;
