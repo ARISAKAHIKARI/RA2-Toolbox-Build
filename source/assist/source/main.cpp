@@ -1156,7 +1156,7 @@ static void registerKeys(){
  }
  for(int i=0;i<12;++i)if((i!=8||extra.manualReveal)&&LOBYTE(hotkeys[i])&&!registerKey(1000+i,hotkeys[i]))++failures;
  for(size_t i=0;i<swBindings.size()&&i<64;++i){auto&b=swBindings[i];if((b.id=="IronCurtainSpecial"&&b.key==hotkeys[9])||(b.id=="ChronoSphereSpecial"&&b.key==hotkeys[10]))continue;if(LOBYTE(b.key)&&!registerKey(int(1020+i),b.key))++failures;}
- for(size_t i=0;i<typeBindings.size()&&i<512;++i){auto&b=typeBindings[i];if(typekeys::firstForKey(typeBindings,unsigned(i))&&!registerKey(int(1100+i),b.key))++failures;}
+ for(size_t i=0;i<typeBindings.size()&&i<512;++i){auto&b=typeBindings[i];if(!typekeys::firstForKey(typeBindings,unsigned(i)))continue;if(typekeys::reservedByFormation(b.key,extra.formationEnabled,WORD(extra.formationHold))){++failures;continue;}if(!registerKey(int(1100+i),b.key))++failures;}
  for(const auto&entry:autofeatures::Entries)if(entry.setting){const WORD key=WORD(extra.automaticKeys[entry.feature]);if(LOBYTE(key)&&!registerKey(entry.action,key))++failures;}
  if(LOBYTE(ejectKey)&&!registerKey(1696,ejectKey))++failures;
  if(hookSmartUnload&&LOBYTE(unloadKey)&&!registerKey(1698,unloadKey))++failures;
