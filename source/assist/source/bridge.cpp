@@ -471,16 +471,30 @@ static void indexWorld(int frame){
   // A single invalid actor address must not unwind the dispatcher.
   // Failed identity evidence leaves the whole discovery index unknown.
   if(!read(p+0x10,&id,4)){complete=false;continue;}
-  const int classified=id&&indexedGlobalVehicles?kind(p):-1;
-  if(native)nativeRosterDirectory.identity(i,id,classified);
   if(id)worldObjects.add(p,id);
+  int classified=-1;
+  if(id&&indexedGlobalVehicles){
+   uint32_t vt=0;if(!read(p,&vt,sizeof vt)){complete=false;continue;}
+   classified=vt==0x7F5C70?2:vt==0x7EB058?1:vt==0x7E3EBC?3:vt==0x7E22A4?0:-1;
+  }
+  if(native)nativeRosterDirectory.identity(i,id,classified);
   if(classified==2){
    uint32_t owner=0;
    if(!read(p+0x21C,&owner,4)){complete=false;continue;}
    if(owner==lastHouse)globalVehicleCandidates[globalVehicleCandidateCount++]=p;
   }
  }
- if(!complete||(sampleReadDepth&&!sampleReadComplete)){unknown();return;}
+ if(!complete||(sampleReadDepth&&!sampleReadComplete)){
+  if(native){
+   // Keep only positive hints for read-only receipt observation during
+   // this dispatch. No global scan, capacity proof or native order may
+   // consume the incomplete index through the ordinary lookup API.
+   nativeRosterDirectory.invalidate();worldObjects.quarantineNative();
+   indexedFrame=indexedCount=-1;indexedItems=0;globalVehicleCandidateCount=0;
+   indexedGlobalVehicles=false;indexedVehicleHouse=0;
+  }else unknown();
+  return;
+ }
  indexedFrame=frame;indexedCount=all.count;indexedItems=all.items;
  if(native)nativeRosterDirectory.publish();
  static int prunedFrame=-100000;
@@ -569,8 +583,8 @@ static void sweepActiveLeases(int frame){
 static gateway::MissionState observeMissionReceipt(uint32_t id){
  if(sampleReadDepth||!gameentry::active(gameentry::Client::Assist))return {};
  const bool strict=indexedFrame==snap.frame&&commandRosterReady();
- if(!strict&&!candidateRosterReady())return {};
- const uint32_t p=strict?worldObjects.byId(id):worldFrameCandidateRoster.objects->byId(id);
+ const bool candidate=!strict&&candidateRosterReady();
+ const uint32_t p=strict?worldObjects.byId(id):candidate?worldFrameCandidateRoster.objects->byId(id):worldObjects.positiveNativeHint(id);
  if(!p||p>0x7ffffdffu)return {};
  uint32_t currentID=0,carrier=0;int mission=-1,queued=-1;
  if(!readNativeFields(p+0x10,&currentID,sizeof currentID)||currentID!=id)return {};
@@ -2522,6 +2536,7 @@ static bool serviceReadOnlyRuntime(DWORD now){
 }
 static void tick(){
  LARGE_INTEGER start{},end{},controlEnd{},worldEnd{};static LARGE_INTEGER frequency{};if(!frequency.QuadPart)QueryPerformanceFrequency(&frequency);QueryPerformanceCounter(&start);
+ worldObjects.discardQuarantine(); // partial identity hints never cross dispatch boundaries
  nativeRosterDirectory.invalidateObservation(); // game state can change between callbacks
  nativePassengerDirectory.invalidate();
  sampleReadDepth=0;sampleReadComplete=true;runtimeDirectActions=false; // A platform unwind must never leak the sample domain.
