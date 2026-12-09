@@ -2648,7 +2648,11 @@ static void logHostCameoHealth(DWORD now){
   L" decodeFailed="+std::to_wstring(d.decodeFailed)+L" worldMismatch="+std::to_wstring(d.worldMismatch)+
   L" invalid="+std::to_wstring(d.invalid)+L" identityRejected="+std::to_wstring(d.identityRejected)+
   L" exceptions="+std::to_wstring(d.exceptions)+L" timeouts="+std::to_wstring(d.timeouts)+
-  L" resets="+std::to_wstring(d.resets)+L" scope=host-cameo-cumulative");
+  L" resets="+std::to_wstring(d.resets)+L" scopePending="+std::to_wstring(d.scopePending)+
+  L" palettePending="+std::to_wstring(d.palettePending)+L" imagePending="+std::to_wstring(d.imagePending)+
+  L" lastPendingType="+std::to_wstring(d.lastPendingType)+L" lastPendingBind="+std::to_wstring(d.lastPendingBind)+
+  L" lastPendingStage="+std::to_wstring(uint32_t(d.lastAttempt.stage))+L" lastTypeID="+wide(d.lastAttempt.id.c_str())+
+  L" nativeCameo="+wide(d.lastAttempt.nativeName.c_str())+L" resolvedCameo="+wide(d.lastAttempt.resolvedName.c_str())+L" scope=host-cameo-cumulative");
 }
 static void hideSidebarOverlay(){sidebaroverlay::invalidate();}
 // Presentation uses only the completed tactical selection model. Command
@@ -2841,7 +2845,7 @@ static void paint(){
    if(unitmodes::dolphinAllowed(next,extra.dolphinPierce))send(SetPanelDolphin,next,0,0,false,panelMagnetronReceipt);
   });
   if(!retainedPanel()&&externalWorldSource)unitpanelhost::panel.refreshCameos(selectionModel,
-   externalReader.connectionIdentity(),externalWorldSource->key.scenario,externalWorldSource->key.cells,GetTickCount());
+   externalReader.connectionIdentity(),externalWorldSource->key.scenario,externalWorldSource->key.cells,GetTickCount(),[]{externalReader.subscribeDisplay(worldframe::Resources);});
   unitpanelhost::panel.update(selectionModel,screenX,screenBottom,available,panelStateReady,panelModesVisible);
  }else if(unitPanelEnabled){panelMagnetronReceipt=panelMagnetronMatch=0;
   if(externalWorldSource&&externalWorldSource->tacticalDisplay&&(externalWorldSource->tacticalDisplay->unavailable&external::presentation::Tactical::Panel))unitpanelhost::panel.hide();

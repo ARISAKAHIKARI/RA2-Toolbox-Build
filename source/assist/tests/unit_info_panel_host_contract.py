@@ -26,3 +26,9 @@ assert 'if(icons_.size()>=128){icons_.clear();++revision_;}' in cameos
 assert 'if(cameoRevision_!=assets.revision()){cameoRevision_=assets.revision();invalidate();}' in host
 assert 'paintBuffer_.valid=false;' in host
 print("PASS icon eviction invalidates rendered panel regardless of replacement decode result")
+# Lease renewal is before all early request returns and independent of backoff.
+assert 'if(needed&&renewResources)renewResources();' in host
+assert host.index('if(needed&&renewResources)renewResources();') < host.index('if(assets.request(model.single.type,now))return;')
+assert 'needed|=assets.needsResources(model.groups[i].type)' in host
+assert 'needed|=assets.needsResources(model.passenger[i].type)' in host
+print("PASS pending visible icons renew resource publication lease before request admission")

@@ -157,10 +157,15 @@ int main(){
  // synthesizing a selection model or waiting for the old 180ms throttle.
  {
   Fixture f;f.setup(type);f.files["CAMEO.PAL"]=Fixture::colors();f.files["MODUNIT.SHP"]=Fixture::shape(9);
-  current=&f;unitpanelcameo::Cache decoder;unitpanelcameo::Icon icon;
+  current=&f;unitpanelcameo::Cache decoder;unitpanelcameo::Icon icon;unitpanelcameo::Attempt attempt;
   assert(decoder.loadOne([&](uint32_t at,void*out,size_t n){return f.read(at,out,n);},
-   [&](um::Type&t){f.resolve(t);},load,type,1000,icon));
+   [&](um::Type&t){f.resolve(t);},load,type,1000,icon,&attempt));
   assert(icon.ready&&icon.argb[0]==0xfffc0000u);
+  assert(attempt.stage==unitpanelcameo::AttemptStage::Ready&&attempt.id=="TESTUNIT"&&attempt.resolvedName=="MODUNIT.SHP");
+  decoder.clear();f.files.clear();f.regions.clear();
+  assert(!decoder.loadOne([&](uint32_t at,void*out,size_t n){return f.read(at,out,n);},
+   [&](um::Type&t){f.resolve(t);},load,type,2000,icon,&attempt));
+  assert(attempt.stage==unitpanelcameo::AttemptStage::Palette);
  }
  // A temporary archive/INI probe must not suppress an otherwise valid
  // native fallback. Upgrade in the background, preserve the front on a

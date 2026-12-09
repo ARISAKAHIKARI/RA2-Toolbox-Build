@@ -15,6 +15,8 @@
 // Decode at most one new type per 180ms; no reads or decoding in WM_PAINT.
 // No files/images are copied from MO Enhancement.
 namespace unitpanelcameo {
+enum class AttemptStage:uint32_t {NotStarted,Palette,Image,Ready};
+struct Attempt {AttemptStage stage=AttemptStage::NotStarted;std::string id,nativeName,resolvedName;};
 struct Icon {
  std::array<uint32_t,um::IW*um::IH> argb{};
  uint32_t retryAt=0,retryDelay=5000;
@@ -78,7 +80,7 @@ class Cache {
   paletteReady_=true;return true;
  }
  template<class Read,class Resolve>bool readIcon(Read read,Resolve resolve,
-         um::AssetLoad files,uint32_t type,Icon&out){
+         um::AssetLoad files,uint32_t type,Icon&out,Attempt*attempt=nullptr){
   if(type<0x10000||type>=0x80000000)return false;
   um::Type t{};t.ptr=type;
   // Resolve from live Type ID, the current game's Art/Rules overrides and
@@ -86,10 +88,11 @@ class Cache {
   // The shared decoder attempts the resolved file first, then the native SHP.
   const bool identified=read(type+0x24,t.id,23)&&t.id[0];
   char native[25]{};if(read(type+1750,native,24))std::memcpy(t.cameo,native,sizeof native);
+  if(attempt){attempt->id.assign(t.id,std::find(t.id,t.id+sizeof t.id,'\0'));attempt->nativeName.assign(t.cameo,std::find(t.cameo,t.cameo+sizeof t.cameo,'\0'));}
   bool ok=um::readCameoFile(t,files);
   if(!ok&&identified){
    // Resolve Art/Rules independently of an unusable native filename.
-   t.cameo[0]=0;resolve(t);ok=um::readCameoFile(t,files);
+   t.cameo[0]=0;resolve(t);if(attempt)attempt->resolvedName.assign(t.cameo,std::find(t.cameo,t.cameo+sizeof t.cameo,'\0'));ok=um::readCameoFile(t,files);
   }
   uint8_t buffer[32+256*1024]{};
   if(!ok&&!um::readCameo(read,[](uint32_t){return uint32_t(0);},
@@ -101,9 +104,14 @@ public:
  void clear(){pid_=match_=0;nextReadAt_=paletteRetryAt_=0;paletteReady_=false;icons_.clear();++revision_;}
  uint32_t revision()const{return revision_;}
  // Worker-owned decoder entry. No panel model, scheduling or UI mutation.
- template<class Read,class Resolve>bool loadOne(Read read,Resolve resolve,um::AssetLoad files,uint32_t type,uint32_t now,Icon&out){
+ template<class Read,class Resolve>bool loadOne(Read read,Resolve resolve,um::AssetLoad files,uint32_t type,uint32_t now,Icon&out,Attempt*attempt=nullptr){
   out={};out.retryAt=now;
-  return palette(read,now,files)&&readIcon(read,resolve,files,type,out);
+  if(attempt){*attempt={};attempt->stage=AttemptStage::Palette;}
+  if(!palette(read,now,files))return false;
+  if(attempt)attempt->stage=AttemptStage::Image;
+  const bool ok=readIcon(read,resolve,files,type,out,attempt);
+  if(ok&&attempt)attempt->stage=AttemptStage::Ready;
+  return ok;
  }
  const Icon* get(uint32_t type)const{
   auto it=icons_.find(type);return it!=icons_.end()&&it->second.ready?&it->second:nullptr;

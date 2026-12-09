@@ -51,6 +51,14 @@ public:
 inline uint16_t half(const uint8_t*p){uint16_t v=0;std::memcpy(&v,p,2);return v;}
 inline uint32_t word(const uint8_t*p){uint32_t v=0;std::memcpy(&v,p,4);return v;}
 constexpr size_t MaxArt=8u*1024u*1024u;
+// Font object/descriptor are mutable scene bindings, not bank payloads.
+// Derive the actual bounded glyph spans from the current descriptor.
+template<class Add>bool fontPayloads(const uint32_t(&d)[9],Add add){
+ if(!d[0]||d[0]>256||!d[1]||d[1]>32||!d[2]||d[2]>128||!d[4]||d[4]>65536||
+    d[5]<1+d[1]*d[2]||d[5]>8192||uint64_t(d[4])*d[5]>MaxArt||
+    !range(d[6],65536*2)||!range(d[7],size_t(d[4])*d[5]))return false;
+ add(Root{Raw,d[6],65536*2});add(Root{Raw,d[7],d[4]*d[5]});return true;
+}
 struct StaticSpan{uint32_t address,bytes;bool wave;};
 inline constexpr StaticSpan StaticTables[]={{0x859094,4097*4,false},{0x8610B4,4097*4,false},{0x84F084,10241*4,false},{0x8650BC,16384*4,false},{0xB4669C,180000,true},{0xB45E68,2004,true},{0xB46648,52,true}};
 inline bool staticTable(uint32_t p,size_t n){for(const auto&t:StaticTables)if(p>=t.address&&uint64_t(p)+n<=uint64_t(t.address)+t.bytes)return true;return false;}
@@ -153,11 +161,8 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  case WideName:return captureName(read,bank,r.address,r.second?r.second:8192,2,true);
  case Font:{
   uint32_t f=0;uint32_t d[9]{};
-  if(!get(r.address+4,f)||!range(f,36)||!read(f,d,36)||
-     !d[0]||d[0]>256||!d[1]||d[1]>32||!d[2]||d[2]>128||!d[4]||d[4]>65536||
-     d[5]<1+d[1]*d[2]||d[5]>8192||uint64_t(d[4])*d[5]>MaxArt)return false;
-  add({Raw,d[6],65536*2});add({Raw,d[7],d[4]*d[5]});
-  return cap(r.address,0x24)&&cap(f,36);
+  if(!get(r.address+4,f)||!range(f,36)||!read(f,d,36))return false;
+  return fontPayloads(d,add);
  }
  case Strings:{
   uint32_t h[4]{};if(!read(r.address,h,sizeof h)||!h[0]||h[0]>131072||!h[1]||h[1]>262144||

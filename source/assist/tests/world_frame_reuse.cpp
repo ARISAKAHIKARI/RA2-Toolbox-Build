@@ -472,6 +472,16 @@ void artworkMetadataDomains(){
  currentPid=HostPid;CHECK(next.pin(k));CHECK(!next.readPinned(k,csf,&value,1));CHECK(next.readPinned(k,other,&value,1)&&value==99);CHECK(old.readPinned(k,mix+4,&value,1)&&value==0);
  std::puts("{\"case\":\"mix_and_csf_domains_withdraw_independently\",\"passed\":true}");
 }
+void fontBindingsStayDynamic(){
+ using namespace worldframe::artwork;
+ uint32_t fields[9]={16,2,12,16,4,25,0x51000000,0x52000000,0};std::vector<Root> roots;
+ auto add=[&](Root r){roots.push_back(r);};
+ CHECK(fontPayloads(fields,add));CHECK(roots.size()==2&&sameRoot(roots[0],{Raw,fields[6],131072})&&sameRoot(roots[1],{Raw,fields[7],100}));
+ roots.clear();fields[8]=99;CHECK(fontPayloads(fields,add));CHECK(roots.size()==2&&sameRoot(roots[1],{Raw,fields[7],100}));
+ roots.clear();fields[7]=0x53000000;CHECK(fontPayloads(fields,add));CHECK(roots.size()==2&&sameRoot(roots[1],{Raw,0x53000000,100}));
+ roots.clear();fields[7]=0;CHECK(!fontPayloads(fields,add)&&roots.empty());
+ std::puts("{\"case\":\"font_bindings_stay_dynamic\",\"passed\":true}");
+}
 void artworkRootReuse(){
  using namespace worldframe::artwork;
  RootSet roots;
@@ -498,6 +508,6 @@ void concurrentReturns(){
  std::puts("{\"case\":\"concurrent_acquire_last_release\",\"publications\":1200,\"passed\":true}");
 }
 }
-int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkReuseHoles();reuse::artworkCompaction();reuse::artworkLocalWithdrawal();reuse::artworkIniDomainRestart();reuse::artworkMixIndexRepair();reuse::artworkResourceVersions();reuse::artworkMetadataDomains();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
+int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkReuseHoles();reuse::artworkCompaction();reuse::artworkLocalWithdrawal();reuse::artworkIniDomainRestart();reuse::artworkMixIndexRepair();reuse::artworkResourceVersions();reuse::artworkMetadataDomains();reuse::fontBindingsStayDynamic();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
  std::printf("{\"case\":\"seqlock_interleavings\",\"passed\":true,\"checks\":%zu}\n",fixture::checks);
 }
