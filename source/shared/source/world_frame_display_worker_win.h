@@ -399,13 +399,16 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      const uint32_t bytesPeriod=uint32_t((uint64_t(health.readBytes)*1000+402653183)/402653184);
      period=std::max(period,std::clamp(std::max(bytesPeriod,(sceneWork*5+2)/3),16u,66u));
     }
-    if(current()&&(profile&(Visual|Resources))&&artBank.revision()&&writer.observes(sampledWorld)&&
-      (artPending.pending()||artBank.validationDue(GetTickCount()))){
+    const uint64_t periodUs=uint64_t(period)*1000;
+    const uint64_t spareUs=periodUs>sceneUs+2000?periodUs-sceneUs-2000:0;
+    const uint32_t artRevision=artBank.revision();
+    const bool pendingArt=artPending.pending();
+    const bool auditDue=artRevision&&artBank.validationDue(now);
+    if(current()&&(profile&(Visual|Resources))&&artRevision&&writer.observes(sampledWorld)&&
+      (pendingArt||(auditDue&&spareUs))){
      // Keep a small sleep margin. Allow a minimal progress slice if Scene
      // consumes the full interval, so first-load jobs cannot starve forever.
-     const uint64_t periodUs=uint64_t(period)*1000;
-     const uint64_t spareUs=periodUs>sceneUs+2000?periodUs-sceneUs-2000:0;
-     const uint64_t budgetUs=std::max(spareUs,artPending.pending()?uint64_t(1000):uint64_t(0));
+     const uint64_t budgetUs=std::max(spareUs,pendingArt?uint64_t(1000):uint64_t(0));
      const auto artAt=Clock::now();
      health.artBudgetMs=uint32_t((budgetUs+999)/1000);
      const auto more=[&]{return elapsedUs(artAt)<budgetUs&&current()&&writer.observes(sampledWorld);};
