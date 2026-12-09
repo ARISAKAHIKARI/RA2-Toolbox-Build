@@ -19,6 +19,10 @@ class LiveINI {
  template<class Read>static auto progress(Read&r,int)->decltype(uint64_t(r.progress())){return uint64_t(r.progress());}
  template<class Read>static uint64_t progress(Read&,long){return 0;}
  std::map<std::pair<std::string,std::string>,Value> values_;
+ // One immutable publication may serve many palette/art queries for the
+ // same section. Index its key pointers once, not once per requested key.
+ struct KeyIndex {Index header{};bool complete=false;std::map<std::string,uint32_t> pointers;};
+ uint64_t keyProgress_=0;std::map<uint32_t,KeyIndex> keyIndexes_;
  static bool range(uint32_t p,size_t n){return p>=0x10000&&uint64_t(p)+n<=0x80000000ull;}
  static bool same(const Index&a,const Index&b){return a.table==b.table&&a.count==b.count&&a.capacity==b.capacity;}
  static bool validIndex(const Index&out){
@@ -68,12 +72,13 @@ public:
   boundedPresentation_=true;presentationNow_=now;retryInterval_=retryInterval;
   if(!retryInterval_||now<failedAt_||now-failedAt_>=retryInterval_)indexFailed_=false;
  }
- void clear(){root_=0;generation_=0;rootIndex_={};indexed_=false;indexFailed_=false;failedAt_=0;sections_.clear();sectionTable_.clear();sectionCursor_=1;failedProgress_=0;failedValues_.clear();values_.clear();}
+ void clear(){root_=0;generation_=0;rootIndex_={};indexed_=false;indexFailed_=false;failedAt_=0;sections_.clear();sectionTable_.clear();sectionCursor_=1;failedProgress_=0;failedValues_.clear();values_.clear();keyIndexes_.clear();keyProgress_=0;}
  template<class Read>bool get(Read read,uint32_t object,uint64_t generation,const std::string&section,const std::string&key,std::string&out){
   out.clear();if(section.empty()||key.empty()||section.size()>127||key.size()>127)return false;
   Index header;if(!root(read,object,header)){clear();return false;}
   if(object!=root_||generation!=generation_||!same(header,rootIndex_)){clear();root_=object;generation_=generation;rootIndex_=header;}
   const uint64_t published=progress(read,0);
+  if(published!=keyProgress_){keyIndexes_.clear();keyProgress_=published;}
   if(!indexed_){
    if((published&&failedProgress_==published)||(!published&&boundedPresentation_&&indexFailed_)){++indexFailureReuses_;return false;}
    ++indexBuilds_;
@@ -101,18 +106,42 @@ public:
   }
   auto si=sections_.find(query.first);if(si==sections_.end())return false;
   uint32_t sectionPtr=si->second;std::vector<uint32_t> entries;Index captured;
-  if(!table(read,sectionPtr+0x2C,captured,entries))return false;
   Value result;
-  for(size_t i=1;i<entries.size();i+=2){uint32_t p=entries[i],kv[2]{};std::string k;
-   if(!range(p,0x14)||!read(p+0xC,kv,8)||!string(read,kv[0],128,k))return false;
-   if(name(k)!=query.second)continue;
-   if(result.found||!string(read,kv[1],4096,result.text))return false;
-   auto a=result.text.find_first_not_of(" \t\r\n"),b=result.text.find_last_not_of(" \t\r\n");
-   result.text=a==result.text.npos?std::string{}:result.text.substr(a,b-a+1);result.found=true;
+  if(published){
+   // A failed key directory is shared by all queries of this section for
+   // this exact publication; a new stamp makes that failure retryable.
+   if(keyIndexes_.size()>=256&&!keyIndexes_.count(sectionPtr))keyIndexes_.clear();
+   auto inserted=keyIndexes_.try_emplace(sectionPtr);auto&cached=inserted.first->second;
+   if(inserted.second){
+    if(!table(read,sectionPtr+0x2C,captured,entries))return false;
+    for(size_t i=1;i<entries.size();i+=2){uint32_t p=entries[i],kv[2]{};std::string k;
+     if(!range(p,0x14)||!read(p+0xC,kv,8)||!string(read,kv[0],128,k))return false;
+     // Duplicate names are ambiguous only for that key, never first-wins.
+     auto item=cached.pointers.emplace(name(k),kv[1]);if(!item.second)item.first->second=0;
+    }
+    Index after;if(!index(read,sectionPtr+0x2C,after)||!same(captured,after)||!unchanged(read,object,header)||progress(read,0)!=published)return false;
+    cached.header=captured;cached.complete=true;
+   }
+   if(!cached.complete){++indexFailureReuses_;return false;}
+   if(!index(read,sectionPtr+0x2C,captured)||!same(captured,cached.header)){keyIndexes_.erase(sectionPtr);return false;}
+   auto found=cached.pointers.find(query.second);
+   if(found!=cached.pointers.end()){if(!found->second||!string(read,found->second,4096,result.text))return false;result.found=true;}
+  }else{
+   if(!table(read,sectionPtr+0x2C,captured,entries))return false;
+   for(size_t i=1;i<entries.size();i+=2){uint32_t p=entries[i],kv[2]{};std::string k;
+    if(!range(p,0x14)||!read(p+0xC,kv,8)||!string(read,kv[0],128,k))return false;
+    if(name(k)!=query.second)continue;
+    if(result.found||!string(read,kv[1],4096,result.text))return false;
+    result.found=true;
+   }
+  }
+  if(result.found){auto a=result.text.find_first_not_of(" \t\r\n"),b=result.text.find_last_not_of(" \t\r\n");
+   result.text=a==result.text.npos?std::string{}:result.text.substr(a,b-a+1);
   }
   Index after;uint32_t namePointer=0;std::string sectionName;
   if(!index(read,sectionPtr+0x2C,after)||!same(captured,after)||!unchanged(read,object,header)||
      !read(sectionPtr+0xC,&namePointer,4)||!string(read,namePointer,128,sectionName)||name(sectionName)!=query.first)return false;
+  if(published&&progress(read,0)!=published)return false;
   failedValues_.erase(query);if(values_.size()>=8192)values_.clear();values_[query]=result;out=result.text;return result.found;
  }
 };
