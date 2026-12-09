@@ -35,13 +35,13 @@ static external::ReadSession renderReader;
 static external::cameraassets::Context<external::ReadSession> renderAssets(renderReader);
 static watchscene::Renderer<external::ReadSession,decltype(renderAssets)> renderer(renderReader,renderAssets);
 static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared_ptr<const Result>{
- static watchpresentation::Metric queue,work,sampling,preparation,draws[3];static uint64_t reused=0,missing=0,unreadable=0,invalid=0,emptyJobs=0,visibleJobs=0;static std::array<uint64_t,decltype(renderer)::Timings::FailureCount> reasons{};static uint32_t firstMissing=0,lastMissing=0,reported=0;
+ static watchpresentation::Metric queue,work,sampling,preparation,draws[3];static uint64_t reused=0,missing=0,unreadable=0,invalid=0,emptyJobs=0,visibleJobs=0,sameSourceJobs=0,duplicateDeferred=0,failureDeferred=0;static std::array<uint64_t,decltype(renderer)::Timings::FailureCount> reasons{};static uint32_t firstMissing=0,lastMissing=0,reported=0;
  static readtrace::Counts previousRemote{};
  static uint64_t previousLive=0,previousSealedHits=0;
  const auto liveCalls=[] {return renderReader.remoteBySource[unsigned(external::RemoteReadSource::ExplicitLive)].calls;};
  const auto beginWindow=[&](uint32_t at){
   reported=at;queue=work=sampling=preparation={};for(auto&d:draws)d={};
-  reused=missing=unreadable=invalid=emptyJobs=visibleJobs=0;reasons={};firstMissing=lastMissing=0;
+  reused=missing=unreadable=invalid=emptyJobs=visibleJobs=sameSourceJobs=duplicateDeferred=failureDeferred=0;reasons={};firstMissing=lastMissing=0;
   previousRemote={renderReader.totalRemoteCalls,renderReader.totalRemoteRequestedBytes,renderReader.totalRemoteFailures};
   previousLive=liveCalls();previousSealedHits=renderReader.totalSealedHits;
  };
@@ -52,8 +52,10 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
  if(!renderReader.displayViewport(r.match,viewport)||!viewport.display.visible())return {};
  renderer.width=r.width;renderer.height=r.height;renderer.revealMap=r.reveal;renderer.danger=r.danger;
  renderer.outputSizes=r.outputSizes;
- renderer.features(r.selection.profile);renderer.syncTracks(r.control,r.tracks,r.suppressed);const bool updated=renderer.update(GetTickCount());work.add(watchpresentation::now()-workAt,updated);
- const auto&t=renderer.timings;sampling.add(t.sample,updated);if(t.prepared)preparation.add(t.prepare,t.prepareComplete);for(int i=0;i<3;++i)if(t.attempted[i]){draws[i].add(t.draw[i],t.drawComplete[i]);reused+=t.reused[i];}
+ renderer.features(r.selection.profile);renderer.syncTracks(r.control,r.tracks,r.suppressed);const bool updated=renderer.update(GetTickCount());
+ const auto&t=renderer.timings;const bool deferred=t.duplicateDeferred||t.failureDeferred;
+ sameSourceJobs+=t.sameSource;duplicateDeferred+=t.duplicateDeferred;failureDeferred+=t.failureDeferred;
+ work.add(watchpresentation::now()-workAt,updated||deferred);sampling.add(t.sample,updated||deferred);if(t.prepared)preparation.add(t.prepare,t.prepareComplete);for(int i=0;i<3;++i)if(t.attempted[i]){draws[i].add(t.draw[i],t.drawComplete[i]);reused+=t.reused[i];}
  ++reasons[t.failure];missing+=renderReader.worldMissingReads;unreadable+=renderReader.worldUnreadableReads;invalid+=renderReader.worldInvalidReads;
  if(renderReader.worldFirstMissingAddress){if(!firstMissing)firstMissing=renderReader.worldFirstMissingAddress;lastMissing=renderReader.worldLastMissingAddress;}
  unsigned directViews=0,visibleViews=0;for(const auto&v:renderer.views){directViews+=bool(v.scene)&&bool(v.scene->gpu);visibleViews+=v.shown&&bool(v.scene);}if(updated){if(visibleViews)++visibleJobs;else ++emptyJobs;}
@@ -69,7 +71,8 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
    L" rpmFailures="+std::to_wstring(renderReader.totalRemoteFailures-previousRemote.failures)+
    L" explicitLiveCalls="+std::to_wstring(liveCalls()-previousLive)+
    L" sealedHits="+std::to_wstring(renderReader.totalSealedHits-previousSealedHits));
-  critical(L"watch display-outcome visibleJobs="+std::to_wstring(visibleJobs)+L" emptyJobs="+std::to_wstring(emptyJobs));
+  critical(L"watch display-outcome visibleJobs="+std::to_wstring(visibleJobs)+L" emptyJobs="+std::to_wstring(emptyJobs)+L" sameSourceJobs="+std::to_wstring(sameSourceJobs)+
+   L" duplicateDeferred="+std::to_wstring(duplicateDeferred)+L" failureDeferred="+std::to_wstring(failureDeferred));
   const auto misses=renderReader.drainDisplayMisses();if(!misses.empty())critical(L"display-miss-detail consumer=watch format=address/bytes/count/status/requirement"+misses);
   beginWindow(finished);
  }
