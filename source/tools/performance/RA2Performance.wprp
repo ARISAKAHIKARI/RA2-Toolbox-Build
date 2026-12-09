@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="RA2 Toolbox">
+  <Profiles>
+    <SystemCollector Id="RA2Kernel" Name="RA2 performance kernel collector">
+      <BufferSize Value="1024"/>
+      <Buffers Value="256"/>
+    </SystemCollector>
+    <SystemProvider Id="RA2Faults">
+      <Keywords>
+        <Keyword Value="ProcessThread"/>
+        <Keyword Value="Loader"/>
+        <Keyword Value="AllFaults"/>
+        <Keyword Value="HardFaults"/>
+        <Keyword Value="VirtualAllocation"/>
+        <Keyword Value="VAMap"/>
+      </Keywords>
+      <Stacks>
+        <Stack Value="PagefaultDemandZero"/>
+        <Stack Value="PagefaultTransition"/>
+        <Stack Value="PagefaultCopyOnWrite"/>
+        <Stack Value="PagefaultHard"/>
+        <Stack Value="HardFault"/>
+      </Stacks>
+    </SystemProvider>
+    <SystemProvider Id="RA2CPU">
+      <Keywords>
+        <Keyword Value="ProcessThread"/>
+        <Keyword Value="Loader"/>
+        <Keyword Value="SampledProfile"/>
+        <Keyword Value="CSwitch"/>
+        <Keyword Value="ReadyThread"/>
+        <Keyword Value="HardFaults"/>
+        <Keyword Value="DiskIO"/>
+      </Keywords>
+      <Stacks>
+        <Stack Value="SampledProfile"/>
+        <Stack Value="CSwitch"/>
+        <Stack Value="ReadyThread"/>
+        <Stack Value="HardFault"/>
+      </Stacks>
+    </SystemProvider>
+    <Profile Id="RA2Faults.Verbose.Memory" Name="RA2Faults" Description="RA2 Host and Runtime fault attribution" LoggingMode="Memory" DetailLevel="Verbose">
+      <Collectors><SystemCollectorId Value="RA2Kernel"><SystemProviderId Value="RA2Faults"/></SystemCollectorId></Collectors>
+    </Profile>
+    <Profile Id="RA2CPU.Verbose.Memory" Name="RA2CPU" Description="RA2 Host and Runtime CPU and wait attribution" LoggingMode="Memory" DetailLevel="Verbose">
+      <Collectors><SystemCollectorId Value="RA2Kernel"><SystemProviderId Value="RA2CPU"/></SystemCollectorId></Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

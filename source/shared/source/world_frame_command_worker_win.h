@@ -1,5 +1,6 @@
 #pragma once
 #include "game_core_isolation_win.h"
+#include "performance_thread_name_win.h"
 #include "world_frame_capture.h"
 #include "world_frame_command_policy.h"
 #include "world_frame_command_index.h"
@@ -75,6 +76,7 @@ class CommandCaptureWorker {
  }
  static DWORD WINAPI run(void*opaque){
   coreisolation::applyRuntimeWorker();
+  performancethread::name(L"RA2 Runtime Command Capture");
   auto*self=static_cast<CommandCaptureWorker*>(opaque);
   SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
   LARGE_INTEGER frequency{};
