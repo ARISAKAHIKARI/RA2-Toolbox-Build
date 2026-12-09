@@ -399,7 +399,8 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
      const uint32_t bytesPeriod=uint32_t((uint64_t(health.readBytes)*1000+402653183)/402653184);
      period=std::max(period,std::clamp(std::max(bytesPeriod,(sceneWork*5+2)/3),16u,66u));
     }
-    if(current()&&(profile&(Visual|Resources))&&artBank.revision()&&writer.observes(sampledWorld)){
+    if(current()&&(profile&(Visual|Resources))&&artBank.revision()&&writer.observes(sampledWorld)&&
+      (artPending.pending()||artBank.validationDue(GetTickCount()))){
      // Keep a small sleep margin. Allow a minimal progress slice if Scene
      // consumes the full interval, so first-load jobs cannot starve forever.
      const uint64_t periodUs=uint64_t(period)*1000;
