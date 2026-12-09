@@ -52,6 +52,9 @@ jobs:
             source/RA2Toolbox.exe
             source/GameRuntime.dll
             source/WINDOWS_BUILD_ARTIFACTS.json
+            source/tools/performance/RA2Performance.wprp
+            source/tools/performance/Record-RA2Performance.ps1
+            source/tools/performance/README.md
           retention-days: 7
 
   windows-material-regression:
@@ -79,3 +82,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  windows-diagnostics-contract:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check recorder syntax and profile names without starting ETW
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $PWD 'source/tools/performance'
+          $script = Join-Path $dir 'Record-RA2Performance.ps1'
+          $profile = Join-Path $dir 'RA2Performance.wprp'
+          $tokens = $null
+          $errors = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw ($errors | Out-String) }
+          [xml]$xml = Get-Content -LiteralPath $profile -Raw
+          $names = @($xml.WindowsPerformanceRecorder.Profiles.Profile | ForEach-Object { $_.Name })
+          foreach ($name in @('RA2Faults','RA2CPU','RA2Allocations')) {
+            if ($name -notin $names) { throw "Missing profile: $name" }
+          }
+          $wpr = Get-Command wpr.exe -CommandType Application -ErrorAction SilentlyContinue
+          if ($wpr) {
+            & $wpr.Source -profiles $profile
+            if ($LASTEXITCODE -ne 0) { throw "WPR profile parsing failed: $LASTEXITCODE" }
+          } else {
+            Write-Warning 'WPR unavailable; XML and PowerShell syntax checked, WPR loading unverified.'
+          }
