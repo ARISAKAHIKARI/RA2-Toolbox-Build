@@ -580,11 +580,12 @@ static void sweepActiveLeases(int frame){
 }
 // Mission receipts must not turn a failed mission/queue read into a valid
 // default-zero observation (e.g. a spurious mission 0 acknowledgement).
-static gateway::MissionState observeMissionReceipt(uint32_t id){
+static gateway::MissionState observeMissionReceipt(const gateway::MissionTicket&ticket){
  if(sampleReadDepth||!gameentry::active(gameentry::Client::Assist))return {};
- const bool strict=indexedFrame==snap.frame&&commandRosterReady();
- const bool candidate=!strict&&candidateRosterReady();
- const uint32_t p=strict?worldObjects.byId(id):candidate?worldFrameCandidateRoster.objects->byId(id):worldObjects.positiveNativeHint(id);
+ const uint32_t id=ticket.receipt.unit,p=ticket.object;
+ // Read-only observation of the original submitted identity, not a grant
+ // of native command authority. Manual takeover is not our completion.
+ if(manualVersions.get(id)!=ticket.manualVersion)return {};
  if(!p||p>0x7ffffdffu)return {};
  uint32_t currentID=0,carrier=0;int mission=-1,queued=-1;
  if(!readNativeFields(p+0x10,&currentID,sizeof currentID)||currentID!=id)return {};
@@ -1148,7 +1149,7 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
  // A queued EventClass is not an executed mission. This read-only tracker
  // records the later state transition; unsupported events stay unconfirmed.
  uint32_t ticket=missionObserver.record(match,id,destTag==0x34?dest:target,mission,
-                             frame,submittedAt,before,owner);
+                             frame,submittedAt,before,owner,object,manualVersions.get(id));
  taskarbiter::Lease superseded{};
  if(takeover){int old=actorLeaseArbiter.find(id);if(old>=0){superseded=actorLeaseArbiter.leases[old];actorLeaseArbiter.remove(old);}
   actorLeaseArbiter.record(match,frame,id,object,manualVersions.get(id),owner,ticket);
@@ -2758,7 +2759,7 @@ static void tick(){
    !sh->missileEnabled&&!missileHoldCount&&!missileSendCount&&!loadLedger.count&&
    !unloadCount&&!queuedUnload.count&&!entryReservationCount&&!cooperativeEffectCount&&
    !runtimeCoopPending&&!sh->cooperativeFrameWanted&&
-   !actorLeaseArbiter.count&&!missionObserver.pending()&&
+   // Receipt and lease housekeeping is local and does not demand a graph.
    !capturepolicy::needsNativeFlagWork(sh->flags,sh->externalDisplay!=0)&&
    !repairCalculationPending&&!manualRepairPending&&!(repairAt<repairCount)&&!pendingRepairs.count;
  const bool hostDisplayOnly=sharedWorldWanted&&noCommandWork&&
@@ -2850,7 +2851,7 @@ static void tick(){
  snap.chat=get<bool>(0xA8BC60+25);if(!sh->foreground||snap.chat)runtimeKeys.clear();FEATURE_MEASURE(InputLock, inputLockTick());
  offlineToolPreview(house,frame,now);childCursorPreview(house,frame,now);
  if(worldChange==worldlife::Change::Same&&lastHouse)FEATURE_MEASURE(OreObservation, oreHarvestObserve(lastHouse,frame,now));
- const bool needsIndex=hookpolicy::needsWorldIndex(cmd||inputEdgeWork||childControlPending()||dolphinorders::pending(),(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||moOrdersPending()||directAirPending()||formationView.active||formationButton||formationFollow.cell||formationFollow.down||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||sh->planRequest!=sh->planAck||dodgeIndexNeeded(house,frame,now)||burstCount||sh->missileEnabled||missileHoldCount||missileSendCount||missionObserver.pending()||pendingRepairs.count||actorLeaseArbiter.count||loadLedger.count||loadCalculationPending||repairCalculationPending||manualVersions.pausedCount||oreHarvestNeedsWork()||runtimeCoopPending||sh->cooperativeFrameWanted||(cooperative::valid(sh->cooperativeRequest)&&sh->cooperativeRequest.serial!=runtimeCoopRequest.serial)||nativeCount||unloadCount||queuedUnload.count||repairAt<repairCount||manualRepairPending||ownground::job.pending||entryReservationCount||cooperativeEffectCount||sh->cooperativePlan!=sh->cooperativeAck,
+ const bool needsIndex=hookpolicy::needsWorldIndex(cmd||inputEdgeWork||childControlPending()||dolphinorders::pending(),(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||moOrdersPending()||directAirPending()||formationView.active||formationButton||formationFollow.cell||formationFollow.down||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||sh->planRequest!=sh->planAck||dodgeIndexNeeded(house,frame,now)||burstCount||sh->missileEnabled||missileHoldCount||missileSendCount||pendingRepairs.count||loadLedger.count||loadCalculationPending||repairCalculationPending||manualVersions.pausedCount||oreHarvestNeedsWork()||runtimeCoopPending||sh->cooperativeFrameWanted||(cooperative::valid(sh->cooperativeRequest)&&sh->cooperativeRequest.serial!=runtimeCoopRequest.serial)||nativeCount||unloadCount||queuedUnload.count||repairAt<repairCount||manualRepairPending||ownground::job.pending||entryReservationCount||cooperativeEffectCount||sh->cooperativePlan!=sh->cooperativeAck,
   sh->flags|sh->plannerTracking|((sh->cooperativePlan!=sh->cooperativeAck)?AutoOreReturn:0),(sh->flags&AutoRepair)&&(!autoWas||DWORD(now-lastAuto)>=clampedRepairInterval(sh->repairMs)));
  const bool deferIndexedWork=needsIndex&&(!FEATURE_MEASURE(UnitIndex, refreshWorldIndex(frame))||!commandRosterReady());
  indexedWorkDeferred=deferIndexedWork;
@@ -2871,8 +2872,8 @@ static void tick(){
  if(needsIndex&&!deferIndexedWork){
   FEATURE_MEASURE(PrivateQueue, privateOutTick());FEATURE_MEASURE(PrivateQueue, servicePrivateOut());FEATURE_MEASURE(Sell, serviceDirectSell());
   // Release stale leases before any feature sends a new game order.
-  sweepActiveLeases(frame);
- }else if(deferIndexedWork&&actorLeaseArbiter.count)sweepActiveLeases(frame);
+ }
+ if(actorLeaseArbiter.count)sweepActiveLeases(frame);
  if(!deferIndexedWork){FEATURE_MEASURE(Sticky, stickyTick(false));FEATURE_MEASURE(OrePauseObservation, observePausedOre(house,frame));FEATURE_MEASURE(UnloadRoster, observeUnloadRoster(house,frame,now));}
  FEATURE_MEASURE(ViewZoom, viewZoomTick());FEATURE_MEASURE(SidebarView, sidebarViewTick());FEATURE_MEASURE(SmallMap, smallMapCameraTick());FEATURE_MEASURE(Radar, radarNavigationTick(now));if(nativePipJumpPending&&nativePipDemand())GuardedNativePipAction(4,0);FEATURE_MEASURE(Scroll, highScrollTick(preciseNow));
  // Only tick consumes feature requests; neither Hook callback can bypass
@@ -2941,10 +2942,7 @@ static void tick(){
  // Receipt observation and timeout bookkeeping do not admit new orders.
  // Missing identity evidence remains invalid, not a successful receipt.
  if(missionObserver.pending()){
-  gateway::MissionPollSamples<> samples;
-  snap.observedEvents+=missionObserver.pollWithReceipts(match,frame,now,[&](uint32_t id){
-   return samples.sample(id,observeMissionReceipt);
-  },[](const gateway::Receipt& receipt){
+  snap.observedEvents+=missionObserver.pollWithIdentityReceipts(match,frame,now,observeMissionReceipt,[](const gateway::Receipt& receipt){
   recordReceipt(receipt);
   actorLeaseArbiter.release(receipt.match,receipt.unit,receipt.serial);
   if(receipt.phase==gateway::Phase::Cancelled)++snap.receiptCancelled;
