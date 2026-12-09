@@ -131,7 +131,7 @@ jobs:
           foreach ($name in @('RA2Faults','RA2CPU','RA2Allocations')) {
             if ($name -notin $names) { throw "Missing profile: $name" }
           }
-          $wpr = Get-Command wpr.exe -CommandType Application -ErrorAction SilentlyContinue
+          $wpr = Get-Command wpr.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($wpr) {
             & $wpr.Source -profiles $profile
             if ($LASTEXITCODE -ne 0) { throw "WPR profile parsing failed: $LASTEXITCODE" }
