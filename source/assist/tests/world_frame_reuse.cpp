@@ -50,6 +50,16 @@ void weakIdentity(){
  next.reset();CHECK(poolWeak.expired()&&weak.expired()); // An old weak cannot pin idle pages through the deleter.
  std::puts("{\"case\":\"weak_identity_and_pool_lifetime\",\"passed\":true}");
 }
+void poolDropsNestedOwners(){
+ using namespace worldframe;
+ auto pool=std::make_shared<SnapshotPool>();bool reused=true;
+ auto delta=SnapshotPool::acquire(pool,&reused);CHECK(!reused);fillPages(*delta,3,1);
+ auto base=std::make_shared<Snapshot>();fillPages(*base,3,2);std::weak_ptr<const Snapshot> weak=base;
+ delta->controlSource=base;base.reset();CHECK(!weak.expired());
+ const auto capacity=delta->pages.capacity();auto*identity=delta.get();delta.reset();CHECK(weak.expired());
+ auto next=SnapshotPool::acquire(pool,&reused);CHECK(reused&&next.get()==identity&&next->pages.capacity()==capacity&&next->pages.size()==0&&!next->controlSource&&!next->sealed());
+ std::puts("{\"case\":\"idle_pool_releases_nested_publications_retains_page_storage\",\"passed\":true}");
+}
 void warmAcquires(){
  for(uint32_t count:{28u,512u,4096u}){
   currentPid=HostPid;fixture::clock+=10;auto client=worldframe::acquireClient(GamePid,10);CHECK(!client->acquire(7));
@@ -529,6 +539,6 @@ void concurrentReturns(){
  std::puts("{\"case\":\"concurrent_acquire_last_release\",\"publications\":1200,\"passed\":true}");
 }
 }
-int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkReuseHoles();reuse::artworkCompaction();reuse::artworkLocalWithdrawal();reuse::artworkIniDomainRestart();reuse::artworkMixIndexRepair();reuse::artworkResourceVersions();reuse::artworkMetadataDomains();reuse::fixedRawLocalRepair();reuse::fontBindingsStayDynamic();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
+int main(){reuse::paletteIdentity();reuse::weakIdentity();reuse::poolDropsNestedOwners();reuse::warmAcquires();reuse::saturatedAndRetired();reuse::failures();reuse::displayBaseMembership();reuse::artworkShardReplacement();reuse::artworkStructuredLeafRepair();reuse::artworkIniValueRepair();reuse::artworkReuseHoles();reuse::artworkCompaction();reuse::artworkLocalWithdrawal();reuse::artworkIniDomainRestart();reuse::artworkMixIndexRepair();reuse::artworkResourceVersions();reuse::artworkMetadataDomains();reuse::fixedRawLocalRepair();reuse::fontBindingsStayDynamic();reuse::artworkRootReuse();reuse::concurrentReturns();fixture::mappingInterleavings();
  std::printf("{\"case\":\"seqlock_interleavings\",\"passed\":true,\"checks\":%zu}\n",fixture::checks);
 }

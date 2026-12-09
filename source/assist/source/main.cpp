@@ -556,6 +556,9 @@ static void logSamplingHealth(DWORD now){
      L" races="+std::to_wstring(imported.races)+L" lastUs="+std::to_wstring(imported.lastUs)+L" maxUs="+std::to_wstring(imported.maxUs)+
      L" totalUs="+std::to_wstring(imported.totalUs)+L" bytes="+std::to_wstring(imported.bytes)+
      L" baseImports="+std::to_wstring(imported.baseImports)+L" baseBytes="+std::to_wstring(imported.baseBytes)+
+     L" baseReused="+std::to_wstring(imported.baseReused)+L" deltaReused="+std::to_wstring(imported.deltaReused)+
+     L" baseGrowths="+std::to_wstring(imported.baseGrowths)+L" deltaGrowths="+std::to_wstring(imported.deltaGrowths)+
+     L" baseGrowthBytes="+std::to_wstring(imported.baseGrowthBytes)+L" deltaGrowthBytes="+std::to_wstring(imported.deltaGrowthBytes)+
      L" deltaBytes="+std::to_wstring(imported.deltaBytes)+L" sharedPages="+std::to_wstring(imported.sharedPages)+L" dynamicPages="+std::to_wstring(imported.dynamicPages));
   }
  }
