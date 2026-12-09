@@ -41,20 +41,47 @@ jobs:
           echo 'd45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea  /tmp/zig.tar.xz' | sha256sum -c -
           tar -xf /tmp/zig.tar.xz -C /tmp
           echo "ZIG=/tmp/zig-linux-x86_64-0.13.0/zig" >> "$GITHUB_ENV"
-      - name: Build matching Windows Host and Runtime
-        run: bash source/build-zig.sh
-      - name: Verify Windows binaries
-        run: python3 source/tools/verify_windows_outputs.py
+      - name: Build matching x64 WebView2 Host and x86 Runtime and Broker
+        env:
+          RA2_HOST_ARCH: x64
+          RA2_CONSOLE_UI: webview2
+        run: |
+          set -euo pipefail
+          export RA2_OUTPUT_DIR="$RUNNER_TEMP/ra2-modern-build"
+          bash source/build-zig-x64.sh
+      - name: Verify modern UI and paired Windows binaries
+        run: |
+          set -euo pipefail
+          python3 source/tools/verify_windows_outputs.py --root "$RUNNER_TEMP/ra2-modern-build" --host-arch x64 --webview2
+      - name: Stage exact verified x64 WebView2 Update
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, shutil, pathlib, struct
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'ra2-modern-build'
+          dest=pathlib.Path('dist/modern-update')
+          dest.mkdir(parents=True, exist_ok=False)
+          target=json.loads((root/'BUILD_TARGET.json').read_text())
+          evidence=json.loads((root/'WINDOWS_BUILD_ARTIFACTS.json').read_text())
+          assert (target['host'],target['runtime'],target['broker'],target['console_ui'])==('x64','x86','x86','webview2')
+          assert (evidence['host_architecture'],evidence['runtime_architecture'],evidence['console_ui'])==('x64','x86','webview2')
+          for name,machine in [('RA2Toolbox.exe',0x8664),('GameRuntime.dll',0x14c),('GameRuntimeHost32.exe',0x14c),('WebView2Loader.dll',0x8664)]:
+              data=(root/name).read_bytes()
+              assert data[:2]==b'MZ'
+              pe=struct.unpack_from('<I',data,0x3c)[0]
+              assert data[pe:pe+4]==b'PE\x00\x00' and struct.unpack_from('<H',data,pe+4)[0]==machine,name
+              shutil.copy2(root/name,dest/name)
+          for name in ['BUILD_TARGET.json','WINDOWS_BUILD_ARTIFACTS.json','BUILD_SOURCE_MANIFEST.json']:
+              shutil.copy2(root/name,dest/name)
+          shutil.copytree(root/'licenses',dest/'licenses')
+          shutil.copytree('source/tools/performance',dest/'tools/performance')
+          (dest/'BUILD_COMMIT.txt').write_text(os.environ['GITHUB_SHA']+'\n',encoding='utf-8')
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: world-isolation-verified-binaries
-          path: |
-            source/RA2Toolbox.exe
-            source/GameRuntime.dll
-            source/WINDOWS_BUILD_ARTIFACTS.json
-            source/tools/performance/RA2Performance.wprp
-            source/tools/performance/Record-RA2Performance.ps1
-            source/tools/performance/README.md
+          name: RA2Toolbox-x64-WebView2-Update
+          path: dist/modern-update/
+          if-no-files-found: error
           retention-days: 7
 
   windows-material-regression:
