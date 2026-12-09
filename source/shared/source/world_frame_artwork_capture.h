@@ -1,6 +1,7 @@
 #pragma once
 #include "world_frame.h"
 #include <set>
+#include <map>
 #include <tuple>
 #include <deque>
 #include <vector>
@@ -241,6 +242,11 @@ class Pending {
  CaptureScratch scratch_;
  Key world_{};RootSet known_;std::vector<Root> lastRoots_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
  unsigned turn_=0;
+ // Terminal failures of still-observed scene roots are recoverable. A
+ // native loader may not have materialized the payload during initial discovery.
+ std::map<Root,uint32_t> failedRoots_;
+ uint32_t lastRecoveryAt_=0;bool recoveryStarted_=false;
+ static constexpr uint32_t RecoveryIntervalMs=5000;
  // Optional provenance sink used by the real publication bank. Lightweight
  // test banks and other consumers need not implement root tracking.
  template<class Bank>static auto captureRoot(Bank&bank,Root r,int)->decltype(bank.setCaptureRoot(r),void()){bank.setCaptureRoot(r);}
@@ -258,13 +264,14 @@ class Pending {
   known_.insert(r);++discoveredByKind_[unsigned(r.kind)];queues_[lane(r.kind)].push_back({r,0,0});
  }
 public:
- void reset(){world_={};known_.clear();lastRoots_.clear();for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
+ void reset(){world_={};known_.clear();lastRoots_.clear();failedRoots_.clear();lastRecoveryAt_=0;recoveryStarted_=false;for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
  // INI topology changed: rediscover current root pointers, never retry
  // obsolete sections/entries. Other queued resources retain their state.
  void restartDomain(const Key&key,const std::vector<Root>&roots,uint32_t domain){
   if(!domain)return;
   if(!world_.sameWorld(key)){collect(key,roots);return;}
   known_.eraseIf([&](const Root&r){return rootDomain(r.kind)==domain;});
+  for(auto i=failedRoots_.begin();i!=failedRoots_.end();)if(rootDomain(i->first.kind)==domain)i=failedRoots_.erase(i);else ++i;
   for(auto&q:queues_)q.erase(std::remove_if(q.begin(),q.end(),[&](const Job&job){return rootDomain(job.root.kind)==domain;}),q.end());
   for(unsigned k=0;k<KindCount;++k)if(rootDomain(Kind(k))==domain){discoveredByKind_[k]=readyByKind_[k]=failedByKind_[k]=0;}
   lastRoots_.clear();collect(key,roots);
@@ -276,7 +283,8 @@ public:
   if(!known_.count(r)){add(r);return;}
   auto&q=queues_[lane(r.kind)];
   for(auto&job:q)if(sameRoot(job.root,r)){job.failures=0;job.retryAt=0;return;}
-  auto&ready=readyByKind_[unsigned(r.kind)];if(ready)--ready;
+  if(failedRoots_.erase(r)){auto&failed=failedByKind_[unsigned(r.kind)];if(failed)--failed;}
+  else{auto&ready=readyByKind_[unsigned(r.kind)];if(ready)--ready;}
   q.push_back({r,0,0});
  }
  void collect(const Key&key,const std::vector<Root>&roots){
@@ -287,10 +295,21 @@ public:
   for(const auto&r:roots)add(r);
   lastRoots_=roots;
  }
+ // Requeue only failed roots still referenced by the newest scene. Never
+ // resurrect stale heap addresses or reset successful unrelated resources.
+ void recoverObserved(uint32_t now){
+  if(failedRoots_.empty()||(recoveryStarted_&&uint32_t(now-lastRecoveryAt_)<RecoveryIntervalMs))return;
+  recoveryStarted_=true;lastRecoveryAt_=now;
+  for(const auto&r:lastRoots_){
+   auto it=failedRoots_.find(r);if(it==failedRoots_.end()||uint32_t(now-it->second)<RecoveryIntervalMs)continue;
+   retryRoot(r);
+  }
+ }
  // Visit the queued inventory at most once per pass so delayed retries
  // cannot spin. There is no fixed task count: the caller supplies its
  // remaining Scene time budget, checked between complete resource jobs.
  template<class Read,class Bank,class Clock,class Notify,class Continue>void workUntil(Read read,Bank&bank,Clock clock,Notify notify,Continue more){
+  recoverObserved(clock());
   const auto max=pending();
   for(size_t i=0;i<max&&pending()&&more();++i){
    auto&q=select();Job job=q.front();q.pop_front();const Root r=job.root;
@@ -311,7 +330,7 @@ public:
    captureRoot(bank,{KindCount,0,0},0);
    if(ok){++readyByKind_[unsigned(r.kind)];notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
    ++job.failures;notify(Report{r,job.failures<3?Result::Retry:Result::Failed,job.failures,failedAt,failedBytes});
-   if(job.failures<3){job.retryAt=clock()+500*job.failures;queues_[lane(r.kind)].push_back(job);}else ++failedByKind_[unsigned(r.kind)];
+   if(job.failures<3){job.retryAt=clock()+500*job.failures;queues_[lane(r.kind)].push_back(job);}else{++failedByKind_[unsigned(r.kind)];failedRoots_[r]=clock();}
   }
   if(dropped_){notify(Report{{Raw,0,0},Result::InventoryFull,dropped_,0,0});dropped_=0;}
  }
