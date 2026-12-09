@@ -249,7 +249,7 @@ static bool readLiveWorld(uint32_t p,void*out,size_t n){
  if(out&&n&&p>=0x10000&&p<0x80000000u&&n<0x80000000u-p){
   // The admitted native control lane uses one bounded SEH reader for all
   // small live fields. Large spans and other domains retain checked RPM.
-  if(runtimeDirectActions&&n<=64&&gameentry::active(gameentry::Client::Assist))
+  if(n<=64&&gameentry::active(gameentry::Client::Assist))
    ok=GuardedReadNativeFields(p,out,unsigned(n))!=0;
   else{SIZE_T got=0;ok=ReadProcessMemory(GetCurrentProcess(),(void*)(uintptr_t)p,out,n,&got)&&got==n;}
  }
@@ -2826,7 +2826,10 @@ static void tick(){
  // Native execution and snapshot publication are independent. A legacy
  // collector or catalogue refresh may still require a graph, but that must
  // never force migrated synchronous consumers back into SampleReadScope.
- runtimeDirectActions=!worldFrameCommandWorker.enabled()&&sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);
+ // Native collectors and identity admission are independent of where a
+ // planner calculates. MixedCompute still requests legacy graph inputs above;
+ // explicit sealed observation scopes retain precedence over native reads.
+ runtimeDirectActions=!worldFrameCommandWorker.enabled()&&gameentry::active(gameentry::Client::Assist);
  // Control time belongs to the dispatcher, never to the optional display scan.
  FEATURE_MEASURE(SidebarView, rebuildPlayerSidebar(house));lastFrame=frame;snap.frame=frame;snap.match=match;snap.session=sessionMode;snap.status=1;snap.bridgeStatus=1;snap.commandStatus=1;pauseViewTick();buildTimeTooltipTick();
  snap.chat=get<bool>(0xA8BC60+25);if(!sh->foreground||snap.chat)runtimeKeys.clear();FEATURE_MEASURE(InputLock, inputLockTick());
