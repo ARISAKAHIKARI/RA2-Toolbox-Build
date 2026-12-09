@@ -33,9 +33,9 @@ static bool minerDefenseRefineryIncomplete=false;
 static OreHarvestWorld minerDefenseWorld;
 static planner::ActorLookup minerDefenseActors;
 static planner::EnemyGrid minerDefenseEnemies;
-static int minerDefenseFrame=-1,minerDefenseCursor=0;
-static uint32_t minerDefenseInput=0,minerDefenseActiveCursor=0;
-static long minerDefenseConfigRevision=-1;
+static int minerDefenseFrame=-1,minerDefenseCursor=0,minerDefenseActiveFrame=-1;
+static uint32_t minerDefenseInput=0,minerDefenseActiveCursor=0,minerDefenseActiveInput=0;
+static long minerDefenseConfigRevision=-1,minerDefenseActiveConfigRevision=-1;static bool minerDefenseActiveFresh=false;
 }
 static bool minerDefensePending(){return !minerDefenseJobs.empty();}
 static void minerDefensePublish(){if(sh)sh->minerDefenseActive=uint32_t(minerDefenseJobs.size());}
@@ -92,8 +92,8 @@ static void minerDefenseForget(uint32_t id){
  minerDefenseDrop(id);minerDefenseWork.erase(id);
 }
 static void minerDefenseReset(){
- minerDefenseJobs.clear();minerDefenseWork.clear();minerDefenseWorld={};minerDefenseFrame=-1;minerDefenseCursor=0;minerDefenseInput=minerDefenseActiveCursor=0;
- minerDefenseConfigRevision=-1;
+ minerDefenseJobs.clear();minerDefenseWork.clear();minerDefenseWorld={};minerDefenseFrame=minerDefenseActiveFrame=-1;minerDefenseCursor=0;minerDefenseInput=minerDefenseActiveCursor=minerDefenseActiveInput=0;
+ minerDefenseConfigRevision=minerDefenseActiveConfigRevision=-1;minerDefenseActiveFresh=false;
  minerDefenseLinkedRefinery.clear();minerDefenseRefineryCount=0;minerDefenseRefineryIncomplete=false;
  for(auto&hold:minerDefenseManual)hold={};minerDefenseSelector={};minerDefenseSelectorKnown=false;minerDefenseWasEnabled=false;
  minerDefenseActors.clear();minerDefenseEnemies.clear();if(sh)sh->minerDefenseActive=sh->minerDefenseAttacks=sh->minerDefenseResumes=0;
@@ -493,15 +493,22 @@ static bool minerDefenseTick(uint32_t house,int frame,DWORD now){
  for(auto it=minerDefenseWork.begin();it!=minerDefenseWork.end();){const auto&old=it->second.identity;
   if(worldByID(it->first)!=old.pointer||manualVersions.get(it->first)!=old.token)it=minerDefenseWork.erase(it);else ++it;
  }
- if(minerDefenseFrame==frame&&minerDefenseInput==inputSerial&&minerDefenseConfigRevision==featureConfigRevision)return false;
- if(!freshness::valid(planningWorld.match,match,planningWorld.tick,planningWorld.frame,now,frame,freshness::Tactical))return false;
- minerDefenseActors.clear();minerDefenseEnemies.clear();
- for(int n=0;n<planningWorld.count;++n){const auto&a=planningWorld.actors[n];minerDefenseActors.add(a);if(minerdefense::threat(a))minerDefenseEnemies.add(n,a);}
- // Do not use previous refinery/radio cache if the current capture failed.
- if(!minerDefenseIndexRefineries())return false;
- // Mark the frame consumed only after all required lists were readable.
- // An incomplete sample is not a completed scan (even during a paused frame).
- minerDefenseFrame=frame;minerDefenseInput=inputSerial;minerDefenseConfigRevision=featureConfigRevision;
+ const bool planningFresh=freshness::valid(planningWorld.match,match,planningWorld.tick,planningWorld.frame,now,frame,freshness::Tactical);
+ if(minerDefenseActiveFrame==frame&&minerDefenseActiveInput==inputSerial&&minerDefenseActiveConfigRevision==featureConfigRevision&&
+    (minerDefenseActiveFresh||!planningFresh))return false;
+ if(!planningFresh&&minerDefenseJobs.empty())return false;
+ const bool newPlanningScan=planningFresh&&(minerDefenseFrame!=frame||minerDefenseInput!=inputSerial||minerDefenseConfigRevision!=featureConfigRevision);
+ if(newPlanningScan){
+  minerDefenseActors.clear();minerDefenseEnemies.clear();
+  for(int n=0;n<planningWorld.count;++n){const auto&a=planningWorld.actors[n];minerDefenseActors.add(a);if(minerdefense::threat(a))minerDefenseEnemies.add(n,a);}
+  // Replace the candidate/refinery indexes only after a complete current capture.
+  if(!minerDefenseIndexRefineries())return false;
+  minerDefenseFrame=frame;minerDefenseInput=inputSerial;minerDefenseConfigRevision=featureConfigRevision;
+ }
+ // A stale tactical frame may still service an existing episode. Keep its last
+ // complete candidate grid, but validate every candidate against live Runtime
+ // memory before issuing an Attack. Never start new episodes from stale data.
+ minerDefenseActiveFrame=frame;minerDefenseActiveInput=inputSerial;minerDefenseActiveConfigRevision=featureConfigRevision;minerDefenseActiveFresh=planningFresh;
  const uint32_t before=sh->minerDefenseAttacks+sh->minerDefenseResumes;int searchBudget=2048,issued=0;
  // Rotate existing jobs as well as new miners. Six event slots and the bounded
  // resource search budget must not be monopolized by the same first jobs.
@@ -557,7 +564,7 @@ static bool minerDefenseTick(uint32_t house,int frame,DWORD now){
  }
  // Round-robin configured actors plus a shared enemy grid. Never turn a
  // generic combat unit into an ore-planner Harvester just to select it here.
- if(sh->minerDefenseEnabled&&!snap.chat&&planningWorld.match==match&&planningWorld.frame==frame&&minerDefenseJobs.size()<MinerDefenseCapacity){int visited=0,checked=0;
+ if(newPlanningScan&&sh->minerDefenseEnabled&&!snap.chat&&planningWorld.match==match&&planningWorld.frame==frame&&minerDefenseJobs.size()<MinerDefenseCapacity){int visited=0,checked=0;
   for(;visited<planningWorld.count&&checked<128&&issued<6&&minerDefenseJobs.size()<MinerDefenseCapacity;++visited){const int n=(minerDefenseCursor+visited)%planningWorld.count;auto&a=planningWorld.actors[n];
    if(!(a.flags&planner::Own)||minerDefenseJobs.count(a.id)||!manualVersions.trackable(a.id))continue;
    auto candidateSource=a;
