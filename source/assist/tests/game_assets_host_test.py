@@ -454,7 +454,19 @@ int main(int argc,char**argv){
  assert(gameassets::captureActor(factory,factoryType,701,art)&&art.colors[3]==0xff444444);
  memory[factoryType+0x1702]=0;assert(gameassets::captureActor(factory,factoryType,701,art)&&art.colors[3]!=0xff444444);
  // No selected bit, memory SHP, VXL, palette or live MIX index was supplied.
- assert(memory[p+0x83]==0);disk.clear();clockValue+=6000;gameassets::update();assert(!gameassets::tile(tileType,0,colors,image));assert(gameassets::failure.find("tile-not-found:CLEAR01.TEM")==0);
+ assert(memory[p+0x83]==0);disk.clear();clockValue+=6000;gameassets::update();
+ // A transiently incomplete inventory may intentionally retain its last
+ // verified tiles. Test the genuinely missing resource in a new world
+ // identity, which must not borrow the old world's decoded tile.
+ {gameassets::Context missing(externalReader);missing.identity(pid,99);
+  assert(!missing.tile(tileType,0,colors,image));
+  assert(missing.failure.find("tile-not-found:CLEAR01.TEM")==0);
+ }
+ // Also verify an uncached name cannot be fulfilled by the old tile.
+ constexpr uint32_t absentTileType=0x41000;
+ memcpy(memory.data()+absentTileType+0x2F5,"MISSING.TEM",12);
+ assert(!gameassets::tile(absentTileType,0,colors,image));
+ assert(gameassets::failure.find("tile-not-found:MISSING.TEM")==0);
  std::cout<<"PASS production file discovery, nested base/override fallback, unloaded unselected infantry at eight headings, TMP pixels and missing-resource diagnostic\n";
  // VXL geometry can already be captured from memory when VOXELS.VPL cannot
  // be opened from disk. The original renderer's loaded table remains the
