@@ -15,7 +15,7 @@ inline bool readPacket(const Shared*shared,TooltipPacket&out){
  if(!shared||shared->state!=1||shared->tooltipState!=1||!shared->tooltipExternal||shared->menuSuspend)return false;
  const LONG seq=shared->tooltipSeq;if(!seq||(seq&1))return false;
  MemoryBarrier();out=shared->tooltip;MemoryBarrier();
- return seq==shared->tooltipSeq&&out.text[0]&&out.text[255]==0&&out.positionValid&&DWORD(GetTickCount()-out.tick)<=3000;
+ return seq==shared->tooltipSeq&&out.text[0]&&out.text[255]==0&&out.positionValid&&DWORD(GetTickCount()-out.tick)<=10000;
 }
 class Overlay {
  HWND window_=nullptr;std::wstring text_;int width_=0,height_=0,maxWidth_=0;
@@ -51,7 +51,7 @@ class Overlay {
   }
   width_=width;height_=height;return true;
  }
- cursorcoordinates::Domain domain_{};DPI_AWARENESS_CONTEXT context_=nullptr;
+ cursorcoordinates::Domain domain_{};HANDLE context_=nullptr;
  static LRESULT CALLBACK proc(HWND w,UINT m,WPARAM a,LPARAM b){
   if(m==WM_NCCREATE){SetWindowLongPtrW(w,GWLP_USERDATA,LONG_PTR(((CREATESTRUCTW*)b)->lpCreateParams));return TRUE;}
   auto*self=reinterpret_cast<Overlay*>(GetWindowLongPtrW(w,GWLP_USERDATA));
@@ -69,7 +69,7 @@ class Overlay {
    }EndPaint(w,&ps);return 0;}
   return DefWindowProcW(w,m,a,b);
  }
- bool ensure(cursorcoordinates::Domain domain,DPI_AWARENESS_CONTEXT context){
+ bool ensure(cursorcoordinates::Domain domain,HANDLE context){
   if(window_&&domain_==domain&&context_==context)return true;
   close();domain_=domain;context_=context;
   window_=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,
@@ -81,10 +81,10 @@ public:
  static void registerClass(HINSTANCE instance){WNDCLASSW wc{};wc.hInstance=instance;wc.lpfnWndProc=proc;wc.lpszClassName=L"RA2CursorTooltip156";RegisterClassW(&wc);}
  void hide(){if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
  void close(){if(window_){overlaystack::forget(window_);DestroyWindow(window_);window_=nullptr;}text_.clear();width_=height_=maxWidth_=0;native_=false;retryAt_=0;font_.reset();pixels_.clear();}
- bool present(const Shared*shared,POINT anchor,const cursorcoordinates::Rect&bounds,cursorcoordinates::Domain domain,DPI_AWARENESS_CONTEXT context,external::ReadSession&reader){
+ bool present(const Shared*shared,POINT anchor,const cursorcoordinates::Rect&bounds,cursorcoordinates::Domain domain,HANDLE context,external::ReadSession&reader){
   TooltipPacket packet{};POINT actual{};
   if(!bounds.valid()||!readPacket(shared,packet)||!GetPhysicalCursorPos(&actual)||
-    std::abs(int64_t(actual.x)-packet.x)>3||std::abs(int64_t(actual.y)-packet.y)>3)return false;
+    actual.x!=packet.x||actual.y!=packet.y)return false;
   if(!ensure(domain,context))return false;
   const int limit=std::min(bounds.width(),1024);const auto now=GetTickCount();
   const bool changed=text_!=packet.text||color_!=packet.color||maxWidth_!=limit||height_>bounds.height()||!width_;
@@ -113,6 +113,6 @@ struct Frame {
  Overlay&overlay;bool visible=false;
  explicit Frame(Overlay&o):overlay(o){}
  ~Frame(){if(!visible)overlay.hide();}
- void present(const Shared*s,POINT anchor,const cursorcoordinates::Rect&bounds,cursorcoordinates::Domain d,DPI_AWARENESS_CONTEXT c,external::ReadSession&r){visible=overlay.present(s,anchor,bounds,d,c,r);}
+ void present(const Shared*s,POINT anchor,const cursorcoordinates::Rect&bounds,cursorcoordinates::Domain d,HANDLE c,external::ReadSession&r){visible=overlay.present(s,anchor,bounds,d,c,r);}
 };
 }

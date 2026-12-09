@@ -356,6 +356,8 @@ int main(int argc,char**argv){
  assert(tooltipOwned&&!layoutOwned&&cursorState.tooltipState==1);
  assert(!tooltip(0)&&!wcscmp(cursorState.tooltip.text,unitName));
  assert(!(cursorState.tooltipSeq&1)&&cursorState.tooltip.id==0);
+ clearExternalTooltip();assert(!cursorState.tooltip.text[0]&&!(cursorState.tooltipSeq&1));
+ assert(!tooltip(0)&&!wcscmp(cursorState.tooltip.text,unitName));
  assert(!tooltip(99)&&!cursorState.tooltip.text[0]);
  cursor(true,-2);assert(!tooltip(0)&&!cursorState.tooltip.text[0]);
  cursorState.tooltipExternal=0;cursor(false,0);NativeTooltipMaintain(false);

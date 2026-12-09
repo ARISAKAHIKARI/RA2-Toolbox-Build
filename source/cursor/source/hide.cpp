@@ -137,6 +137,10 @@ extern "C" void CursorTooltipStatus(int status){
  if(s)s->tooltipState=status;
 }
 extern "C" bool CursorTooltipExternal(){return CursorTooltipNeeded()&&s->tooltipExternal!=0;}
+static void clearExternalTooltip(){
+ if(!s||!s->tooltip.text[0])return;
+ InterlockedIncrement(&s->tooltipSeq);s->tooltip={};MemoryBarrier();InterlockedIncrement(&s->tooltipSeq);
+}
 extern "C" void CursorTooltipPublish(unsigned id,const wchar_t*text){
  if(!CursorTooltipExternal())return;
  TooltipPacket packet{};packet.tick=GetTickCount();packet.id=id;
@@ -448,6 +452,19 @@ extern "C" void CursorRuntimeMessage(int code,WPARAM wp,LPARAM lp){
  }
  if(lp&&wp==PM_REMOVE){const MSG* msg=(const MSG*)lp;
   if(msg->message==WM_RBUTTONUP||msg->message==WM_NCRBUTTONUP)rightReleased=true;
+  // Clear on the native dismissal events. The Host must not retain a tip
+  // through a click, focus change or move away and back to its old anchor.
+  if(CursorTooltipExternal()&&s->tooltip.text[0]){
+   switch(msg->message){
+    case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:case WM_RBUTTONUP:case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:case WM_MBUTTONUP:case WM_MBUTTONDBLCLK:
+    case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:case WM_MOUSELEAVE:
+    case WM_KILLFOCUS:case WM_CANCELMODE:clearExternalTooltip();break;
+    case WM_MOUSEMOVE:{POINT p{};if(!GetPhysicalCursorPos(&p)||p.x!=s->tooltip.x||p.y!=s->tooltip.y)clearExternalTooltip();break;}
+    default:break;
+   }
+  }
  }
  const bool stopping=s->command==2;
  tick();

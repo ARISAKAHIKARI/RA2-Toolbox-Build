@@ -485,7 +485,9 @@ void fixedRawLocalRepair(){
  currentPid=HostPid;Reader old;CHECK(old.pin(k));auto stable=old.extentVersion(k,other,16);auto prior=old.extentVersion(k,raw,36);CHECK(stable&&prior);
  currentPid=GamePid;payload[4]=99;CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(writer.repairLeaf(read));
  currentPid=HostPid;Reader next;CHECK(next.pin(k));uint8_t value=0;CHECK(next.readPinned(k,raw+4,&value,1)&&value==99);CHECK(old.readPinned(k,raw+4,&value,1)&&value==0);CHECK(next.extentVersion(k,other,16)==stable&&next.extentVersion(k,raw,36)!=prior);
- currentPid=GamePid;readable=false;CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.repairLeaf(read));Root retry{};CHECK(writer.invalidateStandalone(retry)&&sameRoot(retry,root));
+ // Successful repair advances the validation cursor; finish that audit
+ // before asserting the next audit observes a new change at the same root.
+ currentPid=GamePid;CHECK(writer.validateUntil(read,[]{return true;}));readable=false;CHECK(!writer.validateUntil(read,[]{return true;}));CHECK(!writer.repairLeaf(read));Root retry{};CHECK(writer.invalidateStandalone(retry)&&sameRoot(retry,root));
  currentPid=HostPid;CHECK(next.pin(k));CHECK(!next.readPinned(k,raw,&value,1)&&next.readPinned(k,other,&value,1)&&value==77&&next.extentVersion(k,other,16)==stable);
  currentPid=GamePid;readable=true;writer.setCaptureRoot(retry);CHECK(metadata(read,writer,retry,[](Root){}));writer.setCaptureRoot({KindCount,0,0});
  currentPid=HostPid;CHECK(next.pin(k));CHECK(next.readPinned(k,raw+4,&value,1)&&value==99);
