@@ -762,7 +762,7 @@ static bool hookStart(bool hide=true){
  }
  gameinput::wake(hook);return true;}
 static void hookStop(DWORD timeout=1500){
- tooltipOverlay.hide();hookStartupPending=false;bridgeFrame.clear();if(!shared&&!hook&&!mapping)return;
+ tooltipOverlay.close();hookStartupPending=false;bridgeFrame.clear();if(!shared&&!hook&&!mapping)return;
  if(shared&&live()){
   shared->heartbeat=GetTickCount();InterlockedExchange(&shared->command,2);DWORD start=GetTickCount();
   while(GetTickCount()-start<timeout&&(shared->command||shared->state!=0)){gameinput::wake(hook);Sleep(10);}
@@ -1059,7 +1059,7 @@ static void draw(){
   return;
  }
  if(manualCursorPause){ShowWindow(overlay,SW_HIDE);return;}
- if(mode==L"hide"&&shared)tooltipFrame.present(shared,presentedPoint,presentation.output,coordinates.domain,coordinates.currentContext);
+ if(mode==L"hide"&&shared)tooltipFrame.present(shared,presentedPoint,presentation.output,coordinates.domain,coordinates.currentContext,cursorReader);
  refreshGameCursor();
  if(GetTickCount()-lastCursorCheck>(systemCursorGuard?100:1000)){lastCursorCheck=GetTickCount();CURSORINFO ci={sizeof(ci)};if(GetCursorInfo(&ci)){int v=(ci.flags&CURSOR_SHOWING)?1:0;if(v!=lastSystemVisible){// When Hook hides the in-game sprite, an independent Windows cursor
    // visibility change must not incorrectly suppress our overlay.

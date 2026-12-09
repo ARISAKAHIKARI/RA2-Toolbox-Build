@@ -140,6 +140,8 @@ extern "C" bool CursorTooltipExternal(){return CursorTooltipNeeded()&&s->tooltip
 extern "C" void CursorTooltipPublish(unsigned id,const wchar_t*text){
  if(!CursorTooltipExternal())return;
  TooltipPacket packet{};packet.tick=GetTickCount();packet.id=id;
+ // YRpp CCToolTip::ToolTipTextColor is the live RGBClass, including side/mod overrides.
+ BYTE rgb[3]{};if(text&&read(0xB0FA1C,rgb,sizeof rgb))packet.color=RGB(rgb[0],rgb[1],rgb[2]);
  POINT p{};if(GetPhysicalCursorPos(&p)){packet.x=p.x;packet.y=p.y;packet.positionValid=1;}
  if(text){
   const auto address=DWORD(uintptr_t(text));unsigned used=0;

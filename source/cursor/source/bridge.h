@@ -2,11 +2,11 @@
 #include <windows.h>
 // v1.3.0: per-thread native cursor, post-WM_SETCURSOR repair, menu suspend.
 // The new mapping name and magic prevent reusing an older Hook DLL.
-constexpr DWORD MAGIC=0x4355523C;
+constexpr DWORD MAGIC=0x4355523D;
 constexpr int NATIVE_MAX_DIM=256;
 constexpr unsigned RESOURCE_MAX_BYTES=4*1024*1024;
 // Runtime publishes text copied from the native hover callback, never a game pointer.
-struct TooltipPacket {DWORD tick=0,id=0;LONG x=0,y=0,positionValid=0;wchar_t text[256]{};};
+struct TooltipPacket {DWORD tick=0,id=0;LONG x=0,y=0,positionValid=0;DWORD color=0x00ffff;wchar_t text[256]{};};
 struct Shared {
  DWORD magic,pid,owner;
  volatile LONG command,state,error;
@@ -38,4 +38,4 @@ struct Shared {
  volatile LONG tooltipExternal,tooltipSeq;
  TooltipPacket tooltip;
 };
-inline void mapName(wchar_t* b,DWORD pid){wsprintfW(b,L"Local\\RA2CursorBridge_v156_%lu",pid);}
+inline void mapName(wchar_t* b,DWORD pid){wsprintfW(b,L"Local\\RA2CursorBridge_v157_%lu",pid);}
