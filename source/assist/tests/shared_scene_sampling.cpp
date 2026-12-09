@@ -3,6 +3,7 @@
 #endif
 #include "../../external_reader/source/shared_scene.h"
 #include "../../shared/source/world_frame_display_capture.h"
+#include "../../shared/source/world_frame_artwork_capture.h"
 #include <set>
 #include "../source/watch_current_anchor.h"
 #include <cassert>
@@ -40,11 +41,12 @@ worldframe::Token token(uint32_t serial,int frame,uint32_t tick,uint32_t omitted
  assert(out->seal());return out;
 }
 struct Reader {
- worldframe::Token current,latest;bool complete=true;size_t reads=0,liveReads=0;uint32_t demand=worldframe::Base;
+ worldframe::Token current,latest,staticArt;bool complete=true;size_t reads=0,liveReads=0;uint32_t demand=worldframe::Base;
  std::set<std::pair<uint32_t,size_t>> missing;
  explicit Reader(worldframe::Token sample):current(sample),latest(std::move(sample)){}
  bool read(uint32_t p,void*out,size_t n){++reads;if(!worldframe::range(p,n))return false;
-  const bool ok=current&&current->read(p,out,n);if(!ok){complete=false;missing.emplace(p,n);}return ok;
+  const bool art=staticArt&&current&&staticArt->key.sameWorld(current->key)&&worldframe::artwork::staticTable(p,n);
+  const bool ok=art?staticArt->read(p,out,n):current&&current->read(p,out,n);if(!ok){complete=false;missing.emplace(p,n);}return ok;
  }
  bool readOptional(uint32_t p,void*out,size_t n){++reads;if(!worldframe::range(p,n))return false;
   const bool ok=current&&current->read(p,out,n);if(!ok&&(!current||!current->observed(p,n))){complete=false;missing.emplace(p,n);}return ok;
@@ -80,6 +82,12 @@ int main(){
  assert(sparse->import(captured->key,captured->counters,captured->pages.data(),captured->pages.size()));
  producer.reset();
  radar::SceneBank contractBank;radar::SharedSceneProvider<Reader>contractProvider(contractBank);Reader contract(sparse);
+ // Static lookup tables now travel in the separately published artwork bank.
+ // Pin a separate immutable fixture payload, rather than adding those bytes
+ // back into each dynamic frame or silently reading live memory on a miss.
+ auto staticArt=std::make_shared<worldframe::Snapshot>();staticArt->reset(sparse->key);
+ for(const auto&table:worldframe::artwork::StaticTables)assert(staticArt->prefetch(raw,table.address,table.bytes));
+ assert(staticArt->seal());contract.staticArt=staticArt;
  auto observed=acquire(contractProvider,contract,radar::SceneConsumer::Watch,100,true,true);
  for(const auto&m:contract.missing)std::fprintf(stderr,"Scene producer contract missing %08X/%zu\n",m.first,m.second);
  assert(observed&&contract.complete&&contract.liveReads==0&&observed->markerScanValid&&observed->markers.size()==1);
