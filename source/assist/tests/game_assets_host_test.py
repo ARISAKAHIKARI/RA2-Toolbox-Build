@@ -390,7 +390,12 @@ int main(int argc,char**argv){
  auto modified=shadowShape.view();half(modified,8+(fp.frame+16)*24,2);shadowShape=std::move(modified);
  assert(gameassets::renderActor(shadowArt,fp,image)&&image.attachments.size()==4&&image.shadowsAfter);assert(image.attachments[0].shadow&&image.attachments[0].depthBias==2);
  for(size_t i=1;i<image.attachments.size();++i){const auto&part=image.attachments[i];assert(part.attachments.size()==1&&part.attachments[0].shadow&&part.attachments[0].depthBias==2&&part.shadowsAfter);assert(part.attachments[0].writeDepth==part.writeDepth);}
- assert(composite.reset(24,12));composite.color[3*24+4]=0xffe0c080;composite.depth[3*24+4]=25;composite.blit(image,3,3,1,1,30,{},2);assert(composite.color[3*24+3]==image.pixels[0]&&composite.color[3*24+4]==0xffe0c080);
+ // Native-depth images test the uint16 Z plane, even in SmoothRGB mode.
+  // Seed a real foreground pixel there as well as in the float debug plane.
+  // Do not change the renderer to admit shadows using stale float depth.
+  assert(image.nativeDepth.enabled&&image.attachments[1].nativeDepth.enabled);
+  assert(composite.reset(24,12));composite.color[3*24+4]=0xffe0c080;composite.depth[3*24+4]=25;composite.nativeZ[3*24+4]=1;
+  composite.blit(image,3,3,1,1,30,{},2);assert(composite.color[3*24+3]==image.pixels[0]&&composite.color[3*24+4]==0xffe0c080&&composite.nativeZ[3*24+4]==1);
  const auto&doorImage=image.attachments.back();uint32_t halfDoor=(doorImage.pixels[0]&0xff000000u)|((doorImage.pixels[0]&0xfefefeu)>>1);assert(composite.color[3*24+12]==halfDoor);
  // With only process memory available, an unloaded Bib must not hide the
  // already decoded factory. Cached partial art becomes complete when the
