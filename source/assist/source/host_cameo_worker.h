@@ -52,10 +52,13 @@ public:
   // The existing file callback is a plain function pointer. Bind it only
   // within this worker invocation; no global Host asset context is borrowed.
   struct Bind {Decoder*&slot;Bind(Decoder*&s,Decoder*p):slot(s){slot=p;}~Bind(){slot=nullptr;}} bind(active_,this);
-  auto read=[&](uint32_t at,void*out,size_t n){return reader_.readPublishedResource(at,out,n);};
+  bool resourceMissing=false;
+  auto read=[&](uint32_t at,void*out,size_t n){const bool ok=reader_.readPublishedResource(at,out,n);resourceMissing|=!ok;return ok;};
   bool metadataPending=false;
   decoder_.loadOne(read,[&](um::Type&t){assets_.resolveCameo(t);metadataPending=!assets_.cameoCatalog.ready();},&files,r.type,GetTickCount(),result->icon,&result->attempt);
-  const bool pending=metadataPending||assets_.files.pending();
+  // A failed published resource read is an incomplete input, not a permanent
+  // SHP decode failure. Do not clear a successful icon for optional misses.
+  const bool pending=metadataPending||assets_.files.pending()||(!result->icon.ready&&resourceMissing);
   const bool sameWorld=world(r);
   unitpanelcameo::finishAttempt(result->icon,GetTickCount(),sameWorld,pending);
   if(pending||!sameWorld)decoder_.clear(); // retry provisional palette/metadata on the worker
@@ -109,7 +112,7 @@ public:
      else if(result->attempt.stage==unitpanelcameo::AttemptStage::Palette)++diagnostics_.palettePending;
      else ++diagnostics_.imagePending;
      break;
-    case Outcome::DecodeFailed:++diagnostics_.decodeFailed;break;
+    case Outcome::DecodeFailed:++diagnostics_.decodeFailed;diagnostics_.lastPendingType=result->type;diagnostics_.lastPendingBind=result->bind;diagnostics_.lastAttempt=result->attempt;break;
     case Outcome::WorldMismatch:++diagnostics_.worldMismatch;break;
     case Outcome::Exception:++diagnostics_.exceptions;break;
     default:++diagnostics_.invalid;break;
