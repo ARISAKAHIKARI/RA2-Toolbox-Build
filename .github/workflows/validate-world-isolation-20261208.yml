@@ -1,7 +1,7 @@
 name: Validate world transport and core isolation
 on:
   push:
-    branches: [work/default-game-core-isolation-20261208]
+    branches: [work/default-game-core-isolation-20261208, work/integrated-20261209]
     paths: ['source/**', '.github/workflows/validate-world-isolation-20261208.yml']
   workflow_dispatch:
 permissions:
