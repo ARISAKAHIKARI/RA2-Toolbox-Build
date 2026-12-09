@@ -329,7 +329,9 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   if(mobility==PassengerMobility::Unknown){++snap.loadUnassigned;continue;}
   const bool pending=deploymentPending(mobility);
   if(pending&&!manualVersions.trackable(p.id)){++snap.loadUnassigned;continue;}
-  const bool pickup=!candidateOnly&&!pickupBusy[j]&&pickupPair(p,v,j);
+  // Candidate planning may reserve the original pickup intent. It cannot
+  // emit an event here; the bounded live admission in autoLoadTick owns it.
+  const bool pickup=!pickupBusy[j]&&pickupPair(p,v,j);
   const auto initial=loadingObservation(p.object);
   if(loadVehicleOnly&&(!pickup||!idleForDeploymentPickup(initial,mobility))){++snap.loadUnassigned;continue;}
   // A deployed passenger is a tentative capacity match, not permission to
@@ -618,7 +620,9 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
  // have arrived. The load job outlives its receipt in the command mailbox.
  if(candidateOnly&&!resume){loadCaptureWaiting=true;loadCalculationPending=true;return -30;}
  if(!collectLoadFacts(house,frame,candidateOnly)){loadCaptureWaiting=true;loadCalculationPending=true;return -30;}
- if(candidateOnly&&loadPickupCount){loadCaptureWaiting=true;loadCalculationPending=true;return -30;}
+ // A complete observation may propose pickup pairs without exact-frame
+ // authority. submitLoading reserves them; the retry lane proves each live
+ // action separately.
  loadCaptureWaiting=false;auto&in=loadSample;
  snap.loadUnits=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;snap.loadVehicles=in.nv;
  // Engine legality is its own phase. No SampleReadScope survives into a
@@ -756,9 +760,14 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
     approaching=r.meetingAddress&&pickupVehicleApproaching(r,view,now);
     const bool canBoardNow=loading::pickupHandoff(r,view,now);
     if(!approaching&&!canBoardNow&&r.rallyAttempts<loading::PickupRallyAttempts){
-     if(candidateOnly){complete=false;++i;continue;}
+     if(candidateOnly){
+      candidateProbed=true;
+      if(!candidateLoadAdmission(r.object,r.vehicle,r.id,house,r.slots)){
+       complete=false;r.retryAfterAt=now+loading::RetryBackoffMs;++i;break;
+      }
+     }
      if(startPickupRally(house,r,view,now))--budget;
-     ++i;continue;
+     ++i;if(candidateProbed)break;continue;
     }
     if(approaching&&(candidateOnly||r.stationaryPickup)){
      if(candidateOnly)complete=false;
