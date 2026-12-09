@@ -101,9 +101,9 @@ class Worker {
         const auto&geo=data.terrain->geo;external::nativefeedback::WorldView projection{-geo.offsetX*30,geo.offsetY*15,geo.rawWidth*30,geo.rawHeight*15,data.frame};
         auto decorated=std::make_shared<external::radar::Scene>(*scene);auto status=external::nativefeedback::effects(data.effects->bolts,*decorated,projection,mask,external::projectionZScale(external::SharedReadView{&reader}));if(status.complete)scene=std::move(decorated);
        }}
-       if(scene)data.scene=std::move(scene);
        attemptedScene=shared;attemptedProgress=progress;attemptedFiles=files;attemptedAt=std::chrono::steady_clock::now();
        attemptedOk=bool(scene)&&reader.worldFrameComplete()&&renderer.stageStats().failure==external::radar::RenderFailure::None;
+       if(scene)data.scene=std::move(scene);
       }
       if(reader.worldFrameComplete()){next=std::make_shared<external::radar::Frame>(std::move(data));renderedScene=shared;}
      }else if(!same&&sampled.readable){std::lock_guard<std::mutex> lock(mutex);if(token==generation&&latest&&!external::radar::sameWorld(*latest,sampled))retired=std::move(latest);}
