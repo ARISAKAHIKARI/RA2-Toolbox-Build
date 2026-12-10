@@ -400,6 +400,15 @@ int main(int argc,char**argv){regressionOnly=argc>1&&std::string(argv[1])=="--re
   expect(sent.size()==2&&sent[1].id==100&&!manualRepairPending,"previously missing candidate is retried and newer manual revision is preserved");
   expect(!pendingRepairs.contains(102,buildings[2].pointer),"live repair-in-progress retires the matching positive receipt");
  });
+ run("pending_receipt_without_index_has_independent_observation",false,[]{
+  setup(false,true);const auto id=buildings[0].id,pointer=buildings[0].pointer;
+  expect(pendingRepairs.queued(id,pointer),"seed exact submitted identity");
+  sampleAvailable=false;worldFrameReady=false;indexedFrame=-1;buildings[0].repairing=true;
+  missingLiveRead=pointer+0x6E8;currentFrame=1;repairTick(lastHouse,1000,false);
+  expect(pendingRepairs.contains(id,pointer)&&sent.empty(),"unknown local field does not retire pending repair");
+  missingLiveRead=0;currentFrame=2;repairTick(lastHouse,1020,false);
+  expect(!pendingRepairs.count&&sent.empty()&&buildingScans==0,"live confirmation observes saved identity without roster scan or new event");
+ });
  run("pending_request_without_sample_expires_or_resets",false,[]{
   setup(false,true);sampleAvailable=false;manualRepair(93,1000);tick(4001,40);
   sampleAvailable=true;tick(4010,41);expect(sent.empty()&&!manualRepairPending,"expired intake cannot issue when samples recover");

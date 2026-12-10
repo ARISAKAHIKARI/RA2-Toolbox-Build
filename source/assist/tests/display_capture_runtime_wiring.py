@@ -65,6 +65,9 @@ assert all(reason in capture_reasons for reason in (
     "fastDue", "newMatch", "hostFrameCaptureWanted(now)",
 ))
 assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&gameentry::active(gameentry::Client::Assist);" in bridge
+needs_index=bridge.split("const bool needsIndex=hookpolicy::needsWorldIndex(",1)[1].split(";",1)[0]
+assert "pendingRepairs.count" not in needs_index
+assert "const uint32_t p=exact?worldObjects.byId(id):pointer;" in bridge
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 assert "selectionCommand(house,now,!runtimeDirectActions||commandRosterReady())" in bridge
 selection=(root/"type_select_bridge.h").read_text(encoding="utf-8")

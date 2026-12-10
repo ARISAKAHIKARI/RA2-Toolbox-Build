@@ -2165,8 +2165,11 @@ static void command(uint32_t house,DWORD now,commandsampling::Sample sample=comm
  finishCommand(req,result,n);
 }
 static repairdelivery::Observation observePendingRepair(uint32_t id,uint32_t pointer,uint32_t house,bool exact){
- const uint32_t p=worldObjects.byId(id);
- if(!p||p!=pointer)return {false,false,false,!exact}; // Candidate absence is unknown.
+ // Pending confirmations are bound to the pointer captured at submission.
+ // No command and no discovery is performed here; a full roster is needed
+ // only to interpret absence as terminal, not to read this known building.
+ const uint32_t p=exact?worldObjects.byId(id):pointer;
+ if(!p||p!=pointer)return {false,false,false,!exact};
  uint32_t liveID=0,vt=0,owner=0,type=0;int hp=0,maxHP=0;
  uint8_t alive=0,onMap=0,limbo=1,repairing=0;
  // A failed live field does not prove that the toggle was consumed.
@@ -2223,9 +2226,16 @@ static void repairTick(uint32_t house,DWORD now,bool localCandidate){
  if(get<bool>(0xA8BC60+25))return;
  if(manualRepairNeedsInput&&collectRepairs(house,now)!=-6)manualRepairNeedsInput=false;
  repairCalculationTick(now);
- if(currentRoster||localCandidate)pendingRepairs.observeBudgeted([&](uint32_t id,uint32_t pointer){
-  return observePendingRepair(id,pointer,house,currentRoster);
- });
+ // A pending confirmation must not drive an index rebuild. The saved
+ // building identity can be observed independently with a bounded cadence.
+ static uint32_t confirmMatch=0,confirmAt=0;static int confirmFrame=-1;
+ if(pendingRepairs.count&&(currentRoster||localCandidate||confirmMatch!=match||
+     (confirmFrame!=frame&&DWORD(now-confirmAt)>=16))){
+  confirmMatch=match;confirmFrame=frame;confirmAt=now;
+  pendingRepairs.observeBudgeted([&](uint32_t id,uint32_t pointer){
+   return observePendingRepair(id,pointer,house,currentRoster);
+  });
+ }
  const DWORD interval=clampedRepairInterval(sh->repairMs);
  bool deferred=false;
  if(!repairCalculationPending&&!manualRepairPending&&automatic&&
@@ -2852,7 +2862,7 @@ static void tick(){
  snap.chat=get<bool>(0xA8BC60+25);if(!sh->foreground||snap.chat)runtimeKeys.clear();FEATURE_MEASURE(InputLock, inputLockTick());
  offlineToolPreview(house,frame,now);childCursorPreview(house,frame,now);
  if(worldChange==worldlife::Change::Same&&lastHouse)FEATURE_MEASURE(OreObservation, oreHarvestObserve(lastHouse,frame,now));
- const bool needsIndex=hookpolicy::needsWorldIndex(cmd||inputEdgeWork||childControlPending()||dolphinorders::pending(),(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||moOrdersPending()||directAirPending()||formationView.active||formationButton||formationFollow.cell||formationFollow.down||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||sh->planRequest!=sh->planAck||dodgeIndexNeeded(house,frame,now)||burstCount||sh->missileEnabled||missileHoldCount||missileSendCount||pendingRepairs.count||loadLedger.count||loadCalculationPending||repairCalculationPending||manualVersions.pausedCount||oreHarvestNeedsWork()||runtimeCoopPending||sh->cooperativeFrameWanted||(cooperative::valid(sh->cooperativeRequest)&&sh->cooperativeRequest.serial!=runtimeCoopRequest.serial)||nativeCount||unloadCount||queuedUnload.count||repairAt<repairCount||manualRepairPending||ownground::job.pending||entryReservationCount||cooperativeEffectCount||sh->cooperativePlan!=sh->cooperativeAck,
+ const bool needsIndex=hookpolicy::needsWorldIndex(cmd||inputEdgeWork||childControlPending()||dolphinorders::pending(),(directSellPending()||privateOutPending()||sh->privateOutMode)||sh->bombBoardEnabled||sh->minerDefenseEnabled||minerDefensePending()||moOrdersPending()||directAirPending()||formationView.active||formationButton||formationFollow.cell||formationFollow.down||formationJobCount||stickyCount||sh->magnetronGlobal||sh->magnetronDrop||(unitModeOverrides.size()||unitStanceOverrides.size()||nativeMagnetronPending())||sh->planRequest!=sh->planAck||dodgeIndexNeeded(house,frame,now)||burstCount||sh->missileEnabled||missileHoldCount||missileSendCount||loadLedger.count||loadCalculationPending||repairCalculationPending||manualVersions.pausedCount||oreHarvestNeedsWork()||runtimeCoopPending||sh->cooperativeFrameWanted||(cooperative::valid(sh->cooperativeRequest)&&sh->cooperativeRequest.serial!=runtimeCoopRequest.serial)||nativeCount||unloadCount||queuedUnload.count||repairAt<repairCount||manualRepairPending||ownground::job.pending||entryReservationCount||cooperativeEffectCount||sh->cooperativePlan!=sh->cooperativeAck,
   sh->flags|sh->plannerTracking|((sh->cooperativePlan!=sh->cooperativeAck)?AutoOreReturn:0),(sh->flags&AutoRepair)&&(!autoWas||DWORD(now-lastAuto)>=clampedRepairInterval(sh->repairMs)));
  const bool deferIndexedWork=needsIndex&&(!FEATURE_MEASURE(UnitIndex, refreshWorldIndex(frame))||!commandRosterReady());
  indexedWorkDeferred=deferIndexedWork;
