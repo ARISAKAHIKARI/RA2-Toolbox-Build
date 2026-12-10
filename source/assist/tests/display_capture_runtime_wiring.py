@@ -73,7 +73,7 @@ assert "const bool strict=commandRosterReady();" in orders
 assert "p=strict?worldObjects.byId(id):0" in orders
 assert "readObjectIdentity(p,actual)&&actual==id?p:0;" in orders
 assert "if(commandRosterReady())return worldObjects.contains(pointer);" in bridge
-assert "worldFrameCandidateRoster.objects->contains(pointer);" in bridge
+assert "worldFrameCandidateRoster.objects->byId(id)==pointer;" in bridge
 assert "CandidateWorldLookupScope candidateLookup(true);" in orders
 assert "CandidateWorldLookupScope candidateLookup(true);" in runtime
 assert "CandidateWorldLookupScope candidateLookup(localCandidate);" in child
