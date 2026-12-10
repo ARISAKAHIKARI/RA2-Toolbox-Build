@@ -177,6 +177,7 @@ static void childControlTick(uint32_t house,int frame,bool ready){
  const bool localCandidate=!strict&&childTasks.count&&eventdelivery::isSingleplayer(snap.session)&&!sampleReadDepth&&candidateRosterReady();
  if(!eventdelivery::mayQueue(snap.session)||(!ready&&!localCandidate)||(!strict&&!localCandidate)||!simulationReady()||!sh->foreground||snap.chat)return;
  if(!childTasks.count)return;
+ CandidateWorldLookupScope candidateLookup(localCandidate);
  childTasks.service(frame,[&](int index,Lease& lease){
   uint32_t type=0;
   Observation o=childObserveIdentity(house,lease.actor,type);
