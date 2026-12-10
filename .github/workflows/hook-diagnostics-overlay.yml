@@ -1,0 +1,72 @@
+name: Standalone Hook diagnostics overlay
+on:
+  push:
+    branches:
+      - work/7f6c373-hook-diagnostics-overlay
+    paths:
+      - 'source/hook_diagnostics/**'
+      - 'source/tools/build_hook_diagnostics.py'
+      - '.github/workflows/hook-diagnostics-overlay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hook-diagnostics-overlay-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build tools
+        shell: pwsh
+        run: |
+          $ProgressPreference='SilentlyContinue'
+          Invoke-WebRequest 'https://ziglang.org/download/0.13.0/zig-windows-x86_64-0.13.0.zip' -OutFile zig.zip
+          Expand-Archive zig.zip zig
+          Add-Content $env:GITHUB_ENV "ZIG_EXE=$((Resolve-Path 'zig/zig-windows-x86_64-0.13.0/zig.exe').Path)"
+          python -m pip install Pillow==11.3.0
+      - name: Build matching base
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ZIG="$(cygpath -u "$ZIG_EXE")"
+          export RA2_CONSOLE_UI=native
+          export RA2_OUTPUT_DIR="$PWD/hook-base"
+          mkdir -p checks
+          bash source/build-zig-x64.sh > checks/base.log 2>&1 || { tail -120 checks/base.log; exit 1; }
+      - name: Build diagnostic and run hidden UI and broker smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          python source/tools/build_hook_diagnostics.py --zig "$ZIG_EXE" --base-build hook-base --output hook-test | tee checks/diagnostic.log
+          python source/tools/verify_hook_diagnostics.py --root hook-test | tee checks/pe.log
+      - name: Package matched isolated diagnostic
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $sha=git rev-parse HEAD
+          $short=$sha.Substring(0,7)
+          Set-Content -Path hook-test/COMMIT.txt -Value $sha
+          Compress-Archive -Path hook-test/RA2HookTest.exe,hook-test/GameRuntime.dll,hook-test/GameRuntimeHost32.exe,hook-test/HOOK_TEST_VERIFIED.json,hook-test/BUILD_TARGET.json,hook-test/COMMIT.txt,source/hook_diagnostics/README.md -DestinationPath "dist/RA2HookTest-$short-x64.zip"
+          Get-FileHash "dist/RA2HookTest-$short-x64.zip" -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RA2HookTest-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hook-diagnostics-build-evidence
+          path: |
+            checks/
+            hook-test/*.log
+            hook-test/*.json
