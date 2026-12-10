@@ -346,15 +346,14 @@ struct CandidateWorldLookupScope {
   candidateWorldLookupEnabled=enable;
  }
  ~CandidateWorldLookupScope(){candidateWorldLookupEnabled=previous;}
+ CandidateWorldLookupScope(const CandidateWorldLookupScope&)=delete;
+ CandidateWorldLookupScope&operator=(const CandidateWorldLookupScope&)=delete;
 };
 static bool worldContains(uint32_t pointer){
  if(worldObjects.contains(pointer))return true;
  return candidateWorldLookupEnabled&&candidateRosterReady()&&
         worldFrameCandidateRoster.objects&&worldFrameCandidateRoster.objects->contains(pointer);
-
- CandidateWorldLookupScope(const CandidateWorldLookupScope&)=delete;
- CandidateWorldLookupScope&operator=(const CandidateWorldLookupScope&)=delete;
-};
+}
 static bool verifyCandidateID(uint32_t id,uint32_t pointer){
  if(sampleReadDepth){
   // Pure candidate conversion never calls the original native executor.
