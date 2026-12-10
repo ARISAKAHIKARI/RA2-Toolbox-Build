@@ -336,6 +336,19 @@ static bool candidateRosterReady(){
         worldFrameCandidateRoster.current(source)&&
         worldFrameCandidateRoster.global==bool(sh->magnetronGlobal);
 }
+// Candidate UID lookup is an explicit, game-thread-only scope. It is enabled
+// only for already captured tasks whose caller performs local live checks;
+// ordinary input and global discovery continue to use the strict index.
+static bool candidateWorldLookupEnabled=false;
+struct CandidateWorldLookupScope {
+ bool previous;
+ explicit CandidateWorldLookupScope(bool enable=true):previous(candidateWorldLookupEnabled){
+  candidateWorldLookupEnabled=enable;
+ }
+ ~CandidateWorldLookupScope(){candidateWorldLookupEnabled=previous;}
+ CandidateWorldLookupScope(const CandidateWorldLookupScope&)=delete;
+ CandidateWorldLookupScope&operator=(const CandidateWorldLookupScope&)=delete;
+};
 static bool verifyCandidateID(uint32_t id,uint32_t pointer){
  if(sampleReadDepth){
   // Pure candidate conversion never calls the original native executor.
