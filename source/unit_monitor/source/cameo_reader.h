@@ -1,5 +1,6 @@
 #pragma once
 #include "core.h"
+#include "../../external_reader/source/game_archive.h"
 #include <vector>
 #include <string>
 namespace um {
@@ -13,8 +14,28 @@ inline bool readCameoFile(Type&t,AssetLoad files){
  if(!files(name.c_str(),bytes)||!decode(bytes.data(),bytes.size(),t.icon))return false;
  t.iconReady=1;t.iconCached=0;return true;
 }
+// SHPReference may retain its filename even before GetSHP has decoded it.
+ // Resolve the immutable published filename without invoking native code.
+template<class Read>bool readCameoReferenceFile(Read read,Type&t,AssetLoad files,std::string*attemptName=nullptr){
+ if(!files||t.ptr<0x10000||t.ptr>=0x80000000u-1780)return false;
+ uint32_t p=0,filename=0;uint16_t tag=0;
+ if(!read(t.ptr+1776,&p,4)||p<0x10000||p>=0x80000000u-16||
+    !read(p,&tag,2)||tag!=65535||!read(p+8,&filename,4)||filename<0x10000)return false;
+ std::string name;
+ if(!external::assets::resourceName(read,filename,127,name)||!external::assets::safe(name))return false;
+ name=external::assets::name(name);
+ if(name.find('.')==name.npos)name+=".SHP";
+ if(name.size()>=sizeof t.cameo||name.size()<4||name.substr(name.size()-4)!=".SHP")return false;
+ if(attemptName)*attemptName=name;
+ // Avoid retrying the identical failed file from the preceding lookup.
+ if(external::assets::name(t.cameo)==name)return false;
+ std::vector<uint8_t> bytes;
+ if(!files(name.c_str(),bytes)||!decode(bytes.data(),bytes.size(),t.icon))return false;
+ std::memset(t.cameo,0,sizeof t.cameo);std::memcpy(t.cameo,name.data(),name.size());
+ t.iconReady=1;t.iconCached=0;return true;
+}
 template<class Read,class Resolve>bool readCameo(Read read,Resolve resolve,Type&t,uint8_t*buffer,size_t capacity,AssetLoad files=nullptr){
- if(readCameoFile(t,files))return true;
+ if(readCameoFile(t,files)||readCameoReferenceFile(read,t,files))return true;
  if(t.ptr<0x10000)return false;
  auto get32=[&](uint32_t at){uint32_t v=0;read(at,&v,4);return v;};uint32_t p=get32(t.ptr+1776);if(!p)return false;uint16_t tag=0;if(!read(p,&tag,2))return false;
  if(tag==65535){uint32_t decoded=get32(p+12);if(!decoded)decoded=resolve(p);p=decoded;}if(!p)return false;
@@ -51,7 +72,7 @@ bool readCameoWithMetadata(Read read,ResolveName resolveName,Cache&cache,Type&t,
   if(first!=t.cameo&&decodeFile())return true;
   std::memcpy(t.cameo,first.c_str(),first.size()+1);
  }
- if(!readCameo(read,[](uint32_t){return 0u;},t,buffer,capacity)||!readCameoPalette(read,s,files))return false;
+ if(!(readCameoReferenceFile(read,t,files)||readCameo(read,[](uint32_t){return 0u;},t,buffer,capacity))||!readCameoPalette(read,s,files))return false;
  cache.remember(t,s);
  return true;
 }
