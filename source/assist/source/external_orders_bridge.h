@@ -64,9 +64,10 @@ static bool readObjectIdentity(uint32_t object,uint32_t&id){
 }
 static uint32_t worldByID(uint32_t id){
  const bool strict=commandRosterReady();
- uint32_t p=strict?worldObjects.byId(id):0,actual=0;
- if(!p&&candidateWorldLookupEnabled&&!strict&&candidateRosterReady())
-  p=worldFrameCandidateRoster.objects->byId(id);
+ // Outside an explicit candidate scope, a prior index may still provide a
+ // positive observation hint. It never proves absence and its UID is re-read.
+ uint32_t p=strict?worldObjects.byId(id):candidateWorldLookupEnabled&&candidateRosterReady()?
+  worldFrameCandidateRoster.objects->byId(id):worldObjects.byId(id),actual=0;
  return p&&readObjectIdentity(p,actual)&&actual==id?p:0;
 }
 static uint32_t rawObjectID(uint32_t pointer){uint32_t id=0;return worldObjects.contains(pointer)&&readObjectIdentity(pointer,id)?id:0;}
