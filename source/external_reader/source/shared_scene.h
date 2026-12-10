@@ -130,7 +130,10 @@ public:
   // chunks from that source. Failed reads discard pending terrain.
   const bool continuing=token&&sampler_.preparingTerrain()&&!sampler_.hasTerrain()&&full==attemptedReal_;
   const bool sameAttempt=haveAttempt_&&attempted_.same(key);
-  const bool upgraded=(full&&!attemptedReal_)||(mask&~attemptedMask_);
+  // A 2D->3D upgrade on a paused token is necessary to open Watch.
+  // Effect-only demand waits for the next publication: do not decode an
+  // already completed world again merely because another view joined.
+  const bool upgraded=full&&!attemptedReal_;
   // A retry is permitted once for a transient local preparation failure,
   // never for an immutable source with missing bytes. No Host page fill.
   const bool retry=sameAttempt&&retryable_&&!retried_&&uint32_t(now-attemptedAt_)>=250;

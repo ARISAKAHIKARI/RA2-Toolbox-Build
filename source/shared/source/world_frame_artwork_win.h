@@ -259,6 +259,10 @@ class Writer:public Mapping {
  struct VerifyPage {uint32_t address=0;bool valid=false;std::array<uint8_t,4096> bytes;};
  using VerifyPages=std::array<VerifyPage,32>;
  std::unique_ptr<VerifyPages> validationPages_;
+ // Reuse verification and duplicate-sibling scratch rather than touching
+ // large stack/new allocations on every pass.
+ std::unique_ptr<std::array<uint8_t,64*1024>> validationBytes_;
+ std::vector<uint8_t> siblingCheck_;
  // Only explicitly marked independent payloads qualify for local repair.
  // The parent capture must still prove all other dependencies unchanged.
  Root activeRoot_{KindCount,0,0};
@@ -307,7 +311,7 @@ class Writer:public Mapping {
     // Only payloads with the same verified root can join the transaction.
     // Repeated references must agree; unrelated/shared leaves stay proofs.
     for(const auto&patch:owner.siblings_)if(patch.entry.offset==e->offset){
-     std::vector<uint8_t> check(n);return read(p,check.data(),n)&&check==patch.bytes;
+     auto&check=owner.siblingCheck_;check.resize(n);return read(p,check.data(),n)&&check==patch.bytes;
     }
     Patch patch{*e,{}};patch.bytes.resize(n);
     if(!read(p,patch.bytes.data(),n))return false;
@@ -687,7 +691,8 @@ public:
  // A mismatch requests repair or retirement; it is never patched in place.
  template<class Read,class Continue>bool validateUntil(Read read,Continue more){
   if(!head_||!seen_)return true;
-  std::array<uint8_t,64*1024> bytes;
+  if(!validationBytes_)validationBytes_=std::make_unique<std::array<uint8_t,64*1024>>();
+  auto&bytes=*validationBytes_;
   if(!validationPages_)validationPages_=std::make_unique<VerifyPages>();
   for(auto&page:*validationPages_)page.valid=false;
   while(more()&&validationIndex_<seen_){

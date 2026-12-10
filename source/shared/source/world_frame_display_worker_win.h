@@ -234,7 +234,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   Options publishedOptions;
   std::unique_ptr<external::presentation::Tactical> lastPrepared;
   DisplayHealth health;
-  artwork::Writer artBank;artwork::Pending artPending;
+  artwork::Writer artBank;artwork::Pending artPending;bool repairPending=false;
 
   uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0,gapSince=0;
   bool published=false;
@@ -247,7 +247,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    const auto elapsedMs=[&](Clock::time_point at){return uint32_t(elapsedUs(at)/1000);};
    const uint32_t owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire),now=GetTickCount();
    if(owner!=lastOwner||epoch!=lastEpoch){
-    writer.disconnect();artBank.close();artPending.reset();published=false;
+    writer.disconnect();artBank.close();artPending.reset();repairPending=false;published=false;
     sampler.reset();reads.clear();lastPrepared.reset();
     lastOwner=owner;lastEpoch=epoch;health={};gapSince=0;
    }
@@ -286,7 +286,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    if(!sampledWorld.sameWorld(boundary)){
     // Pending artwork holds native addresses from its original world.
     // Retire it before any new capture, even if that capture fails.
-    if constexpr(!TacticalOnly){artBank.close();artPending.reset();}
+    if constexpr(!TacticalOnly){artBank.close();artPending.reset();repairPending=false;}
     sampledWorld=boundary;sampler.reset();reads.clear();lastPrepared.reset();published=false;health={};health.match=boundary.match;gapSince=now;
    }
    if(TacticalOnly&&(profile&HostVisualBase)&&!(options.features&Options::ViewportReady)){blocked(DisplayStage::ViewportPending);wait=16;continue;}
@@ -408,21 +408,28 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     // inventory audit is cooling down. It only admits observed roots.
     if(current()&&(profile&(Visual|Resources))&&artRevision&&writer.observes(sampledWorld))
      artPending.recoverObserved(now);
-    const bool pendingArt=artPending.pending();
+    const bool pendingArt=artPending.runnable(now);
     const bool auditDue=artRevision&&artBank.validationDue(now);
     if(current()&&(profile&(Visual|Resources))&&artRevision&&writer.observes(sampledWorld)&&
-      (pendingArt||(auditDue&&spareUs))){
+      (pendingArt||repairPending||(auditDue&&spareUs))){
      // Keep a small sleep margin. Allow a minimal progress slice if Scene
      // consumes the full interval, so first-load jobs cannot starve forever.
-     const uint64_t budgetUs=std::max(spareUs,pendingArt?uint64_t(1000):uint64_t(0));
+     const uint64_t budgetUs=std::max(spareUs,(pendingArt||repairPending)?uint64_t(1000):uint64_t(0));
      const auto artAt=Clock::now();
      health.artBudgetMs=uint32_t((budgetUs+999)/1000);
      const auto more=[&]{return elapsedUs(artAt)<budgetUs&&current()&&writer.observes(sampledWorld);};
-     artPending.workUntil(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);},more);
+     // A deferred validation mismatch gets the next slice before new loads.
+     if(!repairPending)artPending.workUntil(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);},more);
      const auto verifyAt=Clock::now();
      const uint32_t verifyTick=GetTickCount();
      health.artLoadMs=uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(verifyAt-artAt).count());
-     if(!artBank.validateScheduled(readLocal,more,verifyTick)){
+     if(more()){
+      if(!artBank.validateScheduled(readLocal,more,verifyTick)){
+       repairPending=true;
+       // Recheck the exact mismatched extent on the next slice if this
+       // verification used up the budget; never start a new transaction late.
+       if(more()){
+        repairPending=false;
       // Repair or withdraw an independently owned resource before
       // falling back to whole-generation retirement for structural changes.
       if(!artBank.repairLeaf(readLocal)){
@@ -436,6 +443,8 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
         if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
        }
       }
+       }
+      }else repairPending=false;
      }
      health.artVerifyMs=elapsedMs(verifyAt);
      artBank.progress(artPending);

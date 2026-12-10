@@ -241,6 +241,15 @@ struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedByt
 class Pending {
  CaptureScratch scratch_;
  Key world_{};RootSet known_;std::vector<Root> lastRoots_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
+ // Two fixed retry delays per lane; each FIFO is ordered by its enqueue
+ // clock even across uint32 tick wrap. Cooling jobs never enter ready scans.
+ std::array<std::array<std::deque<Job>,2>,3> cooling_;
+ static bool due(const Job&j,uint32_t now){return int32_t(now-j.retryAt)>=0;}
+ template<class Continue>void promote(uint32_t now,Continue more){
+  for(unsigned i=0;i<cooling_.size();++i)for(auto&q:cooling_[i]){
+   while(!q.empty()&&due(q.front(),now)&&more()){queues_[i].push_back(q.front());q.pop_front();}
+  }
+ }
  unsigned turn_=0;
  // Terminal failures of still-observed scene roots are recoverable. A
  // native loader may not have materialized the payload during initial discovery.
@@ -264,7 +273,7 @@ class Pending {
   known_.insert(r);++discoveredByKind_[unsigned(r.kind)];queues_[lane(r.kind)].push_back({r,0,0});
  }
 public:
- void reset(){world_={};known_.clear();lastRoots_.clear();failedRoots_.clear();lastRecoveryAt_=0;recoveryStarted_=false;for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
+ void reset(){world_={};known_.clear();lastRoots_.clear();failedRoots_.clear();lastRecoveryAt_=0;recoveryStarted_=false;for(auto&q:queues_)q.clear();for(auto&lane:cooling_)for(auto&q:lane)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
  // INI topology changed: rediscover current root pointers, never retry
  // obsolete sections/entries. Other queued resources retain their state.
  void restartDomain(const Key&key,const std::vector<Root>&roots,uint32_t domain){
@@ -272,7 +281,8 @@ public:
   if(!world_.sameWorld(key)){collect(key,roots);return;}
   known_.eraseIf([&](const Root&r){return rootDomain(r.kind)==domain;});
   for(auto i=failedRoots_.begin();i!=failedRoots_.end();)if(rootDomain(i->first.kind)==domain)i=failedRoots_.erase(i);else ++i;
-  for(auto&q:queues_)q.erase(std::remove_if(q.begin(),q.end(),[&](const Job&job){return rootDomain(job.root.kind)==domain;}),q.end());
+  const auto removeDomain=[&](auto&q){q.erase(std::remove_if(q.begin(),q.end(),[&](const Job&job){return rootDomain(job.root.kind)==domain;}),q.end());};
+  for(auto&q:queues_)removeDomain(q);for(auto&lane:cooling_)for(auto&q:lane)removeDomain(q);
   for(unsigned k=0;k<KindCount;++k)if(rootDomain(Kind(k))==domain){discoveredByKind_[k]=readyByKind_[k]=failedByKind_[k]=0;}
   lastRoots_.clear();collect(key,roots);
  }
@@ -283,6 +293,9 @@ public:
   if(!known_.count(r)){add(r);return;}
   auto&q=queues_[lane(r.kind)];
   for(auto&job:q)if(sameRoot(job.root,r)){job.failures=0;job.retryAt=0;return;}
+  for(auto&delayed:cooling_[lane(r.kind)])for(auto i=delayed.begin();i!=delayed.end();++i)if(sameRoot(i->root,r)){
+   delayed.erase(i);q.push_back({r,0,0});return;
+  }
   if(failedRoots_.erase(r)){auto&failed=failedByKind_[unsigned(r.kind)];if(failed)--failed;}
   else{auto&ready=readyByKind_[unsigned(r.kind)];if(ready)--ready;}
   q.push_back({r,0,0});
@@ -310,10 +323,10 @@ public:
  // remaining Scene time budget, checked between complete resource jobs.
  template<class Read,class Bank,class Clock,class Notify,class Continue>void workUntil(Read read,Bank&bank,Clock clock,Notify notify,Continue more){
   recoverObserved(clock());
-  const auto max=pending();
-  for(size_t i=0;i<max&&pending()&&more();++i){
+  promote(clock(),more);
+  const auto max=readyCount();
+  for(size_t i=0;i<max&&readyCount()&&more();++i){
    auto&q=select();Job job=q.front();q.pop_front();const Root r=job.root;
-   if(job.failures&&int32_t(clock()-job.retryAt)<0){q.push_back(job);continue;}
    uint32_t failedAt=0,failedBytes=0;
    auto checked=[&](uint32_t at,void*out,size_t n){
     const bool ok=read(at,out,n);if(!ok&&!failedAt){failedAt=at;failedBytes=uint32_t(n);}return ok;
@@ -330,7 +343,7 @@ public:
    captureRoot(bank,{KindCount,0,0},0);
    if(ok){++readyByKind_[unsigned(r.kind)];notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
    ++job.failures;notify(Report{r,job.failures<3?Result::Retry:Result::Failed,job.failures,failedAt,failedBytes});
-   if(job.failures<3){job.retryAt=clock()+500*job.failures;queues_[lane(r.kind)].push_back(job);}else{++failedByKind_[unsigned(r.kind)];failedRoots_[r]=clock();}
+   if(job.failures<3){job.retryAt=clock()+500*job.failures;cooling_[lane(r.kind)][job.failures-1].push_back(job);}else{++failedByKind_[unsigned(r.kind)];failedRoots_[r]=clock();}
   }
   if(dropped_){notify(Report{{Raw,0,0},Result::InventoryFull,dropped_,0,0});dropped_=0;}
  }
@@ -338,8 +351,12 @@ public:
   const auto start=clock();workUntil(read,bank,clock,notify,[&]{return uint32_t(clock()-start)<4;});
  }
  template<class Read,class Bank,class Clock>void work(Read read,Bank&bank,Clock clock){work(read,bank,clock,[](const Report&){});}
- size_t pending()const{return queues_[0].size()+queues_[1].size()+queues_[2].size();}
- size_t pending(unsigned lane)const{return lane<queues_.size()?queues_[lane].size():0;}
+ size_t readyCount()const{return queues_[0].size()+queues_[1].size()+queues_[2].size();}
+ bool runnable(uint32_t now)const{
+  if(readyCount())return true;for(const auto&lane:cooling_)for(const auto&q:lane)if(!q.empty()&&due(q.front(),now))return true;return false;
+ }
+ size_t pending()const{return pending(0)+pending(1)+pending(2);}
+ size_t pending(unsigned lane)const{return lane<queues_.size()?queues_[lane].size()+cooling_[lane][0].size()+cooling_[lane][1].size():0;}
  size_t discovered()const{return known_.size();}
  const auto&discoveredByKind()const{return discoveredByKind_;}
  const auto&readyByKind()const{return readyByKind_;}

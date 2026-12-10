@@ -1516,7 +1516,10 @@ static void observedArtworkRecovery(){
  const auto read=[&](uint32_t p,void*out,size_t n){if(p!=ready.address&&!loaded)return false;std::memset(out,0,n);return true;};
  const auto run=[&]{pending.workUntil(read,bank,[&]{return now;},[](const Report&){},[]{return true;});};
  pending.collect(key,{ready,active,stale});
- run();now=600;run();now=1600;run();
+ run();CHECK(pending.pending()==2&&!pending.runnable(now));
+ const unsigned coolingCaptures=bank.captures;for(unsigned i=0;i<128;++i)run();CHECK(bank.captures==coolingCaptures);
+ now=599;CHECK(!pending.runnable(now));now=600;CHECK(pending.runnable(now));run();
+ CHECK(pending.pending()==2&&!pending.runnable(now));now=1600;run();
  CHECK(pending.pending()==0&&pending.failedByKind()[Raw]==2&&pending.readyByKind()[Raw]==1);
  pending.collect(key,{ready,active});loaded=true;
  now=6599;pending.recoverObserved(now);CHECK(pending.pending()==0);
