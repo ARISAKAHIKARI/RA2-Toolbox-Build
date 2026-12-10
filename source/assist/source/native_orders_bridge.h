@@ -7,6 +7,8 @@ static unloadadmission::Queue queuedUnload;
 // All simulation commands go through EventClass constructors and the game's
 // outgoing queue. This file NEVER writes a unit's mission, target, or locomotor.
 struct NativeOrder {uint32_t p,id,cell,nearest,token,mode;int gx,gy;nativeorders::Progress progress;uint32_t target;int sentFrame;bool attacking,stopped,global,panelAttack,panelStarted,panelSuspended;};
+// YRpp WarheadTypeClass::IvanBomb is +0x157 (MindControl +0x155).
+static bool unloadIvanBomb(uint32_t p,uint32_t type);
 struct UnloadPassenger : unloadcompute::State {
  uint32_t p,id,carrier,carrierID,carrierType,followTarget,followTargetPointer,job;
  int frame,mode,landedFrame,followMission;
@@ -15,9 +17,9 @@ struct UnloadPassenger : unloadcompute::State {
  unloadfollowup::ExitWait exitWait;
  unloadfollowup::BuildingSearch buildingSearch;
  uint32_t viewOptions(const unloadcompute::View&v,uint32_t target,uint32_t destination,uint32_t now)const{
-  if(mode!=0)return 0;
-  uint32_t options=0;
-  if(!v.deployer&&(v.engineer||v.spy)&&buildingSearch.keepSearching(now))options|=unloadcompute::KeepBuildingSearch;
+  uint32_t options=v.deployer&&buildingSearch.settled?unloadcompute::DeploySettled:0;
+  if(mode!=0)return options;
+  if(!v.deployer&&unloadcompute::specialist(v)&&buildingSearch.keepSearching(now))options|=unloadcompute::KeepBuildingSearch;
   if(unloadfollowup::exitMove(v.mission,v.queued,target,destination,carrier))options|=unloadcompute::ExitMotion;
   if(stage==2&&uint32_t(now-followQueuedAt)>=unloadfollowup::BuildingSearch::CommandGraceMs)options|=unloadcompute::RetryDeploy;
   return options;
@@ -809,6 +811,13 @@ static void watchEjections(uint32_t house,int frame){
   watchedPassengers.add(r.p,r.id);
  }
 }
+static bool unloadIvanBomb(uint32_t p,uint32_t type){
+ if(type<0x10000)return false;
+ int slots[2];const int count=rawWeaponSlots(p,type,slots,1);const float veteran=get<float>(p+0x150);
+ for(int i=0;i<count;++i){const uint32_t w=rawWeapon(type,veteran,slots[i]);if(w<0x10000)continue;
+  const uint32_t wh=get<uint32_t>(w+0xAC);if(wh>=0x10000&&get<bool>(wh+0x157))return true;}
+ return false;
+}
 #include "unload_compute_bridge.h"
 static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOnly=false){
  // A complete identity roster is necessary but not sufficient: a subsequent
@@ -884,11 +893,12 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
   const int currentQueued=r.exitWait.stalled?-1:live.queued;
   const bool exitMotion=r.mode==0&&onFoot&&
    unloadfollowup::exitMove(currentMission,currentQueued,live.target,live.destination,r.carrier);
-  const bool specialist=!ejectDeployer&&(live.engineer||live.spy);
+  const bool ivan=onFoot&&!live.deployer&&unloadIvanBomb(p,live.type);
+  const bool specialist=!live.deployer&&(live.engineer||live.spy||live.c4||ivan);
   const bool explicitBuilding=specialist&&r.mode==0;
-  if(explicitBuilding&&onFoot)
-   r.buildingSearch.observe(live.x,live.y,currentMission==2||currentQueued==2||(nativeExit&&currentMission==7),now);
-  const bool retryingBuilding=explicitBuilding&&(currentMission==7||currentMission==8)&&
+  if((explicitBuilding||live.deployer)&&onFoot)
+   r.buildingSearch.observe(live.x,live.y,currentMission==2||currentQueued==2||currentMission==7,now);
+  const bool retryingBuilding=explicitBuilding&&(currentMission==7||currentMission==8||((live.c4||ivan)&&(currentMission==1||currentMission==17)))&&
    r.followTargetPointer&&(live.target==r.followTargetPointer||live.destination==r.followTargetPointer)&&
    worldObjects.byId(r.followTarget)==r.followTargetPointer;
   if(live.carrier&&(live.carrier!=r.carrier||!carrierValid||r.stage!=0||r.landedFrame))done=true;
@@ -921,9 +931,11 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
    const bool approaching=linked&&(mission==2||(specialist&&(mission==8||mission==7)));
    if(live.x!=r.x||live.y!=r.y){r.x=live.x;r.y=live.y;r.stableSince=frame;}
    if(approaching||following)r.followObserved=true;
-   if((target&&targetHouse==house)||(r.mode==0&&!specialist&&following)){r.followObserved=true;done=true;}
+   uint32_t bomb=0;
+   if(ivan&&target&&!read(target+0x38,&bomb,sizeof bomb))continue;
+   if((ivan&&bomb>=0x10000)||(specialist&&r.followObserved&&!target)||(target&&targetHouse==house)||(r.mode==0&&!specialist&&following)){r.followObserved=true;done=true;}
    else if(mission==13||live.queued==13)done=true;
-   else if(mission!=0&&mission!=5&&mission!=6&&mission!=11&&mission!=2&&mission!=7&&mission!=8)done=true;
+   else if(mission!=0&&mission!=5&&mission!=6&&mission!=11&&mission!=2&&mission!=7&&mission!=8&&!(specialist&&(mission==1||mission==17)))done=true;
    else if(r.mode==0?r.buildingSearch.awaitOrder(explicitBuilding&&(approaching||following),r.followQueuedAt,now):
       ((approaching&&frame-r.stableSince<120)||frame-r.sentFrame<30||frame-r.stableSince<2))continue;
    else if(++r.retries>=6){

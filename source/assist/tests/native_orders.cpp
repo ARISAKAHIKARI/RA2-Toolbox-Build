@@ -6,6 +6,7 @@ int main(){
  assert(value(1000,2)>value(2500,0)&&value(1000,1,400,800)==4000);
  assert(specialMission(true,false,false,9)==8&&specialMission(false,true,false,3)==7);
  assert(specialMission(false,false,true,16)==17&&specialMission(false,false,true,5)==1);
+ assert(specialMission(false,false,false,53,true)==1&&specialMission(false,false,false,54,true)==-1);
  assert(specialMission(true,false,false,3)==-1&&specialMission(false,true,false,9)==-1);
  assert(!fireEligible(5)&&!fireEligible(8)&&fireEligible(3));
  Progress p;p.begin(0,0,100);p.update(0,0,101,2,5000,5000,90);assert(!p.hold);

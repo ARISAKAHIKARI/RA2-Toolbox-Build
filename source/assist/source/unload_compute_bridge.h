@@ -12,12 +12,13 @@ static unloadcompute::View unloadView(const UnloadPassenger&r,int frame,uint32_t
  v.mission=get<int>(p+0xAC);v.queued=get<int>(p+0xB4);v.sequence=get<int>(p+0x6C4);
  v.x=get<int>(p+0x9C);v.y=get<int>(p+0xA0);
  v.deployer=get<bool>(t+0xEC8);v.engineer=get<bool>(t+0xEC3);v.spy=get<bool>(t+0xEBE);v.c4=get<bool>(t+0xEC2);
- if(r.mode==0){
+ if(unloadIvanBomb(p,t))v.options|=unloadcompute::IvanBomb;
+ {
   const uint32_t target=get<uint32_t>(p+0x2B4),destination=get<uint32_t>(p+0x5A4);
   if(r.exitWait.idle(v.mission,v.queued,v.x,v.y,target,destination,r.carrier)){
    v.mission=0;v.queued=-1;
   }
-  v.options=r.viewOptions(v,target,destination,now);
+  v.options|=r.viewOptions(v,target,destination,now);
  }
  if(v.deployer&&query)v.ready=call<bool>(get<uint32_t>(get<uint32_t>(p)+0x314),p);
  return v;
@@ -46,9 +47,8 @@ static bool unloadSourceCurrent(const UnloadPassenger&r,const unloadcompute::Sou
  }
  if(!featureTypeAllowed(passengerFeature,native.type)||
     !featureTypeAllowed(transportFeature,r.carrierType))return false;
- int sequence=0;uint8_t c4=0;
- if(!read(r.p+0x6C4,&sequence,sizeof sequence)||
-    !read(native.type+0xEC2,&c4,sizeof c4))return false;
+ int sequence=0;
+ if(!read(r.p+0x6C4,&sequence,sizeof sequence))return false;
  unloadcompute::View current{};
  current.frame=s.view.frame;current.mode=r.mode;
  current.mission=native.mission;current.queued=native.queued;current.sequence=sequence;
@@ -56,8 +56,9 @@ static bool unloadSourceCurrent(const UnloadPassenger&r,const unloadcompute::Sou
  if(r.exitWait.idle(native.mission,native.queued,native.x,native.y,native.target,native.destination,r.carrier)){
   current.mission=0;current.queued=-1;
  }
- current.deployer=native.deployer;current.engineer=native.engineer;current.spy=native.spy;current.c4=c4;
- current.options=r.viewOptions(current,native.target,native.destination,sampleClock(sh));
+ current.deployer=native.deployer;current.engineer=native.engineer;current.spy=native.spy;current.c4=native.c4;
+ if(unloadIvanBomb(r.p,native.type))current.options|=unloadcompute::IvanBomb;
+ current.options|=r.viewOptions(current,native.target,native.destination,sampleClock(sh));
  if(current.deployer){
   uint32_t vt=0,method=0;
   if(!read(r.p,&vt,sizeof vt)||vt<0x10000||!read(vt+0x314,&method,sizeof method))return false;
@@ -67,21 +68,25 @@ static bool unloadSourceCurrent(const UnloadPassenger&r,const unloadcompute::Sou
  // The native exit can move the passenger between capture and admission.
  // Mission, queued status, animation and each order's target are rechecked.
  if((current.options&s.view.options&unloadcompute::ExitMotion)||
-    (!current.deployer&&(current.engineer||current.spy)&&current.mission==2&&s.view.mission==2)){
+    (!current.deployer&&unloadcompute::specialist(current)&&current.mission==2&&s.view.mission==2)){
   current.x=s.view.x;current.y=s.view.y;
  }
  return !memcmp(&current,&s.view,sizeof current);
 }
+static bool unloadSpecialCandidate(const unloadcompute::View&v,uint32_t q,uint32_t house){
+ if((v.options&unloadcompute::IvanBomb)&&nativeEnemy(q,house))return true;
+ return (v.engineer||v.spy||v.c4)&&kind(q)==3&&unloadBuildingCandidate(q,house,v.engineer!=0);
+}
 static uint8_t unloadTargetAction(uint32_t p,uint32_t t,const unloadcompute::View&v,uint32_t q,uint32_t house,planner::Actor&source,bool&queryFailed){
  if(!q||!live(q)||get<uint32_t>(q+0x11C)||get<int>(q+0x220))return 0;
- if((v.engineer||v.spy||v.c4)&&kind(q)==3&&unloadBuildingCandidate(q,house,v.engineer!=0)){
+ if(unloadSpecialCandidate(v,q,house)){
   unsigned action=0;uint32_t query=get<uint32_t>(get<uint32_t>(p)+0x74);
   FaultPhase phase(runtimefault::LoadLegality,p,q);
   if(query<0x10000||!GuardedEnterAction(query,p,q,&action)){queryFailed=true;return 0;}
-  int mission=nativeorders::specialMission(v.engineer!=0,v.spy!=0,v.c4!=0,int(action));
+  int mission=nativeorders::specialMission(v.engineer!=0,v.spy!=0,v.c4!=0,int(action),(v.options&unloadcompute::IvanBomb)!=0);
   if(mission>=0)return uint8_t((mission+1)|64);
  }
- if(v.engineer||v.spy||!nativeEnemy(q,house))return 0;
+ if(unloadcompute::specialist(v)||!nativeEnemy(q,house))return 0;
  int k=kind(q);uint32_t targetType=typeOf(q,k);if(!targetType)return 0;
  planner::Actor target{};rawCombatInfo(q,targetType,k,target,false);
  return planner::compatibleTarget(source,target,false)?2:0;
@@ -127,8 +132,8 @@ static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger
    planner::Actor source{};rawCombatInfo(r.p,next.type,1,source,true);
    for(int n=0;n<unloadSampleTargetCount;++n){const uint32_t p=unloadSampleTargets[n].pointer;const auto&v=next.view;
     if(!p||(runtimeDirectActions&&worldObjects.byId(unloadSampleTargets[n].id)!=p)||!live(p)||get<uint32_t>(p+0x11C)||get<int>(p+0x220))continue;
-    queries[n]=(v.engineer||v.spy||v.c4)&&kind(p)==3&&unloadBuildingCandidate(p,house,v.engineer!=0);
-    if(v.engineer||v.spy||!nativeEnemy(p,house))continue;
+    queries[n]=unloadSpecialCandidate(v,p,house);
+    if(unloadcompute::specialist(v)||!nativeEnemy(p,house))continue;
     const int k=kind(p);const uint32_t type=typeOf(p,k);if(!type)continue;
     planner::Actor target{};rawCombatInfo(p,type,k,target,false);if(planner::compatibleTarget(source,target,false))actions[n]=2;
    }
@@ -144,8 +149,8 @@ static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger
  if(targets)for(int n=0;n<unloadSampleTargetCount;++n)if(queries[n]){const auto&target=unloadSampleTargets[n];
   if(worldByID(target.id)!=target.pointer){actions[n]=0;continue;}
   unsigned action=0;uint32_t query=get<uint32_t>(get<uint32_t>(r.p)+0x74);FaultPhase phase(runtimefault::LoadLegality,r.p,target.pointer);
-  if(query<0x10000||!GuardedEnterAction(query,r.p,target.pointer,&action)){next.view.queryFailed=1;break;}
-  const int mission=nativeorders::specialMission(next.view.engineer!=0,next.view.spy!=0,next.view.c4!=0,int(action));
+  if(query<0x10000||!GuardedEnterAction(query,r.p,target.pointer,&action)){next.view.queryFailed=1;actions[n]=0;continue;}
+  const int mission=nativeorders::specialMission(next.view.engineer!=0,next.view.spy!=0,next.view.c4!=0,int(action),(next.view.options&unloadcompute::IvanBomb)!=0);
   if(mission>=0)actions[n]=uint8_t((mission+1)|64);
  }
  const int index=input.count++;input.sources[index]=next;memcpy(input.actions[index],actions,sizeof actions);

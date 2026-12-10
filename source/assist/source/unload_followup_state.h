@@ -11,7 +11,7 @@ struct Observation {
  uint32_t uid=0, owner=0, carrier=0, type=0, target=0, destination=0;
  int hp=0,mission=0,queued=0,x=0,y=0;
  bool onMap=false,alive=false,limbo=false;
- bool deployer=false,engineer=false,spy=false;
+ bool deployer=false,engineer=false,spy=false,c4=false;
  bool live()const{return hp>0&&onMap&&!limbo&&alive;}
 };
 // Reader: bool read(uint32_t at, void* out, size_t bytes).
@@ -36,7 +36,7 @@ Knowledge observe(uint32_t p,uint32_t expectedID,uint32_t house,Reader read,Obse
  if(next.hp<=0)return Knowledge::Invalid;
  if(type<0x10000)return Knowledge::Invalid;
  if(!read(type+0xEBE,flags,sizeof flags))return Knowledge::Unknown;
- next.spy=flags[0];next.engineer=flags[0xEC3-0xEBE];next.deployer=flags[0xEC8-0xEBE];
+ next.spy=flags[0];next.c4=flags[0xEC2-0xEBE];next.engineer=flags[0xEC3-0xEBE];next.deployer=flags[0xEC8-0xEBE];
  output=next;
  return Knowledge::Current;
 }
