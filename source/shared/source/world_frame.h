@@ -479,9 +479,14 @@ public:
   reset(source);if(count>MaxPages)return capacityFailure();if(!input)return false;
   if(!pages.reserve(count))return capacityFailure();
   for(size_t i=0;i<count;++i){const auto&p=input[i];
-   if((p.address&(PageSize-1))||!range(p.address,PageSize)||p.full>1||find(p.address)){reset(source);return false;}
+   if((p.address&(PageSize-1))||!range(p.address,PageSize)||p.full>1){reset(source);return false;}
+   // One probe establishes duplicate rejection and insertion.
+   uint32_t slot=bucket(p.address);
+   while(index_[slot]){
+    if(pages[index_[slot]-1].address==p.address){reset(source);return false;}
+    slot=(slot+1)&(IndexSize-1);
+   }
    if(!pages.append(p))return capacityFailure();
-   uint32_t slot=bucket(p.address);while(index_[slot])slot=(slot+1)&(IndexSize-1);
    index_[slot]=uint32_t(pages.size());
   }counters=stats;return seal();
  }
@@ -490,7 +495,18 @@ public:
   if(!displayGraphSource(source)||!observationOnlySource(source)||!base||base.get()==this||base->displayBase_||base->visualBase_||base->controlSource||
      !base->sealed()||!base->key.sameWorld(source)||count>total||total>MaxPages)return false;
   size_t shared=0;
-  for(size_t i=0;i<MaxPages;++i)if(sharedPageBit(membership,i)){if(i>=base->pages.size())return false;++shared;}
+  // Validate membership by word, including bits past the base extent.
+  const size_t baseSize=base->pages.size();
+  for(size_t i=0;i<membership.size();++i){
+   uint64_t word=membership[i];const size_t first=i*64;
+   if(first>=baseSize){if(word)return false;continue;}
+   const size_t available=std::min<size_t>(64,baseSize-first);
+   if(available<64&&(word>>available))return false;
+   word-=(word>>1)&0x5555555555555555ull;
+   word=(word&0x3333333333333333ull)+((word>>2)&0x3333333333333333ull);
+   word=(word+(word>>4))&0x0f0f0f0f0f0f0f0full;
+   shared+=size_t((word*0x0101010101010101ull)>>56);
+  }
   if(shared!=total-count||!import(source,stats,input,count))return false;
   for(size_t i=0;i<pages.size();++i){const auto*p=base->find(pages[i].address);if(p&&sharedPageBit(membership,size_t(p-base->pages.data())))return false;}
   displayBase_=base;displayMembership_=membership;displaySharedCount_=shared;return true;

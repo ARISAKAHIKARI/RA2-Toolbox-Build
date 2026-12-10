@@ -75,6 +75,7 @@ struct DisplayImportStats {
  uint64_t totalUs=0,bytes=0,baseBytes=0,deltaBytes=0,sharedPages=0,dynamicPages=0;
  uint32_t baseImports=0,baseReused=0,deltaReused=0,baseGrowths=0,deltaGrowths=0;
  uint64_t baseGrowthBytes=0,deltaGrowthBytes=0;
+ uint64_t reuseHits=0,preflightRejects=0,discardedImportBytes=0;
 };
 struct DisplayHealthSlot {volatile LONG seq=0;DisplayHealth value{};};
 struct Channel {
@@ -331,11 +332,11 @@ class Client {
  static void clearDisplayCopy(DisplayCopy&copy){copy.latest.reset();copy.staticBase.reset();if(copy.copies)copy.copies->clear();if(copy.baseCopies)copy.baseCopies->clear();copy.copies.reset();copy.baseCopies.reset();copy.tacticalCopies.reset();copy.baseRef={};copy.slot=-1;copy.ref={};for(auto&view:copy.data)view.close();}
  void clearDisplayCopy(){clearDisplayCopy(displayCopy_);clearDisplayCopy(tacticalCopy_);}
  void close(){clearCopy();clearDisplayCopy();notification_.reset();if(channel_)UnmapViewOfFile(channel_);channel_=nullptr;if(mapping_)CloseHandle(mapping_);mapping_=nullptr;}
- bool acceptsObserved(const Token&token,uint32_t now)const{
-  if(!token||!valid(channel_,pid_,owner_))return false;
+ bool acceptsObservedKey(const Key&key,uint32_t now)const{
+  if(!valid(channel_,pid_,owner_))return false;
   for(unsigned retry=0;retry<2;++retry){
-   const bool display=displayGraphSource(token->key);
-   const volatile LONG&activeSlot=display?(tacticalDisplaySource(token->key)?channel_->tacticalActive:channel_->displayActive):channel_->active;
+   const bool display=displayGraphSource(key);
+   const volatile LONG&activeSlot=display?(tacticalDisplaySource(key)?channel_->tacticalActive:channel_->displayActive):channel_->active;
    const LONG active=activeSlot,seq=channel_->observationSeq;
    // The Host owns the immutable display copy; slot turnover is not a
    // world retirement. Native command admission remains unchanged.
@@ -343,11 +344,12 @@ class Client {
    MemoryBarrier();const Key observed=channel_->observed;const uint32_t tick=channel_->observedTick;MemoryBarrier();
    // New display publication cannot revoke a locally copied token.
    if(seq!=channel_->observationSeq||(!display&&active!=activeSlot))continue;
-   return connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32))&&tick&&(display||uint32_t(now-tick)<=1000)&&token->key.sameWorld(observed)&&
-    token->key.connectionLow==uint32_t(generation_)&&token->key.connectionHigh==uint32_t(generation_>>32)&&
-    (display||(token->key.frame<=observed.frame&&(uint32_t(now-token->key.tick)<=500||token->key.frame==observed.frame)));
+   return connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32))&&tick&&(display||uint32_t(now-tick)<=1000)&&key.sameWorld(observed)&&
+    key.connectionLow==uint32_t(generation_)&&key.connectionHigh==uint32_t(generation_>>32)&&
+    (display||(key.frame<=observed.frame&&(uint32_t(now-key.tick)<=500||key.frame==observed.frame)));
   }return false;
  }
+ bool acceptsObserved(const Token&token,uint32_t now)const{return token&&acceptsObservedKey(token->key,now);}
  bool observesViewport(const Key&world)const{
   const LONG seq=channel_->observationSeq;if(seq&1)return false;
   MemoryBarrier();const Key observed=channel_->observed;const auto tick=channel_->observedTick;MemoryBarrier();
@@ -490,14 +492,20 @@ public:
    if(copy.latest&&copy.slot==active&&sameData(copy.ref,ref)&&
       !std::memcmp(&copy.latest->key,&key,sizeof key)&&copy.latest->pageCount()==count){
     if(seq==s.seq&&active==activeSlot){
-     if(acceptsObserved(copy.latest,now)){report(DisplayReadState::Ready);return copy.latest;}
+     if(acceptsObserved(copy.latest,now)){++copy.stats.reuseHits;report(DisplayReadState::Ready);return copy.latest;}
      failure=DisplayReadState::ObservationRejected;
     }
     continue;
    }
+   // Reject a retired world before mapping and copying its pages.
+   // The complete observation proof is still repeated after import.
+   if(!acceptsObservedKey(key,now)){
+    ++copy.stats.preflightRejects;failure=DisplayReadState::ObservationRejected;continue;
+   }
    if(!copy.data[active].open(key,uint32_t(active)+slotOffset,ref)){report(DisplayReadState::MappingUnavailable);return {};}
    if(!copy.copies)copy.copies=std::make_shared<SnapshotPool>();
    if(!copy.statsWorld.sameWorld(key)){copy.stats={};copy.stats.match=key.match;copy.statsWorld=key;}
+   const uint64_t bytesBefore=copy.stats.bytes;
    const auto importAt=std::chrono::steady_clock::now();
    ++copy.stats.attempts;copy.stats.bytes+=uint64_t(dynamicCount)*sizeof(Page);
    copy.stats.deltaBytes+=uint64_t(dynamicCount)*sizeof(Page);copy.stats.dynamicPages+=dynamicCount;copy.stats.sharedPages+=count-dynamicCount;
@@ -520,6 +528,11 @@ public:
     ok=next->importDisplay(key,stats,copy.data[active].pages(),dynamicCount,copy.staticBase,mask,count);
    }else ok=next->import(key,stats,copy.data[active].pages(),count);
    if(next->pages.capacity()>deltaCapacity){++copy.stats.deltaGrowths;copy.stats.deltaGrowthBytes+=uint64_t(next->pages.capacity())*sizeof(Page);}
+   // Do not copy a large tactical payload after the graph already failed.
+   MemoryBarrier();
+   if(seq!=s.seq){++copy.stats.races;copy.stats.discardedImportBytes+=copy.stats.bytes-bytesBefore;continue;}
+   if(!ok){copy.stats.discardedImportBytes+=copy.stats.bytes-bytesBefore;report(DisplayReadState::ImportFailed);return {};}
+   if(!acceptsObservedKey(key,GetTickCount())){copy.stats.discardedImportBytes+=copy.stats.bytes-bytesBefore;report(DisplayReadState::ObservationRejected);return {};}
    if(const auto*prepared=copy.data[active].tactical()){
     // An identical presentation payload can share its immutable owner.
     // Check only within the same world, and accept the result only after
@@ -535,9 +548,8 @@ public:
    }
    const auto importUs=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-importAt).count();
    copy.stats.lastUs=uint32_t(importUs);copy.stats.maxUs=std::max(copy.stats.maxUs,copy.stats.lastUs);copy.stats.totalUs+=uint64_t(importUs);
-   MemoryBarrier();if(seq!=s.seq){++copy.stats.races;continue;}
-   if(!ok){report(DisplayReadState::ImportFailed);return {};}
-   if(!acceptsObserved(next,now)){report(DisplayReadState::ObservationRejected);return {};}
+   MemoryBarrier();if(seq!=s.seq){++copy.stats.races;copy.stats.discardedImportBytes+=copy.stats.bytes-bytesBefore;continue;}
+   if(!acceptsObserved(next,GetTickCount())){copy.stats.discardedImportBytes+=copy.stats.bytes-bytesBefore;report(DisplayReadState::ObservationRejected);return {};}
    next->visualFrame=key.frame;next->visualTick=key.tick;next->visualSerial=key.serial;
    copy.latest=std::move(next);copy.slot=active;copy.ref=ref;++copy.stats.accepted;
    report(DisplayReadState::Ready);return copy.latest;
