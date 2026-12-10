@@ -376,6 +376,10 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   // A delayed observation can plan and reserve an assignment. The retry
   // service proves up-to-date shared seat capacity before emitting Enter.
   const bool nearPickup=pickup&&pickupNearby(p.x,p.y,v.x,v.y);
+  // A deployed passenger may become boardable after its animation. For an
+  // already-mobile passenger at a nearby carrier, a negative native Enter
+  // predicate cannot be improved by moving the carrier to a rally point.
+  if(nearPickup&&!pending&&!canBoard){++snap.loadUnassigned;continue;}
   const bool direct=canBoard&&(!pickup||nearPickup);
   bool attemptedEnter=false,sent=false;
   if(direct&&!candidateOnly&&outgoingRoom()>0){attemptedEnter=true;sent=enterEvent(house,p.id,v.id,proof,&ticket);}
