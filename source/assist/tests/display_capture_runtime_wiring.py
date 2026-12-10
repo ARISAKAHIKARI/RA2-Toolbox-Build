@@ -91,6 +91,7 @@ assert "CandidateWorldLookupScope candidateLookup(candidateOnly);" in autoload
 assert "const uint32_t pointer=worldByID(p.id);" in autoload
 assert "const uint32_t passenger=worldByID(r.id);" in autoload
 assert "worldContains(p)" in autoload
+assert "candidateWorldLookupEnabled&&!commandRosterReady()?true:worldContains(p)" in autoload
 assert "if((passenger&&passenger!=r.object)||(passenger&&incomingVehicle(passenger)))continue;" in autoload
 cooperative=(root/"cooperative_bridge.h").read_text(encoding="utf-8")
 assert "CandidateWorldLookupScope candidateLookup(candidateOnly);" in cooperative
