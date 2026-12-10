@@ -1,3 +1,4 @@
+#include <unordered_set>
 // Same pure Planner implementation as the EXE; invoked under the sole Runtime
 // dispatcher lease. It operates on a bounded raw World, then uses common admission.
 static planner::Planner runtimePlanner;
