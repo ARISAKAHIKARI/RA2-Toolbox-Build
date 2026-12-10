@@ -220,7 +220,12 @@ static bool minerDefenseRefreshSelector(int frame){
 static bool minerDefenseVictim(uint32_t id,uint32_t house,planner::Actor&a,uint32_t&pointer,uint32_t&type,uint32_t&typeID,bool*unknown=nullptr){
  if(unknown)*unknown=false;
  pointer=worldByID(id);type=typeID=0;
- if(!pointer)return false; // A complete UID index proves the old object absent.
+ if(!pointer){
+  // A failed live identity read is not the same as absence from a complete
+  // roster. Retained jobs must wait for a certain observation.
+  if(unknown)*unknown=!commandRosterReady()||worldObjects.byId(id)!=0;
+  return false;
+ }
  int hp=0;
  if(!oreHarvestRead(pointer+0x6C4,type)||!oreHarvestRead(pointer+0x6C,hp)){
   if(unknown)*unknown=true;return false;
@@ -551,6 +556,11 @@ static bool minerDefenseTick(uint32_t house,int frame,DWORD now){
   if(j.restoring&&frame-j.restoreStartedFrame>=600&&DWORD(now-j.restoreStartedAt)>=15000){minerDefenseDrop(id);continue;}
   if(!j.restoring){
    planner::Actor victim{};uint32_t p=0,t=0,tid=0;bool victimUnknown=false;
+   // Never treat a mismatched live identity at a retained roster slot as
+   // permission to restore or retarget an existing episode.
+   if(!ended&&targetPointer==j.targetPointer&&worldObjects.contains(j.targetPointer)&&worldObjects.byId(j.target)!=j.targetPointer){
+    if(!j.uncertainAt)j.uncertainAt=now;continue;
+   }
    const bool retain=!ended&&minerDefenseVictim(j.target,house,victim,p,t,tid,&victimUnknown)&&p==j.targetPointer&&t==j.targetType&&tid==j.targetTypeID&&
     minerdefense::inRange(source,victim,int(sh->minerDefenseRangeCells),true);
    if(victimUnknown){if(!j.uncertainAt)j.uncertainAt=now;continue;}

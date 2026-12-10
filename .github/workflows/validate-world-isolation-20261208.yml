@@ -1,7 +1,7 @@
 name: Validate world transport and core isolation
 on:
   push:
-    branches: [work/default-game-core-isolation-20261208, work/integrated-20261209]
+    branches: [work/default-game-core-isolation-20261208, work/integrated-20261209, work/d4186c8-closeout-20261210]
     paths: ['source/**', '.github/workflows/validate-world-isolation-20261208.yml']
   workflow_dispatch:
 permissions:
@@ -28,6 +28,29 @@ jobs:
         with:
           name: world-reuse-diagnostics
           path: /tmp/world-reuse/*.log
+          retention-days: 7
+  runtime-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify identity-bound receipts and strict versus candidate admission
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O2 -UNDEBUG source/assist/tests/plan_freshness.cpp -o /tmp/plan-freshness
+          /tmp/plan-freshness
+          python3 source/assist/tests/unified_gateway_contract.py
+          python3 source/assist/tests/tactical_frame_sampling.py --out /tmp/tactical-runtime
+          python3 source/assist/tests/harvester_defense_runtime.py --out /tmp/defense-runtime
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-regression-diagnostics
+          path: |
+            /tmp/tactical-runtime/*.log
+            /tmp/tactical-runtime/result.json
+            /tmp/defense-runtime/*.log
+            /tmp/defense-runtime/result.json
           retention-days: 7
   windows-build:
     runs-on: ubuntu-24.04

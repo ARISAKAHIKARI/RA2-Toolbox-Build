@@ -355,6 +355,9 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   // Enter. Live native legality is checked once it has become mobile.
   const bool canBoard=!pending&&canEnter(p.object,v.object);
   if(loadQueryFailed)return -15;
+  // A nearby mobile passenger rejected by native Enter cannot benefit from
+  // moving its selected carrier. Retain distant and deployment pickup only.
+  if(!pending&&!canBoard&&pickup&&pickupNearby(p.x,p.y,v.x,v.y)){++snap.loadUnassigned;continue;}
   if(!pending&&!canBoard&&!waitForBoarding(p,v,pickup)){++snap.loadUnassigned;continue;}
   room[j]-=p.slots;
   // Saved source/target identities come from the frozen LoadInput cohort.
@@ -777,12 +780,10 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
     approaching=r.meetingAddress&&pickupVehicleApproaching(r,view,now);
     const bool canBoardNow=loading::pickupHandoff(r,view,now);
     if(!approaching&&!canBoardNow&&r.rallyAttempts<loading::PickupRallyAttempts){
-     if(candidateOnly){
-      candidateProbed=true;
-      if(!candidateLoadAdmission(r.object,r.vehicle,r.id,house,r.slots)){
-       complete=false;r.retryAfterAt=now+loading::RetryBackoffMs;++i;break;
-      }
-     }
+     // A new rendezvous depends on current map and cohort occupancy, not
+     // merely the candidate identities and seat capacity. Resume on the
+     // strict lane rather than planning a new route from a delayed roster.
+     if(candidateOnly){complete=false;++i;continue;}
      if(startPickupRally(house,r,view,now))--budget;
      ++i;if(candidateProbed)break;continue;
     }

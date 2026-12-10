@@ -6,6 +6,7 @@
 #include "../source/unit_task_arbiter.h"
 #include <cassert>
 #include <memory>
+#include <unordered_set>
 #include <iostream>
 using namespace assist;
 namespace runtime_fixture {
@@ -15,7 +16,7 @@ static struct {
  uint32_t veteranPercent=200,elitePercent=300,pathTimeout=90,advancedScanHz=10,advancedPriority=0,advancedRangeCells=2;
  uint32_t magnetronDrop=0,runtimeTracking=0,runtimePlannerMicros=0;
 } settings,*sh=&settings;
-static struct {bool chat=false;int oreQueued,oreDocking,oreIssued,oreYielded;uint32_t oreDelivered,oreUnverified,magnetShots,magnetUnverified;} snap{};
+static struct {bool chat=false;int session=0;int oreQueued,oreDocking,oreIssued,oreYielded;uint32_t oreDelivered,oreUnverified,magnetShots,magnetUnverified;} snap{};
 static uint32_t match=2,planningWorldPublication=0;
 static int indexedFrame=10,slots=0,timingCalls=0;
 static planner::World planningWorld;
@@ -30,12 +31,20 @@ template<class T>static T get(uint32_t){return T(indexedFrame);}
 static bool commandRosterReady(){return true;}
 static int planningRoom(int){return slots;}
 static int outgoingRoom(){return slots;}
-static int admitPlannerOrder(const planner::Order&order,uint32_t,uint32_t sourceMatch,uint32_t tick){
+static int admitPlannerOrder(const planner::Order&order,uint32_t,uint32_t sourceMatch,uint32_t tick,bool=false){
  assert(sourceMatch==match&&tick==planningWorld.tick);
  attempts.push_back(order);
  if(!slots||!actorFrameArbiter.record(order.unit,order.token,taskarbiter::Owner::Combat))return 0;
  --slots;accepted.push_back(order);return 1;
 }
+// The fixture exercises strict input freshness, not candidate execution.
+// Model only the other lane's dependencies, retaining its disabled gate.
+static bool candidateRosterReady(){return false;}
+namespace eventdelivery {static bool isSingleplayer(int){return true;}}
+static bool individualAttackCandidate(const planner::Order&){return false;}
+static int proveIndividualAttack(const planner::Order&){return 0;}
+static int orderIndex(uint32_t){return -1;}
+static struct {bool global=false;} nativeOrders[1];
 // No per-unit overrides in this freshness-only fixture.
 static uint32_t modeFlags(){return sh->flags;}
 static bool modeDropDemand(){return sh->magnetronDrop!=0;}

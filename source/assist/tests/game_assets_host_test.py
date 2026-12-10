@@ -662,8 +662,15 @@ int main(int argc,char**argv){
  assert(gameassets::renderActor(unitArt,unitPosture,cachedGPU)&&cachedGPU.gpuRaster!=bodyPacket&&cachedGPU.attachments[0].gpuRaster==shadowPacket);
  auto unitShadow=liveSlope;unitShadow.shadow.posture.ramp=external::voxelposture::identity();unitShadow.shadow.posture.active=false;
  assert(gameassets::renderActor(unitArt,unitShadow,cachedGPU)&&cachedGPU.gpuRaster==bodyPacket&&cachedGPU.attachments[0].gpuRaster!=shadowPacket);
- auto originalColor=art.colors[1];art.colors[1]^=0x00010000;assert(gameassets::renderActor(art,projectile.pose,cachedGPU)&&cachedGPU.gpuRaster!=firstPacket);art.colors[1]=originalColor;
- assert(gameassets::renderActor(art,projectile.pose,cachedGPU)&&cachedGPU.gpuRaster==firstPacket);
+ // Indexed VPL geometry and the object's palette are independent immutable
+ // resources. A palette-only change must reuse the packet but bind new colors.
+ assert(gameassets::renderActor(art,projectile.pose,cachedGPU)&&cachedGPU.gpuRaster==firstPacket&&cachedGPU.sourcePalette);
+ auto firstPalette=cachedGPU.sourcePalette;auto originalColor=art.colors[1];auto buildsBeforePalette=gameassets::context.gpuPreparedBuilds();
+ art.colors[1]^=0x00010000;
+ assert(gameassets::renderActor(art,projectile.pose,cachedGPU)&&cachedGPU.gpuRaster==firstPacket&&cachedGPU.sourcePalette&&cachedGPU.sourcePalette!=firstPalette);
+ assert((*cachedGPU.sourcePalette)[1]==(0xff000000u|(art.colors[1]&0xffffffu))&&(*firstPalette)[1]==(0xff000000u|(originalColor&0xffffffu)));
+ assert(gameassets::context.gpuPreparedBuilds()==buildsBeforePalette);art.colors[1]=originalColor;
+ assert(gameassets::renderActor(art,projectile.pose,cachedGPU)&&cachedGPU.gpuRaster==firstPacket&&cachedGPU.sourcePalette==firstPalette);
  auto changedPose=projectile.pose;changedPose.body=(changedPose.body+1)&31;changedPose.bodyFine=-1;
  assert(gameassets::renderActor(art,changedPose,cachedGPU)&&cachedGPU.gpuRaster!=firstPacket);
  changedPose=projectile.pose;changedPose.posture.sideways+=.01f;assert(gameassets::renderActor(art,changedPose,cachedGPU)&&cachedGPU.gpuRaster!=firstPacket);

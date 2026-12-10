@@ -64,7 +64,7 @@ assert all(reason in capture_reasons for reason in (
     "sharedWorldWanted", "frameDue", "inputEdgeWork", "cmd", "resultsDue",
     "fastDue", "newMatch", "hostFrameCaptureWanted(now)",
 ))
-assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);" in bridge
+assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&gameentry::active(gameentry::Client::Assist);" in bridge
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 assert "selectionCommand(house,now,!runtimeDirectActions||commandRosterReady())" in bridge
 selection=(root/"type_select_bridge.h").read_text(encoding="utf-8")
