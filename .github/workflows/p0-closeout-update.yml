@@ -1,5 +1,8 @@
 name: P0 closeout matched Update package
 on:
+  push:
+    branches:
+      - work/7f6c373-cameo-reference-recovery
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
@@ -39,7 +42,7 @@ jobs:
           python source/assist/tests/world_frame_core_test.py | tee checks/world-core.log
           python source/assist/tests/world_frame_reuse.py --out checks/world-reuse | tee checks/world-reuse.log
           python source/assist/tests/display_capture_runtime_wiring.py | tee checks/display-wiring.log
-          for fixture in display_dependency_stack overlay_incremental overlay_present_rate superweapon_sidebar_model shared_scene_sampling; do
+          for fixture in display_dependency_stack overlay_incremental overlay_present_rate superweapon_sidebar_model shared_scene_sampling unit_info_panel_mix_cameos; do
             g++ -std=c++17 -O2 -UNDEBUG -pthread "source/assist/tests/$fixture.cpp" -o "checks/$fixture"
             "checks/$fixture" | tee "checks/$fixture.log"
           done
