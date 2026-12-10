@@ -350,8 +350,8 @@ struct CandidateWorldLookupScope {
  CandidateWorldLookupScope&operator=(const CandidateWorldLookupScope&)=delete;
 };
 static bool worldContains(uint32_t pointer){
- if(worldObjects.contains(pointer))return true;
- return candidateWorldLookupEnabled&&!commandRosterReady()&&candidateRosterReady()&&
+ if(commandRosterReady())return worldObjects.contains(pointer);
+ return candidateWorldLookupEnabled&&candidateRosterReady()&&
         worldFrameCandidateRoster.objects&&worldFrameCandidateRoster.objects->contains(pointer);
 }
 static bool verifyCandidateID(uint32_t id,uint32_t pointer){
