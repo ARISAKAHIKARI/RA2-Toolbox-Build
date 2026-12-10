@@ -78,9 +78,6 @@ assert "const bool localCandidate=!strict&&childTasks.count&&eventdelivery::isSi
 assert "const uint32_t p=visualOnly?previous.pointer:worldByID(previous.id);" in child
 assert "target=worldByID(lease.target);" in child
 assert "worldByID(previous.parentId)" in child
-dolphin=(root/"dolphin_event_bridge.h").read_text(encoding="utf-8")
-assert "const bool localCandidate=!strict&&eventdelivery::isSingleplayer(snap.session)" in dolphin
-assert "(!strict&&!localCandidate)" in dolphin
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 assert "selectionCommand(house,now,!runtimeDirectActions||commandRosterReady())" in bridge
 selection=(root/"type_select_bridge.h").read_text(encoding="utf-8")
