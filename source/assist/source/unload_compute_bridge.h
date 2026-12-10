@@ -25,7 +25,7 @@ static unloadcompute::View unloadView(const UnloadPassenger&r,int frame,uint32_t
 }
 static bool unloadSourceCurrent(const UnloadPassenger&r,const unloadcompute::Source&s,uint32_t house,int frame){
  if(r.job!=s.job||r.id!=s.id||r.p!=s.pointer||r.cancelled||
-    !worldObjects.contains(r.p)||manualVersions.get(r.id)!=s.token||
+    worldByID(r.id)!=r.p||manualVersions.get(r.id)!=s.token||
     !(sh->flags&(r.mode==0?SmartUnloadOrders:EjectAssist))||
     memcmp(static_cast<const unloadcompute::State*>(&r),&s.state,sizeof(s.state)))return false;
  // A second live read may fail even after a complete sealed world capture.
@@ -123,7 +123,7 @@ static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger
  unloadcompute::Source next{};static uint8_t actions[unloadcompute::MaxTargets],queries[unloadcompute::MaxTargets];
  memset(actions,0,sizeof actions);memset(queries,0,sizeof queries);bool targets=false;
  const auto collect=[&]()->bool{
-  if(runtimeDirectActions&&worldObjects.byId(r.id)!=r.p)return false;
+  if((runtimeDirectActions||deployerOnly)&&worldByID(r.id)!=r.p)return false;
   if(get<uint32_t>(r.p+0x10)!=r.id||kind(r.p)!=1)return false;
   next.job=r.job;next.id=r.id;next.pointer=r.p;next.type=typeOf(r.p,1);next.token=manualVersions.get(r.id);
   next.state=static_cast<const unloadcompute::State&>(r);next.view=unloadView(r,frame,input.tick,false);
@@ -141,7 +141,7 @@ static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger
   }
   return true;
  };
- if(runtimeDirectActions){if(!collect())return false;}
+ if(runtimeDirectActions||deployerOnly){if(!collect())return false;}
  else {ObservationReadScope frameRead;if(!frameRead||!collect()||!frameRead.complete())return false;}
  // Native queries follow candidate discovery. In particular, neither the deployer virtual
  // call nor GuardedEnterAction may execute under the sealed read adapter.
@@ -200,6 +200,33 @@ static bool applyUnloadDecision(UnloadPassenger&r,const unloadcompute::Input&inp
   r.followObserved=false;missionObserver.dismissTicket(match,ticket);
  }
  return decision.doneAfter!=0;
+}
+// A retry of a previously submitted target is not global target discovery.
+// The bounded local lane may re-certify that exact action, but cannot choose
+// a replacement target from a partial roster or modify the manual token.
+static bool retryUnloadFollowupLocal(UnloadPassenger&r,const unloadfollowup::Observation&live,bool ivan,
+ uint32_t target,uint32_t house,int frame,int&budget){
+ if(!target||target!=r.followTargetPointer||!r.followTarget||budget<=0||outgoingRoom()<=0||
+    manualVersions.get(r.id)!=r.manualToken||!localRosterProves(r.p)||!localRosterProves(target))return false;
+ executionproof::LocalPairScope scope(localExecutionPair,{{r.id,r.p},{r.followTarget,target}});
+ if(worldByID(r.id)!=r.p||worldByID(r.followTarget)!=target)return false;
+ unloadcompute::View view{};view.engineer=live.engineer;view.spy=live.spy;view.c4=live.c4;
+ if(ivan)view.options|=unloadcompute::IvanBomb;
+ planner::Actor source{};if(!unloadcompute::specialist(view))rawCombatInfo(r.p,live.type,1,source,true);
+ bool failed=false;
+ const uint8_t action=unloadTargetAction(r.p,live.type,view,target,house,source,failed);
+ if(failed||!action||int(action&63)-1!=r.followMission)return false;
+ const bool attack=r.followMission==1;
+ const executionproof::Identity targetID{r.followTarget,target};
+ const executionproof::Ticket proof{match,house,sampleClock(sh),{r.id,r.p,r.manualToken},
+  attack?targetID:executionproof::Identity{},attack?executionproof::Identity{}:targetID};
+ uint32_t ticket=0;
+ if(!submitProvenMission(house,r.id,r.followMission,attack?r.followTarget:0,attack?0:r.followTarget,
+      attack?0:0x34,taskarbiter::Owner::Unload,proof,&ticket))return false;
+ finishUnloadFollowup(r,frame);
+ r.followTicket=ticket;r.followQueuedAt=sampleClock(sh);r.followObserved=false;r.sentFrame=frame;
+ ++r.retries;--budget;++snap.unloadIssued;missionObserver.dismissTicket(match,ticket);
+ return true;
 }
 static void serviceUnloadCalculation(uint32_t house,int frame,int&budget){
  const uint32_t completed=sh->unloadComputed;if(!compute::newer(completed,unloadApplied))return;

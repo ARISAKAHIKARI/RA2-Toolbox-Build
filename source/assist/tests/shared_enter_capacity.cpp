@@ -61,7 +61,7 @@ struct EntryView{
 struct CandidateVector {uint32_t vt,items;int capacity;uint32_t flags;int count,step;};
 static constexpr uint32_t vectorItems=0x60000;
 static CandidateVector liveVector{0,vectorItems,64,0,0,0};
-static entrycohort::Members liveMembers{},frozenMembers{};
+static std::array<uint32_t,entrycohort::LiveMembers::Capacity> liveMembers{},frozenMembers{};
 static uint32_t unreadable=0;
 static bool changedHeader=false,localSession=true,candidateReady=true;
 static unsigned headerReads=0;
@@ -114,7 +114,7 @@ static void verify(bool good,const char*what){++checks;if(!good){std::fprintf(st
 static void reset(){
  cells.clear();identities.clear();manualVersions.versions.clear();loadLedger.clear();
  entryReservationIndex.invalidate();entryReservationCount=0;worldFrameCommandRoster.members.clear();pageComplete=true;
- liveMembers={};frozenMembers={};liveVector.count=worldFrameCandidateRoster.count=0;
+ liveMembers={};frozenMembers={};liveVector.count=worldFrameCandidateRoster.count=0;liveVector.capacity=64;
  unreadable=0;headerReads=0;changedHeader=false;localSession=candidateReady=true;
  preciseclock::time=preciseclock::step=0;
  identities[900]=target;cells[target+0x10]=900;
@@ -211,16 +211,22 @@ int main(){
  unreadable=actorB+0x500;
  verify(!current(),"an unreadable live destination defers admission");
  unreadable=0;std::swap(liveMembers[0],liveMembers[1]);
- verify(!current(),"changed roster membership cannot inherit candidate authority");
+ verify(current()&&reserved==1,"live roster order is independent of an old candidate");
  liveMembers=frozenMembers;cells[actorB+0x10]=103;
- verify(!current(),"same-pointer identity reuse is not a verified cohort");
- cells[actorB+0x10]=102;changedHeader=true;
+ verify(current()&&reserved==2,"recycled unrelated UID does not authorize or free its old reservation");
+ cells[actorB+0x10]=102;
+ cells[actorA+0x10]=103;verify(!current(),"selected actor UID replacement rejects local admission");cells[actorA+0x10]=101;
+ changedHeader=true;
  verify(!current(),"roster changes during proof defer admission");
  changedHeader=false;preciseclock::step=1000;
  verify(!current(),"an over-budget live proof defers admission");
  preciseclock::step=0;localSession=false;
  verify(!candidateEntryCohortReady(),"online entry keeps its strict path");
- localSession=true;worldFrameCandidateRoster.count=65;
- verify(!candidateEntryCohortReady(),"large cohorts keep the strict path");
+ localSession=true;candidateReady=false;
+ verify(current(),"existing entry proof does not need a candidate publication");
+ for(int i=0;i<100;++i)actor(0x80000u+uint32_t(i)*0x1000u,1000u+uint32_t(i));
+ liveVector.capacity=256;snapshotCohort();
+ verify(current()&&reserved==1,"complete live seat proof exceeds old 64-member cap");
+ liveMembers[0]=0;verify(!current(),"missing selected actor membership is not command authority");
  std::printf("PASS %d source-extracted native/cooperative/AutoLoad seat cases\n",checks);
 }

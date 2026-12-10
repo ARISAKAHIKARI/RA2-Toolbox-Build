@@ -236,8 +236,13 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  default:return false;
  }
 }
-enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,Repaired,ValidationRetired,LocalInvalidated,IniDomainInvalidated,ArchiveDomainInvalidated,StringsDomainInvalidated};
+enum class Result:uint32_t {Ready,Retry,Failed,InventoryFull,Repaired,ValidationRetired,LocalInvalidated,IniDomainInvalidated,ArchiveDomainInvalidated,StringsDomainInvalidated,SlowJob};
 struct Report {Root root;Result result;uint32_t attempts,failedAddress,failedBytes;};
+// Give an in-progress inventory audit a reserved slice even while the root
+// queue never empties. A deferred mismatch owns the next full repair slice.
+inline uint64_t verificationSlice(uint64_t budgetUs,bool pendingLoads,bool repairPending){
+ return repairPending||!pendingLoads?budgetUs:std::min(budgetUs,std::max<uint64_t>(250,budgetUs/3));
+}
 class Pending {
  CaptureScratch scratch_;
  Key world_{};RootSet known_;std::vector<Root> lastRoots_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
@@ -326,7 +331,7 @@ public:
   promote(clock(),more);
   const auto max=readyCount();
   for(size_t i=0;i<max&&readyCount()&&more();++i){
-   auto&q=select();Job job=q.front();q.pop_front();const Root r=job.root;
+   auto&q=select();Job job=q.front();q.pop_front();const Root r=job.root;const auto jobAt=clock();
    uint32_t failedAt=0,failedBytes=0;
    auto checked=[&](uint32_t at,void*out,size_t n){
     const bool ok=read(at,out,n);if(!ok&&!failedAt){failedAt=at;failedBytes=uint32_t(n);}return ok;
@@ -341,6 +346,10 @@ public:
     default:ok=metadata(checked,bank,r,[&](Root child){add(child);},&scratch_);break;
    }
    captureRoot(bank,{KindCount,0,0},0);
+   const uint32_t jobMs=uint32_t(clock()-jobAt);
+   // Large immutable loads are atomic. Record the exact root and duration
+   // instead of hiding its cost in a scene-wide average. No false read miss.
+   if(jobMs>=8)notify(Report{r,Result::SlowJob,job.failures+1,0,jobMs});
    if(ok){++readyByKind_[unsigned(r.kind)];notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
    ++job.failures;notify(Report{r,job.failures<3?Result::Retry:Result::Failed,job.failures,failedAt,failedBytes});
    if(job.failures<3){job.retryAt=clock()+500*job.failures;cooling_[lane(r.kind)][job.failures-1].push_back(job);}else{++failedByKind_[unsigned(r.kind)];failedRoots_[r]=clock();}

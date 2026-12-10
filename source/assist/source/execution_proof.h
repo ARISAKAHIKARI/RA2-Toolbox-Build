@@ -20,7 +20,7 @@ struct Ticket {
 // It cannot enumerate or discover any other actor and is restored on scope exit.
 struct LocalPair {
  Identity first{},second{};
- bool active()const{return first.id&&second.id;}
+ bool active()const{return first.id&&first.pointer;}
  uint32_t pointer(uint32_t id)const{return id&&first.id==id?first.pointer:id&&second.id==id?second.pointer:0;}
  uint32_t id(uint32_t pointer)const{return pointer&&first.pointer==pointer?first.id:pointer&&second.pointer==pointer?second.id:0;}
 };

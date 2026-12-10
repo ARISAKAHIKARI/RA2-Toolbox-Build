@@ -81,19 +81,29 @@ template<class Reader>class SharedSceneProvider {
  std::mutex producerMutex_;Reader*reader_=nullptr;Read read_{this};Sampler<Read>sampler_{read_};
  Key attempted_{};bool haveAttempt_=false,attemptedReal_=false,retryable_=false,retried_=false;uint32_t attemptedAt_=0;uint8_t attemptedMask_=0;std::array<Demand,unsigned(SceneConsumer::Count)>demands_{};
  SceneBank&bank_;
+ std::weak_ptr<const worldframe::Snapshot> contextSource_;PublicationContext context_;
 public:
- struct Statistics {uint64_t attempts=0,captures=0,reused=0,deferred=0,failed=0;};
+ struct Statistics {uint64_t attempts=0,captures=0,reused=0,deferred=0,failed=0,contextReads=0,contextReused=0,sameTokenDeferred=0,upgrades=0;};
 private:
  Statistics statistics_;
 public:
  explicit SharedSceneProvider(SceneBank&bank=sceneBank()):bank_(bank){sampler_.wholeWorld(true);}
  Statistics statistics(){std::lock_guard<std::mutex>lock(producerMutex_);return statistics_;}
+ bool tryStatistics(Statistics&out){std::unique_lock<std::mutex>lock(producerMutex_,std::try_to_lock);if(!lock)return false;out=statistics_;return true;}
  std::shared_ptr<const Frame> acquire(Reader&reader,uint32_t pid,uint32_t match,uint32_t reveal,uint32_t now,
   SceneConsumer consumer,bool real,bool particles,bool lasers){
   const auto token=sourceFrame(reader);
   if constexpr(HasWorldFrame<Reader>::value)if(!token)return {};
   std::lock_guard<std::mutex>lock(producerMutex_);reader_=&reader;
-  Key key;key.revealOptions=presentation::settings().get().profile.revealUnits;key.pid=pid;key.match=match;key.reveal=!!reveal;key.world=publicationContext(read_);
+  Key key;key.revealOptions=presentation::settings().get().profile.revealUnits;key.pid=pid;key.match=match;key.reveal=!!reveal;
+  // Main/Watch/Radar share the same immutable token. Even their scene
+  // identity and geometry reads need not be decoded again, and a weak pin
+  // never extends the lifetime of a retired large publication.
+  if(token&&contextSource_.lock()==token){key.world=context_;++statistics_.contextReused;}
+  else{
+   key.world=publicationContext(read_);++statistics_.contextReads;
+   if(token&&key.world.active&&completeFrame(reader)){context_=key.world;contextSource_=token;}
+  }
   if(token){key.visual=token->visualSerial;key.serial=token->key.serial;key.source=token->key;key.managed=true;key.order=SceneObservationOrder(token);}
   if(!key.world.active||!completeFrame(reader)){++statistics_.failed;return {};}
   // A queued consumer can still hold an older token. Its completion time is
@@ -137,7 +147,8 @@ public:
   // A retry is permitted once for a transient local preparation failure,
   // never for an immutable source with missing bytes. No Host page fill.
   const bool retry=sameAttempt&&retryable_&&!retried_&&uint32_t(now-attemptedAt_)>=250;
-  if(sameAttempt&&!upgraded&&!continuing&&!retry){++statistics_.deferred;return {};}
+  if(sameAttempt&&!upgraded&&!continuing&&!retry){++statistics_.deferred;++statistics_.sameTokenDeferred;return {};}
+  if(sameAttempt&&upgraded)++statistics_.upgrades;
   if(!sameAttempt||upgraded)retried_=false;else if(retry)retried_=true;
   if(haveAttempt_&&full!=attemptedReal_)sampler_.reset();
   attempted_=key;haveAttempt_=true;attemptedReal_=full;attemptedMask_=mask;attemptedAt_=now;retryable_=false;++statistics_.attempts;

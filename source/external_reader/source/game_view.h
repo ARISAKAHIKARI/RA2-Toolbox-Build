@@ -14,12 +14,14 @@ public:
  template<class T>T get(uint32_t a,T fallback={})const{T v{};return a>=0x10000&&read_(a,&v,sizeof v)?v:fallback;}
  bool bytes(uint32_t a,void*p,size_t n)const{return a>=0x10000&&read_(a,p,n);}
  bool vecChecked(uint32_t a,std::vector<uint32_t>&out,int maximum=16384)const{
-  out.clear();uint32_t p=0;int cap=-1,n=-1;
+  uint32_t p=0;int cap=-1,n=-1;
   if(!bytes(a+4,&p,sizeof p)||!bytes(a+8,&cap,sizeof cap)||!bytes(a+16,&n,sizeof n)||
-     n<0||n>maximum||cap<n||cap>65536||(n&&p<0x10000))return false;
-  if(!n)return true;
-  std::vector<uint32_t> values(size_t(n),0);if(!bytes(p,values.data(),values.size()*4))return false;
-  out=std::move(values);return true;
+     n<0||n>maximum||cap<n||cap>65536||(n&&p<0x10000)){out.clear();return false;}
+  // The observer owns this vector. Refill its retained allocation rather
+  // than allocating and faulting a second backing store on every sample.
+  out.resize(size_t(n));
+  if(n&&!bytes(p,out.data(),out.size()*4)){out.clear();return false;}
+  return true;
  }
  std::vector<uint32_t> vec(uint32_t a,int maximum=16384)const{
   std::vector<uint32_t> out;vecChecked(a,out,maximum);return out;

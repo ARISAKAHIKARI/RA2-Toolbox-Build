@@ -102,6 +102,11 @@ int main(){
  for(auto&t:threads)t.join();
  for(unsigned i=0;i<3;++i){assert(frames[i]&&frames[i]==frames[0]);assert(readers[i].liveReads==0);}
  assert(provider.statistics().attempts==1&&provider.statistics().captures==1&&provider.statistics().reused==2);
+ assert(provider.statistics().contextReads==1&&provider.statistics().contextReused==2);
+ radar::SceneBank effectBank;radar::SharedSceneProvider<Reader>effects(effectBank);Reader effectA(first),effectB(first);
+ auto effectBase=acquire(effects,effectA,radar::SceneConsumer::Main,100);
+ assert(effectBase&&!acquire(effects,effectB,radar::SceneConsumer::Watch,101,true,false));
+ assert(effects.statistics().attempts==1&&effects.statistics().sameTokenDeferred==1&&effects.statistics().contextReused==1);
  const auto&frame=*frames[0];assert(frame.sourceFrame==first&&frame.tick==100&&frame.frame==10&&frame.posesPrepared);
  assert(frame.terrain->wholeWorld&&frame.terrain->geo.projectionAdjusted&&frame.terrain->art[Edge].cell==Cell&&frame.terrain->art[Edge].sourceColor);
  assert(frame.markers.size()==1&&frame.markers[0].object==Body&&frame.markers[0].x==32*256&&frame.markers[0].y==33*256);

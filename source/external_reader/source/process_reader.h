@@ -52,7 +52,9 @@ struct ReaderDiagnostics {
  std::array<DisplayMiss,128> displayMissDetail{};
  uint32_t displayMissOverflow=0;
  void recordDisplayMiss(uint32_t address,size_t bytes,bool observed,bool optional){
-  for(auto&entry:displayMissDetail){
+  const size_t h=uint64_t(address)*2654435761u^uint64_t(bytes)*2246822519u^unsigned(observed)*11u^unsigned(optional)*31u;
+  for(unsigned probe=0;probe<8;++probe){
+   auto&entry=displayMissDetail[((h^(h>>16))+probe)&(displayMissDetail.size()-1)];
    if(!entry.count){entry={address,bytes,1,observed,optional};return;}
    if(entry.address==address&&entry.bytes==bytes&&entry.observed==observed&&entry.optional==optional){++entry.count;return;}
   }
@@ -60,7 +62,7 @@ struct ReaderDiagnostics {
  }
  std::wstring drainDisplayMisses(){
   std::wstring out;
-  for(auto&entry:displayMissDetail){if(!entry.count)break;
+  for(auto&entry:displayMissDetail){if(!entry.count)continue;
    wchar_t part[96];swprintf(part,96,L" %08X/%llu/%u/%ls/%ls",entry.address,(unsigned long long)entry.bytes,entry.count,entry.observed?L"unreadable":L"missing",entry.optional?L"optional":L"required");
    out+=part;entry={};
   }

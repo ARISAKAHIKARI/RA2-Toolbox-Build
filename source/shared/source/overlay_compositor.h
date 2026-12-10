@@ -41,7 +41,11 @@ struct DIB {
 };
 struct Node {Surface surface;uint64_t lastSeen=0;};
 // Successful HWND submissions, not DWM/vblank/displayed-frame measurements.
-struct UploadStatistics {uint64_t count=0,lastTick=0,intervalMs=0,maxGapMs=0,failures=0,exceptions=0;};
+struct UploadStatistics {
+ uint64_t count=0,lastTick=0,intervalMs=0,maxGapMs=0,failures=0,exceptions=0;
+ uint64_t composes=0,copiedPixels=0,deferredBeforeCompose=0,contextDiscards=0,lateCompletePresented=0;
+ int requestedHz=0,effectiveHz=0,monitorHz=0;
+};
 class Host {
  std::mutex mutex;asyncwork::DeadlineWake cv;std::thread thread;
  std::map<uint64_t,Node> nodes;Context context{};overlaycomposition::Rect mapExclusion{};
@@ -67,7 +71,7 @@ class Host {
   // A native window region enforces the same scissor boundary as the world
   // pass. Uncovered sidebar pixels never belong to this composition HWND.
   std::vector<overlaycomposition::Rect> windowRegion,regionScratch;
-  std::vector<Surface> layers;
+  std::vector<Surface> layers;overlaycomposition::Rect layerExclusion{};
   uint64_t layerRevision=0;bool layersValid=false,layerHeartbeatFresh=false;
   auto clipWindow=[&](const Context&view,const std::vector<Surface>&surfaces){
    auto&rects=regionScratch;rects.clear();for(const auto&s:surfaces){auto r=overlaycomposition::bounds(s,view);if(r.w>0&&r.h>0)rects.push_back(r);}
@@ -129,7 +133,7 @@ class Host {
     // the publication revision or heartbeat eligibility actually changed.
     stage=L"layers";const bool fresh=now-heartbeat<500;
     if(!enabled||retire||!layersValid||layerRevision!=version||layerHeartbeatFresh!=fresh){
-     layers.clear();layersValid=enabled;layerRevision=version;layerHeartbeatFresh=fresh;
+     layers.clear();layersValid=enabled;layerRevision=version;layerHeartbeatFresh=fresh;layerExclusion=mapExclusion;
      if(enabled)for(const auto&n:nodes)if((n.first==World||n.first==RenderUpgrade||fresh)&&
         overlaycomposition::valid(n.second.surface,current)){layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);}
     }
@@ -150,14 +154,16 @@ class Host {
    if(!active){if(visible)ShowWindow(window,SW_HIDE);visible=false;presented=version;
     std::unique_lock<std::mutex>lock(mutex);uploadContinuous_=false;uploadStatistics_.intervalMs=uploadStatistics_.maxGapMs=0;
     continue;}
-   const bool continuous=std::any_of(layers.begin(),layers.end(),[](const Surface&s){return s.id==RenderUpgrade;});
-   // New enhanced scenes retain the requested upload cadence. The completed
-   // HWND already retains identical pixels while the next render computes.
-   const int requestedHz=hz;
-   hz=continuous?std::clamp(hz,5,500):overlaypresentrate::limit(hz,displayRate.update(target,GetTickCount()));
+   // Only a confirmed physical refresh rate caps HWND submissions. Unknown
+   // DEVMODE rates preserve the user's requested high-refresh setting.
+   const int requestedHz=hz,monitorHz=displayRate.update(target,GetTickCount());
+   hz=overlaypresentrate::limit(hz,monitorHz);
+   {std::lock_guard<std::mutex>lock(mutex);if(context.token==current.token){
+     uploadStatistics_.requestedHz=requestedHz;uploadStatistics_.effectiveHz=hz;uploadStatistics_.monitorHz=monitorHz;
+   }}
    bool updated=true,deferred=false;
-   auto maySubmit=[&]{const auto now=std::chrono::steady_clock::now(),deadline=uploadCadence.deadline(now,hz);if(deadline<=now)return true;
-    wakeAt=deadline;wakeScheduled=true;submission.defer();deferred=true;return false;};
+   auto maySubmit=[&](bool markPending=true){const auto now=std::chrono::steady_clock::now(),deadline=uploadCadence.deadline(now,hz);if(deadline<=now)return true;
+    wakeAt=deadline;wakeScheduled=true;if(markPending)submission.defer();deferred=true;return false;};
    const bool repair=submission.repair(GetTickCount64());
    const bool changed=version!=presented||token!=current.token;
    const bool gpuFrame=std::any_of(layers.begin(),layers.end(),[](const Surface&s){return bool(s.gpu);});
@@ -175,7 +181,7 @@ class Host {
      // newest complete layer set, without holding an older frame one interval.
      if(version!=revision){layers.clear();const bool fresh=GetTickCount64()-heartbeat<500;
       for(const auto&n:nodes)if((n.first==World||n.first==RenderUpgrade||fresh)&&overlaycomposition::valid(n.second.surface,current)){layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);}
-      version=revision;layerRevision=version;layerHeartbeatFresh=fresh;layersValid=true;
+      version=revision;submission.observe(version);layerRevision=version;layerHeartbeatFresh=fresh;layerExclusion=mapExclusion;layersValid=true;
       if(std::none_of(layers.begin(),layers.end(),[](const Surface&s){return bool(s.gpu);}))continue;
      }
     }
@@ -187,7 +193,19 @@ class Host {
     if(updated){presented=version;token=current.token;}
     else if(gpuComposition.reason()!="GPU frame not ready")gpupresent::available()=false;
     }
-   }else if(needsFrame){
+   }else if(needsFrame&&maySubmit(false)){
+   {
+    std::lock_guard<std::mutex>lock(mutex);
+    if(stop||!enabled||context.token!=current.token||context.cameraX!=current.cameraX||context.cameraY!=current.cameraY||rate!=requestedHz)continue;
+    if(version!=revision){
+     layers.clear();const bool fresh=GetTickCount64()-heartbeat<500;
+     for(const auto&n:nodes)if((n.first==World||n.first==RenderUpgrade||fresh)&&overlaycomposition::valid(n.second.surface,current)){
+      layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);
+     }
+     version=revision;submission.observe(version);layerRevision=version;layerHeartbeatFresh=fresh;layerExclusion=mapExclusion;layersValid=true;
+     if(layers.empty()||std::any_of(layers.begin(),layers.end(),[](const Surface&s){return bool(s.gpu);}))continue;
+    }
+   }
    if(gpuWindow){
     gpuComposition.reset();auto style=GetWindowLongPtrW(window,GWL_EXSTYLE)&~WS_EX_NOREDIRECTIONBITMAP;
     SetWindowLongPtrW(window,GWL_EXSTYLE,style&~WS_EX_LAYERED);SetWindowLongPtrW(window,GWL_EXSTYLE,style|WS_EX_LAYERED);gpuWindow=false;cpu.lost();
@@ -195,27 +213,50 @@ class Host {
    stage=L"cpu-clipping";if(!clipWindow(current,layers)){submission.failed();continue;}
    {
     bool composed=cpuPrepared&&cpuVersion==version&&cpuToken==current.token;
-    if(!composed){pipelineperf::Scope timing(timings,0);stage=L"cpu-compose";composed=cpu.compose(current,layers,dib);cpuPrepared=composed;if(composed){cpuVersion=version;cpuToken=current.token;}}
+    if(!composed){
+     {std::lock_guard<std::mutex>lock(mutex);if(context.token==current.token)++uploadStatistics_.composes;}
+     pipelineperf::Scope timing(timings,0);stage=L"cpu-compose";composed=cpu.compose(current,layers,dib);cpuPrepared=composed;
+     if(composed){cpuVersion=version;cpuToken=current.token;}
+    }
     if(!composed){updated=false;submission.failed();}
     else{
-     {std::lock_guard<std::mutex>lock(mutex);if(!enabled||context.token!=current.token||context.cameraX!=current.cameraX||context.cameraY!=current.cameraY){cpu.lost();continue;}}
+     {std::lock_guard<std::mutex>lock(mutex);if(!enabled||context.token!=current.token||context.cameraX!=current.cameraX||context.cameraY!=current.cameraY){
+      if(context.token==current.token)++uploadStatistics_.contextDiscards;cpu.lost();continue;
+     }}
      const bool needsUpload=cpu.needsUpload(repair||submission.pending()||!visible||token!=current.token);
      if(!needsUpload){
       // A camera/group revision can leave the same clipped pixels. Consume
       // it without copying the full HWND to DWM; placement still runs below.
       presented=version;token=current.token;
       std::lock_guard<std::mutex>lock(mutex);uploadContinuous_=false;uploadStatistics_.intervalMs=0;
-     }else if(maySubmit()){
-     if(cpu.needsCopy()){pipelineperf::Scope timing(timings,1);stage=L"dib-copy";if(!cpu.copy(dib)){submission.failed();continue;}}
+     }else{
+     if(cpu.needsCopy()){
+      pipelineperf::Scope timing(timings,1);stage=L"dib-copy";if(!cpu.copy(dib)){submission.failed();continue;}
+      std::lock_guard<std::mutex>lock(mutex);if(context.token==current.token)uploadStatistics_.copiedPixels+=cpu.copiedPixels();
+     }
      SIZE size{current.width,current.height};POINT zero{};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
-     // Composition may start immediately. Only submitting to the HWND is
-     // rate-limited, so variable render costs cannot append a whole idle period
-     // or produce a short catch-up upload burst after a slow frame.
+     // A complete immutable image remains valid for the same world/camera
+     // even if a newer layer revision arrived during composition. Upload this
+     // whole image and service the newer one next cadence; never chase the
+     // newest revision forever or publish a mix of two observations.
+     bool superseded=false;
      {
       std::unique_lock<std::mutex>lock(mutex);
-      // A newer revision can supersede this submission, while the DIB still
-      // contains a complete copy of the staged bitmap. Keep it for the diff.
-      if(stop||!enabled||context.token!=current.token||context.cameraX!=current.cameraX||context.cameraY!=current.cameraY||rate!=requestedHz||revision!=version)continue;
+      if(stop||!enabled||context.token!=current.token||context.cameraX!=current.cameraX||context.cameraY!=current.cameraY||rate!=requestedHz){
+       if(context.token==current.token)++uploadStatistics_.contextDiscards;continue;
+      }
+      superseded=revision!=version;
+      if(superseded){
+       bool compatible=layerExclusion==mapExclusion;const bool fresh=GetTickCount64()-heartbeat<500;
+       for(const auto&layer:layers){
+        if(!compatible)break;
+        const auto n=nodes.find(layer.id);
+        if(n==nodes.end()||(layer.id!=World&&layer.id!=RenderUpgrade&&!fresh)){compatible=false;break;}
+        Surface latest=n->second.surface;overlaycomposition::excludeMapRect(latest,mapExclusion);
+        compatible=overlaycomposition::retainedLayerCompatible(layer,latest,current);
+       }
+       if(!compatible){++uploadStatistics_.contextDiscards;continue;}
+      }
      }
      uploadCadence.submitted(std::chrono::steady_clock::now());
      {pipelineperf::Scope timing(timings,2);stage=L"layered-upload";updated=UpdateLayeredWindow(window,nullptr,&origin,&size,dib.dc,&zero,0,&blend,ULW_ALPHA)!=FALSE;}
@@ -223,7 +264,7 @@ class Host {
      const auto completed=std::chrono::steady_clock::now();
      {std::lock_guard<std::mutex>lock(mutex);if(context.token==current.token){
       if(updated){
-       auto&statistics=uploadStatistics_;statistics.intervalMs=uploadContinuous_?uint64_t(std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::milliseconds>(completed-lastUploadComplete).count())):0;
+       auto&statistics=uploadStatistics_;statistics.lateCompletePresented+=superseded;statistics.intervalMs=uploadContinuous_?uint64_t(std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::milliseconds>(completed-lastUploadComplete).count())):0;
        statistics.maxGapMs=std::max(statistics.maxGapMs,statistics.intervalMs);++statistics.count;statistics.lastTick=GetTickCount64();uploadContinuous_=true;lastUploadComplete=completed;
       }else ++uploadStatistics_.failures;
      }}
@@ -232,6 +273,8 @@ class Host {
      }
     }
    }
+   }else if(needsFrame){
+    std::lock_guard<std::mutex>lock(mutex);if(context.token==current.token)++uploadStatistics_.deferredBeforeCompose;
    }else{std::lock_guard<std::mutex>lock(mutex);uploadContinuous_=false;uploadStatistics_.intervalMs=0;
    }
    if(updated&&(!deferred||visible)){

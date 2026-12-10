@@ -46,6 +46,13 @@ inline bool valid(const Surface&s,const Context&c){
   if(r.x<0||r.y<0||r.w<=0||r.h!=1||int64_t(r.x)+r.w>s.rect.w||r.y>=s.rect.h)return false;}
  return true;
 }
+// A newer pixel-only publication does not invalidate a completed image.
+ // Geometry, mask, visibility and GPU/CPU ownership changes do.
+inline bool retainedLayerCompatible(const Surface&old,const Surface&latest,const Context&context){
+ return valid(old,context)&&valid(latest,context)&&old.id==latest.id&&old.order==latest.order&&
+  old.rect==latest.rect&&old.clip==latest.clip&&old.opacity==latest.opacity&&old.cameraBound==latest.cameraBound&&
+  bool(old.gpu)==bool(latest.gpu)&&sameCutouts(old.cutouts,latest.cutouts);
+}
 inline uint32_t over(uint32_t source,uint32_t destination,unsigned opacity){
  const unsigned alpha=((source>>24)*opacity+127)/255;
  if(!alpha)return destination;
@@ -152,7 +159,7 @@ public:
  }
 };
 class Incremental {
- Context context_{};std::vector<Surface>layers_;std::vector<uint32_t>pixels_;DirtyRegions dirty_;
+ Context context_{};std::vector<Surface>layers_,scratch_;std::vector<uint32_t>pixels_;DirtyRegions dirty_;
  static bool sameBase(const Surface&a,const Surface&b){return a.id==b.id&&a.order==b.order&&a.rect==b.rect&&a.clip==b.clip&&a.opacity==b.opacity&&a.pixels==b.pixels&&a.gpu==b.gpu;}
  static bool same(const Surface&a,const Surface&b){return sameBase(a,b)&&sameCutouts(a.cutouts,b.cutouts);}
  void holes(const Surface&s,const Context&context){
@@ -167,8 +174,9 @@ public:
  const std::vector<uint32_t>&pixels()const{return pixels_;}
  Rect dirty()const{return dirty_.bounds();}
  const std::vector<Rect>&dirtyRegions()const{return dirty_.regions();}
- bool update(const Context&context,std::vector<Surface>layers){
+ bool update(const Context&context,const std::vector<Surface>&source){
   if(context.width<1||context.height<1||context.width>8192||context.height>8192||uint64_t(context.width)*context.height>16*1024*1024)return false;
+  auto&layers=scratch_;layers.assign(source.begin(),source.end());
   order(layers,context);if(std::any_of(layers.begin(),layers.end(),[](const auto&s){return bool(s.gpu);}))return false;dirty_.clear();
   bool full=context_.token!=context.token||context_.window!=context.window||context_.pid!=context.pid||context_.match!=context.match||context_.width!=context.width||context_.height!=context.height||context_.projection!=context.projection||pixels_.size()!=size_t(context.width)*context.height;
   auto duplicate=[](const std::vector<Surface>&surfaces){for(size_t n=0;n<surfaces.size();++n)for(size_t m=0;m<n;++m)if(surfaces[n].id==surfaces[m].id)return true;return false;};
@@ -184,7 +192,7 @@ public:
   // Replaying overlapping strips is safe, but never do more pixel work than
   // the previous single-union path when several such strips become dense.
   dirty_.limitWork();for(const auto&r:dirty_.regions())paint(context,layers,pixels_,r);
-  context_=context;layers_=std::move(layers);return true;
+  context_=context;layers_.swap(scratch_);scratch_.clear();return true;
  }
 };
 }

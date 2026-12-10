@@ -17,7 +17,7 @@ struct CaptureStamp {
 // This stays out of the shared-memory protocol.
 struct CapturedIdentities {
  CaptureStamp stamp{};
- uint32_t house=0;
+ uint32_t house=0;int mode=-1;
  std::vector<executionproof::Actor> actors;
  std::vector<executionproof::Identity> targets;
  template<class Identity>

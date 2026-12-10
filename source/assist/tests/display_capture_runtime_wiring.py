@@ -191,12 +191,13 @@ assert "artRevision&&writer.observes(sampledWorld)" in worker
 artwork=(shared/"world_frame_artwork_win.h").read_text(encoding="utf-8")
 pending=(shared/"world_frame_artwork_capture.h").read_text(encoding="utf-8")
 assert worker.index("health.finish(reason,finishedAt)") < worker.index("artPending.workUntil(")
-assert worker.index("artPending.workUntil(") < worker.index("artBank.validateScheduled(")
+assert worker.index("artBank.validateScheduled(") < worker.index("artPending.workUntil(")
+assert "verificationSlice(budgetUs,pendingArt,deferredRepair)" in worker
 assert "const uint64_t spareUs=periodUs>sceneUs+2000?periodUs-sceneUs-2000:0;" in worker
-assert "const uint64_t budgetUs=std::max(spareUs,pendingArt?uint64_t(1000):uint64_t(0));" in worker
+assert "const uint64_t budgetUs=std::max(spareUs,uint64_t(1000));" in worker
 assert "validationAt_" not in artwork and "while(more()&&validationIndex_<seen_)" in artwork and "bool validationDue(uint32_t now)const" in artwork
 assert "std::min<size_t>(16,pending())" not in pending
-assert "const auto max=pending();" in pending
+assert "const auto max=readyCount();" in pending
 assert "frame->capture(live,address,out,size)" in worker
 assert "exactWanted" not in worker and "appendRequests(" not in worker
 assert "readDisplayRequests(" not in worker

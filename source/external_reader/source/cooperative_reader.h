@@ -119,7 +119,7 @@ template<class Read,class Quotas> assist::cooperative::Input cooperativeInput(Re
  // House changes invalidate this whole read; commands will also be checked late.
  if(house!=game.template get<uint32_t>(0xA83D4C))return cooperative::Input{};
  if(identities){
-  identities->house=house;
+  identities->mode=r.mode;identities->house=house;
   identities->actors.reserve(sources.size());identities->targets.reserve(targets.size());
   for(size_t i=0;i<sources.size();++i)identities->actors.push_back({out.units[i].source.id,sources[i],out.units[i].source.token});
   for(size_t i=0;i<targets.size();++i)identities->targets.push_back({out.targets[i].id,targets[i]});

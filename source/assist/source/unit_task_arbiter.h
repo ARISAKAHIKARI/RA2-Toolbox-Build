@@ -93,6 +93,22 @@ inline int priority(Owner o){
  }
  return 0;
 }
+// An explicit Ctrl+F/bidirectional pickup reserves the whole task until its
+// business terminal state, including periods with no native receipt. Keep
+// ordinary autonomous combat/ore/entry/scatter from stealing that intent.
+// Player-native orders advance manualVersion; explicit higher-priority
+// commands and urgent hazard handling may still take over normally.
+inline bool boardingAllows(Owner owner,bool explicitTakeover=false){
+ if(explicitTakeover)return true;
+ switch(owner){
+ case Owner::AutoLoad:case Owner::Sell:case Owner::Unload:case Owner::Dodge:
+ case Owner::MagnetronDrop:case Owner::Generic:case Owner::Formation:return true;
+ default:return false;
+ }
+}
+inline bool boardingMayReplaceOrder(Owner prior){
+ return prior!=Owner::AutoLoad&&!boardingAllows(prior);
+}
 template<int Capacity=8192> struct LeaseArbiter {
  Lease leases[Capacity]{};int count=0;
  // Cleanup is bookkeeping; command admission independently checks live

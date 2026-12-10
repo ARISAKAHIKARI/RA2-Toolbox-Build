@@ -1,6 +1,7 @@
 // Source-extracted smartUnloadTick with controlled native read failures.
 // Tests real cancellation/progression code, not only the observation helper.
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #include "../source/unload_compute.h"
 #include "../source/unload_policy.h"
 #include "../source/unload_followup_state.h"
+#include "../source/execution_proof.h"
 using namespace assist;
 using DWORD=uint32_t;
 static std::unordered_map<uint32_t,uint8_t> memory;
@@ -23,7 +25,7 @@ static unsigned rawCalls=0;
 constexpr uint32_t SmartUnloadOrders=1, EjectAssist=2;
 struct Shared {uint32_t flags=SmartUnloadOrders|EjectAssist;int computeApplied=0;};
 static Shared shared,*sh=&shared;
-struct Snapshot {int ejectWatched=0;};static Snapshot snap;
+struct Snapshot {int ejectWatched=0,unloadIssued=0;};static Snapshot snap;
 struct Versions {
  std::unordered_map<uint32_t,uint32_t> versions;
  uint32_t get(uint32_t id)const{const auto f=versions.find(id);return f==versions.end()?0:f->second;}
@@ -74,6 +76,12 @@ struct Vec {};
 static Vec vec(uint32_t){return {};}
 static bool nativeMember(uint32_t p){return worldObjects.contains(p);}
 static bool localRosterProves(uint32_t p){return worldObjects.contains(p);}
+static executionproof::LocalPair localExecutionPair;
+static uint32_t worldByID(uint32_t id){
+ const uint32_t p=localExecutionPair.active()&&!commandRosterReady()?localExecutionPair.pointer(id):worldObjects.byId(id);
+ uint32_t actual=0;return p&&read(p+0x10,&actual,4)&&actual==id?p:0;
+}
+
 static void watchEjections(uint32_t,int){}
 static void serviceUnloadCalculation(uint32_t,int,int&){}
 static void publishUnloadCalculation(){}
@@ -81,9 +89,11 @@ static std::vector<std::pair<uint32_t,int>> missions;
 static uint8_t buildingAction=0;
 static bool deployerReady=true;
 static constexpr uint32_t Building=0x310000, BuildingID=901;
-static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger&r,uint32_t house,int frame,bool=false){
+static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger&r,uint32_t house,int frame,bool local=false){
  unloadfollowup::Observation live{};
  if(unloadfollowup::observe(r.p,r.id,house,read,live)!=unloadfollowup::Knowledge::Current)return false;
+ if(local&&!live.deployer)return false;
+ if(local)assert(localExecutionPair.pointer(r.id)==r.p);
  auto&s=input.sources[0];s={};s.state=r;
  auto&v=s.view;v.frame=frame;v.mode=r.mode;v.x=live.x;v.y=live.y;
  v.deployer=live.deployer;v.ready=live.deployer&&deployerReady;
@@ -92,7 +102,7 @@ static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger
  const bool idle=r.exitWait.idle(live.mission,live.queued,live.x,live.y,live.target,live.destination,r.carrier);
  v.mission=idle?0:live.mission;v.queued=idle?-1:live.queued;
  v.options|=r.viewOptions(v,live.target,live.destination,nowMs);
- if(buildingAction){
+ if(buildingAction&&!local){
   input.targetCount=1;input.targets[0]={BuildingID,Building,1400,2100};
   input.actions[0][0]=buildingAction;
  }
@@ -107,6 +117,21 @@ static bool applyUnloadDecision(UnloadPassenger&r,const unloadcompute::Input&,in
  }
  return decision.done||decision.doneAfter;
 }
+namespace planner {struct Actor{};}
+static void rawCombatInfo(uint32_t,uint32_t,int,planner::Actor&,bool){}
+static uint8_t unloadTargetAction(uint32_t,uint32_t,const unloadcompute::View&,uint32_t target,uint32_t,planner::Actor&,bool&failed){
+ failed=!buildingAction;return target==Building?buildingAction:0;
+}
+static struct {void dismissTicket(uint32_t,uint32_t){}} missionObserver;
+static bool submitProvenMission(uint32_t house,uint32_t id,int mission,uint32_t target,uint32_t destination,int tag,
+ taskarbiter::Owner,const executionproof::Ticket&proof,uint32_t*ticket){
+ assert(localExecutionPair.active());
+ if(executionproof::ordered(proof,id,target,target?0x34:0,destination,uint8_t(tag))!=executionproof::Failure::None||
+    executionproof::verify(proof,{match,house,nowMs},worldByID,[](uint32_t a){return manualVersions.get(a);},
+      [](uint32_t p,uint32_t h){uint32_t owner=0;return read(p+0x21C,&owner,4)&&owner==h;})!=executionproof::Failure::None)return false;
+ *ticket=123;missions.emplace_back(id,mission);return true;
+}
+#include UNLOAD_RETRY_HEADER
 #include UNLOAD_TICK_HEADER
 static void check(bool pass,const char*label){
  ++checked;if(!pass){std::fprintf(stderr,"FAIL %s\n",label);std::abort();}
@@ -133,7 +158,7 @@ static void push(uint32_t pointer,uint32_t uid,int stage,int mode=0){
 static void reset(){
  memory.clear();worldObjects.idToPointer.clear();manualVersions.versions.clear();
  shared={};featureConfig={};bad=0;frameNow=indexedFrame=100;
- nowMs=1600;buildingAction=0;deployerReady=true;fixtureIvan=false;
+ ++match;nowMs=1600;buildingAction=0;deployerReady=true;fixtureIvan=false;
  unloadCount=unloadCursor=doneCount=observedCount=budgetUsed=0;rawCalls=0;missions.clear();
 }
 static void tick(int frame,uint32_t now=0){
@@ -308,6 +333,26 @@ int main(){
  worldObjects.idToPointer[BuildingID]=Building;put<uint32_t>(Building+0x21C,House);
  smartUnloadTick(House,101,noBudget,false,true);
  check(unloadCount==0&&observedCount==1&&missions.empty(),"capture confirmation must progress independently of strict index");
+ reset();spawn(0x210000,101,5);push(0x210000,101,3);
+ put<uint8_t>(Type+0xEBE,1);building(7);
+ auto&localRetry=unloadPassengers[0];localRetry.followTarget=BuildingID;localRetry.followTargetPointer=Building;
+ localRetry.followMission=7;localRetry.followQueuedAt=1000;localRetry.followTicket=7;
+ frameNow=300;indexedFrame=-1;nowMs=1900;int budget=8;
+ smartUnloadTick(House,frameNow,budget,true);
+ check(unloadCount==1&&missions.size()==1&&missions[0]==std::make_pair(101u,7)&&localRetry.retries==1&&budget==7,
+       "local retry must issue the same verified specialist target without a complete index");
+ check(!localExecutionPair.active(),"local proof scope must be retired");
+ ++frameNow;nowMs=1920;smartUnloadTick(House,frameNow,budget,true);
+ check(missions.size()==1,"no high-frequency retry during command receipt grace");
+ ++frameNow;nowMs=2800;buildingAction=0;smartUnloadTick(House,frameNow,budget,true);
+ check(unloadCount==1&&localRetry.retries==1&&missions.size()==1,"failed target query is unknown, not another consumed retry");
+ reset();spawn(0x210000,101,5);push(0x210000,101,0);
+ put<uint8_t>(Type+0xEC8,1);shared.computeApplied=1;frameNow=500;indexedFrame=-1;nowMs=2000;budget=8;
+ smartUnloadTick(House,frameNow,budget,true);
+ check(missions.size()==1&&missions[0]==std::make_pair(101u,16),"settled deployer can issue without a complete index");
+ reset();spawn(0x210000,101,5);push(0x210000,101,0);put<uint8_t>(Type+0xEBE,1);building(7);
+ frameNow=600;indexedFrame=-1;nowMs=2000;budget=8;smartUnloadTick(House,frameNow,budget,true);
+ check(unloadCount==1&&missions.empty(),"local continuation must not discover a first target from incomplete index");
  {
   UnloadPassenger job{};job.buildingSearch.settled=true;job.buildingSearch.x=100;job.buildingSearch.y=100;
   unloadcompute::View v{};v.deployer=1;v.x=101;v.y=100;

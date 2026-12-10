@@ -10,6 +10,7 @@
 #include "../source/native_orders.h"
 #include "../source/unload_policy.h"
 #include "../source/unload_admission.h"
+#include "../source/execution_proof.h"
 #include "../source/unit_mode_policy.h"
 using namespace assist;
 using DWORD=uint32_t;
@@ -49,6 +50,8 @@ static bool read(uint32_t at,void*out,size_t size){
  return false;
 }
 struct World {bool contains(uint32_t p)const{return objects.count(p)!=0;}} worldObjects;
+static bool localRosterProves(uint32_t p){return worldObjects.contains(p);}
+static executionproof::LocalPair localExecutionPair;
 struct Versions {uint32_t token=0,carrierMove=0;uint32_t get(uint32_t id)const{return token+(id==10?carrierMove:0);}} manualVersions;
 static uint32_t typeOf(uint32_t p,int){return objects.at(p).type;}
 namespace featuretypes {constexpr int UnloadPassenger=1,UnloadTransport=2;}
@@ -99,7 +102,9 @@ static void removeOrder(int){}
 #else
 static void cancelNative(uint32_t){++cancellations;unloadCount=0;}
 #endif
+#ifndef USE_PRODUCTION_CARRIER_AND_COMMAND
 static bool unloadCarrierEligible(uint32_t p,uint32_t house);
+#endif
 #include UNLOAD_ADMISSION_HEADER
 #ifndef USE_PRODUCTION_CARRIER_AND_COMMAND
 static bool unloadCarrierEligible(uint32_t p,uint32_t house){return worldObjects.contains(p)&&own(p,house)&&kind(p)==2;}

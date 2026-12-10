@@ -24,7 +24,9 @@ static bool loadInterfaces(){
  valid=true;return true;
 }
 static bool loadingObject(uint32_t p,uint32_t house,int expected){
- return worldObjects.contains(p)&&own(p,house)&&kind(p)==expected&&!get<bool>(p+0x1C8)&&!get<uint32_t>(p+0x11C);
+ const bool member=localExecutionPair.active()&&!sampleReadDepth&&!commandRosterReady()?
+  localExecutionPair.id(p)&&localRosterProves(p):worldObjects.contains(p);
+ return member&&own(p,house)&&kind(p)==expected&&!get<bool>(p+0x1C8)&&!get<uint32_t>(p+0x11C);
 }
 // Only read the infantry-specific sequence for a verified infantry object.
 // Unknown is not permission to move, enter or toggle deployment.
@@ -72,11 +74,11 @@ static int loadingFilterStatus(featuretypes::Feature feature,uint32_t p,int kind
  if(!read(type+0x24,id,23))return -1;
  return featuretypes::allowed(featureConfig,feature,id)?1:0;
 }
-static loading::ReservationView loadingReservationView(const loading::Reservation&r,uint32_t house,int frame){
+static loading::ReservationView loadingReservationView(const loading::Reservation&r,uint32_t house,int frame,bool local=false){
  return loading::inspectReservation(r,house,frame,
   [](uint32_t at,void*out,size_t n){return read(at,out,n);},
-  [](uint32_t p){return worldObjects.contains(p);},
-  [](uint32_t p,int kind,bool transport){return loadingFilterStatus(transport?featuretypes::LoadTransport:featuretypes::LoadPassenger,p,kind);});
+  [&](uint32_t p){return local?localRosterProves(p):worldObjects.contains(p);},
+  [](uint32_t p,int kind,bool transport){return loadingFilterStatus(transport?featuretypes::LoadTransport:featuretypes::LoadPassenger,p,kind);},!local);
 }
 extern "C" int GuardedEnterAction(unsigned,unsigned,unsigned,unsigned*);
 static bool loadQueryFailed;
@@ -365,15 +367,23 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   // A delayed observation can plan and reserve an assignment. The retry
   // service proves up-to-date shared seat capacity before emitting Enter.
   const bool direct=canBoard&&(!pickup||pickupNearby(p.x,p.y,v.x,v.y));
-  bool sent=direct&&!candidateOnly&&outgoingRoom()>0&&enterEvent(house,p.id,v.id,proof,&ticket);
   const DWORD submittedAt=sampleClock(sh);
-  Reservation job{p.object,p.id,v.object,v.id,p.slots,frame};job.lastSent=sent?frame:-1;job.lastAttempt=frame;job.attempts=sent?0:1;
-  job.lastSentAt=sent?submittedAt:0;job.progressAt=submittedAt;job.retryAfterAt=submittedAt+(sent?loading::RetryIntervalMs:loading::FirstRetryMs);
-  job.x=p.x;job.y=p.y;job.progress=frame;job.initial=initial;job.kind=p.kind;job.manualToken=tokens[i];job.ticket=ticket;job.queuedAt=sent?submittedAt:0;
+  Reservation job{p.object,p.id,v.object,v.id,p.slots,frame};job.lastAttempt=frame;job.attempts=1;
+  job.progressAt=submittedAt;job.retryAfterAt=submittedAt+loading::FirstRetryMs;
+  job.x=p.x;job.y=p.y;job.progress=frame;job.initial=initial;job.kind=p.kind;job.manualToken=tokens[i];
   job.deploymentWait=job.deploymentParticipant=pending;
-  if(pickup&&!sent){job.pickup=true;job.stationaryPickup=loadVehicleOnly;job.pickupAt=submittedAt;job.vehicleManual=loadPickupTokens[j];}
-  loadLedger.add(job);
-  if(sent)++snap.loadIssued;else ++snap.loadWaiting;
+  if(pickup){job.pickup=true;job.stationaryPickup=loadVehicleOnly;job.pickupAt=submittedAt;job.vehicleManual=loadPickupTokens[j];}
+  // Reserve ownership before the first packet, including a deferred or
+  // temporarily rejected native Enter. Enqueue receipts never own the job.
+  if(!loadLedger.add(job)){++snap.loadUnassigned;continue;}
+  auto&accepted=loadLedger.records[loadLedger.count-1];
+  const bool sent=direct&&!candidateOnly&&outgoingRoom()>0&&enterEvent(house,p.id,v.id,proof,&ticket);
+  if(sent){
+   accepted.lastSent=frame;accepted.lastSentAt=accepted.queuedAt=submittedAt;accepted.attempts=0;
+   accepted.retryAfterAt=submittedAt+loading::RetryIntervalMs;accepted.ticket=ticket;
+   // Direct boarding did not request a carrier rendezvous.
+   accepted.pickup=false;++snap.loadIssued;
+  }else ++snap.loadWaiting;
  }
  if(loadPickupCount&&!candidateOnly)planPickupRallies(house,vehicles,prior);
  return snap.loadWaiting?2:1;
@@ -717,11 +727,9 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
     (candidateOnly&&processed[0].matches(match,frame,loadLedger.revision,inputRevision,configRevision)))return;
  FaultPhase phase(runtimefault::LoadRetry);loadQueryFailed=false;const DWORD now=sampleClock(sh);
  bool complete=true;
- if(!loadInterfaces()){
-  // Missing gateway evidence is UNKNOWN. Keep same selected UID/manual token.
-  snap.loadWaiting=loadLedger.count;return;
- }
- int budget=outgoingRoom()?recurringBudget(EventLane::Boarding):0;
+ // Interface availability gates sending, not observation or cancellation.
+ const bool interfaces=loadInterfaces();
+ int budget=interfaces&&outgoingRoom()?recurringBudget(EventLane::Boarding):0;
  bool candidateProbed=false;
  static int cursor[2]={0,0};static uint32_t cursorMatch=0;
  if(cursorMatch!=match){cursorMatch=match;cursor[0]=cursor[1]=0;}
@@ -733,9 +741,9 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
   if(i>=loadLedger.count)break;auto&r=loadLedger.records[i];
   // A player order cancels the original AutoLoad permission.
   if(manualVersions.get(r.id)!=r.manualToken){finishLoadingReservation(r,match,frame,false);loadLedger.erase(i);continue;}
-  if(candidateOnly&&(!worldObjects.contains(r.object)||!worldObjects.contains(r.vehicle))){complete=false;++i;continue;}
-  const auto view=loadingReservationView(r,house,frame);
+  const auto view=loadingReservationView(r,house,frame,candidateOnly||!interfaces);
   if(view.state==loading::ReservationState::Unknown){
+   if(!interfaces){complete=false;++i;continue;}
    if(!view.restricted)complete=false;
    if(r.deploymentWait&&r.undeployQueued&&loading::elapsed(now,r.undeployAt,loading::UndeployTimeoutMs)){
     finishLoadingReservation(r,match,frame,false);++snap.loadUnassigned;loadLedger.erase(i);continue;
@@ -749,17 +757,22 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
   }
   const bool boarded=view.state==loading::ReservationState::Boarded;
   if(boarded||view.state==loading::ReservationState::Invalid||
-     (r.pickup&&loading::pickupCancelled(r,manualVersions.get(r.vehicleID),now))||
-     (r.stationaryPickup&&r.lastSent<0&&!view.incoming&&!r.deploymentParticipant&&!loading::idleForPickup(view.mission))||
-     loading::takenOver(r,view.mission,view.incoming)){
+     (interfaces&&r.pickup&&loading::pickupCancelled(r,manualVersions.get(r.vehicleID),now))||
+     (interfaces&&r.stationaryPickup&&r.lastSent<0&&!view.incoming&&!r.deploymentParticipant&&!loading::idleForPickup(view.mission))||
+     (interfaces&&loading::takenOver(r,view.mission,view.incoming))){
    finishLoadingReservation(r,match,frame,boarded);loadLedger.erase(i);continue;
   }
+  if(!interfaces){complete=false;++i;continue;} // Native delivery is unknown, not an expired booking.
   const uint32_t incoming=view.incoming;
   loading::observePickupProgress(r,view,now);
   if(view.x!=r.x||view.y!=r.y){r.x=view.x;r.y=view.y;r.progress=frame;r.progressAt=now;}
   if((r.deploymentWait&&r.undeployQueued&&loading::elapsed(now,r.undeployAt,loading::UndeployTimeoutMs))||loading::boardingStalled(r,now)){
    finishLoadingReservation(r,match,frame,false);++snap.loadUnassigned;loadLedger.erase(i);continue;
   }
+  // The observation already proved live membership of these two frozen
+  // identities. Restrict all subsequent UID lookups to this pair.
+  executionproof::LocalPairScope localScope(localExecutionPair,candidateOnly?
+   executionproof::LocalPair{{r.id,r.object},{r.vehicleID,r.vehicle}}:executionproof::LocalPair{});
   bool due=loading::retryDue(now,r.lastSent<0,r.lastSentAt,r.progressAt,r.retryAfterAt,incoming!=0);
   if(due&&budget>0&&outgoingRoom()>0&&loadingObject(r.object,house,r.kind)&&loadingObject(r.vehicle,house,2)){
    const auto mobility=loadingPassengerMobility(r.object,r.kind);

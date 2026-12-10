@@ -263,6 +263,7 @@ class Writer:public Mapping {
  // large stack/new allocations on every pass.
  std::unique_ptr<std::array<uint8_t,64*1024>> validationBytes_;
  std::vector<uint8_t> siblingCheck_;
+ CaptureScratch repairScratch_;
  // Only explicitly marked independent payloads qualify for local repair.
  // The parent capture must still prove all other dependencies unchanged.
  Root activeRoot_{KindCount,0,0};
@@ -534,18 +535,18 @@ public:
   siblings_.clear();
   Replacement candidate{*this,e,replacement_,false,root.kind==Shape||root.kind==IniEntries||root.kind==WideName,root};bool complete=false;
   switch(root.kind){
-   case Shape:complete=captureShape(read,candidate,root.address);break;
+   case Shape:complete=captureShape(read,candidate,root.address,&repairScratch_);break;
    case WideName:complete=captureName(read,candidate,root.address,root.second?root.second:8192,2,true);break;
    case Tile:complete=captureTile(read,candidate,root.address,root.second);break;
    case Voxel:complete=captureVoxel(read,candidate,root.address,root.second);break;
    case Raw:
-    complete=root.address==e.address&&root.second==e.bytes&&metadata(read,candidate,root,[](Root){});break;
-   case VoxelRaw:case ArchiveNode:complete=metadata(read,candidate,root,[](Root){});break;
+    complete=root.address==e.address&&root.second==e.bytes&&metadata(read,candidate,root,[](Root){},&repairScratch_);break;
+   case VoxelRaw:case ArchiveNode:complete=metadata(read,candidate,root,[](Root){},&repairScratch_);break;
    case IniEntries:
     // Value changes are local only if the parent index and every other
     // key/value reference in the batch are still exactly the same.
     complete=root.second&&root.second<=16&&candidate.capture(read,root.address,size_t(root.second)*8)&&
-     metadata(read,candidate,root,[](Root){});break;
+     metadata(read,candidate,root,[](Root){},&repairScratch_);break;
    default:return false;
   }
   if(!complete||!candidate.found)return false;
@@ -710,7 +711,7 @@ public:
    if(validationOffset_>=e.bytes){++validationIndex_;validationOffset_=0;continue;}
    const uint32_t address=e.address+validationOffset_;
    const size_t remaining=e.bytes-validationOffset_;
-   size_t n=std::min(bytes.size(),remaining);
+   size_t n=std::min<size_t>(16*1024,remaining);
    const uint8_t*observed=bytes.data();
    if(remaining<=4096){
     const uint32_t base=address&~4095u;const unsigned offset=address&4095u;

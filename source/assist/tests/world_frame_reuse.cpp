@@ -157,7 +157,10 @@ void displayBaseMembership(){
   currentPid=GamePid;++k.serial;++k.frame;k.tick=++fixture::clock;
   transient[1+repeat%2].bytes.fill(uint8_t(32+repeat));
   CHECK(source.import(k,{},transient.data(),transient.size()));control.observe(k);CHECK(display.publish(source));
-  currentPid=HostPid;auto updated=client->acquireDisplay(7,Resources);CHECK(updated&&updated->pages.size()==2);
+  currentPid=HostPid;auto updated=client->acquireDisplay(7,Resources);
+  CHECK(updated&&updated->pageCount()==3&&updated->pages.size()+updated->dynamicSharedCount()==2);
+  for(const auto&page:transient){CHECK(updated->read(page.address,&value,1)&&value==page.bytes[0]);}
+  CHECK(!updated->read(initial[2].address,&value,1));
   CHECK(sameData(originalBase,channel()->displaySlots[channel()->displayActive].baseData));
  }
  for(unsigned repeat=0;repeat<33;++repeat){
@@ -166,10 +169,16 @@ void displayBaseMembership(){
   currentPid=HostPid;auto updated=client->acquireDisplay(7,Resources);CHECK(updated&&updated->pageCount()==3);
   CHECK(updated->read(changed[2].address,&value,1)&&value==9);
   CHECK(!updated->read(initial[2].address,&value,1));
-  CHECK(updated->pages.size()==(repeat==32?0:2));
+  CHECK(updated->pages.size()+updated->dynamicSharedCount()==(repeat==32?0:2));
  }
  CHECK(!sameData(originalBase,channel()->displaySlots[channel()->displayActive].baseData));
  CHECK(restored->read(initial[2].address,&value,1)&&value==3);
+ DisplayImportStats measured{};CHECK(client->tryDisplayImportStats(false,measured));
+ const uint64_t shared=measured.dynamicSharedPages-after.dynamicSharedPages,saved=measured.dynamicSavedBytes-after.dynamicSavedBytes;
+ CHECK(shared>0&&saved==shared*sizeof(Page));
+ std::printf("{\"case\":\"dynamic-anchor-reuse\",\"shared_pages\":%llu,\"saved_bytes\":%llu,\"passed\":true}\n",
+  (unsigned long long)shared,(unsigned long long)saved);
+
  currentPid=GamePid;display.disconnect();control.disconnect();currentPid=HostPid;
  CHECK(first->read(initial[2].address,&value,1)&&value==3);
  std::puts("{\"case\":\"display_static_base_exact_membership_and_old_tokens\",\"passed\":true}");
