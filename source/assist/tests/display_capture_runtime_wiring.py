@@ -64,7 +64,15 @@ assert all(reason in capture_reasons for reason in (
     "sharedWorldWanted", "frameDue", "inputEdgeWork", "cmd", "resultsDue",
     "fastDue", "newMatch", "hostFrameCaptureWanted(now)",
 ))
-assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);" in bridge
+assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&gameentry::active(gameentry::Client::Assist);" in bridge
+assert "sh->computeApplied==compute::All" not in bridge
+orders=(root/"external_orders_bridge.h").read_text(encoding="utf-8")
+assert "if(!p&&!sampleReadDepth&&!commandRosterReady()&&worldFrameCandidateAvailable&&candidateRosterReady())" in orders
+assert "p=worldFrameCandidateRoster.objects->byId(id);" in orders
+assert "readObjectIdentity(p,actual)&&actual==id?p:0;" in orders
+runtime=(root/"runtime_planner_bridge.h").read_text(encoding="utf-8")
+assert "runtimePendingAttackTick(house,frame,now)" in runtime
+assert "proveIndividualAttack(o)" in runtime
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 assert "selectionCommand(house,now,!runtimeDirectActions||commandRosterReady())" in bridge
 selection=(root/"type_select_bridge.h").read_text(encoding="utf-8")
