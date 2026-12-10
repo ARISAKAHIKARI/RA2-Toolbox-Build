@@ -283,7 +283,8 @@ static bool commandRosterReady(){
 }
 static bool worldContains(uint32_t pointer){
  if(commandRosterReady())return worldObjects.contains(pointer);
- return candidateWorldLookupEnabled&&candidateRosterReady()&&worldFrameCandidateRoster.objects&&worldFrameCandidateRoster.objects->contains(pointer);
+ if(!candidateWorldLookupEnabled||!candidateRosterReady()||!worldFrameCandidateRoster.objects)return false;
+ uint32_t id=0;return read(pointer+0x10,&id,4)&&id&&worldFrameCandidateRoster.objects->byId(id)==pointer;
 }
 static void minerDefenseReindexManual(ManualVersions&){}
 static commandsampling::SelectionReceipt selectionReceipt;
