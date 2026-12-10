@@ -73,6 +73,11 @@ assert "readObjectIdentity(p,actual)&&actual==id?p:0;" in orders
 runtime=(root/"runtime_planner_bridge.h").read_text(encoding="utf-8")
 assert "runtimePendingAttackTick(house,frame,now)" in runtime
 assert "proveIndividualAttack(o)" in runtime
+child=(root/"child_control_bridge.h").read_text(encoding="utf-8")
+assert "const bool localCandidate=!strict&&childTasks.count&&eventdelivery::isSingleplayer(snap.session)" in child
+assert "const uint32_t p=visualOnly?previous.pointer:worldByID(previous.id);" in child
+assert "target=worldByID(lease.target);" in child
+assert "worldByID(previous.parentId)" in child
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 assert "selectionCommand(house,now,!runtimeDirectActions||commandRosterReady())" in bridge
 selection=(root/"type_select_bridge.h").read_text(encoding="utf-8")
