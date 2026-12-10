@@ -1,5 +1,6 @@
 // Compare complete imported wire pages against the frozen pre.1 implementation.
 #include "../../shared/source/world_frame.h"
+#include "../../shared/source/immutable_payload_copy.h"
 #include BASELINE_WORLD_FRAME_HEADER
 #include <cstdio>
 #include <cstdlib>
@@ -85,10 +86,24 @@ void dynamicSharing(){
  auto wrong=k;++wrong.match;CHECK(!partial.importDisplay(wrong,{},delta.data(),3,fixed,mask,4,first));
  std::puts("PASS immutable dynamic page anchor: exact bytes/coverage, absent pages, duplicate rejection, world isolation and no chains");
 }
+void payloadBlocks(){
+ std::vector<unsigned char> source(4096*4+17,0x71),target(source.size(),0x42);
+ CHECK(worldframe::copyChangedPayload(target.data(),source.data(),source.size(),false)==source.size());
+ CHECK(target==source);
+ CHECK(worldframe::copyChangedPayload(target.data(),source.data(),source.size(),true)==0);
+ source[4096+31]=0x18;source.back()=0x20;
+ CHECK(worldframe::copyChangedPayload(target.data(),source.data(),source.size(),true)==4096+17);
+ CHECK(target==source);
+ std::fill(source.begin(),source.end(),0);
+ CHECK(worldframe::copyChangedPayload(target.data(),source.data(),source.size(),true)==source.size());
+ CHECK(target==source);
+ CHECK(worldframe::copyChangedPayload(nullptr,nullptr,0,false)==0);
+ std::puts("PASS tactical payload block copy: cold, unchanged, changed block, tail, shrink-to-zero and exact bytes");
+}
 void captureStillInitialized(){
  worldframe::Snapshot current;baseline_worldframe::Snapshot old;current.reset(key());old.reset(oldKey(key()));auto denied=[](uint32_t,void*,size_t){return false;};
  CHECK(!old.prefetch(denied,0x20010,16));CHECK(!current.prefetch(denied,0x20010,16));CHECK(old.seal()&&current.seal());equal(old,current);
  for(uint8_t byte:current.pages[0].bytes)CHECK(byte==0);
 }
 }
-int main(){fixture::contents();fixture::allocation();fixture::dynamicSharing();fixture::captureStillInitialized();std::printf("PASS import copy: %zu cases / %zu checks; complete bytes, full/valid/failed, immutable copy, malformed input, growth failure/recovery, initialized capture\n",fixture::cases,fixture::checks);}
+int main(){fixture::contents();fixture::allocation();fixture::dynamicSharing();fixture::payloadBlocks();fixture::captureStillInitialized();std::printf("PASS import copy: %zu cases / %zu checks; complete bytes, full/valid/failed, immutable copy, malformed input, growth failure/recovery, initialized capture\n",fixture::cases,fixture::checks);}

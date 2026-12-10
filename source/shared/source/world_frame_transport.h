@@ -1,6 +1,7 @@
 #pragma once
 #include "world_frame.h"
 #include "world_frame_pool.h"
+#include "immutable_payload_copy.h"
 #include "world_frame_visual.h"
 #include "../../external_reader/source/main_viewport.h"
 #include "../../external_reader/source/factory_progress.h"
@@ -76,6 +77,7 @@ struct DisplayImportStats {
  uint32_t baseImports=0,baseReused=0,deltaReused=0,baseGrowths=0,deltaGrowths=0;
  uint64_t baseGrowthBytes=0,deltaGrowthBytes=0;
  uint64_t reuseHits=0,preflightRejects=0,discardedImportBytes=0,dynamicSharedPages=0,dynamicSavedBytes=0;
+ uint64_t tacticalPayloadBytes=0,tacticalWriteBytes=0,tacticalReuseHits=0;
 };
 struct DisplayHealthSlot {volatile LONG seq=0;DisplayHealth value{};};
 struct Channel {
@@ -164,8 +166,10 @@ public:
   std::memcpy(reinterpret_cast<uint8_t*>(pages()+view_->capacity)+sizeof(external::presentation::Tactical),mask.data(),sizeof mask);
  }
  void setTactical(const external::presentation::Tactical*frame){
+  const bool initialized=view_->tactical==1;
+  // The writer owns the inactive slot, with its sequence already odd.
+  if(frame)copyChangedPayload(pages()+view_->capacity,frame,sizeof(*frame),initialized);
   view_->tactical=frame?1:0;
-  if(frame)std::memcpy(pages()+view_->capacity,frame,sizeof(*frame));
  }
  bool open(const Key&key,uint32_t slot,const DataRef&ref){
   if(matches(key,slot,ref))return true;
@@ -217,13 +221,13 @@ class Client {
  class TacticalPool {
   using Payload=external::presentation::Tactical;
   std::array<std::atomic<Payload*>,3> idle_{};
-  Payload* take(){for(auto&slot:idle_)if(auto*p=slot.exchange(nullptr,std::memory_order_acquire))return p;return new Payload;}
+  Payload* take(bool&reused){for(auto&slot:idle_)if(auto*p=slot.exchange(nullptr,std::memory_order_acquire)){reused=true;return p;}reused=false;return new Payload;}
   void give(Payload*p)noexcept{for(auto&slot:idle_){Payload*empty=nullptr;if(slot.compare_exchange_strong(empty,p,std::memory_order_release,std::memory_order_relaxed))return;}delete p;}
   struct Return {std::shared_ptr<TacticalPool> pool;void operator()(Payload*p)noexcept{auto owner=std::move(pool);owner->give(p);}};
  public:
   TacticalPool(){for(auto&slot:idle_)slot.store(nullptr,std::memory_order_relaxed);}
   ~TacticalPool(){for(auto&slot:idle_)delete slot.exchange(nullptr,std::memory_order_acquire);}
-  static std::shared_ptr<Payload> acquire(std::shared_ptr<TacticalPool>pool){auto*p=pool->take();return std::shared_ptr<Payload>(p,Return{std::move(pool)});}
+  static std::shared_ptr<Payload> acquire(std::shared_ptr<TacticalPool>pool,bool&reused){auto*p=pool->take(reused);return std::shared_ptr<Payload>(p,Return{std::move(pool)});}
  };
  struct DisplayCopy {std::mutex importMutex;Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies,baseCopies;std::shared_ptr<TacticalPool> tacticalCopies;Token staticBase,dynamicAnchor;unsigned anchorUses=0;DataRef baseRef{},ref{};LONG slot=-1;DisplayImportStats stats{};Key statsWorld{};};
  DisplayCopy displayCopy_,tacticalCopy_;
@@ -542,12 +546,15 @@ public:
     // Check only within the same world, and accept the result only after
     // the existing transport seqlock proves the entire import stable.
     const auto prior=copy.latest&&copy.latest->key.sameWorld(key)?copy.latest->tacticalDisplay:nullptr;
-    if(prior&&!std::memcmp(prior.get(),prepared,sizeof(*prepared)))next->tacticalDisplay=prior;
-    else{
-     copy.stats.bytes+=sizeof(*prepared);
+    copy.stats.tacticalPayloadBytes+=sizeof(*prepared);
+    if(prior&&!std::memcmp(prior.get(),prepared,sizeof(*prepared))){
+     next->tacticalDisplay=prior;++copy.stats.tacticalReuseHits;
+    }else{
      if(!copy.tacticalCopies)copy.tacticalCopies=std::make_shared<TacticalPool>();
-     auto local=TacticalPool::acquire(copy.tacticalCopies);
-     std::memcpy(local.get(),prepared,sizeof(*local));next->tacticalDisplay=std::move(local);
+     bool recycled=false;auto local=TacticalPool::acquire(copy.tacticalCopies,recycled);
+     const auto written=copyChangedPayload(local.get(),prepared,sizeof(*local),recycled);
+     copy.stats.bytes+=written;copy.stats.tacticalWriteBytes+=written;
+     next->tacticalDisplay=std::move(local);
     }
    }
    const auto importUs=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-importAt).count();

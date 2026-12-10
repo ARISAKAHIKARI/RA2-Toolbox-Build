@@ -563,7 +563,9 @@ static void logSamplingHealth(DWORD now){
      L" baseGrowthBytes="+std::to_wstring(imported.baseGrowthBytes)+L" deltaGrowthBytes="+std::to_wstring(imported.deltaGrowthBytes)+
      L" deltaBytes="+std::to_wstring(imported.deltaBytes)+L" sharedPages="+std::to_wstring(imported.sharedPages)+L" dynamicPages="+std::to_wstring(imported.dynamicPages)+
      L" reuseHits="+std::to_wstring(imported.reuseHits)+L" preflightRejects="+std::to_wstring(imported.preflightRejects)+
-     L" discardedImportBytes="+std::to_wstring(imported.discardedImportBytes)+L" dynamicSharedPages="+std::to_wstring(imported.dynamicSharedPages)+L" dynamicSavedBytes="+std::to_wstring(imported.dynamicSavedBytes));
+     L" discardedImportBytes="+std::to_wstring(imported.discardedImportBytes)+L" dynamicSharedPages="+std::to_wstring(imported.dynamicSharedPages)+L" dynamicSavedBytes="+std::to_wstring(imported.dynamicSavedBytes)+
+     L" tacticalPayloadBytes="+std::to_wstring(imported.tacticalPayloadBytes)+L" tacticalWriteBytes="+std::to_wstring(imported.tacticalWriteBytes)+
+     L" tacticalReuseHits="+std::to_wstring(imported.tacticalReuseHits));
   }
  }
  // Host only: no game-memory I/O, no file write on the native callback,
