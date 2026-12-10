@@ -375,8 +375,13 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   cancelUnloadPassenger(p.object);uint32_t ticket=0;
   // A delayed observation can plan and reserve an assignment. The retry
   // service proves up-to-date shared seat capacity before emitting Enter.
-  const bool direct=canBoard&&(!pickup||pickupNearby(p.x,p.y,v.x,v.y));
-  bool sent=direct&&!candidateOnly&&outgoingRoom()>0&&enterEvent(house,p.id,v.id,proof,&ticket);
+  const bool nearPickup=pickup&&pickupNearby(p.x,p.y,v.x,v.y);
+  const bool direct=canBoard&&(!pickup||nearPickup);
+  bool attemptedEnter=false,sent=false;
+  if(direct&&!candidateOnly&&outgoingRoom()>0){attemptedEnter=true;sent=enterEvent(house,p.id,v.id,proof,&ticket);}
+  // If a live nearby pair was actually submitted and native Enter rejected
+  // it, moving the carrier cannot improve legality. Do not create a rally job.
+  if(nearPickup&&attemptedEnter&&!sent){++snap.loadUnassigned;continue;}
   const DWORD submittedAt=sampleClock(sh);
   Reservation job{p.object,p.id,v.object,v.id,p.slots,frame};job.lastSent=sent?frame:-1;job.lastAttempt=frame;job.attempts=sent?0:1;
   job.lastSentAt=sent?submittedAt:0;job.progressAt=submittedAt;job.retryAfterAt=submittedAt+(sent?loading::RetryIntervalMs:loading::FirstRetryMs);
