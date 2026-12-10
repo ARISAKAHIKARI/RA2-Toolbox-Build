@@ -67,7 +67,7 @@ assert all(reason in capture_reasons for reason in (
 assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&gameentry::active(gameentry::Client::Assist);" in bridge
 assert "sh->computeApplied==compute::All" not in bridge
 orders=(root/"external_orders_bridge.h").read_text(encoding="utf-8")
-assert "candidateWorldLookupEnabled&&!sampleReadDepth&&!commandRosterReady()&&candidateRosterReady()" in orders
+assert "candidateWorldLookupEnabled&&!commandRosterReady()&&candidateRosterReady()" in orders
 assert "p=worldFrameCandidateRoster.objects->byId(id);" in orders
 assert "readObjectIdentity(p,actual)&&actual==id?p:0;" in orders
 assert "CandidateWorldLookupScope candidateLookup(true);" in orders
@@ -82,6 +82,12 @@ assert "const bool localCandidate=!strict&&childTasks.count&&eventdelivery::isSi
 assert "const uint32_t p=visualOnly?previous.pointer:worldByID(previous.id);" in child
 assert "target=worldByID(lease.target);" in child
 assert "worldByID(previous.parentId)" in child
+autoload=(root/"autoload_bridge.h").read_text(encoding="utf-8")
+assert "CandidateWorldLookupScope candidateLookup(candidateOnly);" in autoload
+assert "const uint32_t pointer=worldByID(p.id);" in autoload
+assert "const uint32_t passenger=worldByID(r.id);" in autoload
+assert "worldContains(p)" in autoload
+assert "if((passenger&&passenger!=r.object)||(passenger&&incomingVehicle(passenger)))continue;" in autoload
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 assert "selectionCommand(house,now,!runtimeDirectActions||commandRosterReady())" in bridge
 selection=(root/"type_select_bridge.h").read_text(encoding="utf-8")
