@@ -48,15 +48,29 @@ static void reset(int status=airevents::Cancelled,InputFailure reason=InputFailu
 // The selection is a current game-thread input fact. Its world-index page
 // can lag the input frame; never dereference a captured pointer until a guarded
 // live read proves the complete identity/mission fields are still readable.
-static bool aircraftState(uint32_t p,uint32_t&id){
- uint8_t raw[0x220]{};if(!p||!readLiveWorld(p,raw,sizeof raw))return false;
- uint32_t vtable=0,owner=0,mission=0;int32_t health=0;uint8_t active=0,limbo=0,alive=0;
+static InputFailure aircraftStateReason(uint32_t p,uint32_t&id){
+ uint8_t raw[0x220]{};id=0;if(!p)return InputFailure::ActorIdentity;
+ if(!readLiveWorld(p,raw,sizeof raw)){
+  // Fall back only to the fields that authorize this action.
+  if(!readLiveWorld(p,raw,4)||!readLiveWorld(p+0x10,raw+0x10,4)||
+     !readLiveWorld(p+0x6C,raw+0x6C,4)||!readLiveWorld(p+0x74,raw+0x74,1)||
+     !readLiveWorld(p+0x81,raw+0x81,1)||!readLiveWorld(p+0x90,raw+0x90,1)||
+     !readLiveWorld(p+0x11C,raw+0x11C,4)||!readLiveWorld(p+0x21C,raw+0x21C,4))return InputFailure::ActorUnreadable;
+ }
+ uint32_t vtable=0,owner=0,carrier=0;int32_t health=0;uint8_t active=0,limbo=0,alive=0;
  memcpy(&vtable,raw,sizeof vtable);memcpy(&id,raw+0x10,sizeof id);
  memcpy(&health,raw+0x6C,sizeof health);memcpy(&active,raw+0x74,sizeof active);
  memcpy(&limbo,raw+0x81,sizeof limbo);memcpy(&alive,raw+0x90,sizeof alive);
- memcpy(&mission,raw+0x11C,sizeof mission);memcpy(&owner,raw+0x21C,sizeof owner);
- return id&&vtable==0x7E22A4&&owner==lastHouse&&health>0&&active&&!limbo&&alive&&!mission;
+ memcpy(&carrier,raw+0x11C,sizeof carrier);memcpy(&owner,raw+0x21C,sizeof owner);
+ if(!id)return InputFailure::ActorIdentity;
+ if(vtable!=0x7E22A4)return InputFailure::ActorType;
+ if(owner!=lastHouse)return InputFailure::ActorOwner;
+ if(health<=0||!alive)return InputFailure::ActorDead;
+ if(carrier)return InputFailure::ActorTransported;
+ if(!active||limbo)return InputFailure::ActorOffMap;
+ return InputFailure::None;
 }
+static bool aircraftState(uint32_t p,uint32_t&id){return aircraftStateReason(p,id)==InputFailure::None;}
 static bool valid(const Actor&a){
  uint32_t id=0;return aircraftState(a.pointer,id)&&id==a.id&&manualVersions.get(id)==a.token;
 }
@@ -162,7 +176,7 @@ static InputFailure capture(MSG*msg,unsigned independentKey){
  const unsigned selectedCount=selectedAircraftPointers(selected);
  if(!selectedCount)return InputFailure::Selection;
  for(unsigned i=0;i<selectedCount;++i){
-  if(!aircraftState(selected[i],ids[i]))return InputFailure::Actor;
+  if(const auto reason=aircraftStateReason(selected[i],ids[i]);reason!=InputFailure::None)return reason;
   if(!manualVersions.trackable(ids[i]))return InputFailure::ManualToken;
  }
  uint8_t editor=0;

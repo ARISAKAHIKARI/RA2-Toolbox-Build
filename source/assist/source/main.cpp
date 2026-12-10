@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <future>
+#include "../../shared/source/latest_worker.h"
 #include <chrono>
 #include <string>
 #include <vector>
@@ -781,9 +782,11 @@ static void logSamplingHealth(DWORD now){
 }
 // Low-frequency Host-side evidence, independent of the game callback.
  // Resolve PSAPI dynamically so no new import-library dependency is required.
+ static void logDiscoveryFaultWindows();
  static void logResourcePressure(const wchar_t*stage,bool force=false){
   static DWORD loggedAt=0;const DWORD now=GetTickCount();
   if(!force&&loggedAt&&DWORD(now-loggedAt)<10000)return;loggedAt=now;
+  logDiscoveryFaultWindows();
   MEMORYSTATUSEX mem{};mem.dwLength=sizeof(mem);const bool memoryOK=GlobalMemoryStatusEx(&mem)!=FALSE;
   using MemoryInfo=BOOL(WINAPI*)(HANDLE,PPROCESS_MEMORY_COUNTERS,DWORD);
   using PerformanceInfo=BOOL(WINAPI*)(PPERFORMANCE_INFORMATION,DWORD);
@@ -1930,27 +1933,58 @@ static bool attach(const external::discovery::Scan&scan,DWORD scanMs,uint64_t ex
 // or read candidate EXEs in the UI/control tick when no game is connected.
 // Policy changes and explicit reconnects retire outstanding results. A worker
 // publishes only immutable discovery metadata; attachment remains UI-owned.
-struct AutoDiscoveryResult {external::discovery::Scan scan;DWORD elapsed=0,finished=0;uint64_t policy=0,generation=0,creation=0;};
-static std::future<AutoDiscoveryResult> automaticDiscovery;
-static uint64_t automaticDiscoveryGeneration=0;
+struct AutoDiscoveryRequest {uint64_t serial=0,policy=0,generation=0;};
+struct AutoDiscoveryResult {external::discovery::Scan scan;DWORD elapsed=0,finished=0,faults=0;uint64_t serial=0,policy=0,generation=0,creation=0;bool faultValid=false,failed=false;};
+static bool discoveryFaultCount(DWORD&value){
+ using Query=BOOL(WINAPI*)(HANDLE,PPROCESS_MEMORY_COUNTERS,DWORD);
+ static const auto query=reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"K32GetProcessMemoryInfo"));
+ PROCESS_MEMORY_COUNTERS counts{};counts.cb=sizeof counts;
+ if(!query||!query(GetCurrentProcess(),&counts,sizeof counts))return false;
+ value=counts.PageFaultCount;return true;
+}
+static asyncwork::Latest<AutoDiscoveryRequest,AutoDiscoveryResult> automaticDiscovery([](const AutoDiscoveryRequest&request){
+ auto result=std::make_shared<AutoDiscoveryResult>();result->serial=request.serial;result->policy=request.policy;result->generation=request.generation;
+ const DWORD started=GetTickCount();DWORD before=0,after=0;const bool valid=discoveryFaultCount(before);
+ try{
+  result->scan=external::discovery::scan();
+  if(result->scan.best.pid){HANDLE p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,result->scan.best.pid);
+   if(p){FILETIME created{},exited{},kernel{},user{};if(GetProcessTimes(p,&created,&exited,&kernel,&user))result->creation=(uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime;CloseHandle(p);}}
+ }catch(...){result->failed=true;}
+ result->faultValid=valid&&discoveryFaultCount(after);if(result->faultValid)result->faults=DWORD(after-before);
+ result->finished=GetTickCount();result->elapsed=result->finished-started;
+ return std::shared_ptr<const AutoDiscoveryResult>(result);
+});
+static uint64_t automaticDiscoveryGeneration=0,automaticDiscoverySerial=0,automaticDiscoveryActive=0;
+static DWORD automaticDiscoveryStarted=0;
+static uint64_t discoveryWindows=0,discoveryWindowFaults=0,discoveryWindowMs=0;
+static void logDiscoveryFaultWindows(){
+ static uint64_t windows=0,faults=0,ms=0;
+ if(discoveryWindows==windows)return;
+ autolog::write(L"discovery-fault-windows scans="+std::to_wstring(discoveryWindows-windows)+L" processFaultDelta="+std::to_wstring(discoveryWindowFaults-faults)+L" elapsedMs="+std::to_wstring(discoveryWindowMs-ms)+L" scope=whole-process-overlapping-scan-not-causal");
+ windows=discoveryWindows;faults=discoveryWindowFaults;ms=discoveryWindowMs;
+}
 static void pollAutomaticDiscovery(DWORD now){
- if(automaticDiscovery.valid()){
-  if(automaticDiscovery.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
-  try{auto result=automaticDiscovery.get();
-   if(!pid&&!game&&result.policy==external::targetselection::revision()&&result.generation==automaticDiscoveryGeneration&&DWORD(now-result.finished)<5000){
-    attach(result.scan,result.elapsed,result.creation);return;
+ if(automaticDiscoveryActive){
+  auto result=automaticDiscovery.get();
+  if(!result||result->serial!=automaticDiscoveryActive){
+   if(DWORD(now-automaticDiscoveryStarted)<15000)return;
+   automaticDiscovery.invalidate();automaticDiscoveryActive=0;
+   diag(L"automatic discovery worker completion timeout");
+  }else{
+   automaticDiscoveryActive=0;
+   if(result->faultValid){++discoveryWindows;discoveryWindowFaults+=result->faults;discoveryWindowMs+=result->elapsed;}
+   if(result->failed)diag(L"automatic discovery worker failed");
+   else if(!pid&&!game&&result->policy==external::targetselection::revision()&&result->generation==automaticDiscoveryGeneration&&DWORD(now-result->finished)<5000){
+    attach(result->scan,result->elapsed,result->creation);return;
    }
-  }catch(...){diag(L"automatic discovery worker failed");}
+  }
  }
  if(DWORD(now-lastFind)<2000)return;
- lastFind=now;const auto generation=automaticDiscoveryGeneration;const auto policy=external::targetselection::revision();
- try{automaticDiscovery=std::async(std::launch::async,[generation,policy]{
-  AutoDiscoveryResult result;result.generation=generation;result.policy=policy;const DWORD started=GetTickCount();
-  result.scan=external::discovery::scan();
-  if(result.scan.best.pid){HANDLE p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,result.scan.best.pid);
-   if(p){FILETIME created{},exited{},kernel{},user{};if(GetProcessTimes(p,&created,&exited,&kernel,&user))result.creation=(uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime;CloseHandle(p);}}
-  result.finished=GetTickCount();result.elapsed=result.finished-started;return result;
- });}catch(...){diag(L"automatic discovery worker could not start");}
+ lastFind=now;automaticDiscoveryStarted=now;
+ if(!++automaticDiscoverySerial)++automaticDiscoverySerial;
+ automaticDiscoveryActive=automaticDiscoverySerial;
+ try{automaticDiscovery.submit({automaticDiscoveryActive,external::targetselection::revision(),automaticDiscoveryGeneration});}
+ catch(...){automaticDiscoveryActive=0;diag(L"automatic discovery worker could not submit");}
 }
 static EnemyRasterKey enemyRasterKey(const external::enemies::Marker&m){return {m.type,m.owner,m.quantity};}
 static uint32_t statusOptions(){return (extra.parasiteMarker?external::status::Parasite:0)|(extra.crateBuffMarkers?external::status::CrateBuffs:0);}
@@ -2664,6 +2698,7 @@ static void logHostCameoHealth(DWORD now){
   L" resets="+std::to_wstring(d.resets)+L" scopePending="+std::to_wstring(d.scopePending)+
   L" palettePending="+std::to_wstring(d.palettePending)+L" imagePending="+std::to_wstring(d.imagePending)+
   L" lastPendingType="+std::to_wstring(d.lastPendingType)+L" lastPendingBind="+std::to_wstring(d.lastPendingBind)+
+  L" lastDisplayRead="+std::to_wstring(d.lastDisplayRead)+L" activeTicket="+std::to_wstring(d.activeTicket)+L" activeAgeMs="+std::to_wstring(d.activeAge)+
   L" lastPendingStage="+std::to_wstring(uint32_t(d.lastAttempt.stage))+L" lastTypeID="+wide(d.lastAttempt.id.c_str())+
   L" nativeCameo="+wide(d.lastAttempt.nativeName.c_str())+L" resolvedCameo="+wide(d.lastAttempt.resolvedName.c_str())+L" scope=host-cameo-cumulative");
 }
@@ -4302,7 +4337,7 @@ if(id==991){wchar_t query[128]{};GetWindowTextW(featureSearch,query,128);std::ws
  setStatus(L"正在退出；恢复最多等待 2 秒，超时跳过。");
  SetWindowTextW(GetAncestor(w,GA_ROOT),L"红警工具箱 · 正在退出（恢复最多等待 2 秒）…");
  SetTimer(w,BridgeCloseTimer,100,nullptr);return 0;
- case WM_DESTROY:unitpanelhost::panel.destroy();hostcameo::manager().shutdown();shutdownPlatformHookProbe();shutdownGameProcessSelectionUI();formationoverlay::worker.shutdown();renderupgrade::shutdown();worldrender::worker.shutdown();sidebaroverlay::worker.shutdown();formationhost::shutdown();specialoverlayhost::shutdown();watchhost::shutdown();watchwindows::destroy();minimap::destroy();destroyAircraftButton();destroyConstruction();KillTimer(w,AutoSaveTimer);KillTimer(w,BridgeCloseTimer);
+ case WM_DESTROY:automaticDiscovery.shutdown();unitpanelhost::panel.destroy();hostcameo::manager().shutdown();shutdownPlatformHookProbe();shutdownGameProcessSelectionUI();formationoverlay::worker.shutdown();renderupgrade::shutdown();worldrender::worker.shutdown();sidebaroverlay::worker.shutdown();formationhost::shutdown();specialoverlayhost::shutdown();watchhost::shutdown();watchwindows::destroy();minimap::destroy();destroyAircraftButton();destroyConstruction();KillTimer(w,AutoSaveTimer);KillTimer(w,BridgeCloseTimer);
 #if defined(RA2_UNIFIED) && defined(RA2_CONSOLE_WEBVIEW2)
  if(!consoleClosePrepared)
 #endif
