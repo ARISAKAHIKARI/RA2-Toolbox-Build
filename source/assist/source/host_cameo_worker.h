@@ -15,7 +15,7 @@ struct Request {
 };
 enum class Outcome:uint8_t { Invalid, WorldMismatch, AssetPending, DecodeFailed, Ready, Provisional, Exception };
 struct Completion {uint32_t ticket=0,type=0;unitpanelcameo::Icon icon;Outcome outcome=Outcome::Invalid;uint32_t bind=0,displayRead=0;unitpanelcameo::Attempt attempt;};
-struct Diagnostics {uint64_t requests=0,ready=0,provisional=0,pending=0,decodeFailed=0,worldMismatch=0,invalid=0,exceptions=0,timeouts=0,identityRejected=0,resets=0,scopePending=0,palettePending=0,imagePending=0;uint32_t lastPendingType=0,lastPendingBind=0,lastDisplayRead=0,activeTicket=0,activeAge=0;unitpanelcameo::Attempt lastAttempt;};
+struct Diagnostics {uint64_t requests=0,ready=0,provisional=0,pending=0,decodeFailed=0,worldMismatch=0,invalid=0,exceptions=0,timeouts=0,identityRejected=0,resets=0,scopePending=0,palettePending=0,imagePending=0;uint32_t lastPendingType=0,lastPendingBind=0,lastDisplayRead=0,activeTicket=0,activeAge=0,lastFailureType=0,lastTimeoutType=0;unitpanelcameo::Attempt lastFailureAttempt;unitpanelcameo::Attempt lastAttempt;};
 class Decoder {
  ResourceReader reader_;
  external::cameraassets::Context<ResourceReader> assets_{reader_};
@@ -97,6 +97,9 @@ class Manager {
  }
 public:
  uint32_t revision()const{return revision_;}
+ // Keep the producer's resource lease alive while an already scheduled
+ // request waits for its first matching scene publication or decodes it.
+ bool inFlightFor(uint32_t match)const{return active_&&match&&match_==match;}
  Diagnostics diagnostics()const{auto result=diagnostics_;result.activeTicket=active_;result.activeAge=active_?uint32_t(GetTickCount()-started_):0;return result;}
  void retire(){reset();connection_.reset();generation_=0;match_=scenario_=cells_=0;}
  void shutdown(){worker_.shutdown();}
@@ -121,7 +124,7 @@ public:
      else if(result->attempt.stage==unitpanelcameo::AttemptStage::Palette)++diagnostics_.palettePending;
      else ++diagnostics_.imagePending;
      break;
-    case Outcome::DecodeFailed:++diagnostics_.decodeFailed;diagnostics_.lastPendingType=result->type;diagnostics_.lastPendingBind=result->bind;diagnostics_.lastAttempt=result->attempt;break;
+    case Outcome::DecodeFailed:++diagnostics_.decodeFailed;diagnostics_.lastFailureType=result->type;diagnostics_.lastFailureAttempt=result->attempt;break;
     case Outcome::WorldMismatch:++diagnostics_.worldMismatch;break;
     case Outcome::Exception:++diagnostics_.exceptions;break;
     default:++diagnostics_.invalid;break;
@@ -129,7 +132,7 @@ public:
    if(unitpanelcameo::adoptAttempt(icons_[result->type],result->icon))++revision_;
   }else if(uint32_t(now-started_)>=15000){
    // Recover even if a worker exception prevented publication; no join.
-   const uint32_t timedOut=activeType_;active_=activeType_=0;worker_.invalidate();++diagnostics_.timeouts;
+   const uint32_t timedOut=activeType_;active_=activeType_=0;worker_.invalidate();++diagnostics_.timeouts;diagnostics_.lastTimeoutType=timedOut;
    // Back off the timed-out type instead of immediately resubmitting it at
    // the front of the visible page and starving all later icon types.
    if(timedOut){
