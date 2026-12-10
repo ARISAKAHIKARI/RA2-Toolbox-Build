@@ -17,6 +17,7 @@ static int sourceFrame=-1;static dodgecompute::Input dodgeInput;static dodgecomp
 static compute::FrameHistory<dodgecompute::Input>dodgeFrames;
 static bool simulationReady(){return ready;}static bool collectDodgeThreats(){++collections;return readable;}
 static bool outgoingRoom(){return queueRoom;}
+struct CandidateWorldLookupScope {explicit CandidateWorldLookupScope(bool){}};
 static int planningRoom(int){return 1;}
 static void updateDodgeJobs(uint32_t,int,DWORD,bool){++maintenance;}
 static void MemoryBarrier(){}static void InterlockedIncrement(long*p){++*p;}static void notifyHost(){++notifies;}
