@@ -523,7 +523,7 @@ static int proveIndividualAttack(const planner::Order&o){
  if(!individualAttackCandidate(o)||!eventdelivery::isSingleplayer(snap.session)||
     sampleReadDepth||!simulationReady())return 0;
  const bool strict=commandRosterReady(),candidate=!strict&&candidateRosterReady();
- if(!strict&&!candidate&&!runtimeDirectActions)return 0;
+ // Missing indexes no longer veto a pointer-only local membership proof.
  if(manualVersions.get(o.unit)!=o.token)return -1;
  // An attached victim is additional identity/height evidence beyond this
  // two-object lane. Defer it when only partial native membership exists.
@@ -541,7 +541,13 @@ static int proveIndividualAttack(const planner::Order&o){
   if(candidate)return worldFrameCandidateRoster.objects?worldFrameCandidateRoster.objects->byId(id):0u;
   return runtimeDirectActions?worldObjects.positiveNativeHint(id):0u;
  };
- return hint(o.unit)==o.unitPointer&&hint(o.target)==o.targetPointer?1:0;
+ const bool actorMember=hint(o.unit)==o.unitPointer;
+ const bool targetMember=hint(o.target)==o.targetPointer;
+ if(strict)return actorMember&&targetMember?1:0;
+ // A current pointer-only roster is independent of a delayed UID index.
+ // Require positive membership for both frozen identities before execution.
+ return (actorMember||localRosterProves(o.unitPointer))&&
+        (targetMember||localRosterProves(o.targetPointer))?1:0;
 }
 static int admitIndividualAttack(const planner::Order&o,uint32_t house,uint32_t sourceMatch,uint32_t sourceTick){
  const int proof=proveIndividualAttack(o);if(proof<=0)return proof;

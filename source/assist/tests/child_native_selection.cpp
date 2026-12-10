@@ -34,9 +34,10 @@ static int frame=50;
 static POINT screen{150,165};
 static uint32_t clicked=0,pointerCell=0,pointerTarget=0,pointerTargetID=0;
 static int pointerGroundZ=0;
-static bool rosterReady=true,candidateReady=false;
+static bool rosterReady=true,candidateReady=false,localRosterReady=false;
 static std::map<uint32_t,uint8_t> memory;
 static std::map<uint32_t,uint32_t> roster;
+static executionproof::LocalPair localExecutionPair;
 
 static bool readLiveWorld(uint32_t address,void* output,size_t size){
  auto* bytes=static_cast<uint8_t*>(output);
@@ -58,6 +59,7 @@ template<class T>static void put(uint32_t address,T value){
 }
 static uint32_t worldByID(uint32_t id){
  const auto entry=roster.find(id);
+ if(localExecutionPair.active()&&!rosterReady)return localExecutionPair.pointer(id);
  return (rosterReady||candidateReady)&&entry!=roster.end()?entry->second:0;
 }
 static struct {
@@ -89,7 +91,7 @@ static bool nativeReady(){return true;}
 static bool simulationReady(){return true;}
 static bool commandRosterReady(){return rosterReady;}
 static bool candidateRosterReady(){return candidateReady;}
-static executionproof::LocalPair localExecutionPair;
+static bool localRosterProves(uint32_t pointer){if(!localRosterReady&&!candidateReady)return false;for(const auto&row:roster)if(row.second==pointer)return true;return false;}
 static bool nativeSidebarUIHit(int x,int){return x>=640;}
 static bool nativeDependencyReady(uint32_t){return true;}
 static bool nativeViewTransform(nativeviewportprojection::Transform& view){
@@ -292,12 +294,12 @@ int main(){
  // the exact global roster is unavailable. No new selection is admitted.
  childTasks.clear();put(plane+0xAC,0);put(plane+0xB4,-1);put(plane+0x2B4,0u);
  assert(order(enemy,true)==1);++frame;
- rosterReady=false;candidateReady=true;const auto beforeCandidate=submitted.size();
+ rosterReady=false;candidateReady=false;localRosterReady=true;const auto beforeCandidate=submitted.size();
  roster.erase(10);childControlTick(house,frame++,false);
  assert(submitted.size()==beforeCandidate&&childTasks.count==1);
  roster[10]=parent;childControlTick(house,frame++,false);
  assert(submitted.size()==beforeCandidate+1&&submitted.back().target==enemyID&&childTasks.count==1&&!localExecutionPair.active());
- rosterReady=true;candidateReady=false;
+ rosterReady=true;candidateReady=false;localRosterReady=false;
  std::puts("PASS native selection ownership, synchronous pure-child attack, native mixed/ground fallthrough and persistent task after deselection");
 
 }

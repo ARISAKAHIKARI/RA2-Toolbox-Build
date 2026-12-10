@@ -37,7 +37,8 @@ struct Index{
  uint32_t byId(uint32_t id)const{auto at=members.find(id);return at==members.end()?0:at->second;}
  bool contains(uint32_t p)const{for(auto&[id,q]:members)if(q==p)return true;return false;}
 };
-static Index exact,frozen,hints,live;
+static Index exact,frozen,hints,live,localPointers;
+static bool localRosterProves(uint32_t p){return localPointers.contains(p);}
 static struct{
  uint32_t byId(uint32_t id)const{return strict?exact.byId(id):0;}
  bool contains(uint32_t p)const{return strict&&exact.contains(p);}
@@ -86,12 +87,16 @@ int main(){
  strict=true;exact.members.erase(20);
  assert(admitIndividualAttack(o,1,1,1)==0); // Strict data takes precedence over any fallback.
  exact.members=live.members;assert(admitIndividualAttack(o,1,1,1)==1&&admitted==3);
+ strict=candidate=false;hints.members.clear();localPointers.members=live.members;runtimeDirectActions=false;
+ assert(admitIndividualAttack(o,1,1,1)==1&&admitted==4);
+ localPointers.members.erase(20);assert(admitIndividualAttack(o,1,1,1)==0&&admitted==4);
+ localPointers.members.clear();runtimeDirectActions=true;
  strict=candidate=false;single=false;assert(admitIndividualAttack(o,1,1,1)==0);single=true;
  sampleReadDepth=1;assert(admitIndividualAttack(o,1,1,1)==0);sampleReadDepth=0;
  o.purpose=planner::MagnetronOrder;attached=target;
  assert(admitIndividualAttack(o,1,1,1)==0);attached=0;
  o.purpose=planner::CombatOrder;o.mission=2;assert(admitIndividualAttack(o,1,1,1)==0);
- assert(admitted==3&&!localExecutionPair.active());
+ assert(admitted==4&&!localExecutionPair.active());
  std::puts("PASS production local identity proof: frozen pair only; missing/changed UIDs, manual takeover, strict precedence, cohort isolation and scope retirement");
 }
 '''

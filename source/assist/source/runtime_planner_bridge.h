@@ -21,7 +21,7 @@ static void resetRuntimePlanner(){
 // individual attack proposals, using exactly the Host planner's local proof.
 // The original publication is retained until a strict planning pass resumes.
 static void runtimePendingAttackTick(uint32_t house,int frame,DWORD now){
- if(runtimePlanOrders.empty()||(!candidateRosterReady()&&!runtimeDirectActions)||
+ if(runtimePlanOrders.empty()||
     !eventdelivery::isSingleplayer(snap.session)||snap.chat||
     runtimePlanPublication!=planningWorldPublication||
     !freshness::valid(planningWorld.match,match,planningWorld.tick,planningWorld.frame,now,frame,freshness::Tactical))return;

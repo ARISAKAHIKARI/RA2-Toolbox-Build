@@ -42,6 +42,8 @@ jobs:
           python3 source/assist/tests/unified_gateway_contract.py
           python3 source/assist/tests/shared_enter_capacity.py --out /tmp/entry-capacity
           python3 source/assist/tests/local_attack_identity.py
+          g++ -std=c++17 -O2 -UNDEBUG source/assist/tests/local_pointer_membership.cpp -o /tmp/local-pointer-membership
+          /tmp/local-pointer-membership
           g++ -std=c++17 -O2 -UNDEBUG source/assist/tests/child_native_selection.cpp -o /tmp/child-native-selection
           /tmp/child-native-selection
           python3 source/assist/tests/tactical_frame_sampling.py --out /tmp/tactical-runtime

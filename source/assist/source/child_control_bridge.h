@@ -151,8 +151,8 @@ static bool childAttackRange(uint32_t p,uint32_t target,const planner::Actor&a,c
 }
 // A missing roster entry cannot authorize a command. The saved pointer may
 // establish a terminal identity mismatch/death, but never positive admission.
-static void childObserveTarget(uint32_t house,const childcontrol::Lease& lease,childcontrol::Observation& o,uint32_t& target){
- target=worldObjects.byId(lease.target);
+static void childObserveTarget(uint32_t house,const childcontrol::Lease& lease,childcontrol::Observation& o,uint32_t& target,bool local=false){
+ target=local?(localRosterProves(lease.targetPointer)?lease.targetPointer:0):worldObjects.byId(lease.target);
  o.targetAvailable=false;
  if(target&&target!=lease.targetPointer){o.targetAvailable=true;o.targetValid=false;return;}
  const uint32_t p=target?target:lease.targetPointer;
@@ -174,22 +174,23 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   return;
  }
  const bool strict=ready&&commandRosterReady();
- const bool localCandidate=!strict&&childTasks.count&&eventdelivery::isSingleplayer(snap.session)&&candidateRosterReady();
+ const bool localCandidate=!strict&&childTasks.count&&eventdelivery::isSingleplayer(snap.session);
  if(!eventdelivery::mayQueue(snap.session)||(!strict&&!localCandidate)||!simulationReady()||!sh->foreground||snap.chat)return;
  if(!childTasks.count)return;
  childTasks.service(frame,[&](int index,Lease& lease){
   // This is continuation of an existing child lease, not new selection or
-  // target discovery. The candidate must positively identify child and
+  // target discovery. The local roster must include child and
   // parent; missing membership suspends the task rather than retiring it.
-  if(localCandidate&&(worldByID(lease.actor.id)!=lease.actor.pointer||
-                     worldByID(lease.actor.parentId)!=lease.actor.parent))return false;
+  if(localCandidate&&(!localRosterProves(lease.actor.pointer)||!localRosterProves(lease.actor.parent)))return false;
   uint32_t type=0;
-  Observation o=childObserveIdentity(house,lease.actor,type);
+  // Saved pointer observation checks UID, class, owner and parent positively.
+  // The local membership proof above substitutes only the roster dependency.
+  Observation o=childObserveIdentity(house,lease.actor,type,localCandidate);
   o.sessionAllowed=true;
   const uint32_t p=o.identity.pointer;
   const bool slave=lease.actor.kind==Kind::Slave;
   uint32_t target=0;int mission=-1,queued=-1;
-  if(o.available&&o.identity.valid()&&lease.intent==Intent::Attack)childObserveTarget(house,lease,o,target);
+  if(o.available&&o.identity.valid()&&lease.intent==Intent::Attack)childObserveTarget(house,lease,o,target,localCandidate);
   if(o.available&&o.eligible){
    if(!readLiveWorld(p+0xAC,&mission,4)||!readLiveWorld(p+0xB4,&queued,4))o.available=false;
    else if(lease.intent==Intent::Attack){

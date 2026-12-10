@@ -67,6 +67,8 @@ assert all(reason in capture_reasons for reason in (
 assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&gameentry::active(gameentry::Client::Assist);" in bridge
 needs_index=bridge.split("const bool needsIndex=hookpolicy::needsWorldIndex(",1)[1].split(";",1)[0]
 assert "pendingRepairs.count" not in needs_index
+assert "(childControlPending()&&!eventdelivery::isSingleplayer(sessionMode))" in needs_index
+assert "localPointerMembership.capture(readLiveWorld,snap.frame)" in bridge
 assert "const uint32_t p=exact?worldObjects.byId(id):pointer;" in bridge
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 assert "selectionCommand(house,now,!runtimeDirectActions||commandRosterReady())" in bridge
