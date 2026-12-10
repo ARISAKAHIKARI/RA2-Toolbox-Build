@@ -4,6 +4,7 @@
 #include <cstring>
 #include <vector>
 #include "object_index.h"
+#include "execution_proof.h"
 static assist::ObjectIndex worldObjects;
 static std::vector<uint8_t>live(0x300000),sealed(0x300000);
 static unsigned sampleReadDepth=0,checks=0,digest=2166136261u;
@@ -21,6 +22,8 @@ extern "C" int GuardedReadObjectIdentity(unsigned object,unsigned*out){
  if(!out||object<0x10000||uint64_t(object)+0x14>=live.size()||object+0x10==unreadable)return 0;
  std::memcpy(out,live.data()+object+0x10,4);return 1;
 }
+static assist::executionproof::LocalPair localExecutionPair;
+static bool commandRosterReady(){return true;}
 #include "identity_body.inc"
 static void check(bool ok){++checks;assert(ok);digest=(digest^unsigned(ok))*16777619u;}
 static void id(uint32_t object,uint32_t value){std::memcpy(live.data()+object+0x10,&value,4);}

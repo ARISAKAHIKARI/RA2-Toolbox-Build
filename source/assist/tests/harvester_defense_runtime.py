@@ -50,7 +50,7 @@ def main():
              "ore_harvest_bridge.h", "ore_harvest_search.h", "raw_combat.h",
              "external_orders_bridge.h", "native_orders_bridge.h", "bridge.cpp", "protocol.h",
              "planner_types.h", "planner_index.h", "weapon_policy.h", "object_index.h",
-             "unit_task_arbiter.h", "command_intent.h", "ore_type_config.h", "ore_queue.h",
+             "unit_task_arbiter.h", "command_intent.h", "execution_proof.h", "ore_type_config.h", "ore_queue.h",
              "feature_type_config.h", "feature_type_bridge.h", "world_frame_runtime.h"]
     paths = [SRC / name for name in names] + [HERE / "harvester_defense_runtime.cpp", Path(__file__),
              HERE / "runtime_sample_fixture.py", HERE / "fixtures/tactical_frame/runtime_sample_fixture.h",

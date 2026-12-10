@@ -22,6 +22,7 @@
 #include "../source/planner_index.h"
 #include "../source/unit_task_arbiter.h"
 #include "../source/command_intent.h"
+#include "../source/execution_proof.h"
 #ifdef NDEBUG
 #error This fixture requires active assertions.
 #endif
@@ -108,6 +109,7 @@ static void releaseAutoOwner(uint32_t id){++releases;actorLeaseArbiter.manual(id
 // Native protected read is an explicit memory boundary in this portable fixture.
 extern "C" int GuardedReadObjectIdentity(unsigned p,unsigned*id){assert(!sampleReadDepth);return read(p+0x10,id,4);}
 // Complete helper functions extracted verbatim by the runner, not recoded.
+static executionproof::LocalPair localExecutionPair;
 #include "miner_runtime_extract.h"
 // This fixture exercises the actual spider-defense reader, never a
 // magnetic native height call. Fail loudly if that unrelated boundary runs.
