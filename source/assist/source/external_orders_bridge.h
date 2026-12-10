@@ -537,6 +537,7 @@ static void externalOrdersTick(uint32_t house,int,DWORD now,bool crossFrame=fals
  else if(crossFrame){
   if(!eventdelivery::isSingleplayer(snap.session)||!candidateRosterReady()||sampleReadDepth||!simulationReady()||
      !planningRoom(0)||!outgoingRoom())return;
+  CandidateWorldLookupScope candidateLookup(true);
   const bool inspected=planBatch.candidatePass(count,4,preciseclock::micros(),worldFrameCandidateVersion,[&](int i){
    const auto&order=sh->plan[i];
    if(!individualAttackCandidate(order))return false;
