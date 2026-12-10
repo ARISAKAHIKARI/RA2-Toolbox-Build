@@ -62,7 +62,7 @@ static childcontrol::Observation childObserveIdentity(uint32_t house,const child
   // Hover is presentation-only and must not depend on the command roster.
   // The saved pointer is revalidated by UID, type, owner and parent below.
   if(previous.match!=match||previous.house!=house)return o;
-  const uint32_t p=visualOnly?previous.pointer:worldObjects.byId(previous.id);
+  const uint32_t p=visualOnly?previous.pointer:worldByID(previous.id);
   uint32_t uid=0,owner=0,parent=0,parentID=0,parentOwner=0,vt=0;
   int hp=0,parentHP=0;uint8_t onMap=0,limbo=0,alive=0,parentAlive=0;
   const bool slave=previous.kind==Kind::Slave;
@@ -81,8 +81,8 @@ static childcontrol::Observation childObserveIdentity(uint32_t house,const child
    else if(uid==previous.id&&owner==house&&hp>0&&alive&&
            vt==(slave?0x7EB058u:0x7E22A4u)&&parent==previous.parent&&
            parent>=0x10000&&type>=0x10000){
-    if(!visualOnly&&!worldObjects.byId(previous.parentId)){o.available=false;return o;}
-    if(!visualOnly&&worldObjects.byId(previous.parentId)!=parent)return o;
+    if(!visualOnly&&!worldByID(previous.parentId)){o.available=false;return o;}
+    if(!visualOnly&&worldByID(previous.parentId)!=parent)return o;
     char name[24]{};uint8_t spawned=0;
     if(!readLiveWorld(parent+0x10,&parentID,4)||!readLiveWorld(parent+0x21C,&parentOwner,4)||
        !readLiveWorld(parent+0x6C,&parentHP,4)||!readLiveWorld(parent+0x90,&parentAlive,1)||
@@ -152,7 +152,7 @@ static bool childAttackRange(uint32_t p,uint32_t target,const planner::Actor&a,c
 // A missing roster entry cannot authorize a command. The saved pointer may
 // establish a terminal identity mismatch/death, but never positive admission.
 static void childObserveTarget(uint32_t house,const childcontrol::Lease& lease,childcontrol::Observation& o,uint32_t& target){
- target=worldObjects.byId(lease.target);
+ target=worldByID(lease.target);
  o.targetAvailable=false;
  if(target&&target!=lease.targetPointer){o.targetAvailable=true;o.targetValid=false;return;}
  const uint32_t p=target?target:lease.targetPointer;
@@ -173,7 +173,9 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   if(!(seq&1)&&seq==sh->pointerPolicySeq&&policy.match==match&&!(policy.bindings.enabled&pointerinput::ChildControlEnabled))resetChildControl();
   return;
  }
- if(!eventdelivery::mayQueue(snap.session)||!ready||!commandRosterReady()||!simulationReady()||!sh->foreground||snap.chat)return;
+ const bool strict=commandRosterReady();
+ const bool localCandidate=!strict&&childTasks.count&&eventdelivery::isSingleplayer(snap.session)&&!sampleReadDepth&&candidateRosterReady();
+ if(!eventdelivery::mayQueue(snap.session)||(!ready&&!localCandidate)||(!strict&&!localCandidate)||!simulationReady()||!sh->foreground||snap.chat)return;
  if(!childTasks.count)return;
  childTasks.service(frame,[&](int index,Lease& lease){
   uint32_t type=0;
