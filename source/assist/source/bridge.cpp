@@ -2959,7 +2959,7 @@ static void tick(){
  const bool planningChanged=FEATURE_MEASURE(PlanningCapture, publishPlanningWorld(house,frame,now,!deferIndexedWork));
  const bool minerDefenseChanged=!deferIndexedWork&&FEATURE_MEASURE(MinerDefense, minerDefenseTick(house,frame,now));
  FEATURE_MEASURE(OreReturn, oreHarvestTick(house,frame,now,!deferIndexedWork));
- if(!deferIndexedWork)FEATURE_MEASURE(RuntimePlanner, runtimePlanningTick(house,frame,now));
+ if(!deferIndexedWork||localCandidate)FEATURE_MEASURE(RuntimePlanner, runtimePlanningTick(house,frame,now));
  const bool missileChanged=!deferIndexedWork&&FEATURE_MEASURE(Missile, missileControlTick(house,frame,now));
  QueryPerformanceCounter(&worldEnd);snap.worldMicros=micros(controlEnd,worldEnd,frequency);
  uint32_t tactical=get<uint32_t>(0x887324),flags=sh->flags;int cx=tactical?get<int>(tactical+0xB0):0,cy=tactical?get<int>(tactical+0xB4):0;
