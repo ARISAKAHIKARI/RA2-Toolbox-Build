@@ -220,7 +220,7 @@ static bool minerDefenseRefreshSelector(int frame){
 static bool minerDefenseVictim(uint32_t id,uint32_t house,planner::Actor&a,uint32_t&pointer,uint32_t&type,uint32_t&typeID,bool*unknown=nullptr){
  if(unknown)*unknown=false;
  pointer=worldByID(id);type=typeID=0;
- if(!pointer)return false; // A complete UID index proves the old object absent.
+ if(!pointer){if(unknown&&!commandRosterReady())*unknown=true;return false;} // Only a complete UID index proves absence.
  int hp=0;
  if(!oreHarvestRead(pointer+0x6C4,type)||!oreHarvestRead(pointer+0x6C,hp)){
   if(unknown)*unknown=true;return false;
