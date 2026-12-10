@@ -63,8 +63,9 @@ static bool readObjectIdentity(uint32_t object,uint32_t&id){
  return GuardedReadObjectIdentity(object,&id)!=0;
 }
 static uint32_t worldByID(uint32_t id){
- uint32_t p=worldObjects.byId(id),actual=0;
- if(!p&&candidateWorldLookupEnabled&&!commandRosterReady()&&candidateRosterReady())
+ const bool strict=commandRosterReady();
+ uint32_t p=strict?worldObjects.byId(id):0,actual=0;
+ if(!p&&candidateWorldLookupEnabled&&!strict&&candidateRosterReady())
   p=worldFrameCandidateRoster.objects->byId(id);
  return p&&readObjectIdentity(p,actual)&&actual==id?p:0;
 }
