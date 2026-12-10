@@ -2919,6 +2919,15 @@ static void tick(){
   ownGroundTick(house,frame,now,false);
   command(house,now,localCandidate?commandsampling::Sample::LocalCandidate:commandsampling::Sample::Missing);
   if(!playerContextChanged)reservedSidebarTick(house,now);
+  // Already admitted unload receipts can progress without a fresh graph or
+  // complete UID index. This path never submits or discovers a new target.
+  static uint32_t unloadObservationMatch=0,unloadObservationAt=0;static int unloadObservationFrame=-1;
+  if(localDeferred&&unloadCount&&(unloadObservationMatch!=match||
+      (unloadObservationFrame!=frame&&DWORD(now-unloadObservationAt)>=16))){
+   unloadObservationMatch=match;unloadObservationFrame=frame;unloadObservationAt=now;
+   int noBudget=0;FEATURE_MEASURE(Unload,smartUnloadTick(house,frame,noBudget,false,true));
+   snap.unloadPending=queuedUnload.count;for(int n=0;n<unloadCount;++n)if(unloadPassengers[n].mode!=1)++snap.unloadPending;
+  }
   if(localCandidate){
    if(queuedUnload.count||unloadCount){
     int budget=recurringBudget(EventLane::Unload);

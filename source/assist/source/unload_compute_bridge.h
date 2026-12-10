@@ -67,8 +67,8 @@ static bool unloadSourceCurrent(const UnloadPassenger&r,const unloadcompute::Sou
  current.queryFailed=s.view.queryFailed;
  // The native exit can move the passenger between capture and admission.
  // Mission, queued status, animation and each order's target are rechecked.
- if((current.options&s.view.options&unloadcompute::ExitMotion)||
-    (!current.deployer&&unloadcompute::specialist(current)&&current.mission==2&&s.view.mission==2)){
+ if(!current.deployer&&((current.options&s.view.options&unloadcompute::ExitMotion)||
+    (unloadcompute::specialist(current)&&current.mission==2&&s.view.mission==2))){
   current.x=s.view.x;current.y=s.view.y;
  }
  return !memcmp(&current,&s.view,sizeof current);
@@ -80,6 +80,7 @@ static bool unloadSpecialCandidate(const unloadcompute::View&v,uint32_t q,uint32
 static uint8_t unloadTargetAction(uint32_t p,uint32_t t,const unloadcompute::View&v,uint32_t q,uint32_t house,planner::Actor&source,bool&queryFailed){
  if(!q||!live(q)||get<uint32_t>(q+0x11C)||get<int>(q+0x220))return 0;
  if(unloadSpecialCandidate(v,q,house)){
+  if(v.options&unloadcompute::IvanBomb){uint32_t bomb=0;if(!read(q+0x38,&bomb,sizeof bomb)){queryFailed=true;return 0;}if(bomb>=0x10000)return 0;}
   unsigned action=0;uint32_t query=get<uint32_t>(get<uint32_t>(p)+0x74);
   FaultPhase phase(runtimefault::LoadLegality,p,q);
   if(query<0x10000||!GuardedEnterAction(query,p,q,&action)){queryFailed=true;return 0;}
@@ -147,7 +148,8 @@ static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger
  if(worldByID(next.id)!=next.pointer||manualVersions.get(next.id)!=next.token||kind(next.pointer)!=1||typeOf(next.pointer,1)!=next.type)return false;
  if(next.view.deployer)next.view.ready=call<bool>(get<uint32_t>(get<uint32_t>(r.p)+0x314),r.p);
  if(targets)for(int n=0;n<unloadSampleTargetCount;++n)if(queries[n]){const auto&target=unloadSampleTargets[n];
-  if(worldByID(target.id)!=target.pointer){actions[n]=0;continue;}
+  if(worldByID(target.id)!=target.pointer){actions[n]=0;next.view.queryFailed=1;continue;}
+  if(next.view.options&unloadcompute::IvanBomb){uint32_t bomb=0;if(!read(target.pointer+0x38,&bomb,sizeof bomb)){next.view.queryFailed=1;continue;}if(bomb>=0x10000)continue;}
   unsigned action=0;uint32_t query=get<uint32_t>(get<uint32_t>(r.p)+0x74);FaultPhase phase(runtimefault::LoadLegality,r.p,target.pointer);
   if(query<0x10000||!GuardedEnterAction(query,r.p,target.pointer,&action)){next.view.queryFailed=1;actions[n]=0;continue;}
   const int mission=nativeorders::specialMission(next.view.engineer!=0,next.view.spy!=0,next.view.c4!=0,int(action),(next.view.options&unloadcompute::IvanBomb)!=0);
@@ -193,7 +195,7 @@ static bool applyUnloadDecision(UnloadPassenger&r,const unloadcompute::Input&inp
  if(decision.mission==5||decision.mission==16||decision.target)++snap.unloadIssued;
  if(decision.mission==16&&r.mode==0)r.followQueuedAt=sampleClock(sh);
  if(decision.follow){
-  finishUnloadFollowup(r,frame);r.followTarget=decision.target;r.followTargetPointer=worldByID(decision.target);
+  finishUnloadFollowup(r,frame);r.followTarget=decision.target;r.followTargetPointer=capturedTargetPointer;
   r.followMission=decision.mission;r.followTicket=ticket;r.followQueuedAt=sampleClock(sh);
   r.followObserved=false;missionObserver.dismissTicket(match,ticket);
  }

@@ -17,7 +17,7 @@ struct UnloadPassenger : unloadcompute::State {
  unloadfollowup::ExitWait exitWait;
  unloadfollowup::BuildingSearch buildingSearch;
  uint32_t viewOptions(const unloadcompute::View&v,uint32_t target,uint32_t destination,uint32_t now)const{
-  uint32_t options=v.deployer&&buildingSearch.settled?unloadcompute::DeploySettled:0;
+  uint32_t options=v.deployer&&buildingSearch.settled&&v.x==buildingSearch.x&&v.y==buildingSearch.y?uint32_t(unloadcompute::DeploySettled):0u;
   if(mode!=0)return options;
   if(!v.deployer&&unloadcompute::specialist(v)&&buildingSearch.keepSearching(now))options|=unloadcompute::KeepBuildingSearch;
   if(unloadfollowup::exitMove(v.mission,v.queued,target,destination,carrier))options|=unloadcompute::ExitMotion;
@@ -819,12 +819,15 @@ static bool unloadIvanBomb(uint32_t p,uint32_t type){
  return false;
 }
 #include "unload_compute_bridge.h"
-static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOnly=false){
- // A complete identity roster is necessary but not sufficient: a subsequent
- // live mission/owner/position read can still fail after the index was sealed.
- if(!unloadpolicy::completeIdentityIndex(indexedFrame,frame))return;
+static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOnly=false,bool observeOnly=false){
+ // Strict discovery and emission still require the current index. Existing
+ // follow-up receipts can be observed independently in a local dispatcher.
+ const bool exact=unloadpolicy::completeIdentityIndex(indexedFrame,frame)&&commandRosterReady();
+ if(!exact&&!observeOnly)return;
  const DWORD now=sampleClock(sh);
- if(candidateOnly){
+ if(observeOnly){
+  // No candidate discovery, compute publication or native event emission.
+ }else if(candidateOnly){
   static uint32_t observedMatch=0;static int observedFrame=-1;
   if(observedMatch==match&&observedFrame==frame)return;
   observedMatch=match;observedFrame=frame;
@@ -841,15 +844,17 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
   watchEjections(house,frame);
 #endif
  }
- int todo=std::min(unloadCount,candidateOnly?4:nativeorders::WorkPerFrame);
+ int todo=std::min(unloadCount,(candidateOnly||observeOnly)?4:nativeorders::WorkPerFrame);
  while(todo--&&unloadCount){if(unloadCursor>=unloadCount)unloadCursor=0;int i=unloadCursor++;auto&r=unloadPassengers[i];uint32_t p=r.p;
   // Manual commands and a complete UID roster are authoritative retirements.
   // Everything else must pass a checked live field observation first.
-  const bool member=worldObjects.contains(p);
+  if(observeOnly&&(r.stage!=3||r.mode==1))continue;
+  const bool member=exact?worldObjects.contains(p):localRosterProves(p);
   if(candidateOnly&&(!member||r.mode!=0||r.stage==3))continue;
-  if(manualVersions.get(r.id)!=r.manualToken||!member){
+  if(manualVersions.get(r.id)!=r.manualToken||(exact&&!member)){
    finishUnloadFollowup(r,frame);r=unloadPassengers[--unloadCount];unloadCursor=i;continue;
   }
+  if(!member)continue; // Unknown local membership must not retire the job.
   unloadfollowup::Observation live{};
   const auto knowledge=unloadfollowup::observe(p,r.id,house,
       [](uint32_t at,void*out,size_t bytes){return read(at,out,bytes);},live);
@@ -859,7 +864,8 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
   }
   // A verified deployer does not require a world-wide target search.
   if(candidateOnly&&(!live.deployer||live.carrier))continue;
-  const bool carrierMember=nativeMember(r.carrier);
+  if(observeOnly&&(live.carrier||!live.live()))continue;
+  const bool carrierMember=!observeOnly&&nativeMember(r.carrier);
   bool carrierValid=false,carrierAlive=false,carrierEject=false;uint32_t carrierOwner=0;
   if(carrierMember){
    uint8_t raw[0x220-0x10]{};
@@ -900,7 +906,7 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
    r.buildingSearch.observe(live.x,live.y,currentMission==2||currentQueued==2||currentMission==7,now);
   const bool retryingBuilding=explicitBuilding&&(currentMission==7||currentMission==8||((live.c4||ivan)&&(currentMission==1||currentMission==17)))&&
    r.followTargetPointer&&(live.target==r.followTargetPointer||live.destination==r.followTargetPointer)&&
-   worldObjects.byId(r.followTarget)==r.followTargetPointer;
+   (exact?worldObjects.byId(r.followTarget)==r.followTargetPointer:localRosterProves(r.followTargetPointer));
   if(live.carrier&&(live.carrier!=r.carrier||!carrierValid||r.stage!=0||r.landedFrame))done=true;
   if(onFoot&&!r.landedFrame)r.landedFrame=frame;
   const bool mayContinue=exitMotion||retryingBuilding||
@@ -920,24 +926,28 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
   if(!done&&!release&&r.stage==3&&onFoot){
    // Missing worker roster is UNKNOWN; keep the follow task pending rather
    // than interpreting an unavailable target index as target destruction.
-   if(indexedFrame!=frame||!commandRosterReady())continue;
-   uint32_t target=worldObjects.byId(r.followTarget);
-   if(target!=r.followTargetPointer)target=0;
-   uint32_t targetHouse=0;
+   uint32_t target=0;
+   if(exact){target=worldObjects.byId(r.followTarget);if(target!=r.followTargetPointer)target=0;}
+   else if(r.followTarget&&r.followTargetPointer){
+    if(!localRosterProves(r.followTargetPointer))continue;
+    uint32_t uid=0;if(!read(r.followTargetPointer+0x10,&uid,sizeof uid)||uid!=r.followTarget)continue;
+    target=r.followTargetPointer;
+   }else continue;
+   uint32_t targetHouse=0,bomb=0;
    if(target&&!read(target+0x21C,&targetHouse,sizeof targetHouse))continue;
+   if(ivan&&target&&!read(target+0x38,&bomb,sizeof bomb))continue;
    const int mission=live.mission;
    const bool linked=target&&(live.target==target||live.destination==target);
    const bool following=linked&&(mission==r.followMission||live.queued==r.followMission);
    const bool approaching=linked&&(mission==2||(specialist&&(mission==8||mission==7)));
    if(live.x!=r.x||live.y!=r.y){r.x=live.x;r.y=live.y;r.stableSince=frame;}
    if(approaching||following)r.followObserved=true;
-   uint32_t bomb=0;
-   if(ivan&&target&&!read(target+0x38,&bomb,sizeof bomb))continue;
-   if((ivan&&bomb>=0x10000)||(specialist&&r.followObserved&&!target)||(target&&targetHouse==house)||(r.mode==0&&!specialist&&following)){r.followObserved=true;done=true;}
+   if((ivan&&bomb>=0x10000)||(exact&&specialist&&r.followObserved&&!target)||(target&&targetHouse==house)||(r.mode==0&&!specialist&&following)){r.followObserved=true;done=true;}
    else if(mission==13||live.queued==13)done=true;
    else if(mission!=0&&mission!=5&&mission!=6&&mission!=11&&mission!=2&&mission!=7&&mission!=8&&!(specialist&&(mission==1||mission==17)))done=true;
    else if(r.mode==0?r.buildingSearch.awaitOrder(explicitBuilding&&(approaching||following),r.followQueuedAt,now):
       ((approaching&&frame-r.stableSince<120)||frame-r.sentFrame<30||frame-r.stableSince<2))continue;
+   else if(observeOnly)continue; // Replanning and retry accounting belong to the strict path.
    else if(++r.retries>=6){
     if(mission==0){if(budget<=0||!nativeMission(house,r.id,5,0,0,0,0,0,taskarbiter::Owner::Unload))continue;--budget;}
     done=true;
@@ -951,6 +961,7 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
   }
   release=!done&&(release||((r.mode!=0&&!(sh->flags&EjectAssist))));
   if(release){
+   if(observeOnly)continue;
    // Repair a genuine idle Sleep, not a fabricated mission=0 from a bad page.
    if((r.stage==1||r.stage==2||r.stage==3)&&live.mission==0&&onFoot){
     uint32_t vt=0,wakeMethod=0;
@@ -960,7 +971,7 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
     }else done=true;
    }else done=true;
   }
-  if(!done&&r.mode!=1&&onFoot){
+  if(!done&&!observeOnly&&r.mode!=1&&onFoot){
    const bool probeLimited=explicitBuilding||(exitMotion&&!live.deployer);
    if(!r.stage&&!mayContinue)done=true;
    else if(probeLimited&&!r.buildingSearch.mayProbe(now))continue;
@@ -978,7 +989,7 @@ static void smartUnloadTick(uint32_t house,int frame,int&budget,bool candidateOn
   }
   if(done){finishUnloadFollowup(r,frame);r=unloadPassengers[--unloadCount];unloadCursor=i;}
  }
- if(!candidateOnly)publishUnloadCalculation();
+ if(!candidateOnly&&!observeOnly)publishUnloadCalculation();
 }
 // Normal-log diagnostics for a selected magnet only. No unbounded work or
 // game-thread file I/O. Independent throttles for enrollment and delivery.

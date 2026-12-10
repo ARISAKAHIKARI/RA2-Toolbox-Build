@@ -43,7 +43,7 @@ inline Decision decide(const Source&s,const Target*targets,const uint8_t*actions
   if(v.mission==16||unloadpolicy::deployObserved(v.sequence))r.seenUnload=1;
   if(unloadpolicy::deployObserved(v.sequence)||v.sequence==31||v.queued==16)return d;
   // Explicit unload and ejection must let native scatter finish before deployment.
-  if(!(v.options&DeploySettled)&&((v.mission==2||v.queued==2||v.mission==7)||v.options&ExitMotion))return d;
+  if(!(v.options&DeploySettled))return d;
   if(!r.stage){
    if(!(v.options&DeploySettled)||ejectDeployer&&!v.ready)return d;
    send(v.ready?16:0);d.accepted.stage=v.ready?2:1;d.accepted.sentFrame=frame;

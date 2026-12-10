@@ -73,6 +73,7 @@ namespace compute{enum Lane{Unload,Escape};static bool inside(int enabled,Lane){
 struct Vec {};
 static Vec vec(uint32_t){return {};}
 static bool nativeMember(uint32_t p){return worldObjects.contains(p);}
+static bool localRosterProves(uint32_t p){return worldObjects.contains(p);}
 static void watchEjections(uint32_t,int){}
 static void serviceUnloadCalculation(uint32_t,int,int&){}
 static void publishUnloadCalculation(){}
@@ -142,6 +143,7 @@ static void tick(int frame,uint32_t now=0){
 }
 static void building(uint8_t action){
  worldObjects.idToPointer[BuildingID]=Building;
+ put<uint32_t>(Building+0x10,BuildingID);
  put<uint32_t>(Building+0x21C,House+0x10000);
  put<uint32_t>(Building+0x38,0);
  buildingAction=uint8_t((action+1)|64);
@@ -294,6 +296,22 @@ int main(){
   check(decision.mission==7&&decision.target==901,"one failed candidate must not block a legal spy target");
   action=0;decision=unloadcompute::decide(s,&target,&action,1);
   check(decision.mission<0&&!decision.done,"all unknown candidates must retain the job");
+ }
+ reset();spawn(0x210000,101,8);push(0x210000,101,3);
+ put<uint8_t>(Type+0xEC3,1);building(8);
+ auto& localJob=unloadPassengers[0];localJob.followTarget=BuildingID;localJob.followTargetPointer=Building;localJob.followMission=8;localJob.followQueuedAt=1000;
+ put<uint32_t>(0x210000+0x5A4,Building);frameNow=101;indexedFrame=100;nowMs=1016;
+ int noBudget=0;smartUnloadTick(House,101,noBudget,false,true);
+ check(localJob.followObserved&&unloadCount==1&&missions.empty(),"local observation must track capture without strict index or event submission");
+ worldObjects.idToPointer.erase(BuildingID);smartUnloadTick(House,101,noBudget,false,true);
+ check(unloadCount==1,"unknown local target membership must not retire existing follow-up");
+ worldObjects.idToPointer[BuildingID]=Building;put<uint32_t>(Building+0x21C,House);
+ smartUnloadTick(House,101,noBudget,false,true);
+ check(unloadCount==0&&observedCount==1&&missions.empty(),"capture confirmation must progress independently of strict index");
+ {
+  UnloadPassenger job{};job.buildingSearch.settled=true;job.buildingSearch.x=100;job.buildingSearch.y=100;
+  unloadcompute::View v{};v.deployer=1;v.x=101;v.y=100;
+  check(!(job.viewOptions(v,0,0,1000)&unloadcompute::DeploySettled),"moved deployer cannot reuse stale settle proof");
  }
  std::printf("PASS %d source-extracted smartUnloadTick multi-passenger, target, Sleep, manual and retry checks\n",checked);
 }
