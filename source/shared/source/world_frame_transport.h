@@ -75,7 +75,7 @@ struct DisplayImportStats {
  uint64_t totalUs=0,bytes=0,baseBytes=0,deltaBytes=0,sharedPages=0,dynamicPages=0;
  uint32_t baseImports=0,baseReused=0,deltaReused=0,baseGrowths=0,deltaGrowths=0;
  uint64_t baseGrowthBytes=0,deltaGrowthBytes=0;
- uint64_t reuseHits=0,preflightRejects=0,discardedImportBytes=0;
+ uint64_t reuseHits=0,preflightRejects=0,discardedImportBytes=0,dynamicSharedPages=0,dynamicSavedBytes=0;
 };
 struct DisplayHealthSlot {volatile LONG seq=0;DisplayHealth value{};};
 struct Channel {
@@ -225,7 +225,7 @@ class Client {
   ~TacticalPool(){for(auto&slot:idle_)delete slot.exchange(nullptr,std::memory_order_acquire);}
   static std::shared_ptr<Payload> acquire(std::shared_ptr<TacticalPool>pool){auto*p=pool->take();return std::shared_ptr<Payload>(p,Return{std::move(pool)});}
  };
- struct DisplayCopy {std::mutex importMutex;Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies,baseCopies;std::shared_ptr<TacticalPool> tacticalCopies;Token staticBase;DataRef baseRef{},ref{};LONG slot=-1;DisplayImportStats stats{};Key statsWorld{};};
+ struct DisplayCopy {std::mutex importMutex;Token latest;std::array<DataView,DisplaySlots>data;std::shared_ptr<SnapshotPool>copies,baseCopies;std::shared_ptr<TacticalPool> tacticalCopies;Token staticBase,dynamicAnchor;unsigned anchorUses=0;DataRef baseRef{},ref{};LONG slot=-1;DisplayImportStats stats{};Key statsWorld{};};
  DisplayCopy displayCopy_,tacticalCopy_;
  struct Lease {
   std::array<uint32_t,7>ticks{};uint32_t used=0;
@@ -329,7 +329,7 @@ class Client {
   wantedDirty_=!wanted_.empty();havePublished_=havePruned_=false;expiryAfter_=0;demandDirty_=true;demandAfter_=0;return true;
  }
  void clearCopy(){latest_.reset();if(copies_)copies_->clear();copies_.reset();copiedSerial_=0;copiedSlot_=-1;copiedData_={};for(auto&view:data_)view.close();}
- static void clearDisplayCopy(DisplayCopy&copy){copy.latest.reset();copy.staticBase.reset();if(copy.copies)copy.copies->clear();if(copy.baseCopies)copy.baseCopies->clear();copy.copies.reset();copy.baseCopies.reset();copy.tacticalCopies.reset();copy.baseRef={};copy.slot=-1;copy.ref={};for(auto&view:copy.data)view.close();}
+ static void clearDisplayCopy(DisplayCopy&copy){copy.latest.reset();copy.staticBase.reset();copy.dynamicAnchor.reset();copy.anchorUses=0;if(copy.copies)copy.copies->clear();if(copy.baseCopies)copy.baseCopies->clear();copy.copies.reset();copy.baseCopies.reset();copy.tacticalCopies.reset();copy.baseRef={};copy.slot=-1;copy.ref={};for(auto&view:copy.data)view.close();}
  void clearDisplayCopy(){clearDisplayCopy(displayCopy_);clearDisplayCopy(tacticalCopy_);}
  void close(){clearCopy();clearDisplayCopy();notification_.reset();if(channel_)UnmapViewOfFile(channel_);channel_=nullptr;if(mapping_)CloseHandle(mapping_);mapping_=nullptr;}
  bool acceptsObservedKey(const Key&key,uint32_t now)const{
@@ -511,6 +511,8 @@ public:
    copy.stats.deltaBytes+=uint64_t(dynamicCount)*sizeof(Page);copy.stats.dynamicPages+=dynamicCount;copy.stats.sharedPages+=count-dynamicCount;
    bool deltaReused=false;auto next=SnapshotPool::acquire(copy.copies,&deltaReused);copy.stats.deltaReused+=deltaReused;
    const auto deltaCapacity=next->pages.capacity();bool ok=false;
+   Token anchor;
+   if(baseCount&&copy.dynamicAnchor&&copy.dynamicAnchor->key.sameWorld(key)&&copy.anchorUses<32)anchor=copy.dynamicAnchor;
    if(baseCount){
     if(!copy.staticBase||!copy.staticBase->key.sameWorld(key)||!sameData(copy.baseRef,baseRef)||copy.staticBase->pages.size()!=baseCount){
      DataView source;
@@ -525,8 +527,10 @@ public:
      copy.staticBase=std::move(base);copy.baseRef=baseRef;
     }
     SharedPageMask mask{};copy.data[active].getSharedMask(mask);copy.stats.bytes+=sizeof mask;
-    ok=next->importDisplay(key,stats,copy.data[active].pages(),dynamicCount,copy.staticBase,mask,count);
+    ok=next->importDisplay(key,stats,copy.data[active].pages(),dynamicCount,copy.staticBase,mask,count,anchor);
    }else ok=next->import(key,stats,copy.data[active].pages(),count);
+   const uint64_t saved=ok?uint64_t(next->dynamicSharedCount())*sizeof(Page):0;
+   copy.stats.bytes-=saved;copy.stats.deltaBytes-=saved;
    if(next->pages.capacity()>deltaCapacity){++copy.stats.deltaGrowths;copy.stats.deltaGrowthBytes+=uint64_t(next->pages.capacity())*sizeof(Page);}
    // Do not copy a large tactical payload after the graph already failed.
    MemoryBarrier();
@@ -551,6 +555,14 @@ public:
    MemoryBarrier();if(seq!=s.seq){++copy.stats.races;copy.stats.discardedImportBytes+=copy.stats.bytes-bytesBefore;continue;}
    if(!acceptsObserved(next,GetTickCount())){copy.stats.discardedImportBytes+=copy.stats.bytes-bytesBefore;report(DisplayReadState::ObservationRejected);return {};}
    next->visualFrame=key.frame;next->visualTick=key.tick;next->visualSerial=key.serial;
+   // Replace the anchor only on an accepted full local delta. Never grow a
+   // reference chain: an inefficient anchor is retired for the next import.
+   if(baseCount){
+    copy.stats.dynamicSharedPages+=next->dynamicSharedCount();copy.stats.dynamicSavedBytes+=saved;
+    if(!next->dynamicSharedCount()){copy.dynamicAnchor=next;copy.anchorUses=0;}
+    else if(next->dynamicSharedCount()*4<dynamicCount){copy.dynamicAnchor.reset();copy.anchorUses=0;}
+    else ++copy.anchorUses;
+   }else{copy.dynamicAnchor.reset();copy.anchorUses=0;}
    copy.latest=std::move(next);copy.slot=active;copy.ref=ref;++copy.stats.accepted;
    report(DisplayReadState::Ready);return copy.latest;
   }

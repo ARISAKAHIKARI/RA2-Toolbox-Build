@@ -223,6 +223,11 @@ class Snapshot {
  std::shared_ptr<const Snapshot> displayBase_;
  SharedPageMask displayMembership_{};
  size_t displaySharedCount_=0;
+ // Host-only immutable dynamic anchor. Only its own pages may be borrowed;
+ // no recursive chains, no previous-frame membership or command authority.
+ std::shared_ptr<const Snapshot> dynamicBase_;
+ SharedPageMask dynamicMembership_{};
+ size_t dynamicSharedCount_=0;
  size_t addedVisualPages_=0;
  bool sealed_=false,overflow_=false,indexFresh_=true;
  bool capacityFailure(){overflow_=true;++counters.overflows;return false;}
@@ -299,21 +304,24 @@ public:
   controlSource.swap(other.controlSource);
   visualBase_.swap(other.visualBase_);
   displayBase_.swap(other.displayBase_);swap(displayMembership_,other.displayMembership_);swap(displaySharedCount_,other.displaySharedCount_);
+  dynamicBase_.swap(other.dynamicBase_);swap(dynamicMembership_,other.dynamicMembership_);swap(dynamicSharedCount_,other.dynamicSharedCount_);
   swap(addedVisualPages_,other.addedVisualPages_);
   swap(visualFrame,other.visualFrame);swap(visualTick,other.visualTick);
   swap(visualSerial,other.visualSerial);
  }
- void reset(const Key&next){tacticalDisplay.reset();controlSource.reset();visualBase_.reset();displayBase_.reset();displaySharedCount_=0;addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;key=next;counters={};catalogue={};areaRevision=0;pages.clear();index_.fill(0);indexFresh_=true;sealed_=overflow_=false;}
+ void reset(const Key&next){tacticalDisplay.reset();controlSource.reset();visualBase_.reset();displayBase_.reset();displaySharedCount_=0;dynamicBase_.reset();dynamicSharedCount_=0;addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;key=next;counters={};catalogue={};areaRevision=0;pages.clear();index_.fill(0);indexFresh_=true;sealed_=overflow_=false;}
  // No page buffer or key-index contents can become command authority on a
  // HostDisplayOnly Key. Defer clearing the large lookup until the next page add.
  void resetBoundary(const Key&next){
-  tacticalDisplay.reset();controlSource.reset();visualBase_.reset();displayBase_.reset();displaySharedCount_=0;addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;
+  tacticalDisplay.reset();controlSource.reset();visualBase_.reset();displayBase_.reset();displaySharedCount_=0;dynamicBase_.reset();dynamicSharedCount_=0;addedVisualPages_=0;visualFrame=-1;visualTick=0;visualSerial=0;
   key=next;counters={};catalogue={};areaRevision=0;pages.clear();indexFresh_=false;sealed_=overflow_=false;
  }
  bool sealed()const{return sealed_;}bool overflow()const{return overflow_;}
  bool seal(){sealed_=true;return !overflow_;}
- size_t pageCount()const{return visualBase_?visualBase_->pages.size()+addedVisualPages_:pages.size()+displaySharedCount_;}
- const Page*find(uint32_t address)const{
+ size_t pageCount()const{return visualBase_?visualBase_->pages.size()+addedVisualPages_:pages.size()+displaySharedCount_+dynamicSharedCount_;}
+ size_t dynamicSharedCount()const{return dynamicSharedCount_;}
+private:
+ const Page*findOwn(uint32_t address)const{
   if(indexFresh_){
    uint32_t slot=bucket(address);
    for(uint32_t count=0;count<IndexSize;++count){
@@ -321,6 +329,12 @@ public:
     if(pages[i-1].address==address)return &pages[i-1];slot=(slot+1)&(IndexSize-1);
    }
   }
+  return nullptr;
+ }
+public:
+ const Page*find(uint32_t address)const{
+  if(const auto*p=findOwn(address))return p;
+  if(dynamicBase_){const auto*p=dynamicBase_->findOwn(address);if(p&&sharedPageBit(dynamicMembership_,size_t(p-dynamicBase_->pages.data())))return p;}
   if(visualBase_)return visualBase_->find(address);
   if(displayBase_){const auto*p=displayBase_->find(address);if(p&&sharedPageBit(displayMembership_,size_t(p-displayBase_->pages.data())))return p;}
   return nullptr;
@@ -491,8 +505,9 @@ public:
   }counters=stats;return seal();
  }
  bool importDisplay(const Key&source,const Counters&stats,const Page*input,size_t count,
-  const std::shared_ptr<const Snapshot>&base,const SharedPageMask&membership,size_t total){
-  if(!displayGraphSource(source)||!observationOnlySource(source)||!base||base.get()==this||base->displayBase_||base->visualBase_||base->controlSource||
+  const std::shared_ptr<const Snapshot>&base,const SharedPageMask&membership,size_t total,
+  const std::shared_ptr<const Snapshot>&anchor={}){
+  if(!displayGraphSource(source)||!observationOnlySource(source)||!base||base.get()==this||base->displayBase_||base->dynamicBase_||base->visualBase_||base->controlSource||
      !base->sealed()||!base->key.sameWorld(source)||count>total||total>MaxPages)return false;
   size_t shared=0;
   // Validate membership by word, including bits past the base extent.
@@ -507,12 +522,41 @@ public:
    word=(word+(word>>4))&0x0f0f0f0f0f0f0f0full;
    shared+=size_t((word*0x0101010101010101ull)>>56);
   }
-  if(shared!=total-count||!import(source,stats,input,count))return false;
-  for(size_t i=0;i<pages.size();++i){const auto*p=base->find(pages[i].address);if(p&&sharedPageBit(membership,size_t(p-base->pages.data())))return false;}
+  if(shared!=total-count)return false;
+  if(!anchor){
+   if(!import(source,stats,input,count))return false;
+   for(size_t i=0;i<pages.size();++i){const auto*p=base->find(pages[i].address);if(p&&sharedPageBit(membership,size_t(p-base->pages.data()))){resetBoundary(source);return false;}}
+  }else{
+   if(anchor.get()==this||anchor->dynamicBase_||anchor->visualBase_||anchor->controlSource||
+      !anchor->sealed()||!displayGraphSource(anchor->key)||!observationOnlySource(anchor->key)||
+      !anchor->key.sameWorld(source)||tacticalDisplaySource(anchor->key)!=tacticalDisplaySource(source))return false;
+   resetBoundary(source);dynamicMembership_.fill(0);
+   if(count&&!input)return false;
+   for(size_t i=0;i<count;++i){
+    const auto&p=input[i];
+    if((p.address&(PageSize-1))||!range(p.address,PageSize)||p.full>1){resetBoundary(source);return false;}
+    const auto*fixed=base->findOwn(p.address);
+    if(fixed&&sharedPageBit(membership,size_t(fixed-base->pages.data()))){resetBoundary(source);return false;}
+    const auto*prior=anchor->findOwn(p.address);
+    const size_t at=prior?size_t(prior-anchor->pages.data()):0;
+    if(findOwn(p.address)||(prior&&sharedPageBit(dynamicMembership_,at))){resetBoundary(source);return false;}
+    // Compare the complete observed page, including validity/failure masks.
+    // Only the current publication can authorize each shared page.
+    if(prior&&!std::memcmp(prior,&p,sizeof(Page))){
+     dynamicMembership_[at/64]|=uint64_t(1)<<(at%64);++dynamicSharedCount_;continue;
+    }
+    if(!indexFresh_){index_.fill(0);indexFresh_=true;}
+    uint32_t slot=bucket(p.address);while(index_[slot])slot=(slot+1)&(IndexSize-1);
+    if(!pages.append(p)){resetBoundary(source);return capacityFailure();}
+    index_[slot]=uint32_t(pages.size());
+   }
+   if(dynamicSharedCount_)dynamicBase_=anchor;
+   counters=stats;if(!seal())return false;
+  }
   displayBase_=base;displayMembership_=membership;displaySharedCount_=shared;return true;
  }
  bool extendVisual(const std::shared_ptr<const Snapshot>&source){
-  if(!source||source.get()==this||source->displayBase_||source->controlSource||!source->sealed()||source->overflow())return false;
+  if(!source||source.get()==this||source->displayBase_||source->dynamicBase_||source->controlSource||!source->sealed()||source->overflow())return false;
   if(!import(source->key,source->counters,source->pages.data(),source->pages.size()))return false;
   controlSource=source;sealed_=false;return true;
  }
