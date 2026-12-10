@@ -153,6 +153,30 @@ int main(){
   run(c,f,m,1179);assert(!c.get(second));
   run(c,f,m,1180);assert(c.get(second));
  }
+ {
+  // Real regression: metadata points at a missing file, lazy SHP reference
+  // has a different usable name but has not materialized its native pixels.
+  Fixture f;f.setup(type);f.files["CAMEO.PAL"]=Fixture::colors();
+  char missing[24]="MISSING.SHP";f.put(type+1750,missing);
+  constexpr uint32_t ref=0x370000,nameAt=0x380000;
+  f.put(type+1776,ref);
+  std::vector<uint8_t> header(16,0);header[0]=header[1]=255;
+  std::memcpy(header.data()+8,&nameAt,4);f.blob(ref,header);
+  const char filename[]="LAZYICON.SHP";
+  f.blob(nameAt,std::vector<uint8_t>(filename,filename+sizeof filename));
+  f.files["LAZYICON.SHP"]=Fixture::shape(9);
+  current=&f;unitpanelcameo::Cache decoder;unitpanelcameo::Icon icon;unitpanelcameo::Attempt attempt;
+  auto read=[&](uint32_t at,void*out,size_t n){return f.read(at,out,n);};
+  auto resolve=[&](um::Type&t){f.resolve(t);};
+  assert(decoder.loadOne(read,resolve,load,type,1000,icon,&attempt));
+  assert(icon.ready&&icon.argb[0]==0xfffc0000u&&attempt.resolvedName=="LAZYICON.SHP");
+  // A truly missing or unsafe reference cannot produce fake pixels.
+  f.files.erase("LAZYICON.SHP");
+  assert(!decoder.loadOne(read,resolve,load,type,2000,icon,&attempt)&&!icon.ready);
+  const char unsafe[]="../LAZYICON.SHP";
+  f.blob(nameAt,std::vector<uint8_t>(unsafe,unsafe+sizeof unsafe));f.files[unsafe]=Fixture::shape(9);
+  assert(!decoder.loadOne(read,resolve,load,type,3000,icon,&attempt)&&!icon.ready);
+ }
  // Direct decoder entry is reusable by the asynchronous owner without
  // synthesizing a selection model or waiting for the old 180ms throttle.
  {
