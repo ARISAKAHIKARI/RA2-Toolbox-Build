@@ -14,8 +14,8 @@ struct Request {
  uint32_t match=0,type=0,ticket=0,scenario=0,cells=0;
 };
 enum class Outcome:uint8_t { Invalid, WorldMismatch, AssetPending, DecodeFailed, Ready, Provisional, Exception };
-struct Completion {uint32_t ticket=0,type=0;unitpanelcameo::Icon icon;Outcome outcome=Outcome::Invalid;uint32_t bind=0;unitpanelcameo::Attempt attempt;};
-struct Diagnostics {uint64_t requests=0,ready=0,provisional=0,pending=0,decodeFailed=0,worldMismatch=0,invalid=0,exceptions=0,timeouts=0,identityRejected=0,resets=0,scopePending=0,palettePending=0,imagePending=0;uint32_t lastPendingType=0,lastPendingBind=0;unitpanelcameo::Attempt lastAttempt;};
+struct Completion {uint32_t ticket=0,type=0;unitpanelcameo::Icon icon;Outcome outcome=Outcome::Invalid;uint32_t bind=0,displayRead=0;unitpanelcameo::Attempt attempt;};
+struct Diagnostics {uint64_t requests=0,ready=0,provisional=0,pending=0,decodeFailed=0,worldMismatch=0,invalid=0,exceptions=0,timeouts=0,identityRejected=0,resets=0,scopePending=0,palettePending=0,imagePending=0;uint32_t lastPendingType=0,lastPendingBind=0,lastDisplayRead=0,activeTicket=0,activeAge=0;unitpanelcameo::Attempt lastAttempt;};
 class Decoder {
  ResourceReader reader_;
  external::cameraassets::Context<ResourceReader> assets_{reader_};
@@ -43,7 +43,7 @@ public:
   if(!reader_.open(r.connection->pid)||reader_.generation()!=r.connection->generation){result->outcome=Outcome::WorldMismatch;return result;}
   reader_.setWorldDemand(worldframe::Resources);
   external::WorldFrameScope scope(reader_,r.match);
-  result->bind=uint32_t(reader_.lastWorldBind);
+  result->bind=uint32_t(reader_.lastWorldBind);result->displayRead=uint32_t(reader_.lastDisplayRead);
   if(!scope){result->outcome=Outcome::AssetPending;unitpanelcameo::finishAttempt(result->icon,GetTickCount(),true,true);return result;}
   if(!world(r)){result->outcome=Outcome::WorldMismatch;unitpanelcameo::finishAttempt(result->icon,GetTickCount(),false,false);return result;}
   assets_.identity(r.connection->pid,r.match,false);
@@ -80,15 +80,15 @@ class Manager {
  }};
  std::map<uint32_t,unitpanelcameo::Icon> icons_;
  Diagnostics diagnostics_;
- uint64_t generation_=0;uint32_t match_=0,scenario_=0,cells_=0,serial_=0,active_=0,revision_=0,started_=0;
+ uint64_t generation_=0;uint32_t match_=0,scenario_=0,cells_=0,serial_=0,active_=0,activeType_=0,revision_=0,started_=0;
  std::shared_ptr<const external::ProcessConnection> connection_;
  void reset(){
-  active_=0;icons_.clear();++revision_;++diagnostics_.resets;
+  active_=activeType_=0;icons_.clear();++revision_;++diagnostics_.resets;
   worker_.retire([this]{decoder_.retire();});
  }
 public:
  uint32_t revision()const{return revision_;}
- Diagnostics diagnostics()const{return diagnostics_;}
+ Diagnostics diagnostics()const{auto result=diagnostics_;result.activeTicket=active_;result.activeAge=active_?uint32_t(GetTickCount()-started_):0;return result;}
  void retire(){reset();connection_.reset();generation_=0;match_=scenario_=cells_=0;}
  void shutdown(){worker_.shutdown();}
  void identity(std::shared_ptr<const external::ProcessConnection> connection,uint32_t match,uint32_t scenario,uint32_t cells){
@@ -101,13 +101,13 @@ public:
   if(!active_)return;
   const auto result=worker_.get();
   if(result&&result->ticket==active_){
-   active_=0;
+   active_=activeType_=0;
    if(icons_.size()>=256&&icons_.find(result->type)==icons_.end()){icons_.erase(icons_.begin());++revision_;}
    switch(result->outcome){
     case Outcome::Ready:++diagnostics_.ready;break;
     case Outcome::Provisional:++diagnostics_.provisional;break;
     case Outcome::AssetPending:
-     ++diagnostics_.pending;diagnostics_.lastPendingType=result->type;diagnostics_.lastPendingBind=result->bind;diagnostics_.lastAttempt=result->attempt;
+     ++diagnostics_.pending;diagnostics_.lastPendingType=result->type;diagnostics_.lastPendingBind=result->bind;diagnostics_.lastDisplayRead=result->displayRead;diagnostics_.lastAttempt=result->attempt;
      if(result->attempt.stage==unitpanelcameo::AttemptStage::NotStarted)++diagnostics_.scopePending;
      else if(result->attempt.stage==unitpanelcameo::AttemptStage::Palette)++diagnostics_.palettePending;
      else ++diagnostics_.imagePending;
@@ -120,7 +120,13 @@ public:
    if(unitpanelcameo::adoptAttempt(icons_[result->type],result->icon))++revision_;
   }else if(uint32_t(now-started_)>=15000){
    // Recover even if a worker exception prevented publication; no join.
-   active_=0;worker_.invalidate();++diagnostics_.timeouts;
+   const uint32_t timedOut=activeType_;active_=activeType_=0;worker_.invalidate();++diagnostics_.timeouts;
+   // Back off the timed-out type instead of immediately resubmitting it at
+   // the front of the visible page and starving all later icon types.
+   if(timedOut){
+    if(icons_.size()>=256&&icons_.find(timedOut)==icons_.end()){icons_.erase(icons_.begin());++revision_;}
+    auto&icon=icons_[timedOut];icon.retryAt=now;icon.retryDelay=5000;
+   }
   }
  }
  const unitpanelcameo::Icon* get(uint32_t type)const{
@@ -137,9 +143,9 @@ public:
   const auto it=icons_.find(type);
   if(it!=icons_.end()&&!unitpanelcameo::needsAttempt(it->second,now))return false;
   if(!++serial_)++serial_;
-  active_=serial_;started_=now;
+  active_=serial_;activeType_=type;started_=now;
   try{worker_.submit({connection_,match_,type,serial_,scenario_,cells_});}
-  catch(...){active_=0;++diagnostics_.exceptions;return false;}
+  catch(...){active_=activeType_=0;++diagnostics_.exceptions;return false;}
   ++diagnostics_.requests;return true;
  }
 };

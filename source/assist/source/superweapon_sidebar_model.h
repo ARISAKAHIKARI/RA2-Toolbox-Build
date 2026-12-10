@@ -5,6 +5,7 @@
 #include <cwchar>
 #include <functional>
 #include <vector>
+#include <array>
 #include "../../shared/source/native_viewport_projection.h"
 namespace swsidebar {
 struct Options {
@@ -38,7 +39,7 @@ inline bool selectable(const Read&read,const Entry&e){
 }
 // Shared with the existing bridge/tactical_sampler and the fixed upstream
 // reference. No layout is inferred from an unadjusted YRpp structure.
-inline bool sample(const Read&read,std::vector<Entry>&out,int&screenW,int&screenH,int&mapRight,const nativeviewportprojection::Transform&transform={}){
+inline bool sample(const Read&read,std::vector<Entry>&out,int&screenW,int&screenH,int&mapRight,const nativeviewportprojection::Transform&transform={},std::vector<Entry>*scratch=nullptr){
  if(transform.active&&(!nativeviewportprojection::valid(transform.physical)||!nativeviewportprojection::valid(transform.logical)))return false;
  uint32_t house=0,items=0,houseAfter=0;int count=0,capacity=0,frame=0,frameAfter=0,viewX=0,viewW=0;
  if(!get(read,0xA83D4C,house)||house<0x10000||!get(read,0xA8ED84,frame)||frame<0||
@@ -46,8 +47,8 @@ inline bool sample(const Read&read,std::vector<Entry>&out,int&screenW,int&screen
     count<0||count>256||capacity<count||capacity>65536||(count&&items<0x10000)||
     !get(read,0x8A00A4,screenW)||!get(read,0x8A00A8,screenH)||screenW<320||screenH<200||screenW>32768||screenH>32768||
     !get(read,0x886FA0,viewX)||!get(read,0xB0CE30,viewW)||viewW<1||viewW>8192||viewX<0||viewX>8192)return false;
- std::vector<uint32_t> pointers(size_t(count),0);if(count&&!bytes(read,items,pointers.data(),pointers.size()*4))return false;
- std::vector<Entry> next;next.reserve(count);
+ std::array<uint32_t,256> pointers{};if(count&&!bytes(read,items,pointers.data(),size_t(count)*4))return false;
+ std::vector<Entry> local;auto&next=scratch?*scratch:local;next.clear();next.reserve(count);
  for(int n=0;n<count;++n){uint32_t p=pointers[n],owner=0,t=0;uint8_t present=0,ready=0,suspended=0,drain=0,manualControl=0;
   if(!p)continue;
   if(p<0x10000||!get(read,p+0x2C,owner)||!get(read,p+0x6D,present))return false;
@@ -71,11 +72,11 @@ inline bool sample(const Read&read,std::vector<Entry>&out,int&screenW,int&screen
  if(!get(read,0xA83D4C,houseAfter)||houseAfter!=house||!get(read,0xA8ED84,frameAfter)||frameAfter<frame||frameAfter-frame>2||
     !get(read,house+0x258,itemsAfter)||itemsAfter!=items||!get(read,house+0x264,countAfter)||countAfter!=count||
     !get(read,house+0x25C,capacityAfter)||capacityAfter!=capacity)return false;
- std::vector<uint32_t> after(size_t(count),0);if(count&&(!bytes(read,items,after.data(),after.size()*4)||after!=pointers))return false;
+ std::array<uint32_t,256> after{};if(count&&(!bytes(read,items,after.data(),size_t(count)*4)||after!=pointers))return false;
  for(const auto&e:next){uint32_t owner=0,type=0;uint8_t present=0;
   if(!get(read,e.instance+0x2C,owner)||owner!=house||!get(read,e.instance+0x28,type)||type!=e.type||!get(read,e.instance+0x6D,present)||!present)return false;
  }
- out=std::move(next);mapRight=transform.active?transform.physical.x+transform.physical.w:viewX+viewW;return true;
+ out.swap(next);mapRight=transform.active?transform.physical.x+transform.physical.w:viewX+viewW;return true;
 }
 
 }

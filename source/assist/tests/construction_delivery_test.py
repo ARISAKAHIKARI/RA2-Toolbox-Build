@@ -30,7 +30,7 @@ parts={
  'send.inc':'\n'.join(function(main,s) for s in ['static bool userCommand(','static bool queueCommand(','static void send(int command']),
  'result.inc':function(main,'static void result(){'),
  'service.inc':function(main,'static void serviceCommandQueue(DWORD now){'),
- 'cancel.inc':function(texts['construction_host.h'],'static void cancel(int tab){')}
+ 'cancel.inc':'\n'.join(function(texts['construction_host.h'],s) for s in ['static bool sendEdit(construction::Edit edit){','static void removeItem(int tab,int item,bool all=false){','static void removeVisibleRow(int tab,int row,bool all=false){'])}
 for n,s in parts.items():(out/n).write_text(s+'\n')
 program=r'''
 #include <algorithm>
@@ -95,7 +95,10 @@ static void readSnapshot(){if(beforeSnapshot){auto callback=std::move(beforeSnap
 #include "send.inc"
 #include "result.inc"
 #include "service.inc"
-namespace buildreserve{static construction::Book books[4];
+namespace buildreserve{static construction::Book books[4];static uint32_t house=0x500000,queueRevision=9;
+// The viewport/input gate is controlled; the real edit mailbox, queue-row
+// identity checks, revision and request publication are extracted above.
+static bool usable(){return enabled&&focus&&commandFresh(GetTickCount());}
 #include "cancel.inc"
 }
 static void check(bool okay){assert(okay);++checks;}
@@ -191,9 +194,19 @@ int main(){
    check(shared->request==1&&shared->command==command&&shared->requestMatch==(mode<3?8u:7u)&&shared->requestToken==original.token&&shared->requestTypeHash==original.typeHash);
    check(commandQueue.size==0&&constructionReceipts.empty());if(legacyLeak)++unsafe;else ++controls;
   }
-  // The actual Book cleanup cannot recall a request that was already published.
-  buildreserve::cancel(tab);check(buildreserve::books[tab].items.empty()&&commandQueue.size==0);
+  // Runtime now owns the FIFO. Right-click submits a revision-bound edit,
+  // not a speculative Host Book mutation or a cancellation of an in-flight
+  // native production request. Stale world rows must never submit an edit.
+  const bool editAllowed=buildreserve::usable()&&commandMatch()==7;
+  buildreserve::removeVisibleRow(tab,0);
+  check(buildreserve::books[tab].items.size()==1&&commandQueue.size==queued);
   check(shared->request==request&&shared->requestMatch==requestMatch);
+  check(shared->reserveEditRequest==uint32_t(editAllowed));
+  if(editAllowed){
+   check(shared->reserveEdit.match==7&&shared->reserveEdit.house==0x500000&&shared->reserveEdit.revision==9);
+   check(shared->reserveEdit.operation==2&&shared->reserveEdit.tab==tab&&shared->reserveEdit.row==0);
+   buildreserve::removeVisibleRow(tab,0);check(shared->reserveEditRequest==1);
+  }
   if(comma)std::cout<<',';comma=true;
   std::cout<<"{\"command\":\""<<(command==ProduceDeferred?"ProduceDeferred":"ProduceReserved")<<"\",\"mode\":\""<<names[mode]<<"\",\"original_match\":7,\"observed_match\":"<<commandMatch()<<",\"published_request\":"<<request<<",\"request_match\":"<<requestMatch<<",\"queued_before_book_cancel\":"<<queued<<",\"queued_match\":"<<queuedMatch<<",\"original_created\":"<<original.created<<",\"requeued_created\":"<<created<<",\"request_after_book_cancel\":"<<shared->request<<",\"construction_rejection_count\":"<<constructionReceipts.size()<<'}';
  }

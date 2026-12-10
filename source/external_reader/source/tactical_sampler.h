@@ -60,6 +60,8 @@ template<class Read> class TacticalSampler {
  EnemyOwner enemyOwners_[32]{};int enemyOwnerCount_=0;
  struct EnemyTypeName {uint16_t text[40]{};};std::unordered_map<uint32_t,EnemyTypeName> enemyNames_;
  uint32_t typePointers_[assist::MaxTypes]{};std::unordered_set<uint32_t> stopped_;
+ // Never published: each sampler owns its independent reusable observations.
+ std::vector<uint32_t> aircraftScratch_,selectionScratch_,technoScratch_,houseScratch_,superweaponScratch_;
  struct FactoryState {uint32_t pointer=0,product=0,changed=0;int progress=0,balance=0;bool seen=false;};FactoryState factories_[6],committedFactories_[6];uint32_t productionAt_=0,aircraftAt_=0;
  presentation::ProductionSample production_{},committedProduction_{};
  bool productionFailed_=false,aircraftFailed_=false;
@@ -68,7 +70,7 @@ template<class Read> class TacticalSampler {
  void clearAircraftCandidate(){idleAircraftTick=0;idleAircraftCount=aircraftTotal=0;aircraftSample_={};aircraftChanged_=true;}
  bool captureAircraft(uint32_t house,int frame,uint32_t now,uint32_t sourceSerial){
   clearAircraftCandidate();bool complete=true;auto checked=[&](uint32_t at,void*out,size_t n){const bool ok=read_(at,out,n);complete&=ok;return ok;};
-  GameView<decltype(checked)> view(checked);std::vector<uint32_t>objects;if(!view.vecChecked(0xA8E390,objects,8192))return false;
+  GameView<decltype(checked)> view(checked);auto&objects=aircraftScratch_;if(!view.vecChecked(0xA8E390,objects,8192))return false;
   aircraft::Inspect<decltype(checked)>planes{checked};
   for(uint32_t p:objects)if(planes.valid(p,house)){++aircraftTotal;if(planes.idle(p,house)){uint32_t id=0;if(checked(p+0x10,&id,4)&&id)idleAircraftIDs[idleAircraftCount++]=id;}}
   if(!complete){clearAircraftCandidate();return false;}
@@ -86,7 +88,7 @@ template<class Read> class TacticalSampler {
   if(!requested)return;
   bool complete=true;
   featureRead(complete,[&]{
-   auto supers=vec(house+0x254,256);
+   auto&supers=superweaponScratch_;vecInto(house+0x254,supers,256);
    for(size_t i=0;i<supers.size()&&state_.swCount<assist::MaxSW;++i){
     const uint32_t p=supers[i];
     if(!p||get<uint32_t>(p+0x2C)!=house||!get<uint8_t>(p+0x6D))continue;
@@ -158,15 +160,18 @@ template<class Read> class TacticalSampler {
  template<class R>static bool current(R r,uint32_t p,void*out,size_t n,long){return r(p,out,n);}
  template<class T>T uiValue(uint32_t p,T fallback={}){T value{};return current(read_,p,&value,sizeof value,0)?value:fallback;}
  template<class T>T get(uint32_t a,T fallback={}){T v{};return read_(a,&v,sizeof v)?v:fallback;}
+ bool vecInto(uint32_t a,std::vector<uint32_t>&out,int maximum=16384){
+  const bool selected=a==0xA8ECB8; // local UI selection is independent of world capture
+  const uint32_t items=selected?uiValue<uint32_t>(a+4):get<uint32_t>(a+4);
+  const int cap=selected?uiValue<int>(a+8,-1):get<int>(a+8,-1);
+  const int n=selected?uiValue<int>(a+16,-1):get<int>(a+16,-1);
+  if(n<0||n>maximum||cap<n||cap>65536||(n&&items<0x10000)){out.clear();return false;}
+  out.resize(size_t(n));
+  if(n&&!(selected?current(read_,items,out.data(),out.size()*4,0):read_(items,out.data(),out.size()*4))){out.clear();return false;}
+  return true;
+ }
  std::vector<uint32_t> vec(uint32_t a,int maximum=16384){
-  if(a==0xA8ECB8){ // Selection is input state, independent of world capture.
-   uint32_t items=uiValue<uint32_t>(a+4);int cap=uiValue<int>(a+8,-1),n=uiValue<int>(a+16,-1);
-   if(n<0||n>maximum||cap<n||cap>65536||(n&&items<0x10000))return {};
-   std::vector<uint32_t>out(size_t(n),0);if(n&&!current(read_,items,out.data(),size_t(n)*4,0))out.clear();return out;
-  }
-  uint32_t items=get<uint32_t>(a+4);int cap=get<int>(a+8,-1),n=get<int>(a+16,-1);
-  if(n<0||n>maximum||cap<n||cap>65536||(n&&items<0x10000))return {};
-  std::vector<uint32_t> out(size_t(n),0);if(n&&!read_(items,out.data(),size_t(n)*4))out.clear();return out;
+  std::vector<uint32_t>out;vecInto(a,out,maximum);return out;
  }
  // The native selection list is local UI state. Read one coherent list per
  // projection instead of performing one live RPM for every owned actor.
@@ -519,7 +524,7 @@ public:
    house_=0;catalogueReady_=false;catalogueDependencies_.clear();return state_;
   }
   uint32_t house=get<uint32_t>(0xA83D4C);int frame=get<int>(0xA8ED84,-1);
-  auto houses=vec(0xA80228,32);if(std::find(houses.begin(),houses.end(),house)==houses.end()){
+  auto&houses=houseScratch_;vecInto(0xA80228,houses,32);if(std::find(houses.begin(),houses.end(),house)==houses.end()){
    panel_={};enemies_.count=specialEnemies_.count=statuses_.count=0;
    probe_={layout::Stage::MissingLocalHouseInList,0xA80228,house};
    idleProductionMask=pausedProductionMask=0;clearAircraftCandidate();state_.status=0;state_.labels=state_.typeCount=state_.swCount=0;
@@ -553,9 +558,9 @@ public:
   }for(auto*f:{&enemies_,&specialEnemies_}){f->width=enemyProj.width;f->height=enemyProj.height;}
   if(state_.renderStatus!=1)statusOptions_=0;statuses_.width=proj.width;statuses_.height=proj.height;
   int sw=uiValue<int>(0xB0CE30),sh=uiValue<int>(0xB0CE34);if(sw>0&&sw<statuses_.width)statuses_.width=sw;if(sh>0&&sh<statuses_.height)statuses_.height=sh;
-  std::vector<uint32_t> selectedObjects;
+  auto&selectedObjects=selectionScratch_;
   const bool selectionReady=sealedVisual_&&selectionSnapshot(selectedObjects);
-  if(!sealedVisual_)selectedObjects=vec(0xA8ECB8,4096);
+  if(!sealedVisual_)vecInto(0xA8ECB8,selectedObjects,4096);
   else if(!selectionReady){selectedObjects.clear();panelComplete_=false;}
   uint32_t selectedHash=2166136261u;for(uint32_t p:selectedObjects)selectedHash=(selectedHash^p)*16777619u;
   if(selectionReady)std::sort(selectedObjects.begin(),selectedObjects.end());
@@ -579,7 +584,7 @@ public:
   sceneSourceSerial_=sourceSerial;sceneSpecialOnly_=specialOnly_;sceneEnemies_=showEnemies;sceneSpecialEnabled_=showSpecial;sceneEnemyWidth_=enemyProj.width;sceneEnemyHeight_=enemyProj.height;sceneEnemyOwners_=enemyOwnerSignature_;enemies_.count=enemies_.omitted=specialEnemies_.count=specialEnemies_.omitted=0;
   state_.labels=state_.selected=state_.transports=state_.used=state_.capacity=state_.threatCount=state_.crateCount=0;
   if(unitPanelEnabled_)panel_.reset(state_.match,frame);else panel_={};
-  GameView<Read> view(read_);auto objects=vec(0xA8EC78);uint32_t allies=get<uint32_t>(house+0x5788);
+  GameView<Read> view(read_);auto&objects=technoScratch_;vecInto(0xA8EC78,objects);uint32_t allies=get<uint32_t>(house+0x5788);
   // A valid process handle and match flag do not prove that the YR 1.001
   // object ABI applies. Report a mismatch rather than silently showing zero
   // units if a populated array has no recognizable TechnoClass vtables.

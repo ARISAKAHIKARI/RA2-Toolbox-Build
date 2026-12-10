@@ -19,6 +19,8 @@
         <Stack Value="PagefaultTransition"/>
         <Stack Value="PagefaultCopyOnWrite"/>
         <Stack Value="PagefaultHard"/>
+        <Stack Value="PagefaultGuard"/>
+        <Stack Value="PagefaultAV"/>
         <Stack Value="HardFault"/>
       </Stacks>
     </SystemProvider>
@@ -60,6 +62,15 @@
       <Collectors><SystemCollectorId Value="RA2Kernel"><SystemProviderId Value="RA2Allocations"/></SystemCollectorId></Collectors>
     </Profile>
     <Profile Id="RA2CPU.Verbose.Memory" Name="RA2CPU" Description="RA2 Host and Runtime CPU and wait attribution" LoggingMode="Memory" DetailLevel="Verbose">
+      <Collectors><SystemCollectorId Value="RA2Kernel"><SystemProviderId Value="RA2CPU"/></SystemCollectorId></Collectors>
+    </Profile>
+    <Profile Id="RA2Faults.Verbose.File" Name="RA2Faults" Description="RA2 Host and Runtime fault attribution" LoggingMode="File" DetailLevel="Verbose">
+      <Collectors><SystemCollectorId Value="RA2Kernel"><SystemProviderId Value="RA2Faults"/></SystemCollectorId></Collectors>
+    </Profile>
+    <Profile Id="RA2Allocations.Verbose.File" Name="RA2Allocations" Description="RA2 Host and Runtime virtual memory allocation and mapping churn" LoggingMode="File" DetailLevel="Verbose">
+      <Collectors><SystemCollectorId Value="RA2Kernel"><SystemProviderId Value="RA2Allocations"/></SystemCollectorId></Collectors>
+    </Profile>
+    <Profile Id="RA2CPU.Verbose.File" Name="RA2CPU" Description="RA2 Host and Runtime CPU and wait attribution" LoggingMode="File" DetailLevel="Verbose">
       <Collectors><SystemCollectorId Value="RA2Kernel"><SystemProviderId Value="RA2CPU"/></SystemCollectorId></Collectors>
     </Profile>
   </Profiles>

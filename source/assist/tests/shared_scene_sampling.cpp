@@ -102,10 +102,21 @@ int main(){
  for(auto&t:threads)t.join();
  for(unsigned i=0;i<3;++i){assert(frames[i]&&frames[i]==frames[0]);assert(readers[i].liveReads==0);}
  assert(provider.statistics().attempts==1&&provider.statistics().captures==1&&provider.statistics().reused==2);
+ assert(provider.statistics().contextReads==1&&provider.statistics().contextReused==2);
+ radar::SceneBank effectBank;radar::SharedSceneProvider<Reader>effects(effectBank);Reader effectA(first),effectB(first);
+ auto effectBase=acquire(effects,effectA,radar::SceneConsumer::Main,100);
+ assert(effectBase&&!acquire(effects,effectB,radar::SceneConsumer::Watch,101,true,false));
+ assert(effects.statistics().attempts==1&&effects.statistics().sameTokenDeferred==1&&effects.statistics().contextReused==1);
  const auto&frame=*frames[0];assert(frame.sourceFrame==first&&frame.tick==100&&frame.frame==10&&frame.posesPrepared);
  assert(frame.terrain->wholeWorld&&frame.terrain->geo.projectionAdjusted&&frame.terrain->art[Edge].cell==Cell&&frame.terrain->art[Edge].sourceColor);
  assert(frame.markers.size()==1&&frame.markers[0].object==Body&&frame.markers[0].x==32*256&&frame.markers[0].y==33*256);
  // Live movement after capture cannot leak into any view or its camera anchor.
+ // Model a real destination Cell; current-world visibility deliberately
+ // rejects a Techno pointing into an absent or mismatched Cell.
+ constexpr uint32_t destinationCell=Cell+0x1000;
+ put(Cells+(41*512+40)*4,destinationCell);put(destinationCell+0x24,int16_t(40));put(destinationCell+0x26,int16_t(41));
+ put(destinationCell+0xEC,2);put(destinationCell+0x44,-1);put(destinationCell+0x48,-1);
+ put(destinationCell+0x12C,uint8_t(0x10));put(destinationCell+0x140,uint8_t(1));
  put(Body+0x9C,40*256);put(Body+0xA0,41*256);
  std::array<watch::Anchor,3>anchors{};anchors[0].located=true;anchors[0].target={Body,7};anchors[0].x=40*256;anchors[0].y=41*256;anchors[0].kind=2;
  assert(watchscene::sampledAnchors(frame,anchors)&&anchors[0].located&&anchors[0].x==frame.markers[0].x&&anchors[0].y==frame.markers[0].y);

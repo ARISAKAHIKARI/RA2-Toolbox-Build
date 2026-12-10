@@ -175,14 +175,14 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   return ok;
  }
  static bool prepareSuperweapons(external::presentation::SuperweaponSample&out,const assist::Snapshot&state,
-  const external::presentation::Options&options,TacticalReads&reads,uint32_t house){
+  const external::presentation::Options&options,TacticalReads&reads,uint32_t house,std::vector<swsidebar::Entry>&entries,std::vector<swsidebar::Entry>&staging){
   out={};
   if(!(options.features&external::presentation::Options::SuperweaponPanel))return true;
   const typename TacticalReads::Read read{&reads};
-  std::vector<swsidebar::Entry> entries;
+  entries.clear();
   int w=0,h=0,right=0;
   const bool ok=read.isolatedVisual([&]{
-   if(!swsidebar::sample(read,entries,w,h,right,options.transform)||entries.size()>out.entries.size())return false;
+   if(!swsidebar::sample(read,entries,w,h,right,options.transform,&staging)||entries.size()>out.entries.size())return false;
    return std::all_of(entries.begin(),entries.end(),[&](const auto&e){return e.house==house;});
   });
   if(!ok)return false;
@@ -230,11 +230,12 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   std::unique_ptr<external::TacticalSampler<typename TacticalReads::Read>> sampler;
   std::unique_ptr<external::presentation::Tactical> prepared;
   TacticalReads reads;
+  std::vector<swsidebar::Entry> superweaponScratch,superweaponStaging;
   Key sampledWorld;
   Options publishedOptions;
   std::unique_ptr<external::presentation::Tactical> lastPrepared;
   DisplayHealth health;
-  artwork::Writer artBank;artwork::Pending artPending;
+  artwork::Writer artBank;artwork::Pending artPending;bool repairPending=false;
 
   uint32_t idleAt=GetTickCount(),lastOwner=0,lastEpoch=0,gapSince=0;
   bool published=false;
@@ -247,7 +248,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    const auto elapsedMs=[&](Clock::time_point at){return uint32_t(elapsedUs(at)/1000);};
    const uint32_t owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire),now=GetTickCount();
    if(owner!=lastOwner||epoch!=lastEpoch){
-    writer.disconnect();artBank.close();artPending.reset();published=false;
+    writer.disconnect();artBank.close();artPending.reset();repairPending=false;published=false;
     sampler.reset();reads.clear();lastPrepared.reset();
     lastOwner=owner;lastEpoch=epoch;health={};gapSince=0;
    }
@@ -286,7 +287,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    if(!sampledWorld.sameWorld(boundary)){
     // Pending artwork holds native addresses from its original world.
     // Retire it before any new capture, even if that capture fails.
-    if constexpr(!TacticalOnly){artBank.close();artPending.reset();}
+    if constexpr(!TacticalOnly){artBank.close();artPending.reset();repairPending=false;}
     sampledWorld=boundary;sampler.reset();reads.clear();lastPrepared.reset();published=false;health={};health.match=boundary.match;gapSince=now;
    }
    if(TacticalOnly&&(profile&HostVisualBase)&&!(options.features&Options::ViewportReady)){blocked(DisplayStage::ViewportPending);wait=16;continue;}
@@ -318,7 +319,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
        cargoComplete=prepareCargo(prepared->cargo,state,options,reads,frame->key.house);
        if(!cargoComplete)health.missingGroups|=Tactical::Passengers;
        if(!prepareRally(rally,state,options,reads,frame->key.house))health.missingGroups|=Tactical::Rally;
-       if(!prepareSuperweapons(superweapons,state,options,reads,frame->key.house))health.missingGroups|=Tactical::Superweapons;
+       if(!prepareSuperweapons(superweapons,state,options,reads,frame->key.house,superweaponScratch,superweaponStaging))health.missingGroups|=Tactical::Superweapons;
        health.firstModelReadFailure=reads.firstFailure;health.modelMs=GetTickCount()-modelAt;
        reads.clear();modelComplete=true;return true;
       }
@@ -408,36 +409,43 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     // inventory audit is cooling down. It only admits observed roots.
     if(current()&&(profile&(Visual|Resources))&&artRevision&&writer.observes(sampledWorld))
      artPending.recoverObserved(now);
-    const bool pendingArt=artPending.pending();
+    const bool pendingArt=artPending.runnable(now);
     const bool auditDue=artRevision&&artBank.validationDue(now);
     if(current()&&(profile&(Visual|Resources))&&artRevision&&writer.observes(sampledWorld)&&
-      (pendingArt||(auditDue&&spareUs))){
-     // Keep a small sleep margin. Allow a minimal progress slice if Scene
-     // consumes the full interval, so first-load jobs cannot starve forever.
-     const uint64_t budgetUs=std::max(spareUs,pendingArt?uint64_t(1000):uint64_t(0));
+      (pendingArt||repairPending||auditDue)){
+     // Neither an endless initial-load queue nor a busy Scene can starve
+     // validation permanently. Publish dynamic Scene first; then use the
+     // spare budget with a bounded 1ms maintenance floor.
+     const uint64_t budgetUs=std::max(spareUs,uint64_t(1000));
      const auto artAt=Clock::now();
      health.artBudgetMs=uint32_t((budgetUs+999)/1000);
      const auto more=[&]{return elapsedUs(artAt)<budgetUs&&current()&&writer.observes(sampledWorld);};
-     artPending.workUntil(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);},more);
-     const auto verifyAt=Clock::now();
-     const uint32_t verifyTick=GetTickCount();
-     health.artLoadMs=uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(verifyAt-artAt).count());
-     if(!artBank.validateScheduled(readLocal,more,verifyTick)){
-      // Repair or withdraw an independently owned resource before
-      // falling back to whole-generation retirement for structural changes.
-      if(!artBank.repairLeaf(readLocal)){
-       artwork::Root retry{};uint32_t domain=0;
-       if(artBank.invalidateStandalone(retry))artPending.retryRoot(retry);
-       else if(published&&artBank.invalidateDomain(domain))artPending.restartDomain(sampledWorld,capture->artworkRoots(),domain);
-       else{
-        artBank.reportValidationRetirement();
-        artPending.reset();
-        if(!artBank.rotate())artBank.close();
-        if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
+     const bool deferredRepair=repairPending;
+     const uint64_t verifyUs=artwork::verificationSlice(budgetUs,pendingArt,deferredRepair);
+     const auto moreVerify=[&]{return more()&&elapsedUs(artAt)<verifyUs;};
+     if((auditDue||repairPending)&&moreVerify()){
+      repairPending=!artBank.validateScheduled(readLocal,moreVerify,GetTickCount());
+      // Never start a new atomic repair at the tail of a budget. An already
+      // deferred mismatch has first claim on the next full work slice.
+      if(repairPending&&more()&&(deferredRepair||elapsedUs(artAt)+500<budgetUs)){
+       repairPending=false;
+       if(!artBank.repairLeaf(readLocal)){
+        artwork::Root retry{};uint32_t domain=0;
+        if(artBank.invalidateStandalone(retry))artPending.retryRoot(retry);
+        else if(published&&artBank.invalidateDomain(domain))artPending.restartDomain(sampledWorld,capture->artworkRoots(),domain);
+        else{
+         artBank.reportValidationRetirement();artPending.reset();
+         if(!artBank.rotate())artBank.close();
+         if(published&&artBank.revision())artPending.collect(sampledWorld,capture->artworkRoots());
+        }
        }
       }
      }
-     health.artVerifyMs=elapsedMs(verifyAt);
+     const auto loadAt=Clock::now();
+     health.artVerifyMs=elapsedMs(artAt);
+     if(!repairPending&&artBank.revision()&&more()&&artPending.runnable(GetTickCount()))
+      artPending.workUntil(readLocal,artBank,[]{return GetTickCount();},[&](const artwork::Report&r){artBank.report(r);},more);
+     health.artLoadMs=elapsedMs(loadAt);
      artBank.progress(artPending);
      const uint64_t artUs=elapsedUs(artAt);
      const uint32_t artMs=uint32_t((artUs+999)/1000);

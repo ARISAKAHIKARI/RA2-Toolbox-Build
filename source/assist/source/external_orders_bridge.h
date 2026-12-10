@@ -62,7 +62,6 @@ static bool readObjectIdentity(uint32_t object,uint32_t&id){
  if(sampleReadDepth)return read(object+0x10,&id,sizeof id);
  return GuardedReadObjectIdentity(object,&id)!=0;
 }
-static executionproof::LocalPair localExecutionPair;
 static uint32_t worldByID(uint32_t id){
  const bool local=localExecutionPair.active()&&!sampleReadDepth&&!commandRosterReady();
  const uint32_t p=local?localExecutionPair.pointer(id):worldObjects.byId(id);

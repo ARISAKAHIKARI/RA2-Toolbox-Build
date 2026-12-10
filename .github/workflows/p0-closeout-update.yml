@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/p0-closeout-update.yml'
       - 'source/assist/**'
+      - 'source/external_reader/**'
+      - 'source/shared/**'
+      - 'source/tools/performance/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,8 +27,20 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p checks
-          for fixture in object_index receipt_events autoload_reservation_state; do
+          for fixture in object_index receipt_events autoload_reservation_state native_orders unload_followup_live; do
             g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "checks/$fixture"
+            "checks/$fixture" | tee "checks/$fixture.log"
+          done
+          python source/assist/tests/unload_followup_tick_runtime.py --out checks/unload-tick | tee checks/unload-tick.log
+          python source/assist/tests/unload_loaded_admission.py --current-only --out checks/unload-admission | tee checks/unload-admission.log
+          python source/assist/tests/shared_enter_capacity.py --out checks/seat | tee checks/seat.log
+          python source/assist/tests/local_attack_identity.py | tee checks/local-attack.log
+          python source/assist/tests/tactical_frame_sampling.py --out checks/tactical | tee checks/tactical.log
+          python source/assist/tests/world_frame_core_test.py | tee checks/world-core.log
+          python source/assist/tests/world_frame_reuse.py --out checks/world-reuse | tee checks/world-reuse.log
+          python source/assist/tests/display_capture_runtime_wiring.py | tee checks/display-wiring.log
+          for fixture in display_dependency_stack overlay_incremental overlay_present_rate superweapon_sidebar_model shared_scene_sampling; do
+            g++ -std=c++17 -O2 -UNDEBUG -pthread "source/assist/tests/$fixture.cpp" -o "checks/$fixture"
             "checks/$fixture" | tee "checks/$fixture.log"
           done
       - uses: actions/upload-artifact@v4
@@ -64,6 +79,25 @@ jobs:
           mkdir -p checks
           bash source/build-zig-x64.sh > checks/build.log 2>&1 || { tail -120 checks/build.log; exit 1; }
           python source/tools/verify_windows_outputs.py --root p0-build --host-arch x64 --webview2 | tee checks/pe.log
+      - name: Verify matched diagnostic symbols and WPR profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $sha=git rev-parse HEAD
+          python source/tools/performance/package_symbols.py --root p0-build --out performance-symbols --commit $sha
+          if ($LASTEXITCODE -ne 0) { throw 'Matched PE/PDB identity verification failed' }
+          $profile=Join-Path $PWD 'source/tools/performance/RA2Performance.wprp'
+          $wpr=Get-Command wpr.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($wpr) {
+            & $wpr.Source -profiles $profile
+            if ($LASTEXITCODE -ne 0) { throw 'WPR profile parsing failed' }
+          } else { Write-Warning 'WPR unavailable; live recording remains unverified.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: performance-symbols-${{ github.event.pull_request.head.sha || github.sha }}
+          path: performance-symbols/
+          if-no-files-found: error
+          retention-days: 14
       - name: Package only the matched application files with source identity
         shell: bash
         run: |

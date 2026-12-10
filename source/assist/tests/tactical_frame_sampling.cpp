@@ -15,6 +15,7 @@
 #include "repair_delivery.h"
 #include "unit_task_arbiter.h"
 #include "execution_proof.h"
+#include "local_pointer_membership.h"
 #include "../../shared/source/world_frame.h"
 #include "../../shared/source/world_frame_capture.h"
 #include "../../shared/source/world_frame_command_index.h"
@@ -126,7 +127,12 @@ static NativePassengerView nativePassengerView(const Vec&,bool=false){return {};
 #include "tactical_frame_read.h"
 static bool live(uint32_t p){return p>=0x10000&&get<int>(p+0x6C)>0&&get<bool>(p+0x74)&&!get<bool>(p+0x81)&&get<bool>(p+0x90);}
 static bool own(uint32_t p,uint32_t h){return live(p)&&get<uint32_t>(p+0x21C)==h;}
-static uint32_t worldByID(uint32_t id){uint32_t p=worldObjects.byId(id),actual=0;return p&&read(p+0x10,&actual,4)&&actual==id?p:0;}
+static executionproof::LocalPair localExecutionPair;
+static bool localRosterProves(uint32_t p){
+ static localmembership::Pointers members;
+ return members.capture(readLiveWorld,snap.frame)&&members.contains(p);
+}
+static uint32_t worldByID(uint32_t id){uint32_t p=localExecutionPair.active()&&!sampleReadDepth&&!commandRosterReady()?localExecutionPair.pointer(id):worldObjects.byId(id),actual=0;return p&&read(p+0x10,&actual,4)&&actual==id?p:0;}
 static uint32_t rawObjectID(uint32_t p){uint32_t id=0;return worldObjects.contains(p)&&read(p+0x10,&id,4)?id:0;}
 static int unitStanceMode(uint32_t p){return unitStanceOverrides.mode({p,rawObjectID(p)},lastHouse,match);}
 static bool nativeEnemy(uint32_t p,uint32_t h){
@@ -389,7 +395,7 @@ static void testDelayedAircraftPlan(){
  snap.session=0;set<int>(0xA8B238,snap.session);
  uint32_t type=makeType(),target=object(type,2,30,0x30000);
  cooperative::CapturedIdentities identities;
- identities.stamp={1,match,clockNow,snap.frame};identities.house=lastHouse;
+ identities.stamp={1,match,clockNow,snap.frame};identities.house=lastHouse;identities.mode=cooperative::AirDamage;
  identities.targets.push_back({30,target});
  for(uint32_t id=16;id>=10;--id){uint32_t p=object(type,0,id);identities.actors.push_back({id,p,0});}
  cooperativeCaptures.keep(std::move(identities));
@@ -434,7 +440,7 @@ static void testDelayedAircraftPlan(){
  sh->cooperativePlan=3;sh->cooperativeRequest.mode=sh->cooperativeMode=cooperative::Enter;sh->flags=AdvancedEnter;
  candidateReadyForCooperative=true;
  serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start+16000);
- check(sh->cooperativeAck==2&&cooperativeSubmitted==submitted,"capacity-dependent boarding used an aircraft-only candidate");
+ check(sh->cooperativeAck==3&&sh->cooperativeResult==-7&&cooperativeSubmitted==submitted,"capacity-dependent boarding must reject aircraft-only capture provenance");
  candidateReadyForCooperative=false;
  std::puts("PASS delayed aircraft admission uses frozen identity; UNKNOWN retains suffix, later 4ms pass accepts once");
 }

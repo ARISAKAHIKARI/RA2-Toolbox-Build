@@ -1,5 +1,6 @@
 // Compare complete imported wire pages against the frozen pre.1 implementation.
 #include "../../shared/source/world_frame.h"
+#include "../../shared/source/immutable_payload_copy.h"
 #include BASELINE_WORLD_FRAME_HEADER
 #include <cstdio>
 #include <cstdlib>
@@ -58,10 +59,58 @@ void allocation(){
   a.failAt=b.failAt=0;CHECK(old.import(oldKey(key()),{},oldInput.data(),3));CHECK(current.import(key(),{},input.data(),3));equal(old,current);CHECK(a.calls==b.calls&&a.live==b.live);
  }CHECK(a.live==0&&b.live==0);
 }
+void dynamicSharing(){
+ auto k=key();k.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::Base|worldframe::Resources;
+ auto fixed=std::make_shared<worldframe::Snapshot>();auto fp=pages(1,0);fp[0].address=0x10000;
+ CHECK(fixed->import(k,{},fp.data(),1));worldframe::SharedPageMask mask{};mask[0]=1;
+ auto first=std::make_shared<worldframe::Snapshot>();auto delta=pages(3,2);
+ CHECK(first->importDisplay(k,{},delta.data(),delta.size(),fixed,mask,4));
+ auto changed=delta;changed[1].bytes[0]^=1;++k.serial;++k.frame;
+ worldframe::Snapshot next;CHECK(next.importDisplay(k,{},changed.data(),3,fixed,mask,4,first));
+ CHECK(next.dynamicSharedCount()==2&&next.pages.size()==1&&next.pageCount()==4);
+ CHECK(next.find(delta[0].address)==first->find(delta[0].address));
+ CHECK(next.find(delta[1].address)!=first->find(delta[1].address));
+ CHECK(next.find(delta[1].address)->bytes[0]==changed[1].bytes[0]);
+ CHECK(next.find(fp[0].address)==fixed->find(fp[0].address));
+ // Missing pages and changed observation bitmaps must never borrow old bytes.
+ changed.erase(changed.begin()+2);changed[0].failed[0]^=1;++k.serial;
+ worldframe::Snapshot partial;CHECK(partial.importDisplay(k,{},changed.data(),2,fixed,mask,3,first));
+ CHECK(!partial.find(delta[2].address)&&partial.dynamicSharedCount()==0);
+ CHECK(partial.find(delta[0].address)->failed[0]==changed[0].failed[0]);
+ auto duplicate=delta;duplicate[1]=duplicate[0];
+ CHECK(!partial.importDisplay(k,{},duplicate.data(),3,fixed,mask,4,first));
+ duplicate[1]=fp[0];CHECK(!partial.importDisplay(k,{},duplicate.data(),3,fixed,mask,4,first));
+ auto chained=std::make_shared<worldframe::Snapshot>();
+ CHECK(chained->importDisplay(k,{},delta.data(),3,fixed,mask,4,first));
+ CHECK(!partial.importDisplay(k,{},delta.data(),3,fixed,mask,4,chained));
+ auto wrong=k;++wrong.match;CHECK(!partial.importDisplay(wrong,{},delta.data(),3,fixed,mask,4,first));
+ std::puts("PASS immutable dynamic page anchor: exact bytes/coverage, absent pages, duplicate rejection, world isolation and no chains");
+}
+void payloadBlocks(){
+ std::vector<unsigned char> source(4096*4+17,0x71),target(source.size(),0x42);
+ CHECK(worldframe::copyChangedPayload(target.data(),source.data(),source.size(),false)==source.size());
+ CHECK(target==source);
+ CHECK(worldframe::copyChangedPayload(target.data(),source.data(),source.size(),true)==0);
+ source[4096+31]=0x18;source.back()=0x20;
+ CHECK(worldframe::copyChangedPayload(target.data(),source.data(),source.size(),true)==4096+17);
+ CHECK(target==source);
+ std::fill(source.begin(),source.end(),0);
+ CHECK(worldframe::copyChangedPayload(target.data(),source.data(),source.size(),true)==source.size());
+ CHECK(target==source);
+ CHECK(worldframe::copyChangedPayload(nullptr,nullptr,0,false)==0);
+ auto record=pages(2,2);worldframe::Page slot;
+ CHECK(worldframe::copyChangedRecord(&slot,&record[0],sizeof slot,false)==sizeof slot);
+ CHECK(worldframe::copyChangedRecord(&slot,&record[0],sizeof slot,true)==0);
+ record[0].failed[0]^=1;CHECK(worldframe::copyChangedRecord(&slot,&record[0],sizeof slot,true)==sizeof slot);
+ CHECK(!std::memcmp(&slot,&record[0],sizeof slot));
+ CHECK(worldframe::copyChangedRecord(&slot,&record[1],sizeof slot,true)==sizeof slot);
+ CHECK(!std::memcmp(&slot,&record[1],sizeof slot));
+ std::puts("PASS tactical payload block copy: cold, unchanged, changed block, tail, shrink-to-zero and exact bytes");
+}
 void captureStillInitialized(){
  worldframe::Snapshot current;baseline_worldframe::Snapshot old;current.reset(key());old.reset(oldKey(key()));auto denied=[](uint32_t,void*,size_t){return false;};
  CHECK(!old.prefetch(denied,0x20010,16));CHECK(!current.prefetch(denied,0x20010,16));CHECK(old.seal()&&current.seal());equal(old,current);
  for(uint8_t byte:current.pages[0].bytes)CHECK(byte==0);
 }
 }
-int main(){fixture::contents();fixture::allocation();fixture::captureStillInitialized();std::printf("PASS import copy: %zu cases / %zu checks; complete bytes, full/valid/failed, immutable copy, malformed input, growth failure/recovery, initialized capture\n",fixture::cases,fixture::checks);}
+int main(){fixture::contents();fixture::allocation();fixture::dynamicSharing();fixture::payloadBlocks();fixture::captureStillInitialized();std::printf("PASS import copy: %zu cases / %zu checks; complete bytes, full/valid/failed, immutable copy, malformed input, growth failure/recovery, initialized capture\n",fixture::cases,fixture::checks);}

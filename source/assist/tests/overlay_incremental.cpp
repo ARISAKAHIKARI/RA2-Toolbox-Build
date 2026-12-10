@@ -12,6 +12,21 @@ struct BitmapBacking {
  }
 };
 int main(){
+ // Completed frames may trail a pixel-only revision, but never a change of
+ // native clipping/camera/visibility or layer identity.
+ {
+  overlaycomposition::Context ctx{1,2,3,4,20,20,0,0,5};
+  auto oldPixels=std::make_shared<const std::vector<uint32_t>>(16,0xff123456);
+  auto newPixels=std::make_shared<const std::vector<uint32_t>>(16,0xff654321);
+  overlaycomposition::Surface a{1,1,ctx,{2,2,4,4},true,255,oldPixels};
+  auto b=a;b.pixels=newPixels;
+  assert(overlaycomposition::retainedLayerCompatible(a,b,ctx));
+  b.rect.x=3;assert(!overlaycomposition::retainedLayerCompatible(a,b,ctx));b=a;
+  b.cutouts=std::make_shared<const std::vector<overlaycomposition::Rect>>(1,overlaycomposition::Rect{0,0,1,1});
+  assert(!overlaycomposition::retainedLayerCompatible(a,b,ctx));b=a;
+  ++ctx.cameraX;assert(!overlaycomposition::retainedLayerCompatible(a,b,ctx));
+ }
+
  Context c{1,101,22,3,80,60,100,200};
  auto ground=std::make_shared<const std::vector<uint32_t>>(100*80,0xff123456);
  auto hud=std::make_shared<const std::vector<uint32_t>>(20*12,0x80800040);

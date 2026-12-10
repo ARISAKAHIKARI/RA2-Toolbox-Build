@@ -38,9 +38,9 @@ public:
  bool lostContent()const{return fullCopy_;}
  bool needsCopy()const{return fullCopy_||!pendingCopy_.empty();}
  size_t copiedPixels()const{return copied_;}
- template<class Backing>bool compose(const overlaycomposition::Context&context,std::vector<overlaycomposition::Surface>layers,Backing&dib){
+ template<class Backing>bool compose(const overlaycomposition::Context&context,const std::vector<overlaycomposition::Surface>&layers,Backing&dib){
   const bool resized=dib.w!=context.width||dib.h!=context.height||!dib.dc;
-  if(!composition_.update(context,std::move(layers))||!dib.resize(context.width,context.height)){lost();return false;}
+  if(!composition_.update(context,layers)||!dib.resize(context.width,context.height)){lost();return false;}
   context_=context;
   if(resized)lost();
   // Diff against the last copy into the DIB. Several composed revisions may

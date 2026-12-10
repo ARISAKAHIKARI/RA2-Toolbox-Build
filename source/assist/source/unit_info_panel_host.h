@@ -357,6 +357,19 @@ public:
  void dolphinMode(int mode,void(*changed)(int)){const bool dirty=mode!=dolphinMode_||changed!=dolphinChanged_;dolphinMode_=mode;dolphinChanged_=changed;if(dirty)invalidate();}
  void aswMode(int mode,void(*changed)(int)){const bool dirty=mode!=aswMode_||changed!=aswChanged_;aswMode_=mode;aswChanged_=changed;if(dirty)invalidate();}
  void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,int(unitmodes::Hidden),int(unitmodes::Combined));if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
+ bool needsCameoResources(DWORD now,uint32_t match)const{
+  if(!match||model_.match!=match||!lastGoodAt_||DWORD(now-lastGoodAt_)>=550||folded_||model_.selected<=0||model_.groupCount<=0)return false;
+  const auto&assets=hostcameo::manager();
+  if(model_.selected==1){
+   if(assets.needsResources(model_.single.type))return true;
+   const int first=std::max(0,page_)*panelmetrics::CargoPerPage;
+   for(int i=first;i<std::min(model_.passengerCount,first+panelmetrics::CargoPerPage);++i)if(assets.needsResources(model_.passenger[i].type))return true;
+  }else{
+   const int first=std::max(0,page_)*9;
+   for(int i=first;i<std::min(model_.groupCount,first+9);++i)if(assets.needsResources(model_.groups[i].type))return true;
+  }
+  return false;
+ }
  void refreshCameos(const external::unitpanel::Model&model,
         std::shared_ptr<const external::ProcessConnection> connection,
         uint32_t scenario,uint32_t cells,DWORD now,void(*renewResources)()){

@@ -325,53 +325,69 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
  if(evidenceReady)*evidenceReady=true;
  return int(std::min<int64_t>(1024,int64_t(reserved)+pending));
 }
-// Cross-frame lookup can only supply identities. A small local boarding
-// cohort proves current membership and incoming seats explicitly.
+// Fresh candidate discovery remains a separate policy. An ALREADY admitted
+// boarding intent does not depend on a candidate serial or arbitrary cohort size.
 static bool candidateEntryCohortReady(){
- return eventdelivery::isSingleplayer(snap.session)&&candidateRosterReady()&&
-  worldFrameCandidateRoster.count>0&&worldFrameCandidateRoster.count<=entrycohort::MaxMembers;
+ return eventdelivery::isSingleplayer(snap.session)&&candidateRosterReady();
 }
 static bool candidateEntryCapacity(uint32_t target,uint32_t actor,uint32_t ignore,uint32_t house,
  external::EntryCapacity&capacity,int&slots,int&reserved){
- if(!candidateEntryCohortReady())return false;
- const auto&roster=worldFrameCandidateRoster;
+ if(!eventdelivery::isSingleplayer(snap.session))return false;
  const uint64_t started=preciseclock::micros();
  unsigned reads=0;bool complete=true;
  auto withinBudget=[&](){return preciseclock::micros()-started<=750;};
  auto read=[&](uint32_t at,void*out,size_t n){
   if(!complete)return false;
-  if(++reads>768||(reads%16==0&&!withinBudget())){complete=false;return false;}
+  if(++reads>32768||(reads%16==0&&!withinBudget())){complete=false;return false;}
   return complete=readLiveWorld(at,out,n);
  };
- entrycohort::Members members{};
- if(!entrycohort::verify(read,[&](uint32_t at,void*out,size_t n){return worldFrameCandidate.read(at,out,n);},
-  [&](uint32_t id){return roster.objects->byId(id);},roster.items,roster.count,members))return false;
+ // A single checked native pointer vector, no full-UID rebuild, no borrowed
+ // candidate authority. Refuse an incomplete/over-budget proof rather than
+ // treat unseen incoming passengers as free seats.
+ static entrycohort::LiveMembers members;
+ if(!members.capture(read,snap.frame)||!members.contains(actor)||!members.contains(target))return false;
  external::GameView<decltype(read)> current(read);
+ if(current.get<uint32_t>(actor+0x10)!=ignore)return false;
  capacity=current.capacity(target);slots=current.entrySlots(actor,capacity);reserved=0;
  const uint32_t targetID=current.get<uint32_t>(target+0x10);
- auto represented=[&](uint32_t pointer){
-  return pointer&&(current.get<uint32_t>(pointer+0x11C)==target||
-                  current.entryDestination(pointer)==target||
-                  (capacity.singleVehicle&&current.radioLinked(target,pointer)));
- };
+ if(!targetID||!capacity.maximum||!slots||!complete)return false;
+ struct Represented {uint32_t id,pointer;};
+ static Represented representedActors[entrycohort::LiveMembers::Capacity];
+ int representedCount=0;
  for(uint32_t pointer:members){
+  if(!complete)return false;
   if(!pointer||pointer==actor)continue;
   const int k=current.kind(pointer);
-  if((k!=1&&k!=2)||current.get<uint32_t>(pointer+0x21C)!=house||
-     current.entryDestination(pointer)!=target)continue;
-  if(capacity.singleVehicle&&current.radioLinked(target,pointer))continue;
-  const int seats=current.entrySlots(pointer,capacity);
-  if(!seats)return false;
-  reserved+=seats;
+  if(k!=1&&k!=2)continue;
+  // The physical cargo chain was already counted in capacity.used. Its
+  // pending ticket must not be counted again, even if the passenger is limbo.
+  const bool aboard=current.get<uint32_t>(pointer+0x11C)==target;
+  if(!aboard&&current.get<uint32_t>(pointer+0x21C)!=house)continue;
+  const bool linked=capacity.singleVehicle&&current.radioLinked(target,pointer);
+  const bool incoming=!aboard&&current.entryDestination(pointer)==target&&current.live(pointer);
+  if(!aboard&&!linked&&!incoming)continue;
+  const uint32_t id=current.get<uint32_t>(pointer+0x10);
+  if(!id||!complete)return false;
+  representedActors[representedCount++]={id,pointer};
+  if(incoming&&!linked){
+   const int seats=current.entrySlots(pointer,capacity);if(!seats)return false;
+   reserved=int(std::min<int64_t>(1024,int64_t(reserved)+seats));
+  }
  }
+ std::sort(representedActors,representedActors+representedCount,[](const auto&a,const auto&b){return a.id<b.id;});
+ const auto resolve=[&](uint32_t id){
+  auto*end=representedActors+representedCount;
+  const auto*at=std::lower_bound(representedActors,end,id,[](const auto&a,uint32_t uid){return a.id<uid;});
+  return at!=end&&at->id==id?at->pointer:0u;
+ };
  const int pending=loading::pendingTargetSlots<cooperative::MaxSources>(targetID,target,ignore,
   entryReservationIndex.range(entryReservations,entryReservationCount,targetID),entryReservations,
   loadLedger.targetRows(targetID),loadLedger.records,
-  [](uint32_t id){return manualVersions.get(id);},[&](uint32_t id){return roster.objects->byId(id);},
-  represented,withinBudget);
+  [](uint32_t id){return manualVersions.get(id);},resolve,
+  [](uint32_t pointer){return pointer!=0;},withinBudget);
  if(pending<0)return false;
  reserved=int(std::min<int64_t>(1024,int64_t(reserved)+pending));
- return complete&&withinBudget()&&targetID&&current.get<int>(0xA8ED84,-1)==snap.frame;
+ return complete&&withinBudget()&&members.current(read,snap.frame)&&complete&&withinBudget();
 }
 // One final seat proof shared by AutoLoad, cooperative Enter and both
 // strict/candidate execution lanes. No candidate proof performs discovery.
@@ -417,6 +433,13 @@ static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t ho
  const executionproof::Ticket*proof=nullptr,bool candidateEntry=false){
  const bool enter=mode==cooperative::Enter;
  if(!nativeReady()||get<bool>(0xA8BC60+25)||!(sh->flags&(enter?AdvancedEnter:AircraftSpread)))return -1;
+ executionproof::LocalPair pair{};
+ if(candidateEntry&&!commandRosterReady()){
+  if(!proof||!eventdelivery::isSingleplayer(snap.session)||sampleReadDepth)return -2;
+  if(!localRosterProves(proof->actor.pointer)||!localRosterProves(proof->destination.pointer))return -2;
+  pair={{proof->actor.id,proof->actor.pointer},proof->destination};
+ }
+ executionproof::LocalPairScope localScope(localExecutionPair,pair);
  uint32_t p=worldByID(o.id),t=worldByID(o.target);
  if(proof){
   const auto&target=enter?proof->destination:proof->target;
@@ -572,13 +595,12 @@ static void serviceCooperativePlan(uint32_t house,int frame,DWORD now,bool candi
  // Retire superseded plans without waiting for object evidence. Only live
  // admission of the remaining actors needs the candidate and its budget.
  if(cooperativeAt<sh->cooperativeCount&&candidateOnly){
-  if(!eventdelivery::isSingleplayer(snap.session)||sampleReadDepth||!candidateRosterReady()||
-     (cooperativeCandidateAt&&preciseNow-cooperativeCandidateAt<CooperativeCandidateIntervalUs)||
-     (enter&&!candidateEntryCohortReady()))return;
+  if(!eventdelivery::isSingleplayer(snap.session)||sampleReadDepth||(!enter&&!candidateRosterReady())||
+     (cooperativeCandidateAt&&preciseNow-cooperativeCandidateAt<CooperativeCandidateIntervalUs))return;
   cooperativeCandidateAt=preciseNow;
  }
  const auto*identities=enter&&!candidateOnly?nullptr:cooperativeCaptures.find({sh->cooperativeSerial,sh->cooperativeMatch,sh->cooperativeTick,sh->cooperativeFrame});
- if(cooperativeAt<sh->cooperativeCount&&(!enter||candidateOnly)&&!identities)expire();
+ if(cooperativeAt<sh->cooperativeCount&&(!enter||candidateOnly)&&(!identities||identities->mode!=sh->cooperativeMode))expire();
  int budget=candidateOnly?(enter?1:4):cooperative::MaxSources;
  while(cooperativeAt<sh->cooperativeCount&&budget>0&&planningRoom(1)>0&&outgoingRoom()>0){
   if(!fresh()){expire();break;}

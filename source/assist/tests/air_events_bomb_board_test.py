@@ -83,6 +83,11 @@ static uint32_t unit(unsigned id,int k,int x,int y){uint32_t p=0x10000+id*0x1000
 static void bombBegin(){begin();bombboard::reset();directair::reset();directair::planning={};beforeSubmit=nullptr;kinds.clear();actors.clear();selected.clear();events.clear();commands.clear();illegal.clear();entryReservationIndex.invalidate();entryReservationCount=0;loadLedger.clear();queueRoom=256;SampleReadScope::available=true;runtimeDirectActions=false;sh->bombBoardEnabled=1;}
 static void bombStep(){++snap.frame;put(0xA8ED84,snap.frame);clockValue+=30;sh->heartbeat=clockValue;bombboard::tick(lastHouse,snap.frame);}
 int main(){
+ airBegin();uint32_t checkedId=0;const auto checkedActor=actors[0];
+ check(directair::aircraftStateReason(checkedActor,checkedId)==airevents::InputFailure::None);
+ put<uint32_t>(checkedActor+0x11C,0x500000);check(directair::aircraftStateReason(checkedActor,checkedId)==airevents::InputFailure::ActorTransported);
+ put<uint32_t>(checkedActor+0x11C,0);put<uint8_t>(checkedActor+0x81,1);check(directair::aircraftStateReason(checkedActor,checkedId)==airevents::InputFailure::ActorOffMap);
+ put<uint8_t>(checkedActor+0x81,0);put<uint32_t>(checkedActor,0);check(directair::aircraftStateReason(checkedActor,checkedId)==airevents::InputFailure::ActorType);
  // If vanilla does not enter PlanningMode, the first held-key click captures
  // the independent editor. The
  // explicit commit is held until the two append events materialize in the graph.
@@ -158,8 +163,9 @@ int main(){
  check(events.size()==1&&posted==0&&!directAirPending());
  // Null, unmapped and freed selections must be rejected without raw pointer dereferences.
  airBegin();selected[0]=0;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
- check(sh->airEventReport.status==airevents::Invalid&&sh->airEventReport.rejected==uint32_t(airevents::InputFailure::Actor));
+ check(sh->airEventReport.status==airevents::Invalid&&sh->airEventReport.rejected==uint32_t(airevents::InputFailure::ActorIdentity));
  airBegin();selected[0]=0xFFFFFFF0u;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
+ check(sh->airEventReport.rejected==uint32_t(airevents::InputFailure::ActorIdentity));
  airBegin();check(airMessage(WM_LBUTTONDOWN));check(airMessage(WM_LBUTTONUP));
  held['Z']=false;check(airMessage(WM_KEYUP,'Z'));failAt=actors[0];airStep();
  check(!directAirPending()&&events.empty());

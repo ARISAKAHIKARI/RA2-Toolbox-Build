@@ -1516,7 +1516,10 @@ static void observedArtworkRecovery(){
  const auto read=[&](uint32_t p,void*out,size_t n){if(p!=ready.address&&!loaded)return false;std::memset(out,0,n);return true;};
  const auto run=[&]{pending.workUntil(read,bank,[&]{return now;},[](const Report&){},[]{return true;});};
  pending.collect(key,{ready,active,stale});
- run();now=600;run();now=1600;run();
+ run();CHECK(pending.pending()==2&&!pending.runnable(now));
+ const unsigned coolingCaptures=bank.captures;for(unsigned i=0;i<128;++i)run();CHECK(bank.captures==coolingCaptures);
+ now=599;CHECK(!pending.runnable(now));now=600;CHECK(pending.runnable(now));run();
+ CHECK(pending.pending()==2&&!pending.runnable(now));now=1600;run();
  CHECK(pending.pending()==0&&pending.failedByKind()[Raw]==2&&pending.readyByKind()[Raw]==1);
  pending.collect(key,{ready,active});loaded=true;
  now=6599;pending.recoverObserved(now);CHECK(pending.pending()==0);
@@ -1524,6 +1527,13 @@ static void observedArtworkRecovery(){
  const unsigned before=bank.captures;run();
  CHECK(bank.captures==before+1&&pending.pending()==0&&pending.failedByKind()[Raw]==1&&pending.readyByKind()[Raw]==2);
  ++key.match;pending.collect(key,{ready});CHECK(pending.failedByKind()[Raw]==0&&pending.pending()==1);
+ CHECK(verificationSlice(1000,true,false)==333&&verificationSlice(1000,true,true)==1000&&verificationSlice(1000,false,false)==1000);
+ // Atomic resource load can exceed the slice; instrument its root without
+ // classifying the completed immutable resource as a read failure.
+ Pending slow;slow.collect(key,{ready});unsigned slowJobs=0;
+ slow.workUntil([&](uint32_t p,void*out,size_t n){now+=10;return read(p,out,n);},bank,[&]{return now;},
+  [&](const Report&r){if(r.result==Result::SlowJob){CHECK(sameRoot(r.root,ready)&&r.failedBytes==10);++slowJobs;}},[]{return true;});
+ CHECK(slowJobs==1&&slow.pending()==0&&slow.readyByKind()[Raw]==1&&slow.failedByKind()[Raw]==0);
  std::puts("PASS artwork recovery: empty queue, cooldown, active root only, world retirement");
 }
 int main(){

@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <future>
+#include "../../shared/source/latest_worker.h"
 #include <chrono>
 #include <string>
 #include <vector>
@@ -100,6 +101,7 @@
 static swsidebar::Panel superweaponPanel;static swsidebar::Options superweaponOptions;
 #include "../../external_reader/source/cooperative_reader.h"
 #include "../../external_reader/source/shared_reader.h"
+#include "../../external_reader/source/shared_scene.h"
 #include "../../external_reader/source/monitor_world_source.h"
 #include "../../external_reader/source/process_discovery.h"
 #include "../../external_reader/source/tactical_sampler.h"
@@ -141,6 +143,7 @@ static WORD idleAircraftKey=MAKEWORD('P',HOTKEYF_CONTROL|HOTKEYF_ALT);
 static void hideAircraftButton();static void destroyAircraftButton();
 static void clearPassengerDisplay();
 static void hideSidebarOverlay();
+static bool visiblePanelCameoDemand(DWORD now);
 static void paint();
 static void serviceAirPath();static void resetAirPath();static void airPathResult(int,int,uint32_t,uint32_t);
 static void serviceConstruction();static void hideConstruction();static void resetConstruction();static void destroyConstruction();static void constructionResult(int,int,uint32_t,uint32_t);
@@ -489,22 +492,60 @@ static void logLoadedGameModules(){
   line+=std::wstring(entry.szModule)+L"@"+hex32(DWORD(uintptr_t(entry.modBaseAddr)))+L";";
  }while(Module32NextW(snapshot,&entry));CloseHandle(snapshot);autolog::write(line);
 }
+// Formatting/UTF-8 conversion/rotating file I/O belong to a single Host
+// background writer. The collector retains bounded pending evidence while
+// that writer is busy; the UI never builds a multi-megabyte log string.
+struct DependencyLogRequest {DWORD tick;std::wstring file;bool diagnostic;std::vector<std::wstring> producer;};
+struct DependencyLogResult {};
+static std::atomic<bool> dependencyWriterBusy{false};
+static asyncwork::Latest<DependencyLogRequest,DependencyLogResult> dependencyWriter([](const DependencyLogRequest&r){
+ struct Release {~Release(){dependencyWriterBusy.store(false,std::memory_order_release);}} release;
+ static std::wstring chunk;static std::string bytes;chunk.clear();
+ constexpr size_t ChunkChars=128*1024;chunk.reserve(ChunkChars);bytes.reserve(ChunkChars*2);
+ size_t records=0;uint64_t writtenBytes=0;bool written=true;
+ const auto prefix=L"tick="+std::to_wstring(r.tick)+L" ";
+ auto flush=[&]{
+  if(chunk.empty())return;
+  const int n=WideCharToMultiByte(CP_UTF8,0,chunk.data(),int(chunk.size()),nullptr,0,nullptr,nullptr);
+  if(n<=0){written=false;chunk.clear();return;}
+  bytes.resize(size_t(n));
+  const bool ok=WideCharToMultiByte(CP_UTF8,0,chunk.data(),int(chunk.size()),bytes.data(),n,nullptr,nullptr)==n&&
+   autolog::append(r.file,bytes,64ll*1024*1024);
+  written=written&&ok;if(ok)writtenBytes+=size_t(n);chunk.clear();
+ };
+ auto line=[&](const std::wstring&value){
+  if(chunk.size()+prefix.size()+value.size()+2>ChunkChars)flush();
+  chunk+=prefix;chunk+=value;chunk+=L"\r\n";++records;
+ };
+ external::displayaudit::collector().drain(line);
+ for(const auto&entry:r.producer)line(entry);
+ flush();
+ if(records)autolog::write(L"display-dependency-file records="+std::to_wstring(records)+
+  L" bytes="+std::to_wstring(writtenBytes)+L" written="+std::to_wstring(written)+
+  L" diagnostic="+std::to_wstring(r.diagnostic)+L" worker=async");
+ return std::make_shared<const DependencyLogResult>();
+});
 static void logHostCameoHealth(DWORD now);
 static void logSamplingHealth(DWORD now){
  logHostCameoHealth(now);
  static DWORD producerLogAt=0;
  if(pid&&(!producerLogAt||DWORD(now-producerLogAt)>=5000)){
   producerLogAt=now;
-  // Thousands of distinct misses must not cause thousands of file opens on
-  // the Host control tick. Batch full evidence in a separate larger log.
-  std::wstring dependencyLines;size_t dependencyCount=0;
-  const auto dependencyLog=[&](const std::wstring&line){dependencyLines+=L"tick="+std::to_wstring(now)+L" "+line+L"\r\n";++dependencyCount;};
-  external::displayaudit::collector().drain(dependencyLog);
+  const bool canDrain=!dependencyWriterBusy.load(std::memory_order_acquire);
+  std::vector<std::wstring> producerLines;
+  const auto dependencyLog=[&](std::wstring line){producerLines.push_back(std::move(line));};
   static worldframe::artwork::Reader artAudit;
   worldframe::ViewportFrame auditViewport;
   if(externalReader.displayViewport(incoming.match,auditViewport)){
-   artAudit.drainReports(auditViewport.world,[&](const worldframe::artwork::Report&r,uint32_t revision){
+   if(canDrain)artAudit.drainReports(auditViewport.world,[&](const worldframe::artwork::Report&r,uint32_t revision){
     const auto k=unsigned(r.root.kind);
+    if(r.result==worldframe::artwork::Result::SlowJob){
+     dependencyLog(L"artwork-producer-slow-job pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+
+      L" revision="+std::to_wstring(revision)+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
+      L" root="+hex32(r.root.address)+L" detail="+hex32(r.root.second)+L" durationMs="+std::to_wstring(r.failedBytes)+
+      L" attempt="+std::to_wstring(r.attempts));
+     return;
+    }
     if(r.result==worldframe::artwork::Result::ValidationRetired){
      dependencyLog(L"artwork-rotation-trigger pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+
       L" reason=leaf-repair-rejected-or-structural-change kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
@@ -526,14 +567,24 @@ static void logSamplingHealth(DWORD now){
    }
    autolog::write(report);
   }else if(!pid)artAudit.close();
-  if(!dependencyLines.empty()){
-   const int bytes=WideCharToMultiByte(CP_UTF8,0,dependencyLines.data(),int(dependencyLines.size()),nullptr,0,nullptr,nullptr);
-   bool written=false;if(bytes>0){
-    std::string data(size_t(bytes),'\0');
-    if(WideCharToMultiByte(CP_UTF8,0,dependencyLines.data(),int(dependencyLines.size()),data.data(),bytes,nullptr,nullptr))
-     written=autolog::append(path(L"logs\\DisplayDependencies.log"),data,64ll*1024*1024);
-   }
-   autolog::write(L"display-dependency-file records="+std::to_wstring(dependencyCount)+L" bytes="+std::to_wstring(bytes)+L" written="+std::to_wstring(written)+L" diagnostic="+std::to_wstring(external::displayaudit::diagnosticEnabled()));
+  if(canDrain){
+   dependencyWriterBusy.store(true,std::memory_order_release);
+   try{dependencyWriter.submit({now,path(L"logs\\DisplayDependencies.log"),external::displayaudit::diagnosticEnabled(),std::move(producerLines)});}
+   catch(...){dependencyWriterBusy.store(false,std::memory_order_release);autolog::write(L"display-dependency-file worker-submit-failed");}
+  }
+  const auto uploads=overlaycompositor::host().uploadStatistics();
+  if(uploads.requestedHz)autolog::write(L"overlay-upload requestedHz="+std::to_wstring(uploads.requestedHz)+L" effectiveHz="+std::to_wstring(uploads.effectiveHz)+
+   L" monitorHz="+std::to_wstring(uploads.monitorHz)+L" completed="+std::to_wstring(uploads.count)+L" composes="+std::to_wstring(uploads.composes)+
+   L" copiedPixels="+std::to_wstring(uploads.copiedPixels)+L" deferredBeforeCompose="+std::to_wstring(uploads.deferredBeforeCompose)+
+   L" contextDiscards="+std::to_wstring(uploads.contextDiscards)+L" lateCompletePresented="+std::to_wstring(uploads.lateCompletePresented)+
+   L" failures="+std::to_wstring(uploads.failures)+L" scope=context-lifetime;HWND-not-vblank");
+  external::radar::SharedSceneProvider<external::ProcessReader>::Statistics sceneStats;
+  if(external::radar::sharedSceneProvider<external::ProcessReader>().tryStatistics(sceneStats)){
+   autolog::write(L"shared-scene-work attempts="+std::to_wstring(sceneStats.attempts)+L" captures="+std::to_wstring(sceneStats.captures)+
+    L" reused="+std::to_wstring(sceneStats.reused)+L" deferred="+std::to_wstring(sceneStats.deferred)+
+    L" failed="+std::to_wstring(sceneStats.failed)+L" contextReads="+std::to_wstring(sceneStats.contextReads)+
+    L" contextReused="+std::to_wstring(sceneStats.contextReused)+L" sameTokenDeferred="+std::to_wstring(sceneStats.sameTokenDeferred)+
+    L" upgrades="+std::to_wstring(sceneStats.upgrades)+L" scope=host-lifetime");
   }
   for(bool tactical:{false,true}){worldframe::DisplayHealth h;if(!externalReader.displayProducerHealth(tactical,h))continue;
    autolog::write(L"display-producer lane="+std::wstring(tactical?L"tactical":L"scene")+L" pid="+std::to_wstring(pid)+
@@ -559,7 +610,11 @@ static void logSamplingHealth(DWORD now){
      L" baseReused="+std::to_wstring(imported.baseReused)+L" deltaReused="+std::to_wstring(imported.deltaReused)+
      L" baseGrowths="+std::to_wstring(imported.baseGrowths)+L" deltaGrowths="+std::to_wstring(imported.deltaGrowths)+
      L" baseGrowthBytes="+std::to_wstring(imported.baseGrowthBytes)+L" deltaGrowthBytes="+std::to_wstring(imported.deltaGrowthBytes)+
-     L" deltaBytes="+std::to_wstring(imported.deltaBytes)+L" sharedPages="+std::to_wstring(imported.sharedPages)+L" dynamicPages="+std::to_wstring(imported.dynamicPages));
+     L" deltaBytes="+std::to_wstring(imported.deltaBytes)+L" sharedPages="+std::to_wstring(imported.sharedPages)+L" dynamicPages="+std::to_wstring(imported.dynamicPages)+
+     L" reuseHits="+std::to_wstring(imported.reuseHits)+L" preflightRejects="+std::to_wstring(imported.preflightRejects)+
+     L" discardedImportBytes="+std::to_wstring(imported.discardedImportBytes)+L" dynamicSharedPages="+std::to_wstring(imported.dynamicSharedPages)+L" dynamicSavedBytes="+std::to_wstring(imported.dynamicSavedBytes)+
+     L" tacticalPayloadBytes="+std::to_wstring(imported.tacticalPayloadBytes)+L" tacticalWriteBytes="+std::to_wstring(imported.tacticalWriteBytes)+
+     L" tacticalReuseHits="+std::to_wstring(imported.tacticalReuseHits));
   }
  }
  // Host only: no game-memory I/O, no file write on the native callback,
@@ -781,9 +836,11 @@ static void logSamplingHealth(DWORD now){
 }
 // Low-frequency Host-side evidence, independent of the game callback.
  // Resolve PSAPI dynamically so no new import-library dependency is required.
+ static void logDiscoveryFaultWindows();
  static void logResourcePressure(const wchar_t*stage,bool force=false){
   static DWORD loggedAt=0;const DWORD now=GetTickCount();
   if(!force&&loggedAt&&DWORD(now-loggedAt)<10000)return;loggedAt=now;
+  logDiscoveryFaultWindows();
   MEMORYSTATUSEX mem{};mem.dwLength=sizeof(mem);const bool memoryOK=GlobalMemoryStatusEx(&mem)!=FALSE;
   using MemoryInfo=BOOL(WINAPI*)(HANDLE,PPROCESS_MEMORY_COUNTERS,DWORD);
   using PerformanceInfo=BOOL(WINAPI*)(PPERFORMANCE_INFORMATION,DWORD);
@@ -791,6 +848,10 @@ static void logSamplingHealth(DWORD now){
   static const auto performanceInfo=reinterpret_cast<PerformanceInfo>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"K32GetPerformanceInfo"));
   PROCESS_MEMORY_COUNTERS_EX host{};host.cb=sizeof(host);
   const bool hostOK=memoryInfo&&memoryInfo(GetCurrentProcess(),reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&host),sizeof(host));
+  static DWORD priorFaults=0,priorFaultAt=0;static bool priorFaultValid=false;
+  const DWORD faultWindow=hostOK&&priorFaultValid?DWORD(now-priorFaultAt):0;
+  const DWORD faultDelta=faultWindow?DWORD(host.PageFaultCount-priorFaults):0;
+  if(hostOK){priorFaults=host.PageFaultCount;priorFaultAt=now;priorFaultValid=true;}else priorFaultValid=false;
   PERFORMANCE_INFORMATION system{};system.cb=sizeof(system);
   const bool systemOK=performanceInfo&&performanceInfo(&system,sizeof(system));
   const uint64_t commitFree=systemOK&&system.CommitLimit>system.CommitTotal?uint64_t(system.CommitLimit-system.CommitTotal)*system.PageSize:0;
@@ -812,7 +873,7 @@ static void logSamplingHealth(DWORD now){
    L" commitLimitMiB="+mb(uint64_t(system.CommitLimit)*system.PageSize)+
    L" hostMemoryValid="+std::to_wstring(hostOK)+L" hostPrivateMiB="+mb(host.PrivateUsage)+
    L" hostWorkingSetMiB="+mb(host.WorkingSetSize)+L" hostPeakWorkingSetMiB="+mb(host.PeakWorkingSetSize)+
-   L" hostPageFaults="+std::to_wstring(host.PageFaultCount)+
+   L" hostPid="+std::to_wstring(GetCurrentProcessId())+L" hostPageFaults="+std::to_wstring(host.PageFaultCount)+L" hostFaultWindowMs="+std::to_wstring(faultWindow)+L" hostFaultDelta="+std::to_wstring(faultDelta)+
    L" handleCountValid="+std::to_wstring(handlesOK)+L" handles="+std::to_wstring(handles)+
    L" gdi="+std::to_wstring(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS))+
    L" user="+std::to_wstring(GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS))+
@@ -1930,27 +1991,58 @@ static bool attach(const external::discovery::Scan&scan,DWORD scanMs,uint64_t ex
 // or read candidate EXEs in the UI/control tick when no game is connected.
 // Policy changes and explicit reconnects retire outstanding results. A worker
 // publishes only immutable discovery metadata; attachment remains UI-owned.
-struct AutoDiscoveryResult {external::discovery::Scan scan;DWORD elapsed=0,finished=0;uint64_t policy=0,generation=0,creation=0;};
-static std::future<AutoDiscoveryResult> automaticDiscovery;
-static uint64_t automaticDiscoveryGeneration=0;
+struct AutoDiscoveryRequest {uint64_t serial=0,policy=0,generation=0;};
+struct AutoDiscoveryResult {external::discovery::Scan scan;DWORD elapsed=0,finished=0,faults=0;uint64_t serial=0,policy=0,generation=0,creation=0;bool faultValid=false,failed=false;};
+static bool discoveryFaultCount(DWORD&value){
+ using Query=BOOL(WINAPI*)(HANDLE,PPROCESS_MEMORY_COUNTERS,DWORD);
+ static const auto query=reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"K32GetProcessMemoryInfo"));
+ PROCESS_MEMORY_COUNTERS counts{};counts.cb=sizeof counts;
+ if(!query||!query(GetCurrentProcess(),&counts,sizeof counts))return false;
+ value=counts.PageFaultCount;return true;
+}
+static asyncwork::Latest<AutoDiscoveryRequest,AutoDiscoveryResult> automaticDiscovery([](const AutoDiscoveryRequest&request){
+ auto result=std::make_shared<AutoDiscoveryResult>();result->serial=request.serial;result->policy=request.policy;result->generation=request.generation;
+ const DWORD started=GetTickCount();DWORD before=0,after=0;const bool valid=discoveryFaultCount(before);
+ try{
+  result->scan=external::discovery::scan();
+  if(result->scan.best.pid){HANDLE p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,result->scan.best.pid);
+   if(p){FILETIME created{},exited{},kernel{},user{};if(GetProcessTimes(p,&created,&exited,&kernel,&user))result->creation=(uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime;CloseHandle(p);}}
+ }catch(...){result->failed=true;}
+ result->faultValid=valid&&discoveryFaultCount(after);if(result->faultValid)result->faults=DWORD(after-before);
+ result->finished=GetTickCount();result->elapsed=result->finished-started;
+ return std::shared_ptr<const AutoDiscoveryResult>(result);
+});
+static uint64_t automaticDiscoveryGeneration=0,automaticDiscoverySerial=0,automaticDiscoveryActive=0;
+static DWORD automaticDiscoveryStarted=0;
+static uint64_t discoveryWindows=0,discoveryWindowFaults=0,discoveryWindowMs=0;
+static void logDiscoveryFaultWindows(){
+ static uint64_t windows=0,faults=0,ms=0;
+ if(discoveryWindows==windows)return;
+ autolog::write(L"discovery-fault-windows scans="+std::to_wstring(discoveryWindows-windows)+L" processFaultDelta="+std::to_wstring(discoveryWindowFaults-faults)+L" elapsedMs="+std::to_wstring(discoveryWindowMs-ms)+L" scope=whole-process-overlapping-scan-not-causal");
+ windows=discoveryWindows;faults=discoveryWindowFaults;ms=discoveryWindowMs;
+}
 static void pollAutomaticDiscovery(DWORD now){
- if(automaticDiscovery.valid()){
-  if(automaticDiscovery.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
-  try{auto result=automaticDiscovery.get();
-   if(!pid&&!game&&result.policy==external::targetselection::revision()&&result.generation==automaticDiscoveryGeneration&&DWORD(now-result.finished)<5000){
-    attach(result.scan,result.elapsed,result.creation);return;
+ if(automaticDiscoveryActive){
+  auto result=automaticDiscovery.get();
+  if(!result||result->serial!=automaticDiscoveryActive){
+   if(DWORD(now-automaticDiscoveryStarted)<15000)return;
+   automaticDiscovery.invalidate();automaticDiscoveryActive=0;
+   diag(L"automatic discovery worker completion timeout");
+  }else{
+   automaticDiscoveryActive=0;
+   if(result->faultValid){++discoveryWindows;discoveryWindowFaults+=result->faults;discoveryWindowMs+=result->elapsed;}
+   if(result->failed)diag(L"automatic discovery worker failed");
+   else if(!pid&&!game&&result->policy==external::targetselection::revision()&&result->generation==automaticDiscoveryGeneration&&DWORD(now-result->finished)<5000){
+    attach(result->scan,result->elapsed,result->creation);return;
    }
-  }catch(...){diag(L"automatic discovery worker failed");}
+  }
  }
  if(DWORD(now-lastFind)<2000)return;
- lastFind=now;const auto generation=automaticDiscoveryGeneration;const auto policy=external::targetselection::revision();
- try{automaticDiscovery=std::async(std::launch::async,[generation,policy]{
-  AutoDiscoveryResult result;result.generation=generation;result.policy=policy;const DWORD started=GetTickCount();
-  result.scan=external::discovery::scan();
-  if(result.scan.best.pid){HANDLE p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,result.scan.best.pid);
-   if(p){FILETIME created{},exited{},kernel{},user{};if(GetProcessTimes(p,&created,&exited,&kernel,&user))result.creation=(uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime;CloseHandle(p);}}
-  result.finished=GetTickCount();result.elapsed=result.finished-started;return result;
- });}catch(...){diag(L"automatic discovery worker could not start");}
+ lastFind=now;automaticDiscoveryStarted=now;
+ if(!++automaticDiscoverySerial)++automaticDiscoverySerial;
+ automaticDiscoveryActive=automaticDiscoverySerial;
+ try{automaticDiscovery.submit({automaticDiscoveryActive,external::targetselection::revision(),automaticDiscoveryGeneration});}
+ catch(...){automaticDiscoveryActive=0;diag(L"automatic discovery worker could not submit");}
 }
 static EnemyRasterKey enemyRasterKey(const external::enemies::Marker&m){return {m.type,m.owner,m.quantity};}
 static uint32_t statusOptions(){return (extra.parasiteMarker?external::status::Parasite:0)|(extra.crateBuffMarkers?external::status::CrateBuffs:0);}
@@ -2043,6 +2135,36 @@ static void mergeExternal(){
 }
 #include "../../external_reader/source/attack_trace.h"
 #include "../../shared/source/pipeline_timing.h"
+// Capture only a bounded sample of actual logical dependency failures, on
+// the reader's own thread. This does not request missing game bytes and is
+// independent of the separate supplement-read diagnostic.
+static bool hostDependencyStack(external::displayaudit::StackTrace&trace)noexcept{
+ // Process-wide ceiling even if many sessions/consumers are created.
+ static std::atomic<uint64_t> gate{0};
+ const uint64_t second=GetTickCount64()/1000;
+ auto old=gate.load(std::memory_order_relaxed);
+ for(;;){
+  if((old>>16)==second&&(old&65535u)>=64)return false;
+  const uint64_t next=(second<<16)|((old>>16)==second?(old&65535u)+1:1);
+  if(gate.compare_exchange_weak(old,next,std::memory_order_relaxed))break;
+ }
+ void* frames[16]{};
+ trace.hostPid=GetCurrentProcessId();trace.thread=GetCurrentThreadId();
+ trace.imageBase=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+ trace.depth=CaptureStackBackTrace(1,16,frames,nullptr);
+ for(unsigned i=0;i<trace.depth;++i)trace.pcs[i]=reinterpret_cast<uintptr_t>(frames[i]);
+ return trace.depth!=0;
+}
+static pipelineperf::ResourceSample hostResourceProbe()noexcept{
+ pipelineperf::ResourceSample sample;sample.thread=GetCurrentThreadId();
+ DWORD faults=0;sample.faultValid=discoveryFaultCount(faults);sample.faults=faults;
+ FILETIME created{},exited{},kernel{},user{};
+ if(GetThreadTimes(GetCurrentThread(),&created,&exited,&kernel,&user)){
+  auto ticks=[](const FILETIME&t){return (uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+  sample.cpuValid=true;sample.cpu100ns=ticks(kernel)+ticks(user);
+ }
+ return sample;
+}
 static external::attacktrace::Recorder attackRecorder;
 namespace childdisplay {static void configure(external::presentation::Options&options);}
 static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nullptr){
@@ -2060,6 +2182,9 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
   if(watch||radar||(enabled&&(renderUpgradeEnabled||external::presentation::settings().get().profile.revealUnits!=0)))sceneDemand|=worldframe::Visual|worldframe::HostVisualPassengers;
   if(watch)sceneDemand|=worldframe::HostVisualCombat;
   if(enabled&&extra.formationEnabled&&formationDisplayRequested())sceneDemand|=worldframe::Resources|worldframe::Visual;
+  // A retained visible panel must renew artwork demand even if the next
+  // tactical import or viewport gate temporarily prevents paint from running.
+  if(enabled&&unitPanelEnabled&&visiblePanelCameoDemand(now))sceneDemand|=worldframe::Resources;
   if(sceneDemand)externalReader.subscribeDisplay(sceneDemand);
  }
  if(!displayActive&&game&&IsIconic(game)&&shared&&commandMatch()&&commandFresh(now)){
@@ -2649,6 +2774,7 @@ static bool update(const worldframe::ViewportFrame*viewport=nullptr){
 }
 #include "sidebar_overlay.h"
 #include "unit_info_panel_host.h"
+static bool visiblePanelCameoDemand(DWORD now){return unitpanelhost::panel.needsCameoResources(now,commandMatch());}
 static void retireHostCameos(){hostcameo::manager().retire();}
 static void logHostCameoHealth(DWORD now){
  static DWORD last=0;
@@ -2664,6 +2790,7 @@ static void logHostCameoHealth(DWORD now){
   L" resets="+std::to_wstring(d.resets)+L" scopePending="+std::to_wstring(d.scopePending)+
   L" palettePending="+std::to_wstring(d.palettePending)+L" imagePending="+std::to_wstring(d.imagePending)+
   L" lastPendingType="+std::to_wstring(d.lastPendingType)+L" lastPendingBind="+std::to_wstring(d.lastPendingBind)+
+  L" lastDisplayRead="+std::to_wstring(d.lastDisplayRead)+L" activeTicket="+std::to_wstring(d.activeTicket)+L" activeAgeMs="+std::to_wstring(d.activeAge)+
   L" lastPendingStage="+std::to_wstring(uint32_t(d.lastAttempt.stage))+L" lastTypeID="+wide(d.lastAttempt.id.c_str())+
   L" nativeCameo="+wide(d.lastAttempt.nativeName.c_str())+L" resolvedCameo="+wide(d.lastAttempt.resolvedName.c_str())+L" scope=host-cameo-cumulative");
 }
@@ -3583,6 +3710,8 @@ static void tick(){
 #if defined(RA2_UNIFIED) && defined(RA2_CONSOLE_WEBVIEW2)
  if(consoleClosePrepared)return;
 #endif
+ pipelineperf::setResourceProbe(diagEnabled?hostResourceProbe:nullptr);
+ external::displayaudit::setStackProbe(diagEnabled?hostDependencyStack:nullptr);
  enum Stage {Total,Entry,Settings,Target,ReadOnly,Sampling,RuntimeSync,Commands,RuntimeCadence,AfterCommands,Display,Panels};
  static pipelineperf::Window timings(L"host-control",{L"total",L"entry",L"settings",L"target",L"read-only",L"world-sample",
   L"runtime-sync",L"command-services",L"runtime-cadence",L"after-commands",L"display-gates",L"panels"});
@@ -4302,7 +4431,7 @@ if(id==991){wchar_t query[128]{};GetWindowTextW(featureSearch,query,128);std::ws
  setStatus(L"正在退出；恢复最多等待 2 秒，超时跳过。");
  SetWindowTextW(GetAncestor(w,GA_ROOT),L"红警工具箱 · 正在退出（恢复最多等待 2 秒）…");
  SetTimer(w,BridgeCloseTimer,100,nullptr);return 0;
- case WM_DESTROY:unitpanelhost::panel.destroy();hostcameo::manager().shutdown();shutdownPlatformHookProbe();shutdownGameProcessSelectionUI();formationoverlay::worker.shutdown();renderupgrade::shutdown();worldrender::worker.shutdown();sidebaroverlay::worker.shutdown();formationhost::shutdown();specialoverlayhost::shutdown();watchhost::shutdown();watchwindows::destroy();minimap::destroy();destroyAircraftButton();destroyConstruction();KillTimer(w,AutoSaveTimer);KillTimer(w,BridgeCloseTimer);
+ case WM_DESTROY:dependencyWriter.shutdown();automaticDiscovery.shutdown();unitpanelhost::panel.destroy();hostcameo::manager().shutdown();shutdownPlatformHookProbe();shutdownGameProcessSelectionUI();formationoverlay::worker.shutdown();renderupgrade::shutdown();worldrender::worker.shutdown();sidebaroverlay::worker.shutdown();formationhost::shutdown();specialoverlayhost::shutdown();watchhost::shutdown();watchwindows::destroy();minimap::destroy();destroyAircraftButton();destroyConstruction();KillTimer(w,AutoSaveTimer);KillTimer(w,BridgeCloseTimer);
 #if defined(RA2_UNIFIED) && defined(RA2_CONSOLE_WEBVIEW2)
  if(!consoleClosePrepared)
 #endif

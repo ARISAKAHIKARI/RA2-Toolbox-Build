@@ -233,6 +233,7 @@ static void consumePlanning(int channel);
 struct CrateCache {int cellX,cellY,coords[3],preview;};
 static CrateCache crateCache[MaxCrates];static int crateCount;static DWORD crateTick;static bool cratesOn;
 static loading::Ledger<> loadLedger;
+static executionproof::LocalPair localExecutionPair;
 static int sceneFrame=-2147483647,sceneWidth,sceneHeight;static uint32_t sceneFlags,sceneTactical;
 static DWORD sceneTick;static int cameraX,cameraY;static double sceneZoom;static uint32_t sceneResultSerial;
 #include "world_frame_runtime.h"
@@ -1150,7 +1151,15 @@ static bool nativeMission(uint32_t house,uint32_t id,int mission,uint32_t target
  // An explicitly captured limited aircraft click must leave failed/unused
  // actors alone. Replace old autonomous ownership only AFTER the new event
  // physically queues; early cancelNative would change every candidate.
- const bool takeover=cooperativeTakeover&&owner==taskarbiter::Owner::Cooperative&&authority==OrderAuthority::Local&&house==lastHouse&&mission==1&&!appendWaypoint;
+ const bool explicitTakeover=cooperativeTakeover&&owner==taskarbiter::Owner::Cooperative&&authority==OrderAuthority::Local&&house==lastHouse&&mission==1&&!appendWaypoint;
+ const bool boardingOwned=loadLedger.ownsTask(id,object,[](uint32_t uid){return manualVersions.get(uid);});
+ if(boardingOwned&&!taskarbiter::boardingAllows(owner,explicitTakeover)){
+  snap.lastSubmitError=403;++snap.commandRejected;return false;
+ }
+ const int previousLease=boardingOwned&&owner==taskarbiter::Owner::AutoLoad?actorLeaseArbiter.find(id):-1;
+ const bool boardingTakeover=boardingOwned&&owner==taskarbiter::Owner::AutoLoad&&previousLease>=0&&
+  taskarbiter::boardingMayReplaceOrder(actorLeaseArbiter.leases[previousLease].owner);
+ const bool takeover=explicitTakeover||boardingTakeover;
  if(!actorFrameArbiter.canIssue(id,manualVersions.get(id))){snap.lastSubmitError=401;++snap.commandRejected;return false;}
  if(!actorLeaseArbiter.canIssue(match,frame,id,object,manualVersions.get(id),owner)&&!(takeover&&actorLeaseArbiter.find(id)>=0)){
   snap.lastSubmitError=402;++snap.commandRejected;return false;
@@ -2919,22 +2928,27 @@ static void tick(){
   ownGroundTick(house,frame,now,false);
   command(house,now,localCandidate?commandsampling::Sample::LocalCandidate:commandsampling::Sample::Missing);
   if(!playerContextChanged)reservedSidebarTick(house,now);
-  if(localCandidate){
-   if(queuedUnload.count||unloadCount){
-    int budget=recurringBudget(EventLane::Unload);
-    FEATURE_MEASURE(UnloadAdmission, smartUnloadAdmissionTick(house,frame,budget,true));FEATURE_MEASURE(Unload, smartUnloadTick(house,frame,budget,true));
-   }
-   // Existing boarding reservations have their own bounded live admission.
-   // Do not require a fresh candidate publication merely to retry a valid
-   // identity cohort; candidateLoadAdmission still proves current seats,
-   // membership and the native frame before emitting Enter.
-   static uint32_t loadRetryMatch=0,loadRetryAt=0;
-   static int loadRetryFrame=-1;
-   if(loadLedger.count&&(candidateInputFrame||loadRetryMatch!=match||
+  // Existing local tasks use their frozen identities, not a newly published
+  // candidate roster. Discovery/new rally routes still require an exact
+  // index. A missing native field is UNKNOWN and leaves the job intact.
+  static uint32_t unloadObservationMatch=0,unloadObservationAt=0;static int unloadObservationFrame=-1;
+  if(localDeferred&&unloadCount&&(unloadObservationMatch!=match||
+      (unloadObservationFrame!=frame&&DWORD(now-unloadObservationAt)>=16))){
+   unloadObservationMatch=match;unloadObservationFrame=frame;unloadObservationAt=now;
+   int budget=recurringBudget(EventLane::Unload);
+   FEATURE_MEASURE(Unload,smartUnloadTick(house,frame,budget,true));
+   snap.unloadPending=queuedUnload.count;for(int n=0;n<unloadCount;++n)if(unloadPassengers[n].mode!=1)++snap.unloadPending;
+  }
+  if(localDeferred&&queuedUnload.count){
+   int budget=recurringBudget(EventLane::Unload);
+   FEATURE_MEASURE(UnloadAdmission, smartUnloadAdmissionTick(house,frame,budget,true));
+  }
+  static uint32_t loadRetryMatch=0,loadRetryAt=0;
+  static int loadRetryFrame=-1;
+  if(localDeferred&&loadLedger.count&&(candidateInputFrame||loadRetryMatch!=match||
       (loadRetryFrame!=frame&&DWORD(now-loadRetryAt)>=16))){
-    loadRetryMatch=match;loadRetryFrame=frame;loadRetryAt=now;
-    FEATURE_MEASURE(AutoLoad, autoLoadTick(house,frame,true,inputSerial,uint32_t(sh->featureConfigSeq)));
-   }
+   loadRetryMatch=match;loadRetryFrame=frame;loadRetryAt=now;
+   FEATURE_MEASURE(AutoLoad,autoLoadTick(house,frame,true,inputSerial,uint32_t(sh->featureConfigSeq)));
   }
   if(sh->planRequest!=sh->planAck){
    if(localCandidate&&snap.nativeHookStatus!=1)nativeHooksTick(modeFlags());

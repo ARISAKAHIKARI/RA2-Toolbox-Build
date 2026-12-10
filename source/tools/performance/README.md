@@ -24,3 +24,12 @@
 - https://learn.microsoft.com/en-us/windows-hardware/test/wpt/recording-for-basic-system-diagnosis
 
 当前为独立诊断入口，不是已接入 Host UI 的开关；需要真实 Windows 录制验证。
+
+
+## 5888d16 后续：两种缺页证据分离、可匹配符号
+
+- 普通严格发布模式仍然禁止 Host 补采。开启独立的 Debug.Diagnostics 日志后，真实逻辑依赖失败额外输出 `display-dependency-stack`：consumer、site、game PID/match/frame/serial、Host PID/TID、Host image base、PC 序列。每个 session 限量采样、整个进程每秒最多 64 次；`stackOverflow` 是限额/失败，不是缺页次数。该栈是逻辑缺页路径，**不是 ETW 内核缺页栈**。无需开启补采诊断。
+- `resource-pressure` 的 `hostPageFaults` 与 `hostFaultDelta` 是 Windows 进程计数（软/硬缺页合计）；pipeline 的重叠区间增量不能相加或归因到该线程。实际 OS 缺页使用本工具 Faults 模式的 ETL，按 PID/TID、故障类型和 Stack 聚合；观察 DemandZero、Transition、CopyOnWrite、Hard、Guard/AV 的差异，不以累计计数猜测磁盘换页。
+- CI 的独立 `performance-symbols` 产物包含 Host、Runtime、Broker 三个 PDB、`symbol-identity.json`、本采集工具。打包时逐个比较 PE RSDS 和 PDB Info stream 的 GUID/age，同时记录原始 PE/PDB SHA-256。只加载与该次 Update 完全匹配的 PDB；WPA 中将符号路径指向解压目录和微软公共符号服务器。普通 Update 不混入大体积 PDB。
+- `shared-scene-work`、`overlay-upload` 记录场景上下文复用、同源需求延迟、完成合成/复制、丢弃上下文及实际 HWND 提交上限。它们是累计计数，不是屏幕显示 FPS。对照同一对局、相同视图配置和时间窗测量每秒增量。
+- `artwork-producer-slow-job` 标识至少 8ms 的单个原子素材作业，保留 kind/root/duration。它不代表素材坏了。原子大素材及代际投递个别超预算仍要根据这些证据与实际 ETL 评估。

@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <set>
 #include "../source/autoload.h"
+#include "../source/unit_task_arbiter.h"
 using namespace assist;
 constexpr uint32_t Passenger=0x20010000, Carrier=0x20020000, Other=0x20030000, House=0x20040000;
 static std::unordered_map<uint32_t,uint8_t> bytes;
@@ -141,6 +142,27 @@ int main(){
  test(sample(r).incoming==Carrier,"executing Enter ignores stale queued movement destination");
  test(loading::retryInspectCount(1024,false)==64&&loading::retryInspectCount(1024,true)==4&&loading::retryInspectCount(3,false)==3,"bounded retry traversal");
  r=make();bad=Passenger+0x9C;v=sample(r);test(v.state==loading::ReservationState::Unknown&&!v.restricted,"missing bytes are not a confirmed restriction");
+ {loading::Ledger<5> jobs;auto a=make(),b=make();
+  a.id=10;a.vehicleID=40;a.manualToken=7;a.vehicleManual=9;a.pickup=true;
+  b=a;b.id=11;b.object=Other;
+  unsigned rev10=7,rev11=7,rev40=9;
+  auto revision=[&](uint32_t id){return id==10?rev10:id==11?rev11:rev40;};
+  test(jobs.add(a)&&jobs.add(b),"pickup task reservations acquired");
+  taskarbiter::LeaseArbiter<4> events;events.record(1,1,10,a.object,7,taskarbiter::Owner::AutoLoad,5);
+  events.release(1,10,5);
+  test(jobs.ownsTask(10,a.object,revision)&&jobs.ownsTask(40,a.vehicle,revision),"receipt completion cannot release the task or its pickup carrier");
+  test(!taskarbiter::boardingAllows(taskarbiter::Owner::Combat)&&!taskarbiter::boardingAllows(taskarbiter::Owner::Ore)&&
+    taskarbiter::boardingMayReplaceOrder(taskarbiter::Owner::Combat)&&taskarbiter::boardingAllows(taskarbiter::Owner::Dodge),"boarding wins ordinary autonomous conflicts, not urgent hazard release");
+  rev10=8;test(!jobs.ownsTask(10,a.object,revision)&&jobs.ownsTask(40,a.vehicle,revision),"passenger manual takeover leaves another pickup member");
+  jobs.erase(0);test(jobs.ownsTask(40,a.vehicle,revision),"swap-erase retains shared carrier ownership");
+  rev40=10;test(!jobs.ownsTask(40,a.vehicle,revision)&&!jobs.ownsTask(11,b.object,revision),"carrier manual takeover invalidates cohort");
+  b.pickup=false;b.manualToken=7;jobs.clear();jobs.add(b);
+  test(jobs.ownsTask(11,b.object,revision)&&!jobs.ownsTask(40,b.vehicle,revision),"ordinary boarding does not own a driving carrier");
+  jobs.clear();test(!jobs.ownsTask(11,b.object,revision),"business terminal retirement releases ownership");
+ }
+ r=make();present.erase(Passenger);
+ test(loading::inspectReservation(r,House,100,readBytes,[](uint32_t p){return present.count(p)!=0;},allowed,false).state==loading::ReservationState::Unknown,
+  "incomplete local membership is UNKNOWN, not a reservation cancellation");
  {loading::Ledger<5> indexed;
   auto a=make(),b=make(),c=make();a.id=10;b.id=11;c.id=12;
   a.vehicleID=c.vehicleID=22;b.vehicleID=33;

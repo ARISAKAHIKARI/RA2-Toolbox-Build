@@ -26,10 +26,15 @@ extracted = a.out / 'smart_unload_tick.inc'
 state = a.out / 'unload_passenger.inc'
 extracted.write_text(extract('static void smartUnloadTick(') + '\n')
 state.write_text(extract('struct UnloadPassenger ') + ';\n')
+retry = a.out / 'unload_retry_local.inc'
+text = (source.parent / 'unload_compute_bridge.h').read_text()
+retry.write_text(extract('static bool retryUnloadFollowupLocal(') + '\n')
+
 exe = a.out / 'fixture'
 cmd = ['g++', '-std=c++17', '-O1', '-Wall', '-Wextra', '-UNDEBUG',
        '-DUNLOAD_TICK_HEADER="' + str(extracted.resolve()) + '"',
        '-DUNLOAD_STATE_HEADER="' + str(state.resolve()) + '"',
+       '-DUNLOAD_RETRY_HEADER="' + str(retry.resolve()) + '"',
        str(here / 'unload_followup_tick_runtime.cpp'), '-o', str(exe)]
 for command in (cmd, [str(exe)]):
     run = subprocess.run(command, capture_output=True, text=True, timeout=120)

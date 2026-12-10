@@ -225,7 +225,7 @@ struct ReservationView {
  Observation transport{};int vehicleX=0,vehicleY=0;bool restricted=false;
 };
 template<class Reader,class Present,class Allowed>
-ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,Reader read,Present present,Allowed allowed){
+ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,Reader read,Present present,Allowed allowed,bool absenceAuthoritative=true){
  ReservationView view{};
  if(r.object<0x10000||r.vehicle<0x10000||r.id==0||r.vehicleID==0||frame<r.frame||
     uint64_t(r.object)+0x5A8>=0x80000000ull||uint64_t(r.vehicle)+0x220>=0x80000000ull)return view;
@@ -236,7 +236,7 @@ ReservationView inspectReservation(const Reservation&r,uint32_t house,int frame,
  if(carrier==r.vehicle){view.state=ReservationState::Boarded;return view;}
  if(carrier){view.state=ReservationState::Invalid;return view;}
  // World identity index was published atomically before this game-thread tick.
- if(!present(r.object)||!present(r.vehicle)){view.state=ReservationState::Invalid;return view;}
+ if(!present(r.object)||!present(r.vehicle)){if(absenceAuthoritative)view.state=ReservationState::Invalid;return view;}
  // Two bounded contiguous ReadProcessMemory calls replace ~20 individual
  // native field reads per active reservation. This is not a second world
  // capture and cannot introduce a different timestamp or computation mode.
@@ -641,6 +641,23 @@ template<int N=MaxInfantry> struct Ledger {
  }
  void clear(){count=0;targetIndexReady=actorIndexReady=false;++revision;}
  bool contains(uint32_t id)const{const auto rows=actorRows(id);return rows.first!=rows.last;}
+ // The business reservation (not an EventClass receipt or its 45-frame
+ // lease) owns its passenger until boarding, replacement or cancellation.
+ // A pickup also owns the carrier while any member of that cohort is live.
+ // Non-pickup seats never take over an independently driven transport.
+ template<class Version> bool ownsTask(uint32_t id,uint32_t object,Version version)const{
+  if(!id||!object||!count)return false;
+  for(const auto&row:actorRows(id)){
+   const auto&r=records[row.row];
+   if(r.object==object&&version(id)==r.manualToken&&
+      (!r.pickup||version(r.vehicleID)==r.vehicleManual))return true;
+  }
+  for(const auto&row:targetRows(id)){
+   const auto&r=records[row.row];
+   if(r.pickup&&r.vehicle==object&&version(id)==r.vehicleManual&&version(r.id)==r.manualToken)return true;
+  }
+  return false;
+ }
  bool add(const Reservation&r){
   if(count>=N||contains(r.id))return false;
   records[count]=r;

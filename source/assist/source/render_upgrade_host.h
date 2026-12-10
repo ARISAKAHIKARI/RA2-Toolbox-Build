@@ -380,7 +380,9 @@ static void update(POINT origin,const RECT&client,const external::display::State
  Request request{generation,effectiveRenderInterpolation(),effectiveRenderDetail(),effectiveRenderPrecision(),pid,match,GetTickCount(),right-left,bottom-top,
   uint32_t(extra.renderReveal||assist::shroudpolicy::fullPreview(extra.mapStrategy)),
   effectiveRenderPalette(),effectiveScale,view,context};
- request.displayRate=informationFPS();request.profile=selected.profile;request.gpu=selected.profile.gpu;request.decodeBudgetMs=std::clamp(500./informationFPS(),1.,6.);
+ const auto uploadRate=overlaycompositor::host().uploadStatistics();
+ const int renderRate=uploadRate.effectiveHz>0?std::min(informationFPS(),uploadRate.effectiveHz):informationFPS();
+ request.displayRate=renderRate;request.profile=selected.profile;request.gpu=selected.profile.gpu;request.decodeBudgetMs=std::clamp(500./renderRate,1.,6.);
  request.supplementalOnly=!renderUpgradeEnabled;
  if(request.supplementalOnly){
   request.materialRefresh=false;request.detail=0;request.colorPrecision=0;request.paletteRange=0;request.pixelScaleMode=1;
@@ -434,7 +436,7 @@ static void update(POINT origin,const RECT&client,const external::display::State
  if(displaying&&presentedFrame&&presentedFrame->completedAtMs!=handedOffFrameMs){handedOffFrameMs=presentedFrame->completedAtMs;completionToHandoffMs=std::max(0.,presentationNow()-handedOffFrameMs);}
  auto sharedRequest=std::make_shared<const Request>(liveRequest);
  samplingWorker.submitShared(sharedRequest,renderpresentation::ObservationFallbackRate);
- worker.submitShared(std::move(sharedRequest),informationFPS());
+ worker.submitShared(std::move(sharedRequest),renderRate);
 
  const uint32_t now=GetTickCount();
  // Scene publication, current cursor feedback and worker submission run at
