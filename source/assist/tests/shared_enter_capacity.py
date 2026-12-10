@@ -27,7 +27,9 @@ def main():
  signatures=("static bool cooperativePendingActor(","static void cooperativePendingSlotsBatch(",
              "static bool buildEntryPlanningIndex(","static const NativeEntryPlanningIndex* sharedEntryPlanningIndex(",
              "static int entryReserved(",
-             "static bool candidateEntryCohortReady(","static bool candidateEntryCapacity(")
+             "static bool candidateEntryCohortReady(","static bool candidateEntryCapacity(",
+             "static bool entryCapacityCurrent(","static bool candidateLoadAdmission(","static bool loadingSeatCurrent(",
+             "static void sharedPendingEntrySlotsBatch(")
  selected="\n".join(function(production,s) for s in signatures)
  before=(HERE/"shared_enter_capacity.cpp").read_text(encoding="utf-8")
  assert before.count("/* INSERT_EXTRACTED */")==1

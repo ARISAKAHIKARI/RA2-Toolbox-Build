@@ -4,6 +4,7 @@
 #include "../source/external_planner.h"
 #include "../source/compute_policy.h"
 #include "../source/unit_task_arbiter.h"
+#include "../source/execution_proof.h"
 #include <cassert>
 #include <memory>
 #include <unordered_set>
@@ -28,7 +29,8 @@ static void QueryPerformanceFrequency(LARGE_INTEGER* frequency){frequency->value
 static uint32_t micros(LARGE_INTEGER from,LARGE_INTEGER to,LARGE_INTEGER){return uint32_t(to.value-from.value);}
 static DWORD sampleClock(decltype(sh)){return planningWorld.tick;}
 template<class T>static T get(uint32_t){return T(indexedFrame);}
-static bool commandRosterReady(){return true;}
+static bool strictReady=true,runtimeDirectActions=false;
+static bool commandRosterReady(){return strictReady;}
 static int planningRoom(int){return slots;}
 static int outgoingRoom(){return slots;}
 static int admitPlannerOrder(const planner::Order&order,uint32_t,uint32_t sourceMatch,uint32_t tick,bool=false){
@@ -37,12 +39,14 @@ static int admitPlannerOrder(const planner::Order&order,uint32_t,uint32_t source
  if(!slots||!actorFrameArbiter.record(order.unit,order.token,taskarbiter::Owner::Combat))return 0;
  --slots;accepted.push_back(order);return 1;
 }
-// The fixture exercises strict input freshness, not candidate execution.
-// Model only the other lane's dependencies, retaining its disabled gate.
+// Model both strict freshness and bounded local retry. The real identity
+// scope is independently extracted and exercised by local_attack_identity.py.
 static bool candidateRosterReady(){return false;}
 namespace eventdelivery {static bool isSingleplayer(int){return true;}}
-static bool individualAttackCandidate(const planner::Order&){return false;}
-static int proveIndividualAttack(const planner::Order&){return 0;}
+static bool individualAttackCandidate(const planner::Order&o){return o.mission==1&&o.unit&&o.target;}
+static int admitIndividualAttack(const planner::Order&o,uint32_t house,uint32_t m,uint32_t t){
+ return runtimeDirectActions?admitPlannerOrder(o,house,m,t,true):0;
+}
 static int orderIndex(uint32_t){return -1;}
 static struct {bool global=false;} nativeOrders[1];
 // No per-unit overrides in this freshness-only fixture.
@@ -53,6 +57,7 @@ static void runtimePlannerTraceOrder(uint32_t,const planner::Order&,int){}
 #include "../source/runtime_planner_bridge.h"
 
 static void setup(){
+ strictReady=true;runtimeDirectActions=false;sh->computeApplied=compute::All;
  resetRuntimePlanner();actorFrameArbiter.clear();attempts.clear();accepted.clear();timingCalls=0;
  auto&w=planningWorld;w.frame=indexedFrame;w.match=match;w.tick=1000;w.count=3;
  for(int i=0;i<2;++i){auto&a=w.actors[i];a={};a.id=100+i;a.sourcePointer=0x20000+0x1000*i;
@@ -62,6 +67,23 @@ static void setup(){
  ++planningWorldPublication;
 }
 static void tick(){runtimePlanningTick(0x34000,indexedFrame,planningWorld.tick);}
+static void checkLocalRetry(){
+ setup();slots=0;tick();
+ assert(runtimePlanOrders.size()==2&&accepted.empty());
+ const uint32_t first=runtimePlanOrders.front().unit;
+ // A quarantined native roster still has a positive observation for these
+ // frozen actors. The exact computation lane itself is unavailable.
+ strictReady=false;runtimeDirectActions=true;++indexedFrame;slots=1;
+ actorFrameArbiter.begin(match,indexedFrame);
+ runtimePlanningTick(0x34000,indexedFrame,planningWorld.tick+16);
+ assert(accepted.size()==1&&accepted.front().unit==first&&runtimePlanOrders.size()==1);
+ // Moving this family to Host cannot let a pending Runtime proposal run.
+ sh->computeApplied&=~(1u<<compute::Defense);++indexedFrame;slots=1;
+ actorFrameArbiter.begin(match,indexedFrame);
+ runtimePlanningTick(0x34000,indexedFrame,planningWorld.tick+32);
+ assert(accepted.size()==1&&runtimePlanOrders.empty());
+ strictReady=true;runtimeDirectActions=false;sh->computeApplied=compute::All;
+}
 static void checkDelivery(){
  setup();slots=1;tick();
  assert(attempts.size()==2&&accepted.size()==1&&timingCalls==2);
@@ -126,6 +148,14 @@ int main(){
  assert(cooperative::allocate(air).empty());air.targets[0].quota.maximum=2;
  assert(cooperative::allocate(air).size()==1);
  runtime_fixture::checkDelivery();
+ runtime_fixture::checkLocalRetry();
+ executionproof::LocalPair lane{};
+ {executionproof::LocalPairScope current(lane,{{10,0x20000},{20,0x40000}});
+  assert(lane.active()&&lane.pointer(10)==0x20000&&lane.pointer(77)==0&&lane.id(0x40000)==20);
+  {executionproof::LocalPairScope nested(lane,{{30,0x50000},{40,0x60000}});
+   assert(!lane.pointer(10)&&lane.pointer(30)==0x50000);}
+  assert(lane.pointer(10)==0x20000&&!lane.pointer(30));}
+ assert(!lane.active()&&!lane.pointer(10));
  std::cout<<"PASS no source-age/frame deadlines; epoch/ordering/clock-wrap boundaries; 512-source retry excludes handled prefix; same-frame planner expiration\n";
  std::cout<<"PASS Runtime replans only for new input and retries only deferred proposals\n";
 }

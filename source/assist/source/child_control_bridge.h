@@ -173,9 +173,16 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   if(!(seq&1)&&seq==sh->pointerPolicySeq&&policy.match==match&&!(policy.bindings.enabled&pointerinput::ChildControlEnabled))resetChildControl();
   return;
  }
- if(!eventdelivery::mayQueue(snap.session)||!ready||!commandRosterReady()||!simulationReady()||!sh->foreground||snap.chat)return;
+ const bool strict=ready&&commandRosterReady();
+ const bool localCandidate=!strict&&childTasks.count&&eventdelivery::isSingleplayer(snap.session)&&candidateRosterReady();
+ if(!eventdelivery::mayQueue(snap.session)||(!strict&&!localCandidate)||!simulationReady()||!sh->foreground||snap.chat)return;
  if(!childTasks.count)return;
  childTasks.service(frame,[&](int index,Lease& lease){
+  // This is continuation of an existing child lease, not new selection or
+  // target discovery. The candidate must positively identify child and
+  // parent; missing membership suspends the task rather than retiring it.
+  if(localCandidate&&(worldByID(lease.actor.id)!=lease.actor.pointer||
+                     worldByID(lease.actor.parentId)!=lease.actor.parent))return false;
   uint32_t type=0;
   Observation o=childObserveIdentity(house,lease.actor,type);
   o.sessionAllowed=true;
@@ -242,9 +249,16 @@ static void childControlTick(uint32_t house,int frame,bool ready){
   const bool attack=lease.intent==Intent::Attack&&!lease.pursuitCell;
   const uint32_t destination=lease.pursuitCell?lease.pursuitCell:lease.target;
   const int priorError=snap.lastSubmitError;
+  const executionproof::Ticket proof{match,house,0,{lease.actor.id,lease.actor.pointer,lease.actor.manual},
+    {attack?lease.target:0,attack?lease.targetPointer:0},{}};
+  // Limit candidate-backed submission to the captured actor and the object
+  // involved in this event. Parent membership was checked just above.
+  const executionproof::LocalPair pair{{lease.actor.id,lease.actor.pointer},
+    {attack?lease.target:lease.actor.parentId,attack?lease.targetPointer:lease.actor.parent}};
+  executionproof::LocalPairScope scope(localExecutionPair,localCandidate?pair:executionproof::LocalPair{});
   if(nativeMission(house,lease.actor.id,attack?1:2,
       attack?lease.target:0,attack?0:destination,attack?0:11,0,0,
-      taskarbiter::Owner::Generic,nullptr,-1,OrderAuthority::Local,false,false,true)){
+      taskarbiter::Owner::Generic,nullptr,-1,OrderAuthority::Local,false,false,true,localCandidate?&proof:nullptr)){
    const bool first=lease.sends==0;lease.submitted();
    if(first)childTrace(lease,0x71,frame,mission,queued);
    else childTraceState(lease,0x7c,frame,mission,queued);

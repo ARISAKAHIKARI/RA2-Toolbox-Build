@@ -40,6 +40,10 @@ jobs:
           g++ -std=c++17 -O2 -UNDEBUG source/assist/tests/plan_freshness.cpp -o /tmp/plan-freshness
           /tmp/plan-freshness
           python3 source/assist/tests/unified_gateway_contract.py
+          python3 source/assist/tests/shared_enter_capacity.py --out /tmp/entry-capacity
+          python3 source/assist/tests/local_attack_identity.py
+          g++ -std=c++17 -O2 -UNDEBUG source/assist/tests/child_native_selection.cpp -o /tmp/child-native-selection
+          /tmp/child-native-selection
           python3 source/assist/tests/tactical_frame_sampling.py --out /tmp/tactical-runtime
           python3 source/assist/tests/harvester_defense_runtime.py --out /tmp/defense-runtime
       - uses: actions/upload-artifact@v4

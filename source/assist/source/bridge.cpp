@@ -2541,6 +2541,7 @@ static void tick(){
  nativeRosterDirectory.invalidateObservation(); // game state can change between callbacks
  nativePassengerDirectory.invalidate();
  sampleReadDepth=0;sampleReadComplete=true;runtimeDirectActions=false; // A platform unwind must never leak the sample domain.
+ localExecutionPair={}; // A platform unwind must not leak a local identity capability.
  // A detached legacy fault may still own asynchronous retirement. Finish it
  // before opening a fresh mailbox; mapped failures retain their Host below.
  if(fault&&!sh){maintainTechParameters();disconnect();return;}
@@ -2959,7 +2960,7 @@ static void tick(){
  const bool planningChanged=FEATURE_MEASURE(PlanningCapture, publishPlanningWorld(house,frame,now,!deferIndexedWork));
  const bool minerDefenseChanged=!deferIndexedWork&&FEATURE_MEASURE(MinerDefense, minerDefenseTick(house,frame,now));
  FEATURE_MEASURE(OreReturn, oreHarvestTick(house,frame,now,!deferIndexedWork));
- if(!deferIndexedWork||localCandidate)FEATURE_MEASURE(RuntimePlanner, runtimePlanningTick(house,frame,now));
+ if(!deferIndexedWork||localCandidate||!runtimePlanOrders.empty())FEATURE_MEASURE(RuntimePlanner, runtimePlanningTick(house,frame,now));
  const bool missileChanged=!deferIndexedWork&&FEATURE_MEASURE(Missile, missileControlTick(house,frame,now));
  QueryPerformanceCounter(&worldEnd);snap.worldMicros=micros(controlEnd,worldEnd,frequency);
  uint32_t tactical=get<uint32_t>(0x887324),flags=sh->flags;int cx=tactical?get<int>(tactical+0xB0):0,cy=tactical?get<int>(tactical+0xB4):0;

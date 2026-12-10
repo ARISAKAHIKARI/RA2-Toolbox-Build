@@ -2,6 +2,7 @@
 #include "../source/protocol.h"
 #include "../source/type_hotkey.h"
 #include "../source/unit_task_arbiter.h"
+#include "../source/execution_proof.h"
 #include "../source/weapon_policy.h"
 #include "../../shared/source/command_cursor_hint.h"
 #include "../../shared/source/native_viewport_projection.h"
@@ -33,7 +34,7 @@ static int frame=50;
 static POINT screen{150,165};
 static uint32_t clicked=0,pointerCell=0,pointerTarget=0,pointerTargetID=0;
 static int pointerGroundZ=0;
-static bool rosterReady=true;
+static bool rosterReady=true,candidateReady=false;
 static std::map<uint32_t,uint8_t> memory;
 static std::map<uint32_t,uint32_t> roster;
 
@@ -57,7 +58,7 @@ template<class T>static void put(uint32_t address,T value){
 }
 static uint32_t worldByID(uint32_t id){
  const auto entry=roster.find(id);
- return rosterReady&&entry!=roster.end()?entry->second:0;
+ return (rosterReady||candidateReady)&&entry!=roster.end()?entry->second:0;
 }
 static struct {
  uint32_t byId(uint32_t id) const {return worldByID(id);}
@@ -87,6 +88,8 @@ static bool privateOutActive(){return false;}
 static bool nativeReady(){return true;}
 static bool simulationReady(){return true;}
 static bool commandRosterReady(){return rosterReady;}
+static bool candidateRosterReady(){return candidateReady;}
+static executionproof::LocalPair localExecutionPair;
 static bool nativeSidebarUIHit(int x,int){return x>=640;}
 static bool nativeDependencyReady(uint32_t){return true;}
 static bool nativeViewTransform(nativeviewportprojection::Transform& view){
@@ -108,8 +111,10 @@ enum class OrderAuthority { Local };
 struct Mission {uint32_t id;int mission;uint32_t target,cell;};
 static std::vector<Mission> submitted;
 static bool nativeMission(uint32_t owner,uint32_t id,int mission,uint32_t target,uint32_t cell,
-                          int,int,int,taskarbiter::Owner,void*,int,OrderAuthority,bool,bool,bool){
+                          int,int,int,taskarbiter::Owner,void*,int,OrderAuthority,bool,bool,bool,const executionproof::Ticket*proof=nullptr){
  assert(owner==house);
+ if(proof){assert(localExecutionPair.active());
+  assert(executionproof::verify(*proof,{match,house,now},worldByID,[](uint32_t id){return manualVersions.get(id);},own)==executionproof::Failure::None);}
  submitted.push_back({id,mission,target,cell});
  return true;
 }
@@ -283,6 +288,16 @@ int main(){
  // selection can reuse it without rebuilding a shadow cohort.
  unselect();assert(!childCurrentSelection().count&&childTasks.count==1);
  assert(selection(plane));assert(childCurrentSelection().count==1&&childTasks.count==1);
+ // A fresh explicit child lease may continue from a sealed candidate when
+ // the exact global roster is unavailable. No new selection is admitted.
+ childTasks.clear();put(plane+0xAC,0);put(plane+0xB4,-1);put(plane+0x2B4,0u);
+ assert(order(enemy,true)==1);++frame;
+ rosterReady=false;candidateReady=true;const auto beforeCandidate=submitted.size();
+ roster.erase(10);childControlTick(house,frame++,false);
+ assert(submitted.size()==beforeCandidate&&childTasks.count==1);
+ roster[10]=parent;childControlTick(house,frame++,false);
+ assert(submitted.size()==beforeCandidate+1&&submitted.back().target==enemyID&&childTasks.count==1&&!localExecutionPair.active());
+ rosterReady=true;candidateReady=false;
  std::puts("PASS native selection ownership, synchronous pure-child attack, native mixed/ground fallthrough and persistent task after deselection");
 
 }

@@ -16,6 +16,22 @@ struct Ticket {
  Actor actor{};
  Identity target{},destination{};
 };
+// A local execution capability lists the two frozen identities only.
+// It cannot enumerate or discover any other actor and is restored on scope exit.
+struct LocalPair {
+ Identity first{},second{};
+ bool active()const{return first.id&&second.id;}
+ uint32_t pointer(uint32_t id)const{return id&&first.id==id?first.pointer:id&&second.id==id?second.pointer:0;}
+ uint32_t id(uint32_t pointer)const{return pointer&&first.pointer==pointer?first.id:pointer&&second.pointer==pointer?second.id:0;}
+};
+class LocalPairScope {
+ LocalPair& slot_;LocalPair previous_;
+public:
+ LocalPairScope(LocalPair&slot,LocalPair next):slot_(slot),previous_(slot){slot_=next;}
+ ~LocalPairScope(){slot_=previous_;}
+ LocalPairScope(const LocalPairScope&)=delete;
+ LocalPairScope&operator=(const LocalPairScope&)=delete;
+};
 struct Context {uint32_t match=0,house=0,now=0;};
 enum class Failure:uint8_t {
  None, WrongMatch, WrongHouse, Expired, InvalidActor, ManualTakeover,

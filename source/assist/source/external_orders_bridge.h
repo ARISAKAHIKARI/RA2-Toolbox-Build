@@ -62,8 +62,19 @@ static bool readObjectIdentity(uint32_t object,uint32_t&id){
  if(sampleReadDepth)return read(object+0x10,&id,sizeof id);
  return GuardedReadObjectIdentity(object,&id)!=0;
 }
-static uint32_t worldByID(uint32_t id){uint32_t p=worldObjects.byId(id),actual=0;return p&&readObjectIdentity(p,actual)&&actual==id?p:0;}
-static uint32_t rawObjectID(uint32_t pointer){uint32_t id=0;return worldObjects.contains(pointer)&&readObjectIdentity(pointer,id)?id:0;}
+static executionproof::LocalPair localExecutionPair;
+static uint32_t worldByID(uint32_t id){
+ const bool local=localExecutionPair.active()&&!sampleReadDepth&&!commandRosterReady();
+ const uint32_t p=local?localExecutionPair.pointer(id):worldObjects.byId(id);
+ uint32_t actual=0;return p&&readObjectIdentity(p,actual)&&actual==id?p:0;
+}
+static uint32_t rawObjectID(uint32_t pointer){
+ if(localExecutionPair.active()&&!sampleReadDepth&&!commandRosterReady()){
+  const uint32_t expected=localExecutionPair.id(pointer);uint32_t actual=0;
+  return expected&&readObjectIdentity(pointer,actual)&&actual==expected?actual:0;
+ }
+ uint32_t id=0;return worldObjects.contains(pointer)&&readObjectIdentity(pointer,id)?id:0;
+}
 static uint32_t readMapCell(int x,int y){
  if(x<=0||y<=0||x>=512||y>=512)return 0;int index=y*512+x,count=get<int>(0x87F7E8+320);uint32_t cells=get<uint32_t>(0x87F7E8+316);
  return cells>=0x10000&&count>index&&count<=512*512?get<uint32_t>(cells+index*4):0;
@@ -442,7 +453,7 @@ static outgoing::Batch planBatch;
 static int admitPlannerOrder(const planner::Order&o,uint32_t house,uint32_t sourceMatch,uint32_t sourceTick,bool liveProvenAttack=false){
  // Exact input is the normal route. The explicit local attack route already
  // proved both frozen identities live; it still runs every native check below.
- if(indexedFrame!=snap.frame||(!commandRosterReady()&&!liveProvenAttack))return 0;
+ if(!liveProvenAttack&&(indexedFrame!=snap.frame||!commandRosterReady()))return 0;
  // A fresh in-range target takes precedence over any delayed movement proposal.
  // Reject an obsolete movement proposal immediately so an external planner can
  // receive its receipt and use the next world; do not block its whole batch
@@ -503,19 +514,41 @@ static int admitPlannerOrder(const planner::Order&o,uint32_t house){
 }
 static bool individualAttackCandidate(const planner::Order&o){
  return o.mission==1&&(o.purpose==planner::CombatOrder||o.purpose==planner::DefenseOrder||o.purpose==planner::MagnetronOrder)&&
-  o.unit&&o.target&&o.unitPointer>=0x10000&&o.targetPointer>=0x10000&&
+  o.unit&&o.target&&o.unit!=o.target&&o.unitPointer>=0x10000&&o.targetPointer>=0x10000&&o.unitPointer!=o.targetPointer&&
   !o.pursuit&&!o.refinery&&!o.destination&&!o.destinationTag;
 }
 // Shared narrow admission for previously captured individual attacks. A missing
 // candidate is a deferral, not a rejection. This does not discover targets.
 static int proveIndividualAttack(const planner::Order&o){
  if(!individualAttackCandidate(o)||!eventdelivery::isSingleplayer(snap.session)||
-    !candidateRosterReady()||sampleReadDepth||!simulationReady())return 0;
+    sampleReadDepth||!simulationReady())return 0;
+ const bool strict=commandRosterReady(),candidate=!strict&&candidateRosterReady();
+ if(!strict&&!candidate&&!runtimeDirectActions)return 0;
  if(manualVersions.get(o.unit)!=o.token)return -1;
+ // An attached victim is additional identity/height evidence beyond this
+ // two-object lane. Defer it when only partial native membership exists.
+ if(!strict&&!candidate&&o.purpose==planner::MagnetronOrder){
+  uint32_t attached=0;if(!read(o.unitPointer+0x2AC,&attached,sizeof attached)||attached)return 0;
+ }
  uint32_t actorID=0,targetID=0;
  if(!readObjectIdentity(o.unitPointer,actorID)||!readObjectIdentity(o.targetPointer,targetID))return 0;
  if(actorID!=o.unit||targetID!=o.target)return -1;
- return worldByID(o.unit)==o.unitPointer&&worldByID(o.target)==o.targetPointer?1:0;
+ // Only positive membership of the two frozen objects can bridge an index
+ // gap. The quarantined native index belongs to this callback only; an
+ // unavailable hint is not evidence that an actor died or was replaced.
+ const auto hint=[&](uint32_t id){
+  if(strict)return worldObjects.byId(id);
+  if(candidate)return worldFrameCandidateRoster.objects?worldFrameCandidateRoster.objects->byId(id):0u;
+  return runtimeDirectActions?worldObjects.positiveNativeHint(id):0u;
+ };
+ return hint(o.unit)==o.unitPointer&&hint(o.target)==o.targetPointer?1:0;
+}
+static int admitIndividualAttack(const planner::Order&o,uint32_t house,uint32_t sourceMatch,uint32_t sourceTick){
+ const int proof=proveIndividualAttack(o);if(proof<=0)return proof;
+ // The ordinary gateway still re-reads UID, owner, eligibility and manual
+ // revision. While the exact roster is missing, other UIDs are unavailable.
+ executionproof::LocalPairScope scope(localExecutionPair,{{o.unit,o.unitPointer},{o.target,o.targetPointer}});
+ return admitPlannerOrder(o,house,sourceMatch,sourceTick,true);
 }
 static void externalOrdersTick(uint32_t house,int,DWORD now,bool crossFrame=false){
  uint32_t request=sh->planRequest;
@@ -540,15 +573,13 @@ static void externalOrdersTick(uint32_t house,int,DWORD now,bool crossFrame=fals
    return true;
   },[&](int i){
    const auto o=sh->plan[i];
-   const int identity=proveIndividualAttack(o);
-   if(identity<=0)return identity;
    const int index=o.purpose==planner::MagnetronOrder?orderIndex(o.unitPointer):-1;
    const auto family=o.purpose==planner::CombatOrder?compute::Advanced:
      o.purpose==planner::DefenseOrder?compute::Defense:
      (index>=0&&nativeOrders[index].global?compute::MagnetronGlobal:compute::Magnetron);
    if(compute::inside(sh->computeApplied,family))return -1;
    if(!fresh())return 0;
-   return admitPlannerOrder(o,house,sh->planMatch,sh->planTick,true);
+   return admitIndividualAttack(o,house,sh->planMatch,sh->planTick);
   });
   if(!planBatch.done(count)){
    // An exact frame may never arrive at this speed. Once a newer planning

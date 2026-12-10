@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_set>
@@ -654,4 +655,40 @@ template<int N=MaxInfantry> struct Ledger {
   records[i]=records[--count];++revision;
  }
 };
+// Both exact-frame and candidate-local capacity proofs use this reducer.
+// A missing actor observation is UNKNOWN: keep its pending seat. Only a
+// positive identity replacement, a visible native entry/boarding or a newer
+// manual revision can remove the booking. Deduplicate the two ledgers by UID
+// at this target; no global scan or per-query heap allocation is necessary.
+template<size_t EntryLimit,class EntryRange,class Entries,class LoadRange,class Loads,class Token,class Resolve,class Represented,class Budget>
+int pendingTargetSlots(uint32_t targetID,uint32_t target,uint32_t ignore,
+ EntryRange entryRows,const Entries& entries,LoadRange loadRows,const Loads& loads,
+ Token token,Resolve resolve,Represented represented,Budget withinBudget){
+ std::array<uint32_t,EntryLimit> shared{};size_t sharedCount=0;
+ int reserved=0,inspected=0;
+ const auto add=[&](int slots){reserved=int(std::min<int64_t>(1024,int64_t(reserved)+slots));};
+ for(const auto&row:entryRows){
+  if((inspected++&15)==0&&!withinBudget())return -1;
+  const auto&r=entries[row.row];
+  if(r.target!=targetID||r.id==ignore||!r.id||r.slots<=0||token(r.id)!=r.token)continue;
+  if(sharedCount>=shared.size())return -1;
+  shared[sharedCount++]=r.id;
+  if(!represented(resolve(r.id)))add(r.slots);
+ }
+ std::sort(shared.begin(),shared.begin()+sharedCount);
+ for(const auto&row:loadRows){
+  if((inspected++&15)==0&&!withinBudget())return -1;
+  const auto&r=loads[row.row];
+  if(r.id==ignore||!r.id||r.vehicleID!=targetID||r.vehicle!=target||r.slots<=0||
+     token(r.id)!=r.manualToken||std::binary_search(shared.begin(),shared.begin()+sharedCount,r.id))continue;
+  const uint32_t pointer=resolve(r.id);
+  if((pointer&&pointer!=r.object)||represented(pointer))continue;
+  add(r.slots);
+ }
+ return withinBudget()?reserved:-1;
+}
+inline bool capacityFits(int maximum,int used,int reserved,int slots,bool ownContact=false){
+ return maximum>0&&maximum<=1024&&used>=0&&reserved>=0&&slots>0&&
+  int64_t(used)-(ownContact&&used>0?1:0)+reserved+slots<=maximum;
+}
 } }

@@ -289,49 +289,41 @@ static int entryReserved(uint32_t target,uint32_t ignore,uint32_t house,bool* ev
   }else if(!collectRoster())return 1024;
   if(!frameRead.complete())return 1024;
  }
- if(evidenceReady)*evidenceReady=true;
- int reserved=0;const auto capacity=observed?*observed:clickView.capacity(target);const bool facility=capacity.singleVehicle;
+ // Native and candidate lanes both require complete checked destination
+ // and capacity observations. Read failure is not proof of a vacant seat.
+ bool complete=true;
+ auto checked=[&](uint32_t at,void*out,size_t n){return complete=complete&&read(at,out,n);};
+ external::GameView<decltype(checked)> current(checked);
+ const auto capacity=observed?*observed:current.capacity(target);const bool facility=capacity.singleVehicle;
+ if(!complete)return 1024;
+ int reserved=0;
  for(int i=0;i<count;++i){
   const auto&candidate=candidates[i];const uint32_t p=candidate.pointer;
-  if(worldByID(candidate.id)!=p||!own(p,house)||candidate.id==ignore||
-     clickView.entryDestination(p)!=target)continue;
-  if(facility&&clickView.radioLinked(target,p))continue;
-  const int slots=clickView.entrySlots(p,capacity);
-  if(!slots)return 1024;
-  reserved+=slots;if(reserved>=1024)return 1024;
+  if(candidate.id==ignore)continue;
+  const uint32_t destination=current.entryDestination(p);
+  if(!complete)return 1024;
+  if(destination!=target)continue;
+  if(worldByID(candidate.id)!=p)return 1024;
+  const bool eligible=current.live(p)&&current.get<uint32_t>(p+0x21C)==house;
+  if(!complete)return 1024;
+  if(!eligible)continue;
+  if(facility&&current.radioLinked(target,p))continue;
+  const int slots=current.entrySlots(p,capacity);
+  if(!complete||!slots)return 1024;
+  reserved=int(std::min<int64_t>(1024,int64_t(reserved)+slots));
  }
- const uint32_t targetID=get<uint32_t>(target+0x10);
- const auto loadRows=loadLedger.targetRows(targetID);
- // No heap allocation per capacity query. Only overlapping target cohorts
- // need a membership set; other transports' tickets are irrelevant.
- std::array<uint32_t,cooperative::MaxSources> countedEntries;
- size_t countedCount=0;
- for(const auto&row:entryReservationIndex.range(entryReservations,entryReservationCount,targetID)){const auto&r=entryReservations[row.row];
-  // Reservations for other facilities do not need a live UID lookup.
-  if(r.target!=targetID||r.id==ignore||r.slots<=0||manualVersions.get(r.id)!=r.token)continue;
-  uint32_t p=worldByID(r.id);
-  if(!p||get<uint32_t>(p+0x11C)==target||clickView.entryDestination(p)==target||
-     (facility&&clickView.radioLinked(target,p)))continue;
-  reserved+=r.slots;
-  if(loadRows.first!=loadRows.last)countedEntries[countedCount++]=r.id;
-  if(reserved>=1024)return 1024;
- }
- // AutoLoad's pending EventClass may not yet be represented by a native
- // destination. Avoid re-counting actors already in a cooperative reservation.
- std::sort(countedEntries.begin(),countedEntries.begin()+countedCount);
- for(const auto&row:loadRows){const auto&r=loadLedger.records[row.row];
-  if(r.id==ignore||r.vehicleID!=targetID||r.vehicle!=target||r.slots<=0||
-     manualVersions.get(r.id)!=r.manualToken||
-     std::binary_search(countedEntries.begin(),countedEntries.begin()+countedCount,r.id))continue;
-  uint32_t p=worldByID(r.id);
-  // A missing candidate index is UNKNOWN, not proof that the original
-  // AutoLoad ticket vanished. Hold its seat until a valid identity returns.
-  // A positively observed different pointer is a recycled UID and retires it.
-  if(p&&p!=r.object)continue;
-  if(p&&(get<uint32_t>(p+0x11C)==target||clickView.entryDestination(p)==target))continue;
-  reserved+=r.slots;if(reserved>=1024)return 1024;
- }
- return std::min(reserved,1024);
+ const uint32_t targetID=current.get<uint32_t>(target+0x10);
+ if(!targetID||!complete)return 1024;
+ const int pending=loading::pendingTargetSlots<cooperative::MaxSources>(targetID,target,ignore,
+  entryReservationIndex.range(entryReservations,entryReservationCount,targetID),entryReservations,
+  loadLedger.targetRows(targetID),loadLedger.records,
+  [](uint32_t id){return manualVersions.get(id);},[](uint32_t id){return worldByID(id);},
+  [&](uint32_t p){return p&&(current.get<uint32_t>(p+0x11C)==target||current.entryDestination(p)==target||
+                             (facility&&current.radioLinked(target,p)));},
+  [&](){return complete;});
+ if(pending<0||!complete)return 1024;
+ if(evidenceReady)*evidenceReady=true;
+ return int(std::min<int64_t>(1024,int64_t(reserved)+pending));
 }
 // Cross-frame lookup can only supply identities. A small local boarding
 // cohort proves current membership and incoming seats explicitly.
@@ -372,48 +364,54 @@ static bool candidateEntryCapacity(uint32_t target,uint32_t actor,uint32_t ignor
   if(!seats)return false;
   reserved+=seats;
  }
- // Build a bounded target-specific membership list once instead of
- // scanning every cooperative reservation for each AutoLoad reservation.
- std::array<uint32_t,cooperative::MaxSources> sharedIDs{};size_t sharedCount=0;
- const auto entryRows=entryReservationIndex.range(entryReservations,entryReservationCount,targetID);
- if(!withinBudget())return false;
- int entryInspected=0;
- for(const auto&row:entryRows){
-  if((entryInspected++&15)==0&&!withinBudget())return false;
-  const auto&r=entryReservations[row.row];
-  if(r.target!=targetID||r.id==ignore||r.slots<=0||manualVersions.get(r.id)!=r.token)continue;
-  sharedIDs[sharedCount++]=r.id;
-  if(!represented(roster.objects->byId(r.id)))reserved+=r.slots;
- }
- std::sort(sharedIDs.begin(),sharedIDs.begin()+sharedCount);
- const auto targetRows=loadLedger.targetRows(targetID);
- if(!withinBudget())return false;
- int inspected=0;
- for(const auto&row:targetRows){
-  if((inspected++&15)==0&&!withinBudget())return false;
-  const auto&r=loadLedger.records[row.row];
-  if(r.id==ignore||r.vehicleID!=targetID||r.vehicle!=target||r.slots<=0||
-     manualVersions.get(r.id)!=r.manualToken)continue;
-  const uint32_t pointer=roster.objects->byId(r.id);
-  if((pointer&&pointer!=r.object)||represented(pointer))continue;
-  if(!std::binary_search(sharedIDs.begin(),sharedIDs.begin()+sharedCount,r.id))reserved+=r.slots;
- }
+ const int pending=loading::pendingTargetSlots<cooperative::MaxSources>(targetID,target,ignore,
+  entryReservationIndex.range(entryReservations,entryReservationCount,targetID),entryReservations,
+  loadLedger.targetRows(targetID),loadLedger.records,
+  [](uint32_t id){return manualVersions.get(id);},[&](uint32_t id){return roster.objects->byId(id);},
+  represented,withinBudget);
+ if(pending<0)return false;
+ reserved=int(std::min<int64_t>(1024,int64_t(reserved)+pending));
  return complete&&withinBudget()&&targetID&&current.get<int>(0xA8ED84,-1)==snap.frame;
+}
+// One final seat proof shared by AutoLoad, cooperative Enter and both
+// strict/candidate execution lanes. No candidate proof performs discovery.
+static bool entryCapacityCurrent(uint32_t target,uint32_t actor,uint32_t ignore,uint32_t house,
+ bool candidate,external::EntryCapacity&capacity,int&slots,int&reserved){
+ if(candidate)return candidateEntryCapacity(target,actor,ignore,house,capacity,slots,reserved);
+ bool complete=true;
+ auto checked=[&](uint32_t at,void*out,size_t n){return complete=complete&&read(at,out,n);};
+ external::GameView<decltype(checked)> current(checked);
+ capacity=current.capacity(target);slots=current.entrySlots(actor,capacity);
+ if(!complete)return false;
+ bool evidence=false;reserved=entryReserved(target,ignore,house,&evidence,&capacity);
+ return evidence;
 }
 static bool candidateLoadAdmission(uint32_t actor,uint32_t carrier,uint32_t id,uint32_t house,int slots){
  external::EntryCapacity capacity{};int currentSlots=0,reserved=0;
- return candidateEntryCapacity(carrier,actor,id,house,capacity,currentSlots,reserved)&&
-  !capacity.singleVehicle&&slots>0&&slots==currentSlots&&slots<=capacity.limit&&capacity.maximum-capacity.used-reserved>=slots;
+ return entryCapacityCurrent(carrier,actor,id,house,true,capacity,currentSlots,reserved)&&
+  !capacity.singleVehicle&&slots==currentSlots&&slots<=capacity.limit&&
+  clickView.entryCompatible(actor,carrier,house,&capacity)&&loading::capacityFits(capacity.maximum,capacity.used,reserved,slots);
 }
-// Called only when a reserved deployed passenger is about to toggle. The
-// existing native capacity/entry ledger proof includes other pending seats.
 static bool loadingSeatCurrent(uint32_t actor,uint32_t carrier,uint32_t id,uint32_t house,int slots){
- const auto capacity=clickView.capacity(carrier);
- if(capacity.singleVehicle||slots<=0||slots!=clickView.entrySlots(actor,capacity)||slots>capacity.limit||
-    !clickView.entryCompatible(actor,carrier,house,&capacity))return false;
- bool evidence=false;
- const int reserved=entryReserved(carrier,id,house,&evidence,&capacity);
- return evidence&&capacity.maximum-capacity.used-reserved>=slots;
+ external::EntryCapacity capacity{};int currentSlots=0,reserved=0;
+ return entryCapacityCurrent(carrier,actor,id,house,false,capacity,currentSlots,reserved)&&
+  !capacity.singleVehicle&&slots==currentSlots&&slots<=capacity.limit&&
+  clickView.entryCompatible(actor,carrier,house,&capacity)&&loading::capacityFits(capacity.maximum,capacity.used,reserved,slots);
+}
+// Initial batch admission already observed native incoming actors for all
+// carriers in one pass. Count both pending ledgers once per relevant target,
+// using exactly the same reducer as the final strict/candidate seat proof.
+static void sharedPendingEntrySlotsBatch(const loading::Vehicle*vehicles,int count,int*out){
+ for(int j=0;j<count;++j){const auto&v=vehicles[j];out[j]=0;
+  if(!v.id||worldByID(v.id)!=v.object){out[j]=1024;continue;}
+  const int pending=loading::pendingTargetSlots<cooperative::MaxSources>(v.id,v.object,0,
+   entryReservationIndex.range(entryReservations,entryReservationCount,v.id),entryReservations,
+   loadLedger.targetRows(v.id),loadLedger.records,
+   [](uint32_t id){return manualVersions.get(id);},[](uint32_t id){return worldByID(id);},
+   [&](uint32_t p){return p&&(get<uint32_t>(p+0x11C)==v.object||clickView.entryDestination(p)==v.object);},
+   [](){return true;});
+  out[j]=pending<0?1024:pending;
+ }
 }
 static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t house,int frame,DWORD now,
  const executionproof::Ticket*proof=nullptr,bool candidateEntry=false){
@@ -434,16 +432,11 @@ static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t ho
   int slots=0,mission=enter?7:1;
   if(valid&&enter){
    external::EntryCapacity c{};int reserved=0;
-   if(candidateEntry){
-    if(!proof||!candidateEntryCapacity(t,p,o.id,house,c,slots,reserved))return -2;
-   }else{
-    bool capacityEvidence=false;c=clickView.capacity(t);slots=clickView.entrySlots(p,c);
-    reserved=entryReserved(t,o.id,house,&capacityEvidence,&c);
-    if(!capacityEvidence)return -2;
-   }
+   if(candidateEntry&&!proof)return -2;
+   if(!entryCapacityCurrent(t,p,o.id,house,candidateEntry,c,slots,reserved))return -2;
    valid=featureObjectAllowed(featuretypes::EnterSource,p)&&featureObjectAllowed(featuretypes::EnterTarget,t)&&clickView.entryCompatible(p,t,house,&c);
    bool ownContact=c.singleVehicle&&clickView.entryDestination(p)==t&&clickView.radioLinked(t,p);
-   valid=valid&&entryReservationCount<cooperative::MaxSources&&slots>0&&int64_t(c.used)-(ownContact?1:0)+reserved+slots<=c.maximum;
+   valid=valid&&entryReservationCount<cooperative::MaxSources&&loading::capacityFits(c.maximum,c.used,reserved,slots,ownContact);
    if(valid){int action=call<int>(get<uint32_t>(get<uint32_t>(p)+0x74),p,t,true);bool bunker=kind(t)==3&&get<bool>(o.type+0x16AB);valid=action==3||action==11||(bunker&&(action==1||ownContact));
     // TankBunker hover returns Action::Move, but that is not the completed
     // boarding mission. Native EnterTankBunker (4E0045..4E0067) sets the

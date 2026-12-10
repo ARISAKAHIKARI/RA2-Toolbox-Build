@@ -48,10 +48,11 @@ struct SampleReadScope{
 };
 static bool commandRosterReady(){return pageComplete;}
 namespace external {
-struct EntryCapacity{int maximum=0,used=0;bool singleVehicle=false,occupants=false;};
+struct EntryCapacity{int maximum=0,used=0;double limit=0;bool occupants=false,singleVehicle=false;};
 }
 struct EntryView{
- external::EntryCapacity capacity(uint32_t)const{return {8};}
+ external::EntryCapacity capacity(uint32_t p)const{return {8,get<int>(p+0x114),8.0};}
+ bool entryCompatible(uint32_t,uint32_t,uint32_t,const external::EntryCapacity*)const{return true;}
  uint32_t entryDestination(uint32_t p)const{return get<uint32_t>(p+0x500);}
  uint32_t entryDestinationForMissions(uint32_t p,int,int)const{return entryDestination(p);}
  bool radioLinked(uint32_t,uint32_t)const{return false;}
@@ -92,7 +93,8 @@ template<class Read>struct GameView {
  explicit GameView(Read reader):read(reader){}
  template<class T>T get(uint32_t p,T fallback={})const{T v{};return read(p,&v,sizeof v)?v:fallback;}
  int kind(uint32_t)const{return 1;}
- EntryCapacity capacity(uint32_t target)const{return {8,get<int>(target+0x114),false};}
+ EntryCapacity capacity(uint32_t target)const{return {8,get<int>(target+0x114),8.0};}
+ bool live(uint32_t)const{return true;}
  int entrySlots(uint32_t,const EntryCapacity&)const{return 1;}
  uint32_t entryDestination(uint32_t p)const{return get<uint32_t>(p+0x500);}
  bool radioLinked(uint32_t,uint32_t)const{return false;}
@@ -102,6 +104,10 @@ template<class Read>struct GameView {
 static int pendingSlots(uint32_t id,uint32_t pointer){
  loading::Vehicle carrier{};carrier.id=id;carrier.object=pointer;
  int slots=0;cooperativePendingSlotsBatch(&carrier,1,&slots);return slots;
+}
+static int sharedPending(uint32_t id,uint32_t pointer){
+ loading::Vehicle v{};v.id=id;v.object=pointer;
+ int pending=0;sharedPendingEntrySlotsBatch(&v,1,&pending);return pending;
 }
 static int checks=0;
 static void verify(bool good,const char*what){++checks;if(!good){std::fprintf(stderr,"FAILED %d: %s\n",checks,what);std::abort();}}
@@ -140,6 +146,9 @@ int main(){
  verify(!cooperativePendingActor(101),"AutoLoad ticket does not forge cooperative ticket");
  cells[actorA+0x500]=target;
  verify(observedSlots()==1,"native destination and AutoLoad ledger count once");
+ unreadable=actorA+0x500;bool evidence=true;
+ verify(entryReserved(target,0,house,&evidence)==1024&&!evidence,"unreadable exact native destination is UNKNOWN, not free capacity");
+ unreadable=0;
  reset();actor(actorA,101);actor(actorB,102);loadingSeat(actorA,101);cooperativeSeat(102);
  verify(cooperativePendingActor(102),"cooperative ticket owns actor before native event");
  verify(pendingSlots(900,target)==1,"cooperative ticket reserves a slot");
@@ -165,6 +174,15 @@ int main(){
  reset();actor(actorA,101);loadingSeat(actorA,101);
  identities[101]=actorB;
  verify(observedSlots()==0,"known recycled source pointer cannot reserve stale seat");
+ reset();actor(actorA,101);loadingSeat(actorA,101);cooperativeSeat(101);
+ verify(sharedPending(900,target)==1&&observedSlots()==1,"batch and exact proof share deduplicated pending slots");
+ identities.erase(101);
+ verify(sharedPending(900,target)==1&&observedSlots()==1,"unknown overlapping identity holds one seat on both paths");
+ reset();actor(actorA,101);cooperativeSeat(101);identities.erase(101);
+ verify(sharedPending(900,target)==1&&observedSlots()==1,"unknown cooperative identity preserves booking on both paths");
+ verify(loading::capacityFits(8,3,2,3)&&!loading::capacityFits(8,3,2,4),"shared capacity arithmetic includes occupied and pending seats");
+ verify(!loading::capacityFits(8,3,-1,1)&&!loading::capacityFits(8,-1,0,1),"unknown values cannot create free capacity");
+ verify(loading::capacityFits(1,1,0,1,true)&&!loading::capacityFits(1,0,1,1,true),"own facility contact cannot make capacity negative");
  reset();actor(actorA,101);loadingSeat(actorA,101);
  identities.erase(101); // observer has not published the current identity page
  verify(observedSlots()==1,"unknown identity remains pending instead of freeing seat");
@@ -184,6 +202,8 @@ int main(){
  auto current=[&](){headerReads=0;return candidateEntryCapacity(target,actorA,101,house,capacity,slots,reserved);};
  loadingSeat(actorB,102);cooperativeSeat(102);
  verify(current()&&reserved==1&&slots==1,"candidate cohort counts a shared pending seat only once");
+ verify(candidateLoadAdmission(actorA,target,101,house,1),"candidate AutoLoad uses the same final seat gate");
+ pageComplete=true;verify(loadingSeatCurrent(actorA,target,101,house,1),"strict AutoLoad uses the same final seat gate");pageComplete=false;
  cells[actorB+0x500]=target;
  verify(current()&&reserved==1,"new live arrival is recognized after the original sample");
  cells[target+0x114]=8;

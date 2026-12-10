@@ -21,7 +21,7 @@ static void resetRuntimePlanner(){
 // individual attack proposals, using exactly the Host planner's local proof.
 // The original publication is retained until a strict planning pass resumes.
 static void runtimePendingAttackTick(uint32_t house,int frame,DWORD now){
- if(runtimePlanOrders.empty()||!candidateRosterReady()||
+ if(runtimePlanOrders.empty()||(!candidateRosterReady()&&!runtimeDirectActions)||
     !eventdelivery::isSingleplayer(snap.session)||snap.chat||
     runtimePlanPublication!=planningWorldPublication||
     !freshness::valid(planningWorld.match,match,planningWorld.tick,planningWorld.frame,now,frame,freshness::Tactical))return;
@@ -47,9 +47,7 @@ static void runtimePendingAttackTick(uint32_t house,int frame,DWORD now){
     (index>=0&&nativeOrders[index].global?compute::MagnetronGlobal:compute::Magnetron);
   if(!compute::inside(sh->computeApplied,family)){runtimePlanner.rejected(o,frame);continue;}
   ++attempted;
-  const int identity=proveIndividualAttack(o);
-  if(!identity){defer(o);continue;}
-  const int result=identity<0?identity:admitPlannerOrder(o,house,planningWorld.match,planningWorld.tick,true);
+  const int result=admitIndividualAttack(o,house,planningWorld.match,planningWorld.tick);
   runtimePlannerTraceOrder(house,o,result);
   if(result>0)runtimePlanner.accepted(o,frame);
   else if(result<0)runtimePlanner.rejected(o,frame);

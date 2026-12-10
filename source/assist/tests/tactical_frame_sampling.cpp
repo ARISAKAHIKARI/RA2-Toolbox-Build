@@ -243,6 +243,17 @@ static loading::Ledger<> loadLedger;
 // capacity is exercised separately against source-extracted production code.
 static bool cooperativePendingActor(uint32_t){return false;}
 static void cooperativePendingSlotsBatch(const loading::Vehicle*,int count,int*out){std::fill_n(out,count,0);}
+static void sharedPendingEntrySlotsBatch(const loading::Vehicle*vehicles,int count,int*out){
+ for(int j=0;j<count;++j){out[j]=0;
+  for(const auto&row:loadLedger.targetRows(vehicles[j].id)){
+   const auto&r=loadLedger.records[row.row];
+   if(r.vehicle!=vehicles[j].object||manualVersions.get(r.id)!=r.manualToken)continue;
+   const uint32_t p=worldByID(r.id);
+   if((p&&p!=r.object)||(p&&get<uint32_t>(p+0x11C)==r.vehicle))continue;
+   out[j]+=r.slots;
+  }
+ }
+}
 static void cooperativePendingActors(std::unordered_set<uint32_t>&){}
 static repairdelivery::Pending<> pendingRepairs;
 static repairdelivery::Source repairOrders[8192];static uint32_t repairTaskSeen;static int repairCount,repairAt,repairCursor;

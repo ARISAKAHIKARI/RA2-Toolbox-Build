@@ -3,6 +3,7 @@
 #include "../../shared/source/debug_entry_checks.h"
 // Implemented by cooperative_bridge.h later in this translation unit.
 static void cooperativePendingSlotsBatch(const loading::Vehicle*,int,int*);
+static void sharedPendingEntrySlotsBatch(const loading::Vehicle*,int,int*);
 static void cooperativePendingActors(std::unordered_set<uint32_t>&);
 static bool cooperativePendingActor(uint32_t actorID);
 static bool candidateLoadAdmission(uint32_t actor,uint32_t carrier,uint32_t id,uint32_t house,int slots);
@@ -301,7 +302,7 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   anyRoom|=room[j]>0;
  }
  if(anyRoom){
-  const VehicleLookup byPointer(vehicles,nv),byID(vehicles,nv,true);
+  const VehicleLookup byPointer(vehicles,nv);
   const auto reserveIncoming=[&]()->bool{
    Vec all{};if(!sampleRoster(0xA8EC78,all))return false;
    const auto directory=nativeRosterView(all,NativeRosterGroup::Ground);
@@ -324,13 +325,9 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   };
   if(runtimeDirectActions&&!candidateOnly){if(!reserveIncoming())return -30;}
   else {SampleReadScope frameRead(candidateOnly);if(!frameRead||!reserveIncoming()||!frameRead.complete())return -30;}
-  for(int n=0;n<loadLedger.count;++n){
-   const auto& r=loadLedger.records[n];const int j=byID.find(r.vehicleID);
-   if(j<0||room[j]<=0||!worldObjects.contains(r.object)||incomingVehicle(r.object))continue;
-   room[j]-=r.slots;pickupBusy[j]=true;
-  }
-  // Cooperative Enter still owns seats before the destination appears.
-  int pendingSeats[MaxVehicles]{};cooperativePendingSlotsBatch(vehicles,nv,pendingSeats);
+  // The native incoming pass above is shared by all selected carriers.
+  // Reconcile both pending ledgers in one exact per-target reducer.
+  int pendingSeats[MaxVehicles]{};sharedPendingEntrySlotsBatch(vehicles,nv,pendingSeats);
   for(int j=0;j<nv;++j)if(room[j]>0){
    const int pending=pendingSeats[j];room[j]-=pending;pickupBusy[j]=pickupBusy[j]||pending>0;
   }
@@ -824,7 +821,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
    if(candidateOnly){
     candidateProbed=true;
     if(!candidateLoadAdmission(r.object,r.vehicle,r.id,house,r.slots)){complete=false;++i;break;}
-   }else if(r.deploymentParticipant&&r.lastSent<0&&!loadingSeatCurrent(r.object,r.vehicle,r.id,house,r.slots)){
+   }else if(!loadingSeatCurrent(r.object,r.vehicle,r.id,house,r.slots)){
     r.retryAfterAt=now+loading::RetryIntervalMs;++i;continue;
    }
    if(canEnter(r.object,r.vehicle)){
