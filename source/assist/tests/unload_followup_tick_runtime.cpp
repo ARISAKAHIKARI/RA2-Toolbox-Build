@@ -59,7 +59,8 @@ static int outgoingRoom(){return 8;}
 namespace taskarbiter {enum class Owner {Unload};}
 template<class... Args>static bool nativeMission(Args...){return true;}
 template<class T,class...Args>static T call(uint32_t,Args...){return T{};}
-static bool unloadIvanBomb(uint32_t,uint32_t){return false;}
+static bool fixtureIvan=false;
+static bool unloadIvanBomb(uint32_t,uint32_t){return fixtureIvan;}
 #include UNLOAD_STATE_HEADER
 static UnloadPassenger unloadPassengers[16];
 static int budgetUsed=0;
@@ -86,9 +87,10 @@ static bool collectUnloadSource(unloadcompute::Input&input,const UnloadPassenger
  auto&v=s.view;v.frame=frame;v.mode=r.mode;v.x=live.x;v.y=live.y;
  v.deployer=live.deployer;v.ready=live.deployer&&deployerReady;
  v.engineer=live.engineer;v.spy=live.spy;v.c4=live.c4;
+ if(fixtureIvan)v.options|=unloadcompute::IvanBomb;
  const bool idle=r.exitWait.idle(live.mission,live.queued,live.x,live.y,live.target,live.destination,r.carrier);
  v.mission=idle?0:live.mission;v.queued=idle?-1:live.queued;
- v.options=r.viewOptions(v,live.target,live.destination,nowMs);
+ v.options|=r.viewOptions(v,live.target,live.destination,nowMs);
  if(buildingAction){
   input.targetCount=1;input.targets[0]={BuildingID,Building,1400,2100};
   input.actions[0][0]=buildingAction;
@@ -130,7 +132,7 @@ static void push(uint32_t pointer,uint32_t uid,int stage,int mode=0){
 static void reset(){
  memory.clear();worldObjects.idToPointer.clear();manualVersions.versions.clear();
  shared={};featureConfig={};bad=0;frameNow=indexedFrame=100;
- nowMs=1600;buildingAction=0;deployerReady=true;
+ nowMs=1600;buildingAction=0;deployerReady=true;fixtureIvan=false;
  unloadCount=unloadCursor=doneCount=observedCount=budgetUsed=0;rawCalls=0;missions.clear();
 }
 static void tick(int frame,uint32_t now=0){
@@ -141,6 +143,7 @@ static void tick(int frame,uint32_t now=0){
 static void building(uint8_t action){
  worldObjects.idToPointer[BuildingID]=Building;
  put<uint32_t>(Building+0x21C,House+0x10000);
+ put<uint32_t>(Building+0x38,0);
  buildingAction=uint8_t((action+1)|64);
 }
 int main(){
@@ -275,5 +278,22 @@ int main(){
  tick(4000,3600);
  check(missions.size()==1&&missions[0]==std::make_pair(101u,8)&&unloadCount==1,
        "stalled Capture referencing its original building was silently dropped");
+ reset();spawn(0x210000,101,2);push(0x210000,101,0);
+ fixtureIvan=true;shared.computeApplied=1;building(1);
+ tick(100,1000);
+ check(unloadCount==1&&missions.size()==1&&missions[0].second==1,"Ivan must submit native attack without waiting for scatter");
+ put<int>(0x210000+0xAC,1);put<uint32_t>(0x210000+0x2B4,Building);tick(101,1016);
+ check(unloadCount==1&&missions.size()==1,"Ivan attack observation alone must not retire the job");
+ put<uint32_t>(Building+0x38,0x480000);tick(102,1032);
+ check(unloadCount==0&&missions.size()==1,"attached bomb completes the Ivan objective");
+ {
+  unloadcompute::Source s{};s.view.spy=1;s.view.queryFailed=1;
+  unloadcompute::Target target{901,Building,100,100};
+  uint8_t action=uint8_t((7+1)|64);
+  auto decision=unloadcompute::decide(s,&target,&action,1);
+  check(decision.mission==7&&decision.target==901,"one failed candidate must not block a legal spy target");
+  action=0;decision=unloadcompute::decide(s,&target,&action,1);
+  check(decision.mission<0&&!decision.done,"all unknown candidates must retain the job");
+ }
  std::printf("PASS %d source-extracted smartUnloadTick multi-passenger, target, Sleep, manual and retry checks\n",checked);
 }

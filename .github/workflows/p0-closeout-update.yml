@@ -24,10 +24,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p checks
-          for fixture in object_index receipt_events autoload_reservation_state; do
+          for fixture in object_index receipt_events autoload_reservation_state native_orders unload_followup_live; do
             g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "checks/$fixture"
             "checks/$fixture" | tee "checks/$fixture.log"
           done
+          python source/assist/tests/unload_followup_tick_runtime.py --out checks/unload-tick | tee checks/unload-tick.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
