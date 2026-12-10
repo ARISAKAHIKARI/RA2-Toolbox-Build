@@ -75,7 +75,12 @@ static int loadingFilterStatus(featuretypes::Feature feature,uint32_t p,int kind
 static loading::ReservationView loadingReservationView(const loading::Reservation&r,uint32_t house,int frame){
  return loading::inspectReservation(r,house,frame,
   [](uint32_t at,void*out,size_t n){return read(at,out,n);},
-  [](uint32_t p){return worldContains(p);},
+  [](uint32_t p){
+   // For a retained reservation, the saved pointer+UID is stronger than a
+   // delayed roster's negative membership. Probe the pointer live; failed
+   // reads remain Unknown inside inspectReservation.
+   return candidateWorldLookupEnabled&&!commandRosterReady()?true:worldContains(p);
+  },
   [](uint32_t p,int kind,bool transport){return loadingFilterStatus(transport?featuretypes::LoadTransport:featuretypes::LoadPassenger,p,kind);});
 }
 extern "C" int GuardedEnterAction(unsigned,unsigned,unsigned,unsigned*);
