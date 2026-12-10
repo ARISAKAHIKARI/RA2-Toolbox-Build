@@ -98,6 +98,13 @@ void payloadBlocks(){
  CHECK(worldframe::copyChangedPayload(target.data(),source.data(),source.size(),true)==source.size());
  CHECK(target==source);
  CHECK(worldframe::copyChangedPayload(nullptr,nullptr,0,false)==0);
+ auto record=pages(2,2);worldframe::Page slot;
+ CHECK(worldframe::copyChangedRecord(&slot,&record[0],sizeof slot,false)==sizeof slot);
+ CHECK(worldframe::copyChangedRecord(&slot,&record[0],sizeof slot,true)==0);
+ record[0].failed[0]^=1;CHECK(worldframe::copyChangedRecord(&slot,&record[0],sizeof slot,true)==sizeof slot);
+ CHECK(!std::memcmp(&slot,&record[0],sizeof slot));
+ CHECK(worldframe::copyChangedRecord(&slot,&record[1],sizeof slot,true)==sizeof slot);
+ CHECK(!std::memcmp(&slot,&record[1],sizeof slot));
  std::puts("PASS tactical payload block copy: cold, unchanged, changed block, tail, shrink-to-zero and exact bytes");
 }
 void captureStillInitialized(){

@@ -3,6 +3,13 @@
 #include <cstring>
 #include <algorithm>
 namespace worldframe {
+// Exact record reuse for producer-owned slot storage; no content hash or old
+// membership is used as proof of the current record.
+inline size_t copyChangedRecord(void*destination,const void*source,size_t bytes,bool initialized) noexcept {
+ if(!bytes)return 0;
+ if(initialized&&!std::memcmp(destination,source,bytes))return 0;
+ std::memcpy(destination,source,bytes);return bytes;
+}
 // The destination must be exclusively owned (or guarded by the existing
 // publication seqlock). A fresh allocation is never inspected. Reused storage
 // is compared byte-for-byte, including padding and inactive array tails.

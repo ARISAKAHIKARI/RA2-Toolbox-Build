@@ -938,10 +938,21 @@ public:
   // Allocation failure above leaves both the active descriptor and its pages
   // untouched. No published sample receives an invented newer timestamp.
   if(!current())return false;
+  // Reuse only bytes in this writer's inactive, initialized slot. The
+  // descriptor and mapping identity establish the initialized prefix;
+  // never compare an unused tail or bytes in a replacement allocation.
+  const uint32_t initialized=display&&!replace&&!(out.seq&1)&&out.key.sameWorld(frame.key)&&
+    data_[slot].matches(frame.key,uint32_t(slot)+slotOffset,out.data)&&
+    out.dynamicCount<=out.data.capacity?out.dynamicCount:0;
   InterlockedIncrement(&out.seq);if(replace)data_[slot].swap(next);
   if(required){
-   if(split){for(uint32_t i=0;i<dynamicCount;++i)std::memcpy(data_[slot].pages()+i,frame.pages.data()+changedPages_[i],sizeof(Page));}
-   else if(count)std::memcpy(data_[slot].pages(),frame.pages.data(),size_t(count)*sizeof(Page));
+   if(display){
+    auto*dst=data_[slot].pages();
+    for(uint32_t i=0;i<dynamicCount;++i){
+     const auto*src=frame.pages.data()+(split?changedPages_[i]:i);
+     copyChangedRecord(dst+i,src,sizeof(Page),i<initialized);
+    }
+   }else if(count)std::memcpy(data_[slot].pages(),frame.pages.data(),size_t(count)*sizeof(Page));
    if(display){data_[slot].setTactical(tactical);if(split)data_[slot].setSharedMask(sharedMask_);}
   }
   out.key=frame.key;out.counters=frame.counters;out.count=count;out.data=required?data_[slot].ref():DataRef{};

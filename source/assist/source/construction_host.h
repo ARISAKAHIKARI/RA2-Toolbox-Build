@@ -131,6 +131,7 @@ static bool sendEdit(construction::Edit edit){
 }
 static void reserveChoice(Choice c,uint32_t parent,uint32_t parentId){
  if(choicesIncomplete||!usable()||activeTab<0||activeTab>3||c.tab!=activeTab||
+    books[activeTab].match!=commandMatch()||books[activeTab].house!=house||
     parent!=current[activeTab]||parentId!=currentID[activeTab])return;
  construction::Edit e{};e.operation=1;e.tab=c.tab;e.index=c.index;e.parent=parent;e.parentID=parentId;
  if(!sendEdit(e))notify(L"预定请求尚未确认，请稍后重试。");
@@ -142,7 +143,8 @@ static bool badgeObservation(construction::BadgeView&view){
 }
 // The Runtime resolves the row against the exact published queue revision.
 static void removeItem(int tab,int item,bool all=false){
- if(!usable()||tab<0||tab>3||item<0||item>=int(books[tab].items.size()))return;
+ if(!usable()||tab<0||tab>3||books[tab].match!=commandMatch()||books[tab].house!=house||
+    item<0||item>=int(books[tab].items.size()))return;
  construction::Edit e{};e.operation=2;e.tab=tab;e.row=item;e.index=books[tab].items[item];e.all=all;
  if(!sendEdit(e))notify(L"预定请求尚未确认，请稍后重试。");
 }

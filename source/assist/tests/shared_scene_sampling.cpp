@@ -106,6 +106,12 @@ int main(){
  assert(frame.terrain->wholeWorld&&frame.terrain->geo.projectionAdjusted&&frame.terrain->art[Edge].cell==Cell&&frame.terrain->art[Edge].sourceColor);
  assert(frame.markers.size()==1&&frame.markers[0].object==Body&&frame.markers[0].x==32*256&&frame.markers[0].y==33*256);
  // Live movement after capture cannot leak into any view or its camera anchor.
+ // Model a real destination Cell; current-world visibility deliberately
+ // rejects a Techno pointing into an absent or mismatched Cell.
+ constexpr uint32_t destinationCell=Cell+0x1000;
+ put(Cells+(41*512+40)*4,destinationCell);put(destinationCell+0x24,int16_t(40));put(destinationCell+0x26,int16_t(41));
+ put(destinationCell+0xEC,2);put(destinationCell+0x44,-1);put(destinationCell+0x48,-1);
+ put(destinationCell+0x12C,uint8_t(0x10));put(destinationCell+0x140,uint8_t(1));
  put(Body+0x9C,40*256);put(Body+0xA0,41*256);
  std::array<watch::Anchor,3>anchors{};anchors[0].located=true;anchors[0].target={Body,7};anchors[0].x=40*256;anchors[0].y=41*256;anchors[0].kind=2;
  assert(watchscene::sampledAnchors(frame,anchors)&&anchors[0].located&&anchors[0].x==frame.markers[0].x&&anchors[0].y==frame.markers[0].y);
