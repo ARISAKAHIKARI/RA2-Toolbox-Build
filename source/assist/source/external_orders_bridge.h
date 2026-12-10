@@ -62,7 +62,15 @@ static bool readObjectIdentity(uint32_t object,uint32_t&id){
  if(sampleReadDepth)return read(object+0x10,&id,sizeof id);
  return GuardedReadObjectIdentity(object,&id)!=0;
 }
-static uint32_t worldByID(uint32_t id){uint32_t p=worldObjects.byId(id),actual=0;return p&&readObjectIdentity(p,actual)&&actual==id?p:0;}
+static uint32_t worldByID(uint32_t id){
+ uint32_t p=worldObjects.byId(id),actual=0;
+ // A complete current index is authoritative about absence. Only when that
+ // index is unavailable may a time-bounded candidate provide a positive
+ // pointer hint; the live UID is still re-read before returning it.
+ if(!p&&!sampleReadDepth&&!commandRosterReady()&&worldFrameCandidateAvailable&&candidateRosterReady())
+  p=worldFrameCandidateRoster.objects->byId(id);
+ return p&&readObjectIdentity(p,actual)&&actual==id?p:0;
+}
 static uint32_t rawObjectID(uint32_t pointer){uint32_t id=0;return worldObjects.contains(pointer)&&readObjectIdentity(pointer,id)?id:0;}
 static uint32_t readMapCell(int x,int y){
  if(x<=0||y<=0||x>=512||y>=512)return 0;int index=y*512+x,count=get<int>(0x87F7E8+320);uint32_t cells=get<uint32_t>(0x87F7E8+316);
