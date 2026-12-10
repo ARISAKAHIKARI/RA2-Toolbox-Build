@@ -42,11 +42,11 @@ static void runtimePendingAttackTick(uint32_t house,int frame,DWORD now){
   if(attempted>=4||!individualAttackCandidate(o)||!planningRoom(0)||!outgoingRoom()||unresolved.count(o.unit)){
    defer(o);continue;
   }
-  const int index=o.purpose==planner::MagnetronOrder?orderIndex(o.unitPointer):-1;
   const auto family=o.purpose==planner::CombatOrder?compute::Advanced:
-    o.purpose==planner::DefenseOrder?compute::Defense:
-    (index>=0&&nativeOrders[index].global?compute::MagnetronGlobal:compute::Magnetron);
-  if(!compute::inside(sh->computeApplied,family)){runtimePlanner.rejected(o,frame);continue;}
+    o.purpose==planner::DefenseOrder?compute::Defense:compute::Magnetron;
+  const bool featureEnabled=compute::inside(sh->computeApplied,family)||
+    (o.purpose==planner::MagnetronOrder&&compute::inside(sh->computeApplied,compute::MagnetronGlobal));
+  if(!featureEnabled){runtimePlanner.rejected(o,frame);continue;}
   ++attempted;
   const int identity=proveIndividualAttack(o);
   if(!identity){defer(o);continue;}
