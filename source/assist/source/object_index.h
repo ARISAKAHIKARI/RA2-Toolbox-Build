@@ -245,17 +245,18 @@ struct ObjectIndex {
 // A missing/stale worker frame must NOT fall back to the old native roster.
 class ObjectIndexView {
  ObjectIndex native_{};
+ bool quarantined_=false;
  const std::unique_ptr<ObjectIndex>*background_=nullptr;
  bool(*valid_)()=nullptr;
  bool(*validateCandidateID_)(uint32_t,uint32_t)=nullptr;
  bool(*validateCandidatePointer_)(uint32_t)=nullptr;
  ObjectIndex*current()const{
-  if(!background_)return const_cast<ObjectIndex*>(&native_);
+  if(!background_)return quarantined_?nullptr:const_cast<ObjectIndex*>(&native_);
   return valid_&&valid_()?background_->get():nullptr;
  }
 public:
  void bind(const std::unique_ptr<ObjectIndex>*owner,bool(*valid)()){
-  background_=owner;valid_=valid;
+  discardQuarantine();background_=owner;valid_=valid;
   validateCandidateID_=nullptr;validateCandidatePointer_=nullptr;
  }
  // Candidates may have been captured in an earlier game frame. Every lookup
@@ -265,14 +266,20 @@ public:
  void bindCandidate(const std::unique_ptr<ObjectIndex>*owner,bool(*valid)(),
                     bool(*validateID)(uint32_t,uint32_t),
                     bool(*validatePointer)(uint32_t)){
-  background_=owner;valid_=valid;
+  discardQuarantine();background_=owner;valid_=valid;
   validateCandidateID_=validateID;validateCandidatePointer_=validatePointer;
  }
  void unbind(){
-  background_=nullptr;valid_=nullptr;
+  discardQuarantine();background_=nullptr;valid_=nullptr;
   validateCandidateID_=nullptr;validateCandidatePointer_=nullptr;
  }
- void clear(){if(auto*index=current())index->clear();}
+ // Incomplete native coverage can still supply positive identity hints
+ // to explicit read-only consumers. Ordinary membership and UID lookups
+ // stay unavailable; absence in this table is never proof of removal.
+ void quarantineNative(){if(!background_)quarantined_=true;}
+ uint32_t positiveNativeHint(uint32_t id)const{return quarantined_&&!background_?native_.byId(id):0;}
+ void discardQuarantine(){if(quarantined_){native_.clear();quarantined_=false;}}
+ void clear(){if(quarantined_){discardQuarantine();return;}if(auto*index=current())index->clear();}
  void add(uint32_t pointer,uint32_t id,uint32_t value=0){
   if(auto*index=current())index->add(pointer,id,value);
  }

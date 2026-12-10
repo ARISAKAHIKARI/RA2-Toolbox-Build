@@ -126,4 +126,19 @@ static void basicObservationTests(){
  assert(!d->observe(1,2,3,0x90000,3,read)&&reads==2);
  assert(!d->basic(next,2,BasicOwner,fields));
 }
-int main(){directoryTests();entryPlanningTests();passengerDirectoryTests();basicObservationTests();auto index=std::make_unique<assist::ObjectIndex>();for(unsigned i=1;i<16000;++i)index->add(0x10000+i*16,i);for(unsigned i=1;i<16000;++i){assert(index->contains(0x10000+i*16));assert(index->byId(i)==0x10000+i*16);}assert(!index->contains(0x100));index->clear();assert(!index->byId(50));index->add(0x30000,77,3);assert(index->contains(0x30000)&&index->byId(77)==3);index->add(0x30000,77,9);assert(index->byId(77)==9);index->epoch=0xFFFFFFFFu;index->clear();assert(index->epoch==1&&!index->contains(0x30000)&&!index->byId(77));index->add(0x30000,77);assert(index->byId(77)==0x30000);assist::ManualVersions v;v.change(100);v.change(100+8192);assert(v.get(100)==1&&v.get(100+8192)==1);v.change(100);assert(v.get(100)==2&&v.get(100+8192)==1);}
+static void partialIdentityTests(){
+ auto index=std::make_unique<assist::ObjectIndexView>();
+ index->add(0x10000,11);index->add(0x20000,22);
+ index->quarantineNative();
+ assert(!index->contains(0x10000)&&!index->byId(11));
+ assert(index->positiveNativeHint(11)==0x10000&&index->positiveNativeHint(22)==0x20000);
+ assert(!index->positiveNativeHint(33));
+ index->discardQuarantine();
+ assert(!index->positiveNativeHint(11)&&!index->byId(11));
+ index->add(0x30000,33);assert(index->byId(33)==0x30000);
+ index->quarantineNative();index->unbind();
+ assert(!index->byId(33)&&!index->positiveNativeHint(33));
+ index->add(0x40000,44);index->quarantineNative();index->clear();
+ assert(!index->byId(44)&&!index->positiveNativeHint(44));
+}
+int main(){partialIdentityTests();directoryTests();entryPlanningTests();passengerDirectoryTests();basicObservationTests();auto index=std::make_unique<assist::ObjectIndex>();for(unsigned i=1;i<16000;++i)index->add(0x10000+i*16,i);for(unsigned i=1;i<16000;++i){assert(index->contains(0x10000+i*16));assert(index->byId(i)==0x10000+i*16);}assert(!index->contains(0x100));index->clear();assert(!index->byId(50));index->add(0x30000,77,3);assert(index->contains(0x30000)&&index->byId(77)==3);index->add(0x30000,77,9);assert(index->byId(77)==9);index->epoch=0xFFFFFFFFu;index->clear();assert(index->epoch==1&&!index->contains(0x30000)&&!index->byId(77));index->add(0x30000,77);assert(index->byId(77)==0x30000);assist::ManualVersions v;v.change(100);v.change(100+8192);assert(v.get(100)==1&&v.get(100+8192)==1);v.change(100);assert(v.get(100)==2&&v.get(100+8192)==1);}

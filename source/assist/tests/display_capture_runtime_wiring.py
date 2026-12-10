@@ -64,7 +64,41 @@ assert all(reason in capture_reasons for reason in (
     "sharedWorldWanted", "frameDue", "inputEdgeWork", "cmd", "resultsDue",
     "fastDue", "newMatch", "hostFrameCaptureWanted(now)",
 ))
-assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&sh->computeApplied==compute::All&&gameentry::active(gameentry::Client::Assist);" in bridge
+assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&gameentry::active(gameentry::Client::Assist);" in bridge
+assert "sh->computeApplied==compute::All" not in bridge
+orders=(root/"external_orders_bridge.h").read_text(encoding="utf-8")
+assert "candidateWorldLookupEnabled&&!commandRosterReady()&&candidateRosterReady()" in orders
+assert "p=worldFrameCandidateRoster.objects->byId(id);" in orders
+assert "const bool strict=commandRosterReady();" in orders
+assert "p=strict?worldObjects.byId(id):0" in orders
+assert "readObjectIdentity(p,actual)&&actual==id?p:0;" in orders
+assert "if(commandRosterReady())return worldObjects.contains(pointer);" in bridge
+assert "worldFrameCandidateRoster.objects->byId(id)==pointer;" in bridge
+assert "CandidateWorldLookupScope candidateLookup(true);" in orders
+assert "CandidateWorldLookupScope candidateLookup(true);" in runtime
+assert "CandidateWorldLookupScope candidateLookup(localCandidate);" in child
+assert "candidateWorldLookupEnabled=false;" in bridge
+runtime=(root/"runtime_planner_bridge.h").read_text(encoding="utf-8")
+assert "runtimePendingAttackTick(house,frame,now)" in runtime
+assert "proveIndividualAttack(o)" in runtime
+child=(root/"child_control_bridge.h").read_text(encoding="utf-8")
+assert "const bool localCandidate=!strict&&childTasks.count&&eventdelivery::isSingleplayer(snap.session)" in child
+assert "const uint32_t p=visualOnly?previous.pointer:worldByID(previous.id);" in child
+assert "target=worldByID(lease.target);" in child
+assert "worldByID(previous.parentId)" in child
+autoload=(root/"autoload_bridge.h").read_text(encoding="utf-8")
+assert "CandidateWorldLookupScope candidateLookup(candidateOnly);" in autoload
+assert "const uint32_t pointer=worldByID(p.id);" in autoload
+assert "const uint32_t passenger=worldByID(r.id);" in autoload
+assert "worldContains(p)" in autoload
+assert "candidateWorldLookupEnabled&&!commandRosterReady()?true:worldContains(p)" in autoload
+assert "if((passenger&&passenger!=r.object)||(passenger&&incomingVehicle(passenger)))continue;" in autoload
+cooperative=(root/"cooperative_bridge.h").read_text(encoding="utf-8")
+assert "CandidateWorldLookupScope candidateLookup(candidateOnly);" in cooperative
+dodge=(root/"dodge_bridge.h").read_text(encoding="utf-8")
+assert "CandidateWorldLookupScope candidateLookup(candidateOnly);" in dodge
+assert "const uint32_t p=worldByID(j.id);" in dodge
+assert "worldContains(owner)" in dodge
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 assert "selectionCommand(house,now,!runtimeDirectActions||commandRosterReady())" in bridge
 selection=(root/"type_select_bridge.h").read_text(encoding="utf-8")
@@ -179,17 +213,17 @@ assert "capture->capturePrepared(" in worker
 world_change=worker.split("if(!sampledWorld.sameWorld(boundary)){",1)[1].split("sampledWorld=boundary;",1)[0]
 assert "artBank.close();artPending.reset();" in world_change
 assert "if(!artBank.rotate())artBank.close();" in worker
-assert "if(artBank.revision())artPending.collect(" in worker
-assert "artBank.revision()&&writer.observes(sampledWorld)" in worker
+assert "if(published&&artBank.revision())artPending.collect(" in worker
+assert "artRevision&&writer.observes(sampledWorld)" in worker
 # Resource work is after dynamic publication and shares the remaining
 # interval. Verification resumes at its prior cursor and has no byte quota.
 artwork=(shared/"world_frame_artwork_win.h").read_text(encoding="utf-8")
 pending=(shared/"world_frame_artwork_capture.h").read_text(encoding="utf-8")
 assert worker.index("health.finish(reason,finishedAt)") < worker.index("artPending.workUntil(")
-assert worker.index("artPending.workUntil(") < worker.index("artBank.validateUntil(")
-assert "const uint32_t spare=period>sceneWork+2?period-sceneWork-2:0;" in worker
-assert "const uint32_t budget=std::max(spare,artPending.pending()?1u:0u);" in worker
-assert "validationAt_" not in artwork and "while(more()&&validationIndex_<seen_)" in artwork
+assert worker.index("artPending.workUntil(") < worker.index("artBank.validateScheduled(")
+assert "const uint64_t spareUs=periodUs>sceneUs+2000?periodUs-sceneUs-2000:0;" in worker
+assert "const uint64_t budgetUs=std::max(spareUs,pendingArt?uint64_t(1000):uint64_t(0));" in worker
+assert "validationAt_" not in artwork and "while(more()&&validationIndex_<seen_)" in artwork and "bool validationDue(uint32_t now)const" in artwork
 assert "std::min<size_t>(16,pending())" not in pending
 assert "const auto max=pending();" in pending
 assert "frame->capture(live,address,out,size)" in worker

@@ -50,4 +50,17 @@ int main(){
  assert(leases.record(42,100,21,0x11000,0,Owner::Dodge,42));
  assert(!leases.canIssue(42,101,21,0x11000,0,Owner::Unload));
  assert(leases.canIssue(42,102,20,0x10000,1,Owner::Scatter));
+ // No roster observation: do not infer disappearance from missing data.
+ LeaseArbiter<4> metadata;
+ assert(metadata.record(42,100,1,0x10000,0,Owner::AutoLoad,1));
+ assert(metadata.record(42,140,2,0x11000,0,Owner::AutoLoad,2));
+ assert(metadata.record(42,140,3,0x12000,0,Owner::Combat,3));
+ metadata.sweepMetadata(42,146,[](uint32_t actor){return actor==2?1u:0u;});
+ assert(metadata.count==1&&metadata.find(3)>=0);
+ assert(!metadata.canIssue(42,146,3,0x12000,0,Owner::AutoLoad));
+ metadata.sweepMetadata(42,147,[](uint32_t){return 0u;});
+ assert(metadata.count==1);
+ metadata.sweepMetadata(43,148,[](uint32_t){return 0u;});
+ assert(metadata.count==0);
+
 }

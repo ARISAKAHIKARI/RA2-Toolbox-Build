@@ -83,6 +83,14 @@ static worldframe::CommandRoster worldFrameCandidateRoster;
 static uint32_t worldFrameCandidateVersion=0;
 static bool candidateReadyForCooperative=false;
 static bool candidateRosterReady(){return candidateReadyForCooperative;}
+static bool candidateWorldLookupEnabled=false;
+struct CandidateWorldLookupScope {
+ bool previous;
+ explicit CandidateWorldLookupScope(bool enable=true):previous(candidateWorldLookupEnabled){candidateWorldLookupEnabled=enable;}
+ ~CandidateWorldLookupScope(){candidateWorldLookupEnabled=previous;}
+ CandidateWorldLookupScope(const CandidateWorldLookupScope&)=delete;
+ CandidateWorldLookupScope&operator=(const CandidateWorldLookupScope&)=delete;
+};
 static bool candidateEntryCohortReady(){return candidateRosterReady()&&worldFrameCandidateRoster.count>0&&worldFrameCandidateRoster.count<=64;}
 static bool verifyCandidateID(uint32_t id,uint32_t pointer){
  if(sampleReadDepth)return worldFrameCandidateRoster.objects->byId(id)==pointer;
@@ -126,7 +134,13 @@ static NativePassengerView nativePassengerView(const Vec&,bool=false){return {};
 #include "tactical_frame_read.h"
 static bool live(uint32_t p){return p>=0x10000&&get<int>(p+0x6C)>0&&get<bool>(p+0x74)&&!get<bool>(p+0x81)&&get<bool>(p+0x90);}
 static bool own(uint32_t p,uint32_t h){return live(p)&&get<uint32_t>(p+0x21C)==h;}
-static uint32_t worldByID(uint32_t id){uint32_t p=worldObjects.byId(id),actual=0;return p&&read(p+0x10,&actual,4)&&actual==id?p:0;}
+static uint32_t worldByID(uint32_t id){
+ const bool strict=commandRosterReady();uint32_t p=0,actual=0;
+ if(strict)p=worldObjects.byId(id);
+ else if(candidateWorldLookupEnabled){if(candidateRosterReady())p=worldFrameCandidateRoster.objects->byId(id);}
+ else p=worldObjects.byId(id);
+ return p&&read(p+0x10,&actual,4)&&actual==id?p:0;
+}
 static uint32_t rawObjectID(uint32_t p){uint32_t id=0;return worldObjects.contains(p)&&read(p+0x10,&id,4)?id:0;}
 static int unitStanceMode(uint32_t p){return unitStanceOverrides.mode({p,rawObjectID(p)},lastHouse,match);}
 static bool nativeEnemy(uint32_t p,uint32_t h){
@@ -267,6 +281,11 @@ static bool commandRosterReady(){
         worldFrame.key.house==lastHouse&&
         worldFrameCommandRoster.global==bool(sh&&sh->magnetronGlobal);
 }
+static bool worldContains(uint32_t pointer){
+ if(commandRosterReady())return worldObjects.contains(pointer);
+ if(!candidateWorldLookupEnabled||!candidateRosterReady()||!worldFrameCandidateRoster.objects)return false;
+ uint32_t id=0;return read(pointer+0x10,&id,4)&&id&&worldFrameCandidateRoster.objects->byId(id)==pointer;
+}
 static void minerDefenseReindexManual(ManualVersions&){}
 static commandsampling::SelectionReceipt selectionReceipt;
 static bool enhancementChangedCatalogue=false;
@@ -387,6 +406,10 @@ static void testDelayedAircraftPlan(){
  sh->cooperativeSerial=1;sh->cooperativeMatch=match;sh->cooperativeFrame=snap.frame;sh->cooperativeTick=clockNow;
  sh->cooperativeCount=7;for(int i=0;i<7;++i)sh->cooperativeOrders[i]={uint32_t(10+i),0,30,type,20};
  sh->cooperativePlan=1;candidateReadyForCooperative=true;
+ if(!worldFrameCandidateRoster.objects)worldFrameCandidateRoster.objects.reset(new ObjectIndex);
+ worldFrameCandidateRoster.objects->clear();
+ for(uint32_t id=10;id<=16;++id)worldFrameCandidateRoster.objects->add(worldObjects.byId(id),id);
+ worldFrameCandidateRoster.objects->add(target,30);
  snap.frame+=24;clockNow+=30;set<int>(0xA8ED84,snap.frame);
  const uint64_t start=uint64_t(clockNow)*1000;
  serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start);
@@ -1072,24 +1095,25 @@ static void testIdentitySampleFailure(){
 static void testMissionReceiptIncomplete(){
  reset();uint32_t t=makeType(),p=object(t,2,20);set<int>(p+0xAC,0);set<int>(p+0xB4,-1);
  vectorAt(0xA8EC78,0x800000,{p});seal();
- auto observed=observeMissionReceipt(20);
+ gateway::MissionTicket probe{};probe.receipt.unit=20;probe.object=p;probe.manualVersion=manualVersions.get(20);
+ auto observed=observeMissionReceipt(probe);
  check(observed.valid&&observed.mission==0&&observed.queued==-1,"complete mission 0 observation rejected");
  // Native receipt must not treat an unreadable mission as a zero-value mission.
  for(uint32_t off:{0x10u,0xACu,0xB4u,0x11Cu}){
   missingPage=(p+off)&~4095u;denyLivePage=true;
-  check(!observeMissionReceipt(20).valid,"missing UID/mission/queue/carrier yielded a valid native receipt");
+  check(!observeMissionReceipt(probe).valid,"missing UID/mission/queue/carrier yielded a valid native receipt");
   denyLivePage=false;missingPage=0;
  }
  gateway::MissionObserver<4> observer;
  gateway::MissionState before{true,2,-1,0};
- const uint32_t ticket=observer.record(match,20,0,0,snap.frame,clockNow,before,taskarbiter::Owner::Dodge);
+ const uint32_t ticket=observer.record(match,20,0,0,snap.frame,clockNow,before,taskarbiter::Owner::Dodge,p,manualVersions.get(20));
  check(ticket&&observer.pending(),"cannot start receipt observer");
  missingPage=p&~4095u;denyLivePage=true;
  unsigned received=0;
- check(observer.pollWithReceipts(match,snap.frame+1,clockNow+16,[](uint32_t id){return observeMissionReceipt(id);},
+ check(observer.pollWithIdentityReceipts(match,snap.frame+1,clockNow+16,[](const gateway::MissionTicket&t){return observeMissionReceipt(t);},
     [&](const gateway::Receipt&){++received;})==0&&observer.pending()&&!received,"missing page acknowledged native order");
  denyLivePage=false;missingPage=0;
- check(observer.pollWithReceipts(match,snap.frame+2,clockNow+32,[](uint32_t id){return observeMissionReceipt(id);},
+ check(observer.pollWithIdentityReceipts(match,snap.frame+2,clockNow+32,[](const gateway::MissionTicket&t){return observeMissionReceipt(t);},
     [&](const gateway::Receipt&){++received;})==1&&!observer.pending()&&received==1,"complete native mission did not resolve receipt");
  std::puts("PASS native mission receipts: missing UID/mission/queue/carrier never acknowledges default-zero mission");
 }

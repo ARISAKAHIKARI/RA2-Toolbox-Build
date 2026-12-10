@@ -5,6 +5,13 @@
 #include <vector>
 #include <algorithm>
 int main(){
+ assert(typekeys::reservedByFormation(18,true,18));
+ assert(typekeys::reservedByFormation(0x8012,true,0x3012));
+ assert(typekeys::reservedByFormation(0x2012,true,18));
+ assert(!typekeys::reservedByFormation(18,false,18));
+ assert(!typekeys::reservedByFormation(0x441,true,18));
+ assert(!typekeys::reservedByFormation(18,true,0));
+ assert(!typekeys::reservedByFormation(18,true,17));
  struct Binding{std::string id;uint16_t key;};struct Type{const char*id;int kind;};
  std::vector<Binding> bindings={{"HTNK",0x641},{"E1",0x641},{"ORCA",0x642},{"MISSING",0x641},{"HTNK",0xe41},{"POWER",0x641}};
  Type types[]={{"HTNK",40},{"E1",16},{"ORCA",3},{"POWER",7}};uint8_t mask[8]{};

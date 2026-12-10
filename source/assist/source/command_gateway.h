@@ -67,6 +67,7 @@ public:
 };
 struct MissionTicket {
  Receipt receipt{};uint32_t target=0;int requested=-1,frame=0;MissionState before{};uint32_t pollEpoch=0;
+ uint32_t object=0,manualVersion=0;
 };
 template<int Capacity=128> struct MissionObserver {
  static constexpr uint32_t ObservationMs=5000;
@@ -78,7 +79,8 @@ template<int Capacity=128> struct MissionObserver {
   return serial;
  }
  uint32_t record(uint32_t match,uint32_t id,uint32_t target,int mission,int frame,
-             uint32_t now,MissionState before,taskarbiter::Owner owner=taskarbiter::Owner::Generic){
+             uint32_t now,MissionState before,taskarbiter::Owner owner=taskarbiter::Owner::Generic,
+             uint32_t object=0,uint32_t manualVersion=0){
   if(!id||!before.valid)return 0; // never invent evidence without a baseline
   // If saturated, drop telemetry only, NEVER the already queued game event.
   if(count>=Capacity)return 0;
@@ -86,10 +88,11 @@ template<int Capacity=128> struct MissionObserver {
   uint32_t serial=allocateSerial();
   planned(t.receipt,serial,intent);submitted(t.receipt,now);t.receipt.owner=owner;
   t.target=target;t.requested=mission;t.frame=frame;t.before=before;
+  t.object=object;t.manualVersion=manualVersion;
   return serial;
  }
  template<class Sample,class OnTerminal>
- int pollWithReceipts(uint32_t match,int frame,uint32_t now,Sample sample,OnTerminal report,int budget=32){
+ int pollWithIdentityReceipts(uint32_t match,int frame,uint32_t now,Sample sample,OnTerminal report,int budget=32){
   int confirmations=0;
   if(budget<=0||!count)return 0;
   const int limit=budget<count?budget:count;
@@ -106,7 +109,7 @@ template<int Capacity=128> struct MissionObserver {
    else if(frame==t.frame)continue;
    else if(uint32_t(now-t.receipt.queuedAt)>ObservationMs){t.receipt.phase=Phase::Expired;t.receipt.failure=Failure::Stale;remove=true;}
    else {
-    MissionState seen=sample(t.receipt.unit);
+    MissionState seen=sample(t);
     if(seen.valid){
      bool changed=(seen.mission==t.requested&&t.before.mission!=t.requested)||
                   (seen.queued==t.requested&&t.before.queued!=t.requested);
@@ -118,6 +121,10 @@ template<int Capacity=128> struct MissionObserver {
   }
   if(count&&head>=count)head=0;
   return confirmations;
+ }
+ template<class Sample,class OnTerminal>
+ int pollWithReceipts(uint32_t match,int frame,uint32_t now,Sample sample,OnTerminal report,int budget=32){
+  return pollWithIdentityReceipts(match,frame,now,[&](const MissionTicket&t){return sample(t.receipt.unit);},report,budget);
  }
  template<class OnTerminal> bool cancelTicket(uint32_t match,uint32_t serial,Failure why,OnTerminal report){
   if(!serial)return false;

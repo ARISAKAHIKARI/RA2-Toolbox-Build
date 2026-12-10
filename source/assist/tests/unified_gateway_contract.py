@@ -25,7 +25,7 @@ assert 'executionproof::verify(*proof' in bridge
 assert 'executionproof::ordered(*proof' in bridge
 assert 'static bool nativeMission(' not in native
 assert 'if(nativeObjectEvent(' in (root/'pointer_bridge.h').read_text()
-assert '++snap.queuedEvents' in bridge and 'snap.observedEvents+=missionObserver.pollWithReceipts(' in bridge
+assert '++snap.queuedEvents' in bridge and 'snap.observedEvents+=missionObserver.pollWithIdentityReceipts(' in bridge
 assert 'missionObserver.clear()' in bridge
 assert 'unloadCount=0;' not in input_hooks and 'writeInputCodeGuarded' not in input_hooks
 for body in (cs_hooks,policy):

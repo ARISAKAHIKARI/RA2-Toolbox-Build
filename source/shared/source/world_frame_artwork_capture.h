@@ -1,6 +1,7 @@
 #pragma once
 #include "world_frame.h"
 #include <set>
+#include <map>
 #include <tuple>
 #include <deque>
 #include <vector>
@@ -51,6 +52,14 @@ public:
 inline uint16_t half(const uint8_t*p){uint16_t v=0;std::memcpy(&v,p,2);return v;}
 inline uint32_t word(const uint8_t*p){uint32_t v=0;std::memcpy(&v,p,4);return v;}
 constexpr size_t MaxArt=8u*1024u*1024u;
+// Font object/descriptor are mutable scene bindings, not bank payloads.
+// Derive the actual bounded glyph spans from the current descriptor.
+template<class Add>bool fontPayloads(const uint32_t(&d)[9],Add add){
+ if(!d[0]||d[0]>256||!d[1]||d[1]>32||!d[2]||d[2]>128||!d[4]||d[4]>65536||
+    d[5]<1+d[1]*d[2]||d[5]>8192||uint64_t(d[4])*d[5]>MaxArt||
+    !range(d[6],65536*2)||!range(d[7],size_t(d[4])*d[5]))return false;
+ add(Root{Raw,d[6],65536*2});add(Root{Raw,d[7],d[4]*d[5]});return true;
+}
 struct StaticSpan{uint32_t address,bytes;bool wave;};
 inline constexpr StaticSpan StaticTables[]={{0x859094,4097*4,false},{0x8610B4,4097*4,false},{0x84F084,10241*4,false},{0x8650BC,16384*4,false},{0xB4669C,180000,true},{0xB45E68,2004,true},{0xB46648,52,true}};
 inline bool staticTable(uint32_t p,size_t n){for(const auto&t:StaticTables)if(p>=t.address&&uint64_t(p)+n<=uint64_t(t.address)+t.bytes)return true;return false;}
@@ -148,16 +157,16 @@ template<class Read,class Bank,class Add>bool metadata(Read read,Bank&bank,const
  const auto cap=[&](uint32_t p,size_t n){return n&&n<=MaxArt&&range(p,n)&&bank.capture(read,p,n);};
  const auto get=[&](uint32_t p,uint32_t&v){return range(p,4)&&read(p,&v,4);};
  switch(r.kind){
- case Raw:case StringsRaw:return cap(r.address,r.second);
+ // Only producer-declared fixed byte payloads qualify for local replacement.
+ // CSF tables are pointer/index topology and retain domain invalidation.
+ case Raw:return r.second&&r.second<=MaxArt&&range(r.address,r.second)&&captureLeaf(bank,read,r.address,r.second);
+ case StringsRaw:return cap(r.address,r.second);
  case ArchiveName:return captureName(read,bank,r.address,r.second?r.second:1024);
  case WideName:return captureName(read,bank,r.address,r.second?r.second:8192,2,true);
  case Font:{
   uint32_t f=0;uint32_t d[9]{};
-  if(!get(r.address+4,f)||!range(f,36)||!read(f,d,36)||
-     !d[0]||d[0]>256||!d[1]||d[1]>32||!d[2]||d[2]>128||!d[4]||d[4]>65536||
-     d[5]<1+d[1]*d[2]||d[5]>8192||uint64_t(d[4])*d[5]>MaxArt)return false;
-  add({Raw,d[6],65536*2});add({Raw,d[7],d[4]*d[5]});
-  return cap(r.address,0x24)&&cap(f,36);
+  if(!get(r.address+4,f)||!range(f,36)||!read(f,d,36))return false;
+  return fontPayloads(d,add);
  }
  case Strings:{
   uint32_t h[4]{};if(!read(r.address,h,sizeof h)||!h[0]||h[0]>131072||!h[1]||h[1]>262144||
@@ -233,6 +242,11 @@ class Pending {
  CaptureScratch scratch_;
  Key world_{};RootSet known_;std::vector<Root> lastRoots_;struct Job{Root root;unsigned failures=0;uint32_t retryAt=0;};std::array<std::deque<Job>,3> queues_;
  unsigned turn_=0;
+ // Terminal failures of still-observed scene roots are recoverable. A
+ // native loader may not have materialized the payload during initial discovery.
+ std::map<Root,uint32_t> failedRoots_;
+ uint32_t lastRecoveryAt_=0;bool recoveryStarted_=false;
+ static constexpr uint32_t RecoveryIntervalMs=5000;
  // Optional provenance sink used by the real publication bank. Lightweight
  // test banks and other consumers need not implement root tracking.
  template<class Bank>static auto captureRoot(Bank&bank,Root r,int)->decltype(bank.setCaptureRoot(r),void()){bank.setCaptureRoot(r);}
@@ -250,13 +264,14 @@ class Pending {
   known_.insert(r);++discoveredByKind_[unsigned(r.kind)];queues_[lane(r.kind)].push_back({r,0,0});
  }
 public:
- void reset(){world_={};known_.clear();lastRoots_.clear();for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
+ void reset(){world_={};known_.clear();lastRoots_.clear();failedRoots_.clear();lastRecoveryAt_=0;recoveryStarted_=false;for(auto&q:queues_)q.clear();turn_=0;dropped_=0;discoveredByKind_={};readyByKind_={};failedByKind_={};}
  // INI topology changed: rediscover current root pointers, never retry
  // obsolete sections/entries. Other queued resources retain their state.
  void restartDomain(const Key&key,const std::vector<Root>&roots,uint32_t domain){
   if(!domain)return;
   if(!world_.sameWorld(key)){collect(key,roots);return;}
   known_.eraseIf([&](const Root&r){return rootDomain(r.kind)==domain;});
+  for(auto i=failedRoots_.begin();i!=failedRoots_.end();)if(rootDomain(i->first.kind)==domain)i=failedRoots_.erase(i);else ++i;
   for(auto&q:queues_)q.erase(std::remove_if(q.begin(),q.end(),[&](const Job&job){return rootDomain(job.root.kind)==domain;}),q.end());
   for(unsigned k=0;k<KindCount;++k)if(rootDomain(Kind(k))==domain){discoveredByKind_[k]=readyByKind_[k]=failedByKind_[k]=0;}
   lastRoots_.clear();collect(key,roots);
@@ -268,7 +283,8 @@ public:
   if(!known_.count(r)){add(r);return;}
   auto&q=queues_[lane(r.kind)];
   for(auto&job:q)if(sameRoot(job.root,r)){job.failures=0;job.retryAt=0;return;}
-  auto&ready=readyByKind_[unsigned(r.kind)];if(ready)--ready;
+  if(failedRoots_.erase(r)){auto&failed=failedByKind_[unsigned(r.kind)];if(failed)--failed;}
+  else{auto&ready=readyByKind_[unsigned(r.kind)];if(ready)--ready;}
   q.push_back({r,0,0});
  }
  void collect(const Key&key,const std::vector<Root>&roots){
@@ -279,10 +295,21 @@ public:
   for(const auto&r:roots)add(r);
   lastRoots_=roots;
  }
+ // Requeue only failed roots still referenced by the newest scene. Never
+ // resurrect stale heap addresses or reset successful unrelated resources.
+ void recoverObserved(uint32_t now){
+  if(failedRoots_.empty()||(recoveryStarted_&&uint32_t(now-lastRecoveryAt_)<RecoveryIntervalMs))return;
+  recoveryStarted_=true;lastRecoveryAt_=now;
+  for(const auto&r:lastRoots_){
+   auto it=failedRoots_.find(r);if(it==failedRoots_.end()||uint32_t(now-it->second)<RecoveryIntervalMs)continue;
+   retryRoot(r);
+  }
+ }
  // Visit the queued inventory at most once per pass so delayed retries
  // cannot spin. There is no fixed task count: the caller supplies its
  // remaining Scene time budget, checked between complete resource jobs.
  template<class Read,class Bank,class Clock,class Notify,class Continue>void workUntil(Read read,Bank&bank,Clock clock,Notify notify,Continue more){
+  recoverObserved(clock());
   const auto max=pending();
   for(size_t i=0;i<max&&pending()&&more();++i){
    auto&q=select();Job job=q.front();q.pop_front();const Root r=job.root;
@@ -303,7 +330,7 @@ public:
    captureRoot(bank,{KindCount,0,0},0);
    if(ok){++readyByKind_[unsigned(r.kind)];notify(Report{r,Result::Ready,job.failures+1,0,0});continue;}
    ++job.failures;notify(Report{r,job.failures<3?Result::Retry:Result::Failed,job.failures,failedAt,failedBytes});
-   if(job.failures<3){job.retryAt=clock()+500*job.failures;queues_[lane(r.kind)].push_back(job);}else ++failedByKind_[unsigned(r.kind)];
+   if(job.failures<3){job.retryAt=clock()+500*job.failures;queues_[lane(r.kind)].push_back(job);}else{++failedByKind_[unsigned(r.kind)];failedRoots_[r]=clock();}
   }
   if(dropped_){notify(Report{{Raw,0,0},Result::InventoryFull,dropped_,0,0});dropped_=0;}
  }

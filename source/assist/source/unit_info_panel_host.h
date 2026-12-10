@@ -359,11 +359,23 @@ public:
  void magnetronMode(int mode,void(*changed)(int)){magnetronChanged_=changed;mode=std::clamp(mode,int(unitmodes::Hidden),int(unitmodes::Combined));if(mode!=magnetronMode_){magnetronMode_=mode;invalidate();}}
  void refreshCameos(const external::unitpanel::Model&model,
         std::shared_ptr<const external::ProcessConnection> connection,
-        uint32_t scenario,uint32_t cells,DWORD now){
+        uint32_t scenario,uint32_t cells,DWORD now,void(*renewResources)()){
   auto&assets=hostcameo::manager();
   assets.identity(std::move(connection),model.match,scenario,cells);assets.poll(now);
   if(cameoRevision_!=assets.revision()){cameoRevision_=assets.revision();invalidate();}
   if(folded_||model.selected<=0||model.groupCount<=0)return;
+  // The producer's lease is 250ms; pending decode retries wait 500ms or more.
+  // Renew from the visible panel independently of the worker/request gate.
+  bool needed=false;
+  if(model.selected==1){
+   needed=assets.needsResources(model.single.type);
+   const int first=std::max(0,page_)*panelmetrics::CargoPerPage;
+   for(int i=first;i<std::min(model.passengerCount,first+panelmetrics::CargoPerPage);++i)needed|=assets.needsResources(model.passenger[i].type);
+  }else{
+   const int first=std::max(0,page_)*9;
+   for(int i=first;i<std::min(model.groupCount,first+9);++i)needed|=assets.needsResources(model.groups[i].type);
+  }
+  if(needed&&renewResources)renewResources();
   // Visible page first; one miss in flight, no time-based artificial delay
   // after successful loading. No synchronous fallback on the caller.
   if(model.selected==1){

@@ -138,11 +138,26 @@ int main(int argc,char**argv){
  for(auto entry:std::vector<std::array<uint32_t,3>>{{cutOre,0,0xff585858},{liveOre,loadedOre,0xff585858},{cutDecor,0,0xff808080},{liveDecor,loadedOre,0xff808080}}){
   assert(gameassets::overlay(entry[0],entry[1],0,image));
   assert(image.width==4&&image.height==3&&image.pixels.size()==12);
-  external::camera::Surface dark,bright;assert(dark.reset(4,3,0xff000000)&&bright.reset(4,3,0xffffffff));
+  // The decoded source RGB is exact. SmoothRGB preserves it at neutral light;
+  // NativeSteps deliberately applies the game's stepped palette/packed colour.
+  external::camera::Surface dark,bright,nativeDark,nativeBright;
+  dark.precision(external::colorprecision::Mode::SmoothRGB);bright.precision(external::colorprecision::Mode::SmoothRGB);
+  assert(dark.reset(4,3,0xff000000)&&bright.reset(4,3,0xffffffff));
+  assert(nativeDark.reset(4,3,0xff000000)&&nativeBright.reset(4,3,0xffffffff));
   dark.blit(image,2,1,1,1,0,{});bright.blit(image,2,1,1,1,0,{});
+  nativeDark.blit(image,2,1,1,1,0,{});nativeBright.blit(image,2,1,1,1,0,{});
+  const auto nativePalette=external::lighting::palette(external::lighting::State{},image.objectPalette);
   for(size_t n=0;n<image.pixels.size();++n){
-   if(orePixels[n]){assert(image.pixels[n]==entry[2]&&image.indices[n]==3);assert(dark.color[n]==entry[2]&&bright.color[n]==entry[2]);}
-   else{assert(image.pixels[n]==0&&image.indices[n]==0);assert(dark.color[n]==0xff000000&&bright.color[n]==0xffffffff);}
+   if(orePixels[n]){
+    assert(image.pixels[n]==entry[2]&&image.indices[n]==3);
+    assert(dark.color[n]==entry[2]&&bright.color[n]==entry[2]);
+    const uint32_t expected=image.nativeDepth.enabled?nativePalette.apply(entry[2],3):entry[2];
+    assert(nativeDark.color[n]==expected&&nativeBright.color[n]==expected);
+   }else{
+    assert(image.pixels[n]==0&&image.indices[n]==0);
+    assert(dark.color[n]==0xff000000&&bright.color[n]==0xffffffff);
+    assert(nativeDark.color[n]==0xff000000&&nativeBright.color[n]==0xffffffff);
+   }
   }
  }
  // Deliberately translucent formation previews still use the decoder default.
@@ -278,7 +293,7 @@ int main(int argc,char**argv){
  assert(broadSloped.attachments[0].pixels!=broadFlat.attachments[0].pixels&&"Cell ramp changes the shadow footprint independently of the hull draw matrix");
  gameassets::context.presentationGPU(true);assert(gameassets::renderActor(v,liveSlope,gpuVoxel)&&gpuVoxel.attachments.size()==1&&gpuVoxel.attachments[0].gpuRaster&&gpuVoxel.attachments[0].shadow);
  external::camera::Surface cpuFallback,expectedFallback;assert(cpuFallback.reset(128,128)&&expectedFallback.reset(128,128));cpuFallback.blit(gpuVoxel,64,64,1,1,100,{});expectedFallback.blit(cpuShadowed,64,64,1,1,100,{});
- assert(cpuFallback.color==expectedFallback.color&&cpuFallback.depth==expectedFallback.depth&&v.model.faces.data()==geometryData&&fileReads==slopeFileReads);
+ assert(cpuFallback.color==expectedFallback.color&&cpuFallback.depth==expectedFallback.depth&&cpuFallback.nativeZ==expectedFallback.nativeZ&&v.model.faces.data()==geometryData&&fileReads==slopeFileReads);
  gameassets::context.presentationGPU(false);v.shadow=false;
  std::cout<<"PASS production GPU VXL/flattened shadow deferral, current posture/color packet, bounded cache accounting and identical same-frame CPU fallback\n";
  std::cout<<"PASS production native Drive posture -> retained VXL model -> changed slope pixels without geometry decode or disk IO\n";
@@ -294,9 +309,13 @@ int main(int argc,char**argv){
   shpVehicle.shape=archived?turretShape:std::vector<uint8_t>{};half(memory,shpActor+0x3A0,0);half(memory,shpActor+0x3A4,0);
   auto pose=external::visual::pose(game,shpActor,shpType,2,10);assert(pose.frame==0&&pose.turretFrame==12);external::voxel::Image first;
   assert(gameassets::renderActor(shpVehicle,pose,first)&&first.attachments.empty()&&!first.incomplete&&first.indices==std::vector<uint8_t>({5,8}));
-  external::camera::Surface surface;assert(surface.reset(64,64));surface.blit(first,20,20,1,1,100,{});size_t leftPixel=size_t(20+first.y)*64+20+first.x;assert(surface.color[leftPixel]==0xff00aa00&&surface.color[leftPixel+1]==0xffcc0000);
+  // Verify raw composition independently of the native palette's quantized output.
+  assert(first.pixels==std::vector<uint32_t>({0xff00aa00,0xffcc0000}));
+  external::camera::Surface surface;assert(surface.reset(64,64));surface.blit(first,20,20,1,1,100,{});size_t leftPixel=size_t(20+first.y)*64+20+first.x;
+  const auto palette=external::lighting::palette({},first.objectPalette);
+  assert(first.nativeDepth.enabled&&surface.color[leftPixel]==palette.apply(0xff00aa00,5)&&surface.color[leftPixel+1]==palette.apply(0xffcc0000,8));
   half(memory,shpActor+0x3A0,16*2048);half(memory,shpActor+0x3A4,16*2048);pose=external::visual::pose(game,shpActor,shpType,2,10);assert(pose.frame==0&&pose.turretFrame==28);
-  assert(gameassets::renderActor(shpVehicle,pose,image)&&image.indices==std::vector<uint8_t>({9,6}));assert(surface.reset(64,64));surface.blit(image,20,20,1,1,100,{});assert(surface.color[leftPixel]==0xffdddd00&&surface.color[leftPixel+1]==0xff0000bb);
+  assert(gameassets::renderActor(shpVehicle,pose,image)&&image.indices==std::vector<uint8_t>({9,6}));assert(image.pixels==std::vector<uint32_t>({0xffdddd00,0xff0000bb}));assert(surface.reset(64,64));surface.blit(image,20,20,1,1,100,{});assert(image.nativeDepth.enabled&&surface.color[leftPixel]==palette.apply(0xffdddd00,9)&&surface.color[leftPixel+1]==palette.apply(0xff0000bb,6));
   pose.turretFrame=1000;assert(gameassets::renderActor(shpVehicle,pose,image)&&image.incomplete&&gameassets::failure.find("vehicle-turret/decode:")==0);
  }
  std::cout<<"PASS SHP vehicle independent turret frame: archive/live same-shape palette and origin, transparent cutouts, unchanged hull and missing-turret retry\n";
@@ -355,7 +374,9 @@ int main(int argc,char**argv){
  gameassets::buildingPose(factory,factoryType,fp);assert(fp.doorFrame==4&&gameassets::renderActor(factoryArt,fp,image));assert(image.indices[0]==52&&image.depthBias==20&&image.attachments.size()==3);
  beyond=fp;beyond.frame=20;assert(gameassets::renderActor(factoryArt,beyond,image)&&image.indices[0]==68&&image.attachments[0].indices[0]==40);assert(gameassets::renderActor(factoryArt,fp,image));
  assert(image.attachments[0].indices[0]==20&&image.attachments[1].indices[0]==116&&image.attachments[2].indices[0]==184);assert(image.attachments[1].flat&&image.attachments[1].writeDepth&&image.attachments[1].depthBias==0);assert(image.attachments[2].flat&&!image.attachments[2].writeDepth&&image.attachments[2].depthBias==5);
- external::camera::Surface composite;assert(composite.reset(24,12));composite.blit(image,3,3,1,1,30,{},2);
+ // This compositing test asserts exact source RGB and depth ordering, not
+ // native packed-palette output (verified independently above).
+ external::camera::Surface composite;composite.precision(external::colorprecision::Mode::SmoothRGB);assert(composite.reset(24,12));composite.blit(image,3,3,1,1,30,{},2);
  for(const auto&part:image.attachments)assert(composite.color[3*24+3+part.x]==part.pixels[0]);assert(composite.color[3*24+3]==image.pixels[0]);
  auto doorPixel=image.attachments[2].pixels[0];word(memory,0xA8ED84,105);gameassets::buildingPose(factory,factoryType,fp);assert(fp.doorFrame==6&&gameassets::renderActor(factoryArt,fp,image)&&image.attachments[2].pixels[0]!=doorPixel); // body stays frame zero while the real door moves
  word(memory,factory+0xE4,links);word(memory,factory+0xE8,1);word(memory,links,unit);word(memory,unit,0x7F5C70);word(memory,unit+0x6C4,unitType);memory[unitType+0xD94]=1;
@@ -369,7 +390,12 @@ int main(int argc,char**argv){
  auto modified=shadowShape.view();half(modified,8+(fp.frame+16)*24,2);shadowShape=std::move(modified);
  assert(gameassets::renderActor(shadowArt,fp,image)&&image.attachments.size()==4&&image.shadowsAfter);assert(image.attachments[0].shadow&&image.attachments[0].depthBias==2);
  for(size_t i=1;i<image.attachments.size();++i){const auto&part=image.attachments[i];assert(part.attachments.size()==1&&part.attachments[0].shadow&&part.attachments[0].depthBias==2&&part.shadowsAfter);assert(part.attachments[0].writeDepth==part.writeDepth);}
- assert(composite.reset(24,12));composite.color[3*24+4]=0xffe0c080;composite.depth[3*24+4]=25;composite.blit(image,3,3,1,1,30,{},2);assert(composite.color[3*24+3]==image.pixels[0]&&composite.color[3*24+4]==0xffe0c080);
+ // Native-depth images test the uint16 Z plane, even in SmoothRGB mode.
+  // Seed a real foreground pixel there as well as in the float debug plane.
+  // Do not change the renderer to admit shadows using stale float depth.
+  assert(image.nativeDepth.enabled&&image.attachments[1].nativeDepth.enabled);
+  assert(composite.reset(24,12));composite.color[3*24+4]=0xffe0c080;composite.depth[3*24+4]=25;composite.nativeZ[3*24+4]=1;
+  composite.blit(image,3,3,1,1,30,{},2);assert(composite.color[3*24+3]==image.pixels[0]&&composite.color[3*24+4]==0xffe0c080&&composite.nativeZ[3*24+4]==1);
  const auto&doorImage=image.attachments.back();uint32_t halfDoor=(doorImage.pixels[0]&0xff000000u)|((doorImage.pixels[0]&0xfefefeu)>>1);assert(composite.color[3*24+12]==halfDoor);
  // With only process memory available, an unloaded Bib must not hide the
  // already decoded factory. Cached partial art becomes complete when the
@@ -428,7 +454,19 @@ int main(int argc,char**argv){
  assert(gameassets::captureActor(factory,factoryType,701,art)&&art.colors[3]==0xff444444);
  memory[factoryType+0x1702]=0;assert(gameassets::captureActor(factory,factoryType,701,art)&&art.colors[3]!=0xff444444);
  // No selected bit, memory SHP, VXL, palette or live MIX index was supplied.
- assert(memory[p+0x83]==0);disk.clear();clockValue+=6000;gameassets::update();assert(!gameassets::tile(tileType,0,colors,image));assert(gameassets::failure.find("tile-not-found:CLEAR01.TEM")==0);
+ assert(memory[p+0x83]==0);disk.clear();clockValue+=6000;gameassets::update();
+ // A transiently incomplete inventory may intentionally retain its last
+ // verified tiles. Test the genuinely missing resource in a new world
+ // identity, which must not borrow the old world's decoded tile.
+ {gameassets::Context missing(externalReader);missing.identity(pid,99);
+  assert(!missing.tile(tileType,0,colors,image));
+  assert(missing.failure.find("tile-not-found:CLEAR01.TEM")==0);
+ }
+ // Also verify an uncached name cannot be fulfilled by the old tile.
+ constexpr uint32_t absentTileType=0x41000;
+ memcpy(memory.data()+absentTileType+0x2F5,"MISSING.TEM",12);
+ assert(!gameassets::tile(absentTileType,0,colors,image));
+ assert(gameassets::failure.find("tile-not-found:MISSING.TEM")==0);
  std::cout<<"PASS production file discovery, nested base/override fallback, unloaded unselected infantry at eight headings, TMP pixels and missing-resource diagnostic\n";
  // VXL geometry can already be captured from memory when VOXELS.VPL cannot
  // be opened from disk. The original renderer's loaded table remains the
@@ -466,11 +504,13 @@ int main(int argc,char**argv){
  // Both sources already exist at attach time: use the engine table directly.
  liveVpl(7);lighting.identity(pid,5);checkVoxel(7);assert(fileReads==reads);
  // File discovery can be unavailable while native memory remains readable.
- // Its revision is then zero in both matches, so identity must clear VPL
- // independently before a new process/match can inherit an old snapshot.
- imagePathAvailable=false;lighting.identity(pid,6);assert(lighting.files.revision()==0);checkVoxel(7);
+ // Revision includes process/match identity even without a verified directory.
+ // Assert unavailability directly and ensure no VPL survives a match switch.
+ imagePathAvailable=false;lighting.identity(pid,6);
+ assert(lighting.files.pending()&&!lighting.files.directoryPin());checkVoxel(7);
  word(memory,0xB2FB58,0);lighting.identity(pid,7);
- assert(!lighting.voxelLight.ready()&&"match identity must clear VPL even when file discovery has revision zero");
+ assert(lighting.files.pending()&&!lighting.files.directoryPin());
+ assert(!lighting.voxelLight.ready()&&"match identity must clear VPL with unavailable file discovery");
  liveVpl(3);clockValue+=1001;lighting.update();checkVoxel(3);
  word(memory,0xB2FB58,0);lighting.identity(pid+1,7);assert(!lighting.voxelLight.ready());imagePathAvailable=true;
  // Presentation capture is fresh on every pass, with no 1000ms delay;
@@ -582,14 +622,23 @@ int main(int argc,char**argv){
   for(auto depth:image.depth)assert(std::isnan(depth));
   for(auto index:image.indices)assert(!index||index==expected);
   assert(std::any_of(image.pixels.begin(),image.pixels.end(),[](auto color){return color!=0;}));
-  external::camera::Surface blocked;blocked.reset(64,64,0xff888888);std::fill(blocked.depth.begin(),blocked.depth.end(),1e20f);blocked.blit(image,32,32,1,1,0,{});
+  external::camera::Surface blocked;assert(blocked.reset(64,64,0xff888888));std::fill(blocked.depth.begin(),blocked.depth.end(),1e20f);std::fill(blocked.nativeZ.begin(),blocked.nativeZ.end(),uint16_t(1));blocked.blit(image,32,32,1,1,0,{});
   assert(std::any_of(blocked.color.begin(),blocked.color.end(),[](auto color){return color!=0xff888888;})&&"non-flat VXL projectile does not read scene Z");
-  for(auto depth:blocked.depth)assert(depth==1e20f);
+  for(auto depth:blocked.depth)assert(depth==1e20f);for(auto z:blocked.nativeZ)assert(z==1);
  }
  memory[shotType+0x2F7]=1;assert(external::projectiles::capture(gameassets::context.read,shot,projectile)&&projectile.layer==1);
  assert(gameassets::captureProjectile(shot,shotType,9001,art)&&gameassets::renderActor(art,projectile.pose,image)&&image.flat&&image.depth.empty()&&!image.writeDepth);
- external::camera::Surface flatBlocked;flatBlocked.reset(64,64,0xff888888);std::fill(flatBlocked.depth.begin(),flatBlocked.depth.end(),1e20f);flatBlocked.blit(image,32,32,1,1,0,{});
+ // Native Z is authoritative: the float plane is deliberately permissive.
+ assert(image.nativeDepth.enabled&&!image.skipZ);
+ external::camera::Surface flatBlocked;assert(flatBlocked.reset(64,64,0xff888888));std::fill(flatBlocked.nativeZ.begin(),flatBlocked.nativeZ.end(),uint16_t(1));
+ const auto blockedDepth=flatBlocked.depth;flatBlocked.blit(image,32,32,1,1,0,{});
  for(auto color:flatBlocked.color)assert(color==0xff888888&&"Flat VXL projectile retains the native read-only scene Z test");
+ for(auto z:flatBlocked.nativeZ)assert(z==1);assert(flatBlocked.depth==blockedDepth);
+ // Conversely, restrictive legacy float Z must not hide an unobstructed native projectile.
+ external::camera::Surface flatOpen;assert(flatOpen.reset(64,64,0xff888888));std::fill(flatOpen.depth.begin(),flatOpen.depth.end(),1e20f);
+ const auto openZ=flatOpen.nativeZ;flatOpen.blit(image,32,32,1,1,0,{});
+ assert(std::any_of(flatOpen.color.begin(),flatOpen.color.end(),[](auto color){return color!=0xff888888;}));
+ assert(flatOpen.nativeZ==openZ);for(auto depth:flatOpen.depth)assert(depth==1e20f);
  memory[shotType+0x2F7]=0;assert(external::projectiles::capture(gameassets::context.read,shot,projectile)&&projectile.layer==3);
  // Ordinary VXL/SHP ColorScheme raw RGB changes retain model geometry.
  gameassets::ActorArt ordinary;ordinary.kind=2;ordinary.type=shotType;ordinary.owner=house;ordinary.voxel=true;ordinary.model=v.model;

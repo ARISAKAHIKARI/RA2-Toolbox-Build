@@ -3,6 +3,12 @@
 #include "../../shared/source/key_gesture.h"
 namespace typekeys {
 inline uint16_t canonical(uint16_t key){return keygesture::normalize(key);}
+// Formation owns its configured entry gesture before its preview is published.
+// Compare physical chords, not press/release/double encodings. Alt+letter
+// remains independent of a bare Alt formation gesture.
+inline bool reservedByFormation(uint16_t key,bool enabled,uint16_t hold){
+ return enabled&&(hold&255)&&keygesture::physical(key)==keygesture::physical(hold);
+}
 template<class Bindings> bool firstForKey(const Bindings& bindings,unsigned at){
  const auto key=canonical(bindings[at].key);if(!(key&255))return false;
  for(unsigned i=0;i<at;++i)if(canonical(bindings[i].key)==key)return false;

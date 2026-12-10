@@ -1,3 +1,4 @@
+#include <unordered_set>
 // Same pure Planner implementation as the EXE; invoked under the sole Runtime
 // dispatcher lease. It operates on a bounded raw World, then uses common admission.
 static planner::Planner runtimePlanner;
@@ -17,10 +18,51 @@ static void resetRuntimePlanner(){
  runtimePlanner.reset();runtimePlanOrders.clear();runtimePlanPublication=0;
  if(sh){sh->runtimeTracking=0;sh->runtimePlannerMicros=0;}
 }
+// No new target discovery during an index gap. Only service already frozen
+// individual attack proposals, using exactly the Host planner's local proof.
+// The original publication is retained until a strict planning pass resumes.
+static void runtimePendingAttackTick(uint32_t house,int frame,DWORD now){
+ if(runtimePlanOrders.empty()||!candidateRosterReady()||
+    !eventdelivery::isSingleplayer(snap.session)||snap.chat||
+    runtimePlanPublication!=planningWorldPublication||
+    !freshness::valid(planningWorld.match,match,planningWorld.tick,planningWorld.frame,now,frame,freshness::Tactical))return;
+ CandidateWorldLookupScope candidateLookup(true);
+ static uint32_t lastMatch=0,lastAt=0;
+ static int lastFrame=-1;
+ if(lastMatch==match&&(lastFrame==frame||DWORD(now-lastAt)<16))return;
+ lastMatch=match;lastFrame=frame;lastAt=now;
+ unsigned attempted=0;size_t pending=0;
+ // One reusable UID set tracks unresolved predecessors, avoiding a
+ // quadratic prefix scan when a large batch waits on the exact lane.
+ static std::unordered_set<uint32_t> unresolved;
+ unresolved.clear();
+ const auto defer=[&](const planner::Order&o){
+  unresolved.insert(o.unit);runtimePlanOrders[pending++]=o;
+ };
+ for(const auto&o:runtimePlanOrders){
+  if(attempted>=4||!individualAttackCandidate(o)||!planningRoom(0)||!outgoingRoom()||unresolved.count(o.unit)){
+   defer(o);continue;
+  }
+  const auto family=o.purpose==planner::CombatOrder?compute::Advanced:
+    o.purpose==planner::DefenseOrder?compute::Defense:compute::Magnetron;
+  const bool featureEnabled=compute::inside(sh->computeApplied,family)||
+    (o.purpose==planner::MagnetronOrder&&compute::inside(sh->computeApplied,compute::MagnetronGlobal));
+  if(!featureEnabled){runtimePlanner.rejected(o,frame);continue;}
+  ++attempted;
+  const int identity=proveIndividualAttack(o);
+  if(!identity){defer(o);continue;}
+  const int result=identity<0?identity:admitPlannerOrder(o,house,planningWorld.match,planningWorld.tick,true);
+  runtimePlannerTraceOrder(house,o,result);
+  if(result>0)runtimePlanner.accepted(o,frame);
+  else if(result<0)runtimePlanner.rejected(o,frame);
+  else defer(o);
+ }
+ runtimePlanOrders.resize(pending);
+}
 static void runtimePlanningTick(uint32_t house,int frame,DWORD now){
  // Do not advance planner state or expire proposals while the strict
  // same-frame Runtime UID index is unavailable.
- if(indexedFrame!=frame||!commandRosterReady())return;
+ if(indexedFrame!=frame||!commandRosterReady()){runtimePendingAttackTick(house,frame,now);return;}
  uint32_t selected=compute::plannerFlags(modeFlags(),sh->computeApplied,true);
  bool drop=modeDropDemand()&&compute::inside(sh->computeApplied,compute::MagnetronDrop);
  if(!selected&&!drop&&!runtimePlanner.hasJobs()){expireRuntimePlan();sh->runtimeTracking=0;return;}

@@ -23,7 +23,8 @@ static bool loadInterfaces(){
  valid=true;return true;
 }
 static bool loadingObject(uint32_t p,uint32_t house,int expected){
- return worldObjects.contains(p)&&own(p,house)&&kind(p)==expected&&!get<bool>(p+0x1C8)&&!get<uint32_t>(p+0x11C);
+ // Membership may come from a scoped complete candidate; own/kind/status are still live checked.
+ return worldContains(p)&&own(p,house)&&kind(p)==expected&&!get<bool>(p+0x1C8)&&!get<uint32_t>(p+0x11C);
 }
 // Only read the infantry-specific sequence for a verified infantry object.
 // Unknown is not permission to move, enter or toggle deployment.
@@ -36,9 +37,14 @@ static loading::PassengerMobility loadingPassengerMobility(uint32_t p,int k){
 static uint32_t incomingVehicle(uint32_t p,const NativeRosterView& view=NativeRosterView(),int ordinal=-1){
  if(const auto* actor=nativeRosterBasic(view,ordinal,BasicCarrier|BasicMissions)){
   if(actor->carrier||(actor->mission!=7&&actor->queued!=7))return 0;
-  if(actor->queued==7){actor=nativeRosterBasic(view,ordinal,BasicQueuedTarget);if(actor->queuedTarget>=0x10000)return actor->queuedTarget;}
+  if(actor->queued==7){
+   actor=nativeRosterBasic(view,ordinal,BasicQueuedTarget);
+   if(actor&&actor->queuedTarget>=0x10000)return actor->queuedTarget;
+  }
   actor=nativeRosterBasic(view,ordinal,BasicDestination|BasicTarget);
-  return loading::enterDestination(actor->mission,actor->queued,0,actor->destination,actor->target);
+  if(actor)return loading::enterDestination(actor->mission,actor->queued,0,actor->destination,actor->target);
+  // A retired observation cannot provide additional cached fields. Fall
+  // through to the existing live observation instead of dereferencing null.
  }
  if(get<uint32_t>(p+0x11C))return 0;
  const int mission=get<int>(p+0xAC),queued=get<int>(p+0xB4);
@@ -69,7 +75,12 @@ static int loadingFilterStatus(featuretypes::Feature feature,uint32_t p,int kind
 static loading::ReservationView loadingReservationView(const loading::Reservation&r,uint32_t house,int frame){
  return loading::inspectReservation(r,house,frame,
   [](uint32_t at,void*out,size_t n){return read(at,out,n);},
-  [](uint32_t p){return worldObjects.contains(p);},
+  [](uint32_t p){
+   // For a retained reservation, the saved pointer+UID is stronger than a
+   // delayed roster's negative membership. Probe the pointer live; failed
+   // reads remain Unknown inside inspectReservation.
+   return candidateWorldLookupEnabled&&!commandRosterReady()?true:worldContains(p);
+  },
   [](uint32_t p,int kind,bool transport){return loadingFilterStatus(transport?featuretypes::LoadTransport:featuretypes::LoadPassenger,p,kind);});
 }
 extern "C" int GuardedEnterAction(unsigned,unsigned,unsigned,unsigned*);
@@ -102,7 +113,7 @@ static void finishLoadingReservation(const loading::Reservation&r,uint32_t sessi
 }
 static bool loadCalculationPending;static uint32_t loadTaskSeen;
 static bool loadCaptureWaiting;
-static uint32_t loadPickupOptions,loadPickupAt;
+static uint32_t loadPickupOptions;
 static bool loadVehicleOnly;
 struct LoadSelectedIdentity {uint32_t pointer,id,token;};
 static LoadSelectedIdentity loadSelection[4096];
@@ -122,10 +133,10 @@ static bool pickupPair(const loading::Infantry&passenger,const loading::Vehicle&
 }
 static bool waitForBoarding(const loading::Infantry&passenger,const loading::Vehicle&vehicle,bool pickup=false){
  if(passenger.kind!=1||!manualVersions.trackable(passenger.id))return false;
- // A distant pair may first rendezvous. Its Enter still needs live native
- // approval after the carrier moves, just like ordinary boarding retries.
- return (pickup&&(loadVehicleOnly||!loading::pickupNearby(passenger.x,passenger.y,vehicle.x,vehicle.y)))||
-  loading::moving(loadingObservation(vehicle.object));
+ // An explicit pickup may reserve a compatible pair even when the
+ // current native Enter predicate is temporarily negative at close range.
+ // The reservation grants no Enter authority; retry checks native legality.
+ return pickup||loading::moving(loadingObservation(vehicle.object));
 }
 static void tracePickup(const loading::Reservation&r,loading::PickupTrace stage,uint32_t key,unsigned error=0){
  gateway::Receipt receipt{};
@@ -273,6 +284,7 @@ static bool sendLoadingUndeploy(uint32_t house,loading::Reservation&r,bool candi
  return true;
 }
 static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,const loading::Vehicle*vehicles,int nv,const int*assignment,const uint32_t*tokens,bool candidateOnly=false){
+ CandidateWorldLookupScope candidateLookup(candidateOnly);
  using namespace loading;int frame=get<int>(0xA8ED84);loadQueryFailed=false;
  faultContext.phase=runtimefault::LoadSubmit;
  bool assigned[MaxVehicles]{};
@@ -282,8 +294,17 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
  for(int j=0;j<nv;++j){
   if(!assigned[j])continue;
   const auto&v=vehicles[j];if(worldByID(v.id)!=v.object||!loadingObject(v.object,house,2))continue;
-  uint32_t type=typeOf(v.object,2),q=get<uint32_t>(v.object+0x118);room[j]=type?get<int>(type+0x5E0):0;int steps=0;
-  while(q>=0x10000&&steps++<256){int size=passengerSlots(q);if(!size){room[j]=0;break;}room[j]-=size;uint32_t next=get<uint32_t>(q+0x30);if(next==q){room[j]=0;break;}q=next;}if(q>=0x10000)room[j]=0;
+  // Prove each assigned carrier's actual occupied seats independently.
+  // Failed or inconsistent passenger chains must not appear as free seats.
+  bool readable=true;
+  auto checked=[&](uint32_t at,void*out,size_t bytes){
+   if(!readable)return false;
+   return readable=read(at,out,bytes);
+  };
+  external::GameView<decltype(checked)> current(checked);
+  const auto capacity=current.capacity(v.object);
+  if(!readable||capacity.singleVehicle||capacity.maximum<=0||capacity.used>capacity.maximum)continue;
+  room[j]=capacity.maximum-capacity.used;
   anyRoom|=room[j]>0;
  }
  if(anyRoom){
@@ -299,7 +320,10 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
     if(actor?actor->owner!=house:!own(other,house))continue;
     const uint32_t target=incomingVehicle(other,directory,n);if(!target)continue;
     const int j=byPointer.find(target);if(j<0||room[j]<=0)continue;
-    if(actor&&!nativeRosterBasic(directory,n,BasicHealth|BasicMap|BasicLife)->live())continue;
+    if(actor){const auto*life=nativeRosterBasic(directory,n,BasicHealth|BasicMap|BasicLife);
+     if(!life)return false; // Unknown incoming seats must defer allocation.
+     if(!life->live())continue;
+    }
     const int size=passengerSlots(other);
     room[j]-=size?size:1024;pickupBusy[j]=true;
    }
@@ -309,7 +333,11 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   else {SampleReadScope frameRead(candidateOnly);if(!frameRead||!reserveIncoming()||!frameRead.complete())return -30;}
   for(int n=0;n<loadLedger.count;++n){
    const auto& r=loadLedger.records[n];const int j=byID.find(r.vehicleID);
-   if(j<0||room[j]<=0||!worldObjects.contains(r.object)||incomingVehicle(r.object))continue;
+   if(j<0||room[j]<=0)continue;
+   const uint32_t passenger=worldByID(r.id);
+   // Unknown candidate membership keeps the seat reserved; only a positively
+   // observed recycled UID or a live incoming/boarded state retires it.
+   if((passenger&&passenger!=r.object)||(passenger&&incomingVehicle(passenger)))continue;
    room[j]-=r.slots;pickupBusy[j]=true;
   }
   // Cooperative Enter still owns seats before the destination appears.
@@ -329,7 +357,9 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   if(mobility==PassengerMobility::Unknown){++snap.loadUnassigned;continue;}
   const bool pending=deploymentPending(mobility);
   if(pending&&!manualVersions.trackable(p.id)){++snap.loadUnassigned;continue;}
-  const bool pickup=!candidateOnly&&!pickupBusy[j]&&pickupPair(p,v,j);
+  // Candidate planning may reserve the original pickup intent. It cannot
+  // emit an event here; the bounded live admission in autoLoadTick owns it.
+  const bool pickup=!pickupBusy[j]&&pickupPair(p,v,j);
   const auto initial=loadingObservation(p.object);
   if(loadVehicleOnly&&(!pickup||!idleForDeploymentPickup(initial,mobility))){++snap.loadUnassigned;continue;}
   // A deployed passenger is a tentative capacity match, not permission to
@@ -345,13 +375,23 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   cancelUnloadPassenger(p.object);uint32_t ticket=0;
   // A delayed observation can plan and reserve an assignment. The retry
   // service proves up-to-date shared seat capacity before emitting Enter.
-  bool sent=canBoard&&!pickup&&!candidateOnly&&outgoingRoom()>0&&enterEvent(house,p.id,v.id,proof,&ticket);
+  const bool nearPickup=pickup&&pickupNearby(p.x,p.y,v.x,v.y);
+  // A deployed passenger may become boardable after its animation. For an
+  // already-mobile passenger at a nearby carrier, a negative native Enter
+  // predicate cannot be improved by moving the carrier to a rally point.
+  if(nearPickup&&!pending&&!canBoard){++snap.loadUnassigned;continue;}
+  const bool direct=canBoard&&(!pickup||nearPickup);
+  bool attemptedEnter=false,sent=false;
+  if(direct&&!candidateOnly&&outgoingRoom()>0){attemptedEnter=true;sent=enterEvent(house,p.id,v.id,proof,&ticket);}
+  // If a live nearby pair was actually submitted and native Enter rejected
+  // it, moving the carrier cannot improve legality. Do not create a rally job.
+  if(nearPickup&&attemptedEnter&&!sent){++snap.loadUnassigned;continue;}
   const DWORD submittedAt=sampleClock(sh);
   Reservation job{p.object,p.id,v.object,v.id,p.slots,frame};job.lastSent=sent?frame:-1;job.lastAttempt=frame;job.attempts=sent?0:1;
   job.lastSentAt=sent?submittedAt:0;job.progressAt=submittedAt;job.retryAfterAt=submittedAt+(sent?loading::RetryIntervalMs:loading::FirstRetryMs);
   job.x=p.x;job.y=p.y;job.progress=frame;job.initial=initial;job.kind=p.kind;job.manualToken=tokens[i];job.ticket=ticket;job.queuedAt=sent?submittedAt:0;
   job.deploymentWait=job.deploymentParticipant=pending;
-  if(pickup){job.pickup=true;job.stationaryPickup=loadVehicleOnly;job.pickupAt=submittedAt;job.vehicleManual=loadPickupTokens[j];}
+  if(pickup&&!sent){job.pickup=true;job.stationaryPickup=loadVehicleOnly;job.pickupAt=submittedAt;job.vehicleManual=loadPickupTokens[j];}
   loadLedger.add(job);
   if(sent)++snap.loadIssued;else ++snap.loadWaiting;
  }
@@ -359,11 +399,11 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
  return snap.loadWaiting?2:1;
 }
 static void loadingCalculationTick(uint32_t house,DWORD now,bool candidateOnly=false){
+ CandidateWorldLookupScope candidateLookup(candidateOnly);
  if(!loadCalculationPending)return;
  auto finish=[&](){loadCalculationPending=false;loadCaptureWaiting=false;};
- // If no full sample ever arrives, the saved click can finish through
- // ordinary candidate boarding without authorizing a carrier Move.
- if(loadPickupOptions&&loading::elapsed(now,loadPickupAt,3500))loadPickupOptions=0;
+ // Preserve the original pickup intent while waiting for authoritative
+ // capacity evidence. A later explicit input or world reset replaces it.
  const uint32_t completed=sh->loadComputed;
  if(compute::newer(completed,loadTaskSeen)){
   long seq=sh->loadResultSeq;if(!(seq&1)){MemoryBarrier();loadResultCopy=sh->loadResult;MemoryBarrier();
@@ -411,12 +451,12 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  for(int n=0;n<loadSelectionCount;++n){
   const auto&p=loadSelection[n];selected[n]=0;
   if(manualVersions.get(p.id)!=p.token)continue;
-  const uint32_t pointer=worldObjects.byId(p.id);
+  const uint32_t pointer=worldByID(p.id);
   if(!pointer){
    if(candidateOnly)return false;
    // An index lagging a live selection is different from a dead or
    // replaced member of the frozen selection. The latter cannot block peers.
-   if(worldObjects.contains(p.pointer)){
+   if(worldContains(p.pointer)){
     uint32_t liveID=0;
     if(!read(p.pointer+0x10,&liveID,sizeof liveID)||liveID==p.id)return false;
    }
@@ -458,7 +498,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  const auto observedLoading=[&](const NativeRosterView&view,int n,uint32_t p,int expected)->bool{
   const auto* actor=nativeRosterBasic(view,n,BasicClass|BasicOwner);
   if(!actor)return loadingObject(p,house,expected);
-  if(actor->kind!=expected||actor->owner!=house||!worldObjects.contains(p))return false;
+  if(actor->kind!=expected||actor->owner!=house||!worldContains(p))return false;
   actor=nativeRosterBasic(view,n,BasicHealth|BasicMap|BasicLife|BasicCarrier|BasicDisabled);
   return actor&&actor->live()&&!actor->disabled&&!actor->carrier;
  };
@@ -563,7 +603,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  }
  for(int n=0;n<loadLedger.count;++n){const auto&r=loadLedger.records[n];
   // An invalid retained pointer cannot be dereferenced on the native lane.
-  if(runtimeDirectActions&&worldObjects.byId(r.id)!=r.object)continue;
+  if(runtimeDirectActions&&worldByID(r.id)!=r.object)continue;
   if(incomingVehicle(r.object))continue;
   const int j=byID.find(r.vehicleID);if(j>=0){in.vehicles[j].reserved+=r.slots;++in.vehicles[j].passengers;in.composition.add(j,typeOf(r.object,r.kind));}
  }
@@ -577,6 +617,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  ObservationReadScope frameRead;return frameRead&&collect()&&frameRead.complete();
 }
 static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t pickup){
+ CandidateWorldLookupScope candidateLookup(candidateOnly);
  using namespace loading;
  FaultPhase phase(runtimefault::LoadCollect);loadQueryFailed=false;
  if(!loadInterfaces())return -12;const int frame=get<int>(0xA8ED84);
@@ -595,7 +636,7 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
  // A new physical press can replace an unresolved selection. Already queued
  // actors keep their own original seat reservation and manual version.
  if(!resume){loadFrames.clear();loadTaskSeen=sh->loadComputed;loadCalculationPending=loadCaptureWaiting=false;
-  loadPickupOptions=pickup&(AutoBoardPickupSelected|AutoBoardPickupVehiclesOnly);loadPickupAt=sampleClock(sh);
+  loadPickupOptions=pickup&(AutoBoardPickupSelected|AutoBoardPickupVehiclesOnly);
   loadPickupCount=0;loadVehicleOnly=false;
   snap.loadUnits=snap.loadVehicles=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;
   if(!captureLoadSelection())return -4;
@@ -618,7 +659,9 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
  // have arrived. The load job outlives its receipt in the command mailbox.
  if(candidateOnly&&!resume){loadCaptureWaiting=true;loadCalculationPending=true;return -30;}
  if(!collectLoadFacts(house,frame,candidateOnly)){loadCaptureWaiting=true;loadCalculationPending=true;return -30;}
- if(candidateOnly&&loadPickupCount){loadCaptureWaiting=true;loadCalculationPending=true;return -30;}
+ // A complete observation may propose pickup pairs without exact-frame
+ // authority. submitLoading reserves them; the retry lane proves each live
+ // action separately.
  loadCaptureWaiting=false;auto&in=loadSample;
  snap.loadUnits=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;snap.loadVehicles=in.nv;
  // Engine legality is its own phase. No SampleReadScope survives into a
@@ -687,6 +730,7 @@ static void cancelLoadingJobs(uint32_t p){
  }
 }
 static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint32_t inputRevision=0,uint32_t configRevision=0){
+ CandidateWorldLookupScope candidateLookup(candidateOnly);
  static loading::RetryCompletion processed[2];
  const int lane=candidateOnly?1:0;
  if(!loadLedger.count)return;
@@ -712,7 +756,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
   if(i>=loadLedger.count)break;auto&r=loadLedger.records[i];
   // A player order cancels the original AutoLoad permission.
   if(manualVersions.get(r.id)!=r.manualToken){finishLoadingReservation(r,match,frame,false);loadLedger.erase(i);continue;}
-  if(candidateOnly&&(!worldObjects.contains(r.object)||!worldObjects.contains(r.vehicle))){complete=false;++i;continue;}
+  if(candidateOnly&&(!worldContains(r.object)||!worldContains(r.vehicle))){complete=false;++i;continue;}
   const auto view=loadingReservationView(r,house,frame);
   if(view.state==loading::ReservationState::Unknown){
    if(!view.restricted)complete=false;
@@ -756,9 +800,14 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
     approaching=r.meetingAddress&&pickupVehicleApproaching(r,view,now);
     const bool canBoardNow=loading::pickupHandoff(r,view,now);
     if(!approaching&&!canBoardNow&&r.rallyAttempts<loading::PickupRallyAttempts){
-     if(candidateOnly){complete=false;++i;continue;}
+     if(candidateOnly){
+      candidateProbed=true;
+      if(!candidateLoadAdmission(r.object,r.vehicle,r.id,house,r.slots)){
+       complete=false;r.retryAfterAt=now+loading::RetryBackoffMs;++i;break;
+      }
+     }
      if(startPickupRally(house,r,view,now))--budget;
-     ++i;continue;
+     ++i;if(candidateProbed)break;continue;
     }
     if(approaching&&(candidateOnly||r.stationaryPickup)){
      if(candidateOnly)complete=false;
@@ -825,7 +874,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
      // approach rather than waiting indefinitely on the previous route.
      if(!candidateOnly&&r.pickup&&r.lastSent<0&&!incoming&&!loadQueryFailed&&
         !approaching&&r.rallyAttempts<loading::PickupRallyAttempts&&
-        (!loading::freeToBoardPickup(r,view)||(r.stationaryPickup&&!r.meetingAddress))){
+        (!loading::freeToBoardPickup(r,view)||!r.meetingAddress||loading::pickupStalled(r,now))){
       if(startPickupRally(house,r,view,now,true))--budget;
      }
     }

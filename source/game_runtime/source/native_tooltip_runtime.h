@@ -4,6 +4,8 @@
 #include "../../shared/source/debug_entry_policy.h"
 extern "C" bool CursorTooltipNeeded();
 extern "C" bool CursorTooltipOwnsHiddenMouse();
+extern "C" bool CursorTooltipExternal();
+extern "C" void CursorTooltipPublish(unsigned,const wchar_t*);
 extern "C" void CursorTooltipStatus(int);
 extern "C" unsigned GuardedBuildTimeTooltip(unsigned,unsigned);
 namespace nativetooltip {
@@ -68,22 +70,29 @@ static bool compatible(){
 }
 static wchar_t* __fastcall entry(void*self,void*,unsigned id){
  auto text=((wchar_t*(__thiscall*)(void*,unsigned))Original)(self,id);
- if(!text&&CursorTooltipNeeded()){
-  bool ours=false;
+ const bool external=CursorTooltipExternal();bool ours=false;
+ if((!text||external)&&CursorTooltipNeeded()){
   {RuntimeFPScope fp;runtimeunwind::run([&]{ours=compatible()&&CursorTooltipOwnsHiddenMouse();},[&]{fp.restore();});}
   // Only OUR one held hide may be discounted. A second engine hide, a
   // different mouse object or an unknown wrapper retains the native result.
   // Do not write RefCount, ShowCursor, HideName, RNG or gameplay objects.
-  if(ours)text=((wchar_t*(__thiscall*)(void*,unsigned))Provider)((void*)Sidebar,id);
+  if(ours&&!text)text=((wchar_t*(__thiscall*)(void*,unsigned))Provider)((void*)Sidebar,id);
  }
- if(!text||!buildTimeWanted)return text;
- RuntimeFPScope fp;wchar_t* result=nullptr;
- runtimeunwind::run([&]{result=reinterpret_cast<wchar_t*>(uintptr_t(GuardedBuildTimeTooltip(id,unsigned(uintptr_t(text)))));},[&]{fp.restore();});
- return result;
+ if(text&&buildTimeWanted){RuntimeFPScope fp;wchar_t* result=nullptr;
+  runtimeunwind::run([&]{result=reinterpret_cast<wchar_t*>(uintptr_t(GuardedBuildTimeTooltip(id,unsigned(uintptr_t(text)))));},[&]{fp.restore();});text=result;
+ }
+ if(external){
+  RuntimeFPScope fp;runtimeunwind::run([&]{CursorTooltipPublish(id,ours?text:nullptr);},[&]{fp.restore();});
+  // The Host owns the tooltip box. Keep the stock native manager suppressed
+  // when it was our paired hide; do not call or patch its layout routine.
+  if(ours)return nullptr;
+ }
+ return text;
 }
 static buildtimetooltip::State maintain(bool allowInstall){
  using buildtimetooltip::State;
  const bool cursorWanted=CursorTooltipNeeded(),wanted=buildTimeWanted||cursorWanted;
+ const bool layoutWanted=cursorWanted&&!CursorTooltipExternal();
  const uint32_t target=uint32_t(uintptr_t(&entry));
  // A per-slot policy change retires through the old ownership journal before
  // any new admission. Unrelated entry settings do not churn these callbacks.
@@ -122,13 +131,13 @@ static buildtimetooltip::State maintain(bool allowInstall){
    gameentry::patch(gameentry::Client::Assist,Slot,(const uint8_t*)&Original,(const uint8_t*)&target,4);
  }
  const uint32_t layoutTarget=uint32_t(uintptr_t(&layoutEntry));
- if(cursorWanted&&!layoutInstalled&&allowInstall&&compatible()&&layoutCompatible()){
+ if(layoutWanted&&!layoutInstalled&&allowInstall&&compatible()&&layoutCompatible()){
   const bool ok=gameentry::patch(gameentry::Client::Assist,LayoutSlot,(const uint8_t*)&LayoutOriginal,(const uint8_t*)&layoutTarget,4);
   layoutInstalled=ok||gameentry::inspect(LayoutSlot).active;
- }else if(!cursorWanted&&layoutInstalled){
+ }else if(!layoutWanted&&layoutInstalled){
   if(gameentry::patch(gameentry::Client::Assist,LayoutSlot,(const uint8_t*)&layoutTarget,(const uint8_t*)&LayoutOriginal,4))layoutInstalled=false;
   else layoutInstalled=gameentry::inspect(LayoutSlot).active;
- }else if(cursorWanted&&layoutInstalled&&allowInstall&&!layoutPending){
+ }else if(layoutWanted&&layoutInstalled&&allowInstall&&!layoutPending){
   uint32_t current=0;SIZE_T readBytes=0;const auto journal=gameentry::inspect(LayoutSlot);
   if(journal.active&&!journal.conflict&&journal.length==4&&
      ReadProcessMemory(GetCurrentProcess(),(const void*)LayoutSlot,&current,4,&readBytes)&&
@@ -145,11 +154,11 @@ static buildtimetooltip::State maintain(bool allowInstall){
  const auto layoutJournal=gameentry::inspect(LayoutSlot);
  const bool layoutReady=!layoutPending&&layoutInstalled&&layoutJournal.active&&!layoutJournal.conflict&&layoutJournal.length==4&&
   ReadProcessMemory(GetCurrentProcess(),(const void*)LayoutSlot,&layoutActual,4,&got)&&got==4&&layoutActual==layoutTarget&&layoutCompatible();
- CursorTooltipStatus(cursorWanted?(textReady&&layoutReady?1:-1):0);
+ CursorTooltipStatus(cursorWanted?(textReady&&(!layoutWanted||layoutReady)?1:-1):0);
  if(!textReady)return State::TextUnavailable;
  // The text callback can still add the suffix while the layout is repaired.
  // Report the layout separately because it can prevent the box from drawing.
- return cursorWanted&&!layoutReady?State::LayoutUnavailable:State::Ready;
+ return layoutWanted&&!layoutReady?State::LayoutUnavailable:State::Ready;
 }
 }
 extern "C" buildtimetooltip::State NativeTooltipBuildTime(bool wanted){

@@ -62,7 +62,16 @@ static bool readObjectIdentity(uint32_t object,uint32_t&id){
  if(sampleReadDepth)return read(object+0x10,&id,sizeof id);
  return GuardedReadObjectIdentity(object,&id)!=0;
 }
-static uint32_t worldByID(uint32_t id){uint32_t p=worldObjects.byId(id),actual=0;return p&&readObjectIdentity(p,actual)&&actual==id?p:0;}
+static uint32_t worldByID(uint32_t id){
+ const bool strict=commandRosterReady();
+ // Outside an explicit candidate scope, a prior index may still provide a
+ // positive observation hint. It never proves absence and its UID is re-read.
+ uint32_t p=0,actual=0;
+ if(strict)p=worldObjects.byId(id);
+ else if(candidateWorldLookupEnabled){if(candidateRosterReady())p=worldFrameCandidateRoster.objects->byId(id);}
+ else p=worldObjects.byId(id);
+ return p&&readObjectIdentity(p,actual)&&actual==id?p:0;
+}
 static uint32_t rawObjectID(uint32_t pointer){uint32_t id=0;return worldObjects.contains(pointer)&&readObjectIdentity(pointer,id)?id:0;}
 static uint32_t readMapCell(int x,int y){
  if(x<=0||y<=0||x>=512||y>=512)return 0;int index=y*512+x,count=get<int>(0x87F7E8+320);uint32_t cells=get<uint32_t>(0x87F7E8+316);
@@ -506,6 +515,17 @@ static bool individualAttackCandidate(const planner::Order&o){
   o.unit&&o.target&&o.unitPointer>=0x10000&&o.targetPointer>=0x10000&&
   !o.pursuit&&!o.refinery&&!o.destination&&!o.destinationTag;
 }
+// Shared narrow admission for previously captured individual attacks. A missing
+// candidate is a deferral, not a rejection. This does not discover targets.
+static int proveIndividualAttack(const planner::Order&o){
+ if(!individualAttackCandidate(o)||!eventdelivery::isSingleplayer(snap.session)||
+    !candidateRosterReady()||sampleReadDepth||!simulationReady())return 0;
+ if(manualVersions.get(o.unit)!=o.token)return -1;
+ uint32_t actorID=0,targetID=0;
+ if(!readObjectIdentity(o.unitPointer,actorID)||!readObjectIdentity(o.targetPointer,targetID))return 0;
+ if(actorID!=o.unit||targetID!=o.target)return -1;
+ return worldByID(o.unit)==o.unitPointer&&worldByID(o.target)==o.targetPointer?1:0;
+}
 static void externalOrdersTick(uint32_t house,int,DWORD now,bool crossFrame=false){
  uint32_t request=sh->planRequest;
  if(request==sh->planAck)return;
@@ -521,6 +541,7 @@ static void externalOrdersTick(uint32_t house,int,DWORD now,bool crossFrame=fals
  else if(crossFrame){
   if(!eventdelivery::isSingleplayer(snap.session)||!candidateRosterReady()||sampleReadDepth||!simulationReady()||
      !planningRoom(0)||!outgoingRoom())return;
+  CandidateWorldLookupScope candidateLookup(true);
   const bool inspected=planBatch.candidatePass(count,4,preciseclock::micros(),worldFrameCandidateVersion,[&](int i){
    const auto&order=sh->plan[i];
    if(!individualAttackCandidate(order))return false;
@@ -529,13 +550,8 @@ static void externalOrdersTick(uint32_t house,int,DWORD now,bool crossFrame=fals
    return true;
   },[&](int i){
    const auto o=sh->plan[i];
-   if(manualVersions.get(o.unit)!=o.token)return -1;
-   uint32_t actorID=0,targetID=0;
-   if(!readObjectIdentity(o.unitPointer,actorID)||!readObjectIdentity(o.targetPointer,targetID))return 0;
-   if(actorID!=o.unit||targetID!=o.target)return -1;
-   // A gap in the old census is unknown. Wait for the next publication;
-   // do not use it to reject a live actor or to infer a whole-world fact.
-   if(worldByID(o.unit)!=o.unitPointer||worldByID(o.target)!=o.targetPointer)return 0;
+   const int identity=proveIndividualAttack(o);
+   if(identity<=0)return identity;
    const int index=o.purpose==planner::MagnetronOrder?orderIndex(o.unitPointer):-1;
    const auto family=o.purpose==planner::CombatOrder?compute::Advanced:
      o.purpose==planner::DefenseOrder?compute::Defense:

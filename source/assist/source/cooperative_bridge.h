@@ -584,6 +584,7 @@ static void serviceCooperativePlan(uint32_t house,int frame,DWORD now,bool candi
      (enter&&!candidateEntryCohortReady()))return;
   cooperativeCandidateAt=preciseNow;
  }
+ CandidateWorldLookupScope candidateLookup(candidateOnly);
  const auto*identities=enter&&!candidateOnly?nullptr:cooperativeCaptures.find({sh->cooperativeSerial,sh->cooperativeMatch,sh->cooperativeTick,sh->cooperativeFrame});
  if(cooperativeAt<sh->cooperativeCount&&(!enter||candidateOnly)&&!identities)expire();
  int budget=candidateOnly?(enter?1:4):cooperative::MaxSources;

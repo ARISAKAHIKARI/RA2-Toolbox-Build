@@ -23,7 +23,7 @@ static bool collectDodgeThreats(){
  Vec bullets{};if(!sampleRoster(0xA8ED40,bullets))return false;
  for(int n=0;n<bullets.count&&count<8192;++n){uint32_t q=item(bullets,n);
   if(!q||get<uint32_t>(q)!=0x7E46E4||get<bool>(q+0x81)||!get<bool>(q+0x90)||get<int>(q+0x6C)<=0)continue;
-  uint32_t owner=get<uint32_t>(q+0xB0);if(!worldObjects.contains(owner))continue;int k=kind(owner);
+  uint32_t owner=get<uint32_t>(q+0xB0);if(!worldContains(owner))continue;int k=kind(owner);
   if(k!=0&&k!=2)continue;uint32_t type=typeOf(owner,k);
   if(!type||get<bool>(type+0xD68)||(k!=0&&!get<bool>(owner+0x134)&&get<int>(owner+0x94)!=3))continue;
   next[count++]={q,get<uint32_t>(q+0x10C),true,get<uint32_t>(q+0x10)};
@@ -35,11 +35,11 @@ static bool collectDodgeThreats(){
   if(!q||(!directory&&kind(q)!=2))continue;
   const auto* actor=nativeRosterBasic(directory,n,BasicTarget);
   uint32_t target=actor?actor->target:get<uint32_t>(q+0x2B4);
-  if(!worldObjects.contains(target)){
+  if(!worldContains(target)){
    actor=nativeRosterBasic(directory,n,BasicDestination);
    target=actor?actor->destination:get<uint32_t>(q+0x5A4);
   }
-  if(worldObjects.contains(target))next[count++]={q,target,false,get<uint32_t>(q+0x10)};
+  if(worldContains(target))next[count++]={q,target,false,get<uint32_t>(q+0x10)};
  }
  return true;
  };
@@ -52,7 +52,7 @@ static bool collectDodgeThreats(){
 static bool dodgeThreatCurrent(const DodgeThreatRef&ref){
  uint32_t id=0,vt=0;uint8_t limbo=1,alive=0;int hp=0;
  if(!ref.pointer||!ref.id||!read(ref.pointer+0x10,&id,sizeof id)||id!=ref.id)return false;
- if(!ref.projectile)return worldObjects.contains(ref.pointer)&&kind(ref.pointer)==2;
+ if(!ref.projectile)return worldContains(ref.pointer)&&kind(ref.pointer)==2;
  return read(ref.pointer,&vt,sizeof vt)&&vt==0x7E46E4&&read(ref.pointer+0x81,&limbo,sizeof limbo)&&!limbo&&
   read(ref.pointer+0x90,&alive,sizeof alive)&&alive&&read(ref.pointer+0x6C,&hp,sizeof hp)&&hp>0;
 }
@@ -125,7 +125,7 @@ static void dodgeObserve(uint32_t p,uint32_t house,dodgecompute::Source&s,const 
   int64_t dx=int64_t(get<int>(q+0x140))-px,dy=int64_t(get<int>(q+0x144))-py;
   if(dx < -8192||dx>8192||dy < -8192||dy>8192)return true;
   const uint32_t target=get<uint32_t>(q+0x10C);
-  if(target!=p&&(worldObjects.contains(target)||target!=readMapCell(px/256,py/256)))return true;
+  if(target!=p&&(worldContains(target)||target!=readMapCell(px/256,py/256)))return true;
   uint32_t id=get<uint32_t>(q+0x10);if(!id)return true;
   s.shots[s.count++]=id;if(j<0||!dodgeSeen(dodgeJobs[j],id))s.freshThreat=1;
   return true;
@@ -157,7 +157,7 @@ static void updateDodgeJobs(uint32_t house,int frame,DWORD now,bool candidateOnl
  for(int n=0;n<dodgeCount;){auto&j=dodgeJobs[n];
   // A complete index can prove absence. worldByID adds another fallible
   // live UID read; its failure cannot retire an otherwise owned job.
-  const uint32_t p=worldObjects.byId(j.id);
+  const uint32_t p=worldByID(j.id);
   if((p!=j.pointer&&(!candidateOnly||p))||manualVersions.get(j.id)!=j.token||(!j.active&&(!sh->dodgeEnabled||dodgecompute::retentionExpired(now,j.lastSeenAt)))){
    cancelDodge(j.id);continue;
   }
@@ -201,7 +201,7 @@ static int applyDodgeResult(const dodgecompute::Result&r,uint32_t house,int fram
  const auto&input=source?*source:dodgeInput;
  if(r.match!=input.match||r.tick!=input.tick||r.frame!=input.frame||r.count!=input.count||first<0||first>=r.count||r.count>dodgecompute::MaxSources)return -1;
  for(int n=first;n<r.count;++n){if(!freshness::valid(r.match,match,r.tick,r.frame,now,frame,freshness::Tactical)||snap.chat)break;
-  const auto&old=input.sources[n];uint32_t p=worldObjects.byId(old.id);int j=dodgeIndex(old.id);
+  const auto&old=input.sources[n];uint32_t p=worldByID(old.id);int j=dodgeIndex(old.id);
   if(manualVersions.get(old.id)!=old.token||(p!=old.pointer&&(!candidateOnly||p))){cancelDodge(old.id);continue;}
   if(!p)continue;
   uint32_t uid=0;if(!read(p+0x10,&uid,sizeof uid))continue;
@@ -273,7 +273,7 @@ static bool collectDodgeInput(uint32_t house,int frame,DWORD now,int&nextCursor,
  }
  int checkedJobs=0;
  for(;checkedJobs<dodgeCount&&i.count<dodgecompute::MaxSources/2;++checkedJobs){const auto&j=dodgeJobs[(dodgeJobCursor+checkedJobs)%dodgeCount];
-  if(j.active&&(!runtimeDirectActions||worldObjects.byId(j.id)==j.pointer)&&get<uint32_t>(j.pointer+0x10)==j.id)dodgeObserve(j.pointer,house,i.sources[i.count++],index);
+  if(j.active&&(!runtimeDirectActions||worldByID(j.id)==j.pointer)&&get<uint32_t>(j.pointer+0x10)==j.id)dodgeObserve(j.pointer,house,i.sources[i.count++],index);
  }
  nextJobCursor=dodgeCount?(dodgeJobCursor+checkedJobs)%dodgeCount:0;
  // A complete empty threat list cannot generate a new scatter decision.
@@ -314,6 +314,7 @@ static void updateDodgeActive(){
  for(int n=0;n<dodgeCount;++n)if(dodgeJobs[n].active)++sh->dodgeActive;
 }
 static bool dodgeControlTick(uint32_t house,int frame,DWORD now,bool candidateOnly=false){
+ CandidateWorldLookupScope candidateLookup(candidateOnly);
  if(!sh->dodgeEnabled&&!dodgeCount){dodgePending=false;dodgeDiscovery={};dodgeRetryAt=-1;return false;}
  if(snap.chat||!simulationReady())return false;
  const int mode=dodgeDiscoveryMode();

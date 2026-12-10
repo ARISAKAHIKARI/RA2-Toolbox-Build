@@ -63,6 +63,7 @@
 #include <memory>
 #include <chrono>
 #include "bridge.h"
+#include "tooltip_overlay.h"
 #include "native_hotspot.h"
 #include "super_hotspot.h"
 #include "snapshot_latch.h"
@@ -70,6 +71,7 @@
 #if defined(RA2_UNIFIED) && defined(RA2_CONSOLE_WEBVIEW2)
 static bool consoleClosePrepared=false;
 #endif
+static cursortooltip::Overlay tooltipOverlay;
 static HWND hud,hudBox;static bool manualCursorPause=false,systemCursorGuard=true,nativeMenuHold=false;static DWORD nativeMenuCandidateAt=0,lastObservedFrameAt=0;static int previousObservedFrame=-1;static std::vector<CursorRange> fallbackDefs;static CursorRangeTracker fallbackTracker;static bool hudEnabled=false;static std::wstring hudText;static unsigned hudUpdates=0,hudCommits=0,hudMotion=0,hudChanges=0;static double updateFps=0,commitFps=0,motionFps=0,changeFps=0;static uint32_t hudEpoch=0,hudPaintAt=0;static int hudLastFrame=-1;static uint32_t diagIndex=0xffffffff,diagLegacy=0xffffffff;static int scrollX=0,scrollY=0;static bool uiReady=false;
 struct ControlBounds { HWND handle; uidpi::Rect logical; };
 static std::vector<ControlBounds> controlOrigins;
@@ -737,6 +739,7 @@ static bool hookStart(bool hide=true){
   fail("GameRuntime.dll or x86 hook broker missing/incompatible; replace the complete paired package");
  }
  bridgeFrame.clear();lanboStream.reset();lastSampleProbeAt=0;nativeStartAt=GetTickCount();nativeInvisibleAt=0;hideConfirmed=false;lastRehideSeen=0;wchar_t name[80];mapName(name,pid);mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,NULL,PAGE_READWRITE,0,sizeof(Shared),name);if(!mapping)fail("Shared mapping failed");shared=(Shared*)MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(Shared));if(!shared)fail("Map view failed");memset(shared,0,sizeof(*shared));shared->magic=MAGIC;shared->pid=pid;shared->owner=GetCurrentProcessId();shared->heartbeat=GetTickCount();
+ shared->tooltipExternal=hide?1:0;
  shared->sampledFrame=-1;shared->sampledFirst=-1;
  shared->sampledHotX=-1;shared->sampledHotY=-1;
  shared->cursorCanvasW=asset.w;shared->cursorCanvasH=asset.h;shared->cursorFrameCount=LONG(asset.frames.size());
@@ -759,7 +762,7 @@ static bool hookStart(bool hide=true){
  }
  gameinput::wake(hook);return true;}
 static void hookStop(DWORD timeout=1500){
- hookStartupPending=false;bridgeFrame.clear();if(!shared&&!hook&&!mapping)return;
+ tooltipOverlay.close();hookStartupPending=false;bridgeFrame.clear();if(!shared&&!hook&&!mapping)return;
  if(shared&&live()){
   shared->heartbeat=GetTickCount();InterlockedExchange(&shared->command,2);DWORD start=GetTickCount();
   while(GetTickCount()-start<timeout&&(shared->command||shared->state!=0)){gameinput::wake(hook);Sleep(10);}
@@ -952,6 +955,7 @@ static void pollOriginalResource(){
  }catch(const std::exception& e){log(L"Original resource rejected: "+widen(e.what()));}
 }
 static void draw(){
+ cursortooltip::Frame tooltipFrame(tooltipOverlay);
  cursorcoordinates::CoordinateScope coordinates(true);
 #ifdef RA2_UNIFIED
  suite::publishHardwareCursor(running&&!manualCursorPause&&nativeCursorPresentation()&&!noCursorMode&&mode==L"hide"&&shared&&shared->nativeEnabled&&!shared->menuSuspend);
@@ -1055,6 +1059,7 @@ static void draw(){
   return;
  }
  if(manualCursorPause){ShowWindow(overlay,SW_HIDE);return;}
+ if(mode==L"hide"&&shared)tooltipFrame.present(shared,presentedPoint,presentation.output,coordinates.domain,coordinates.currentContext,cursorReader);
  refreshGameCursor();
  if(GetTickCount()-lastCursorCheck>(systemCursorGuard?100:1000)){lastCursorCheck=GetTickCount();CURSORINFO ci={sizeof(ci)};if(GetCursorInfo(&ci)){int v=(ci.flags&CURSOR_SHOWING)?1:0;if(v!=lastSystemVisible){// When Hook hides the in-game sprite, an independent Windows cursor
    // visibility change must not incorrectly suppress our overlay.
@@ -1973,6 +1978,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR cmd,int){
  if(!wcsstr(cmd,L"restore")&&explicitCursorSelection)WritePrivateProfileStringW(L"Compatibility",L"CursorNoCodeWriteDefaultsVersion",L"1",ini().c_str());
  WNDCLASSW wc={};wc.hInstance=inst;wc.lpfnWndProc=wndproc;wc.lpszClassName=L"RA2CursorControl3";wc.hCursor=LoadCursor(NULL,IDC_ARROW);panelBrush=CreateSolidBrush(modernui::Background);headerBrush=CreateSolidBrush(modernui::Field);statusBrush=CreateSolidBrush(modernui::Surface);wc.hbrBackground=panelBrush;RegisterClassW(&wc);wc.lpfnWndProc=overlayProc;wc.lpszClassName=L"RA2CursorOverlay3";wc.hbrBackground=NULL;wc.hCursor=NULL;RegisterClassW(&wc);
  wc.lpfnWndProc=hudProc;wc.lpszClassName=L"RA2CursorHUD9";RegisterClassW(&wc);
+ cursortooltip::Overlay::registerClass(inst);
  std::wstring title=L"高刷鼠标 v" RA2_RELEASE_VERSION_W;
  mainw=CreateWindowExW(0,L"RA2CursorControl3",title.c_str(),WS_OVERLAPPEDWINDOW|WS_VSCROLL|WS_HSCROLL|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,490,405,NULL,NULL,inst,NULL);
  {cursorcoordinates::CoordinateScope coordinates;if(!ensureCoordinateWindows(coordinates))log(L"Cursor presentation windows are not ready; retrying on the next active frame");}

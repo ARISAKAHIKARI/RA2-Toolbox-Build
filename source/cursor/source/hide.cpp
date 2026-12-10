@@ -136,6 +136,29 @@ extern "C" bool CursorTooltipNeeded(){return held&&s&&s->state==1;}
 extern "C" void CursorTooltipStatus(int status){
  if(s)s->tooltipState=status;
 }
+extern "C" bool CursorTooltipExternal(){return CursorTooltipNeeded()&&s->tooltipExternal!=0;}
+static void clearExternalTooltip(){
+ if(!s||!s->tooltip.text[0])return;
+ InterlockedIncrement(&s->tooltipSeq);s->tooltip={};MemoryBarrier();InterlockedIncrement(&s->tooltipSeq);
+}
+extern "C" void CursorTooltipPublish(unsigned id,const wchar_t*text){
+ if(!CursorTooltipExternal())return;
+ TooltipPacket packet{};packet.tick=GetTickCount();packet.id=id;
+ // YRpp CCToolTip::ToolTipTextColor is the live RGBClass, including side/mod overrides.
+ BYTE rgb[3]{};if(text&&read(0xB0FA1C,rgb,sizeof rgb))packet.color=RGB(rgb[0],rgb[1],rgb[2]);
+ POINT p{};if(GetPhysicalCursorPos(&p)){packet.x=p.x;packet.y=p.y;packet.positionValid=1;}
+ if(text){
+  const auto address=DWORD(uintptr_t(text));unsigned used=0;
+  // Bound every read to one page, and stop at the actual terminator.
+  while(used<255){wchar_t chars[16]{};const DWORD at=address+used*2;
+   unsigned n=(4096-(at&4095u))/2;if(n>16)n=16;if(n>255-used)n=255-used;
+   if(!n||!read(at,chars,n*2)){n=1;if(!read(at,chars,2)){packet.text[0]=0;break;}}
+   bool done=false;for(unsigned i=0;i<n;++i){packet.text[used++]=chars[i];if(!chars[i]){done=true;break;}}
+   if(done)break;
+  }
+ }
+ InterlockedIncrement(&s->tooltipSeq);s->tooltip=packet;MemoryBarrier();InterlockedIncrement(&s->tooltipSeq);
+}
 extern "C" bool CursorTooltipOwnsHiddenMouse(){
  if(!CursorTooltipNeeded())return false;
  gameentry::Request lease{};if(!gameentry::capture(gameentry::Client::Cursor,lease))return false;
@@ -317,7 +340,7 @@ static bool restore(){
  // A confirmed replacement is no longer our mouse; never call its object
  // or an old vtable merely to balance a reference from a retired lifetime.
  held=nullptr;heldVtable=0;
- if(s){s->observedRef=0;s->hiddenRef=0;}
+ if(s){s->observedRef=0;s->hiddenRef=0;InterlockedIncrement(&s->tooltipSeq);s->tooltip={};MemoryBarrier();InterlockedIncrement(&s->tooltipSeq);}
  return true;
 }
 static void invalidate(LONG error){
@@ -429,6 +452,19 @@ extern "C" void CursorRuntimeMessage(int code,WPARAM wp,LPARAM lp){
  }
  if(lp&&wp==PM_REMOVE){const MSG* msg=(const MSG*)lp;
   if(msg->message==WM_RBUTTONUP||msg->message==WM_NCRBUTTONUP)rightReleased=true;
+  // Clear on the native dismissal events. The Host must not retain a tip
+  // through a click, focus change or move away and back to its old anchor.
+  if(CursorTooltipExternal()&&s->tooltip.text[0]){
+   switch(msg->message){
+    case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:case WM_RBUTTONUP:case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:case WM_MBUTTONUP:case WM_MBUTTONDBLCLK:
+    case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:case WM_MOUSELEAVE:
+    case WM_KILLFOCUS:case WM_CANCELMODE:clearExternalTooltip();break;
+    case WM_MOUSEMOVE:{POINT p{};if(!GetPhysicalCursorPos(&p)||p.x!=s->tooltip.x||p.y!=s->tooltip.y)clearExternalTooltip();break;}
+    default:break;
+   }
+  }
  }
  const bool stopping=s->command==2;
  tick();

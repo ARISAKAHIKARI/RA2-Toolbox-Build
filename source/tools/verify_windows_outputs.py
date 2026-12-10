@@ -48,8 +48,8 @@ ENTRY_PROTOCOL = 3
 ENTRY_REQUEST_BYTES = 108
 RUNTIME_PROTOCOL = 4
 RUNTIME_CONTROL_BYTES = 176
-CURSOR_PROTOCOL = 155
-CURSOR_MAPPING = 'Local\\RA2CursorBridge_v155_%lu'
+CURSOR_PROTOCOL = 157
+CURSOR_MAPPING = f'Local\\RA2CursorBridge_v{CURSOR_PROTOCOL}_%lu'
 
 
 def verify_cursor_mapping(pe, label):
@@ -60,7 +60,7 @@ def verify_cursor_mapping(pe, label):
     marker = (CURSOR_MAPPING + '\0').encode('utf-16le')
     if not any(marker in pe.take(raw, min(size, virtual or size))
                for _, _, size, raw, virtual in pe.sections if size):
-        raise ValueError(label + ': Cursor155 mapping namespace missing or mismatched')
+        raise ValueError(label + f': Cursor{CURSOR_PROTOCOL} mapping namespace missing or mismatched')
     return CURSOR_PROTOCOL
 
 

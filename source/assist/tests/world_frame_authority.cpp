@@ -81,10 +81,12 @@ void run(){
  using Options=external::presentation::Options;
  using Tactical=external::presentation::Tactical;
  prepared->options.features=Options::Enemies|Options::Panel|Options::InspectCargo;
- prepared->state.status=prepared->state.renderStatus=1;prepared->state.cameraX=42;
+ prepared->state.status=prepared->state.renderStatus=1;prepared->state.match=7;prepared->state.frame=10;prepared->state.sampledTick=100;prepared->state.cameraX=42;
+ prepared->enemies.match=7;prepared->enemies.frame=10;prepared->enemies.tick=100;
+ prepared->panel.match=7;prepared->panel.frame=10;
  prepared->complete=Tactical::Enemies|Tactical::Panel;
  CHECK(!displayWriter.publish(display,[]{return true;},prepared.get()));
- prepared->complete|=Tactical::Passengers;
+ prepared->finishCargo(true,nullptr);
  prepared->enemies.count=1;prepared->enemies.items[0].id=41;
  prepared->panel.selected=1;prepared->panel.single.id=42;
  prepared->cargo.count=1;prepared->cargo.bubbles[0].groupCount=1;
@@ -139,7 +141,7 @@ void run(){
  CHECK(displayWriter.publish(display,[]{return true;},prepared.get()));
  CHECK(channel()->active==commandSlot&&channel()->displayActive>=0);
  currentPid=HostPid;auto visual=client->acquireDisplay(7,worldframe::Resources,&displayStatus);
- CHECK(displayStatus==Display::Ready&&visual&&visual->key.serial==90&&visual->pages.size()==2&&client->accepts(visual));
+ CHECK(displayStatus==Display::Ready&&visual&&visual->key.serial==90&&visual->pageCount()==2&&client->accepts(visual));
  CHECK(visual->key.frame>newer.frame&&!client->displayRetired(visual));
  CHECK(client->acquire(7)==third);
  CHECK(!client->acquireDisplay(7,worldframe::Visual,&displayStatus)&&displayStatus==Display::ProfileMismatch);
@@ -194,7 +196,7 @@ void run(){
  }
  currentPid=HostPid;
  uint32_t pinnedValue=0;
- CHECK(visual->pages.size()==2&&visual->read(visual->pages[0].address,&pinnedValue,4));
+ CHECK(visual->pageCount()==2&&visual->read(0x10000000,&pinnedValue,4)&&pinnedValue==0x03030303u);
  CHECK(visual->key.serial==90&&visual->tacticalDisplay->state.cameraX==42&&viewportCopy.view.cameraX==111);
  auto latest=client->acquireDisplay(7,worldframe::Resources);
  CHECK(latest&&latest->key.serial==96&&latest->tacticalDisplay->state.cameraX==48);

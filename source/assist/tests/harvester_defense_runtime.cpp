@@ -68,6 +68,12 @@ static std::vector<uint32_t> rosterScratch;
 static bool commandRosterReady(){
  return worldFrameReady&&worldFrameCommandRoster.current(worldFrame.key);
 }
+// The extracted production UID helper is strict in this fixture; candidate
+// execution is exercised by the dedicated Runtime wiring/plan tests.
+static bool candidateWorldLookupEnabled=false;
+static bool candidateRosterReady(){return false;}
+struct CandidateRosterFixture {ObjectIndex* objects=nullptr;};
+static CandidateRosterFixture worldFrameCandidateRoster{};
 static void captureRoster(){
  fixtureCaptureWorld(clockNow);
  if(worldFrameReady&&worldFrameCommandRoster.build(worldFrame,false,rosterScratch)){
@@ -550,7 +556,7 @@ int main(int argc,char**argv){
  run("target_uid_and_read_uncertainty_do_not_emit_stale_attack",[]{
   for(int mode=0;mode<2;++mode){reset();attackStarted();observeAttack();step();
    if(mode==0)set<uint32_t>(Drone+0x10,1001);else failRead=Drone+0x6C;
-   step(1,16,false);CHECK(events.size()==1);failRead=0;set<uint32_t>(Drone+0x10,DroneID);kill();step();CHECK(events.size()==2);harvestTuple(events.back());
+   step(1,16,false);std::fprintf(stderr,"target-uncertainty mode=%d events=%zu restoring=%d uncertain=%u retries=%u target=%u mission=%d current=%u\\n",mode,events.size(),int(minerDefenseJobs.at(MinerID).restoring),minerDefenseJobs.at(MinerID).uncertainAt,minerDefenseJobs.at(MinerID).retries,minerDefenseJobs.at(MinerID).target,get<int>(Miner+0xAC),get<uint32_t>(Miner+0x2B4));CHECK(events.size()==1);failRead=0;set<uint32_t>(Drone+0x10,DroneID);kill();step();CHECK(events.size()==2);harvestTuple(events.back());
   }
  });
  run("identity_reuse_owner_and_manual_invalidations",[]{

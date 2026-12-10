@@ -505,6 +505,12 @@ static void logSamplingHealth(DWORD now){
   if(externalReader.displayViewport(incoming.match,auditViewport)){
    artAudit.drainReports(auditViewport.world,[&](const worldframe::artwork::Report&r,uint32_t revision){
     const auto k=unsigned(r.root.kind);
+    if(r.result==worldframe::artwork::Result::ValidationRetired){
+     dependencyLog(L"artwork-rotation-trigger pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+L" revision="+std::to_wstring(revision)+
+      L" reason=leaf-repair-rejected-or-structural-change kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
+      L" root="+hex32(r.root.address)+L" detail="+hex32(r.root.second)+L" address="+hex32(r.failedAddress)+L" bytes="+std::to_wstring(r.failedBytes));
+     return;
+    }
     const wchar_t* event=r.result==worldframe::artwork::Result::Repaired?L"artwork-producer-local-repair":r.result==worldframe::artwork::Result::ValidationRetired?L"artwork-producer-validation-retire":r.result==worldframe::artwork::Result::LocalInvalidated?L"artwork-producer-local-invalidate":r.result==worldframe::artwork::Result::IniDomainInvalidated?L"artwork-producer-ini-domain-invalidate":r.result==worldframe::artwork::Result::ArchiveDomainInvalidated?L"artwork-producer-mix-domain-invalidate":r.result==worldframe::artwork::Result::StringsDomainInvalidated?L"artwork-producer-csf-domain-invalidate":L"artwork-producer-miss";
     dependencyLog(std::wstring(event)+L" pid="+std::to_wstring(pid)+L" match="+std::to_wstring(auditViewport.world.match)+
      L" revision="+std::to_wstring(revision)+L" kind="+(k<worldframe::artwork::KindCount?worldframe::artwork::kindNames[k]:L"unknown")+
@@ -534,8 +540,8 @@ static void logSamplingHealth(DWORD now){
     L" match="+std::to_wstring(h.match)+L" stage="+worldframe::displayStageName(h.stage)+L" frame="+std::to_wstring(h.frame)+
     L" attempts="+std::to_wstring(h.attempts)+L" captured="+std::to_wstring(h.captured)+L" published="+std::to_wstring(h.published)+
     L" failures="+std::to_wstring(h.failures)+L" consecutive="+std::to_wstring(h.consecutive)+L" maxConsecutive="+std::to_wstring(h.maxConsecutive)+
-    L" blocked="+std::to_wstring(h.blocked)+L" lastSuccessAgoMs="+std::to_wstring(h.lastSuccess?DWORD(now-h.lastSuccess):0)+L" neverPublished="+std::to_wstring(!h.lastSuccess)+
-    L" maxGapMs="+std::to_wstring(h.maxGapMs)+L" updatedAgoMs="+std::to_wstring(DWORD(now-h.updated))+
+    L" blocked="+std::to_wstring(h.blocked)+L" lastSuccessAgoMs="+std::to_wstring(h.lastSuccess?std::max<int32_t>(0,int32_t(now-h.lastSuccess)):0)+L" neverPublished="+std::to_wstring(!h.lastSuccess)+
+    L" maxGapMs="+std::to_wstring(h.maxGapMs)+L" updatedAgoMs="+std::to_wstring(std::max<int32_t>(0,int32_t(now-h.updated)))+
     L" captureMs="+std::to_wstring(h.captureMs)+L" modelMs="+std::to_wstring(h.modelMs)+L" publishMs="+std::to_wstring(h.publishMs)+
     L" calls="+std::to_wstring(h.calls)+L" readBytes="+std::to_wstring(h.readBytes)+L" pages="+std::to_wstring(h.pages)+L" budgetLevel="+std::to_wstring(h.budgetLevel)+
     L" missingGroups="+hex32(h.missingGroups)+L" firstModelReadFailure="+hex32(h.firstModelReadFailure)+L" profile="+hex32(h.profile)+
@@ -550,6 +556,9 @@ static void logSamplingHealth(DWORD now){
      L" races="+std::to_wstring(imported.races)+L" lastUs="+std::to_wstring(imported.lastUs)+L" maxUs="+std::to_wstring(imported.maxUs)+
      L" totalUs="+std::to_wstring(imported.totalUs)+L" bytes="+std::to_wstring(imported.bytes)+
      L" baseImports="+std::to_wstring(imported.baseImports)+L" baseBytes="+std::to_wstring(imported.baseBytes)+
+     L" baseReused="+std::to_wstring(imported.baseReused)+L" deltaReused="+std::to_wstring(imported.deltaReused)+
+     L" baseGrowths="+std::to_wstring(imported.baseGrowths)+L" deltaGrowths="+std::to_wstring(imported.deltaGrowths)+
+     L" baseGrowthBytes="+std::to_wstring(imported.baseGrowthBytes)+L" deltaGrowthBytes="+std::to_wstring(imported.deltaGrowthBytes)+
      L" deltaBytes="+std::to_wstring(imported.deltaBytes)+L" sharedPages="+std::to_wstring(imported.sharedPages)+L" dynamicPages="+std::to_wstring(imported.dynamicPages));
   }
  }
@@ -789,7 +798,10 @@ static void logSamplingHealth(DWORD now){
   const bool stressed=external::rendermemory::imagePressure(pressure.load(std::memory_order_relaxed),memoryOK,mem.ullAvailPhys,systemOK,commitFree);
   pressure.store(stressed,std::memory_order_relaxed);
   auto&imageBank=external::nativeimages::bank();
-  const size_t imageTrimmed=imageBank.setBudget(stressed?external::rendermemory::PressuredImages:external::rendermemory::SharedImages);
+  const auto before=imageBank.stats();static uint64_t lastEvictedBytes=0;
+  const auto churn=before.evictedBytes-lastEvictedBytes;lastEvictedBytes=before.evictedBytes;
+  const auto budget=external::rendermemory::imageBudget(imageBank.limit(),stressed,memoryOK,mem.ullAvailPhys,systemOK,commitFree,churn);
+  const size_t imageTrimmed=imageBank.setBudget(budget);
   const auto imageStats=imageBank.stats();
   DWORD handles=0;const bool handlesOK=GetProcessHandleCount(GetCurrentProcess(),&handles)!=FALSE;
   const auto mb=[](uint64_t bytes){return std::to_wstring(bytes/(1024*1024));};
@@ -808,7 +820,14 @@ static void logSamplingHealth(DWORD now){
    L" imagePressure="+std::to_wstring(stressed)+L" imageBankMiB="+mb(imageStats.resident)+
    L" imageBankLimitMiB="+mb(imageBank.limit())+L" imageTrimmedMiB="+mb(imageTrimmed)+
    L" imageBankEntries="+std::to_wstring(imageStats.entries)+L" imageBankHits="+std::to_wstring(imageStats.hits)+
-   L" imageBankMisses="+std::to_wstring(imageStats.misses));
+   L" imageBankMisses="+std::to_wstring(imageStats.misses)+
+   L" imageBankInsertions="+std::to_wstring(imageStats.insertions)+L" imageBankEvictions="+std::to_wstring(imageStats.evictions)+
+   L" imageBankEvictedBytes="+std::to_wstring(imageStats.evictedBytes)+L" imageBankChurnBytes="+std::to_wstring(churn)+
+   L" imageBankPressureEvictions="+std::to_wstring(imageStats.trimmed)+L" imageBankPressureBytes="+std::to_wstring(imageStats.trimmedBytes)+
+   L" imageBankRejected="+std::to_wstring(imageStats.rejected)+
+   L" imageBankProtectedBytes="+std::to_wstring(imageStats.protectedBytes)+L" imageBankProtectedEntries="+std::to_wstring(imageStats.protectedEntries)+
+   L" imageBankPromotions="+std::to_wstring(imageStats.promotions)+L" imageBankDemotions="+std::to_wstring(imageStats.demotions)+
+   L" imageBankProtectedHits="+std::to_wstring(imageStats.protectedHits)+L" imageBankProbationHits="+std::to_wstring(imageStats.probationHits));
  }
 // Sample the game thread from Host only, on the existing bridge-health cadence.
 // CPU time includes original game + Runtime, not just the instrumented callbacks.
@@ -1150,7 +1169,7 @@ static void registerKeys(){
  }
  for(int i=0;i<12;++i)if((i!=8||extra.manualReveal)&&LOBYTE(hotkeys[i])&&!registerKey(1000+i,hotkeys[i]))++failures;
  for(size_t i=0;i<swBindings.size()&&i<64;++i){auto&b=swBindings[i];if((b.id=="IronCurtainSpecial"&&b.key==hotkeys[9])||(b.id=="ChronoSphereSpecial"&&b.key==hotkeys[10]))continue;if(LOBYTE(b.key)&&!registerKey(int(1020+i),b.key))++failures;}
- for(size_t i=0;i<typeBindings.size()&&i<512;++i){auto&b=typeBindings[i];if(typekeys::firstForKey(typeBindings,unsigned(i))&&!registerKey(int(1100+i),b.key))++failures;}
+ for(size_t i=0;i<typeBindings.size()&&i<512;++i){auto&b=typeBindings[i];if(!typekeys::firstForKey(typeBindings,unsigned(i)))continue;if(typekeys::reservedByFormation(b.key,extra.formationEnabled,WORD(extra.formationHold))){++failures;continue;}if(!registerKey(int(1100+i),b.key))++failures;}
  for(const auto&entry:autofeatures::Entries)if(entry.setting){const WORD key=WORD(extra.automaticKeys[entry.feature]);if(LOBYTE(key)&&!registerKey(entry.action,key))++failures;}
  if(LOBYTE(ejectKey)&&!registerKey(1696,ejectKey))++failures;
  if(hookSmartUnload&&LOBYTE(unloadKey)&&!registerKey(1698,unloadKey))++failures;
@@ -2642,7 +2661,11 @@ static void logHostCameoHealth(DWORD now){
   L" decodeFailed="+std::to_wstring(d.decodeFailed)+L" worldMismatch="+std::to_wstring(d.worldMismatch)+
   L" invalid="+std::to_wstring(d.invalid)+L" identityRejected="+std::to_wstring(d.identityRejected)+
   L" exceptions="+std::to_wstring(d.exceptions)+L" timeouts="+std::to_wstring(d.timeouts)+
-  L" resets="+std::to_wstring(d.resets)+L" scope=host-cameo-cumulative");
+  L" resets="+std::to_wstring(d.resets)+L" scopePending="+std::to_wstring(d.scopePending)+
+  L" palettePending="+std::to_wstring(d.palettePending)+L" imagePending="+std::to_wstring(d.imagePending)+
+  L" lastPendingType="+std::to_wstring(d.lastPendingType)+L" lastPendingBind="+std::to_wstring(d.lastPendingBind)+
+  L" lastPendingStage="+std::to_wstring(uint32_t(d.lastAttempt.stage))+L" lastTypeID="+wide(d.lastAttempt.id.c_str())+
+  L" nativeCameo="+wide(d.lastAttempt.nativeName.c_str())+L" resolvedCameo="+wide(d.lastAttempt.resolvedName.c_str())+L" scope=host-cameo-cumulative");
 }
 static void hideSidebarOverlay(){sidebaroverlay::invalidate();}
 // Presentation uses only the completed tactical selection model. Command
@@ -2834,8 +2857,11 @@ static void paint(){
    if(!panelMagnetronReceipt||panelMagnetronMatch!=commandMatch()||!foregroundGame()||snap.chat)return;
    if(unitmodes::dolphinAllowed(next,extra.dolphinPierce))send(SetPanelDolphin,next,0,0,false,panelMagnetronReceipt);
   });
-  if(!retainedPanel()&&externalWorldSource)unitpanelhost::panel.refreshCameos(selectionModel,
-   externalReader.connectionIdentity(),externalWorldSource->key.scenario,externalWorldSource->key.cells,GetTickCount());
+  // Retained selection is display-only, but its same-world icon demand must
+  // stay alive. The cameo worker validates generation/match/scenario/cells
+  // before and after decoding; this does not authorize a retained command.
+  if(externalWorldSource)unitpanelhost::panel.refreshCameos(selectionModel,
+   externalReader.connectionIdentity(),externalWorldSource->key.scenario,externalWorldSource->key.cells,GetTickCount(),[]{externalReader.subscribeDisplay(worldframe::Resources);});
   unitpanelhost::panel.update(selectionModel,screenX,screenBottom,available,panelStateReady,panelModesVisible);
  }else if(unitPanelEnabled){panelMagnetronReceipt=panelMagnetronMatch=0;
   if(externalWorldSource&&externalWorldSource->tacticalDisplay&&(externalWorldSource->tacticalDisplay->unavailable&external::presentation::Tactical::Panel))unitpanelhost::panel.hide();

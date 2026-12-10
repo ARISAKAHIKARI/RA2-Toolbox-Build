@@ -4,6 +4,7 @@
 #define WORLD_FRAME_FIXTURE_ONLY
 #include "world_frame_core.cpp"
 #include <cassert>
+#include <map>
 #include <cstdio>
 #include "../../shared/source/world_frame_visual.h"
 #include "../../shared/source/world_frame_display_capture.h"

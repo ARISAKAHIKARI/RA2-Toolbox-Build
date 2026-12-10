@@ -548,7 +548,15 @@ public:
    artworkRoot(artwork::ArchiveNode,value<uint32_t>(0xABEFE0));
    artworkRoot(artwork::IniRoot,0x887180);
    const auto rulesIni=value<uint32_t>(0x887048);block(rulesIni,0x34);artworkRoot(artwork::IniRoot,rulesIni);
-   const auto font=value<uint32_t>(0x89C4D0);block(font,0x24);block(value<uint32_t>(font+4),36);artworkRoot(artwork::Font,font);
+   const auto font=value<uint32_t>(0x89C4D0);block(font,0x24);
+   if(range(font,0x24)){
+    const auto descriptor=value<uint32_t>(font+4);uint32_t fields[9]{};
+    block(descriptor,sizeof fields);
+    // Rediscover current payload identity even when the font object address
+    // is stable. Mutable object/descriptor bytes stay in this snapshot only.
+    if(range(descriptor,sizeof fields)&&frame_.capture(live_,descriptor,fields,sizeof fields))
+     artwork::fontPayloads(fields,[&](artwork::Root r){artworkRoot(r.kind,r.address,r.second);});
+   }
    artworkRoot(artwork::Strings,0xB1CF6C);
    block(0x887640,4);const auto mouse=value<uint32_t>(0x887640);if(range(mouse,0x44)){
     block(mouse,0x44);block(value<uint32_t>(mouse),20);

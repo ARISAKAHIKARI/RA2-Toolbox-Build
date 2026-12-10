@@ -541,7 +541,8 @@ bool captureAnimation(uint32_t p,uint32_t type,uint32_t id,uint32_t parent,uint3
  if(!external::animations::capture(read,p,parent,parentId,state)||state.id!=id||state.type!=type){failure="animation-identity/slot";return false;}
  ActorArt next;next.kind=5;next.type=type;next.pointer=word(type+0xA4);next.flat=(word(type+0x369)&255)!=0;next.shadow=(word(type+0x372)&255)!=0;
  next.drawY=int32_t(word(type+0x344));if(std::abs(int64_t(next.drawY))>4096)return false;
- bool loaded=shapeBytes(type,next.pointer,next.shape,next.filename,false,true,word(parent+0x520));
+ const uint32_t parentType=parent>=0x10000&&parent<=0x7ffffadcu?word(parent+0x520):0;
+ bool loaded=shapeBytes(type,next.pointer,next.shape,next.filename,false,true,parentType);
  if(!loaded)next.filename=external::assets::shapeName(resourceRead,next.pointer);
  if(!animationPalette(p,type,parent,state.owner,state.x,state.y,next.colors))return false;
  next.object=p;next.id=id;next.owner=state.owner;next.parent=parent;next.parentId=parentId;next.paletteLive=lastPaletteLive_;

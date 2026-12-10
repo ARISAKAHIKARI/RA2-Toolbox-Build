@@ -29,34 +29,64 @@ inline size_t bytes(const voxel::Image&i){size_t n=sizeof i+i.pixels.capacity()*
  if(i.gpuRaster)n+=sizeof(gpuvoxel::Prepared)+i.gpuRaster->triangles.capacity()*sizeof(gpuvoxel::Triangle);for(const auto&a:i.attachments)n+=bytes(a);return n;}
 template<class KeyType>class BasicBank {
  using Recency=std::list<const KeyType*>;
- struct Entry {std::shared_ptr<const voxel::Image>image;size_t bytes;typename Recency::iterator recent;};
- std::mutex mutex_;std::map<KeyType,Entry>entries_;Recency recent_;size_t bytes_=0,budget_;uint64_t hits_=0,misses_=0;
+ struct Entry {std::shared_ptr<const voxel::Image>image;size_t bytes;typename Recency::iterator recent;bool protectedEntry=false;};
+ std::mutex mutex_;std::map<KeyType,Entry>entries_;Recency probation_,protected_;
+ size_t bytes_=0,protectedBytes_=0,budget_;
+ uint64_t hits_=0,misses_=0,insertions_=0,evictions_=0,evictedBytes_=0,trimmed_=0,trimmedBytes_=0,rejected_=0,promotions_=0,demotions_=0,protectedHits_=0,probationHits_=0;
+ size_t protectedLimit()const{return budget_-budget_/4;}
+ void demote(){
+  while(protectedBytes_>protectedLimit()&&!protected_.empty()){
+   auto it=entries_.find(*protected_.front());auto&e=it->second;
+   probation_.splice(probation_.end(),protected_,e.recent);
+   e.protectedEntry=false;protectedBytes_-=e.bytes;++demotions_;
+  }
+ }
+ void touch(Entry&e){
+  if(e.protectedEntry){protected_.splice(protected_.end(),protected_,e.recent);++protectedHits_;return;}
+  ++probationHits_;
+  if(e.bytes>protectedLimit()){probation_.splice(probation_.end(),probation_,e.recent);return;}
+  protected_.splice(protected_.end(),probation_,e.recent);e.protectedEntry=true;protectedBytes_+=e.bytes;++promotions_;
+  demote();
+ }
+ // Retire probationary material first. If it is exhausted, trim protected
+ // material in recency order. Every live frame retains its immutable owner.
+ size_t retire(std::vector<std::shared_ptr<const voxel::Image>>&retired,bool pressure){
+  auto&queue=probation_.empty()?protected_:probation_;if(queue.empty())return 0;
+  auto old=entries_.find(*queue.front());auto&e=old->second;const size_t cost=e.bytes;
+  retired.push_back(std::move(e.image));
+  if(e.protectedEntry)protectedBytes_-=cost;
+  bytes_-=cost;queue.pop_front();entries_.erase(old);
+  if(pressure){++trimmed_;trimmedBytes_+=cost;}else{++evictions_;evictedBytes_+=cost;}
+  return cost;
+ }
 public:
  explicit BasicBank(size_t budget=rendermemory::SharedImages):budget_(budget){}
- std::shared_ptr<const voxel::Image>get(const KeyType&key){std::lock_guard<std::mutex>lock(mutex_);auto at=entries_.find(key);if(at==entries_.end()){++misses_;return {};}recent_.splice(recent_.end(),recent_,at->second.recent);++hits_;return at->second.image;}
- void put(KeyType key,std::shared_ptr<const voxel::Image>image){if(!image||image->incomplete)return;size_t cost=bytes(*image)+sizeof(Entry)+sizeof(KeyType)+7*sizeof(void*);std::lock_guard<std::mutex>lock(mutex_);
-  // Maintenance trims a reduced budget in bounded batches. Do not turn
-  // the next render request into a synchronous mass eviction.
-  if(cost>budget_||bytes_>budget_)return;
+ std::shared_ptr<const voxel::Image>get(const KeyType&key){std::lock_guard<std::mutex>lock(mutex_);auto at=entries_.find(key);if(at==entries_.end()){++misses_;return {};}touch(at->second);++hits_;return at->second.image;}
+ void put(KeyType key,std::shared_ptr<const voxel::Image>image){
+  if(!image||image->incomplete)return;size_t cost=bytes(*image)+sizeof(Entry)+sizeof(KeyType)+7*sizeof(void*);
+  std::vector<std::shared_ptr<const voxel::Image>> retired;
+  std::lock_guard<std::mutex>lock(mutex_);
+  if(cost>budget_||bytes_>budget_){++rejected_;return;}
   if(entries_.count(key))return;
-  // Camera/pose churn must not scan every cached image for each eviction.
-  while(!recent_.empty()&&bytes_+cost>budget_){auto old=entries_.find(*recent_.front());bytes_-=old->second.bytes;recent_.pop_front();entries_.erase(old);}
-  auto inserted=entries_.emplace(std::move(key),Entry{std::move(image),cost,{}}).first;
-  try{recent_.push_back(&inserted->first);}catch(...){entries_.erase(inserted);throw;}
-  inserted->second.recent=std::prev(recent_.end());bytes_+=cost;
+  // A one-time insert cannot displace protected material while eligible
+  // probationary entries remain. Admit new material into probation only.
+  while(!entries_.empty()&&cost>budget_-bytes_)retire(retired,false);
+  auto inserted=entries_.emplace(std::move(key),Entry{std::move(image),cost,{},false}).first;
+  try{probation_.push_back(&inserted->first);}catch(...){entries_.erase(inserted);throw;}
+  inserted->second.recent=std::prev(probation_.end());bytes_+=cost;++insertions_;
  }
  size_t limit(){std::lock_guard<std::mutex>lock(mutex_);return budget_;}
  size_t setBudget(size_t budget,size_t maxEntries=128,size_t maxBytes=32*1024*1024){
-  // Release image ownership outside the lock, preserving in-flight frames.
   std::vector<std::shared_ptr<const voxel::Image>> retired;size_t removed=0;
   {std::lock_guard<std::mutex>lock(mutex_);budget_=budget;
-   while(bytes_>budget_&&!recent_.empty()&&retired.size()<maxEntries&&removed<maxBytes){
-    auto old=entries_.find(*recent_.front());removed+=old->second.bytes;bytes_-=old->second.bytes;
-    retired.push_back(std::move(old->second.image));recent_.pop_front();entries_.erase(old);
-   }
+   // Trim existing probation before demoting. Do not accidentally evict a
+   // newly demoted hot item before colder probationary entries.
+   while(bytes_>budget_&&!entries_.empty()&&retired.size()<maxEntries&&removed<maxBytes)removed+=retire(retired,true);
+   demote();
   }return removed;
  }
- struct Stats{size_t resident,entries;uint64_t hits,misses;};Stats stats(){std::lock_guard<std::mutex>lock(mutex_);return {bytes_,entries_.size(),hits_,misses_};}
+ struct Stats{size_t resident,entries;uint64_t hits,misses,insertions,evictions,evictedBytes,trimmed,trimmedBytes,rejected;size_t protectedBytes,protectedEntries;uint64_t promotions,demotions,protectedHits,probationHits;};
+ Stats stats(){std::lock_guard<std::mutex>lock(mutex_);return {bytes_,entries_.size(),hits_,misses_,insertions_,evictions_,evictedBytes_,trimmed_,trimmedBytes_,rejected_,protectedBytes_,protected_.size(),promotions_,demotions_,protectedHits_,probationHits_};}
 };
 using Bank=BasicBank<Key>;
 inline Bank&bank(){static Bank value;return value;}
