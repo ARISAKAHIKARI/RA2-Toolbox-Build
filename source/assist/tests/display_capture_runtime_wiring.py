@@ -67,9 +67,13 @@ assert all(reason in capture_reasons for reason in (
 assert "runtimeDirectActions=!worldFrameCommandWorker.enabled()&&gameentry::active(gameentry::Client::Assist);" in bridge
 assert "sh->computeApplied==compute::All" not in bridge
 orders=(root/"external_orders_bridge.h").read_text(encoding="utf-8")
-assert "if(!p&&!sampleReadDepth&&!commandRosterReady()&&worldFrameCandidateAvailable&&candidateRosterReady())" in orders
+assert "candidateWorldLookupEnabled&&!sampleReadDepth&&!commandRosterReady()&&candidateRosterReady()" in orders
 assert "p=worldFrameCandidateRoster.objects->byId(id);" in orders
 assert "readObjectIdentity(p,actual)&&actual==id?p:0;" in orders
+assert "CandidateWorldLookupScope candidateLookup(true);" in orders
+assert "CandidateWorldLookupScope candidateLookup(true);" in runtime
+assert "CandidateWorldLookupScope candidateLookup(localCandidate);" in child
+assert "candidateWorldLookupEnabled=false;" in bridge
 runtime=(root/"runtime_planner_bridge.h").read_text(encoding="utf-8")
 assert "runtimePendingAttackTick(house,frame,now)" in runtime
 assert "proveIndividualAttack(o)" in runtime
