@@ -94,6 +94,13 @@ class Cache {
    // Resolve Art/Rules independently of an unusable native filename.
    t.cameo[0]=0;resolve(t);if(attempt)attempt->resolvedName.assign(t.cameo,std::find(t.cameo,t.cameo+sizeof t.cameo,'\0'));ok=um::readCameoFile(t,files);
   }
+  // A lazy SHPReference can name a valid file when the TypeClass name and
+  // Rules/Art lookup are empty or wrong, and its decoded pointer is null.
+  if(!ok){
+   std::string reference;
+   ok=um::readCameoReferenceFile(read,t,files,&reference);
+   if(attempt&&!reference.empty())attempt->resolvedName=reference;
+  }
   uint8_t buffer[32+256*1024]{};
   if(!ok&&!um::readCameo(read,[](uint32_t){return uint32_t(0);},
                     t,buffer,sizeof buffer,nullptr))return false;
