@@ -53,7 +53,16 @@ public:
   // within this worker invocation; no global Host asset context is borrowed.
   struct Bind {Decoder*&slot;Bind(Decoder*&s,Decoder*p):slot(s){slot=p;}~Bind(){slot=nullptr;}} bind(active_,this);
   bool resourceMissing=false;
-  auto read=[&](uint32_t at,void*out,size_t n){const bool ok=reader_.readPublishedResource(at,out,n);resourceMissing|=!ok;return ok;};
+  // Read exact published strings without probing past their immutable extent.
+  struct PublishedRead {
+   ResourceReader&reader;bool&missing;
+   bool operator()(uint32_t at,void*out,size_t n)const{
+    const bool ok=reader.readPublishedResource(at,out,n);missing|=!ok;return ok;
+   }
+   bool cstring(uint32_t at,size_t limit,std::string&out)const{
+    const bool ok=reader.readPublishedString(at,limit,out);missing|=!ok;return ok;
+   }
+  } read{reader_,resourceMissing};
   bool metadataPending=false;
   decoder_.loadOne(read,[&](um::Type&t){assets_.resolveCameo(t);metadataPending=!assets_.cameoCatalog.ready();},&files,r.type,GetTickCount(),result->icon,&result->attempt);
   // A failed published resource read is an incomplete input, not a permanent
