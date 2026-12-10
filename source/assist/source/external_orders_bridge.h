@@ -506,6 +506,17 @@ static bool individualAttackCandidate(const planner::Order&o){
   o.unit&&o.target&&o.unitPointer>=0x10000&&o.targetPointer>=0x10000&&
   !o.pursuit&&!o.refinery&&!o.destination&&!o.destinationTag;
 }
+// Shared narrow admission for previously captured individual attacks. A missing
+// candidate is a deferral, not a rejection. This does not discover targets.
+static int proveIndividualAttack(const planner::Order&o){
+ if(!individualAttackCandidate(o)||!eventdelivery::isSingleplayer(snap.session)||
+    !candidateRosterReady()||sampleReadDepth||!simulationReady())return 0;
+ if(manualVersions.get(o.unit)!=o.token)return -1;
+ uint32_t actorID=0,targetID=0;
+ if(!readObjectIdentity(o.unitPointer,actorID)||!readObjectIdentity(o.targetPointer,targetID))return 0;
+ if(actorID!=o.unit||targetID!=o.target)return -1;
+ return worldByID(o.unit)==o.unitPointer&&worldByID(o.target)==o.targetPointer?1:0;
+}
 static void externalOrdersTick(uint32_t house,int,DWORD now,bool crossFrame=false){
  uint32_t request=sh->planRequest;
  if(request==sh->planAck)return;
@@ -529,13 +540,8 @@ static void externalOrdersTick(uint32_t house,int,DWORD now,bool crossFrame=fals
    return true;
   },[&](int i){
    const auto o=sh->plan[i];
-   if(manualVersions.get(o.unit)!=o.token)return -1;
-   uint32_t actorID=0,targetID=0;
-   if(!readObjectIdentity(o.unitPointer,actorID)||!readObjectIdentity(o.targetPointer,targetID))return 0;
-   if(actorID!=o.unit||targetID!=o.target)return -1;
-   // A gap in the old census is unknown. Wait for the next publication;
-   // do not use it to reject a live actor or to infer a whole-world fact.
-   if(worldByID(o.unit)!=o.unitPointer||worldByID(o.target)!=o.targetPointer)return 0;
+   const int identity=proveIndividualAttack(o);
+   if(identity<=0)return identity;
    const int index=o.purpose==planner::MagnetronOrder?orderIndex(o.unitPointer):-1;
    const auto family=o.purpose==planner::CombatOrder?compute::Advanced:
      o.purpose==planner::DefenseOrder?compute::Defense:
