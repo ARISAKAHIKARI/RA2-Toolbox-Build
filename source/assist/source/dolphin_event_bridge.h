@@ -314,10 +314,7 @@ static void forwardTick(const unitmodes::Entry&e,uint32_t house,int frame){
 }
 static void tick(uint32_t house,int frame,bool ready){
  if(lastEpoch!=match){clear();lastEpoch=match;}
- const bool strict=commandRosterReady();
- const bool localCandidate=!strict&&eventdelivery::isSingleplayer(snap.session)&&!sampleReadDepth&&candidateRosterReady();
- if(!pending()||(!ready&&!localCandidate)||(!strict&&!localCandidate)||sampleReadDepth||
-    !gameentry::active(gameentry::Client::Assist)||!simulationReady()||snap.chat||frame==lastFrame)return;
+ if(!pending()||!ready||sampleReadDepth||!gameentry::active(gameentry::Client::Assist)||!commandRosterReady()||!simulationReady()||snap.chat||frame==lastFrame)return;
  lastFrame=frame;service(house,frame);
  // Retire only entries whose explicit identity has actually been removed.
  if((frame&63)==0){
