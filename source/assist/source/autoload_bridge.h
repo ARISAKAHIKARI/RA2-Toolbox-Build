@@ -23,7 +23,8 @@ static bool loadInterfaces(){
  valid=true;return true;
 }
 static bool loadingObject(uint32_t p,uint32_t house,int expected){
- return worldObjects.contains(p)&&own(p,house)&&kind(p)==expected&&!get<bool>(p+0x1C8)&&!get<uint32_t>(p+0x11C);
+ // Membership may come from a scoped complete candidate; own/kind/status are still live checked.
+ return worldContains(p)&&own(p,house)&&kind(p)==expected&&!get<bool>(p+0x1C8)&&!get<uint32_t>(p+0x11C);
 }
 // Only read the infantry-specific sequence for a verified infantry object.
 // Unknown is not permission to move, enter or toggle deployment.
@@ -74,7 +75,7 @@ static int loadingFilterStatus(featuretypes::Feature feature,uint32_t p,int kind
 static loading::ReservationView loadingReservationView(const loading::Reservation&r,uint32_t house,int frame){
  return loading::inspectReservation(r,house,frame,
   [](uint32_t at,void*out,size_t n){return read(at,out,n);},
-  [](uint32_t p){return worldObjects.contains(p);},
+  [](uint32_t p){return worldContains(p);},
   [](uint32_t p,int kind,bool transport){return loadingFilterStatus(transport?featuretypes::LoadTransport:featuretypes::LoadPassenger,p,kind);});
 }
 extern "C" int GuardedEnterAction(unsigned,unsigned,unsigned,unsigned*);
@@ -278,6 +279,7 @@ static bool sendLoadingUndeploy(uint32_t house,loading::Reservation&r,bool candi
  return true;
 }
 static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,const loading::Vehicle*vehicles,int nv,const int*assignment,const uint32_t*tokens,bool candidateOnly=false){
+ CandidateWorldLookupScope candidateLookup(candidateOnly);
  using namespace loading;int frame=get<int>(0xA8ED84);loadQueryFailed=false;
  faultContext.phase=runtimefault::LoadSubmit;
  bool assigned[MaxVehicles]{};
@@ -326,7 +328,11 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   else {SampleReadScope frameRead(candidateOnly);if(!frameRead||!reserveIncoming()||!frameRead.complete())return -30;}
   for(int n=0;n<loadLedger.count;++n){
    const auto& r=loadLedger.records[n];const int j=byID.find(r.vehicleID);
-   if(j<0||room[j]<=0||!worldObjects.contains(r.object)||incomingVehicle(r.object))continue;
+   if(j<0||room[j]<=0)continue;
+   const uint32_t passenger=worldByID(r.id);
+   // Unknown candidate membership keeps the seat reserved; only a positively
+   // observed recycled UID or a live incoming/boarded state retires it.
+   if((passenger&&passenger!=r.object)||(passenger&&incomingVehicle(passenger)))continue;
    room[j]-=r.slots;pickupBusy[j]=true;
   }
   // Cooperative Enter still owns seats before the destination appears.
@@ -379,6 +385,7 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
  return snap.loadWaiting?2:1;
 }
 static void loadingCalculationTick(uint32_t house,DWORD now,bool candidateOnly=false){
+ CandidateWorldLookupScope candidateLookup(candidateOnly);
  if(!loadCalculationPending)return;
  auto finish=[&](){loadCalculationPending=false;loadCaptureWaiting=false;};
  // Preserve the original pickup intent while waiting for authoritative
@@ -430,12 +437,12 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  for(int n=0;n<loadSelectionCount;++n){
   const auto&p=loadSelection[n];selected[n]=0;
   if(manualVersions.get(p.id)!=p.token)continue;
-  const uint32_t pointer=worldObjects.byId(p.id);
+  const uint32_t pointer=worldByID(p.id);
   if(!pointer){
    if(candidateOnly)return false;
    // An index lagging a live selection is different from a dead or
    // replaced member of the frozen selection. The latter cannot block peers.
-   if(worldObjects.contains(p.pointer)){
+   if(worldContains(p.pointer)){
     uint32_t liveID=0;
     if(!read(p.pointer+0x10,&liveID,sizeof liveID)||liveID==p.id)return false;
    }
@@ -477,7 +484,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  const auto observedLoading=[&](const NativeRosterView&view,int n,uint32_t p,int expected)->bool{
   const auto* actor=nativeRosterBasic(view,n,BasicClass|BasicOwner);
   if(!actor)return loadingObject(p,house,expected);
-  if(actor->kind!=expected||actor->owner!=house||!worldObjects.contains(p))return false;
+  if(actor->kind!=expected||actor->owner!=house||!worldContains(p))return false;
   actor=nativeRosterBasic(view,n,BasicHealth|BasicMap|BasicLife|BasicCarrier|BasicDisabled);
   return actor&&actor->live()&&!actor->disabled&&!actor->carrier;
  };
@@ -582,7 +589,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  }
  for(int n=0;n<loadLedger.count;++n){const auto&r=loadLedger.records[n];
   // An invalid retained pointer cannot be dereferenced on the native lane.
-  if(runtimeDirectActions&&worldObjects.byId(r.id)!=r.object)continue;
+  if(runtimeDirectActions&&worldByID(r.id)!=r.object)continue;
   if(incomingVehicle(r.object))continue;
   const int j=byID.find(r.vehicleID);if(j>=0){in.vehicles[j].reserved+=r.slots;++in.vehicles[j].passengers;in.composition.add(j,typeOf(r.object,r.kind));}
  }
@@ -596,6 +603,7 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
  ObservationReadScope frameRead;return frameRead&&collect()&&frameRead.complete();
 }
 static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t pickup){
+ CandidateWorldLookupScope candidateLookup(candidateOnly);
  using namespace loading;
  FaultPhase phase(runtimefault::LoadCollect);loadQueryFailed=false;
  if(!loadInterfaces())return -12;const int frame=get<int>(0xA8ED84);
@@ -708,6 +716,7 @@ static void cancelLoadingJobs(uint32_t p){
  }
 }
 static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint32_t inputRevision=0,uint32_t configRevision=0){
+ CandidateWorldLookupScope candidateLookup(candidateOnly);
  static loading::RetryCompletion processed[2];
  const int lane=candidateOnly?1:0;
  if(!loadLedger.count)return;
@@ -733,7 +742,7 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
   if(i>=loadLedger.count)break;auto&r=loadLedger.records[i];
   // A player order cancels the original AutoLoad permission.
   if(manualVersions.get(r.id)!=r.manualToken){finishLoadingReservation(r,match,frame,false);loadLedger.erase(i);continue;}
-  if(candidateOnly&&(!worldObjects.contains(r.object)||!worldObjects.contains(r.vehicle))){complete=false;++i;continue;}
+  if(candidateOnly&&(!worldContains(r.object)||!worldContains(r.vehicle))){complete=false;++i;continue;}
   const auto view=loadingReservationView(r,house,frame);
   if(view.state==loading::ReservationState::Unknown){
    if(!view.restricted)complete=false;
