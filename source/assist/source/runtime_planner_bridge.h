@@ -25,6 +25,7 @@ static void runtimePendingAttackTick(uint32_t house,int frame,DWORD now){
     !eventdelivery::isSingleplayer(snap.session)||snap.chat||
     runtimePlanPublication!=planningWorldPublication||
     !freshness::valid(planningWorld.match,match,planningWorld.tick,planningWorld.frame,now,frame,freshness::Tactical))return;
+ CandidateWorldLookupScope candidateLookup(true);
  static uint32_t lastMatch=0,lastAt=0;
  static int lastFrame=-1;
  if(lastMatch==match&&(lastFrame==frame||DWORD(now-lastAt)<16))return;
