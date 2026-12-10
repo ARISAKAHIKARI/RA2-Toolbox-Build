@@ -49,7 +49,7 @@ static void reset(int status=airevents::Cancelled,InputFailure reason=InputFailu
 // can lag the input frame; never dereference a captured pointer until a guarded
 // live read proves the complete identity/mission fields are still readable.
 static InputFailure aircraftStateReason(uint32_t p,uint32_t&id){
- uint8_t raw[0x220]{};id=0;if(!p)return InputFailure::ActorIdentity;
+ uint8_t raw[0x220]{};id=0;if(p<0x10000||uint64_t(p)+sizeof raw>0x80000000ull)return InputFailure::ActorIdentity;
  if(!readLiveWorld(p,raw,sizeof raw)){
   // Fall back only to the fields that authorize this action.
   if(!readLiveWorld(p,raw,4)||!readLiveWorld(p+0x10,raw+0x10,4)||

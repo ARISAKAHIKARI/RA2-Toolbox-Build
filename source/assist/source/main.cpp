@@ -142,6 +142,7 @@ static WORD idleAircraftKey=MAKEWORD('P',HOTKEYF_CONTROL|HOTKEYF_ALT);
 static void hideAircraftButton();static void destroyAircraftButton();
 static void clearPassengerDisplay();
 static void hideSidebarOverlay();
+static bool visiblePanelCameoDemand(DWORD now);
 static void paint();
 static void serviceAirPath();static void resetAirPath();static void airPathResult(int,int,uint32_t,uint32_t);
 static void serviceConstruction();static void hideConstruction();static void resetConstruction();static void destroyConstruction();static void constructionResult(int,int,uint32_t,uint32_t);
@@ -2094,6 +2095,9 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
   if(watch||radar||(enabled&&(renderUpgradeEnabled||external::presentation::settings().get().profile.revealUnits!=0)))sceneDemand|=worldframe::Visual|worldframe::HostVisualPassengers;
   if(watch)sceneDemand|=worldframe::HostVisualCombat;
   if(enabled&&extra.formationEnabled&&formationDisplayRequested())sceneDemand|=worldframe::Resources|worldframe::Visual;
+  // A retained visible panel must renew artwork demand even if the next
+  // tactical import or viewport gate temporarily prevents paint from running.
+  if(enabled&&unitPanelEnabled&&visiblePanelCameoDemand(now))sceneDemand|=worldframe::Resources;
   if(sceneDemand)externalReader.subscribeDisplay(sceneDemand);
  }
  if(!displayActive&&game&&IsIconic(game)&&shared&&commandMatch()&&commandFresh(now)){
@@ -2683,6 +2687,7 @@ static bool update(const worldframe::ViewportFrame*viewport=nullptr){
 }
 #include "sidebar_overlay.h"
 #include "unit_info_panel_host.h"
+static bool visiblePanelCameoDemand(DWORD now){return unitpanelhost::panel.needsCameoResources(now,commandMatch());}
 static void retireHostCameos(){hostcameo::manager().retire();}
 static void logHostCameoHealth(DWORD now){
  static DWORD last=0;

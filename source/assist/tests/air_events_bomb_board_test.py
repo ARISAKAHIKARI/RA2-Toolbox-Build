@@ -163,8 +163,9 @@ int main(){
  check(events.size()==1&&posted==0&&!directAirPending());
  // Null, unmapped and freed selections must be rejected without raw pointer dereferences.
  airBegin();selected[0]=0;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
- check(sh->airEventReport.status==airevents::Invalid&&sh->airEventReport.rejected==uint32_t(airevents::InputFailure::Actor));
+ check(sh->airEventReport.status==airevents::Invalid&&sh->airEventReport.rejected==uint32_t(airevents::InputFailure::ActorIdentity));
  airBegin();selected[0]=0xFFFFFFF0u;check(!airMessage(WM_LBUTTONDOWN)&&!directAirPending());
+ check(sh->airEventReport.rejected==uint32_t(airevents::InputFailure::ActorIdentity));
  airBegin();check(airMessage(WM_LBUTTONDOWN));check(airMessage(WM_LBUTTONUP));
  held['Z']=false;check(airMessage(WM_KEYUP,'Z'));failAt=actors[0];airStep();
  check(!directAirPending()&&events.empty());

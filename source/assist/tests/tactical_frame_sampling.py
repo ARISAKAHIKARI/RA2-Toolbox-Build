@@ -93,9 +93,10 @@ def production():
                       "static void autoLoadTick(", "static void loadingCalculationTick("):
         add(function(load, signature))
     unload = source["unload_compute_bridge.h"]
+    add(function(source["native_orders_bridge.h"], "static bool unloadIvanBomb(uint32_t p,uint32_t type){"))
     add(function(source["native_orders_bridge.h"], "struct UnloadPassenger") + ";")
     for signature in ("static unloadcompute::View unloadView(", "static bool unloadSourceCurrent(",
-                      "static uint8_t unloadTargetAction("):
+                      "static bool unloadSpecialCandidate(", "static uint8_t unloadTargetAction("):
         add(function(unload, signature))
     add(unload[unload.index("static unloadcompute::Target unloadSampleTargets"):unload.index("static bool applyUnloadDecision(")])
     missile = source["missile_bridge.h"]

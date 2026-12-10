@@ -80,10 +80,10 @@ class Manager {
  }};
  std::map<uint32_t,unitpanelcameo::Icon> icons_;
  Diagnostics diagnostics_;
- uint64_t generation_=0;uint32_t match_=0,scenario_=0,cells_=0,serial_=0,active_=0,revision_=0,started_=0;
+ uint64_t generation_=0;uint32_t match_=0,scenario_=0,cells_=0,serial_=0,active_=0,activeType_=0,revision_=0,started_=0;
  std::shared_ptr<const external::ProcessConnection> connection_;
  void reset(){
-  active_=0;icons_.clear();++revision_;++diagnostics_.resets;
+  active_=activeType_=0;icons_.clear();++revision_;++diagnostics_.resets;
   worker_.retire([this]{decoder_.retire();});
  }
 public:
@@ -101,7 +101,7 @@ public:
   if(!active_)return;
   const auto result=worker_.get();
   if(result&&result->ticket==active_){
-   active_=0;
+   active_=activeType_=0;
    if(icons_.size()>=256&&icons_.find(result->type)==icons_.end()){icons_.erase(icons_.begin());++revision_;}
    switch(result->outcome){
     case Outcome::Ready:++diagnostics_.ready;break;
@@ -120,7 +120,13 @@ public:
    if(unitpanelcameo::adoptAttempt(icons_[result->type],result->icon))++revision_;
   }else if(uint32_t(now-started_)>=15000){
    // Recover even if a worker exception prevented publication; no join.
-   active_=0;worker_.invalidate();++diagnostics_.timeouts;
+   const uint32_t timedOut=activeType_;active_=activeType_=0;worker_.invalidate();++diagnostics_.timeouts;
+   // Back off the timed-out type instead of immediately resubmitting it at
+   // the front of the visible page and starving all later icon types.
+   if(timedOut){
+    if(icons_.size()>=256&&icons_.find(timedOut)==icons_.end()){icons_.erase(icons_.begin());++revision_;}
+    auto&icon=icons_[timedOut];icon.retryAt=now;icon.retryDelay=5000;
+   }
   }
  }
  const unitpanelcameo::Icon* get(uint32_t type)const{
@@ -137,9 +143,9 @@ public:
   const auto it=icons_.find(type);
   if(it!=icons_.end()&&!unitpanelcameo::needsAttempt(it->second,now))return false;
   if(!++serial_)++serial_;
-  active_=serial_;started_=now;
+  active_=serial_;activeType_=type;started_=now;
   try{worker_.submit({connection_,match_,type,serial_,scenario_,cells_});}
-  catch(...){active_=0;++diagnostics_.exceptions;return false;}
+  catch(...){active_=activeType_=0;++diagnostics_.exceptions;return false;}
   ++diagnostics_.requests;return true;
  }
 };
