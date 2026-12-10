@@ -405,6 +405,10 @@ static void testDelayedAircraftPlan(){
  sh->cooperativeSerial=1;sh->cooperativeMatch=match;sh->cooperativeFrame=snap.frame;sh->cooperativeTick=clockNow;
  sh->cooperativeCount=7;for(int i=0;i<7;++i)sh->cooperativeOrders[i]={uint32_t(10+i),0,30,type,20};
  sh->cooperativePlan=1;candidateReadyForCooperative=true;
+ if(!worldFrameCandidateRoster.objects)worldFrameCandidateRoster.objects.reset(new ObjectIndex);
+ worldFrameCandidateRoster.objects->clear();
+ for(uint32_t id=10;id<=16;++id)worldFrameCandidateRoster.objects->add(worldObjects.byId(id),id);
+ worldFrameCandidateRoster.objects->add(target,30);
  snap.frame+=24;clockNow+=30;set<int>(0xA8ED84,snap.frame);
  const uint64_t start=uint64_t(clockNow)*1000;
  serviceCooperativePlan(lastHouse,snap.frame,clockNow,true,start);
