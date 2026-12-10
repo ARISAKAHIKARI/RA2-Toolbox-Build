@@ -27,7 +27,7 @@ namespace {
 using hooktest::Phase;using hooktest::Kind;
 HWND window,pidEdit,stepChoice,statusBox,logBox,skipList,followingBox,baselineBox;HFONT font;HANDLE gameProcess=nullptr,mapping=nullptr,logFile=INVALID_HANDLE_VALUE;
 HANDLE diagnosticMapping=nullptr;hookdiagnostic::Channel*diagnostic=nullptr;
-DWORD pid=0,threadId=0;HWND gameWindow=nullptr,verdictOverlay=nullptr;bool overlayDismissed=false,frameStallLogged=false,lastRunning=false;int overlayPressed=0;
+DWORD pid=0,threadId=0;HWND gameWindow=nullptr,verdictOverlay=nullptr;bool overlayDismissed=false,frameStallLogged=false,lastRunning=false;uint64_t stallObserveAt=0;int overlayPressed=0;
 void refreshVerdictOverlay();bool createVerdictOverlay();
 void normal();void skip();void reportFreeze();assist::Shared*shared=nullptr;gameinput::Subscription subscription=0;
 hooktest::Sequence sequence;hooktest::Selection selection;hooktest::ObservationGate observation;assist::Snapshot snapshot{};
@@ -136,11 +136,14 @@ void tick(){if(sequence.phase==Phase::Idle||sequence.phase==Phase::Stopped||sequ
  if(!alive){stop(L"游戏进程退出（不能仅凭退出断言同步错误）");return;}
  uint8_t oos=0,running=0;uint32_t house=0,scenario=0;int frame=-1;if(!read(0xA8B8C2,oos)||!read(0xA8E9A0,running)||!read(0xA83D4C,house)||!read(0xA8B230,scenario)||!read(0xA8ED84,frame)){stop(L"游戏状态读取失败，未继续");return;}if(oos){stop(L"观察到原生 OOS 标记",true);return;}if(house!=initialHouse||scenario!=initialScenario||frame<latestFrame){stop(L"对局身份改变或游戏帧回退");return;}if(frame!=latestFrame){
   if(frameStallLogged)log(L"FRAME_PROGRESS_RESUMED frame="+std::to_wstring(frame));
+  stallObserveAt=0;
   frameStallLogged=false;lastFrameMoveAt=now;
  }latestFrame=frame;lastRunning=running!=0;
  // This is a suspicion, not proof of a deadlock or a platform decision.
  // Never pass, skip, or advance a test just because a frame stopped.
- if(focused&&lastRunning&&now-lastFrameMoveAt>=5000&&!frameStallLogged){
+ if(!focused||!lastRunning){stallObserveAt=0;} // foreground-only observation
+ if(focused&&lastRunning){if(!stallObserveAt||lastFrameMoveAt>stallObserveAt)stallObserveAt=now;}
+ if(focused&&lastRunning&&stallObserveAt&&now-stallObserveAt>=5000&&!frameStallLogged){
   frameStallLogged=true;log(L"FRAME_STALL_SUSPECTED step="+std::wstring(step().name)+L" frame="+std::to_wstring(frame)+L" elapsed-ms="+std::to_wstring(now-lastFrameMoveAt)+L" phase="+std::to_wstring(unsigned(sequence.phase)));
  }
  if(sequence.phase==Phase::Installing||sequence.phase==Phase::Observing||sequence.phase==Phase::Question){
@@ -188,7 +191,7 @@ void start(){if(subscription||shared||(sequence.phase!=Phase::Idle&&sequence.pha
  log(L"CATALOG "+std::to_wstring(sites.size())+L" allowlisted = "+siteCount(hooktest::covered)+L" available unique sites (camera geometry conditional) + "+siteCount(hooktest::dormant)+L" product-disabled + "+siteCount(hooktest::cursorOnly)+L" Cursor-only + "+siteCount(hooktest::experimentalOnly)+L" explicit experimental sites; actual schedule excludes user selections; denied sites are never installed");
  schedule=std::move(planned);log(L"SCHEDULE "+std::to_wstring(schedule.size())+L" stages; baselines="+(baselines?L"1":L"0")+L"; early normal verdict enabled; excluded groups are not passed");
  for(unsigned i=2;i<hooktest::steps().size();++i){int blocked=selection.blockedBy(i);if(blocked>=0)log(L"USER_EXCLUDED "+std::wstring(hooktest::steps()[i].name)+L" blocked-by="+hooktest::steps()[blocked].name+L" (not tested/not passed)");}
- stopReason.clear();lastFault=0;lastTimerAt=lastFrameMoveAt=GetTickCount64();sequence.start(0,lastTimerAt);closeWanted=false;lastRunning=true;frameStallLogged=false;overlayDismissed=false;overlayPressed=0;next();
+ stopReason.clear();lastFault=0;lastTimerAt=lastFrameMoveAt=GetTickCount64();sequence.start(0,lastTimerAt);closeWanted=false;lastRunning=true;frameStallLogged=false;stallObserveAt=0;overlayDismissed=false;overlayPressed=0;next();
  if(!createVerdictOverlay())log(L"OVERLAY_UNAVAILABLE; desktop verdict controls remain available");
  if(!smoke){SetForegroundWindow(gameWindow);refreshVerdictOverlay();}
 }
@@ -234,15 +237,16 @@ bool verdictEnabled(int id){
  case 1:return (sequence.phase==Phase::Observing||sequence.phase==Phase::Question)&&lastRunning&&GetTickCount64()-lastFrameMoveAt<=1000;
  case 2:return verdictActive();
  case 3:return verdictActive()&&!schedule.empty()&&sequence.index<schedule.size()&&schedule[sequence.index]>=2&&(sequence.phase==Phase::Observing||sequence.phase==Phase::Question||sequence.phase==Phase::Blocked)&&!restorationLogged;
- case 4:return verdictActive()||verdictFinished();
+ case 4:return verdictActive();
+ case 5:return verdictActive()||verdictFinished();
  default:return false;
  }
 }
 RECT verdictButton(const RECT&r,int id){
- const int span=(r.right-r.left-20)/4;
+ const int span=(r.right-r.left-20)/5;
  return RECT{10+(id-1)*span,r.bottom-40,10+id*span-6,r.bottom-9};
 }
-int verdictHit(const RECT&r,int x,int y){POINT p{x,y};for(int id=1;id<=4;++id){RECT b=verdictButton(r,id);if(PtInRect(&b,p))return id;}return 0;}
+int verdictHit(const RECT&r,int x,int y){POINT p{x,y};for(int id=1;id<=5;++id){RECT b=verdictButton(r,id);if(PtInRect(&b,p))return id;}return 0;}
 void reportFreeze(){
  if(!verdictActive())return;
  log(L"USER_VERDICT frozen step="+std::wstring(step().name)+L" phase="+std::to_wstring(unsigned(sequence.phase))+L" frame="+std::to_wstring(latestFrame)+L" frame-idle-ms="+std::to_wstring(GetTickCount64()-lastFrameMoveAt)+L" (manual report; not OOS or cause proof)");
@@ -256,23 +260,23 @@ LRESULT CALLBACK verdictProc(HWND w,UINT m,WPARAM wp,LPARAM lp){
  case WM_LBUTTONUP:{
   RECT r{};GetClientRect(w,&r);int id=verdictHit(r,short(LOWORD(lp)),short(HIWORD(lp)));int pressed=overlayPressed;overlayPressed=0;
   if(id&&id==pressed&&verdictEnabled(id)){
-   if(id==1)normal();else if(id==2)reportFreeze();else if(id==3)skip();else if(verdictFinished()){overlayDismissed=true;ShowWindow(w,SW_HIDE);}else stop(L"用户从游戏浮层停止");
+   if(id==1)normal();else if(id==2)reportFreeze();else if(id==3)skip();else if(id==4)stop(L"用户从游戏浮层报告同步错误/断线",true);else if(verdictFinished()){overlayDismissed=true;ShowWindow(w,SW_HIDE);}else stop(L"用户从游戏浮层停止");
    refreshVerdictOverlay();
   }return 0;
  }
  case WM_PAINT:{
   PAINTSTRUCT p{};HDC dc=BeginPaint(w,&p);RECT r{};GetClientRect(w,&r);
   HBRUSH bg=CreateSolidBrush(RGB(239,247,250));FillRect(dc,&r,bg);DeleteObject(bg);
-  auto old=SelectObject(dc,font?font:GetStockObject(DEFAULT_GUI_FONT));SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(28,49,61));
+  auto old=SelectObject(dc,font?static_cast<HGDIOBJ>(font):GetStockObject(DEFAULT_GUI_FONT));SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(28,49,61));
   std::wstring heading=L"Hook 诊断";
   if(sequence.index<schedule.size())heading+=L"  "+std::to_wstring(sequence.index+1)+L"/"+std::to_wstring(schedule.size())+L"  "+step().name;
   RECT title{10,8,r.right-10,33};DrawTextW(dc,heading.c_str(),-1,&title,DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
   std::wstring info=status;
   if(sequence.phase==Phase::Stopping)info=L"已记录结果，正在等待还原。若游戏仍卡死，请退出游戏；不会安装下一组。";
-  else if(frameStallLogged&&verdictActive())info=L"游戏帧持续未前进（疑似卡死，非自动定论）。请确认“卡死”，或等待游戏恢复。";
+  else if(frameStallLogged&&lastRunning&&verdictActive())info=L"游戏帧持续未前进（疑似卡死，非自动定论）。请确认“卡死”，或等待游戏恢复。";
   RECT body{10,36,r.right-10,r.bottom-45};DrawTextW(dc,info.c_str(),-1,&body,DT_WORDBREAK|DT_END_ELLIPSIS|DT_NOPREFIX);
-  const wchar_t*labels[]={L"正常 / 下一组",L"卡死 / 停止",L"略过本组",verdictFinished()?L"关闭浮层":L"停止并还原"};
-  for(int id=1;id<=4;++id){RECT b=verdictButton(r,id);bool enabled=verdictEnabled(id);
+  const wchar_t*labels[]={L"正常 / 下一组",L"卡死 / 停止",L"略过本组",L"同步错误",verdictFinished()?L"关闭浮层":L"停止并还原"};
+  for(int id=1;id<=5;++id){RECT b=verdictButton(r,id);bool enabled=verdictEnabled(id);
    HBRUSH fill=CreateSolidBrush(enabled?(id==2?RGB(250,223,220):RGB(211,233,242)):RGB(225,230,232));FillRect(dc,&b,fill);DeleteObject(fill);
    SetTextColor(dc,enabled?RGB(28,49,61):RGB(130,141,145));DrawTextW(dc,labels[id-1],-1,&b,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
   }
@@ -306,7 +310,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){switch(m){
  case WM_CREATE:window=w;font=CreateFontW(-17,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");control(L"STATIC",L"游戏 PID：",0,14,14,80,26,0);pidEdit=control(L"EDIT",L"",WS_BORDER|ES_NUMBER,100,12,100,28,101);control(L"BUTTON",L"查找游戏",0,212,12,100,28,102);control(L"BUTTON",L"开始",0,324,12,84,28,103);
   stepChoice=control(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL,420,12,400,500,104);SendMessageW(stepChoice,CB_ADDSTRING,0,(LPARAM)L"全部未略过：按顺序逐组测试");for(unsigned i=2;i<hooktest::steps().size();++i)SendMessageW(stepChoice,CB_ADDSTRING,0,(LPARAM)hooktest::steps()[i].name);SendMessageW(stepChoice,CB_SETCURSEL,0,0);
   statusBox=control(L"STATIC",L"先关闭原工具箱并完整重启游戏，正常进入对局，再点开始。\r\n默认不略过功能组；安装成功后可随时点正常提前继续，也可手动略过本组。",0,14,54,806,76,0);
-  control(L"BUTTON",L"正常，下一组",0,14,138,170,32,105);control(L"BUTTON",L"同步错误，停止",0,196,138,180,32,106);control(L"BUTTON",L"略过本组",0,388,138,170,32,107);control(L"BUTTON",L"停止并还原",0,570,138,160,32,108);
+  control(L"BUTTON",L"正常，下一组",0,14,138,170,32,105);control(L"BUTTON",L"同步错误，停止",0,196,138,180,32,106);control(L"BUTTON",L"略过本组",0,388,138,170,32,107);control(L"BUTTON",L"停止并还原",0,570,138,160,32,108);control(L"BUTTON",L"卡死",0,740,138,80,32,114);
   followingBox=control(L"BUTTON",L"从选中组起，继续测后面的组（取消则只测所选组）",BS_AUTOCHECKBOX,14,180,806,28,111);SendMessageW(followingBox,BM_SETCHECK,BST_CHECKED,0);
   baselineBox=control(L"BUTTON",L"本轮也测两个基线（已确认正常可不选）",BS_AUTOCHECKBOX,14,210,806,28,113);
   control(L"STATIC",L"略过项目（点选，可多选）\r\n选中＝略过，下次开始生效",0,838,14,306,48,0);
@@ -316,7 +320,7 @@ LRESULT CALLBACK proc(HWND w,UINT m,WPARAM wp,LPARAM lp){switch(m){
   logBox=control(L"EDIT",L"",WS_BORDER|ES_MULTILINE|ES_READONLY|WS_VSCROLL|ES_AUTOVSCROLL,14,246,806,336,109);SendMessageW(logBox,EM_SETLIMITTEXT,150000,0);SetTimer(w,1,250,nullptr);if(!smoke)EnumWindows(chooseWindow,0);return 0;
  case WM_TIMER:tick();refreshVerdictOverlay();return 0;
  case assist::DataMessage:if(shared)InterlockedExchange(&shared->hostNotifyPending,0);return 0;
- case WM_COMMAND:switch(LOWORD(wp)){case 102:if(!subscription)EnumWindows(chooseWindow,0);break;case 103:start();break;case 105:normal();break;case 106:stop(L"用户报告同步错误/断线",true);break;case 107:skip();break;case 108:stop(L"用户停止");break;case 110:if(HIWORD(wp)==LBN_SELCHANGE)selectionChanged();break;case 111:case 113:saveSelection();break;case 104:if(HIWORD(wp)==CBN_SELCHANGE)saveSelection();break;case 112:SendMessageW(skipList,LB_SETSEL,FALSE,-1);selectionChanged();break;}return 0;
+ case WM_COMMAND:switch(LOWORD(wp)){case 102:if(!subscription)EnumWindows(chooseWindow,0);break;case 103:start();break;case 105:normal();break;case 106:stop(L"用户报告同步错误/断线",true);break;case 107:skip();break;case 108:stop(L"用户停止");break;case 114:reportFreeze();break;case 110:if(HIWORD(wp)==LBN_SELCHANGE)selectionChanged();break;case 111:case 113:saveSelection();break;case 104:if(HIWORD(wp)==CBN_SELCHANGE)saveSelection();break;case 112:SendMessageW(skipList,LB_SETSEL,FALSE,-1);selectionChanged();break;}return 0;
  case WM_CLOSE:if(subscription){closeWanted=true;stop(L"关闭测试器请求");}else DestroyWindow(w);return 0;
  case WM_DESTROY:KillTimer(w,1);if(verdictOverlay){DestroyWindow(verdictOverlay);verdictOverlay=nullptr;}if(!subscription)release();if(logFile!=INVALID_HANDLE_VALUE)CloseHandle(logFile);logFile=INVALID_HANDLE_VALUE;if(gameProcess)CloseHandle(gameProcess);gameProcess=nullptr;if(font)DeleteObject(font);PostQuitMessage(0);return 0;
  }return DefWindowProcW(w,m,wp,lp);}
@@ -339,7 +343,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR command,int showCommand)
  if(smoke){
   bool ok=createVerdictOverlay();
   if(verdictOverlay){auto ex=GetWindowLongPtrW(verdictOverlay,GWL_EXSTYLE);ok=ok&&(ex&WS_EX_NOACTIVATE)&&(ex&WS_EX_TOOLWINDOW)&&(ex&WS_EX_TOPMOST)&&!IsWindowVisible(verdictOverlay)&&SendMessageW(verdictOverlay,WM_MOUSEACTIVATE,0,0)==MA_NOACTIVATE;}
-  RECT vr{0,0,620,170};for(int id=1;id<=4;++id){RECT b=verdictButton(vr,id);ok=ok&&verdictHit(vr,(b.left+b.right)/2,(b.top+b.bottom)/2)==id&&!verdictEnabled(id);}
+  RECT vr{0,0,620,170};for(int id=1;id<=5;++id){RECT b=verdictButton(vr,id);ok=ok&&verdictHit(vr,(b.left+b.right)/2,(b.top+b.bottom)/2)==id&&!verdictEnabled(id);}
   ok=ok&&verdictHit(vr,20,20)==0;
   ok=ok&&bundleMatches()&&SendMessageW(stepChoice,CB_GETCOUNT,0,0)==LRESULT(hooktest::steps().size()-1)&&SendMessageW(skipList,LB_GETCOUNT,0,0)==LRESULT(hooktest::steps().size()-2);
   ok=ok&&SendMessageW(baselineBox,BM_GETCHECK,0,0)==BST_UNCHECKED&&SendMessageW(followingBox,BM_GETCHECK,0,0)==BST_CHECKED&&SendMessageW(skipList,LB_GETSEL,0,0)==0;
