@@ -2774,7 +2774,7 @@ static bool update(const worldframe::ViewportFrame*viewport=nullptr){
 }
 #include "sidebar_overlay.h"
 #include "unit_info_panel_host.h"
-static bool visiblePanelCameoDemand(DWORD now){return unitpanelhost::panel.needsCameoResources(now,commandMatch());}
+static bool visiblePanelCameoDemand(DWORD now){const auto match=commandMatch();return hostcameo::manager().inFlightFor(match)||unitpanelhost::panel.needsCameoResources(now,match);}
 static void retireHostCameos(){hostcameo::manager().retire();}
 static void logHostCameoHealth(DWORD now){
  static DWORD last=0;
@@ -2792,7 +2792,10 @@ static void logHostCameoHealth(DWORD now){
   L" lastPendingType="+std::to_wstring(d.lastPendingType)+L" lastPendingBind="+std::to_wstring(d.lastPendingBind)+
   L" lastDisplayRead="+std::to_wstring(d.lastDisplayRead)+L" activeTicket="+std::to_wstring(d.activeTicket)+L" activeAgeMs="+std::to_wstring(d.activeAge)+
   L" lastPendingStage="+std::to_wstring(uint32_t(d.lastAttempt.stage))+L" lastTypeID="+wide(d.lastAttempt.id.c_str())+
-  L" nativeCameo="+wide(d.lastAttempt.nativeName.c_str())+L" resolvedCameo="+wide(d.lastAttempt.resolvedName.c_str())+L" scope=host-cameo-cumulative");
+  L" nativeCameo="+wide(d.lastAttempt.nativeName.c_str())+L" resolvedCameo="+wide(d.lastAttempt.resolvedName.c_str())+
+  L" lastFailureType="+std::to_wstring(d.lastFailureType)+L" lastFailureStage="+std::to_wstring(uint32_t(d.lastFailureAttempt.stage))+
+  L" lastFailureID="+wide(d.lastFailureAttempt.id.c_str())+L" lastFailureNative="+wide(d.lastFailureAttempt.nativeName.c_str())+L" lastFailureResolved="+wide(d.lastFailureAttempt.resolvedName.c_str())+
+  L" lastTimeoutType="+std::to_wstring(d.lastTimeoutType)+L" scope=host-cameo-cumulative");
 }
 static void hideSidebarOverlay(){sidebaroverlay::invalidate();}
 // Presentation uses only the completed tactical selection model. Command
