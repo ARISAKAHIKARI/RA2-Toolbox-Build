@@ -12,6 +12,8 @@
 using namespace std::chrono_literals;
 static unsigned attempted=0,unknownCalls=0,unwindCalls=0;
 static std::wstring recovered;
+static uint32_t probeCalls=0;
+static pipelineperf::ResourceSample probe()noexcept{++probeCalls;return {uint64_t(probeCalls)*10000u,probeCalls,7,true,true};}
 static void unavailable(const std::wstring&){++attempted;throw std::bad_alloc();}
 static void throwing(const std::wstring&){++unwindCalls;throw std::runtime_error("logger");}
 static void nonstandard(const std::wstring&){++unknownCalls;throw 17;}
@@ -25,8 +27,13 @@ int main(){
  assert(original&&unwindCalls==1);
  {pipelineperf::Scope scope(unknown,0,nonstandard);scope.finish();scope.finish();}assert(unknownCalls==1);
  for(int i=0;i<10000;++i)normal.report(unavailable);assert(attempted==1);
- normal.add(0,7.0);std::this_thread::sleep_for(5100ms);normal.report(collect);
- assert(recovered.find(L"draw[n=2,")!=std::wstring::npos&&recovered.find(L"log_failures=1")!=std::wstring::npos);
+ normal.add(0,7.0);
+ pipelineperf::setResourceProbe(probe);
+ for(int i=0;i<256;++i){pipelineperf::Scope scope(normal,0);scope.finish();scope.finish();}
+ pipelineperf::setResourceProbe(nullptr);assert(probeCalls==4);
+ std::this_thread::sleep_for(5100ms);normal.report(collect);
+ assert(recovered.find(L"draw[n=258,")!=std::wstring::npos&&recovered.find(L"log_failures=1")!=std::wstring::npos);
+ assert(recovered.find(L"draw_resources[tid=7,cpu_samples=2,cpu_ms=2.00,fault_samples=2,process_fault_delta=2]")!=std::wstring::npos);
  normal.report(collect);assert(attempted==1);
  std::cout<<"PASS production timing failure boundary: allocation/logger/nonstandard failures, original unwind preserved, idempotent finish, bounded retry and retained aggregates\n";
 }

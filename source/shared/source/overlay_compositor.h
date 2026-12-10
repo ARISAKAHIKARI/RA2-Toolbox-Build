@@ -66,15 +66,17 @@ class Host {
   pipelineperf::Window timings(L"compositor",{L"compose",L"dib-copy",L"ulw",L"gpu-present"});
   // A native window region enforces the same scissor boundary as the world
   // pass. Uncovered sidebar pixels never belong to this composition HWND.
-  std::vector<overlaycomposition::Rect> windowRegion;
+  std::vector<overlaycomposition::Rect> windowRegion,regionScratch;
+  std::vector<Surface> layers;
+  uint64_t layerRevision=0;bool layersValid=false,layerHeartbeatFresh=false;
   auto clipWindow=[&](const Context&view,const std::vector<Surface>&surfaces){
-   std::vector<overlaycomposition::Rect> rects;for(const auto&s:surfaces){auto r=overlaycomposition::bounds(s,view);if(r.w>0&&r.h>0)rects.push_back(r);}
+   auto&rects=regionScratch;rects.clear();for(const auto&s:surfaces){auto r=overlaycomposition::bounds(s,view);if(r.w>0&&r.h>0)rects.push_back(r);}
    std::sort(rects.begin(),rects.end(),[](const auto&a,const auto&b){return std::tie(a.x,a.y,a.w,a.h)<std::tie(b.x,b.y,b.w,b.h);});
    rects.erase(std::unique(rects.begin(),rects.end()),rects.end());if(rects==windowRegion)return true;
    HRGN region=CreateRectRgn(0,0,0,0);if(!region)return false;
    for(const auto&r:rects){HRGN part=CreateRectRgn(r.x,r.y,r.x+r.w,r.y+r.h);if(!part){DeleteObject(region);return false;}
     const int combined=CombineRgn(region,region,part,RGN_OR);DeleteObject(part);if(combined==ERROR){DeleteObject(region);return false;}}
-   if(!SetWindowRgn(window,region,FALSE)){DeleteObject(region);return false;}windowRegion=std::move(rects);return true;
+   if(!SetWindowRgn(window,region,FALSE)){DeleteObject(region);return false;}windowRegion.swap(rects);return true;
   };
   overlaypresentrate::Cadence uploadCadence;
   std::chrono::steady_clock::time_point lastUploadComplete{},wakeAt{};bool wakeScheduled=false,cpuPrepared=false;uint64_t cpuVersion=0,cpuToken=0;
@@ -105,7 +107,7 @@ class Host {
     }
    timings.report(diagnosticsSink_.load(std::memory_order_relaxed));
    MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(message.message==WM_DISPLAYCHANGE){displayRate.invalidate();cpu.lost();submission.failed();}TranslateMessage(&message);DispatchMessageW(&message);}
-   Context current;std::vector<Surface> layers;uint64_t version;bool active,highest,retire=false;int hz;
+   Context current;uint64_t version;bool active,highest,retire=false;int hz;
    {
     std::unique_lock<std::mutex>lock(mutex);if(stop)break;
     const auto wait=overlaypublication::pollDelay(std::chrono::steady_clock::now(),wakeAt,wakeScheduled);
@@ -122,8 +124,15 @@ class Host {
      if(!snapshot&&now-i->second.lastSeen>750){i=nodes.erase(i);++revision;}else ++i;
     }
     current=context;version=revision;submission.observe(version);active=enabled;highest=top;hz=rate;
-    stage=L"layers";for(const auto&n:nodes)if((n.first==World||n.first==RenderUpgrade||now-heartbeat<500)&&
-       overlaycomposition::valid(n.second.surface,current)){layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);}
+    // Heartbeats and focus/TTL checks can wake us without new pixels.
+    // Reuse the exact layer list (including allocated cutout sets) unless
+    // the publication revision or heartbeat eligibility actually changed.
+    stage=L"layers";const bool fresh=now-heartbeat<500;
+    if(!enabled||retire||!layersValid||layerRevision!=version||layerHeartbeatFresh!=fresh){
+     layers.clear();layersValid=enabled;layerRevision=version;layerHeartbeatFresh=fresh;
+     if(enabled)for(const auto&n:nodes)if((n.first==World||n.first==RenderUpgrade||fresh)&&
+        overlaycomposition::valid(n.second.surface,current)){layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);}
+    }
    }
    // Explicit session retirement is distinct from brief focus loss. Process
    // it even if a replacement session was configured before this wake.
@@ -164,7 +173,9 @@ class Host {
      std::unique_lock<std::mutex>lock(mutex);if(stop||!enabled||context.token!=current.token||context.cameraX!=current.cameraX||context.cameraY!=current.cameraY||rate!=requestedHz)continue;
      // A worker may finish while the output cadence is waiting. Present the
      // newest complete layer set, without holding an older frame one interval.
-     if(version!=revision){layers.clear();for(const auto&n:nodes)if(overlaycomposition::valid(n.second.surface,current)){layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);}version=revision;
+     if(version!=revision){layers.clear();const bool fresh=GetTickCount64()-heartbeat<500;
+      for(const auto&n:nodes)if((n.first==World||n.first==RenderUpgrade||fresh)&&overlaycomposition::valid(n.second.surface,current)){layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);}
+      version=revision;layerRevision=version;layerHeartbeatFresh=fresh;layersValid=true;
       if(std::none_of(layers.begin(),layers.end(),[](const Surface&s){return bool(s.gpu);}))continue;
      }
     }
@@ -184,7 +195,7 @@ class Host {
    stage=L"cpu-clipping";if(!clipWindow(current,layers)){submission.failed();continue;}
    {
     bool composed=cpuPrepared&&cpuVersion==version&&cpuToken==current.token;
-    if(!composed){pipelineperf::Scope timing(timings,0);stage=L"cpu-compose";composed=cpu.compose(current,std::move(layers),dib);cpuPrepared=composed;if(composed){cpuVersion=version;cpuToken=current.token;}}
+    if(!composed){pipelineperf::Scope timing(timings,0);stage=L"cpu-compose";composed=cpu.compose(current,layers,dib);cpuPrepared=composed;if(composed){cpuVersion=version;cpuToken=current.token;}}
     if(!composed){updated=false;submission.failed();}
     else{
      {std::lock_guard<std::mutex>lock(mutex);if(!enabled||context.token!=current.token||context.cameraX!=current.cameraX||context.cameraY!=current.cameraY){cpu.lost();continue;}}

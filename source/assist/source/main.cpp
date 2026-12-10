@@ -799,6 +799,10 @@ static void logSamplingHealth(DWORD now){
   static const auto performanceInfo=reinterpret_cast<PerformanceInfo>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"K32GetPerformanceInfo"));
   PROCESS_MEMORY_COUNTERS_EX host{};host.cb=sizeof(host);
   const bool hostOK=memoryInfo&&memoryInfo(GetCurrentProcess(),reinterpret_cast<PPROCESS_MEMORY_COUNTERS>(&host),sizeof(host));
+  static DWORD priorFaults=0,priorFaultAt=0;static bool priorFaultValid=false;
+  const DWORD faultWindow=hostOK&&priorFaultValid?DWORD(now-priorFaultAt):0;
+  const DWORD faultDelta=faultWindow?DWORD(host.PageFaultCount-priorFaults):0;
+  if(hostOK){priorFaults=host.PageFaultCount;priorFaultAt=now;priorFaultValid=true;}else priorFaultValid=false;
   PERFORMANCE_INFORMATION system{};system.cb=sizeof(system);
   const bool systemOK=performanceInfo&&performanceInfo(&system,sizeof(system));
   const uint64_t commitFree=systemOK&&system.CommitLimit>system.CommitTotal?uint64_t(system.CommitLimit-system.CommitTotal)*system.PageSize:0;
@@ -820,7 +824,7 @@ static void logSamplingHealth(DWORD now){
    L" commitLimitMiB="+mb(uint64_t(system.CommitLimit)*system.PageSize)+
    L" hostMemoryValid="+std::to_wstring(hostOK)+L" hostPrivateMiB="+mb(host.PrivateUsage)+
    L" hostWorkingSetMiB="+mb(host.WorkingSetSize)+L" hostPeakWorkingSetMiB="+mb(host.PeakWorkingSetSize)+
-   L" hostPageFaults="+std::to_wstring(host.PageFaultCount)+
+   L" hostPageFaults="+std::to_wstring(host.PageFaultCount)+L" hostFaultWindowMs="+std::to_wstring(faultWindow)+L" hostFaultDelta="+std::to_wstring(faultDelta)+
    L" handleCountValid="+std::to_wstring(handlesOK)+L" handles="+std::to_wstring(handles)+
    L" gdi="+std::to_wstring(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS))+
    L" user="+std::to_wstring(GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS))+
@@ -2082,6 +2086,16 @@ static void mergeExternal(){
 }
 #include "../../external_reader/source/attack_trace.h"
 #include "../../shared/source/pipeline_timing.h"
+static pipelineperf::ResourceSample hostResourceProbe()noexcept{
+ pipelineperf::ResourceSample sample;sample.thread=GetCurrentThreadId();
+ DWORD faults=0;sample.faultValid=discoveryFaultCount(faults);sample.faults=faults;
+ FILETIME created{},exited{},kernel{},user{};
+ if(GetThreadTimes(GetCurrentThread(),&created,&exited,&kernel,&user)){
+  auto ticks=[](const FILETIME&t){return (uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+  sample.cpuValid=true;sample.cpu100ns=ticks(kernel)+ticks(user);
+ }
+ return sample;
+}
 static external::attacktrace::Recorder attackRecorder;
 namespace childdisplay {static void configure(external::presentation::Options&options);}
 static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nullptr){
@@ -3627,6 +3641,7 @@ static void tick(){
 #if defined(RA2_UNIFIED) && defined(RA2_CONSOLE_WEBVIEW2)
  if(consoleClosePrepared)return;
 #endif
+ pipelineperf::setResourceProbe(diagEnabled?hostResourceProbe:nullptr);
  enum Stage {Total,Entry,Settings,Target,ReadOnly,Sampling,RuntimeSync,Commands,RuntimeCadence,AfterCommands,Display,Panels};
  static pipelineperf::Window timings(L"host-control",{L"total",L"entry",L"settings",L"target",L"read-only",L"world-sample",
   L"runtime-sync",L"command-services",L"runtime-cadence",L"after-commands",L"display-gates",L"panels"});
