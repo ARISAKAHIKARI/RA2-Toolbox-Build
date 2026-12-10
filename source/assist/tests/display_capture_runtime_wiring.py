@@ -95,6 +95,10 @@ assert "candidateWorldLookupEnabled&&!commandRosterReady()?true:worldContains(p)
 assert "if((passenger&&passenger!=r.object)||(passenger&&incomingVehicle(passenger)))continue;" in autoload
 cooperative=(root/"cooperative_bridge.h").read_text(encoding="utf-8")
 assert "CandidateWorldLookupScope candidateLookup(candidateOnly);" in cooperative
+dodge=(root/"dodge_bridge.h").read_text(encoding="utf-8")
+assert "CandidateWorldLookupScope candidateLookup(candidateOnly);" in dodge
+assert "const uint32_t p=worldByID(j.id);" in dodge
+assert "worldContains(owner)" in dodge
 assert "if(!runtimeDirectActions||commandRosterReady())pointerTick();" in bridge
 assert "selectionCommand(house,now,!runtimeDirectActions||commandRosterReady())" in bridge
 selection=(root/"type_select_bridge.h").read_text(encoding="utf-8")
