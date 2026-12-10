@@ -1090,24 +1090,25 @@ static void testIdentitySampleFailure(){
 static void testMissionReceiptIncomplete(){
  reset();uint32_t t=makeType(),p=object(t,2,20);set<int>(p+0xAC,0);set<int>(p+0xB4,-1);
  vectorAt(0xA8EC78,0x800000,{p});seal();
- auto observed=observeMissionReceipt(20);
+ gateway::MissionTicket probe{};probe.receipt.unit=20;probe.object=p;probe.manualVersion=manualVersions.get(20);
+ auto observed=observeMissionReceipt(probe);
  check(observed.valid&&observed.mission==0&&observed.queued==-1,"complete mission 0 observation rejected");
  // Native receipt must not treat an unreadable mission as a zero-value mission.
  for(uint32_t off:{0x10u,0xACu,0xB4u,0x11Cu}){
   missingPage=(p+off)&~4095u;denyLivePage=true;
-  check(!observeMissionReceipt(20).valid,"missing UID/mission/queue/carrier yielded a valid native receipt");
+  check(!observeMissionReceipt(probe).valid,"missing UID/mission/queue/carrier yielded a valid native receipt");
   denyLivePage=false;missingPage=0;
  }
  gateway::MissionObserver<4> observer;
  gateway::MissionState before{true,2,-1,0};
- const uint32_t ticket=observer.record(match,20,0,0,snap.frame,clockNow,before,taskarbiter::Owner::Dodge);
+ const uint32_t ticket=observer.record(match,20,0,0,snap.frame,clockNow,before,taskarbiter::Owner::Dodge,p,manualVersions.get(20));
  check(ticket&&observer.pending(),"cannot start receipt observer");
  missingPage=p&~4095u;denyLivePage=true;
  unsigned received=0;
- check(observer.pollWithReceipts(match,snap.frame+1,clockNow+16,[](uint32_t id){return observeMissionReceipt(id);},
+ check(observer.pollWithIdentityReceipts(match,snap.frame+1,clockNow+16,[](const gateway::MissionTicket&t){return observeMissionReceipt(t);},
     [&](const gateway::Receipt&){++received;})==0&&observer.pending()&&!received,"missing page acknowledged native order");
  denyLivePage=false;missingPage=0;
- check(observer.pollWithReceipts(match,snap.frame+2,clockNow+32,[](uint32_t id){return observeMissionReceipt(id);},
+ check(observer.pollWithIdentityReceipts(match,snap.frame+2,clockNow+32,[](const gateway::MissionTicket&t){return observeMissionReceipt(t);},
     [&](const gateway::Receipt&){++received;})==1&&!observer.pending()&&received==1,"complete native mission did not resolve receipt");
  std::puts("PASS native mission receipts: missing UID/mission/queue/carrier never acknowledges default-zero mission");
 }
