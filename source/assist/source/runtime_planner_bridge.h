@@ -30,22 +30,30 @@ static void runtimePendingAttackTick(uint32_t house,int frame,DWORD now){
  if(lastMatch==match&&(lastFrame==frame||DWORD(now-lastAt)<16))return;
  lastMatch=match;lastFrame=frame;lastAt=now;
  unsigned attempted=0;size_t pending=0;
+ // One reusable UID set tracks unresolved predecessors, avoiding a
+ // quadratic prefix scan when a large batch waits on the exact lane.
+ static std::unordered_set<uint32_t> unresolved;
+ unresolved.clear();
+ const auto defer=[&](const planner::Order&o){
+  unresolved.insert(o.unit);runtimePlanOrders[pending++]=o;
+ };
  for(const auto&o:runtimePlanOrders){
-  if(attempted>=4||!individualAttackCandidate(o)||!planningRoom(0)||!outgoingRoom()){
-   runtimePlanOrders[pending++]=o;continue;
+  if(attempted>=4||!individualAttackCandidate(o)||!planningRoom(0)||!outgoingRoom()||unresolved.count(o.unit)){
+   defer(o);continue;
   }
-  // Maintain per-actor order: do not overtake an earlier unresolved proposal.
-  bool earlier=false;
-  for(size_t i=0;i<pending;++i)if(runtimePlanOrders[i].unit==o.unit){earlier=true;break;}
-  if(earlier){runtimePlanOrders[pending++]=o;continue;}
+  const int index=o.purpose==planner::MagnetronOrder?orderIndex(o.unitPointer):-1;
+  const auto family=o.purpose==planner::CombatOrder?compute::Advanced:
+    o.purpose==planner::DefenseOrder?compute::Defense:
+    (index>=0&&nativeOrders[index].global?compute::MagnetronGlobal:compute::Magnetron);
+  if(!compute::inside(sh->computeApplied,family)){runtimePlanner.rejected(o,frame);continue;}
   ++attempted;
   const int identity=proveIndividualAttack(o);
-  if(!identity){runtimePlanOrders[pending++]=o;continue;}
+  if(!identity){defer(o);continue;}
   const int result=identity<0?identity:admitPlannerOrder(o,house,planningWorld.match,planningWorld.tick,true);
   runtimePlannerTraceOrder(house,o,result);
   if(result>0)runtimePlanner.accepted(o,frame);
   else if(result<0)runtimePlanner.rejected(o,frame);
-  else runtimePlanOrders[pending++]=o;
+  else defer(o);
  }
  runtimePlanOrders.resize(pending);
 }
