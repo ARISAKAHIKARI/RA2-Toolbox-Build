@@ -40,6 +40,17 @@ int main(){
  config.retail.area=12;c.record(newer,103,true,config);assert(c.delay>=3&&c.delay<=5);
  newer.source=uint8_t(6);config.advancedFrames=9;c.record(newer,104,true,config);assert(c.delay>=9&&c.delay<=11);
  newer.source=uint8_t(0);assert(!c.due(newer,200,Ownership::Idle));
+ ActiveScanCadence active;newer.source=2;
+ assert(active.due(newer,100,1000,100,20,1,-1));
+ active.record(newer,100,1000,100,20,1,-1,true);
+ assert(!active.due(newer,100,1200,100,21,1,-1));
+ assert(!active.due(newer,101,1050,100,20,1,-1));
+ assert(active.due(newer,102,1100,100,20,1,-1));
+ assert(active.due(newer,101,1001,100,0,5,-1));
+ assert(active.due(newer,101,1001,16,20,1,-1));
+ active.record(newer,101,1001,100,20,1,-1,false);
+ assert(!active.due(newer,101,1002,100,20,1,-1));
+ assert(active.due(newer,102,1002,100,20,1,-1));
  bool seen[3]{};for(unsigned i=1;i<100;++i)seen[scanJitter(i,1,1)]=true;
  assert(seen[0]&&seen[1]&&seen[2]);
 }
