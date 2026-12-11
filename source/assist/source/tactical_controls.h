@@ -66,7 +66,7 @@ number(818,L"额外索敌距离 / 格",advancedRangeCells,L"0–30 · 默认 2")
 label(L"目标优先级",20,260);choices(combo(802),{L"单位价值优先",L"弹头伤害比例优先"},advancedTargetPriority);next();
 note(L"索敌范围为单位射程加额外距离；忽略伤害比例不超过 2% 的目标。",44);
 activeFoldGroup=0;
-toggle(821,L"移动中自动索敌增强（单机试用）",movingAcquisition);next();
+toggle(821,L"移动中自动索敌增强",movingAcquisition);next();
 note(L"普通战车移动时在武器射程内选择目标，沿用原目的地。",44);
 EnableWindow(toggle(822,L"扩展移动索敌单位（IFV 等）",expandMovingAcquisitionUnits,40,585),movingAcquisition);next();
 note(L"仅在移动索敌增强开启时生效；保留原版武器开火限制。",44);
