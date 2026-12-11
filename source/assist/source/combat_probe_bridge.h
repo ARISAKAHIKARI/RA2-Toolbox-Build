@@ -303,7 +303,7 @@ static targetselection::retail::Offer retailCellOffer(int x,int y,uint32_t house
 }
 static int retailScanBound(uint32_t p,const planner::Actor&a,int source,int padding,bool&known){
  known=false;int64_t range=0;
- if(source==RetailProbeGuard||source==RetailProbeAreaGuard){
+ if(source==RetailProbeAttack||source==RetailProbeGuard||source==RetailProbeAreaGuard){
   const uint32_t type=typeOf(p,kind(p));int32_t guard=0;
   if(!type||!read(type+0x5B8,&guard,4))return 0;
   range=guard>0?guard:int64_t(a.range)+256;
@@ -382,11 +382,11 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    hasWeapon|=planner::validWeaponRange(weapon)||planner::unlimitedSpawnRange(weapon);
   }
   targetselection::retail::ScanSpec spec{};
-  spec.flat=source==RetailProbeAttack||source==RetailProbeAreaGuard;
-  spec.air=!spec.flat&&hasAA;spec.airOnly=spec.air&&!hasGround;
+  spec.flat=false;
+  spec.air=hasAA;spec.airOnly=spec.air&&!hasGround;
   spec.disableEarlyStop=false;
   spec.x=a.x/256;spec.y=a.y/256;spec.bound=bound;
-  spec.flatCount=source==RetailProbeAreaGuard?(a.target?1u:0u):unsigned(enemies);
+  spec.flatCount=0;
   spec.airCount=spec.air?unsigned(airCount):0u;
   if(!hasWeapon){spec.flatCount=0;spec.airCount=0;spec.bound=0;}
   auto air=[&](unsigned i)->targetselection::retail::Offer{
