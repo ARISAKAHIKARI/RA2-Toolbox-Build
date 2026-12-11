@@ -77,7 +77,7 @@ inline Evaluation evaluate(const Gates& gates,const Coefficients& c,const ScoreF
  // x87 exceptional/overflow behavior is explicitly outside this first model.
  double score=f.targetWeapon?c.targetEffectiveness*f.targetVerses:0.0;
  if(f.targetWeapon&&f.targetAttackingSource)score=-score;
- else if(f.targetWeapon&&f.removeUnattackedTargetBPenalty)score=0.0;
+ else if(f.targetWeapon&&f.removeUnattackedTargetBPenalty&&score<0.0)score=0.0;
  score+=c.specialThreat*f.targetSpecialThreat;
  if(f.currentEnemyHouse)score+=f.enemyHouseBonus;
  if(f.sourceWeapon)score+=c.myEffectiveness*f.sourceVerses;
