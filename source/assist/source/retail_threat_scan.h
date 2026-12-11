@@ -1,4 +1,5 @@
 #pragma once
+#include "target_selection_policy.h"
 #include "retail_threat_model.h"
 namespace assist::targetselection::retail {
 // Capture adapter supplies native-order air/flat rosters and the single
