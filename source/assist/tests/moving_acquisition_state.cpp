@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstdio>
 using namespace movingacquisition;
+static_assert(TypeBlocked==0xA0&&Held==0xAF,"reserved nonoverlapping receipt trace range");
 int main(){
  State s;Observation a{};a.pointer=0x10000;a.id=1;a.type=0x20000;a.revision=2;a.destination=0x30000;a.cell=32031;
  const uint32_t flags=0x20000000u;

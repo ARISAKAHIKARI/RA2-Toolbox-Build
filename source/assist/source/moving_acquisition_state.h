@@ -13,7 +13,7 @@ struct Observation {
  bool same(const Observation&o)const{return sameRoute(o)&&target==o.target&&targetID==o.targetID&&passive==o.passive&&queued==o.queued;}
 };
 enum class Transition:uint8_t {None,RouteEstablished,TargetSeen,TargetLost,Timeout};
-enum TraceStage:uint8_t {TypeBlocked=0x90,ActorBlocked,RouteBlocked,OwnedBlocked,RouteEstablished,Awaiting,ScanEmpty,ScanUnknown,Winner,QueueRejected,Queued,TargetSeen,TargetLost,Timeout,WeaponBlocked,Held};
+enum TraceStage:uint8_t {TypeBlocked=0xA0,ActorBlocked,RouteBlocked,OwnedBlocked,RouteEstablished,Awaiting,ScanEmpty,ScanUnknown,Winner,QueueRejected,Queued,TargetSeen,TargetLost,Timeout,WeaponBlocked,Held};
 struct State {
  Observation observed{};uint32_t options=0,ownedTarget=0,ownedID=0,submittedTarget=0,submittedID=0;
  int frame=-1,nextScan=0,submittedFrame=-1,timeoutFrames=120,retryFrames=30;
