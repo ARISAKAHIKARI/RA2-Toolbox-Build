@@ -5,7 +5,14 @@ on:
     branches:
       - work/d327ccc-native-threat-policy
       - work/a07c052-native-b-penalty-control
+      - work/7af03f1-stance-defaults
     paths:
+      - 'source/shared/source/unit_mode_wire.h'
+      - 'source/assist/source/bridge.cpp'
+      - 'source/assist/source/moving_acquisition_bridge.h'
+      - 'source/assist/source/moving_acquisition_state.h'
+      - 'source/assist/tests/moving_acquisition_state.cpp'
+      - 'source/assist/tests/combat_stance_policy.cpp'
       - 'source/assist/source/target_selection_policy.h'
       - 'source/assist/tests/target_selection_policy.cpp'
       - 'source/assist/source/retail_threat_model.h'
@@ -60,6 +67,10 @@ jobs:
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/target_selection_policy.cpp -o /tmp/target_selection_policy
           /tmp/target_selection_policy
+          for fixture in combat_stance_policy moving_acquisition_state; do
+            g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
+            "/tmp/$fixture"
+          done
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/retail_threat_model.cpp -o /tmp/retail_threat_model
           /tmp/retail_threat_model
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/retail_threat_scan.cpp -o /tmp/retail_threat_scan
