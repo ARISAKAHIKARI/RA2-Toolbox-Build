@@ -83,6 +83,8 @@ static int orderIndex(uint32_t p){for(unsigned n=0;n<sources.size();++n)if(sourc
 static bool burstOwns(uint32_t){return false;}
 static bool dodgeOwns(uint32_t){return false;}
 static bool live(uint32_t p){return worldObjects.contains(p);}
+static bool own(uint32_t p,uint32_t h){return h==lastHouse&&live(p)&&sourcePointers.count(p);}
+static bool nativeEnemy(uint32_t p,uint32_t h){return h==lastHouse&&live(p)&&!sourcePointers.count(p);}
 static uint32_t readMapCell(int x,int y){auto i=mapCells.find(y*512+x);if(i==mapCells.end())return 0;++mapHits;return i->second;}
 static int zoneAnswer=1;static bool nativeDependencyReady(uint32_t address){return address==0x56D230;}
 template<class T,class... Args>static T call(uint32_t address,Args...){if(address==0x56D230)return T(zoneAnswer);assert(false);return {};}
@@ -208,6 +210,23 @@ int main(){
   std::memcpy(weaponCache,cacheBefore,sizeof weaponCache);collectCombatProbes(*batched);if(variant!=15)equal(*legacy,*batched);
  }
  std::puts("PASS 17 raw selector branches, stale metadata cache and recapture on every publication");
+ build(*input,1,4,0);nativeOrders[0].global=false;sh->advancedPriority=0;
+ // The synthetic actors have zero cost. Zero is a valid custom rank, not
+ // the native score's sentinel for a rejected target.
+ collectCombatProbes(*input,true);
+ check(input->combatCount==1&&(input->combat[0].flags&planner::RetailCandidate),"zero-cost accepted candidate was discarded by custom rank");
+ nativeOrders[0].global=true;
+ std::puts("PASS Runtime advanced custom comparator retains a legal zero-value target");
+ build(*input,1,2,0);
+ const int cx=get<int>(targets[1]+0x9C)/256,cy=get<int>(targets[1]+0xA0)/256;
+ const auto cell=mapCells[cy*512+cx];
+ put<uint32_t>(cell+0x140,0x100);put<uint32_t>(cell+0xE8,0);
+ auto offered=retailCellOffer(cx,cy,lastHouse);
+ check(offered.known&&offered.id==get<uint32_t>(targets[1]+0x10),"empty upper list hid ground occupant on bridge cell");
+ put<uint32_t>(cell+0xE8,targets[0]);offered=retailCellOffer(cx,cy,lastHouse);
+ check(offered.known&&offered.id==get<uint32_t>(targets[0]+0x10),"nonempty upper list did not retain native precedence");
+ put<uint32_t>(cell+0xE8,1);check(!retailCellOffer(cx,cy,lastHouse).known,"invalid upper list became an empty cell");
+ std::puts("PASS native cell offer: upper-list precedence and empty-upper ground fallback");
  build(*input,128,256,0);*legacy=*input;*batched=*input;std::memcpy(cacheBefore,weaponCache,sizeof weaponCache);
  zeroCounts();legacyCollectCombatProbes(*legacy);auto before=counts();std::memcpy(weaponCache,cacheBefore,sizeof weaponCache);
  zeroCounts();collectCombatProbes(*batched);auto after=counts();equal(*legacy,*batched);

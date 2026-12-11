@@ -18,12 +18,15 @@ on:
       - 'source/assist/tests/combat_scan_cadence.cpp'
       - 'source/assist/source/native_orders_bridge.h'
       - 'source/assist/source/combat_probe_bridge.h'
+      - 'source/assist/source/external_orders_bridge.h'
       - 'source/assist/source/planner_types.h'
       - 'source/assist/source/protocol.h'
       - 'source/assist/source/advanced_decision.h'
       - 'source/assist/source/external_planner.h'
       - 'source/assist/tests/combat_scan_cadence.cpp'
       - 'source/assist/tests/combat_probe_sampling.py'
+      - 'source/assist/tests/combat_live_admission.py'
+      - 'source/assist/tests/retail_planner_selection.cpp'
       - 'source/assist/tests/tactical_frame_sampling.cpp'
       - 'source/assist/tests/tactical_frame_sampling.py'
       - 'source/assist/tests/tactical_frame_sampling.cpp'
@@ -47,5 +50,8 @@ jobs:
           /tmp/retail_threat_scan
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/combat_scan_cadence.cpp -o /tmp/combat_scan_cadence
           /tmp/combat_scan_cadence
+          g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/retail_planner_selection.cpp -o /tmp/retail_planner_selection
+          /tmp/retail_planner_selection
           python source/assist/tests/tactical_frame_sampling.py --out /tmp/tactical-threat
           python source/assist/tests/combat_probe_sampling.py
+          python source/assist/tests/combat_live_admission.py

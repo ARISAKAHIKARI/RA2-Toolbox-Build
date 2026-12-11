@@ -410,7 +410,18 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  }
  // Recheck every replacement Attack/Move/Idle, not just the explicit release.
  if(mag&&(pureMagnetronDrop(unit)||!rawMagnetronMayRelease(unit)))return false;
- if(combat&&!mag&&heldPureDrop(unit))return false;
+ if(combat&&!mag){
+  if(heldPureDrop(unit))return false;
+  // A new native burst or continuous shot may have begun after the scan.
+  // This is automatic command admission only: explicit user orders do not
+  // pass through this gate.
+  planner::Actor current{};const int k=kind(unit);const uint32_t t=typeOf(unit,k);
+  if(k<0||!t)return false;
+  rawCombatInfo(unit,t,k,current,true);
+  uint32_t currentTarget=0;if(!read(unit+0x2B4,&currentTarget,4))return false;
+  if(currentTarget&&((current.flags&(planner::BurstFiring|planner::SustainedFire))||
+      (globalIndex>=0&&nativeOrders[globalIndex].global&&get<int>(unit+0xB4)==1&&get<int>(unit+0xAC)!=1)))return false;
+ }
  if(defense){if(!(sh->flags&AntiTheft)||!antiTheftBuilding(unit)||o.mission!=1||!o.target||o.destination||o.destinationTag||!antiTheftThreat(worldByID(o.target),house)||antiTheftCurrentTargetUsable(unit,house))return false;}
  if(combat){if(mag?!rawMagnetron(unit):!featureObjectAllowed(featuretypes::AdvancedAttack,unit))return false;int index=orderIndex(unit);if(index<0||!((nativeOrders[index].global?modeFlags():sh->flags)&(mag?MagnetronInput:AdvancedInput))||snap.nativeHookStatus!=1||nativeOrders[index].token!=o.token||nativeOrders[index].mode!=(mag?planner::MagnetronMove:planner::OrdinaryMove))return false;}
  else if(o.purpose==0||o.purpose==2||o.purpose==planner::OreYield){
@@ -438,26 +449,29 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(o.mission==11&&(!mag||globalIndex<0||!nativeOrders[globalIndex].global||nativeOrders[globalIndex].stance!=unitmodes::AreaGuardStance))return false;
  if(o.mission==1&&!o.target)return false;
  if(o.target){uint32_t target=worldByID(o.target);if((!combat&&!defense)||o.mission!=1||!target||!nativeEnemy(target,house)||get<int>(target+0x6C)<=0||!get<bool>(target+0x74)||get<bool>(target+0x81)||!get<bool>(target+0x90)||get<uint32_t>(target+0x11C))return false;
-  const bool cloaked=get<int>(target+0x220)!=0;if(cloaked&&(!combat||mag||!anyASWEnabled()))return false;
-  planner::Actor source{},victim{};int sk=kind(unit),tk=kind(target);uint32_t st=typeOf(unit,sk),tt=typeOf(target,tk);if(!st||!tt)return false;
-  victim.kind=tk;rawCombatInfo(unit,st,sk,source,true);rawCombatInfo(target,tt,tk,victim,false);if(cloaked)victim.flags|=planner::Cloaked;
-  int64_t dx=int64_t(get<int>(unit+0x9C))-get<int>(target+0x9C),dy=int64_t(get<int>(unit+0xA0))-get<int>(target+0xA0);
-  if(dx< -1048576||dx>1048576||dy< -1048576||dy>1048576)return false;
+  const bool cloaked=get<int>(target+0x220)!=0;if(cloaked&&(!combat||mag))return false;
   if(combat&&!mag){
-   auto probe=probeCombatPair(unit,target,source,victim,0);
-   if(!(probe.flags&(planner::InWeaponRange|planner::NeedsReposition)))return false;
-   if(globalIndex>=0&&nativeOrders[globalIndex].global){
-    const int stance=nativeOrders[globalIndex].stance;
-    if(stance==unitmodes::GuardStance&&!(probe.flags&planner::InWeaponRange))return false;
-    if(stance==unitmodes::AreaGuardStance&&(!(probe.flags&planner::InWeaponRange)||get<uint32_t>(unit+0x2B4)!=target))return false;
-   }
-  }else if(mag){
-   const int stance=globalIndex>=0&&nativeOrders[globalIndex].global?nativeOrders[globalIndex].stance:unitmodes::Mixed;
-   const int64_t distance=dx*dx+dy*dy;
-   if((stance==unitmodes::GuardStance||stance==unitmodes::AreaGuardStance)&&o.mission==1?
-      !planner::canTarget(source,victim,distance,true,0):
-      !planner::magneticAcquisition(source,victim,distance,int(std::min(uint32_t(sh->advancedRangeCells),30u))*256))return false;
-  }else if(!planner::canTarget(source,victim,dx*dx+dy*dy,false,0))return false;
+   // The previous publication is not permission to execute. Reapply the
+   // common threat/stance gate with positively identified current objects.
+   if(globalIndex<0)return false;
+   const auto&task=nativeOrders[globalIndex];
+   const auto probe=liveRetailAcquisitionProbe(unit,target,house,
+    retailProbeSourceForIntent(task.global,task.stance));
+   if(!(probe.flags&planner::RetailCandidate)||
+      !(probe.flags&(planner::InWeaponRange|planner::NeedsReposition)))return false;
+  }else{
+   planner::Actor source{},victim{};int sk=kind(unit),tk=kind(target);uint32_t st=typeOf(unit,sk),tt=typeOf(target,tk);if(!st||!tt)return false;
+   victim.kind=tk;rawCombatInfo(unit,st,sk,source,true);rawCombatInfo(target,tt,tk,victim,false);if(cloaked)victim.flags|=planner::Cloaked;
+   int64_t dx=int64_t(get<int>(unit+0x9C))-get<int>(target+0x9C),dy=int64_t(get<int>(unit+0xA0))-get<int>(target+0xA0);
+   if(dx< -1048576||dx>1048576||dy< -1048576||dy>1048576)return false;
+   if(mag){
+    const int stance=globalIndex>=0&&nativeOrders[globalIndex].global?nativeOrders[globalIndex].stance:unitmodes::Mixed;
+    const int64_t distance=dx*dx+dy*dy;
+    if((stance==unitmodes::GuardStance||stance==unitmodes::AreaGuardStance)&&o.mission==1?
+       !planner::canTarget(source,victim,distance,true,0):
+       !planner::magneticAcquisition(source,victim,distance,int(std::min(uint32_t(sh->advancedRangeCells),30u))*256))return false;
+   }else if(!planner::canTarget(source,victim,dx*dx+dy*dy,false,0))return false;
+  }
  }
  if(o.pursuit){
   if((o.purpose!=planner::CombatOrder&&o.purpose!=planner::MagnetronOrder)||o.mission!=2||o.target||o.destinationTag!=11)return false;
@@ -467,13 +481,18 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
    if(!unitmodes::automaticPursuitAllowed(stance,nativeAreaTarget))return false;
   }
   uint32_t target=worldByID(o.pursuit);if(!target||!nativeEnemy(target,house))return false;
-  planner::Actor source{},victim{};rawCombatInfo(unit,typeOf(unit,kind(unit)),kind(unit),source,true);rawCombatInfo(target,typeOf(target,kind(target)),kind(target),victim,false);
-  int padding=int(std::min(uint32_t(sh->advancedRangeCells),30u))*256;
   if(mag){
+   planner::Actor source{},victim{};rawCombatInfo(unit,typeOf(unit,kind(unit)),kind(unit),source,true);rawCombatInfo(target,typeOf(target,kind(target)),kind(target),victim,false);
+   const int padding=int(std::min(uint32_t(sh->advancedRangeCells),30u))*256;
    int64_t dx=int64_t(get<int>(unit+0x9C))-get<int>(target+0x9C),dy=int64_t(get<int>(unit+0xA0))-get<int>(target+0xA0);
    if(!planner::magneticAcquisition(source,victim,dx*dx+dy*dy,padding)||planner::canTarget(source,victim,dx*dx+dy*dy,true))return false;
-  }else{auto probe=probeCombatPair(unit,target,source,victim,padding);
-   if(!(probe.flags&planner::InAcquisitionRange)||(probe.flags&planner::InWeaponRange))return false;
+  }else{
+   if(globalIndex<0)return false;
+   const auto&task=nativeOrders[globalIndex];
+   const auto probe=liveRetailAcquisitionProbe(unit,target,house,
+    retailProbeSourceForIntent(task.global,task.stance));
+   if(!(probe.flags&planner::RetailCandidate)||!(probe.flags&planner::InAcquisitionRange)||
+      (probe.flags&planner::InWeaponRange))return false;
   }
  }
  if(o.destinationTag==0x34){uint32_t destination=worldByID(o.destination);if(combat||o.mission!=7||!destination||!own(destination,house)||kind(destination)!=3)return false;}
@@ -492,8 +511,8 @@ static int admitPlannerOrder(const planner::Order&o,uint32_t house,uint32_t sour
  // Reject an obsolete movement proposal immediately so an external planner can
  // receive its receipt and use the next world; do not block its whole batch
  // until the original movement deadline expires.
- if(o.purpose==planner::CombatOrder&&o.mission==2&&advancedTargetInRange(o.unit,house))return -1;
  if(!externalOrderValid(o,house))return -1;
+ if(o.purpose==planner::CombatOrder&&o.mission==2&&advancedTargetInRange(o.unit,house))return -1;
  // No cross-magnet reservation: live magneticAcquisition above decides
  // eligibility. A queued Attack is not a locomotor attachment.
  actorFrameArbiter.begin(match,get<int>(0xA8ED84));

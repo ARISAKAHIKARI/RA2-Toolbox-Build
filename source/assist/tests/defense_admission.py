@@ -17,10 +17,11 @@ routes,scope,roster,_=production()
 (out/'native_roster_production.h').write_text(roster)
 current=(src/'external_orders_bridge.h').read_text()
 base=subprocess.check_output(['git','show',a.baseline+':source/assist/source/external_orders_bridge.h'],cwd=repo,text=True)
-helper=function(current,'static bool antiTheftCurrentTargetUsable(')
+helper=function((src/'native_orders_bridge.h').read_text(),'static bool effectiveGlobalOrder(')+'\n'+function(current,'static bool antiTheftCurrentTargetUsable(')
 bridge=(src/'bridge.cpp').read_text()
 combat_demand=next(line.strip() for line in bridge.splitlines() if line.strip().endswith('worldDemand|=worldframe::Combat;') and 'AircraftSpread' in line)
 runtime_demand=('static bool runtimeCoopPending=false;static int unloadCount=0;\n'
+                'static unitmodes::Overrides unitModeOverrides;static bool nativeMagnetronPending(){return false;}\n'
                 'static struct{int count=0;} queuedUnload;\n'
                 'static uint32_t productionCombatDemand(){uint32_t worldDemand=worldframe::Base;'+combat_demand+'return worldDemand;}\n')
 results={}

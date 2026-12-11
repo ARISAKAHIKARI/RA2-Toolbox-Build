@@ -80,6 +80,22 @@ int main(){
  assert(selectAutomatic(Source::AdvancedAttackMove,0,spec,3,air,none,cell,roster,rejected).winner!=2);
  auto missing=[&](uint32_t id){auto c=evidence(id);if(id==2)c.complete=false;return c;};
  assert(!selectAutomatic(Source::AdvancedAttackMove,0,spec,3,air,none,cell,roster,missing).complete);
+ // Production follows the same air/ring traversal and early-stop boundaries
+ // with either comparator. Full precision and in-range priority must survive
+ // the change from candidate collection to the planner.
+ auto ordered=[&](uint32_t id){auto c=evidence(id);c.rank.value=id==2?0.0000001:0.0;return c;};
+ auto orderedValue=selectOrderedAutomatic(Source::AdvancedAttackMove,0,spec,air,none,cell,ordered);
+ assert(orderedValue.complete&&orderedValue.earlyStop&&orderedValue.winner==2);
+ auto zero=[&](uint32_t id){auto c=evidence(id);c.rank.value=0;return c;};
+ assert(selectOrderedAutomatic(Source::AdvancedAttackMove,0,spec,air,none,cell,zero).winner==1);
+ auto rangeFirst=[&](uint32_t id){auto c=evidence(id);c.inWeaponRange=id==2;c.rank.value=id==1?1e12:1.;return c;};
+ assert(selectOrderedAutomatic(Source::AdvancedAttackMove,0,spec,air,none,cell,rangeFirst).winner==2);
+ assert(selectOrderedAutomatic(Source::Attack,0,spec,air,none,cell,rangeFirst).winner==1);
+ assert(selectOrderedAutomatic(Source::Attack,1,spec,air,none,cell,ordered).winner==1);
+ assert(selectOrderedAutomatic(Source::AdvancedAttackMove,999,spec,air,none,cell,ordered).winner==1);
+ auto preciseEfficiency=[&](uint32_t id){auto c=evidence(id);c.rank.effectiveness=id==2?1.00000001:1.0;return c;};
+ assert(selectOrderedAutomatic(Source::AdvancedAttackMove,1,spec,air,none,cell,preciseEfficiency).winner==2);
+ assert(!selectOrderedAutomatic(Source::AdvancedAttackMove,0,spec,air,none,cell,missing).complete);
  assert(canApplySelection(value,Ownership::NativeAutomatic,1,true,assist::targetselection::Threat::Accepted,false));
  assert(!canApplySelection(value,Ownership::Manual,1,true,assist::targetselection::Threat::Accepted,false));
  assert(!canApplySelection(value,Ownership::NativeAutomatic,1,true,assist::targetselection::Threat::Unknown,false));

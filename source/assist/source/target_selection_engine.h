@@ -15,9 +15,12 @@ struct Selection {
  PriorityId priority=PriorityId::Native;
  bool earlyStop=false;unsigned evaluated=0;
 };
-template<class Air,class Flat,class Cell,class Custom,class Evidence>
-Selection selectAutomatic(Source source,uint32_t requested,const retail::ScanSpec& spec,
- unsigned customCount,Air air,Flat flat,Cell cell,Custom custom,Evidence evidence){
+// Runtime uses this entry point: traversal and early returns are independent
+// of the comparator. Native ranking retains retail integer score; custom
+// ranking uses the existing full-precision value/effectiveness comparator.
+template<class Air,class Flat,class Cell,class Evidence>
+Selection selectOrderedAutomatic(Source source,uint32_t requested,const retail::ScanSpec& spec,
+ Air air,Flat flat,Cell cell,Evidence evidence){
  Selection out;out.priority=priorityFor(source,requested);
  if(!policy(source).threatRequired)return out;
  auto checked=[&](uint32_t id,const CandidateEvidence& c)->retail::Evaluation{
@@ -28,33 +31,34 @@ Selection selectAutomatic(Source source,uint32_t requested,const retail::ScanSpe
    return {retail::Threat::Rejected,0};
   return c.threat;
  };
- if(!customPriority(out.priority)){
-  auto r=retail::scan(spec,air,flat,cell,[&](uint32_t id){return checked(id,evidence(id));});
-  out.complete=r.complete;out.winner=retail::executableWinner(r);
-  out.retailScore=r.score;out.earlyStop=r.earlyStop;out.evaluated=r.evaluated;
-  return out;
- }
- if(customCount>16384)return out;
- out.complete=true;
  CandidateRank best{};
- for(unsigned n=0;n<customCount;++n){
-  auto offer=custom(n);
-  if(!offer.known){out.complete=false;continue;}
-  if(!offer.id)continue;
-  ++out.evaluated;
-  auto c=evidence(offer.id);auto e=checked(offer.id,c);
-  if(e.threat==retail::Threat::Rejected)continue;
-  if(e.threat==retail::Threat::Unknown||!std::isfinite(c.rank.value)||!std::isfinite(c.rank.effectiveness)){
-   out.complete=false;continue;
-  }
+ const bool custom=customPriority(out.priority);
+ const auto r=retail::scanOrdered(spec,air,flat,cell,[&](uint32_t id){
+  auto c=evidence(id);const auto e=checked(id,c);
+  if(e.threat==retail::Threat::Rejected)return true;
+  if(e.threat==retail::Threat::Unknown)return false;
+  if(custom&&!std::isfinite(primaryScore(out.priority,c.rank)))return false;
   // In-range is derived from the common gate, not from strategy input.
   c.rank.inRange=c.inWeaponRange;
-  if(!out.winner||preferCustom(out.priority,c.rank,best)){
-   best=c.rank;out.winner=offer.id;out.retailScore=e.score;
+  if(custom?(!out.winner||preferCustom(out.priority,c.rank,best)):
+     retail::retailReplaceWinner(e.score,out.retailScore)){
+   best=c.rank;out.winner=id;out.retailScore=e.score;
   }
- }
+  return true;
+ },[&]{return out.winner!=0;});
+ out.complete=r.complete;out.earlyStop=r.earlyStop;out.evaluated=r.evaluated;
  if(!out.complete)out.winner=0;
  return out;
+}
+// Explicit roster adapter retained for callers/fixtures which already own
+// a complete ordered custom roster. Production must not invent this roster.
+template<class Air,class Flat,class Cell,class Custom,class Evidence>
+Selection selectAutomatic(Source source,uint32_t requested,const retail::ScanSpec& spec,
+ unsigned customCount,Air air,Flat flat,Cell cell,Custom custom,Evidence evidence){
+ if(!customPriority(priorityFor(source,requested)))
+  return selectOrderedAutomatic(source,requested,spec,air,flat,cell,evidence);
+ retail::ScanSpec roster{};roster.flat=true;roster.flatCount=customCount;
+ return selectOrderedAutomatic(source,requested,roster,air,custom,cell,evidence);
 }
 constexpr bool canApplySelection(const Selection& s,Ownership owner,uint32_t current,
  bool liveLegal,Threat liveThreat,bool commitmentActive){

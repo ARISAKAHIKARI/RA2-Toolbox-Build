@@ -1261,6 +1261,8 @@ static void testDirectCombatDodge(){
  const uint32_t type=makeType(),airType=makeType(),p=object(type,2,20),
   target=object(type,2,30,0x30000,1200,1000),owner=object(airType,0,21,0x30000),bullet=alloc();
  makeWeapon(type);nativeOrders[0]={20,0,0,planner::OrdinaryMove,false,p};nativeCount=1;
+ // Weapon compatibility alone is no longer sufficient for the live veto.
+ set<int>(type+0x68,100);set<bool>(target+0x3D5,true);set<int>(target+0x70,100);
  set<uint32_t>(bullet,0x7E46E4);set<uint32_t>(bullet+0x10,50);set<int>(bullet+0x6C,25);
  set<bool>(bullet+0x90,true);set<uint32_t>(bullet+0xB0,owner);set<uint32_t>(bullet+0x10C,p);
  set<int>(bullet+0x140,1000);set<int>(bullet+0x144,1000);set<double>(bullet+0xE8,5.);
@@ -1274,6 +1276,25 @@ static void testDirectCombatDodge(){
  // seam for the other cases). No graph is available on this boundary.
  indexedFrame=snap.frame;indexedCount=3;indexedVehicleHouse=lastHouse;indexedGlobalVehicles=false;
  check(advancedTargetInRange(20,lastHouse),"native movement range recheck required full graph");
+ set<int>(target+0xAC,23);
+ check(!advancedTargetInRange(20,lastHouse),"in-range NoThreat target blocked movement");
+ set<int>(target+0xAC,5);
+ nativeOrders[0].global=true;nativeOrders[0].stance=unitmodes::AttackStance;
+ check(!advancedTargetInRange(20,lastHouse),"native ranking accidentally inherited custom range priority");
+ nativeOrders[0].global=false;
+ check(liveRetailAcquisitionProbe(p,target,lastHouse,RetailProbeGuard).flags&planner::RetailCandidate,
+       "known live Guard threat was rejected");
+ set<int>(target+0x9C,5608);set<int>(type+0x5B8,6000);sh->advancedRangeCells=0;
+ const auto ordinary=liveRetailAcquisitionProbe(p,target,lastHouse,RetailProbeAttack);
+ check((ordinary.flags&planner::RetailCandidate)&&(ordinary.flags&planner::InAcquisitionRange)&&!(ordinary.flags&planner::InWeaponRange),
+       "ordinary Attack pursuit incorrectly used the custom acquisition padding");
+ check(!(liveRetailAcquisitionProbe(p,target,lastHouse,RetailProbeGuard).flags&planner::RetailCandidate),"Guard pursued beyond weapon range");
+ check(!(liveRetailAcquisitionProbe(p,target,lastHouse,RetailProbeAdvancedMove).flags&planner::RetailCandidate),"advanced pursuit ignored configured route padding");
+ set<int>(type+0x5B8,0);set<int>(target+0x9C,4500);set<int>(target+0xA0,4500);
+ const auto defaultSearch=liveRetailAcquisitionProbe(p,target,lastHouse,RetailProbeAttack);
+ check((defaultSearch.flags&planner::RetailCandidate)&&!(defaultSearch.flags&planner::InWeaponRange),
+       "default Attack stance collapsed to weapon-range-only Guard inside the scan ring");
+ set<int>(target+0x9C,1200);set<int>(target+0xA0,1000);
  check(worldFrame.pages.size()==0&&runtimeWorldDemands.empty(),"native range recheck registered graph dependencies");
  int a=0,b=0;
  const auto initialSequence=sh->worldSeq;

@@ -24,8 +24,8 @@ struct ScanSpec {
 // All callbacks read the same immutable generation. Missing earlier
 // candidates can change a tie or an early-stop decision: no command may use
 // a provisional result. Empty is distinct from unknown.
-template<class Air,class Flat,class Cell,class Evaluate>
-ScanResult scan(const ScanSpec& spec,Air air,Flat flat,Cell cell,Evaluate evaluate){
+template<class Air,class Flat,class Cell,class Consider,class HasWinner>
+ScanResult scanOrdered(const ScanSpec& spec,Air air,Flat flat,Cell cell,Consider consider,HasWinner hasWinner){
  ScanResult result;
  if(spec.bound<0||spec.bound>512||spec.x<0||spec.x>512||spec.y<0||spec.y>512||
     spec.airCount>16384||spec.flatCount>16384){result.complete=false;return result;}
@@ -33,11 +33,7 @@ ScanResult scan(const ScanSpec& spec,Air air,Flat flat,Cell cell,Evaluate evalua
   if(!o.known){result.complete=false;return;}
   if(!o.id)return;
   ++result.evaluated;
-  const Evaluation e=evaluate(o.id);
-  if(e.threat==Threat::Unknown){result.complete=false;return;}
-  if(e.threat==Threat::Accepted&&retailReplaceWinner(e.score,result.score)){
-   result.winner=o.id;result.score=e.score;
-  }
+  if(!consider(o.id))result.complete=false;
  };
  if(spec.air)for(unsigned i=0;i<spec.airCount;++i)offer(air(i));
  if(!result.complete)return result;
@@ -47,11 +43,22 @@ ScanResult scan(const ScanSpec& spec,Air air,Flat flat,Cell cell,Evaluate evalua
   visitRetailRing(spec.x,spec.y,r,[&](int x,int y){offer(cell(x,y));});
   result.rings=r+1;
   if(!result.complete)return result;
-  if(retailEarlyStop(r,spec.bound,result.winner!=0,spec.disableEarlyStop)){
+  if(retailEarlyStop(r,spec.bound,hasWinner(),spec.disableEarlyStop)){
    result.earlyStop=true;break;
   }
  }
  return result;
+}
+template<class Air,class Flat,class Cell,class Evaluate>
+ScanResult scan(const ScanSpec& spec,Air air,Flat flat,Cell cell,Evaluate evaluate){
+ uint32_t winner=0;int32_t score=0;
+ auto result=scanOrdered(spec,air,flat,cell,[&](uint32_t id){
+  const Evaluation e=evaluate(id);
+  if(e.threat==Threat::Unknown)return false;
+  if(e.threat==Threat::Accepted&&retailReplaceWinner(e.score,score)){winner=id;score=e.score;}
+  return true;
+ },[&]{return winner!=0;});
+ result.winner=winner;result.score=score;return result;
 }
 constexpr uint32_t executableWinner(const ScanResult& r){return r.complete?r.winner:0;}
 }

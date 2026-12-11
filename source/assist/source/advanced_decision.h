@@ -5,7 +5,14 @@
    task.stance==unitmodes::GuardStance,task.stance==unitmodes::AreaGuardStance);
   const auto priorityId=targetselection::priorityFor(source,uint32_t(priority));
   const bool nativeRanking=priorityId==targetselection::PriorityId::Native;
-  const Actor* best=nullptr;bool bestReady=false,bestReposition=false;double score=-1;
+  // A single-winner publication need not include the previous target. An
+  // observed native burst/continuous shot is nevertheless a commitment.
+  // Do not require that target to win this scan before protecting the shot.
+  if(a.target&&((a.flags&(BurstFiring|SustainedFire))||
+     (task.global&&a.queued==1&&a.mission!=1))){
+   task.progress.combat(a.x,a.y,w.frame);return;
+  }
+  const Actor* best=nullptr;bool bestReady=false,bestReposition=false;int32_t retailScore=0;targetselection::CandidateRank bestRank{};
   bool currentReady=false,currentReposition=false;
   for(int n=0;n<a.combatCount;++n){const auto&probe=w.combat[a.combatFirst+n];const Actor*t=actor(probe.target);++targetChecks;
    if(!t||!positionValid(*t)||!(t->flags&Enemy)||t->flags&(Protected|Limbo|OffMap|Transported)||
@@ -18,13 +25,15 @@
    if(task.global&&!unitmodes::automaticTargetAllowed(task.stance,ready,t->id==a.target))continue;
    if(t->id==task.target){currentReady=ready;currentReposition=(probe.flags&NeedsReposition)!=0;}
    if(t->id==task.skipTarget&&w.frame<task.skipUntil)continue;
-   const double rank=nativeRanking?double(probe.retailScore):
-    priorityId==targetselection::PriorityId::Effectiveness?double(probe.effectiveness):
-    nativeorders::value(t->cost,t->veterancy,veteran,elite);
-   const bool better=!best||(nativeRanking?rank>score:
-    (ready>bestReady||(ready==bestReady&&rank>score)));
+   const targetselection::CandidateRank rank{ready,
+    nativeorders::value(t->cost,t->veterancy,veteran,elite),double(probe.effectiveness),
+    t->id==a.target,0,t->id};
+   if(!nativeRanking&&!std::isfinite(targetselection::primaryScore(priorityId,rank)))return;
+   const bool better=nativeRanking?targetselection::retailReplaceWinner(probe.retailScore,retailScore):
+    (!best||targetselection::preferCustom(priorityId,rank,bestRank));
    if(better){
-    best=t;bestReady=ready;bestReposition=(probe.flags&NeedsReposition)!=0;score=rank;
+    best=t;bestReady=ready;bestReposition=(probe.flags&NeedsReposition)!=0;
+    retailScore=probe.retailScore;bestRank=rank;
    }
   }
   if(task.global&&best&&!bestReady&&!unitmodes::automaticPursuitAllowed(task.stance,best->id==a.target))return;

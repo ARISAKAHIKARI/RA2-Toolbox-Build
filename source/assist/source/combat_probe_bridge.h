@@ -1,5 +1,5 @@
 #include "retail_threat_facts.h"
-#include "retail_threat_scan.h"
+#include "target_selection_engine.h"
 #include <cstring>
 #include <limits>
 #include <algorithm>
@@ -71,7 +71,12 @@ static bool detectedByHouseSensor(uint32_t q,uint32_t house){
  const uint32_t cell=readMapCell(x,y);int16_t count=0;
  return cell&&read(cell+0x7C+2*idx,&count,sizeof count)&&count>0;
 }
-enum RetailProbeSource { RetailProbeGuard=2,RetailProbeAreaGuard=3,RetailProbeAttack=4,RetailProbeAdvancedMove=6 };
+enum RetailProbeSource {
+ RetailProbeGuard=int(targetselection::Source::Guard),
+ RetailProbeAreaGuard=int(targetselection::Source::AreaGuard),
+ RetailProbeAttack=int(targetselection::Source::Attack),
+ RetailProbeAdvancedMove=int(targetselection::Source::AdvancedAttackMove)
+};
 struct RetailPoint {int32_t x=0,y=0,z=0;bool known=false;};
 struct RetailScanRange {int32_t hardLeptons=0;int bound=0;bool hard=false,known=false;};
 
@@ -147,8 +152,17 @@ static targetselection::retail::Gate retailScanRangeGate(uint32_t p,uint32_t q,
  if(!range.known)return Gate::Unknown;
  if(source==RetailProbeAdvancedMove)
   return targetselection::retail::booleanGate(true,(probe.flags&planner::InAcquisitionRange)!=0);
- if(!range.hard)
-  return targetselection::retail::booleanGate(true,(probe.flags&planner::InWeaponRange)!=0);
+ if(!range.hard){
+  if(source!=RetailProbeAttack)
+   return targetselection::retail::booleanGate(true,(probe.flags&planner::InWeaponRange)!=0);
+  if(probe.flags&planner::InWeaponRange)return Gate::Pass;
+  int32_t sx=0,sy=0,tx=0,ty=0;
+  if(!read(p+0x9C,&sx,4)||!read(p+0xA0,&sy,4)||
+     !read(q+0x9C,&tx,4)||!read(q+0xA0,&ty,4))return Gate::Unknown;
+  const auto ring=std::max(std::abs(int64_t(sx)/256-int64_t(tx)/256),
+                           std::abs(int64_t(sy)/256-int64_t(ty)/256));
+  return targetselection::retail::booleanGate(true,ring<range.bound);
+ }
  if(range.hardLeptons<0)return Gate::Fail;
  int32_t sx=0,sy=0,sz=0,tx=0,ty=0,tz=0;
  if(!read(p+0x9C,&sx,4)||!read(p+0xA0,&sy,4)||!read(p+0xA4,&sz,4)||
@@ -304,7 +318,7 @@ static bool explicitASWSource(uint32_t p,const planner::Actor&a){
  const int mode=unitASWOverrides.mode({p,get<uint32_t>(p+0x10)},lastHouse,match);
  return unitmodes::gatedSpecial(mode,sh->longRangeASW!=0,true)==1;
 }
-static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false,bool requireRetailThreat=false,int sourceMode=RetailProbeAttack,const RetailScanRange*scanRange=nullptr,const RetailPoint*scanPoint=nullptr,int sourceZone=-1,int movementZone=-1){
+static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false,bool requireRetailThreat=false,int sourceMode=RetailProbeAttack,const RetailScanRange*scanRange=nullptr,const RetailPoint*scanPoint=nullptr,int sourceZone=-1,int movementZone=-1,bool inRangeOnly=false){
  planner::CombatProbe result{};result.target=get<uint32_t>(q+0x10);
  uint32_t weapon=0;int slot=0,close=0,airborne=0;
  const bool spawnStance=planner::spawnLauncher(actor)&&unitStanceMode(p)==unitmodes::AttackStance;
@@ -339,7 +353,7 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
    else if(padding>0&&planner::canTarget(source,target,distance,false,padding))result.flags|=planner::InAcquisitionRange;
   }
  }
- if(requireRetailThreat){
+ if(requireRetailThreat&&(!inRangeOnly||(result.flags&planner::InWeaponRange))){
   targetselection::retail::Evaluation evaluation{};
   if(!scanRange||!scanPoint||!retailThreatEvaluation(p,q,actor,victim,source,result,detected,evaluation,sourceMode,*scanRange,*scanPoint,sourceZone,movementZone,batch,targetIndex)){
    result.flags=4;return result;
@@ -351,10 +365,81 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  return result;
 }
 static int retailProbeSourceForIntent(bool global,int stance){
- if(!global)return RetailProbeAdvancedMove;
- if(stance==unitmodes::AreaGuardStance)return RetailProbeAreaGuard;
- if(stance==unitmodes::GuardStance)return RetailProbeGuard;
- return RetailProbeAttack;
+ return int(targetselection::sourceForIntent(global,stance==unitmodes::GuardStance,
+  stance==unitmodes::AreaGuardStance));
+}
+static int retailAcquisitionPadding(int source){
+ return source==RetailProbeAdvancedMove?int(std::min(uint32_t(sh->advancedRangeCells),30u))*256:0;
+}
+struct RetailAcquisitionContext {
+ RetailScanRange range{};RetailPoint point{};
+ int sourceZone=-1,movementZone=-1;bool complete=false;
+};
+static RetailAcquisitionContext retailAcquisitionContext(uint32_t p,const planner::Actor&a,int source,int padding){
+ RetailAcquisitionContext c{};
+ c.range=retailScanRange(p,a,source,padding);
+ if(!c.range.known)return c;
+ if(source==RetailProbeAreaGuard){if(!retailAreaGuardPoint(p,c.point))return c;}
+ else{
+  if(!read(p+0x9C,&c.point.x,4)||!read(p+0xA0,&c.point.y,4)||!read(p+0xA4,&c.point.z,4))return c;
+  c.point.known=true;
+ }
+ if(source==RetailProbeAreaGuard){
+  // The ancillary map query is game-thread-only, not a threat-selection call.
+  const uint32_t sourceType=typeOf(p,kind(p));int32_t sx=0,sy=0;
+  if(sampleReadDepth||!runtimeDirectActions||!sourceType||
+     !read(sourceType+0x5B4,&c.movementZone,4)||
+     !read(p+0x9C,&sx,4)||!read(p+0xA0,&sy,4)||
+     !nativeDependencyReady(0x56D230))return c;
+  struct CellCoord{int16_t x,y;} sourceCell{int16_t(sx/256),int16_t(sy/256)};
+  c.sourceZone=call<int>(0x56D230,0x87F7E8,&sourceCell,c.movementZone,1);
+  if(c.sourceZone<0)return c;
+ }
+ c.complete=c.point.known;return c;
+}
+// Keep the source/range contract identical for captured and current targets.
+static planner::CombatProbe restrictRetailAcquisition(int source,planner::CombatProbe probe){
+ if((probe.flags&4)||!(probe.flags&planner::RetailCandidate))return probe;
+ if(source==RetailProbeAttack)probe.flags|=planner::InAcquisitionRange;
+ if(source==RetailProbeGuard){
+  if(!(probe.flags&planner::InWeaponRange))return {};
+  probe.flags|=planner::InNativeArea|planner::InAcquisitionRange;
+ }
+ if(source==RetailProbeAreaGuard)probe.flags|=planner::InNativeArea|planner::InAcquisitionRange;
+ if(source==RetailProbeAdvancedMove&&!(probe.flags&planner::InAcquisitionRange))return {};
+ return probe;
+}
+// Live admission reconstructs the two Actors from the current objects, not
+// the previous planner publication. This preserves the ID and hostility
+// evidence needed by the same retail evaluator used during acquisition.
+static planner::CombatProbe liveRetailAcquisitionProbe(uint32_t p,uint32_t q,uint32_t house,int source,
+ bool inRangeOnly=false){
+ planner::CombatProbe unknown{};unknown.flags=4;
+ if(!p||!q||!house)return {};
+ const int sk=kind(p),tk=kind(q);const uint32_t st=typeOf(p,sk),tt=typeOf(q,tk);
+ if(sk<0||tk<0||!st||!tt)return unknown;
+ if(!own(p,house)||!nativeEnemy(q,house))return {};
+ planner::Actor a{},t{};
+ a.id=rawObjectID(p);t.id=rawObjectID(q);
+ if(!a.id||!t.id||worldByID(a.id)!=p||worldByID(t.id)!=q)return unknown;
+ a.sourcePointer=p;t.sourcePointer=q;a.type=st;t.type=tt;
+ int32_t positions[3]{};
+ if(!read(p+0x9C,positions,sizeof positions))return unknown;
+ a.x=positions[0];a.y=positions[1];a.z=positions[2];
+ if(!read(q+0x9C,positions,sizeof positions))return unknown;
+ t.x=positions[0];t.y=positions[1];t.z=positions[2];
+ a.flags=planner::Own;t.flags=planner::Enemy;
+ uint8_t limbo=0,alive=0,onMap=0;int32_t cloak=0,hp=0;uint32_t carrier=0;
+ if(!read(q+0x81,&limbo,1)||!read(q+0x90,&alive,1)||!read(q+0x74,&onMap,1)||
+    !read(q+0x11C,&carrier,4)||!read(q+0x220,&cloak,4)||!read(q+0x6C,&hp,4))return unknown;
+ if(limbo||!alive||!onMap||carrier||hp<=0)return {};
+ if(cloak)t.flags|=planner::Cloaked;
+ rawCombatInfo(p,st,sk,a,true);rawCombatInfo(q,tt,tk,t,false);
+ const int padding=retailAcquisitionPadding(source);
+ const auto context=retailAcquisitionContext(p,a,source,padding);
+ if(!context.complete)return unknown;
+ return restrictRetailAcquisition(source,probeCombatPair(p,q,a,t,padding,nullptr,-1,false,true,
+  source,&context.range,&context.point,context.sourceZone,context.movementZone,inRangeOnly));
 }
 // Native roster identity lookup lets the ring scanner resolve a cell's
 // first non-allied techno without rescanning the complete world array.
@@ -384,8 +469,12 @@ static bool retailAlliedOwner(uint32_t object,uint32_t house,bool&known){
 static targetselection::retail::Offer retailCellOffer(int x,int y,uint32_t house){
  if(x<0||y<0||x>=512||y>=512)return {true,0};
  const uint32_t cell=readMapCell(x,y);if(!cell)return {true,0};
- const bool bridge=(get<uint32_t>(cell+0x140)&0x100)!=0;
- uint32_t object=get<uint32_t>(cell+(bridge?0xE8:0xE4));
+ // The reference cell walk prefers a nonempty upper list, not the
+ // presence of bridge terrain. A bridge with no upper occupants still
+ // offers its ground-list candidate. A failed list read is not empty.
+ uint32_t object=0;
+ if(!read(cell+0xE8,&object,4))return {false,0};
+ if(!object&&!read(cell+0xE4,&object,4))return {false,0};
  for(int step=0;object&&step<256;++step){
   if(object<0x10000)return {false,0};
   if(kind(object)>=0){
@@ -394,7 +483,7 @@ static targetselection::retail::Offer retailCellOffer(int x,int y,uint32_t house
    if(!known)return {false,0};
    if(!allied){const uint32_t id=rawObjectID(object);return id?targetselection::retail::Offer{true,id}:targetselection::retail::Offer{false,0};}
   }
-  object=get<uint32_t>(object+0x30);
+  if(!read(object+0x30,&object,4))return {false,0};
  }
  return object?targetselection::retail::Offer{false,0}:targetselection::retail::Offer{true,0};
 }
@@ -451,31 +540,18 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   auto& task=nativeOrders[order];
   const bool idleThrottle=localRuntime&&idleOrdinaryAcquisition(a,task);
   const int source=retailProbeSourceForIntent(task.global,task.stance);
-  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),uint32_t(sh->advancedPriority)};
+  const auto priority=targetselection::priorityFor(static_cast<targetselection::Source>(source),uint32_t(sh->advancedPriority));
+  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),uint32_t(priority)};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
   if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount>=planner::MaxCombatProbes)break;
   ++sources;const int first=w.combatCount;bool faulted=false;
   const bool asw=explicitASWSource(p,a);
-  const int padding=source==RetailProbeAdvancedMove?int(std::min(uint32_t(sh->advancedRangeCells),30u))*256:0;
-  const RetailScanRange scanRange=retailScanRange(p,a,source,padding);
-  RetailPoint scanPoint{};
-  if(source==RetailProbeAreaGuard){if(!retailAreaGuardPoint(p,scanPoint))faulted=true;}
-  else if(!read(p+0x9C,&scanPoint.x,4)||!read(p+0xA0,&scanPoint.y,4)||
-          !read(p+0xA4,&scanPoint.z,4))faulted=true;
-  else scanPoint.known=true;
-  if(!scanRange.known||!scanPoint.known)faulted=true;
-  int sourceZone=-1,movementZone=-1;
-  if(source==RetailProbeAreaGuard){
-   const uint32_t sourceType=typeOf(p,kind(p));int32_t sx=0,sy=0;
-   if(!sourceType||!read(sourceType+0x5B4,&movementZone,4)||
-      !read(p+0x9C,&sx,4)||!read(p+0xA0,&sy,4)||!nativeDependencyReady(0x56D230))faulted=true;
-   else{
-    struct CellCoord{int16_t x,y;} sourceCell{int16_t(sx/256),int16_t(sy/256)};
-    sourceZone=call<int>(0x56D230,0x87F7E8,&sourceCell,movementZone,1);
-    if(sourceZone<0)faulted=true;
-   }
-  }
+  const int padding=retailAcquisitionPadding(source);
+  const auto context=retailAcquisitionContext(p,a,source,padding);
+  const auto&scanRange=context.range;const auto&scanPoint=context.point;
+  const int sourceZone=context.sourceZone,movementZone=context.movementZone;
+  if(!context.complete)faulted=true;
   ++probeGeneration;if(!probeGeneration){std::memset(probeStamp,0,sizeof probeStamp);std::memset(seenStamp,0,sizeof seenStamp);probeGeneration=1;}
   bool hasAA=false,hasGround=false,hasWeapon=false;
   for(const auto&weapon:a.weapons){
@@ -498,46 +574,36 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    if(i>=unsigned(enemies))return {true,0};return {true,w.actors[enemyIndices[i]].id};
   };
   auto cell=[&](int x,int y){return retailCellOffer(x,y,lastHouse);};
-  auto evaluate=[&](uint32_t id)->targetselection::retail::Evaluation{
-   const int n=combatActorIndex(id);if(n<0)return {targetselection::retail::Threat::Unknown,0};
-   if(seenStamp[n]==probeGeneration)return {targetselection::retail::Threat::Rejected,0};
+  auto evidence=[&](uint32_t id)->targetselection::CandidateEvidence{
+   using targetselection::CandidateEvidence;
+   using targetselection::retail::Threat;
+   const auto rejected=[](){CandidateEvidence c{};c.complete=true;c.threat={Threat::Rejected,0};return c;};
+   const int n=combatActorIndex(id);if(n<0)return {};
+   if(seenStamp[n]==probeGeneration)return rejected();
    seenStamp[n]=probeGeneration;
    const auto&t=w.actors[n];uint32_t q=worldByID(id);
-   if(!q||q!=t.sourcePointer)return {targetselection::retail::Threat::Unknown,0};
+   if(!q||q!=t.sourcePointer)return {};
    const bool sensed=(t.flags&planner::Cloaked)&&detectedByHouseSensor(q,lastHouse);
-   if((t.flags&planner::Cloaked)&&!sensed&&!asw)return {targetselection::retail::Threat::Rejected,0};
-   if(++queries>planner::MaxCombatProbes)return {targetselection::retail::Threat::Unknown,0};
-   auto probe=probeCombatPair(p,q,a,t,padding,&batch,n,rawOnly,true,source,&scanRange,&scanPoint,sourceZone,movementZone);
-   if(probe.flags&4)return {targetselection::retail::Threat::Unknown,0};
-   if(!(probe.flags&planner::RetailCandidate))return {targetselection::retail::Threat::Rejected,0};
-   if(source==RetailProbeAttack)probe.flags|=planner::InAcquisitionRange;
-   if(source==RetailProbeGuard){
-    if(!(probe.flags&planner::InWeaponRange))return {targetselection::retail::Threat::Rejected,0};
-    probe.flags|=planner::InNativeArea|planner::InAcquisitionRange;
-   }
-   if(source==RetailProbeAreaGuard)probe.flags|=planner::InNativeArea|planner::InAcquisitionRange;
-   if(source==RetailProbeAdvancedMove&&!(probe.flags&planner::InAcquisitionRange))
-    return {targetselection::retail::Threat::Rejected,0};
+   if((t.flags&planner::Cloaked)&&!sensed&&!asw)return rejected();
+   if(++queries>planner::MaxCombatProbes)return {};
+   const auto probe=restrictRetailAcquisition(source,
+    probeCombatPair(p,q,a,t,padding,&batch,n,rawOnly,true,source,&scanRange,&scanPoint,sourceZone,movementZone));
+   if(probe.flags&4)return {};
+   if(!(probe.flags&planner::RetailCandidate))return rejected();
    probeByActor[n]=probe;probeStamp[n]=probeGeneration;
-   // Only AdvancedAttackMove may use the configured custom priority.
-   // All persistent panel stances keep the original retail threat score.
-   if(source==RetailProbeAdvancedMove&&sh->advancedPriority==0){
-    const double value=nativeorders::value(t.cost,t.veterancy,int(sh->veteranPercent),int(sh->elitePercent));
-    const double scaled=value*100.0;
-    if(!std::isfinite(scaled)||scaled<0||scaled>double(INT32_MAX))
-     return {targetselection::retail::Threat::Unknown,0};
-    return {targetselection::retail::Threat::Accepted,int32_t(std::llround(scaled))};
-   }
-   if(source==RetailProbeAdvancedMove&&sh->advancedPriority==1){
-    const double scaled=double(probe.effectiveness)*1000000.0;
-    if(!std::isfinite(scaled)||scaled<0||scaled>double(INT32_MAX))
-     return {targetselection::retail::Threat::Unknown,0};
-    return {targetselection::retail::Threat::Accepted,int32_t(std::llround(scaled))};
-   }
-   return {targetselection::retail::Threat::Accepted,probe.retailScore};
+   CandidateEvidence c{};c.complete=c.legal=true;
+   c.inWeaponRange=(probe.flags&planner::InWeaponRange)!=0;
+   c.inNativeArea=(probe.flags&planner::InNativeArea)!=0;
+   c.inRoute=(probe.flags&planner::InAcquisitionRange)!=0;
+   c.threat={Threat::Accepted,probe.retailScore};
+   c.rank.id=id;c.rank.inRange=c.inWeaponRange;
+   c.rank.value=nativeorders::value(t.cost,t.veterancy,int(sh->veteranPercent),int(sh->elitePercent));
+   c.rank.effectiveness=probe.effectiveness;
+   return c;
   };
-  targetselection::retail::ScanResult scan{};
-  if(!faulted)scan=targetselection::retail::scan(spec,air,flat,cell,evaluate);
+  targetselection::Selection scan{};
+  if(!faulted)scan=targetselection::selectOrderedAutomatic(
+   static_cast<targetselection::Source>(source),uint32_t(sh->advancedPriority),spec,air,flat,cell,evidence);
   if(!scan.complete)faulted=true;
   if(!faulted&&scan.winner){
    const int winner=combatActorIndex(scan.winner);
@@ -559,6 +625,14 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
 static bool advancedTargetInRange(uint32_t id,uint32_t house){
  struct Candidate {uint32_t pointer,id;};static Candidate candidates[16384];
  int count=0;
+ uint32_t p=worldByID(id);if(!p||!own(p,house))return false;
+ const int index=orderIndex(p);if(index<0||nativeOrders[index].mode!=planner::OrdinaryMove)return false;
+ const auto&task=nativeOrders[index];const int source=retailProbeSourceForIntent(task.global,task.stance);
+ // Native ranking never gives an unrelated in-range target precedence over
+ // a proven higher-scored winner. The movement veto is the custom in-range
+ // comparator's contract, not a second native selection strategy.
+ if(!targetselection::customPriority(targetselection::priorityFor(
+    static_cast<targetselection::Source>(source),uint32_t(sh->advancedPriority))))return false;
  // Runtime's synchronous command lane already owns the game callback.
  // Only the legacy observation lane needs a sealed graph to discover IDs.
  // Keep native selectors outside the observation scope in both cases.
@@ -567,7 +641,7 @@ static bool advancedTargetInRange(uint32_t id,uint32_t house){
  const auto directory=nativeRosterView(all);
  for(int n=0;n<all.count&&count<16384;++n){
   const uint32_t q=rosterPointer(directory,all,n);if(!q||!nativeEnemy(q,house)||
-     get<uint32_t>(q+0x11C)||get<int>(q+0x220))continue;
+     get<uint32_t>(q+0x11C))continue;
   const int k=rosterKind(directory,n,q);const uint32_t targetID=get<uint32_t>(q+0x10);
   if(k<0||!targetID)continue;
   candidates[count++]={q,targetID};
@@ -579,14 +653,12 @@ static bool advancedTargetInRange(uint32_t id,uint32_t house){
  }else{
   SampleReadScope frameRead;if(!frameRead||!collect()||!frameRead.complete())return false;
  } // Native weapon selectors and range queries are game-thread-only.
- uint32_t p=worldByID(id);if(!p||!own(p,house))return false;
- planner::Actor source{};rawCombatInfo(p,typeOf(p,kind(p)),kind(p),source,true);
+ if(worldByID(id)!=p||orderIndex(p)!=index)return true;
  for(int n=0;n<count;++n){
   const uint32_t q=worldByID(candidates[n].id);
-  if(q!=candidates[n].pointer||!nativeEnemy(q,house)||get<uint32_t>(q+0x11C)||get<int>(q+0x220))continue;
-  const int k=kind(q);if(k<0)continue;
-  planner::Actor target{};rawCombatInfo(q,typeOf(q,k),k,target,false);
-  auto probe=probeCombatPair(p,q,source,target,0);if(probe.flags&(planner::InWeaponRange|4))return true;
+  if(q!=candidates[n].pointer)continue;
+  const auto probe=liveRetailAcquisitionProbe(p,q,house,source,true);
+  if((probe.flags&4)||((probe.flags&planner::RetailCandidate)&&(probe.flags&planner::InWeaponRange)))return true;
  }
  return false;
 }
