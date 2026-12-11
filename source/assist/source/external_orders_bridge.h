@@ -447,7 +447,7 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
    if(globalIndex>=0&&nativeOrders[globalIndex].global){
     const int stance=nativeOrders[globalIndex].stance;
     if(stance==unitmodes::GuardStance&&!(probe.flags&planner::InWeaponRange))return false;
-    if(stance==unitmodes::AreaGuardStance&&get<uint32_t>(unit+0x2B4)!=target)return false;
+    if(stance==unitmodes::AreaGuardStance&&(!(probe.flags&planner::InWeaponRange)||get<uint32_t>(unit+0x2B4)!=target))return false;
    }
   }else if(mag){
    const int stance=globalIndex>=0&&nativeOrders[globalIndex].global?nativeOrders[globalIndex].stance:unitmodes::Mixed;
