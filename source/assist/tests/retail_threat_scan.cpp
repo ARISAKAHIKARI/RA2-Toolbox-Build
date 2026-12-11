@@ -7,6 +7,13 @@
 using namespace assist::targetselection;
 using namespace assist::targetselection::retail;
 int main(){
+ assert(sourceForIntent(false,false,false)==Source::AdvancedAttackMove);
+ assert(sourceForIntent(true,false,false)==Source::Attack);
+ assert(sourceForIntent(true,true,false)==Source::Guard);
+ assert(sourceForIntent(true,false,true)==Source::AreaGuard);
+ assert(priorityFor(sourceForIntent(false,false,false),1)==PriorityId::Effectiveness);
+ assert(priorityFor(sourceForIntent(true,false,false),1)==PriorityId::Native);
+ assert(priorityFor(sourceForIntent(true,true,false),0)==PriorityId::Native);
  auto none=[](unsigned){return Offer{true,0};};
  auto air=[](unsigned){return Offer{true,1};};
  auto cell=[](int x,int y){return Offer{true,uint32_t(x==12&&y==10?2:x==18&&y==10?3:0)};};
