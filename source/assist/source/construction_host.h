@@ -5,7 +5,7 @@
 #include "construction_buffer.h"
 #include "../../unit_monitor/source/icon_cache.h"
 #include "../../unit_monitor/source/cameo_reader.h"
-#include "../../unit_monitor/source/decoded_cameo_cache.h"
+#include "../../unit_monitor/source/layered_cameo_cache.h"
 // Host owns only an immutable copy of the Runtime FIFO for display.
 namespace buildreserve {
 struct Choice {int slot=0,index=0,tab=0;uint32_t type=0;bool future=false;};
@@ -178,32 +178,75 @@ static std::vector<construction::NativeBadge> nativeBadges(){
 }
 static external::ReadSession paintReader;static external::cameraassets::Context<external::ReadSession> paintAssets(paintReader);
 static bool loadPanelAsset(const char*n,std::vector<uint8_t>&b){return paintAssets.cameo(n,b);}
-static um::DecodedCameos decodedPanelIcons;
-struct PaintRequest {uint32_t pid,match,tick,house,parent,parentId;int activeTab,scroll,hoverChoice,hoverQueue,width,height;construction::Layout layout;construction::Book book;std::vector<Choice> choices;std::map<int,assist::Type> types;std::map<int,uint32_t> pointers;LOGFONTW font{};std::vector<uint8_t> visual,input;};
-struct Painted {PaintRequest request;std::vector<uint32_t> pixels;bool incomplete=false;};
+static external::assets::Files paintDiskFiles;
+static external::assets::CameoCatalog paintDiskCatalog;
+static bool loadPanelDiskAsset(const char*n,std::vector<uint8_t>&b){return paintDiskFiles.load(n,b);}
+static um::LayeredCameos decodedPanelIcons;
+struct PaintRequest {uint32_t pid,match,tick,house,parent,parentId;int activeTab,scroll,hoverChoice,hoverQueue,width,height;construction::Layout layout;construction::Book book;std::vector<Choice> choices;std::map<int,assist::Type> types;std::map<int,uint32_t> pointers;LOGFONTW font{};std::vector<uint8_t> visual,input;uint64_t assetPublication=0;};
+struct Painted {PaintRequest request;std::vector<uint32_t> pixels;bool incomplete=false,upgradePending=false;};
 struct PanelPainter {
- const PaintRequest&request;construction::Layout layout;external::ReadSession&externalReader;external::cameraassets::Context<external::ReadSession>&assets;bool&incomplete;
+ const PaintRequest&request;construction::Layout layout;external::ReadSession&externalReader;external::cameraassets::Context<external::ReadSession>&assets;bool&incomplete;bool&upgradePending;uint64_t diskRevision=0,liveRevision=0;
+ std::map<int,const um::LayeredCameos::Pixels*> prepared;
 RECT rect(int x,int y,int r,int bottom){return {layout.x(x),layout.pointY(y),layout.x(r),layout.pointY(bottom)};}
-void paintIcon(HDC dc,int index,int x,int y,bool gray){
+void prepareIcon(int index){
  auto found=request.types.find(index);if(found==request.types.end())return;const auto&t=found->second;
  const auto choice=std::find_if(request.choices.begin(),request.choices.end(),[&](const Choice&c){return c.index==index;});
  const bool forecast=choice==request.choices.end()||choice->future;
  um::Type type{};
  type.category=t.kind==16?0:t.kind==40?1:t.kind==3?2:3;
- type.ptr=request.pointers.at(index);
+ auto ptr=request.pointers.find(index);type.ptr=ptr==request.pointers.end()?0:ptr->second;
  memcpy(type.id,t.id,sizeof type.id);type.id[sizeof type.id-1]=0;
- const auto* ready=decodedPanelIcons.get(type.category,type.ptr,type.id,forecast,GetTickCount(),[&](auto&pixels){
-  auto read=[&](uint32_t at,void*out,size_t size){return externalReader.readPublishedResource(at,out,size);};
-  if(type.ptr>=0x10000&&!read(type.ptr+1750,type.cameo,24))type.cameo[0]=0;
-  static thread_local um::Snapshot palette{};
-  static thread_local uint8_t buffer[32+256*1024];
-  palette.paletteReady=0;
-  if(!externalReader.worldFrameToken()||assets.files.pending())return false;
-  if(!um::readCameoWithMetadata(read,[&](um::Type& candidate){assets.resolveCameo(candidate,forecast);},
-   icons,type,palette,buffer,sizeof buffer,loadPanelAsset)||assets.files.pending()||!assets.cameoCatalog.ready())return false;
-  for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
-  return true;
- });
+ static thread_local um::Snapshot palette{};
+ static thread_local uint8_t buffer[32+256*1024];
+ auto copyPixels=[&](const um::Type&image,auto&pixels){
+  for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[image.icon[i]];
+ };
+ const auto result=decodedPanelIcons.get(type.category,type.id,type.ptr,forecast,diskRevision,liveRevision,GetTickCount(),
+  [&](auto&pixels){
+   // No TypeClass or Runtime resource required, even if the type has never
+   // appeared in the native sidebar. Load Rules/Art and the actual SHP/PAL.
+   um::Type disk=type;disk.ptr=0;
+   const auto file=paintDiskCatalog.resolve(disk.id,"","",false,true);
+   if(file.empty()||file.size()>=sizeof disk.cameo)return false;
+   memcpy(disk.cameo,file.c_str(),file.size()+1);
+   const auto noRead=[](uint32_t,void*,size_t){return false;};
+   palette.paletteReady=0;
+   if(!um::readCameoFile(disk,loadPanelDiskAsset)||!um::readCameoPalette(noRead,palette,loadPanelDiskAsset))return false;
+   copyPixels(disk,pixels);return true;
+  },
+  [&](auto&pixels,bool baselineReady){
+   if(!externalReader.worldFrameToken()||assets.files.pending())return false;
+   auto read=[&](uint32_t at,void*out,size_t size){return externalReader.readPublishedResource(at,out,size);};
+   um::Type live=type;
+   char publishedID[24]{};
+   if(live.ptr<0x10000||!read(live.ptr+0x24,publishedID,23)||
+      external::assets::name(publishedID)!=external::assets::name(live.id))live.ptr=0;
+   // For future technology, the native filename can still be None or a
+   // default placeholder. Prefer a positively published Rules/Art mapping.
+   if(!forecast&&live.ptr>=0x10000){
+    if(!read(live.ptr+1750,live.cameo,24))live.cameo[0]=0;
+    live.cameo[sizeof live.cameo-1]=0;
+   }
+   assets.resolveLiveCameo(live,forecast);
+   bool ok=um::readCameoFile(live,loadPanelAsset);
+   // Do not let an uninitialized forecast pointer displace valid disk art.
+   // If the disk is missing too, the checked native resource is useful.
+   if(!ok&&(!forecast||!baselineReady)&&live.ptr>=0x10000){
+    ok=um::readCameoReferenceFile(read,live,loadPanelAsset)||
+       um::readCameo(read,[](uint32_t){return 0u;},live,buffer,sizeof buffer);
+   }
+   palette.paletteReady=0;
+   if(!ok||!um::readCameoPalette(read,palette,loadPanelAsset)||assets.files.pending())return false;
+   copyPixels(live,pixels);return true;
+  });
+ prepared[index]=result.pixels;
+ incomplete|=!result.pixels;
+ upgradePending|=result.upgradePending;
+}
+void paintIcon(HDC dc,int index,int x,int y,bool gray){
+ auto found=request.types.find(index);if(found==request.types.end())return;const auto&t=found->second;
+ auto image=prepared.find(index);
+ const auto*ready=image==prepared.end()?nullptr:image->second;
  RECT icon=rect(x,y,x+60,y+48);
  if(ready){uint32_t pixels[60*48];for(int i=0;i<60*48;++i){uint32_t color=(*ready)[i];if(gray){unsigned value=(((color>>16)&255)*3+((color>>8)&255)*6+(color&255))/10;color=(value<<16)|(value<<8)|value;}pixels[i]=color&0xFFFFFF;}
   BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=60;info.bmiHeader.biHeight=-48;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
@@ -221,18 +264,35 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
  paintReader.forbidRemoteReads();if(!paintReader.open(request.pid))return {};paintReader.begin();
  paintReader.setWorldDemand(worldframe::Resources);
  external::WorldFrameScope source(paintReader,request.match);
+ // Build installation-only metadata before attempting any live override.
+ paintDiskFiles.update(paintReader,request.pid,0,true);
+ paintDiskCatalog.updatePinned([&](const char*n){return paintDiskFiles.pin(n);},paintDiskFiles.revision());
  paintAssets.identity(request.pid,request.match,false);
- decodedPanelIcons.identity(paintReader.generation(),request.match,paintAssets.files.revision());
+ decodedPanelIcons.identity(paintReader.generation(),request.match);
+ const uint64_t liveRevision=source?
+  (paintAssets.files.revision()^(uint64_t(paintReader.publishedResourceRevision())<<32)^
+   uint64_t(paintReader.publishedResourceInventory())^paintReader.publishedResourceProgress())|1ull:0;
+
  // This worker paints only immutable Host-selected choices, names and icon
  // assets. It never authorizes production. A missing WorldFrame must not
  // block painting newly available technology or a changed reservation FIFO.
  int width=request.width,height=request.height;if(width<1||height<1||uint64_t(width)*height>4*1024*1024)return {};
- auto out=std::make_shared<Painted>();out->request=request;out->pixels.resize(size_t(width)*height);
+ auto out=std::make_shared<Painted>();out->request=request;
+ PanelPainter painter{request,request.layout,paintReader,paintAssets,out->incomplete,out->upgradePending,paintDiskFiles.revision(),liveRevision};
+ for(const auto&item:request.types)painter.prepareIcon(item.first);
+ // A resource-upgrade probe does not force a GDI raster if neither the
+ // visible choices nor their cached pixels have changed.
+ static std::shared_ptr<const Painted> lastRendered;
+ static uint64_t lastIconRevision=0;
+ if(lastRendered&&lastRendered->request.pid==request.pid&&lastRendered->request.match==request.match&&
+    lastRendered->request.house==request.house&&lastRendered->request.visual==request.visual&&
+    lastRendered->incomplete==out->incomplete&&lastRendered->upgradePending==out->upgradePending&&
+    lastIconRevision==decodedPanelIcons.revision())return lastRendered;
+ out->pixels.resize(size_t(width)*height);
  BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
  void*bits=nullptr;HDC dc=CreateCompatibleDC(nullptr);HBITMAP bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);if(!dc||!bitmap){if(bitmap)DeleteObject(bitmap);if(dc)DeleteDC(dc);return {};}
  auto old=SelectObject(dc,bitmap);if(!old||old==HGDI_ERROR){DeleteObject(bitmap);DeleteDC(dc);return {};}
  HFONT font=CreateFontIndirectW(&request.font);if(!font){SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);return {};}RECT client{0,0,width,height};auto layout=request.layout;const auto&choices=request.choices;int activeTab=request.activeTab,scroll=request.scroll,hoverChoice=request.hoverChoice,hoverQueue=request.hoverQueue;
- PanelPainter painter{request,layout,paintReader,paintAssets,out->incomplete};
   HBRUSH background=CreateSolidBrush(RGB(35,39,34));FillRect(dc,&client,background);DeleteObject(background);
   painter.panelBox(dc,client,RGB(35,39,34),RGB(128,135,107),8);
   auto previous=SelectObject(dc,font);if(!previous||previous==HGDI_ERROR){SelectObject(dc,old);DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);return {};}SetBkMode(dc,TRANSPARENT);
@@ -272,7 +332,8 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
    if(!numbers.empty()){RECT badge=painter.rect(x,y+30,x+60,y+48);HBRUSH tag=CreateSolidBrush(RGB(77,88,55));FillRect(dc,&badge,tag);DeleteObject(tag);SetTextColor(dc,RGB(228,238,185));DrawTextW(dc,numbers.c_str(),-1,&badge,DT_CENTER|DT_VCENTER|DT_SINGLELINE);}
   }SelectObject(dc,previous);const bool ready=GdiFlush()!=FALSE;
  if(ready)memcpy(out->pixels.data(),bits,out->pixels.size()*4);SelectObject(dc,old);DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);
- return ready?out:std::shared_ptr<const Painted>{};
+ if(!ready)return {};
+ lastRendered=out;lastIconRevision=decodedPanelIcons.revision();return out;
 });
 // A complete frame and its matching geometry are promoted together. Pending
 // worker results never clear the visible HWND, and no active hit test can use
@@ -287,6 +348,7 @@ static void resetPaint(){
 }
 static PaintRequest capturePaint(){
  PaintRequest request{pid,commandMatch(),GetTickCount(),house,current[activeTab],currentID[activeTab],activeTab,scroll,hoverChoice,hoverQueue,layout.width(),layout.height(),layout,books[activeTab],choices,{},{},{},{},{}};
+ request.assetPublication=(uint64_t(externalReader.publishedResourceInventory())<<32)|externalReader.publishedResourceRevision();
  GetObjectW(panelFont?panelFont:font,sizeof request.font,&request.font);
  auto add=[&](int index){int slot=typeSlot(index);if(slot>=0){
   const auto choice=std::find_if(choices.begin(),choices.end(),[&](const Choice&c){return c.index==index;});
@@ -315,13 +377,16 @@ static void requestPaint(){
  if(!samePaintWorld(*request))return;
  // Keep the resource producer alive while a visible panel awaits its icons.
  // This is a subscription only, not a Host memory read.
- if(!paintedFrame||paintedFrame->incomplete||paintedFrame->request.visual!=request->visual)
+ if(!paintedFrame||paintedFrame->incomplete||paintedFrame->upgradePending||paintedFrame->request.visual!=request->visual)
   externalReader.subscribeDisplay(worldframe::Resources);
  if(requestedPaint&&samePaintWorld(*requestedPaint)&&requestedPaint->visual==request->visual){
   // Failed/missing icons retry without making the ordinary stable panel a
   // permanent 10Hz raster job. A failed worker gets the same bounded retry.
   const bool complete=paintedFrame&&paintedFrame->request.visual==request->visual&&!paintedFrame->incomplete;
-  if(complete||uint32_t(request->tick-requestedAt)<1000)return;
+  const bool publicationChanged=request->assetPublication!=requestedPaint->assetPublication;
+  const bool upgrade=complete&&paintedFrame->upgradePending;
+  if(complete&&!upgrade&&!publicationChanged)return;
+  if(uint32_t(request->tick-requestedAt)<(publicationChanged?250u:upgrade?5000u:1000u))return;
  }
  requestedAt=request->tick;requestedPaint=request;paintWorker.submit(*request);
 }
