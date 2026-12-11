@@ -1032,7 +1032,7 @@ static void testOrdinaryStanceAdmission(){
  panelStanceTick(lastHouse,snap.frame);
  check(nativeCount==1&&nativeOrders[0].global&&nativeOrders[0].mode==planner::OrdinaryMove&&stanceMissions.empty(),
        "native Guard acquired before ordinary stance admission");
- check(panelAttackIntentFlags(nativeOrders[0],lastHouse)==planner::IntentGlobal,
+ check(panelAttackIntentFlags(nativeOrders[0],lastHouse)==(planner::IntentGlobal|planner::intentStanceFlags(unitmodes::AttackStance)),
        "the first native Guard target should enter the active planner");
  nativeCount=0;advancedObjects.clear();manualVersions.change(20,actor,false);
  panelStanceTick(lastHouse,snap.frame);
@@ -1050,7 +1050,7 @@ static void testOrdinaryStanceAdmission(){
  set<int>(emptyToken+0x8C,-1);set<int>(emptyToken+0x90,-1);set<int>(emptyToken+0x94,-1);
  set<int>(actor+0x5C4,-1);panelStanceTick(lastHouse,snap.frame+3);
  check(nativeCount==1&&nativeOrders[0].token==manualVersions.get(20)&&
-       panelAttackIntentFlags(nativeOrders[0],lastHouse)==planner::IntentGlobal&&!stance.manualWait,
+       panelAttackIntentFlags(nativeOrders[0],lastHouse)==(planner::IntentGlobal|planner::intentStanceFlags(unitmodes::AttackStance))&&!stance.manualWait,
        "ordinary Attack stance must resume with the new manual revision");
  nativeCount=0;advancedObjects.clear();
  const std::pair<int,int> passiveModes[]={{unitmodes::GuardStance,5},{unitmodes::AreaGuardStance,11},{unitmodes::HarmlessStance,23}};
