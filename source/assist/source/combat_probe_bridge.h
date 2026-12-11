@@ -601,7 +601,8 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   const uint32_t selectionOptions=uint32_t(sh->advancedPriority);
   const auto priority=targetselection::priorityFor(static_cast<targetselection::Source>(source),selectionOptions);
   const uint32_t scanPriority=uint32_t(priority)|(selectionOptions&targetselection::CommonScanOptions);
-  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),scanPriority,moving?0u:task.area.cell};
+  const uint32_t probePolicy=(rawOnly?1u:0u)|(sh->nativeCombatQueries?2u:0u)|(sh->longRangeASW?4u:0u);
+  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),scanPriority,moving?0u:task.area.cell,probePolicy};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
   if(localRuntime&&!activeThrottle)task.activeScan={};
   if(activeThrottle&&!task.activeScan.due(key,uint32_t(w.frame),w.tick,period,a.target,a.mission,a.queued,attachment,raised))continue;
