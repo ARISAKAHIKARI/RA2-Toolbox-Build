@@ -71,6 +71,27 @@ static bool detectedByHouseSensor(uint32_t q,uint32_t house){
  const uint32_t cell=readMapCell(x,y);int16_t count=0;
  return cell&&read(cell+0x7C+2*idx,&count,sizeof count)&&count>0;
 }
+// Retail Evaluate_Candidate's LandTargeting=2 floor gate. It applies only
+// to marked, low-flying candidates; a flat cell is fully decidable from the
+// live Cell Level/LandType and the object's bridge layer. Slopes remain
+// UNKNOWN until their native slope-height interpolation is ported.
+static Gate retailLandTargetGate(uint32_t q,int landTargeting){
+ if(landTargeting!=2)return Gate::Pass;
+ bool marked=false,onBridge=false;int32_t x=0,y=0,z=0;
+ if(!read(q+0x74,&marked,1)||!read(q+0x8C,&onBridge,1)||
+    !read(q+0x9C,&x,4)||!read(q+0xA0,&y,4)||!read(q+0xA4,&z,4))
+  return Gate::Unknown;
+ if(!marked)return Gate::Pass;
+ const uint32_t cell=readMapCell(x/256,y/256);if(!cell)return Gate::Unknown;
+ int8_t level=0;uint8_t slope=0,land=0;
+ if(!read(cell+0x11B,&level,1)||!read(cell+0x11C,&slope,1)||
+    !read(cell+0xEC,&land,1))return Gate::Unknown;
+ if(slope!=0)return Gate::Unknown;
+ const int32_t ground=int32_t(level)*104;
+ const int32_t height=z-ground-(onBridge?416:0);
+ if(height>=208)return Gate::Pass;
+ return land==2?Gate::Pass:Gate::Fail;
+}
 static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& actor,
  const planner::Actor& victim,const planner::Actor& source,const planner::CombatProbe& probe,
  bool cloakDetected,targetselection::retail::Evaluation& evaluation,
@@ -99,9 +120,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  gates.set(Check::WeaponSelected,booleanGate(true,probe.slot>=0));
  gates.set(Check::FireLegalWithoutRange,Gate::Pass); // probe's raw selector and compatibility gate
  gates.set(Check::PassiveVerses,passiveVerses(true,probe.effectiveness));
- // LandTargeting=2 has a candidate-height/terrain-water gate. Until the raw
- // surface-height adapter can prove it, fail closed instead of defaulting it.
- gates.set(Check::LandTarget,sf.landTargeting==2?Gate::Unknown:Gate::Pass);
+ gates.set(Check::LandTarget,retailLandTargetGate(q,sf.landTargeting));
  const int hp=get<int>(q+0x6C);const bool alive=live(q)&&hp>0&&get<bool>(q+0x74);
  gates.set(Check::Live,booleanGate(true,alive));
  const bool cloaked=(victim.flags&planner::Cloaked)||get<int>(q+0x220)!=0;
