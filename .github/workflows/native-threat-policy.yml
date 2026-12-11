@@ -1,0 +1,21 @@
+name: Native threat policy contract
+on:
+  push:
+    branches:
+      - work/d327ccc-native-threat-policy
+    paths:
+      - 'source/assist/source/target_selection_policy.h'
+      - 'source/assist/tests/target_selection_policy.cpp'
+      - '.github/workflows/native-threat-policy.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate source isolation and retail scan reference
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/target_selection_policy.cpp -o /tmp/target_selection_policy
+          /tmp/target_selection_policy
