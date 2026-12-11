@@ -1,0 +1,48 @@
+#pragma once
+#include "retail_threat_model.h"
+namespace assist::targetselection::retail {
+// Capture adapter supplies native-order air/flat rosters and the single
+// offered occupant of each cell, not an unordered actor list.
+struct Offer {bool known=false;uint32_t id=0;};
+struct ScanResult {
+ bool complete=true;uint32_t winner=0;int32_t score=0;
+ int rings=0;bool earlyStop=false;unsigned evaluated=0;
+};
+struct ScanSpec {
+ int x=0,y=0,bound=0;bool flat=false,air=false,airOnly=false,disableEarlyStop=false;
+ unsigned airCount=0,flatCount=0;
+};
+// All callbacks read the same immutable generation. Missing earlier
+// candidates can change a tie or an early-stop decision: no command may use
+// a provisional result. Empty is distinct from unknown.
+template<class Air,class Flat,class Cell,class Evaluate>
+ScanResult scan(const ScanSpec& spec,Air air,Flat flat,Cell cell,Evaluate evaluate){
+ ScanResult result;
+ if(spec.bound<0||spec.bound>512||spec.x<0||spec.x>512||spec.y<0||spec.y>512||
+    spec.airCount>16384||spec.flatCount>16384){result.complete=false;return result;}
+ auto offer=[&](Offer o){
+  if(!o.known){result.complete=false;return;}
+  if(!o.id)return;
+  ++result.evaluated;
+  const Evaluation e=evaluate(o.id);
+  if(e.threat==Threat::Unknown){result.complete=false;return;}
+  if(e.threat==Threat::Accepted&&retailReplaceWinner(e.score,result.score)){
+   result.winner=o.id;result.score=e.score;
+  }
+ };
+ if(spec.air)for(unsigned i=0;i<spec.airCount;++i)offer(air(i));
+ if(!result.complete)return result;
+ if(spec.airOnly)return result;
+ if(spec.flat){for(unsigned i=0;i<spec.flatCount;++i)offer(flat(i));return result;}
+ for(int r=0;r<spec.bound;++r){
+  visitRetailRing(spec.x,spec.y,r,[&](int x,int y){offer(cell(x,y));});
+  result.rings=r+1;
+  if(!result.complete)return result;
+  if(retailEarlyStop(r,spec.bound,result.winner!=0,spec.disableEarlyStop)){
+   result.earlyStop=true;break;
+  }
+ }
+ return result;
+}
+constexpr uint32_t executableWinner(const ScanResult& r){return r.complete?r.winner:0;}
+}
