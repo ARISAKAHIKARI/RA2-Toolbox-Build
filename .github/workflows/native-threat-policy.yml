@@ -69,7 +69,7 @@ jobs:
           python source/assist/tests/tactical_frame_sampling.py --out /tmp/tactical-threat
           python source/assist/tests/combat_probe_sampling.py
           python source/assist/tests/combat_live_admission.py
-          python source/assist/tests/auto_settings_ui_test.py . --skip-render-gate
+          python source/assist/tests/auto_settings_ui_test.py source --skip-render-gate
           python source/assist/tests/ui_geometry_test.py
           for fixture in magnetic_threat_selection magnetron magnetron_compute magnetron_rof; do
             g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
