@@ -1,4 +1,5 @@
 #include "../source/combat_scan_cadence.h"
+#include "../source/native_orders.h"
 #include <cassert>
 #include <cstring>
 #include <array>
@@ -51,6 +52,25 @@ int main(){
  active.record(newer,101,1001,100,20,1,-1,false);
  assert(!active.due(newer,101,1002,100,20,1,-1));
  assert(active.due(newer,102,1002,100,20,1,-1));
+ // Exact static archive identity is frozen once, even after native Attack
+ // rewrites ArchiveTarget. Moving or unknown null origins cannot be adopted.
+ std::array<uint8_t,0x2000> areaMem{};
+ auto write=[&](uint32_t p,auto v){std::memcpy(areaMem.data()+p-base,&v,sizeof v);};
+ auto areaRead=[&](uint32_t p,void*out,size_t n){if(p<base||size_t(p-base)+n>areaMem.size())return false;std::memcpy(out,areaMem.data()+p-base,n);return true;};
+ const uint32_t cell=base+0x1000;
+ auto mapCell=[&](int x,int y){return x==32&&y==33?cell:0u;};
+ auto isObject=[](uint32_t){return false;};
+ nativeorders::AreaAnchor anchor;
+ assert(!anchor.capture(base,false,areaRead,mapCell,isObject));
+ write(base+0x218,cell);write(cell+0x24,int16_t(32));write(cell+0x26,int16_t(33));
+ write(cell+0x11B,int8_t(2));write(cell+0x140,uint32_t(0x100));
+ assert(anchor.capture(base,false,areaRead,mapCell,isObject)&&anchor.cell==33032&&anchor.z==624);
+ write(base+0x218,uint32_t(0));write(base+0x9C,int32_t(40*256));
+ assert(anchor.capture(base,false,areaRead,mapCell,isObject)&&anchor.cell==33032);
+ assert(anchor.arrived(32*256+128,33*256+128)&&!anchor.arrived(40*256,33*256));
+ nativeorders::AreaAnchor stationary;
+ write(base+0x9C,int32_t(32*256+128));write(base+0xA0,int32_t(33*256+128));
+ assert(stationary.capture(base,true,areaRead,mapCell,isObject)&&stationary.cell==33032);
  bool seen[3]{};for(unsigned i=1;i<100;++i)seen[scanJitter(i,1,1)]=true;
  assert(seen[0]&&seen[1]&&seen[2]);
 }
