@@ -1194,6 +1194,9 @@ static void panelStanceTick(uint32_t house,int frame){
   const bool magnetic=e.mode==unitmodes::AreaGuardStance&&rawMagnetron(p)&&effectiveGlobalMagnetron(p);
   // A manual command still owns the unit while it has an active mission.
   // The grace interval alone cannot turn a manual Attack into a Guard target.
+  // A timeout is not an ownership transfer: keep manual Attack/Move
+  // protected until its mission is passive, including pure Drop/Infinite.
+  if(e.manualWait&&!unitmodes::panelAttackMayExecute(mission,queued,true,false))continue;
   if(e.manualWait)e.manualWait=false;
   const int existing=orderIndex(p);
   // Persistent Attack and Area Guard have their own admission route. Do
