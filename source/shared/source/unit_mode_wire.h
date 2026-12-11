@@ -51,19 +51,20 @@ inline int nativeStance(int mission,int queued){
  return int(Mixed);
 }
  // One acquisition contract for every automatic target selector. Attack is
- // the only unrestricted search mode; Guard is strictly weapon-range bound;
- // Area Guard trusts the native mission's own area-limited target selection.
+ // the only unrestricted search mode; Guard is weapon-range bound. Area
+ // Guard may fire only at its native area-selected target while in range;
+ // the native Area Guard mission, not the toolbox planner, owns pursuit.
  inline bool automaticAcquisitionStance(int stance){
   return stance==AttackStance||stance==GuardStance||stance==AreaGuardStance;
  }
  inline bool automaticTargetAllowed(int stance,bool inWeaponRange,bool nativeAreaTarget){
   if(stance==AttackStance)return true;
   if(stance==GuardStance)return inWeaponRange;
-  if(stance==AreaGuardStance)return nativeAreaTarget;
+  if(stance==AreaGuardStance)return inWeaponRange&&nativeAreaTarget;
   return false;
  }
  inline bool automaticPursuitAllowed(int stance,bool nativeAreaTarget){
-  return stance==AttackStance||(stance==AreaGuardStance&&nativeAreaTarget);
+  (void)nativeAreaTarget;return stance==AttackStance;
  }
  inline int releaseMission(int stance){return stance==AreaGuardStance?11:5;}
 
