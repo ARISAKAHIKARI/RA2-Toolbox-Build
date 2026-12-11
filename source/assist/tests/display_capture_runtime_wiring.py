@@ -264,7 +264,10 @@ assert "read_(" not in projection
 reservation=(root/"construction_host.h").read_text(encoding="utf-8")
 assert "paintReader.forbidRemoteReads()" in reservation
 assert "external::WorldFrameScope source(paintReader,request.match)" in reservation
-assert "externalReader.readPublishedResource(at,out,size)" in reservation
+assert "paintReader.readPublishedResource(at,out,size)" in reservation
+assert "paintDiskFiles.update(paintReader,request.pid,request.match,true)" in reservation
+assert "um::readCameoPalette(noRead,palette,loadDiskPanelAsset)" in reservation
+assert "paintReader.readLive(" not in reservation
 assert "externalReader.readLive(" not in reservation
 watch=(root/"watch_host.h").read_text(encoding="utf-8")
 assert "const bool watch=watchhost::needsScene();" in main
