@@ -89,7 +89,7 @@ static uint32_t readMapCell(int x,int y){auto i=mapCells.find(y*512+x);if(i==map
 static bool badCellRead=false;
 static bool readMapCellChecked(int x,int y,uint32_t&cell){cell=readMapCell(x,y);return !badCellRead;}
 static int zoneAnswer=1,zoneCalls=0;static bool zoneDifferent=false;static bool nativeDependencyReady(uint32_t address){return address==0x56D230;}
-template<class T,class... Args>static T call(uint32_t address,Args...){if(address==0x56D230)return T(zoneAnswer+(zoneDifferent&&(zoneCalls++&1)?1:0));assert(false);return {};}
+template<class T,class... Args>static T call(uint32_t address,Args...){if(address==0x56D230)return T(zoneAnswer+(zoneDifferent&&(zoneCalls++!=0)?1:0));assert(false);return {};}
 @RAW@
 extern "C" int GuardedObjectAir(unsigned p,int*out){*out=rawObjectAirborne(p,kind(p));return 1;}
 extern "C" int GuardedCombatWeapon(unsigned p,unsigned q,unsigned*w,int*slot,int*close,int*air){
@@ -346,6 +346,9 @@ int main(){
  *batched=*input;collectCombatProbes(*batched,true);
  check(batched->combatCount>=1,"magnetic AreaGuard finds a legal target in its native area");
  for(int n=0;n<batched->combatCount;++n)check((batched->combat[n].flags&planner::InNativeArea)!=0,"magnetic AreaGuard admitted a target outside its area");
+ put<uint32_t>(p+0x2B4,0);input->actors[0].target=0;
+ *batched=*input;collectCombatProbes(*batched,true);
+ check(batched->combatCount>=1,"magnetic AreaGuard incorrectly requires a preselected native target");
  zoneDifferent=true;zoneCalls=0;*batched=*input;collectCombatProbes(*batched,true);
  check(!batched->combatCount,"magnetic AreaGuard must respect movement-zone admission");
  std::puts("PASS magnetic Runtime sampling: ordered proof, shared threat gates, ground-only and bounded AreaGuard");
