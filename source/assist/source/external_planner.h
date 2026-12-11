@@ -330,7 +330,7 @@ public:
       bestInRange=inRange;bestStalled=stalled;best=&enemy;score=rank;bestValue=value;nearestDistance=distance;
      }
     });
-    if(task.global&&task.stance==unitmodes::GuardStance&&best&&bestInRange&&a->target==best->id&&(a->mission==1||a->queued==1)){
+    if(task.global&&task.stance==unitmodes::GuardStance&&!task.attacking&&!task.retryShot&&best&&bestInRange&&a->target==best->id&&(a->mission==1||a->queued==1)){
      task.attacking=true;task.target=best->id;task.pendingShot=false;task.stopped=false;task.progress.combat(a->x,a->y,world.frame);continue;
     }
     if(best){task.progress.combat(a->x,a->y,world.frame);
