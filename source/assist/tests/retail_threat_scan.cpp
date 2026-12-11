@@ -55,13 +55,13 @@ int main(){
  ScoreFacts scoreFacts{};scoreFacts.complete=true;scoreFacts.standardCombatModifiers=true;
  scoreFacts.targetWeapon=true;scoreFacts.targetVerses=1.0;scoreFacts.strength=1000;
  auto normalB=evaluate(scoreGates,scoreCoefficients,scoreFacts);
- assert(normalB.threat==Threat::Accepted&&normalB.score==99800);
+ assert(normalB.threat==retail::Threat::Accepted&&normalB.score==99800);
  scoreFacts.removeUnattackedTargetBPenalty=true;
  auto removedB=evaluate(scoreGates,scoreCoefficients,scoreFacts);
- assert(removedB.threat==Threat::Accepted&&removedB.score==100000);
+ assert(removedB.threat==retail::Threat::Accepted&&removedB.score==100000);
  scoreFacts.targetAttackingSource=true;
  auto attackingUs=evaluate(scoreGates,scoreCoefficients,scoreFacts);
- assert(attackingUs.threat==Threat::Accepted&&attackingUs.score==100200);
+ assert(attackingUs.threat==retail::Threat::Accepted&&attackingUs.score==100200);
  OwnershipFacts o;o.identityKnown=o.revisionKnown=o.hasTarget=true;
  assert(classifyOwnership(o)==Ownership::Unknown);
  o.nativeAutomaticEvidence=true;assert(classifyOwnership(o)==Ownership::NativeAutomatic);
