@@ -21,7 +21,7 @@ for mode in (0,3):
   m.w(m.enemyUnit+0x9c,m.r(m.unit+0x9c)+distance)
   if case=='airborne':m.w(m.enemyUnit+0x94,3);m.b(m.enemyUnit+0x134,1)
   s=state(m);s.flags=1024|262144;s.magnetronGlobal=1;save(m,s);s=tick(m)
-  if case in ('inside','maximum','minimum'):
+  if case in ('inside','minimum'):
    assert count(m)==1,(mode,case,count(m),s.world.count,s.world.intentCount)
    event=packets(m);assert event[12]==1 and event[14:19]==struct.pack('<IB',m.r(m.enemyUnit+0x10),0x34) and event[19:24]==bytes(5)
   else:
@@ -37,27 +37,20 @@ for mode in (0,3):
    m.w(m.unit+0xac,1);m.w(m.unit+0x5a4,m.crateCell);s=tick(m);assert s.data.advancedUnits==1,'own native pursuit must not cancel global task'
    s.magnetronGlobal=0;save(m,s);s=tick(m);assert s.data.advancedUnits==0
   rows.append({'case':f'global_{mode}_{case}','status':'PASS'})
-# An accepted Attack with no movement or shot must escalate to a vanilla Move.
+# Guard can fire only inside weapon range and must never escalate to a Move pursuit.
 for mode in (0,3):
  for distance in (128,4352):
-  m=setup(mode,True);m.w(m.unit+0x2ac,0);m.w(m.enemyUnit+0x2b0,0);m.w(m.unit+0xac,5);m.w(m.unit+0x5a4,0);m.w(m.enemyUnit+0xa4,0);m.w(m.weapon+0xb8,512);m.w(m.enemyUnit+0x9c,m.r(m.unit+0x9c)+distance)
-  for y in range(26,35):
-   for x in range(15,42):
-    cell=m.alloc(0x200);m.u.mem_write(cell+0x24,struct.pack('<hh',x,y));m.w(m.cells+(y*512+x)*4,cell)
+  m=setup(mode,True);m.w(m.unit+0x2ac,0);m.w(m.enemyUnit+0x2b0,0);m.w(m.unit+0xac,5);m.w(m.unit+0x5a4,0);m.w(m.enemyUnit+0xa4,0);m.w(m.weapon+0xb8,4096);m.w(m.enemyUnit+0x9c,m.r(m.unit+0x9c)+distance)
   s=state(m);s.flags=1024|262144;s.magnetronGlobal=1;save(m,s);s=tick(m)
-  assert count(m)==1 and packets(m)[12]==1
-  m.w(m.unit+0xac,1);m.w(m.unit+0x2b4,m.enemyUnit)
-  for _ in range(23):tick(m)
-  assert count(m)==1,'preserve a normal pending native pursuit'
-  tick(m);assert count(m)==2,(mode,distance,count(m))
-  packet=packets(m)[111:222];assert packet[12]==2 and packet[14:19]==bytes(5)
-  cell=struct.unpack_from('<I',packet,19)[0];assert cell%1000<20 if distance==128 else cell%1000>20
-  m.w(m.unit+0xac,2);m.w(m.unit+0x5a4,m.r(m.cells+(cell//1000*512+cell%1000)*4))
-  for _ in range(4):tick(m)
-  assert count(m)==2
-  m.w(m.enemyUnit+0x9c,m.r(m.unit+0x9c)+1024);tick(m)
-  assert count(m)==3 and packets(m)[2*111+12]==1
-  assert not m.codeWrites;rows.append({'case':f'pursuit_{mode}_{distance}_attack_move_reenter','status':'PASS'})
+  if distance<=4096:
+   assert count(m)==1 and packets(m)[12]==1
+   m.w(m.unit+0xac,1);m.w(m.unit+0x2b4,m.enemyUnit)
+   old=count(m)
+   for _ in range(24):tick(m)
+   assert count(m)==old and all(packets(m)[n*111+12]!=2 for n in range(count(m)))
+  else:
+   assert all(packets(m)[n*111+12]!=1 and packets(m)[n*111+12]!=2 for n in range(count(m)))
+  assert not m.codeWrites;rows.append({'case':f'guard_no_pursuit_{mode}_{distance}','status':'PASS'})
 # Ordinary LEFT object attack is handed to the native game. The mailbox only
 # observes/cancels automation. Model delayed delivery to catch re-enrolment in
 # the idle gap, then a long attack using either of the magnetron's weapons.
