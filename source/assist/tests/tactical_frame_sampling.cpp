@@ -153,7 +153,7 @@ static bool antiTheftBuilding(uint32_t,bool=false){return false;}static bool ant
 struct NativeOrder {
  uint32_t id=0,cell=0,token=0,mode=0;bool global=false;uint32_t p=0;
  uint32_t nearest=0;int gx=0,gy=0;nativeorders::Progress progress;bool attacking=false;
- bool panelAttack=false,panelStarted=false,panelSuspended=false;
+ bool panelAttack=false,panelStarted=false,panelSuspended=false;int stance=unitmodes::Mixed;
 };
 static NativeOrder nativeOrders[128];static int nativeCount=0;
 static ObjectIndex advancedObjects,globalMagnetronPauseIndex;
@@ -955,10 +955,10 @@ static void testIdleMagnetronAcquisition(){
  const auto magnet=object(type,2,20),victim=object(victimType,2,21,0x30000,1500,1000);
  const auto weapon=makeWeapon(type,false,true);
  set<bool>(weapon+0x15C,true);set<bool>(get<uint32_t>(weapon+0xAC)+0x15B,true);
- set<int>(magnet+0xAC,0);set<int>(magnet+0xB4,5);
+ set<int>(magnet+0xAC,5);set<int>(magnet+0xB4,-1);
  vectorAt(0xA8EC78,0x800000,{magnet,victim});seal();
  runtimeDirectActions=true;
- check(enrollGlobalMagnetron(magnet,lastHouse)&&nativeCount==1&&nativeOrders[0].progress.hold,
+ check(enrollGlobalMagnetron(magnet,lastHouse,true)&&nativeCount==1&&nativeOrders[0].progress.hold,
        "idle magnetic unit needed a manual attack before enrollment");
  check(publishPlanningWorld(lastHouse,snap.frame,clockNow)&&planningWorld.intentCount==1&&
        planningWorld.intents[0].global,"idle magnetic enrollment did not reach the planner");
@@ -1011,8 +1011,8 @@ static void testIdleMagnetronAcquisition(){
  check(!enrollGlobalMagnetron(magnet,lastHouse,true,true),"attached unit overrode a queued move");
  set<int>(magnet+0xB4,-1);
  check(!enrollGlobalMagnetron(magnet,lastHouse,false,true),"non-infinite mode adopted a manual shot");
- check(enrollGlobalMagnetron(magnet,lastHouse,true,true)&&nativeCount==1&&nativeOrders[0].progress.hold,
-       "confirmed fresh manual shot did not transfer to persistent infinite targeting");
+ check(!enrollGlobalMagnetron(magnet,lastHouse,true,true)&&nativeCount==0,
+       "manual Attack without a configured acquisition stance was adopted");
  globalMagnetronPauseIndex.clear();
  nativeCount=0;advancedObjects.clear();
  runtimeDirectActions=false;
