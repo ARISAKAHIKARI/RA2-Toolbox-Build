@@ -4,8 +4,23 @@ on:
   push:
     branches:
       - work/d327ccc-native-threat-policy
+      - work/a07c052-native-b-penalty-control
     paths:
       - '.github/workflows/native-threat-update.yml'
+      - 'source/assist/source/retail_threat_model.h'
+      - 'source/assist/source/target_selection_policy.h'
+      - 'source/assist/source/combat_probe_bridge.h'
+      - 'source/assist/source/main.cpp'
+      - 'source/assist/source/extra_settings_io.h'
+      - 'source/assist/source/tactical_controls.h'
+      - 'source/assist/source/auto_settings_ui.h'
+      - 'source/assist/source/advanced_decision.h'
+      - 'source/assist/tests/retail_threat_scan.cpp'
+      - 'source/assist/tests/target_selection_policy.cpp'
+      - 'source/assist/tests/auto_settings_ui_test.py'
+      - 'source/assist/tests/ui_geometry_test.py'
+      - 'source/shared/source/initial_profiles.h'
+      - 'source/defaults/Assist.ini'
   workflow_dispatch:
 permissions:
   contents: read
