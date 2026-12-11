@@ -9,11 +9,15 @@ struct Frame {uint32_t pid=0,match=0,tick=0;worldframe::Token source;external::P
 static external::ReadSession reader;static Assets assets(reader);static Engine engine(reader,assets);static specialoverlay::Visibility visibility;
 static asyncwork::Latest<Request,Frame>worker([](const Request&r)->std::shared_ptr<const Frame>{
  if(engine.paint.process!=r.pid||engine.paint.epoch!=r.match){engine.reset();visibility.reset();reader.close();engine.paint.process=r.pid;engine.paint.epoch=r.match;}
- reader.forbidRemoteReads();if(!reader.open(r.pid))return {};reader.setWorldDemand(worldframe::HostVisualBase|worldframe::HostVisualCombat);reader.begin();external::WorldFrameScope scope(reader,r.match,r.source);if(!scope)return {};
+ reader.forbidRemoteReads();if(!reader.open(r.pid))return {};// Tactical markers identify the candidates; draw only from the independently
+ // published scene graph. Never bind a tactical token as a material source.
+ reader.setWorldDemand(worldframe::Visual|worldframe::Resources|worldframe::HostVisualCombat);reader.begin();
+ external::WorldFrameScope scope(reader,r.match);if(!scope)return {};
+ const auto scene=reader.worldFrameToken();if(!r.source||!scene||!scene->key.sameWorld(r.source->key))return {};
  static external::presentation::Profile applied;static bool have=false;if(!have||applied!=r.selection.profile){engine.reset();applied=r.selection.profile;have=true;}
  auto projection=r.projection;projection.zScale=external::projectionZScale(external::SharedReadView{&reader});
  external::xbrzadapter::gpuPresentation(r.selection.profile.gpu);external::presentation::apply(r.selection.profile,assets,projection.width,projection.height,projection.width,projection.height);assets.beginPresentation();
- engine.update(r.targets,projection,r.source->key.frame);auto composite=engine.compose(r.selection.profile.precision!=0,unsigned(r.selection.profile.scale));
+ engine.update(r.targets,projection,scene->key.frame);auto composite=engine.compose(r.selection.profile.precision!=0,unsigned(r.selection.profile.scale));
  if(composite&&!visibility.apply([&](uint32_t p,void*out,size_t n){return reader.readFresh(p,out,n);},assets,projection,r.selection.profile.overlayShroudOpacity,composite))return {};
  if(!scope.complete())return {};
  auto out=std::make_shared<Frame>();out->pid=r.pid;out->match=r.match;out->tick=GetTickCount();out->source=r.source;out->projection=projection;out->identities=engine.identities;out->selection=r.selection;out->transform=r.transform;out->composite=std::move(composite);out->missing=engine.paint.missing;return out;
