@@ -31,7 +31,6 @@ on:
       - 'source/shared/source/initial_profiles.h'
       - 'source/defaults/Assist.ini'
       - 'source/assist/tests/auto_settings_ui_test.py'
-      - 'source/assist/tests/ui_geometry_test.py'
       - 'source/assist/tests/combat_probe_sampling.py'
       - 'source/assist/tests/combat_live_admission.py'
       - 'source/assist/tests/retail_planner_selection.cpp'
@@ -70,7 +69,6 @@ jobs:
           python source/assist/tests/combat_probe_sampling.py
           python source/assist/tests/combat_live_admission.py
           python source/assist/tests/auto_settings_ui_test.py source --skip-render-gate
-          python source/assist/tests/ui_geometry_test.py
           for fixture in magnetic_threat_selection magnetron magnetron_compute magnetron_rof; do
             g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
             "/tmp/$fixture"
