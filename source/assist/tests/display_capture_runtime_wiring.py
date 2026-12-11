@@ -283,3 +283,17 @@ hud=(root/"host_cameo_worker.h").read_text()
 assert hud.index("diskDecoder_.loadDiskOne")<hud.index("WorldFrameScope scope")
 assert "if(!scope){pending();return result;}" in hud
 print("PASS independent local HUD baseline and integrated monitor publication boundary")
+
+# The special-model renderer is a scene consumer, not a tactical read client.
+special=(root/"special_unit_overlay_host.h").read_text()
+assert "worldframe::Visual|worldframe::Resources|worldframe::HostVisualCombat" in special
+assert "WorldFrameScope scope(reader,r.match);" in special
+assert "scene->key.sameWorld(r.source->key)" in special
+assert "engine.update(r.targets,projection,scene->key.frame)" in special
+assert "WorldFrameScope scope(reader,r.match,r.source)" not in special
+assert "extra.enemySpecialOnly&&extra.enemySpecialMode==1)sceneDemand|=worldframe::Visual|worldframe::Resources|worldframe::HostVisualCombat" in main
+assert "RuntimeCameos<CameoReader>" in monitor
+assert "return reader.cstring(p,limit,out)" in monitor
+assert "publishedResourceProgress()" in monitor
+assert "publishedResourceInventory()" in monitor
+print("PASS special model scene lane and semantic monitor resource strings")
