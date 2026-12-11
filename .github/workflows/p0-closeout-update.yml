@@ -2,7 +2,7 @@ name: P0 closeout matched Update package
 on:
   push:
     branches:
-      - work/7f6c373-cameo-reference-recovery
+      - work/41c4555-combat-stance-acquisition
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
@@ -30,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p checks
-          for fixture in object_index receipt_events autoload_reservation_state native_orders unload_followup_live; do
+          for fixture in object_index receipt_events autoload_reservation_state native_orders unload_followup_live magnetron combat_stance_policy; do
             g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "checks/$fixture"
             "checks/$fixture" | tee "checks/$fixture.log"
           done
