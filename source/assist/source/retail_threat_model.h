@@ -34,6 +34,11 @@ constexpr Threat eligibility(const Gates& gates){
 constexpr Gate booleanGate(bool observed,bool pass){
  return !observed?Gate::Unknown:(pass?Gate::Pass:Gate::Fail);
 }
+// Disguise is an acquisition fact, separate from weapon compatibility and
+// numeric threat ranking. It does not change explicit player orders.
+constexpr Gate disguiseGate(bool disguised,bool nativeDetector,bool nativeExposed){
+ return booleanGate(true,!disguised||nativeDetector||nativeExposed);
+}
 constexpr Gate passiveVerses(bool observed,double verses){
  return booleanGate(observed,verses>0.02);
 }
