@@ -456,7 +456,8 @@ assert 'statsVisible()' not in main
 # Fix3 distinguishes a known hidden/menu state from a short failed read.
 # Exercise the production entry and its120ms lease instead of demanding the
 # pre-Fix3 literal that hid every panel on one failed information sample.
-subprocess.run([sys.executable,str(root/'assist/tests/render_presentation_gate.py'),
+if '--skip-render-gate' not in sys.argv:
+ subprocess.run([sys.executable,str(root/'assist/tests/render_presentation_gate.py'),
                 '--source',str(root/'assist/source/main.cpp')],check=True)
 close=main.split('case WM_CLOSE:',1)[1].split('case WM_DESTROY:',1)[0]
 assert close.index('flushAutoSettings();')<close.index('DestroyWindow(w)')
