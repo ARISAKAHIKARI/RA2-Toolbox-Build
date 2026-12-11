@@ -71,6 +71,18 @@ int main(){
  nativeorders::AreaAnchor stationary;
  write(base+0x9C,int32_t(32*256+128));write(base+0xA0,int32_t(33*256+128));
  assert(stationary.capture(base,true,areaRead,mapCell,isObject)&&stationary.cell==33032);
+ // Mechanical changes and anchor identity invalidate the same clock;
+ // unchanged raised victims must not trigger a full scan every callback.
+ ActiveScanCadence magnetic;newer.source=3;newer.anchor=33032;
+ magnetic.record(newer,200,2000,100,20,1,-1,true,20,false);
+ assert(!magnetic.due(newer,200,2001,100,20,1,-1,20,true));
+ assert(!magnetic.due(newer,201,2020,100,20,1,-1,20,false));
+ assert(magnetic.due(newer,201,2020,100,20,1,-1,20,true));
+ magnetic.record(newer,201,2020,100,20,1,-1,true,20,true);
+ assert(!magnetic.due(newer,202,2040,100,20,1,-1,20,true));
+ assert(magnetic.due(newer,202,2040,100,20,1,-1,0,false));
+ auto newAnchor=newer;newAnchor.anchor=33033;
+ assert(magnetic.due(newAnchor,202,2040,100,20,1,-1,20,true));
  bool seen[3]{};for(unsigned i=1;i<100;++i)seen[scanJitter(i,1,1)]=true;
  assert(seen[0]&&seen[1]&&seen[2]);
 }
