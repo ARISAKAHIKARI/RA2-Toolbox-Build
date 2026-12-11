@@ -78,7 +78,7 @@ static uint32_t worldByID(uint32_t id){
  if(id==toggleNativeTarget)sh->nativeCombatQueries=1;
  return it->second;
 }
-struct NativeOrder{int mode=planner::OrdinaryMove;bool panelSuspended=false,global=true,attacking=false,enhancedAcquisition=false;int stance=unitmodes::AttackStance;uint32_t token=1;targetselection::ScanCadence emptyScan{};targetselection::ActiveScanCadence activeScan{};};static NativeOrder nativeOrders[128];
+struct NativeOrder{int mode=planner::OrdinaryMove;bool panelSuspended=false,global=true,attacking=false,enhancedAcquisition=false;int stance=unitmodes::AttackStance;uint32_t token=1;targetselection::ScanCadence emptyScan{};targetselection::ActiveScanCadence activeScan{};nativeorders::AreaAnchor area{};};static NativeOrder nativeOrders[128];
 static int orderIndex(uint32_t p){for(unsigned n=0;n<sources.size();++n)if(sources[n]==p)return int(n);return -1;}
 static bool burstOwns(uint32_t){return false;}
 static bool dodgeOwns(uint32_t){return false;}
