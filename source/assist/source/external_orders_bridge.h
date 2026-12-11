@@ -418,13 +418,13 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(globalIndex>=0&&nativeOrders[globalIndex].global){
   const auto&active=nativeOrders[globalIndex];
   const int currentStance=unitStanceMode(unit);
-  if((active.panelAttack&&currentStance!=unitmodes::AttackStance)||
+  if((active.panelAttack&&currentStance!=active.stance)||
      (currentStance!=unitmodes::Mixed&&currentStance!=active.stance))return false;
   if(!effectiveGlobalOrder(active)||panelAttackBlock(active,house)||(o.mission==2&&!o.pursuit))return false;
   if(combat){
    if(!unitmodes::automaticAcquisitionStance(active.stance))return false;
    if(active.stance==unitmodes::GuardStance&&o.mission==2)return false;
-   if(active.stance==unitmodes::AreaGuardStance){
+   if(active.stance==unitmodes::AreaGuardStance&&mag){
     if(o.target&&get<uint32_t>(unit+0x2B4)!=worldByID(o.target))return false;
     if(o.pursuit&&get<uint32_t>(unit+0x2B4)!=worldByID(o.pursuit))return false;
    }
@@ -468,7 +468,7 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  // Reject stale pre.6 Sticky proposals at the shared admission boundary.
  if(o.mission!=1&&o.mission!=2&&o.mission!=5&&o.mission!=7&&o.mission!=11)return false;
  if((o.mission==5||o.mission==11)&&(!combat||o.target||o.destination||o.destinationTag||o.pursuit))return false;
- if(o.mission==11&&(!mag||globalIndex<0||!nativeOrders[globalIndex].global||nativeOrders[globalIndex].stance!=unitmodes::AreaGuardStance))return false;
+ if(o.mission==11&&(globalIndex<0||!nativeOrders[globalIndex].global||nativeOrders[globalIndex].stance!=unitmodes::AreaGuardStance))return false;
  if(o.mission==1&&!o.target)return false;
  if(o.target){uint32_t target=worldByID(o.target);if((!combat&&!defense)||o.mission!=1||!target||!nativeEnemy(target,house)||get<int>(target+0x6C)<=0||!get<bool>(target+0x74)||get<bool>(target+0x81)||!get<bool>(target+0x90)||get<uint32_t>(target+0x11C))return false;
   const bool cloaked=get<int>(target+0x220)!=0;if(cloaked&&!combat)return false;
@@ -484,7 +484,10 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
     if(!(probe.flags&planner::MagneticCandidate)||!(probe.flags&planner::InAcquisitionRange))return false;
     if(task.global&&(task.stance==unitmodes::GuardStance||task.stance==unitmodes::AreaGuardStance)&&
        !(probe.flags&planner::InWeaponRange))return false;
-   }else if(!(probe.flags&(planner::InWeaponRange|planner::NeedsReposition)))return false;
+   }else{
+    if(task.global&&(task.stance==unitmodes::GuardStance||task.stance==unitmodes::AreaGuardStance)&&!(probe.flags&planner::InWeaponRange))return false;
+    if(!(probe.flags&(planner::InWeaponRange|planner::NeedsReposition)))return false;
+   }
   }else{
    planner::Actor source{},victim{};int sk=kind(unit),tk=kind(target);uint32_t st=typeOf(unit,sk),tt=typeOf(target,tk);if(!st||!tt)return false;
    victim.kind=tk;rawCombatInfo(unit,st,sk,source,true);rawCombatInfo(target,tt,tk,victim,false);if(cloaked)victim.flags|=planner::Cloaked;
