@@ -418,8 +418,7 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(globalIndex>=0&&nativeOrders[globalIndex].global){
   const auto&active=nativeOrders[globalIndex];
   const int currentStance=unitStanceMode(unit);
-  if((active.panelAttack&&currentStance!=active.stance)||
-     (currentStance!=unitmodes::Mixed&&currentStance!=active.stance))return false;
+  if(currentStance!=unitmodes::Mixed&&currentStance!=active.stance)return false;
   if(!effectiveGlobalOrder(active)||panelAttackBlock(active,house)||(o.mission==2&&!o.pursuit))return false;
   if(combat){
    if(!unitmodes::automaticAcquisitionStance(active.stance))return false;
@@ -573,7 +572,7 @@ static int admitPlannerOrder(const planner::Order&o,uint32_t house,uint32_t sour
       (o.purpose==1||o.purpose==planner::DefenseOrder)?taskarbiter::Owner::Combat:taskarbiter::Owner::Ore,
     proof,nullptr,nearest?o.destination:0,nearest?11:0))return -1;
  consumePlanning(0);minerDefenseRememberOre(o,house);
- if(o.purpose==1||o.purpose==3){int index=orderIndex(worldByID(o.unit));if(index>=0){auto&r=nativeOrders[index];r.stopped=o.mission==5;r.attacking=o.mission==1;r.target=o.target;r.sentFrame=get<int>(0xA8ED84);}}
+ if(o.purpose==1||o.purpose==3){int index=orderIndex(worldByID(o.unit));if(index>=0){auto&r=nativeOrders[index];r.stopped=o.mission==5||o.mission==11;r.attacking=o.mission==1;r.target=o.target;r.sentFrame=get<int>(0xA8ED84);}}
  return 1;
 }
 // Legacy local Harvest orders retain their own episode identity and deadline.
