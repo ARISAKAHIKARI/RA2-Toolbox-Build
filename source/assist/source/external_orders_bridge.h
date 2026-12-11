@@ -424,8 +424,14 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
    if(!unitmodes::automaticAcquisitionStance(active.stance))return false;
    if(active.stance==unitmodes::GuardStance&&o.mission==2)return false;
    if(active.stance==unitmodes::AreaGuardStance&&mag){
-    if(o.target&&get<uint32_t>(unit+0x2B4)!=worldByID(o.target))return false;
-    if(o.pursuit&&get<uint32_t>(unit+0x2B4)!=worldByID(o.pursuit))return false;
+    // The current target is not the only legal in-area winner. Recheck the
+    // live retail proof below; preserve native pursuit and queued orders.
+    if(o.pursuit)return false;
+    if(o.target&&get<uint32_t>(unit+0x2B4)!=worldByID(o.target)){
+     int mission=-1,queued=-1;uint32_t destination=0;
+     if(!read(unit+0xAC,&mission,4)||!read(unit+0xB4,&queued,4)||!read(unit+0x5A4,&destination,4)||
+        mission==2||queued!=-1||destination)return false;
+    }
    }
   }
  }
