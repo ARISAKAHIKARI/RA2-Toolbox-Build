@@ -36,7 +36,7 @@ struct Policy {Ranking ranking;Range range;bool threatRequired;bool mayPursue;};
 constexpr Policy policy(Source source){
  switch(source){
  case Source::ManualObject:case Source::ManualGround:return {Ranking::ExplicitTarget,Range::Explicit,false,true};
- case Source::Guard:return {Ranking::Native,Range::Weapon,true,false};
+ case Source::Guard:return {Ranking::Native,Range::NativeArea,true,true};
  case Source::AreaGuard:return {Ranking::Native,Range::NativeArea,true,true};
  case Source::Attack:return {Ranking::Native,Range::Search,true,true};
  case Source::NativeAttackMove:return {Ranking::Native,Range::Route,true,true};
@@ -74,13 +74,10 @@ constexpr double primaryScore(PriorityId id,const CandidateRank& c){
 constexpr bool preferCustom(PriorityId id,const CandidateRank& candidate,const CandidateRank& incumbent){
  if(!customPriority(id))return false;
  if(candidate.inRange!=incumbent.inRange)return candidate.inRange;
- const auto lhs=primaryScore(id,candidate),rhs=primaryScore(id,incumbent);
- if(lhs>rhs)return true;
- if(lhs!=rhs)return false;
- if(candidate.value!=incumbent.value)return candidate.value>incumbent.value;
- if(candidate.current!=incumbent.current)return candidate.current;
- if(candidate.distance!=incumbent.distance)return candidate.distance<incumbent.distance;
- return candidate.id<incumbent.id;
+ // Native Greatest_Threat replaces only on a strictly greater score.
+ // The ordered scan therefore owns ties; do not add cost/current/distance/ID
+ // tie-breakers that reorder equal candidates.
+ return primaryScore(id,candidate)>primaryScore(id,incumbent);
 }
 // Retail ring semantics for deterministic fixtures/reference adapters.
 // Native engine selection remains authoritative in native ranking mode.
