@@ -87,7 +87,25 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  return result;
 }
 static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Enemy)&&!(a.flags&(planner::Protected|planner::Cloaked|planner::Limbo|planner::OffMap|planner::Transported));}
-static void collectCombatProbes(planner::World&w,bool rawOnly=false){
+// Only idle, completed-empty scans are throttled in this migration step.
+ // Existing targets, movement, shot retries and acknowledgements still use
+ // fresh live probes. This state is Runtime-only; no shared wire change.
+ static bool idleOrdinaryAcquisition(const planner::Actor&a,const NativeOrder&o){
+  const auto passive=[](int m){return m==-1||m==0||m==5||m==11||m==13||m==23;};
+  return o.global&&!o.attacking&&!a.target&&!a.destination&&!a.destinationCell&&
+   passive(a.mission)&&passive(a.queued);
+ }
+ static targetselection::CadenceConfig runtimeTargetingDelays(){
+  targetselection::CadenceConfig c{};uint32_t rules=0;int32_t values[2]{};
+  if(read(0x8871E0,&rules,4)&&rules>=0x10000&&rules<=UINT32_MAX-0xE0C&&
+     read(rules+0xE04,values,sizeof values)){
+   if(values[0]>=0&&values[0]<100000)c.retail.area=values[0];
+   if(values[1]>=0&&values[1]<100000)c.retail.normal=values[1];
+  }
+  c.attackFrames=uint32_t(c.retail.normal); // local Attack default, not native Hunt
+  return c;
+ }
+ static void collectCombatProbes(planner::World&w,bool rawOnly=false){
  static uint32_t probeMatch=0;static int cursor=0;if(probeMatch!=w.match){probeMatch=w.match;cursor=0;}
  // Scratch storage avoids a large game-thread stack allocation. Validity is
  // reset for every publication; no object sample survives into a later batch.
@@ -104,6 +122,8 @@ static void collectCombatProbes(planner::World&w,bool rawOnly=false){
  }}
  CombatProbeBatch batch{targetSamples};
  int visited=0,queries=0,sources=0;
+ const bool localRuntime=runtimeDirectActions&&!sampleReadDepth&&sh->computeApplied==compute::All&&!sh->plannerTracking;
+ targetselection::CadenceConfig delays{};bool delaysRead=false;
  // Finish a source atomically within this fresh world. At least one source
  // fits even at MaxActors; never publish half a candidate set as "no target".
  for(;visited<w.count&&sources<128;++visited){int index=(cursor+visited)%w.count;auto&a=w.actors[index];
@@ -111,6 +131,13 @@ static void collectCombatProbes(planner::World&w,bool rawOnly=false){
   uint32_t p=worldByID(a.id);int order=p&&p==a.sourcePointer?orderIndex(p):-1;
   if(order<0||nativeOrders[order].mode!=planner::OrdinaryMove||nativeOrders[order].panelSuspended||burstOwns(a.id)||dodgeOwns(a.id))continue;
   if(rawOnly&&planner::spawnLauncher(a)&&unitStanceMode(p)==unitmodes::AttackStance)continue;
+  auto& task=nativeOrders[order];
+  const bool idleThrottle=localRuntime&&idleOrdinaryAcquisition(a,task);
+  auto source=task.stance==unitmodes::GuardStance?targetselection::Source::Guard:
+   task.stance==unitmodes::AreaGuardStance?targetselection::Source::AreaGuard:targetselection::Source::Attack;
+  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,source,0};
+  if(localRuntime&&!idleThrottle)task.emptyScan={};
+  if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount+enemies>planner::MaxCombatProbes)break;
   ++sources;const int first=w.combatCount;bool faulted=false;
   const bool asw=explicitASWSource(p,a);
@@ -122,8 +149,15 @@ static void collectCombatProbes(planner::World&w,bool rawOnly=false){
    if(probe.flags&4){faulted=true;break;}
    if(probe.flags)w.combat[w.combatCount++]=probe;
   }
-  if(faulted){w.combatCount=first;continue;}
+  if(faulted){w.combatCount=first;if(idleThrottle)task.emptyScan.record(key,uint32_t(w.frame),false,delays);continue;}
   a.combatFirst=first;a.combatCount=w.combatCount-first;
+  if(idleThrottle){
+   if(a.combatCount)task.emptyScan={};
+   else{
+    if(!delaysRead){delays=runtimeTargetingDelays();delaysRead=true;}
+    task.emptyScan.record(key,uint32_t(w.frame),true,delays);
+   }
+  }
  }
  if(w.count)cursor=(cursor+visited)%w.count;
 }
