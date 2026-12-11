@@ -21,6 +21,8 @@ on:
       - 'source/assist/source/planner_types.h'
       - 'source/assist/source/protocol.h'
       - 'source/assist/source/advanced_decision.h'
+      - 'source/assist/source/external_planner.h'
+      - 'source/assist/tests/combat_scan_cadence.cpp'
       - 'source/assist/tests/combat_probe_sampling.py'
       - 'source/assist/tests/tactical_frame_sampling.cpp'
       - 'source/assist/tests/tactical_frame_sampling.py'
