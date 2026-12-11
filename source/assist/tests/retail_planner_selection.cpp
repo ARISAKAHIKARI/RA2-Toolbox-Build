@@ -98,6 +98,10 @@ int main(){
   orders=run();assert(orders.size()==1&&orders[0].mission==2&&orders[0].destination==32032&&!orders[0].pursuit);
   p.accepted(orders[0],w.frame);a.mission=2;a.target=0;a.destinationCell=32032;
   assert(run().empty());
+  // A fresh calculation backend must resume the Runtime-owned return,
+  // including a delayed Move receipt, without a duplicate command.
+  w.intents[0].global|=IntentAreaManaged|IntentAreaReturning;
+  p.reset();assert(run().empty());assert(run().empty());
   a.x=a.y=32*256+128;a.mission=5;a.destinationCell=0;
   orders=run();assert(orders.size()==1&&orders[0].mission==11);
   p.accepted(orders[0],w.frame);a.mission=11;assert(run().empty());
