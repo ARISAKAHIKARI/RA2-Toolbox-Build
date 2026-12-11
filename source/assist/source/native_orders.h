@@ -47,15 +47,18 @@ struct Continuation {
 // verified static cell or a stationary native AreaGuard with no archive is
 // adopted. A moving-object archive is intentionally not converted to a cell.
 struct AreaAnchor {
- uint32_t cell=0;int32_t x=0,y=0,z=0;bool managed=false,returning=false;
+ uint32_t cell=0;int32_t x=0,y=0,z=0;bool managed=false,returning=false,nativeObject=false;
  bool arrived(int32_t px,int32_t py)const{return cell&&px/256==int(cell%1000)&&py/256==int(cell/1000);}
  template<class Read,class Cell,class Object>
  bool capture(uint32_t p,bool stationary,Read read,Cell mapCell,Object isObject){
   if(cell)return true;
+  if(nativeObject)return false;
   uint32_t archive=0;if(!read(p+0x218,&archive,4))return false;
   int32_t nx=0,ny=0,nz=0;int cx=0,cy=0;
   if(archive){
-   if(isObject(archive))return false;
+   // A live object archive is not an immutable map cell. Preserve the
+   // native follow mission for this generation even if its archive changes.
+   if(isObject(archive)){nativeObject=true;return false;}
    int16_t ax=0,ay=0;
    if(!read(archive+0x24,&ax,2)||!read(archive+0x26,&ay,2))return false;
    cx=ax;cy=ay;
