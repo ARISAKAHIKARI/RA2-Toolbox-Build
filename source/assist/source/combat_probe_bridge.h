@@ -1,5 +1,4 @@
 #include "retail_threat_facts.h"
-#include "target_selection_policy.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -235,15 +234,21 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  }
  return result;
 }
-static bool retailNativeArea(uint32_t p,uint32_t q,const planner::Actor&a,
- targetselection::Source source,bool&known){
+enum RetailProbeSource { RetailProbeGuard=2,RetailProbeAreaGuard=3,RetailProbeAttack=4,RetailProbeAdvancedMove=6 };
+static int retailProbeSourceForIntent(bool global,int stance){
+ if(!global)return RetailProbeAdvancedMove;
+ if(stance==unitmodes::AreaGuardStance)return RetailProbeAreaGuard;
+ if(stance==unitmodes::GuardStance)return RetailProbeGuard;
+ return RetailProbeAttack;
+}
+static bool retailNativeArea(uint32_t p,uint32_t q,const planner::Actor&a,int source,bool&known){
  known=false;
- if(source==::assist::targetselection::Source::Attack){known=true;return true;}
- if(source!=::assist::targetselection::Source::Guard&&source!=::assist::targetselection::Source::AreaGuard){known=true;return false;}
+ if(source==RetailProbeAttack){known=true;return true;}
+ if(source!=RetailProbeGuard&&source!=RetailProbeAreaGuard){known=true;return false;}
  const uint32_t type=typeOf(p,kind(p));int32_t guard=0;
  if(!type||!read(type+0x5B8,&guard,4))return false;
  int64_t range=guard>0?guard:int64_t(a.range)+256;
- if(source==::assist::targetselection::Source::AreaGuard)range=std::min<int64_t>(range*2,4096);
+ if(source==RetailProbeAreaGuard)range=std::min<int64_t>(range*2,4096);
  if(range<0||range>65536)return false;
  const int64_t dx=int64_t(get<int>(p+0x9C))-get<int>(q+0x9C);
  const int64_t dy=int64_t(get<int>(p+0xA0))-get<int>(q+0xA0);
@@ -299,7 +304,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   if(rawOnly&&planner::spawnLauncher(a)&&unitStanceMode(p)==unitmodes::AttackStance)continue;
   auto& task=nativeOrders[order];
   const bool idleThrottle=localRuntime&&idleOrdinaryAcquisition(a,task);
-  const auto source=::assist::targetselection::sourceForIntent(task.global,
+  const int source=retailProbeSourceForIntent(task.global,
    task.stance==unitmodes::GuardStance,task.stance==unitmodes::AreaGuardStance);
   const targetselection::ScanIdentity key{w.match,a.id,p,task.token,source,0};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
@@ -315,13 +320,13 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    const bool sensed=(t.flags&planner::Cloaked)&&detectedByHouseSensor(q,lastHouse);
    if((t.flags&planner::Cloaked)&&!sensed&&!asw)continue;
    ++queries;
-   const int padding=source==::assist::targetselection::Source::AdvancedAttackMove?
+   const int padding=source==RetailProbeAdvancedMove?
     int(std::min(uint32_t(sh->advancedRangeCells),30u))*256:0;
    auto probe=probeCombatPair(p,q,a,t,padding,&batch,n,rawOnly,true);
    if(probe.flags&4){faulted=true;break;}
    if(!(probe.flags&planner::RetailCandidate))continue;
-   if(source==::assist::targetselection::Source::Attack)probe.flags|=planner::InAcquisitionRange;
-   if(source==::assist::targetselection::Source::AreaGuard){
+   if(source==RetailProbeAttack)probe.flags|=planner::InAcquisitionRange;
+   if(source==RetailProbeAreaGuard){
     bool areaKnown=false;const bool area=retailNativeArea(p,q,a,source,areaKnown);
     if(!areaKnown){faulted=true;break;}
     if(area&&t.id==a.target)probe.flags|=planner::InNativeArea;
