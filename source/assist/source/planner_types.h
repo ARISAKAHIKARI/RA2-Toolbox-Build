@@ -19,7 +19,7 @@ struct Actor {
 enum IntentMode { OrdinaryMove=0,MagnetronMove=1 };
 // Existing global word is a flags field; wire size and field offsets stay
 // unchanged. Suspended intents are persistent but cannot generate orders.
-enum IntentFlags:uint32_t {IntentGlobal=1u,IntentSuspended=2u,IntentStanceShift=2u,IntentStanceMask=7u<<IntentStanceShift,IntentEnhancedAcquisition=1u<<5,IntentAreaAnchor=1u<<6,IntentAreaManaged=1u<<7};
+enum IntentFlags:uint32_t {IntentGlobal=1u,IntentSuspended=2u,IntentStanceShift=2u,IntentStanceMask=7u<<IntentStanceShift,IntentEnhancedAcquisition=1u<<5,IntentAreaAnchor=1u<<6,IntentAreaManaged=1u<<7,IntentAreaReturning=1u<<8};
 inline uint32_t intentStanceFlags(int stance){return unitmodes::validStance(stance)?(uint32_t(stance+1)<<IntentStanceShift):0u;}
 inline int intentStance(uint32_t flags){const uint32_t value=(flags&IntentStanceMask)>>IntentStanceShift;return value>=1&&value<=4?int(value-1):int(unitmodes::Mixed);}
 struct Intent {uint32_t id,cell,token,mode;uint32_t global=0;};
