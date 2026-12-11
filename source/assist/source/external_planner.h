@@ -121,7 +121,7 @@ public:
  void accepted(const Order& order,int frame){
   if(order.purpose==MagnetronDropOrder){drops_[order.unit]={order.refinery,order.token,frame};auto it=advanced_.find(order.unit);if(it!=advanced_.end()){auto&t=it->second;t.pendingShot=t.retryShot=t.attacking=false;t.target=0;t.sent=frame;}return;}
   if(order.purpose==1||order.purpose==3){auto it=advanced_.find(order.unit);if(it==advanced_.end()||it->second.token!=order.token)return;auto&task=it->second;
-   task.sent=frame;task.attacking=order.mission==1;task.target=order.target;task.stopped=order.mission==5;
+   task.sent=frame;task.attacking=order.mission==1;task.target=order.target;task.stopped=order.mission==5||order.mission==11;
    task.pendingShot=order.mission==1;task.retryShot=false;task.shotStart=task.observedStart;task.urgent=false;
    if(order.mission==1){task.attackProgress=frame;task.progressX=task.observedX;task.progressY=task.observedY;task.lastFireStamp=task.observedStart;}
    task.pursuit=order.pursuit;task.moveCell=order.destination;
@@ -301,7 +301,7 @@ public:
     // Observe only its current native target; never replace it with a global
     // scan or a toolbox Move/Attack that would turn it into unrestricted Hunt.
     if(task.global&&task.stance==unitmodes::AreaGuardStance){
-     if(a->liftTarget){if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;continue;}
+     if(a->liftTarget){if(!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;continue;}
      const Actor*nativeTarget=actor(a->target);
      if(nativeTarget&&positionValid(*nativeTarget)&&(nativeTarget->flags&Enemy)&&compatibleTarget(*a,*nativeTarget,true)){
       task.target=nativeTarget->id;task.attacking=a->mission==1||a->queued==1;task.stopped=false;
@@ -359,7 +359,7 @@ public:
     // Attack/Move and restore native Guard. Area Guard is handled above by the
     // native area-limited target and Attack stance owns unrestricted pursuit.
     if(task.global&&task.stance==unitmodes::GuardStance&&!best){
-     if(task.attacking||task.pursuit||task.moveCell||a->mission==2||a->queued==2){
+     if(!task.stopped&&(task.attacking||task.pursuit||task.moveCell||a->mission==2||a->queued==2)){
       if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
      }
      continue;
