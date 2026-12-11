@@ -64,3 +64,5 @@ Portable tests include real Runtime sampling and final command admission over co
 - UI/INI：`NativeOrders.RemoveUnattackedTargetBPenalty`；默认 1。索敌频率 `TargetScanHz` 的有效范围调整为 10–60。
 
 - 空目标的 `emptyScan` 节流同步加速：普通/攻击/警戒/原生移动攻击使用对应原版 normal delay 的 1/4，区域警戒使用 area delay 的 1/4；基础间隔至少 1 帧，基础间隔达到 3 帧时才叠加 0–2 帧稳定抖动。默认规则下分别为普通 6–8 帧、区域警戒 9–11 帧，明显快于原版 27/36 帧。
+- 特殊建筑：`liveThreatPosed` 按 occupants、perOccupant、bunkerPresent、bunkerType 计算驻军/碉堡威胁值。
+- Hunt 的 mask=0 全局对象列表路径：扫描器有 flat 走线能力；当前 Runtime 生产接线只在磁电 Area Guard 设置 `spec.flat`，通用 Hunt mask=0 入口尚未接入。
