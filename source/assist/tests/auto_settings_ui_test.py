@@ -59,7 +59,7 @@ static int selectedTypeIndex(){return 0;}
 static WORD typeBinding(const char*){return 0;}
 static struct{void clear(){}}typeTap;
 static AdditionalSettings extra;
-static int advancedScanHz=10,advancedTargetPriority=0,shiftClickMode=0,shiftClickGap=0;static bool shiftClickEnabled=false,removeUnattackedTargetBPenalty=true,disableTargetEarlyStop=true,movingAcquisition=false,expandMovingAcquisitionUnits=false;
+static int advancedScanHz=10,advancedTargetPriority=0,shiftClickMode=0,shiftClickGap=0;static bool shiftClickEnabled=false,removeUnattackedTargetBPenalty=true,disableTargetEarlyStop=true,movingAcquisition=false,expandMovingAcquisitionUnits=false,localScenarioDisguise=false;
 namespace airway{static unsigned resets=0;static void reset(){++resets;}}
 static struct{unsigned clears=0;void clear(){++clears;}}pointerMatches;
 static struct{void clear(){}}infantryEntryResult;
@@ -414,6 +414,8 @@ int main(){
  fields[819]=1;assert(autoSettingChanged(819,BN_CLICKED)&&removeUnattackedTargetBPenalty);
  fields[820]=0;assert(autoSettingChanged(820,BN_CLICKED)&&!disableTargetEarlyStop&&removeUnattackedTargetBPenalty);
  fields[820]=1;assert(autoSettingChanged(820,BN_CLICKED)&&disableTargetEarlyStop);
+ fields[823]=1;assert(autoSettingChanged(823,BN_CLICKED)&&localScenarioDisguise);
+ fields[823]=0;assert(autoSettingChanged(823,BN_CLICKED)&&!localScenarioDisguise);
  fields[822]=1;assert(autoSettingChanged(822,BN_CLICKED)&&!expandMovingAcquisitionUnits);
  fields[821]=1;assert(autoSettingChanged(821,BN_CLICKED)&&movingAcquisition);
  fields[822]=1;assert(autoSettingChanged(822,BN_CLICKED)&&expandMovingAcquisitionUnits);

@@ -247,7 +247,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  gates.set(Check::Enemy,booleanGate(true,(victim.flags&planner::Enemy)!=0));
  gates.set(Check::HarvesterTruce,Gate::Pass);
  gates.set(Check::ScanRange,retailScanRangeGate(p,q,victim,probe,sourceMode,scanRange,scanPoint));
- const int gameMode=get<int>(0xA8B238);
+ int gameMode=-1;if(!read(0xA8B238,&gameMode,4))return false;
  if(gameMode==0&&tk!=0){
   uint8_t owned=0,discovered=0;
   if(!read(q+0x41A,&owned,1)||!read(q+0x41B,&discovered,1))return false;
@@ -263,20 +263,34 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  uint8_t disguisedByte=0;
  if(!read(q+0x513,&disguisedByte,1))return false;
  const bool disguised=disguisedByte!=0;
- // The overwhelmingly common undisguised candidate needs no timer reads.
- const bool blink=disguised&&!sf.detectDisguise&&
-  (get<int>(q+0x1EC)>0||get<int>(q+0x1F4)>0);
- gates.set(Check::Disguise,disguiseGate(disguised,sf.detectDisguise,blink));
+ // The human scanner does not use the AI-only disguise blink/roll.
+ gates.set(Check::Disguise,disguiseGate(disguised,sf.detectDisguise,
+  sh&&targetselection::localScenarioDisguiseOverride(uint32_t(sh->advancedPriority),gameMode)));
  gates.set(Check::Mask,Gate::Pass);
- if(gameMode==0&&tk==3&&!(sk==1&&sf.engineer)){
-  int occupants=0;if(!read(q+0x110,&occupants,4)||occupants<0)return false;
-  if(occupants>0)gates.set(Check::HumanBuilding,Gate::Unknown);
-  else{
-   const bool armed=planner::validWeaponRange(target.weapons[0])||planner::validWeaponRange(target.weapons[1]);
-   const Gate threatPosed=booleanGate(tf.threatPosedKnown,tf.threatPosed!=0);
-   gates.set(Check::HumanBuilding,humanBuildingGate(true,true,false,booleanGate(true,armed),threatPosed));
+ // G24 applies to the player-commanded scanner, not campaign alone.
+ Gate buildingGate=Gate::Pass;
+ if(tk==3&&(actor.flags&planner::Own)&&!(sk==1&&sf.engineer)){
+  uint32_t team=0;if(sk!=3&&!read(p+0x5D4,&team,4))return false;
+  if(!team){
+   int occupants=0;if(!read(q+0x110,&occupants,4)||occupants<0)return false;
+   if(occupants>0)buildingGate=Gate::Unknown;
+   else{
+    const bool armed=planner::validWeaponRange(target.weapons[0])||planner::validWeaponRange(target.weapons[1]);
+    buildingGate=humanBuildingGate(true,true,false,booleanGate(true,armed),booleanGate(tf.threatPosedKnown,tf.threatPosed!=0));
+   }
+   // Native 1x1 undeployable exception; no foundation reads for normal buildings.
+   if(buildingGate!=Gate::Pass){
+    uint32_t undeploy=0;if(!read(targetType+0x408,&undeploy,4))return false;
+    if(undeploy){
+     int foundation=-1,w=0,h=0;
+     if(!read(targetType+0xEF0,&foundation,4)||foundation<0||foundation>=21||
+        !read(0x8192B8+uint32_t(foundation)*4,&w,4)||!read(0x819310+uint32_t(foundation)*4,&h,4))return false;
+     if(w==1&&h==1)buildingGate=Gate::Pass;
+    }
+   }
   }
- }else gates.set(Check::HumanBuilding,Gate::Pass);
+ }
+ gates.set(Check::HumanBuilding,buildingGate);
  gates.set(Check::BridgeLayer,Gate::Pass);
  const auto eligible=eligibility(gates);
  if(eligible!=::assist::targetselection::retail::Threat::Accepted){evaluation=Evaluation{eligible,0};return true;}

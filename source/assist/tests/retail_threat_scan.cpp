@@ -53,9 +53,9 @@ int main(){
  Gates scoreGates{};for(unsigned i=0;i<unsigned(Check::Count);++i)scoreGates.set(static_cast<Check>(i),Gate::Pass);
  // Native disguise admission remains independent from all score options.
  for(unsigned bits=0;bits<8;++bits){
-  const bool disguised=bits&1,detector=bits&2,exposed=bits&4;
-  const bool pass=!disguised||detector||exposed;
-  auto gates=scoreGates;gates.set(Check::Disguise,disguiseGate(disguised,detector,exposed));
+  const bool disguised=bits&1,detector=bits&2,localOverride=bits&4;
+  const bool pass=!disguised||detector||localOverride;
+  auto gates=scoreGates;gates.set(Check::Disguise,disguiseGate(disguised,detector,localOverride));
   assert(eligibility(gates)==(pass?retail::Threat::Accepted:retail::Threat::Rejected));
  }
  Coefficients scoreCoefficients{};scoreCoefficients.targetEffectiveness=-200;

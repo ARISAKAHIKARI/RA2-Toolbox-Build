@@ -36,8 +36,8 @@ constexpr Gate booleanGate(bool observed,bool pass){
 }
 // Disguise is an acquisition fact, separate from weapon compatibility and
 // numeric threat ranking. It does not change explicit player orders.
-constexpr Gate disguiseGate(bool disguised,bool nativeDetector,bool nativeExposed){
- return booleanGate(true,!disguised||nativeDetector||nativeExposed);
+constexpr Gate disguiseGate(bool disguised,bool nativeDetector,bool localScenarioOverride){
+ return booleanGate(true,!disguised||nativeDetector||localScenarioOverride);
 }
 constexpr Gate passiveVerses(bool observed,double verses){
  return booleanGate(observed,verses>0.02);

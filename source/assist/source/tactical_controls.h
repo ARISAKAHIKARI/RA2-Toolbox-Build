@@ -76,6 +76,7 @@ toggle(819,L"移除未反击目标的 B 项扣分",removeUnattackedTargetBPenalt
 note(L"保留反击加分；仅作用于工具箱负责的自动索敌。",44);
 toggle(820,L"取消 R1/R2 提前结束",disableTargetEarlyStop);next();
 note(L"按原版环顺序扫描完整有效范围，保持同分处理；不扩大索敌范围。",44);
+toggle(823,L"自定义伪装索敌（单机）",localScenarioDisguise);next();
 magnetronCheck=toggle(477,L"磁电轮换攻击",magnetronMode,20,210);magnetronKeyEdit=key(478,magnetronKey,240,258,true);mouse(pointerinput::MouseMagnetron);next();
  automaticToggle(9042,L"磁电全局无限吸",extra.magnetronGlobal);next();note(L"自动接管空闲磁电，沿用轮换和类型清单；手动移动或攻击优先。关闭后停止自动接续。");
 extraControls[EnterEnabled]=toggle(702,L"高级进驻",extra.enter,20,210);holdPresetControl(EnterPreset,EnterCustom,extra.enterKey);mouse(pointerinput::MouseEnter);next();

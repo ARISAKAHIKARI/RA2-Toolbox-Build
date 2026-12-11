@@ -55,16 +55,34 @@ int main(){
  task.mode=planner::OrdinaryMove;
  planner::Order shot{};shot.unit=20;shot.target=30;shot.mission=1;shot.purpose=planner::CombatOrder;
  require(externalOrderValid(shot,lastHouse),"positive in-range accepted threat");
- // A disguise transition after sampling must be represented by the same
- // admission rule at delivery. Native exposure restores normal eligibility.
- set<uint8_t>(q+0x513,1);
- require(!externalOrderValid(shot,lastHouse),"native disguise active after sampling");
- set<int>(q+0x1EC,1);
- require(externalOrderValid(shot,lastHouse),"native exposed disguise");
- set<int>(q+0x1EC,0);
- require(!externalOrderValid(shot,lastHouse),"native disguise recovered");
- set<uint8_t>(q+0x513,0);
+ // Human detector, explicit local scenario preference, and normal state.
+ set<uint8_t>(q+0x513,1);set<int>(q+0x1EC,1);
+ require(!externalOrderValid(shot,lastHouse),"AI-only blink is not a human detector");
+ set<bool>(st+0xD31,true);
+ require(externalOrderValid(shot,lastHouse),"native detector accepts disguise");
+ set<bool>(st+0xD31,false);set<int>(q+0x1EC,0);
+ sh->advancedPriority=targetselection::LocalScenarioDisguiseFlag;
+ require(!externalOrderValid(shot,lastHouse),"local preference is inactive in network sessions");
+ set<int>(0xA8B238,5);
+ require(externalOrderValid(shot,lastHouse),"explicit local scenario preference");
+ sh->advancedPriority=0;
+ require(!externalOrderValid(shot,lastHouse),"default restored");
+ set<int>(0xA8B238,3);set<uint8_t>(q+0x513,0);
  require(externalOrderValid(shot,lastHouse),"native disguise ended");
+ // Same building, same selected weapon: eligibility is independent of mode.
+ set<uint32_t>(q,0x7E3EBC);set<uint32_t>(q+0x520,tt);
+ set<uint32_t>(tt+0x898,weapon);set<uint8_t>(q+0x41B,1);
+ for(int mode:{0,3,4,5}){
+  set<int>(0xA8B238,mode);set<int>(tt+0x670,0);
+  require(!externalOrderValid(shot,lastHouse),"armed zero-threat building");
+  set<int>(tt+0x670,30);
+  require(externalOrderValid(shot,lastHouse),"armed positive-threat building");
+  set<uint32_t>(tt+0x898,0);
+  require(!externalOrderValid(shot,lastHouse),"unarmed positive-threat building");
+  set<uint32_t>(tt+0x898,weapon);
+ }
+ set<int>(0xA8B238,3);set<int>(tt+0x670,10);
+ set<uint32_t>(tt+0x898,0);set<uint32_t>(q,0x7F5C70);
  set<int>(q+0xAC,23);
  require(!externalOrderValid(shot,lastHouse),"NoThreat mission changed after capture");
  set<int>(q+0xAC,5);set<bool>(q+0x3D5,false);

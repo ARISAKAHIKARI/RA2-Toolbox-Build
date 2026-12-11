@@ -48,6 +48,12 @@ int main(){
  assert(priorityFor(Source::Attack,RemoveUnattackedTargetBPenaltyFlag|1u)==PriorityId::Native);
  assert(removeUnattackedTargetBPenalty(RemoveUnattackedTargetBPenaltyFlag));
  assert(!removeUnattackedTargetBPenalty(0));
+ const auto local=packScanOptions(1,true,true,false,false,true);
+ assert(priorityFor(Source::AdvancedAttackMove,local)==PriorityId::Effectiveness);
+ for(int mode=-1;mode<=8;++mode){
+  assert(localScenarioDisguiseOverride(local,mode)==(mode==0||mode==5));
+  assert(!localScenarioDisguiseOverride(0,mode));
+ }
  for(unsigned bits=0;bits<4;++bits){
   const auto opts=packScanOptions(1,true,true,bool(bits&1),bool(bits&2));
   assert(movingAcquisitionEnabled(opts)==bool(bits&1));
