@@ -302,14 +302,16 @@ public:
     // scan or a toolbox Move/Attack that would turn it into unrestricted Hunt.
     if(task.global&&task.stance==unitmodes::AreaGuardStance){
      if(a->liftTarget){
-      if(!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
+      if(task.stopped&&world.frame-task.sent>=12)task.stopped=false;
+      if(!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose})){++sent;task.stopped=true;}
       continue;
      }
      const bool nativeAttack=a->mission==1||a->queued==1;
      const Actor*nativeTarget=actor(a->target);
      if(a->target&&!nativeTarget){task.progress.combat(a->x,a->y,world.frame);continue;} // An unpublished target page is not proof the native target disappeared.
      if(!nativeTarget||!positionValid(*nativeTarget)||!(nativeTarget->flags&Enemy)||!compatibleTarget(*a,*nativeTarget,true)){
-      if((task.attacking||nativeAttack)&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
+      if(task.stopped&&nativeAttack&&world.frame-task.sent>=12)task.stopped=false;
+      if((task.attacking||nativeAttack)&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose})){++sent;task.stopped=true;}
       else{task.target=0;task.attacking=false;}
       task.progress.combat(a->x,a->y,world.frame);continue;
      }
@@ -319,7 +321,8 @@ public:
      if(!inRange){
       // Native Area Guard owns the approach. If our prior in-range Attack
       // became a pursuit, restore Area Guard rather than chase past its area.
-      if((task.attacking||nativeAttack)&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
+      if(task.stopped&&nativeAttack&&world.frame-task.sent>=12)task.stopped=false;
+      if((task.attacking||nativeAttack)&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose})){++sent;task.stopped=true;}
       else task.attacking=false;
       task.progress.combat(a->x,a->y,world.frame);continue;
      }
@@ -384,8 +387,9 @@ public:
     // Attack/Move and restore native Guard. Area Guard is handled above by the
     // native area-limited target and Attack stance owns unrestricted pursuit.
     if(task.global&&task.stance==unitmodes::GuardStance&&!best){
+     if(task.stopped&&(task.attacking||a->mission==1||a->mission==2||a->queued==2||a->liftTarget)&&world.frame-task.sent>=12)task.stopped=false;
      if(!task.stopped&&(task.attacking||task.pursuit||task.moveCell||a->mission==2||a->queued==2||a->liftTarget)){
-      if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
+      if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,5,0,purpose})){++sent;task.stopped=true;}
      }
      continue;
     }
