@@ -1119,7 +1119,26 @@ static void testOrdinaryStanceAdmission(){
    set<uint32_t>(actor+0x2B4,0);nativeCount=0;advancedObjects.clear();
   }
  }
- std::puts("PASS ordinary Attack adoption, manual ownership, retained route and native stance restoration");
+ // Inferred guard has no UI override. Only observed native passive
+ // authority or an acknowledged toolbox target may pass the execution gate.
+ unitStanceOverrides.clear();
+ nativeCount=1;auto&inferred=nativeOrders[0];inferred={};
+ inferred.id=20;inferred.p=actor;inferred.token=manualVersions.get(20);
+ inferred.global=inferred.panelAttack=inferred.implicitStance=true;
+ inferred.stance=unitmodes::GuardStance;inferred.implicitAt=clockNow;
+ set<int>(actor+0xAC,5);set<int>(actor+0xB4,-1);
+ set<uint32_t>(actor+0x2B4,0);
+ check(panelAttackIntentFlags(inferred,lastHouse)&planner::IntentSuspended,"inferred guard skipped input grace");
+ clockNow+=600;
+ check(!(panelAttackIntentFlags(inferred,lastHouse)&planner::IntentSuspended),"default Guard was not admitted without a UI override");
+ set<uint32_t>(actor+0x2B4,enemy);set<uint8_t>(actor+0x50C,1);
+ check(!(panelAttackIntentFlags(inferred,lastHouse)&planner::IntentSuspended),"passive native target not admitted");
+ set<uint8_t>(actor+0x50C,0);
+ check(panelAttackIntentFlags(inferred,lastHouse)&planner::IntentSuspended,"unclassified native target was adopted");
+ set<uint32_t>(actor+0x2B4,0);set<int>(actor+0xAC,23);
+ check(panelAttackIntentFlags(inferred,lastHouse)&planner::IntentSuspended,"default harmless mission was acquired");
+ nativeCount=0;advancedObjects.clear();
+ std::puts("PASS ordinary Attack adoption, manual ownership, inferred Guard and native stance restoration");
 }
 static void testIdentitySampleFailure(){
  reset();const auto t=makeType(),carrier=object(t,2,20),passenger=object(t,1,21);
