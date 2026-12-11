@@ -44,6 +44,10 @@ int main(){
  assert(priorityFor(Source::AdvancedAttackMove,0)==PriorityId::Value);
  assert(priorityFor(Source::AdvancedAttackMove,1)==PriorityId::Effectiveness);
  assert(priorityFor(Source::AdvancedAttackMove,999)==PriorityId::Native);
+ assert(priorityFor(Source::AdvancedAttackMove,RemoveUnattackedTargetBPenaltyFlag|1u)==PriorityId::Effectiveness);
+ assert(priorityFor(Source::Attack,RemoveUnattackedTargetBPenaltyFlag|1u)==PriorityId::Native);
+ assert(removeUnattackedTargetBPenalty(RemoveUnattackedTargetBPenaltyFlag));
+ assert(!removeUnattackedTargetBPenalty(0));
  assert(!canRank(Source::AdvancedAttackMove,false,Threat::Accepted,PriorityId::Native));
  assert(!canRank(Source::AdvancedAttackMove,false,Threat::Unknown,PriorityId::Value));
  assert(!canRank(Source::AdvancedAttackMove,false,Threat::Rejected,PriorityId::Effectiveness));
