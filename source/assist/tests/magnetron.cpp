@@ -25,7 +25,7 @@ int main(){
  // Two magnets may attack the same ground target, no reservation.
  p.reset();w.frame=200;w.intentCount=2;w.count=9;w.actors[1].flags=Enemy;
  a.target=0;a.liftTarget=0;a.liftHeight=0;w.actors[2].flags=Protected;
- auto&second=w.actors[8];second=a;second.id=11;w.intents[1]={11,31031,0,MagnetronMove,1};w.intents[0].global=1;
+ auto&second=w.actors[8];second=a;second.id=11;w.intents[1]={11,31031,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::GuardStance)};w.intents[0].global=IntentGlobal|intentStanceFlags(unitmodes::GuardStance);
  orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==2&&orders[0].target==21&&orders[1].target==21);
  for(auto&o:orders)p.accepted(o,w.frame);
  a.target=second.target=21;
@@ -56,7 +56,7 @@ int main(){
  p.reset();++w.frame;w.actors[1].x=a.x+3000;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.empty());
  // A stationary Attack outside either boundary must leave the wait state.
  // Global mode uses the same pursuit moves, and returns to Attack on entry.
- for(int offset:{128,2304}){p.reset();w.frame=600;w.count=2;w.intentCount=1;w.intents[0].global=1;
+ for(int offset:{128,2304}){p.reset();w.frame=600;w.count=2;w.intentCount=1;w.intents[0].global=IntentGlobal|intentStanceFlags(unitmodes::AttackStance);
   a.x=a.y=5000;a.target=0;a.mission=5;a.destinationCell=0;a.rearmStart=-1;a.rearmDuration=0;
   auto&e=w.actors[1];e.x=a.x+offset;e.y=a.y;e.flags=Enemy;
   orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].mission==1);p.accepted(orders[0],w.frame);a.target=e.id;a.mission=1;
@@ -66,22 +66,62 @@ int main(){
   for(int n=0;n<12;++n){++w.frame;assert(p.step(w,MagnetronInput,200,300,90).empty());}
   e.x=a.x+1024;++w.frame;orders=p.step(w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].mission==1&&orders[0].target==e.id);
  }
- // Persistent attack starts without a native Attack or an attached victim.
- // Empty acquisition is not task completion. Test both passive stances.
- for(int mission:{5,11}){
-  auto idleData=std::make_unique<World>();auto&iw=*idleData;Planner idlePlanner;
-  iw.match=3;iw.frame=1;iw.count=2;iw.intentCount=1;
-  auto&m=iw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=mission;m.rearmStart=-1;
+ // Guard may acquire only targets already inside weapon range. If the
+ // target leaves range, it restores Guard instead of pursuing it.
+ {
+  auto guardData=std::make_unique<World>();auto&gw=*guardData;Planner guard;
+  gw.match=3;gw.frame=1;gw.count=2;gw.intentCount=1;
+  auto&m=gw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=5;m.rearmStart=-1;
   m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
-  iw.intents[0]={10,30030,0,MagnetronMove,1};
-  auto&v=iw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=15000;v.y=5000;
-  auto step=[&]{return idlePlanner.step(iw,MagnetronInput,200,300,90);};
-  for(int n=0;n<200;++n){assert(step().empty()&&idlePlanner.hasJobs());++iw.frame;}
-  v.x=5500;auto result=step();assert(result.size()==1&&result[0].mission==1&&result[0].target==v.id);
-  idlePlanner.accepted(result[0],iw.frame);
-  // The registered unit is not selected; selection was never a targeting gate.
-  assert(!(m.flags&Selected));
-  ++iw.frame;m.manualVersion=1;assert(step().empty()&&!idlePlanner.hasJobs());
+  auto&v=gw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=15000;v.y=5000;
+  gw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::GuardStance)};
+  auto step=[&]{return guard.step(gw,MagnetronInput,200,300,90);};
+  assert(step().empty()&&guard.hasJobs());
+  v.x=5500;++gw.frame;auto result=step();assert(result.size()==1&&result[0].mission==1&&result[0].target==v.id);
+  guard.accepted(result[0],gw.frame);m.target=v.id;m.mission=1;
+  v.x=10000;++gw.frame;result=step();
+  assert(result.size()==1&&result[0].mission==5&&!result[0].target&&!result[0].pursuit);
+ }
+ // Area Guard never invents a target or an unrestricted Attack/Move. Its
+ // current native target defines the area boundary; after a lift it restores
+ // native Area Guard (11), not ordinary Guard (5).
+ {
+  auto areaData=std::make_unique<World>();auto&aw=*areaData;Planner area;
+  aw.match=4;aw.frame=1;aw.count=2;aw.intentCount=1;
+  auto&m=aw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=11;m.rearmStart=-1;
+  m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
+  auto&v=aw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=15000;v.y=5000;m.target=v.id;
+  aw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::AreaGuardStance)};
+  auto step=[&]{return area.step(aw,MagnetronInput,200,300,90);};
+  assert(step().empty()&&area.hasJobs());
+  m.mission=2;++aw.frame;assert(step().empty()); // native Area Guard owns the approach
+  m.mission=1;++aw.frame;assert(step().empty()); // native Area Guard owns the shot
+  m.liftTarget=v.id;m.liftHeight=0;v.flags|=Manipulated;++aw.frame;assert(step().empty());
+  m.liftHeight=1;++aw.frame;auto result=step();
+  assert(result.size()==1&&result[0].mission==11&&!result[0].target&&!result[0].pursuit);
+  area.accepted(result[0],aw.frame);++aw.frame;assert(step().empty());
+ }
+ // Area Guard cannot select an enemy that the native Area Guard mission has
+ // not selected, even when that enemy is close enough to fire upon.
+ {
+  auto areaData=std::make_unique<World>();auto&aw=*areaData;Planner area;
+  aw.match=5;aw.frame=1;aw.count=2;aw.intentCount=1;
+  auto&m=aw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=11;
+  m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
+  auto&v=aw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
+  aw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::AreaGuardStance)};
+  assert(area.step(aw,MagnetronInput,200,300,90).empty());
+ }
+ // An unset/Sleep mission is not an implicit acquisition stance. Infinite
+ // absorb must not turn it into Attack, Guard, or Area Guard.
+ {
+  auto idleData=std::make_unique<World>();auto&iw=*idleData;Planner idlePlanner;
+  iw.match=6;iw.frame=1;iw.count=2;iw.intentCount=1;
+  auto&m=iw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=0;m.rearmStart=-1;
+  m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
+  auto&v=iw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
+  iw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal};
+  assert(idlePlanner.step(iw,MagnetronInput,200,300,90).empty()&&!idlePlanner.hasJobs());
  }
  // Persistent Attack selected during movement. The intent exists but is
  // suspended, then the first ready frame must acquire without a manual shot.
@@ -91,9 +131,9 @@ int main(){
   auto&m=sw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=2;
   m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
   auto&v=sw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
-  sw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|IntentSuspended};
+  sw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::AttackStance)|IntentSuspended};
   for(int n=0;n<20;++n){assert(suspended.step(sw,MagnetronInput,200,300,90).empty());++sw.frame;}
-  m.mission=5;sw.intents[0].global=IntentGlobal;
+  m.mission=5;sw.intents[0].global=IntentGlobal|intentStanceFlags(unitmodes::AttackStance);
   auto first=suspended.step(sw,MagnetronInput,200,300,90);
   assert(first.size()==1&&first[0].mission==1&&first[0].target==21);
   suspended.accepted(first[0],sw.frame);
@@ -107,7 +147,7 @@ int main(){
   cw.match=1;cw.frame=1;cw.count=2;cw.intentCount=1;
   auto&m=cw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=5;m.rearmStart=-1;
   m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
-  cw.intents[0]={10,30030,0,MagnetronMove,global};
+  cw.intents[0]={10,30030,0,MagnetronMove,global?(IntentGlobal|intentStanceFlags(unitmodes::GuardStance)):0u};
   auto&v=cw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
   auto next=[&](){return cycle.step(cw,MagnetronInput,200,300,90);};
   for(int repeat=0;repeat<3;++repeat){
@@ -136,7 +176,7 @@ int main(){
   auto&magnet=frame.actors[0];magnet.id=10;magnet.flags=Own;magnet.kind=2;
   magnet.x=magnet.y=5000;magnet.mission=5;magnet.range=2048;
   magnet.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
-  frame.intents[0]={10,30030,0,MagnetronMove,IntentGlobal};
+  frame.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::GuardStance)};
   auto&enemy=frame.actors[1];enemy.id=21;enemy.flags=Enemy;
   enemy.kind=2;enemy.x=5500;enemy.y=5000;
   auto step=[&]{return rearming.step(frame,MagnetronInput,200,300,45);};
@@ -159,7 +199,7 @@ int main(){
   auto data=std::make_unique<World>();auto&frame=*data;Planner stalled;
   frame.match=2;frame.frame=100;frame.count=alternate?3:2;frame.intentCount=1;
   auto&magnet=frame.actors[0];magnet.id=10;magnet.flags=Own;magnet.kind=2;magnet.x=magnet.y=5000;magnet.mission=5;magnet.range=2048;
-  magnet.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};frame.intents[0]={10,30030,0,MagnetronMove,1};
+  magnet.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};frame.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::GuardStance)};
   for(int i=1;i<frame.count;++i){auto&enemy=frame.actors[i];enemy.id=20+i;enemy.flags=Enemy;enemy.kind=2;enemy.x=5500;enemy.y=5000;enemy.cost=1200/i;}
   auto step=[&]{return stalled.step(frame,MagnetronInput,200,300,90);};
   auto result=step();assert(result.size()==1&&result[0].target==21);stalled.accepted(result[0],frame.frame);
