@@ -1,5 +1,6 @@
 #pragma once
 #include "protocol.h"
+#include "target_selection_policy.h"
 #include "planner_provenance.h"
 #include "native_orders.h"
 #include "ore_queue.h"
