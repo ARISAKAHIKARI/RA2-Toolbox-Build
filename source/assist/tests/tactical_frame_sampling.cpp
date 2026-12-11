@@ -1108,6 +1108,16 @@ static void testOrdinaryStanceAdmission(){
   set<int>(actor+0xAC,mission==5?11:5);set<uint32_t>(actor+0x5A4,0);
   panelStanceTick(lastHouse,snap.frame+5);panelStanceTick(lastHouse,snap.frame+6);
   check(stanceMissions==std::vector<int>{mission}&&!nativeCount,"restore the selected native stance once");
+  set<int>(actor+0xAC,mission);set<int>(actor+0xB4,-1);
+  panelStanceTick(lastHouse,snap.frame+7);
+  if(mode==unitmodes::HarmlessStance)check(!nativeCount,"harmless acquired a combat task");
+  else{
+   check(nativeCount==1&&nativeOrders[0].stance==mode,"stationary stance did not acquire persistent intent");
+   check(!(panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended),"stationary intent unexpectedly blocked");
+   set<uint32_t>(actor+0x2B4,enemy);set<uint8_t>(actor+0x50C,0);
+   check(panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended,"manual target was adopted");
+   set<uint32_t>(actor+0x2B4,0);nativeCount=0;advancedObjects.clear();
+  }
  }
  std::puts("PASS ordinary Attack adoption, manual ownership, retained route and native stance restoration");
 }
