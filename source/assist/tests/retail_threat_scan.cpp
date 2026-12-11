@@ -17,7 +17,7 @@ int main(){
  auto none=[](unsigned){return Offer{true,0};};
  auto air=[](unsigned){return Offer{true,1};};
  auto cell=[](int x,int y){return Offer{true,uint32_t(x==12&&y==10?2:x==18&&y==10?3:0)};};
- auto eval=[](uint32_t id){return Evaluation{Threat::Accepted,id==3?500:100};};
+ auto eval=[](uint32_t id){return Evaluation{retail::Threat::Accepted,id==3?500:100};};
  ScanSpec s;s.x=s.y=10;s.bound=12;s.air=true;s.airCount=1;
  auto r=scan(s,air,none,cell,eval);
  assert(r.complete&&r.earlyStop&&r.rings==4&&r.winner==1); // air wins tie
@@ -53,12 +53,12 @@ int main(){
  OwnershipFacts o;o.identityKnown=o.revisionKnown=o.hasTarget=true;
  assert(classifyOwnership(o)==Ownership::Unknown);
  o.nativeAutomaticEvidence=true;assert(classifyOwnership(o)==Ownership::NativeAutomatic);
- assert(canRetarget(classifyOwnership(o),true,1,2,Threat::Accepted,true,false));
- assert(!canRetarget(classifyOwnership(o),false,1,2,Threat::Accepted,true,false));
- assert(!canRetarget(classifyOwnership(o),true,1,2,Threat::Accepted,true,true));
+ assert(canRetarget(classifyOwnership(o),true,1,2,assist::targetselection::Threat::Accepted,true,false));
+ assert(!canRetarget(classifyOwnership(o),false,1,2,assist::targetselection::Threat::Accepted,true,false));
+ assert(!canRetarget(classifyOwnership(o),true,1,2,assist::targetselection::Threat::Accepted,true,true));
  o.manualActive=true;o.toolAutomaticEvidence=true;
  assert(classifyOwnership(o)==Ownership::Manual);
- assert(!canRetarget(classifyOwnership(o),true,1,2,Threat::Accepted,true,false));
+ assert(!canRetarget(classifyOwnership(o),true,1,2,assist::targetselection::Threat::Accepted,true,false));
  o.manualActive=false;o.otherTask=true;assert(classifyOwnership(o)==Ownership::OtherTask);
  o.otherTask=false;o.revisionKnown=false;assert(classifyOwnership(o)==Ownership::Unknown);
  // Same facts, different priority: ordinary Guard cannot select a custom
@@ -81,6 +81,6 @@ int main(){
  auto missing=[&](uint32_t id){auto c=evidence(id);if(id==2)c.complete=false;return c;};
  assert(!selectAutomatic(Source::AdvancedAttackMove,0,spec,3,air,none,cell,roster,missing).complete);
  assert(canApplySelection(value,Ownership::NativeAutomatic,1,true,assist::targetselection::Threat::Accepted,false));
- assert(!canApplySelection(value,Ownership::Manual,1,true,Threat::Accepted,false));
+ assert(!canApplySelection(value,Ownership::Manual,1,true,assist::targetselection::Threat::Accepted,false));
  assert(!canApplySelection(value,Ownership::NativeAutomatic,1,true,assist::targetselection::Threat::Unknown,false));
 }
