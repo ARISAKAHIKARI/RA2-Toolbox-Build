@@ -398,7 +398,7 @@ public:
     if(task.continuation.awaiting()&&!a->liftTarget){
      task.urgent=false;if(task.continuation.mission==1)task.progress.combat(a->x,a->y,world.frame);continue;
     }
-    task.urgent=false;task.scanned=true;task.scannedAt=world.tick;
+    if(!task.areaAnchor){task.urgent=false;task.scanned=true;task.scannedAt=world.tick;}
     const Actor* current=task.attacking?actor(task.target):nullptr;if(current&&!positionValid(*current))current=nullptr;
     if(task.global&&task.stance==unitmodes::GuardStance&&task.attacking&&a->target&&!current){task.progress.combat(a->x,a->y,world.frame);continue;}
     const auto acquisitionSource=targetselection::sourceForIntent(task.global,
