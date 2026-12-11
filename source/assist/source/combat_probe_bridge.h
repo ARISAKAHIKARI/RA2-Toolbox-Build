@@ -231,6 +231,22 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  }
  return result;
 }
+static bool retailNativeArea(uint32_t p,uint32_t q,const planner::Actor&a,
+ targetselection::Source source,bool&known){
+ known=false;
+ if(source==targetselection::Source::Attack){known=true;return true;}
+ if(source!=targetselection::Source::Guard&&source!=targetselection::Source::AreaGuard){known=true;return false;}
+ const uint32_t type=typeOf(p,kind(p));int32_t guard=0;
+ if(!type||!read(type+0x5B8,&guard,4))return false;
+ int64_t range=guard>0?guard:int64_t(a.range)+256;
+ if(source==targetselection::Source::AreaGuard)range=std::min<int64_t>(range*2,4096);
+ if(range<0||range>65536)return false;
+ const int64_t dx=int64_t(get<int>(p+0x9C))-get<int>(q+0x9C);
+ const int64_t dy=int64_t(get<int>(p+0xA0))-get<int>(q+0xA0);
+ const int64_t dz=int64_t(get<int>(p+0xA4))-get<int>(q+0xA4);
+ if(std::abs(dx)>1048576||std::abs(dy)>1048576||std::abs(dz)>1048576)return false;
+ known=true;return dx*dx+dy*dy+dz*dz<=range*range;
+}
 static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Enemy)&&!(a.flags&(planner::Protected|planner::Cloaked|planner::Limbo|planner::OffMap|planner::Transported));}
 // Only idle, completed-empty scans are throttled in this migration step.
  // Existing targets, movement, shot retries and acknowledgements still use
@@ -261,10 +277,11 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
  // lookup, selector calls and batch invalidation below remain per pair.
  static int enemyIndices[planner::MaxActors];
  int enemies=0;
- for(int n=0;n<w.count;++n){const auto&t=w.actors[n];const bool detected=!rawOnly&&anyASWEnabled()&&(t.flags&planner::Enemy)&&(t.flags&planner::Cloaked)&&!(t.flags&(planner::Protected|planner::Limbo|planner::OffMap|planner::Transported))&&t.kind==2&&worldByID(t.id)&&detectedNavalTarget(worldByID(t.id),lastHouse);
- if(combatCandidate(t)||detected){
-  enemyIndices[enemies++]=n;targetSamples[n].epoch=0;
- }}
+ for(int n=0;n<w.count;++n){
+  const auto&t=w.actors[n];uint32_t q=worldByID(t.id);
+  const bool detected=(t.flags&planner::Cloaked)&&q&&detectedByHouseSensor(q,lastHouse);
+  if(combatCandidate(t)||detected){enemyIndices[enemies++]=n;targetSamples[n].epoch=0;}
+ }
  CombatProbeBatch batch{targetSamples};
  int visited=0,queries=0,sources=0;
  const bool localRuntime=runtimeDirectActions&&!sampleReadDepth&&sh->computeApplied==compute::All&&!sh->plannerTracking;
@@ -286,13 +303,26 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount+enemies>planner::MaxCombatProbes)break;
   ++sources;const int first=w.combatCount;bool faulted=false;
   const bool asw=explicitASWSource(p,a);
-  for(int at=0;at<enemies;++at){const int n=enemyIndices[at];const auto&t=w.actors[n];if((t.flags&planner::Cloaked)&&!asw)continue;++queries;uint32_t q=worldByID(t.id);
+  for(int at=0;at<enemies;++at){
+   const int n=enemyIndices[at];const auto&t=w.actors[n];uint32_t q=worldByID(t.id);
    // A missed UID in this publication leaves acquisition incomplete. Do not
    // publish an empty candidate list that can interrupt an existing Attack.
    if(!q||q!=t.sourcePointer){faulted=true;break;}
-   auto probe=probeCombatPair(p,q,a,t,int(std::min(uint32_t(sh->advancedRangeCells),30u))*256,&batch,n,rawOnly);
+   const bool sensed=(t.flags&planner::Cloaked)&&detectedByHouseSensor(q,lastHouse);
+   if((t.flags&planner::Cloaked)&&!sensed&&!asw)continue;
+   ++queries;
+   const int padding=source==targetselection::Source::AdvancedAttackMove?
+    int(std::min(uint32_t(sh->advancedRangeCells),30u))*256:0;
+   auto probe=probeCombatPair(p,q,a,t,padding,&batch,n,rawOnly,true);
    if(probe.flags&4){faulted=true;break;}
-   if(probe.flags)w.combat[w.combatCount++]=probe;
+   if(!(probe.flags&planner::RetailCandidate))continue;
+   if(source==targetselection::Source::Attack)probe.flags|=planner::InAcquisitionRange;
+   if(source==targetselection::Source::AreaGuard){
+    bool areaKnown=false;const bool area=retailNativeArea(p,q,a,source,areaKnown);
+    if(!areaKnown){faulted=true;break;}
+    if(area&&t.id==a.target)probe.flags|=planner::InNativeArea;
+   }
+   w.combat[w.combatCount++]=probe;
   }
   if(faulted){w.combatCount=first;if(idleThrottle)task.emptyScan.record(key,uint32_t(w.frame),false,delays);continue;}
   a.combatFirst=first;a.combatCount=w.combatCount-first;
