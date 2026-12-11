@@ -72,6 +72,8 @@
   }
   if(bestReady||bestReposition){
    task.progress.combat(a.x,a.y,w.frame);
+   // No duplicate event when native combat already targets this winner.
+   if(bestReady&&a.target==best->id&&!moving&&(a.mission==1||a.queued==1))return;
    bool attack=!task.attacking||task.target!=best->id||a.target!=best->id||a.mission!=1||(moving&&!bestReposition);
    if(attack&&w.frame-task.sent>=2)add(out,{a.id,task.token,best->id,0,1,0,CombatOrder});
    return;

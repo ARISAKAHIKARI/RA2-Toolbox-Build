@@ -7,6 +7,12 @@ on:
       - 'source/assist/source/target_selection_policy.h'
       - 'source/assist/tests/target_selection_policy.cpp'
       - 'source/assist/source/retail_threat_model.h'
+      - 'source/assist/source/threat_options.h'
+      - 'source/assist/source/additional_settings.h'
+      - 'source/assist/source/extra_settings_io.h'
+      - 'source/assist/source/auto_settings_ui.h'
+      - 'source/assist/source/tactical_controls.h'
+      - 'source/assist/tests/auto_settings_ui_test.py'
       - 'source/assist/tests/retail_threat_model.cpp'
       - 'source/assist/source/retail_threat_facts.h'
       - 'source/assist/source/retail_threat_scan.h'
@@ -65,3 +71,4 @@ jobs:
           done
           python source/assist/tests/anti_theft_sample_cache.py --after-only --out /tmp/anti-theft-threat
           python source/tools/test_assist_abi_contract.py
+          python source/assist/tests/auto_settings_ui_test.py

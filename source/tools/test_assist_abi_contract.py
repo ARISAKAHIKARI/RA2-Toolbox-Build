@@ -19,18 +19,18 @@ def reject(callback):
     raise AssertionError('incompatible or stale ABI accepted')
 
 verify_source_assist_protocol()
-current = info(132, 23456216)
-previous = info(131, 23456216)
+current = info(133, 23456224)
+previous = info(132, 23456216)
 legacy = info(130, 23325144)
-wrong_size = info(132, 23325144)
-assert (ASSIST_PROTOCOL, ASSIST_SHARED_BYTES) == (132, 23456216)
-assert ASSIST_MAPPING == r'Local\RA2Assist_v132_'
-assert verify_assist_abi(current, current) == (132, 23456216)
+wrong_size = info(133, 23456216)
+assert (ASSIST_PROTOCOL, ASSIST_SHARED_BYTES) == (133, 23456224)
+assert ASSIST_MAPPING == r'Local\RA2Assist_v133_'
+assert verify_assist_abi(current, current) == (133, 23456224)
 for host, runtime in ((current, previous), (previous, current), (previous, previous),
                        (legacy, legacy), (current, wrong_size), (wrong_size, wrong_size)):
     reject(lambda: verify_assist_abi(host, runtime))
 with tempfile.TemporaryDirectory() as tmp:
     stale = Path(tmp) / 'protocol.h'
-    stale.write_text('constexpr uint32_t Magic=0, Version=133;\n', encoding='utf-8')
+    stale.write_text('constexpr uint32_t Magic=0, Version=134;\n', encoding='utf-8')
     reject(lambda: verify_source_assist_protocol(stale))
-print('PASS protocol132 / Shared23456216; old, mixed, stale and size-mismatched ABI rejected')
+print('PASS protocol133 / Shared23456224; old, mixed, stale and size-mismatched ABI rejected')

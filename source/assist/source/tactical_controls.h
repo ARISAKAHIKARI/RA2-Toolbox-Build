@@ -67,6 +67,10 @@ number(818,L"额外索敌距离 / 格",advancedRangeCells,L"0–30 · 默认 2")
 label(L"目标优先级",20,260);choices(combo(802),{L"单位价值优先",L"弹头伤害比例优先"},advancedTargetPriority);next();
 note(L"索敌范围为单位射程加额外距离；忽略伤害比例不超过 2% 的目标。",44);
 activeFoldGroup=0;
+label(L"索敌设置");next();
+label(L"未攻击本单位的威胁系数",20,260);edit(9872,targetselection::formatUnengaged100(extra.threatOptions.unengaged100),290,90);label(L"-5.00～5.00 · 默认 -1.00",397,228);next();
+toggle(9870,L"完整环形索敌",extra.threatOptions.fullRings);next();note(L"取消两个提前退出圈，扫描至索敌边界。");
+toggle(9871,L"持续重新索敌（含原版自动目标接管）",extra.threatOptions.continuous);next();note(L"开启后重新比较自动目标；关闭后保持有效的当前目标。");
 magnetronCheck=toggle(477,L"磁电轮换攻击",magnetronMode,20,210);magnetronKeyEdit=key(478,magnetronKey,240,258,true);mouse(pointerinput::MouseMagnetron);next();
  automaticToggle(9042,L"磁电全局无限吸",extra.magnetronGlobal);next();note(L"自动接管空闲磁电，沿用轮换和类型清单；手动移动或攻击优先。关闭后停止自动接续。");
 extraControls[EnterEnabled]=toggle(702,L"高级进驻",extra.enter,20,210);holdPresetControl(EnterPreset,EnterCustom,extra.enterKey);mouse(pointerinput::MouseEnter);next();

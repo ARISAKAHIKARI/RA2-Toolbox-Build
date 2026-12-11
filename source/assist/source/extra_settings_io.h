@@ -124,6 +124,9 @@ static void loadAdditionalSettings(){
  extra.missileDefense=value(L"MissileDefense",L"Enabled",0)!=0;extra.missileScanHz=std::clamp(value(L"MissileDefense",L"ScanHz",10),1,60);
  extra.missileReserve=value(L"MissileDefense",L"SleepReserve",1)!=0;extra.lowDamageFilter=value(L"Combat",L"FilterLowDamage",0)!=0;extra.lowDamageNetwork=value(L"Combat",L"NativeFilterInMultiplayer",0)!=0;
  extra.antiTheft=value(L"Modes",L"AntiTheft",0)!=0;
+ extra.threatOptions.unengaged100=targetselection::clampUnengaged(value(L"NativeOrders",L"UnengagedThreatMultiplier100",-100));
+ extra.threatOptions.fullRings=value(L"NativeOrders",L"DisableThreatEarlyStop",0)!=0;
+ extra.threatOptions.continuous=value(L"NativeOrders",L"ContinuousThreatSelection",1)!=0;
  extra.scrollRefreshMode=0; // only cursor refresh is available in this release
 #ifndef RA2_UNIFIED
  extra.scrollRefreshHz=std::clamp(value(L"Experimental",L"ScrollRefreshHz",120),30,500);
@@ -265,7 +268,10 @@ static bool saveAdditionalSettings(){
  write(L"MissileDefense",L"TargetScope",extra.missileScope);write(L"MissileDefense",L"Allocation",extra.missileAllocation);write(L"Magnetron",L"Global",extra.magnetronGlobal);
  write(L"MissileDefense",L"Enabled",extra.missileDefense);write(L"MissileDefense",L"ScanHz",extra.missileScanHz);
  write(L"MissileDefense",L"SleepReserve",extra.missileReserve);write(L"Combat",L"FilterLowDamage",extra.lowDamageFilter);write(L"Combat",L"NativeFilterInMultiplayer",extra.lowDamageNetwork);
- write(L"Modes",L"AntiTheft",extra.antiTheft);write(L"Experimental",L"ManualReveal",extra.manualReveal);
+ write(L"Modes",L"AntiTheft",extra.antiTheft);
+ write(L"NativeOrders",L"UnengagedThreatMultiplier100",extra.threatOptions.unengaged100);
+ write(L"NativeOrders",L"DisableThreatEarlyStop",extra.threatOptions.fullRings);
+ write(L"NativeOrders",L"ContinuousThreatSelection",extra.threatOptions.continuous);write(L"Experimental",L"ManualReveal",extra.manualReveal);
  // ManualReveal already takes precedence when loading. Retaining RevealMap
  // preserves the fallback if the new write fails. Deleting it on every save
  // also split the shared queue into non-coalescing runs.
@@ -351,6 +357,7 @@ static void syncAdditional(){
  // Do not publish a command-interception request, even from stale UI settings.
  shared->nativeMegaGateway=0;shared->privateOutMode=0;
  shared->longRangeASW=extra.longRangeASW;shared->dolphinPierce=extra.dolphinPierce;
+ shared->threatOptions=targetselection::packThreatOptions(extra.threatOptions);
  shared->nativeCombatQueries=1; // Fixed Host policy, independent of settings or old saved values.
  shared->controlCommandOwner=extra.commandOwnerRequested();
  InterlockedIncrement(&shared->formationPolicySeq);shared->formationPolicy.enabled=extra.formationEnabled;shared->formationPolicy.hold=extra.formationHold;shared->formationPolicy.mouse=extra.formationMouse;memcpy(shared->formationPolicy.keys,extra.formationKeys,sizeof extra.formationKeys);MemoryBarrier();InterlockedIncrement(&shared->formationPolicySeq);

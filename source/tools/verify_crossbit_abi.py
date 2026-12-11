@@ -319,6 +319,8 @@ def main():
                 'assist::Shared.reserveEditAck': 23456164,
                 'assist::Shared.reserveEdit': 23456168,
                 'assist::Shared.reserveEditResult': 23456212,
+                 'assist::Shared.threatOptions': 23456216,
+                 'assist::Shared.threatOptionsReserved': 23456220,
                 'sizeof(assist::hardwareperf::Snapshot)': 96,
                 'sizeof(worldframe::Key)': 64, 'sizeof(worldframe::Page)': 5128,
                 'sizeof(worldframe::DataHeader)': 64, 'sizeof(worldframe::DataRef)': 8,

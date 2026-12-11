@@ -6,6 +6,7 @@
 #include "pointer_intent.h"
 #include "control_mode_policy.h"
 #include "building_event_settings.h"
+#include "threat_options.h"
 #include "../../shared/source/debug_entry_types.h"
 namespace assist {
 struct AdditionalSettings {
@@ -30,6 +31,7 @@ struct AdditionalSettings {
  bool nativeMegaGateway=false; // Optional native observer; ordinary input uses the message path.
  bool dolphinPierce=false; // Master permission for explicitly selected dolphin modes.
  bool longRangeASW=false; // Explicit detected-submarine acquisition; off by default.
+ targetselection::ThreatOptions threatOptions{};
  bool nativeCombatQueries=true; // Legacy settings mirror; production Host always enables native combat queries.
  bool techProductionCompatibility=false;
  bool techEnhance=false,techEnhanceCompareLevel=false,airportMissileExperiment=false;int techEnhanceImplementation=0;int placementImplementation=0;

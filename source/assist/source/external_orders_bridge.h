@@ -412,6 +412,20 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(mag&&(pureMagnetronDrop(unit)||!rawMagnetronMayRelease(unit)))return false;
  if(combat&&!mag){
   if(heldPureDrop(unit))return false;
+  // Reject a stale replacement after the continuous-policy switch is off.
+  if(!targetselection::unpackThreatOptions(sh->threatOptions).continuous&&globalIndex>=0){
+   uint32_t current=0;if(!read(unit+0x2B4,&current,4))return false;
+   const uint32_t proposed=o.target?worldByID(o.target):(o.pursuit?worldByID(o.pursuit):0);
+   if(current&&current!=proposed){
+    if(!worldObjects.contains(current))return false;
+    if(nativeEnemy(current,house)){
+     const auto&task=nativeOrders[globalIndex];
+     const auto source=retailProbeSourceForIntent(task.global,task.stance,true);
+     const auto probe=liveRetailAcquisitionProbe(unit,current,house,source,false,false);
+     if((probe.flags&planner::RetailCandidate)||(probe.flags&4))return false;
+    }
+   }
+  }
   // A new native burst or continuous shot may have begun after the scan.
   // This is automatic command admission only: explicit user orders do not
   // pass through this gate.

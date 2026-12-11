@@ -54,7 +54,7 @@ using namespace assist;
 static std::vector<unsigned char> memory(0xB00000);
 static uint32_t nextAddress=0x20000,match=1,lastHouse=1;
 static uint64_t reads,sourceSamples,targetSamples,freshWeapons,nativeCalls;
-static struct{uint32_t nativeCombatQueries=0,advancedRangeCells=4,longRangeASW=0,computeApplied=0,plannerTracking=0,advancedPriority=0,veteranPercent=200,elitePercent=300;}shared;
+static struct{uint32_t nativeCombatQueries=0,advancedRangeCells=4,longRangeASW=0,computeApplied=0,plannerTracking=0,advancedPriority=0,veteranPercent=200,elitePercent=300,threatOptions=targetselection::DefaultThreatOptions;}shared;
 static auto*sh=&shared;
 static bool runtimeDirectActions=false;
 static int sampleReadDepth=0;
@@ -294,6 +294,15 @@ int main(){
  check(batched->combat[0].retailScore!=batched->combat[1].retailScore,
        "magnetic capture uses native threat facts, not cost only");
  check(!nativeCalls,"raw magnetic collector must not call native weapon or threat selection");
+ const uint32_t currentID=get<uint32_t>(q+0x10);
+ input->actors[0].target=currentID;
+ sh->threatOptions=targetselection::packThreatOptions({-100,false,false});
+ *batched=*input;collectCombatProbes(*batched,true);
+ check(batched->combatCount==1&&batched->combat[0].target==currentID,"continuous OFF retains a legal current target");
+ sh->threatOptions=targetselection::DefaultThreatOptions;
+ *batched=*input;collectCombatProbes(*batched,true);
+ check(batched->combatCount==2,"continuous ON resumes scanning other admitted candidates");
+ input->actors[0].target=0;
  auto liveProbe=liveRetailAcquisitionProbe(p,q,lastHouse,RetailProbeNativeMove,false,true);
  check((liveProbe.flags&magProof)==magProof,"magnetic live probe accepts same ground vehicle");
  put<int>(q+0xAC,23);*batched=*input;collectCombatProbes(*batched,true);

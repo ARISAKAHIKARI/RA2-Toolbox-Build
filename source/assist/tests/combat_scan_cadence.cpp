@@ -37,6 +37,9 @@ int main(){
  config.retail.area=12;c.record(newer,103,true,config);assert(c.delay>=12&&c.delay<=14);
  newer.source=uint8_t(6);config.advancedFrames=9;c.record(newer,104,true,config);assert(c.delay>=9&&c.delay<=11);
  newer.source=uint8_t(0);assert(!c.due(newer,200,Ownership::Idle));
+ newer.source=uint8_t(4);config.overrideFrames=3;c.record(newer,200,true,config);
+ assert(c.delay==3&&!c.due(newer,202,Ownership::NativeAutomatic)&&c.due(newer,203,Ownership::NativeAutomatic));
+ ++newer.options;assert(c.due(newer,201,Ownership::NativeAutomatic));
  bool seen[3]{};for(unsigned i=1;i<100;++i)seen[scanJitter(i,1,1)]=true;
  assert(seen[0]&&seen[1]&&seen[2]);
 }

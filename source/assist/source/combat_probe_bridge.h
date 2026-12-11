@@ -306,7 +306,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  facts.vhp=sf.vhpScan==0?Vhp::None:sf.vhpScan==1?Vhp::Normal:sf.vhpScan==2?Vhp::Strong:Vhp::None;
  if(sf.vhpScan<0||sf.vhpScan>2)return false;
  facts.estimatedHealth=get<int>(q+0x70);facts.strength=tf.strength;
- evaluation=evaluate(gates,sf.coefficients,facts);
+ evaluation=evaluate(gates,sf.coefficients,facts,targetselection::unpackThreatOptions(sh->threatOptions).unengaged100);
  return evaluation.threat!=::assist::targetselection::retail::Threat::Unknown;
 }
 static bool rawASWUnit(uint32_t p){
@@ -506,6 +506,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    if(values[1]>=0&&values[1]<100000)c.retail.normal=values[1];
   }
   c.attackFrames=uint32_t(c.retail.normal); // local Attack default, not native Hunt
+  c.overrideFrames=3;
   return c;
  }
  static void collectCombatProbes(planner::World&w,bool rawOnly=false){
@@ -546,7 +547,9 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   const bool idleThrottle=localRuntime&&!magnetic&&idleOrdinaryAcquisition(a,task);
   const int source=retailProbeSourceForIntent(task.global,task.stance,!magnetic||task.enhancedAcquisition);
   const auto priority=targetselection::priorityFor(static_cast<targetselection::Source>(source),uint32_t(sh->advancedPriority));
-  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),uint32_t(priority)};
+  const uint32_t optionWord=sh->threatOptions;
+  const auto options=targetselection::unpackThreatOptions(optionWord);
+  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),uint32_t(priority),optionWord};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
   if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount>=planner::MaxCombatProbes)break;
@@ -569,7 +572,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   // Guard observes its current native target instead of choosing another.
   spec.flat=magnetic&&source==RetailProbeAreaGuard;
   spec.air=!magnetic&&hasAA;spec.airOnly=spec.air&&!hasGround;
-  spec.disableEarlyStop=false;
+  spec.disableEarlyStop=options.fullRings;
   spec.x=scanPoint.x/256;spec.y=scanPoint.y/256;spec.bound=scanRange.bound;
   spec.flatCount=spec.flat?1u:0u;
   spec.airCount=spec.air?unsigned(airCount):0u;
@@ -614,8 +617,21 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    return c;
   };
   targetselection::Selection scan{};
-  if(!faulted)scan=targetselection::selectOrderedAutomatic(
+  // Retain a legal existing target when continuous selection is off.
+  bool retainedCurrent=false;
+  if(!faulted&&!options.continuous&&a.target&&(!magnetic||!a.liftTarget)){
+   const auto current=evidence(a.target);
+   using targetselection::retail::Threat;
+   if(!current.complete||current.threat.threat==Threat::Unknown)faulted=true;
+   else if(current.threat.threat==Threat::Accepted&&targetselection::admitted(
+      static_cast<targetselection::Source>(source),current.legal,targetselection::Threat::Accepted,
+      current.inWeaponRange,current.inNativeArea,current.inRoute)){
+    scan.complete=true;scan.winner=a.target;scan.retailScore=current.threat.score;scan.priority=priority;retainedCurrent=true;
+   }
+  }
+  if(!faulted&&!retainedCurrent)scan=targetselection::selectOrderedAutomatic(
    static_cast<targetselection::Source>(source),uint32_t(sh->advancedPriority),spec,air,flat,cell,evidence);
+  if(sh->threatOptions!=optionWord)faulted=true;
   if(!scan.complete)faulted=true;
   if(!faulted&&scan.winner){
    const int winner=combatActorIndex(scan.winner);

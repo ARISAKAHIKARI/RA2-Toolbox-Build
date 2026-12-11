@@ -192,6 +192,15 @@ static bool autoSettingChanged(int id,int notification){
  if(id==880&&notification==BN_CLICKED){extra.missileDefense=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
  if(id==804&&notification==BN_CLICKED){extra.antiTheft=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==803&&notification==BN_CLICKED){extra.nativeAirWaypoints=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;extra.airWaypoints=false;extra.nativeAirNetwork=0;extra.airPathKey=0;airway::reset();pointerMatches.clear();changedSetting();syncAdditional();return true;}
+ if((id==9870||id==9871)&&notification==BN_CLICKED){
+  bool& setting=id==9870?extra.threatOptions.fullRings:extra.threatOptions.continuous;
+  const bool next=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;
+  if(setting!=next){setting=next;changedSetting();syncAdditional();}return true;
+ }
+ if(id==9872&&edit){wchar_t input[32]{};GetWindowTextW(GetDlgItem(ui,id),input,32);int value=0;
+  if(!targetselection::parseUnengaged100(input,value))return true;
+  if(extra.threatOptions.unengaged100!=value){extra.threatOptions.unengaged100=value;changedSetting();syncAdditional();}return true;
+ }
  if(id==802&&select){int priority=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(priority>=0&&priority<=1){advancedTargetPriority=priority;changedSetting();}return true;}
  if(id==799&&notification==BN_CLICKED){extra.constructionQueue=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==9796&&notification==BN_CLICKED){

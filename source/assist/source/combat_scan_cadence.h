@@ -33,8 +33,10 @@ constexpr uint32_t scanJitter(uint32_t id,uint32_t generation,uint32_t scanSeria
 struct CadenceConfig {
  TargetingDelays retail{};
  uint32_t attackFrames=27,advancedFrames=6; // local defaults, not retail Hunt
+ uint32_t overrideFrames=0;
 };
 constexpr uint32_t delayFor(uint8_t source,const CadenceConfig& config){
+ if(config.overrideFrames&&source>=2&&source<=6)return config.overrideFrames;
  switch(source){
  case 2:case 5:
   return config.retail.normal>=0?uint32_t(config.retail.normal):27u;
@@ -45,9 +47,9 @@ constexpr uint32_t delayFor(uint8_t source,const CadenceConfig& config){
  default:return 0;
  }
 }
-struct ScanIdentity {uint32_t match=0,id=0,pointer=0,revision=0;uint8_t source=2;uint32_t priority=0;};
+struct ScanIdentity {uint32_t match=0,id=0,pointer=0,revision=0;uint8_t source=2;uint32_t priority=0,options=0;};
 constexpr bool sameScan(const ScanIdentity&a,const ScanIdentity&b){
- return a.match==b.match&&a.id==b.id&&a.pointer==b.pointer&&a.revision==b.revision&&a.source==b.source&&a.priority==b.priority;
+ return a.match==b.match&&a.id==b.id&&a.pointer==b.pointer&&a.revision==b.revision&&a.source==b.source&&a.priority==b.priority&&a.options==b.options;
 }
 struct ScanCadence {
  ScanIdentity key{};uint32_t last=0,delay=0,serial=0,lastAttempt=0;
@@ -68,7 +70,7 @@ struct ScanCadence {
   if(!complete){retry=true;return;}
   retry=false;completed=true;last=frame;++serial;
   const uint32_t base=delayFor(id.source,config);
-  delay=base>0x7ffffffdu?0x7fffffffu:base+scanJitter(id.id,id.match,serial);
+  delay=config.overrideFrames?base:(base>0x7ffffffdu?0x7fffffffu:base+scanJitter(id.id,id.match,serial));
   if(!delay)delay=1;
  }
 };

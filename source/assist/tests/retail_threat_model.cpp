@@ -19,7 +19,20 @@ int main(){
  f.sourceVerses=1;f.targetVerses=.5;f.targetSpecialThreat=3;f.healthRatio=.5;
  f.distanceLeptons=10*256;f.weaponRangeLeptons=5*256;
  auto v=evaluate(g,c,f);assert(v.threat==Threat::Accepted&&v.score==100065);
+ assert(evaluate(g,c,f,0).score==100090);
+ assert(evaluate(g,c,f,100).score==100115);
+ assert(evaluate(g,c,f,-500).score==99965);
+ assert(evaluate(g,c,f,500).score==100215);
+ assert(evaluate(g,c,f,999).score==100215);
+ f.targetWeapon=false;assert(evaluate(g,c,f,500).score==100090);f.targetWeapon=true;
  f.targetAttackingSource=true;assert(evaluate(g,c,f).score==100115);
+ for(int k:{-500,0,100,500})assert(evaluate(g,c,f,k).score==100115);
+ for(int k:{-500,-101,-100,0,1,100,500})for(bool full:{false,true})for(bool continuous:{false,true}){
+  const auto d=unpackThreatOptions(packThreatOptions({k,full,continuous}));
+  assert(d.unengaged100==k&&d.fullRings==full&&d.continuous==continuous);
+  int parsed=0;assert(parseUnengaged100(formatUnengaged100(k).c_str(),parsed)&&parsed==k);
+ }
+ int parsed=0;assert(!parseUnengaged100(L"5.01",parsed)&&!parseUnengaged100(L"-1.001",parsed));
  f.currentEnemyHouse=true;f.enemyHouseBonus=30;assert(evaluate(g,c,f).score==100145);
  f.reference=Reference::ExplicitCoordinate;assert(evaluate(g,c,f).score==74645);
  f.reference=Reference::Object;f.vhp=Vhp::Normal;f.strength=100;f.estimatedHealth=50;assert(evaluate(g,c,f).score==200290);

@@ -11,6 +11,7 @@
 #include "../../shared/source/hardware_slot_budget.h"
 #include <stddef.h>
 #include "planner_types.h"
+#include "threat_options.h"
 #include "ore_type_config.h"
 #include "feature_type_config.h"
 #include "plan_freshness.h"
@@ -34,7 +35,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=132; // Explicit enhanced-move provenance and magnetic threat proof
+constexpr uint32_t Magic=0x41533130, Version=133; // Runtime threat selection preferences
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {
@@ -344,6 +345,8 @@ struct Shared {
  volatile long reserveBadgesSeq=0;construction::BadgeView reserveBadges{};
  volatile uint32_t reserveShowNativeUnits=0;
  volatile uint32_t reserveEditRequest=0,reserveEditAck=0;construction::Edit reserveEdit{};int32_t reserveEditResult=0;
+ volatile uint32_t threatOptions=targetselection::DefaultThreatOptions;
+ uint32_t threatOptionsReserved=0;
 };
 inline bool idleMission(int mission,int queued,bool target,bool deactivated){return !deactivated&&!target&&(queued==-1||queued==mission)&&(mission==0||mission==5||mission==11||mission==13);}
 inline bool canRepair(int hp,int max,bool active,bool repairing){return active&&!repairing&&hp>0&&max>hp;}

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include "threat_options.h"
 namespace assist::targetselection::retail {
 enum class Threat:uint8_t { Unknown,Rejected,Accepted };
 // Pure reference model for hostile combat acquisition, not a native call.
@@ -64,7 +65,7 @@ struct ScoreFacts {
  bool standardCombatModifiers=false;
 };
 struct Evaluation {Threat threat=Threat::Unknown;int32_t score=0;};
-inline Evaluation evaluate(const Gates& gates,const Coefficients& c,const ScoreFacts& f){
+inline Evaluation evaluate(const Gates& gates,const Coefficients& c,const ScoreFacts& f,int unengaged100=-100){
  const auto e=eligibility(gates);
  if(e!=Threat::Accepted)return {e,0};
  if(!f.complete||!f.standardCombatModifiers||f.distanceLeptons<0)return {};
@@ -76,6 +77,7 @@ inline Evaluation evaluate(const Gates& gates,const Coefficients& c,const ScoreF
  // x87 exceptional/overflow behavior is explicitly outside this first model.
  double score=f.targetWeapon?c.targetEffectiveness*f.targetVerses:0.0;
  if(f.targetWeapon&&f.targetAttackingSource)score=-score;
+ else if(f.targetWeapon&&unengaged100!=-100)score=-score*(double(clampUnengaged(unengaged100))/100.0);
  score+=c.specialThreat*f.targetSpecialThreat;
  if(f.currentEnemyHouse)score+=f.enemyHouseBonus;
  if(f.sourceWeapon)score+=c.myEffectiveness*f.sourceVerses;

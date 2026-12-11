@@ -386,6 +386,11 @@ int main(){
  }
  profile[L"AircraftWaypoints"]=0;profile[L"WaypointMode"]=4;
  loadMouse();assert(!extra.nativeAirWaypoints&&!extra.airWaypoints&&!extra.nativeAirNetwork&&!extra.airPathKey);
+ fields[9870]=1;assert(autoSettingChanged(9870,BN_CLICKED)&&extra.threatOptions.fullRings);
+ fields[9871]=0;assert(autoSettingChanged(9871,BN_CLICKED)&&!extra.threatOptions.continuous);
+ editText=L"2.35";assert(autoSettingChanged(9872,EN_CHANGE)&&extra.threatOptions.unengaged100==235);
+ editText=L"5.01";assert(autoSettingChanged(9872,EN_CHANGE)&&extra.threatOptions.unengaged100==235);
+ saveMouse();extra.threatOptions={};loadMouse();assert(extra.threatOptions.fullRings&&!extra.threatOptions.continuous&&extra.threatOptions.unengaged100==235);
  fields[787]=60;autoSettingChanged(787,EN_CHANGE);assert(advancedScanHz==60);fields[787]=61;autoSettingChanged(787,EN_CHANGE);assert(advancedScanHz==60);
  assert(!extra.experimentalReveal);profile[L"RevealMap"]=1;loadMouse();assert(!extra.experimentalReveal);
  extra.experimentalReveal=false;saveMouse();extra.experimentalReveal=true;loadMouse();assert(!extra.experimentalReveal);
