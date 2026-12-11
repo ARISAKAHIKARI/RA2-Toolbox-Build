@@ -40,7 +40,19 @@ class SamplingTask {
   auto&c=*current_;if(!c.sharedWorld_)return c.reader_->read(p,out,n);
   const auto token=c.reader_->worldFrameToken();return token&&token->read(p,out,n);
  }
- external::assets::RuntimeCameos<decltype(&memory)> cameos_{&memory};
+ // Preserve semantic string reads and publication progress for LiveINI.
+ // A plain function pointer loses both capabilities and falls back to
+ // overlapping 64-byte reads when a published string is shorter.
+ struct CameoReader {
+  bool operator()(uint32_t p,void*out,size_t n)const{return memory(p,out,n);}
+  bool cstring(uint32_t p,size_t limit,std::string&out)const{
+   if(!current_)return false;
+   AssetReader reader{*current_->reader_,current_->sharedWorld_};
+   return reader.cstring(p,limit,out);
+  }
+  uint64_t progress()const{return current_&&current_->sharedWorld_?current_->reader_->publishedResourceProgress():0;}
+ };
+ external::assets::RuntimeCameos<CameoReader> cameos_{CameoReader{}};
  std::unique_ptr<Sampler<external::SharedReadView,external::NoResolve>> sampler_;
  void updateFiles(uint32_t match){
   if(match_!=match){cameos_.clear();diskCameos_.clear();files_.clear();match_=match;filesChecked_=false;}
@@ -63,7 +75,9 @@ class SamplingTask {
   const auto now=GetTickCount64();c.cameos_.beginPresentation(now);
   // Native metadata, when positively observed, wins; disk baseline can map
   // unmaterialized types even when native cameo is empty or None.
-  auto file=c.cameos_.resolvePublished(c.files_.revision()^(now/5000),t.id,image,t.cameo);
+  const uint64_t generation=c.files_.revision()^(c.sharedWorld_?
+   uint64_t(c.reader_->publishedResourceInventory())*0xD6E8FEB86659FD93ull:now/5000);
+  auto file=c.cameos_.resolvePublished(generation,t.id,image,t.cameo);
   if(file.empty())file=c.diskCameos_.resolve(t.id,"","",false,true);
   memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
  }
