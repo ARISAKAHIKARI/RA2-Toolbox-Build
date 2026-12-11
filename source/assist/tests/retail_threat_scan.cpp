@@ -50,6 +50,18 @@ int main(){
  f.perOccupantKnown=true;f.perOccupant=4;assert(liveThreatPosed(f).value==8);
  f.occupants=0;f.bunkerKnown=true;f.bunkerPresent=true;assert(!liveThreatPosed(f).known);
  f.bunkerType=&type;assert(liveThreatPosed(f).value==15);
+ Gates scoreGates{};for(unsigned i=0;i<unsigned(Check::Count);++i)scoreGates.set(static_cast<Check>(i),Gate::Pass);
+ Coefficients scoreCoefficients{};scoreCoefficients.targetEffectiveness=-200;
+ ScoreFacts scoreFacts{};scoreFacts.complete=true;scoreFacts.standardCombatModifiers=true;
+ scoreFacts.targetWeapon=true;scoreFacts.targetVerses=1.0;scoreFacts.strength=1000;
+ auto normalB=evaluate(scoreGates,scoreCoefficients,scoreFacts);
+ assert(normalB.threat==Threat::Accepted&&normalB.score==99800);
+ scoreFacts.removeUnattackedTargetBPenalty=true;
+ auto removedB=evaluate(scoreGates,scoreCoefficients,scoreFacts);
+ assert(removedB.threat==Threat::Accepted&&removedB.score==100000);
+ scoreFacts.targetAttackingSource=true;
+ auto attackingUs=evaluate(scoreGates,scoreCoefficients,scoreFacts);
+ assert(attackingUs.threat==Threat::Accepted&&attackingUs.score==100200);
  OwnershipFacts o;o.identityKnown=o.revisionKnown=o.hasTarget=true;
  assert(classifyOwnership(o)==Ownership::Unknown);
  o.nativeAutomaticEvidence=true;assert(classifyOwnership(o)==Ownership::NativeAutomatic);
