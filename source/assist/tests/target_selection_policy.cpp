@@ -1,6 +1,8 @@
 #include "../source/target_selection_policy.h"
 #include <cassert>
 #include <initializer_list>
+#include <vector>
+#include <utility>
 using namespace assist::targetselection;
 int main(){
  for(auto source:{Source::Guard,Source::AreaGuard,Source::Attack,Source::NativeAttackMove,Source::AdvancedAttackMove}){
@@ -28,4 +30,33 @@ int main(){
   assert(!admitted(source,false,Threat::Accepted,true,true,true));
   assert(policy(source).ranking==Ranking::ExplicitTarget);
  }
+ for(auto source:{Source::Guard,Source::AreaGuard,Source::Attack,Source::NativeAttackMove}){
+  for(uint32_t id:{0u,1u,2u,999u}){
+   assert(priorityFor(source,id)==PriorityId::Native);
+   assert(!canRank(source,false,Threat::Accepted,static_cast<PriorityId>(id)));
+  }
+ }
+ assert(priorityFor(Source::AdvancedAttackMove,0)==PriorityId::Value);
+ assert(priorityFor(Source::AdvancedAttackMove,1)==PriorityId::Effectiveness);
+ assert(priorityFor(Source::AdvancedAttackMove,999)==PriorityId::Native);
+ assert(!canRank(Source::AdvancedAttackMove,false,Threat::Accepted,PriorityId::Native));
+ assert(!canRank(Source::AdvancedAttackMove,false,Threat::Unknown,PriorityId::Value));
+ assert(!canRank(Source::AdvancedAttackMove,false,Threat::Rejected,PriorityId::Effectiveness));
+ const CandidateRank cheap{true,100,0.9,false,20,1},expensive{true,200,0.5,false,30,2};
+ assert(preferCustom(PriorityId::Value,expensive,cheap));
+ assert(preferCustom(PriorityId::Effectiveness,cheap,expensive));
+ assert(!preferCustom(PriorityId::Native,cheap,expensive));
+ auto outside=expensive;outside.inRange=false;
+ assert(preferCustom(PriorityId::Value,cheap,outside));
+ auto same=cheap;same.current=true;
+ assert(preferCustom(PriorityId::Value,same,cheap));
+ std::vector<std::pair<int,int>> cells;
+ visitRetailRing(0,0,2,[&](int x,int y){cells.emplace_back(x,y);});
+ const std::vector<std::pair<int,int>> expected={{-2,-2},{-2,2},{-1,-2},{-1,2},{0,-2},{0,2},{1,-2},{1,2},{2,-2},{2,2},{-2,-1},{2,-1},{-2,0},{2,0},{-2,1},{2,1}};
+ assert(cells==expected);
+ cells.clear();visitRetailRing(0,0,0,[&](int x,int y){cells.emplace_back(x,y);});assert(cells.size()==2&&cells[0]==cells[1]);
+ assert(retailEarlyStop(3,12,true)&&retailEarlyStop(6,12,true));
+ assert(!retailEarlyStop(4,12,true)&&!retailEarlyStop(3,12,false)&&!retailEarlyStop(3,12,true,true));
+ assert(retailReplaceWinner(1,-1)&&retailReplaceWinner(101,100));
+ assert(!retailReplaceWinner(100,100)&&!retailReplaceWinner(0,-1));
 }
