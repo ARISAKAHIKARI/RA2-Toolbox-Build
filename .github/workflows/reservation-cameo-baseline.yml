@@ -1,0 +1,22 @@
+name: Reservation layered cameo regression
+on:
+  push:
+    branches:
+      - work/7af03f1-reservation-cameo-baseline
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cameo-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test retained per-type layers and original archive resolution
+        run: |
+          for fixture in layered_cameo_cache cameo_catalog unit_monitor_mix_archive; do
+            g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
+            "/tmp/$fixture"
+          done
+          python source/assist/tests/construction_paint_test.py
+  matched-update:
+    uses: ./.github/workflows/p0-closeout-update.yml
