@@ -383,11 +383,12 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   }
   targetselection::retail::ScanSpec spec{};
   spec.flat=source==RetailProbeAttack||source==RetailProbeAreaGuard;
-  spec.airFirst=!spec.flat&&hasAA;spec.airOnly=spec.airFirst&&!hasGround;
-  spec.disableEarlyStop=false;spec.hasWeapon=hasWeapon;
+  spec.air=!spec.flat&&hasAA;spec.airOnly=spec.air&&!hasGround;
+  spec.disableEarlyStop=false;
   spec.x=a.x/256;spec.y=a.y/256;spec.bound=bound;
   spec.flatCount=source==RetailProbeAreaGuard?(a.target?1u:0u):unsigned(enemies);
-  spec.airCount=unsigned(airCount);
+  spec.airCount=spec.air?unsigned(airCount):0u;
+  if(!hasWeapon){spec.flatCount=0;spec.airCount=0;spec.bound=0;}
   auto air=[&](unsigned i)->targetselection::retail::Offer{
    if(i>=unsigned(airCount))return {true,0};return {true,w.actors[airIndices[i]].id};
   };
