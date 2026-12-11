@@ -43,6 +43,35 @@ struct Continuation {
   return renew()&&previous!=phase;
  }
 };
+// One immutable area origin per actor identity/manual generation. Only a
+// verified static cell or a stationary native AreaGuard with no archive is
+// adopted. A moving-object archive is intentionally not converted to a cell.
+struct AreaAnchor {
+ uint32_t cell=0;int32_t x=0,y=0,z=0;bool managed=false,returning=false;
+ bool arrived(int32_t px,int32_t py)const{return cell&&px/256==int(cell%1000)&&py/256==int(cell/1000);}
+ template<class Read,class Cell,class Object>
+ bool capture(uint32_t p,bool stationary,Read read,Cell mapCell,Object isObject){
+  if(cell)return true;
+  uint32_t archive=0;if(!read(p+0x218,&archive,4))return false;
+  int32_t nx=0,ny=0,nz=0;int cx=0,cy=0;
+  if(archive){
+   if(isObject(archive))return false;
+   int16_t ax=0,ay=0;
+   if(!read(archive+0x24,&ax,2)||!read(archive+0x26,&ay,2))return false;
+   cx=ax;cy=ay;
+   if(cx<=0||cx>=512||cy<=0||cy>=512||mapCell(cx,cy)!=archive)return false;
+   int8_t level=0;uint8_t slope=0;uint32_t flags=0;
+   if(!read(archive+0x11B,&level,1)||!read(archive+0x11C,&slope,1)||slope||
+      !read(archive+0x140,&flags,4))return false;
+   nx=cx*256+128;ny=cy*256+128;nz=int32_t(level)*104+((flags&0x100)?416:0);
+  }else{
+   if(!stationary||!read(p+0x9C,&nx,4)||!read(p+0xA0,&ny,4)||!read(p+0xA4,&nz,4))return false;
+   cx=nx/256;cy=ny/256;
+   if(cx<=0||cx>=512||cy<=0||cy>=512||!mapCell(cx,cy))return false;
+  }
+  x=nx;y=ny;z=nz;cell=uint32_t(cy*1000+cx);return true;
+ }
+};
 struct Progress {
  int x{},y{},since{},issued{};bool seenMove{},hold{};
  void begin(int px,int py,int frame){x=px;y=py;since=issued=frame;seenMove=false;}
