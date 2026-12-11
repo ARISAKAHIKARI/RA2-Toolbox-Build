@@ -395,6 +395,9 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  int globalIndex=orderIndex(unit);
  if(globalIndex>=0&&nativeOrders[globalIndex].global){
   const auto&active=nativeOrders[globalIndex];
+  const int currentStance=unitStanceMode(unit);
+  if((active.panelAttack&&currentStance!=unitmodes::AttackStance)||
+     (currentStance!=unitmodes::Mixed&&currentStance!=active.stance))return false;
   if(!effectiveGlobalOrder(active)||panelAttackBlock(active,house)||(o.mission==2&&!o.pursuit))return false;
   if(combat){
    if(!unitmodes::automaticAcquisitionStance(active.stance))return false;
