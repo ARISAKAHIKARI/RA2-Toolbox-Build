@@ -68,6 +68,11 @@ int main(){
  write(base+0x218,uint32_t(0));write(base+0x9C,int32_t(40*256));
  assert(anchor.capture(base,false,areaRead,mapCell,isObject)&&anchor.cell==33032);
  assert(anchor.arrived(32*256+128,33*256+128)&&!anchor.arrived(40*256,33*256));
+ nativeorders::AreaAnchor objectAnchor;
+ write(base+0x218,cell);
+ assert(!objectAnchor.capture(base,true,areaRead,mapCell,[&](uint32_t p){return p==cell;})&&objectAnchor.nativeObject);
+ write(base+0x218,uint32_t(0));
+ assert(!objectAnchor.capture(base,true,areaRead,mapCell,isObject)&&!objectAnchor.cell);
  nativeorders::AreaAnchor stationary;
  write(base+0x9C,int32_t(32*256+128));write(base+0xA0,int32_t(33*256+128));
  assert(stationary.capture(base,true,areaRead,mapCell,isObject)&&stationary.cell==33032);
@@ -83,6 +88,8 @@ int main(){
  assert(magnetic.due(newer,202,2040,100,20,1,-1,0,false));
  auto newAnchor=newer;newAnchor.anchor=33033;
  assert(magnetic.due(newAnchor,202,2040,100,20,1,-1,20,true));
+ auto policyChanged=newer;policyChanged.probePolicy=2;
+ assert(magnetic.due(policyChanged,202,2040,100,20,1,-1,20,true));
  bool seen[3]{};for(unsigned i=1;i<100;++i)seen[scanJitter(i,1,1)]=true;
  assert(seen[0]&&seen[1]&&seen[2]);
 }
