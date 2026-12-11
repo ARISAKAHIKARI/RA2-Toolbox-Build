@@ -53,3 +53,12 @@ Exact base: `44ad3784fd8152aaa5081f86706ccaa21e0929f8` (includes `148806a7f8a53c
 - Assist wire protocol is 132. The previously compiled v131 Host and Runtime both exported Shared size 23,456,216; the v132 flag semantics do not change that size. The pinned PE verifier and cross-bit layout check now use the exact v132 contract, with the 131072-byte shift of Shared fields after the expanded CombatProbe array. Old, mixed, and size-incompatible binaries remain rejected.
 
 Portable tests include real Runtime sampling and final command admission over controlled synthetic memory, pure ordered ranking and magnetic progression, and strict ABI negative cases. The existing magnetic timer-only fixture was corrected to require reciprocal attachment and positive height instead of claiming a completed lift from a rearm timestamp. Native executable and multiplayer parity are not established by these tests. Remaining limitations: unsupported original threat cases stay fail-closed; magnetic Area Guard preserves native acquisition rather than replacing native pursuit, and empty-scan delay currently applies only to ordinary idle acquisition to avoid delaying landing/re-attachment; other specialized acquisition families still require a separate audit.
+
+
+## B 项开关与原版被动索敌接管
+
+- 设置项 `RemoveUnattackedTargetBPenalty` 默认开启。候选目标当前攻击目标不是评分单位时，B 项负分置零；候选目标正在攻击评分单位时，保留 B 项反向加分。其他评分项和目标准入不变。
+- 该选项复用 `Shared.advancedPriority` 的最高位传递，低位仍表示 Value / Effectiveness / Native 优先级；Assist ABI 保持 v132，不改变 Shared 大小。
+- 自动索敌判决频率下限为 10Hz，默认 10Hz；高于原版默认 NormalTargetingDelay=27、GuardAreaTargetingDelay=36 的重新索敌周期。原版被动索敌标记 `+0x50C=1` 是当前目标允许接管的来源证据。
+- 被动目标进入本方评分后，按当前完整扫描结果选择目标并发送新的原生攻击事件。BurstFiring、SustainedFire 和待处理的原生 Attack 命令期间保持当前攻击承诺；射击承诺结束后继续按本方频率复判。手动命令仍由 manual revision 优先。
+- UI/INI：`NativeOrders.RemoveUnattackedTargetBPenalty`；默认 1。索敌频率 `TargetScanHz` 的有效范围调整为 10–60。
