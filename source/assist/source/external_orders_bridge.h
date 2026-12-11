@@ -116,7 +116,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  auto&w=planningCapture;
  struct DropCandidate {uint32_t pointer,victim;int actor;};
  static DropCandidate dropCandidates[planner::MaxActors],liftCandidates[planner::MaxActors];int dropCount=0,liftCount=0;
- bool queryCombat=false,movingCapture=false,haveMovingSources=false;static bool oreParticipant[planner::MaxActors];
+ bool queryCombat=false,movingCapture=false,haveMovingSources=false,deferCombatForLift=false;static bool oreParticipant[planner::MaxActors];
  uint32_t nextMode=0;
  static uint32_t lastMode;static bool lastNativeEnrichment=false,lastHostPublication=true;
  bool nativeEnrichment=false;
@@ -338,7 +338,9 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  if(movingCapture)std::fill_n(movingScanned,w.count,false);
  queryCombat=allowNativeRead&&advanced&&(sh->nativeCombatQueries||haveMovingSources);
  if(allowNativeRead&&advanced&&!queryCombat)for(int n=0;n<w.count;++n){const auto&a=w.actors[n];if((a.flags&planner::Own)&&planner::spawnLauncher(a)&&unitStanceMode(a.sourcePointer)==unitmodes::AttackStance){queryCombat=true;break;}}
- if(advanced&&!queryCombat)collectCombatProbes(w,true);
+ // Do not stamp magnetic cadence against a zero placeholder liftHeight.
+ deferCombatForLift=native&&allowNativeRead&&advanced&&liftCount>0&&!queryCombat;
+ if(advanced&&!queryCombat&&!deferCombatForLift)collectCombatProbes(w,true,nullptr,nullptr,native);
  if((!native&&!sampleReadComplete)||(defenseProven&&(native?sh->featureConfigSeq!=defenseRevision:!antiTheftSourceCurrent(defenseSource,defenseRevision)))){
   // An incomplete observation must neither replace a valid input nor poison
   // the existing metadata caches with values returned by failed reads.
@@ -361,7 +363,8 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  for(int n=0;n<dropCount;++n){const auto&candidate=dropCandidates[n];auto&a=w.actors[candidate.actor];
   if(worldByID(a.id)==candidate.pointer&&rawMagnetronDrop(candidate.pointer,candidate.victim,house))a.flags|=planner::DropHazard;
  }
- if(queryCombat)collectCombatProbes(w,false,movingCapture?movingDue:nullptr,movingCapture?movingScanned:nullptr);
+ if(queryCombat)collectCombatProbes(w,false,movingCapture?movingDue:nullptr,movingCapture?movingScanned:nullptr,true);
+ else if(deferCombatForLift)collectCombatProbes(w,true,nullptr,nullptr,true);
  // Permission observation is advanced only by observePausedOre/input hooks
  // with live missions. A new input can share this frame with older raw bytes.
  for(int n=0;n<w.count;++n)if(oreParticipant[n]&&manualVersions.orePaused(w.actors[n].id))w.actors[n].flags|=planner::OrePaused;
