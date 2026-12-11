@@ -1,8 +1,22 @@
 #pragma once
 #include <stdint.h>
 namespace assist::targetselection {
-// Packed in Shared.advancedPriority bit 31; lower bits remain the stable ranking ID.
+// Packed in Shared.advancedPriority bits 31/30; lower bits remain the stable ranking ID.
 constexpr uint32_t RemoveUnattackedTargetBPenaltyFlag=0x80000000u;
+constexpr uint32_t DisableEarlyStopFlag=0x40000000u;
+constexpr uint32_t CommonScanOptions=RemoveUnattackedTargetBPenaltyFlag|DisableEarlyStopFlag;
+constexpr bool disableEarlyStop(uint32_t options){return (options&DisableEarlyStopFlag)!=0;}
+constexpr uint32_t packScanOptions(uint32_t priority,bool removeB,bool fullScan){
+ return (priority&~CommonScanOptions)|(removeB?RemoveUnattackedTargetBPenaltyFlag:0u)|(fullScan?DisableEarlyStopFlag:0u);
+}
+// Saved child preference is not effective unless its independent master is on.
+struct MovingAcquisitionOptions {
+ bool enabled=false,expandUnits=false;
+ constexpr bool effectiveExpansion()const{return enabled&&expandUnits;}
+ constexpr bool permits(bool nativeOpportunityFire,bool harmless)const{
+  return enabled&&!harmless&&(nativeOpportunityFire||effectiveExpansion());
+ }
+};
 // This option changes only the negative B term; it never grants custom ranking to native stances.
 constexpr bool removeUnattackedTargetBPenalty(uint32_t options){
  return (options&RemoveUnattackedTargetBPenaltyFlag)!=0;
@@ -27,7 +41,7 @@ enum class Ranking:uint8_t { ExplicitTarget,Native,Custom };
 // Native is a separate explicit selection, not a custom numeric score.
 enum class PriorityId:uint32_t { Value=0,Effectiveness=1,Native=2 };
 constexpr PriorityId priorityFor(Source source,uint32_t requested){
- requested&=~RemoveUnattackedTargetBPenaltyFlag;
+ requested&=~CommonScanOptions;
  const auto ranking=source==Source::AdvancedAttackMove;
  if(!ranking)return PriorityId::Native;
  switch(requested){
