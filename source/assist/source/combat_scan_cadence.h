@@ -51,22 +51,22 @@ constexpr bool sameScan(const ScanIdentity&a,const ScanIdentity&b){
 }
 struct ScanCadence {
  ScanIdentity key{};uint32_t last=0,delay=0,serial=0,lastAttempt=0;
- bool initialized=false,attempted=false,completed=false;
+ bool initialized=false,attempted=false,completed=false,retry=false;
  constexpr void reset(const ScanIdentity& id){*this={};key=id;initialized=true;}
  constexpr bool due(const ScanIdentity& id,uint32_t frame,Ownership owner,bool invalidated=false)const{
   if(!id.match||!id.id||!id.pointer||!policy(id.source).threatRequired||
      (owner!=Ownership::Idle&&owner!=Ownership::NativeAutomatic&&owner!=Ownership::ToolAutomatic))return false;
   if(!initialized||!sameScan(key,id))return true;
   if(attempted&&lastAttempt==frame)return false;
-  return invalidated||!completed||uint32_t(frame-last)>=delay;
+  return invalidated||retry||!completed||uint32_t(frame-last)>=delay;
  }
  constexpr void record(const ScanIdentity& id,uint32_t frame,bool complete,const CadenceConfig& config){
   if(!initialized||!sameScan(key,id))reset(id);
   attempted=true;lastAttempt=frame;
   // Missing data never advances a successful scan's clock; it may retry on
   // a subsequent world generation, subject to the caller's budget.
-  if(!complete)return;
-  completed=true;last=frame;++serial;
+  if(!complete){retry=true;return;}
+  retry=false;completed=true;last=frame;++serial;
   const uint32_t base=delayFor(id.source,config);
   delay=base>0x7ffffffdu?0x7fffffffu:base+scanJitter(id.id,id.match,serial);
   if(!delay)delay=1;
