@@ -7,15 +7,18 @@ inline bool passiveMagnetronMission(int mission){
  return mission==5||mission==11;
 }
 inline bool idleMagnetronMissions(int mission,int queued){
- return passiveMagnetronMission(mission)&&passiveMagnetronMission(queued);
+ // A native Guard/Area Guard may queue Attack for its own selected target.
+ // Manual clicks are excluded by the independent pause/token gate.
+ return passiveMagnetronMission(mission)&&(queued==-1||queued==mission||queued==1);
 }
 // Guard/Area Guard may queue or enter Attack before the next toolbox tick.
 // Explicit persistent stance and absence of a manual pause establish that
 // this is an automatic acquisition, not a reason to abandon the task.
 inline bool magneticStanceAcquisition(int mission,int queued,bool explicitStance,bool paused){
  if(paused)return false;
- if(mission==5||mission==11)return idleMagnetronMissions(mission,queued)||(explicitStance&&queued==1);
- return explicitStance&&mission==1&&(queued==-1||queued==1||queued==5||queued==11);
+ if(mission==5||mission==11)return idleMagnetronMissions(mission,queued);
+ if(mission==1&&(queued==5||queued==11))return true;
+ return explicitStance&&mission==1&&(queued==-1||queued==1);
 }
 
 // YRpp Mission enumeration; Vera20k mega_mission.rs confirms that retained
