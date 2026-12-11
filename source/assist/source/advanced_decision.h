@@ -19,6 +19,7 @@
     best=t;bestReady=ready;bestReposition=(probe.flags&NeedsReposition)!=0;score=rank;value=v;distance=d;
    }
   }
+  if(task.global&&best&&!bestReady&&!unitmodes::automaticPursuitAllowed(task.stance,best->id==a.target))return;
   const bool moving=a.mission==2||a.mission==29||a.queued==2||a.queued==29||a.destination||a.destinationCell;
   // A newly adopted stance can already have a native, in-range target.
   // Treat that shot as observed instead of replacing it on the first scan.
