@@ -1045,8 +1045,8 @@ static bool registerHeldMagnetron(uint32_t p,uint32_t house,int stance){
  advancedObjects.add(p,o.id,uint32_t(nativeCount));
  magnetronTrace(p,0x60,uint32_t(nativeCount));return true;
 }
-static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool pureInfinite=false,bool freshManualBeam=false,bool explicitStance=false){
- (void)freshManualBeam;if(!pureInfinite&&!explicitStance)return false;
+static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool infiniteEnabled=false,bool freshManualBeam=false,bool explicitStance=false){
+ (void)freshManualBeam;if(!infiniteEnabled&&!explicitStance)return false;
  if(!p||!own(p,house)||!live(p)||!effectiveGlobalMagnetron(p)||!rawMagnetron(p)||stickyOwns(p)||formationOwns(get<uint32_t>(p+0x10))||orderIndex(p)>=0)return false;
  const bool paused=globalMagnetronPauseIndex.contains(p);
  if(paused){magnetronTrace(p,0x61);return false;}
@@ -1055,8 +1055,8 @@ static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool pureInfinite=fa
     !read(p+0x2B4,&target,4)||!read(p+0x2AC,&victim,4)){magnetronTrace(p,0x62);return false;}
  const unsigned block=(nativeMagnetronPendingFor(p)?1u:0u)|(nativeRetainedAttackMove(p)?2u:0u)|(nativePlannedPath(p)?4u:0u)|(get<bool>(p+0x1C8)?8u:0u)|(get<uint32_t>(p+0x11C)?16u:0u)|(get<uint32_t>(p+0x2B0)?32u:0u);
  if(block){magnetronTrace(p,0x63,block);return false;}
- // Only Guard and Area Guard may enter this automatic acquisition worker.
- // Pure Infinite changes beam handling, never grants a new target-search mode.
+ // Infinite beam handling is independent from target-acquisition authority.
+ // The stored Guard/Area Guard/Attack stance alone determines search policy.
  const bool passive=unitmodes::idleMagnetronMissions(mission,queued);
  const bool ownedBeam=victim&&worldObjects.contains(victim)&&kind(victim)==2&&nativeEnemy(victim,house)&&get<uint32_t>(victim+0x2B0)==p;
  const int overrideStance=unitStanceMode(p);
@@ -1075,9 +1075,8 @@ static void serviceGlobalMagnetron(uint32_t p,uint32_t house){
  if(!p||!own(p,house)||!live(p)||!rawMagnetron(p))return;
  if(orderIndex(p)>=0){magnetronTrace(p,0x66);return;}
  if(!effectiveGlobalMagnetron(p)){magnetronTrace(p,0x67);return;}
- const int mode=unitMagnetronMode(p);
- const bool pure=mode==unitmodes::Infinite||(mode==unitmodes::Mixed&&sh->magnetronGlobal&&!sh->magnetronDrop);
- if(!enrollGlobalMagnetron(p,house,pure,false))nativeMagnetronRotation(p,house);
+ const bool infinite=effectiveGlobalMagnetron(p);
+ if(!enrollGlobalMagnetron(p,house,infinite,false))nativeMagnetronRotation(p,house);
 }
 static void clearPanelMagnetronPause(uint32_t p){
  if(!globalMagnetronPauseIndex.contains(p))return;
@@ -1095,8 +1094,7 @@ static bool continueManualInfiniteAttack(uint32_t p,uint32_t target,uint32_t hou
  if(!sourceType||!targetType)return false;
  planner::Actor source{},victim{};rawCombatInfo(p,sourceType,2,source,true,true);rawCombatInfo(target,targetType,2,victim,false);
  if(!planner::compatibleTarget(source,victim,true,true))return false;
- const int mode=unitMagnetronMode(p);
- if(!(mode==unitmodes::Infinite||(mode==unitmodes::Mixed&&sh->magnetronGlobal&&!sh->magnetronDrop)))return false;
+ if(!effectiveGlobalMagnetron(p))return false;
  int mission=-1,queued=-1;if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4))return false;
  const int stance=unitStanceMode(p);
  // A manual click is an explicit one-shot command in Guard/Area Guard; it
@@ -1202,9 +1200,8 @@ static void panelStanceTick(uint32_t house,int frame){
   // not wait for a second global scan or a transient target-free Guard.
   // Keep the original Area Guard mission on explicit stance transitions.
   if(magnetic&&existing<0&&(!e.force||mission==desired||queued==desired)){
-   const int mode=unitMagnetronMode(p);
-   const bool pure=mode==unitmodes::Infinite||(mode==unitmodes::Mixed&&sh->magnetronGlobal&&!sh->magnetronDrop);
-   if(enrollGlobalMagnetron(p,house,pure,false,true)){e.force=e.waiting=false;continue;}
+   const bool infinite=effectiveGlobalMagnetron(p);
+   if(enrollGlobalMagnetron(p,house,infinite,false,true)){e.force=e.waiting=false;continue;}
   }
   if(e.waiting){
    if(mission==desired||queued==desired)e.waiting=false;
