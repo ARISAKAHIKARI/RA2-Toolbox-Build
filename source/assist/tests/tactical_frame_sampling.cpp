@@ -1274,8 +1274,8 @@ static void testRuntimeEmptyCombatCadence(){
  auto w=std::make_unique<planner::World>();w->match=match;w->frame=100;w->count=1;
  auto&a=w->actors[0];a.id=20;a.sourcePointer=p;a.flags=planner::Own;a.mission=5;a.queued=-1;
  collectCombatProbes(*w,true);
- check(a.combatFirst==0&&a.combatCount==0&&o.emptyScan.completed&&o.emptyScan.delay>=9&&o.emptyScan.delay<=11,
-       "Runtime empty acquisition did not use current Rules delay");
+ check(a.combatFirst==0&&a.combatCount==0&&o.emptyScan.completed&&o.emptyScan.delay==2,
+       "Runtime empty acquisition did not use accelerated current Rules delay");
  a.combatFirst=-1;++w->frame;collectCombatProbes(*w,true);
  check(a.combatFirst==-1,"completed-empty source scanned again before its deadline");
  // A live task transition cancels throttling rather than pausing a shot.
