@@ -73,6 +73,15 @@ jobs:
           Expand-Archive zig.zip zig
           Add-Content $env:GITHUB_ENV "ZIG_EXE=$((Resolve-Path 'zig/zig-windows-x86_64-0.13.0/zig.exe').Path)"
           python -m pip install Pillow==11.3.0
+      - name: Verify the exact x86/x64 Assist wire layout before building
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force checks | Out-Null
+          python source/tools/test_assist_abi_contract.py
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Assist ABI mismatch' }
+          python source/tools/verify_crossbit_abi.py --zig $env:ZIG_EXE --output checks/crossbit-abi.json
+          if ($LASTEXITCODE -ne 0) { throw 'Cross-bit Assist ABI mismatch' }
       - name: Build and verify the matched x64 Host and x86 Runtime
         shell: bash
         run: |
@@ -109,7 +118,7 @@ jobs:
           python - <<'PY'
           import hashlib,json,subprocess,sys,zipfile
           sys.path.insert(0, 'source/tools')
-          from verify_windows_outputs import read_release_version
+          from verify_windows_outputs import read_release_version, ASSIST_PROTOCOL, ASSIST_SHARED_BYTES
           version,label=read_release_version()
           if version!=label: raise SystemExit('Update numeric and display versions differ')
           from pathlib import Path
@@ -117,7 +126,7 @@ jobs:
           commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
           names=['RA2Toolbox.exe','GameRuntime.dll','GameRuntimeHost32.exe','WebView2Loader.dll','licenses/WebView2/LICENSE.txt','licenses/WebView2/NOTICE.txt']
           files={name:(root/name).read_bytes() for name in names}
-          identity={'version':version,'commit':commit,'target':'x64 host, x86 runtime and broker','focused_regression_passed':True,'windows_output_verification_passed':True,'full_ci_passed':False,'game_tested':False,'files':{n:{'sha256':hashlib.sha256(b).hexdigest(),'bytes':len(b)} for n,b in files.items()}}
+          identity={'version':version,'commit':commit,'target':'x64 host, x86 runtime and broker','assist_protocol':ASSIST_PROTOCOL,'assist_shared_bytes':ASSIST_SHARED_BYTES,'crossbit_abi_verified':True,'focused_regression_passed':True,'windows_output_verification_passed':True,'full_ci_passed':False,'game_tested':False,'files':{n:{'sha256':hashlib.sha256(b).hexdigest(),'bytes':len(b)} for n,b in files.items()}}
           meta=json.dumps(identity,indent=2).encode('utf-8')+b'\n'
           path=dest/f'RA2Toolbox-{version}-{commit[:7]}-x64-Update.zip'
           with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as z:

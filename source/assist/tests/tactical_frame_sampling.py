@@ -43,7 +43,8 @@ def production():
     add(function(source["bridge.cpp"], "static bool rawArmed("))
     for signature in ("static bool pureMagnetronDrop(", "static bool heldPureDrop(",
                       "static bool nativePlannedPath(", "static bool registerHeldMagnetron(",
-                      "static bool enrollGlobalMagnetron(", "static bool ensurePanelAttack(",
+                      "static bool enrollGlobalMagnetron(", "static bool continueManualInfiniteAttack(", "static bool ensurePanelAttack(",
+                      "static bool manualMagnetronFirstPending(", "static unsigned heldMagnetronAttackBlock(",
                       "static unsigned panelAttackBlock(", "static uint32_t panelAttackIntentFlags(",
                       "static void panelStanceTick(", "static bool persistentCombatIdentity("):
         add(function(source["native_orders_bridge.h"], signature))

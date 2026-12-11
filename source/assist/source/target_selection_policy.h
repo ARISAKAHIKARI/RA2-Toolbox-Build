@@ -8,8 +8,8 @@ enum class Source:uint8_t { ManualObject,ManualGround,Guard,AreaGuard,Attack,Nat
 // enhanced Move/Attack task is AdvancedAttackMove; only persistent panel
 // stances may resolve to Attack/Guard/AreaGuard. Never infer this from the
 // current native mission, which may be stale while an order is in flight.
-constexpr Source sourceForIntent(bool global,bool guard,bool areaGuard){
- if(!global)return Source::AdvancedAttackMove;
+constexpr Source sourceForIntent(bool global,bool guard,bool areaGuard,bool explicitAdvanced=true){
+ if(!global)return explicitAdvanced?Source::AdvancedAttackMove:Source::NativeAttackMove;
  if(areaGuard)return Source::AreaGuard;
  if(guard)return Source::Guard;
  return Source::Attack;

@@ -85,6 +85,43 @@ int main(){
  require(!externalOrderValid(move,lastHouse),"pursuit may not bypass threat eligibility");
  set<int>(q+0xAC,5);sh->advancedRangeCells=0;
  require(!externalOrderValid(move,lastHouse),"pursuit must honor source-specific padding");
+ // Exercise the exact same live gate in magnetic mode, including changes
+ // between publication and delivery. The prior sample is not permission.
+ sh->flags=AdvancedInput|MagnetronInput;sh->magnetronGlobal=1;sh->advancedRangeCells=4;
+ task.mode=planner::MagnetronMove;shot.purpose=planner::MagnetronOrder;
+ set<bool>(weapon+0x15C,true);set<bool>(warhead+0x15B,true);
+ std::memset(weaponCache,0,sizeof weaponCache);
+ set<int>(q+0x9C,8704);
+ require(externalOrderValid(shot,lastHouse),"magnetic positive in-range ground target");
+ set<int>(q+0xAC,23);
+ require(!externalOrderValid(shot,lastHouse),"magnetic NoThreat mission changed after capture");
+ set<int>(q+0xAC,5);set<bool>(tt+0xD97,true);
+ require(!externalOrderValid(shot,lastHouse),"magnetic organic target rejected");
+ set<bool>(tt+0xD97,false);set<bool>(q+0x134,true);
+ require(!externalOrderValid(shot,lastHouse),"magnetic airborne target rejected");
+ set<bool>(q+0x134,false);set<uint32_t>(q+0x2B0,old);
+ require(!externalOrderValid(shot,lastHouse),"magnetic attached target rejected");
+ set<uint32_t>(q+0x2B0,0);set<bool>(weapon+0x15C,false);set<bool>(warhead+0x15B,false);
+ std::memset(weaponCache,0,sizeof weaponCache);
+ require(!externalOrderValid(shot,lastHouse),"ordinary weapon cannot authorize a magnetic Attack");
+ set<bool>(weapon+0x15C,true);set<bool>(warhead+0x15B,true);
+ std::memset(weaponCache,0,sizeof weaponCache);
+ set<int>(q+0x9C,8192+1536);move.purpose=planner::MagnetronOrder;
+ require(externalOrderValid(shot,lastHouse),"direct magnetic attack may approach an admitted threat");
+ require(externalOrderValid(move,lastHouse),"direct magnetic pursuit retains route proof");
+ set<int>(q+0xAC,23);
+ require(!externalOrderValid(move,lastHouse),"magnetic pursuit cannot bypass NoThreat");
+ set<int>(q+0xAC,5);task.global=true;task.stance=unitmodes::GuardStance;
+ require(!externalOrderValid(shot,lastHouse)&&!externalOrderValid(move,lastHouse),
+         "magnetic Guard never chases out of weapon range");
+ set<int>(q+0x9C,8704);
+ require(externalOrderValid(shot,lastHouse),"magnetic Guard accepts a valid in-range threat");
+ task.manualFirstID=30;task.manualFirstPointer=q;
+ require(!externalOrderValid(shot,lastHouse),"manual first magnetic shot protected at delivery");
+ task.manualFirstID=task.manualFirstPointer=0;set<uint32_t>(p+0x2B4,old);
+ require(!externalOrderValid(shot,lastHouse),"unclassified native target protected at delivery");
+ set<uint8_t>(p+0x50C,1);
+ require(externalOrderValid(shot,lastHouse),"positively identified native auto target may be replaced");
  // Manually changing a target or route is never part of this automatic gate.
  require(!nativeCalls&&!submissions,"admission must not issue a native command or selector call");
  std::printf("PASS automatic live attack/pursuit admission: %u checks\n",checks);

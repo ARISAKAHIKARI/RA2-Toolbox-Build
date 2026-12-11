@@ -34,7 +34,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=131; // Retail threat score added to combat-probe ABI
+constexpr uint32_t Magic=0x41533130, Version=132; // Explicit enhanced-move provenance and magnetic threat proof
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {

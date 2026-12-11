@@ -19,13 +19,13 @@ struct Actor {
 enum IntentMode { OrdinaryMove=0,MagnetronMove=1 };
 // Existing global word is a flags field; wire size and field offsets stay
 // unchanged. Suspended intents are persistent but cannot generate orders.
-enum IntentFlags:uint32_t {IntentGlobal=1u,IntentSuspended=2u,IntentStanceShift=2u,IntentStanceMask=7u<<IntentStanceShift};
+enum IntentFlags:uint32_t {IntentGlobal=1u,IntentSuspended=2u,IntentStanceShift=2u,IntentStanceMask=7u<<IntentStanceShift,IntentEnhancedAcquisition=1u<<5};
 inline uint32_t intentStanceFlags(int stance){return unitmodes::validStance(stance)?(uint32_t(stance+1)<<IntentStanceShift):0u;}
 inline int intentStance(uint32_t flags){const uint32_t value=(flags&IntentStanceMask)>>IntentStanceShift;return value>=1&&value<=4?int(value-1):int(unitmodes::Mixed);}
 struct Intent {uint32_t id,cell,token,mode;uint32_t global=0;};
 struct WaitingCell {uint32_t cell,occupation;int land;};
 struct Refinery {uint32_t id;int cellX,cellY,dockStyleA,dockStyleB,count;WaitingCell waiting[MaxWaitingCells];};
-enum CombatProbeFlags { InWeaponRange=1, InAcquisitionRange=2, NeedsReposition=8, DetectedASWTarget=16, RetailCandidate=32, InNativeArea=64 };
+enum CombatProbeFlags { InWeaponRange=1, InAcquisitionRange=2, NeedsReposition=8, DetectedASWTarget=16, RetailCandidate=32, InNativeArea=64, MagneticCandidate=128 };
 struct CombatProbe {uint32_t target,flags;int slot;float effectiveness;int32_t retailScore=0;};
 struct World {
  uint32_t match,tick;int frame,count,intentCount,refineryCount;uint32_t inputSerial;

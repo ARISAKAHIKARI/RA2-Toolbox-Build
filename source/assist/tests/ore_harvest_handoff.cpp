@@ -88,11 +88,11 @@ static bool nativeEnemy(uint32_t,uint32_t){assert(false);return false;}
 // here is unexpected and must not silently permit an unrelated combat path.
 static bool anyASWEnabled(){assert(false);return false;}
 static void rawCombatInfo(uint32_t,uint32_t,int,planner::Actor&,bool){assert(false);}
-static int retailProbeSourceForIntent(bool,int){assert(false);return 0;}
-static planner::CombatProbe liveRetailAcquisitionProbe(uint32_t,uint32_t,uint32_t,int){assert(false);return {};}
+static int retailProbeSourceForIntent(bool,int,bool=true){assert(false);return 0;}
+static planner::CombatProbe liveRetailAcquisitionProbe(uint32_t,uint32_t,uint32_t,int,bool=false,bool=false){assert(false);return {};}
 static bool advancedTargetInRange(uint32_t,uint32_t){assert(false);return false;}
 static int orderIndex(uint32_t){return -1;}
-struct NativeOrder {bool global=false,attacking=false,stopped=false,panelAttack=false;uint32_t token=0,mode=0,id=0,target=0;int sentFrame=-1,stance=unitmodes::Mixed;};
+struct NativeOrder {bool global=false,attacking=false,stopped=false,panelAttack=false,enhancedAcquisition=false;uint32_t token=0,mode=0,id=0,target=0;int sentFrame=-1,stance=unitmodes::Mixed;};
 static NativeOrder nativeOrders[1];static int nativeCount=0;
 // Ore-only fixture: never silently accept a magnetic order or mode query
 // for an unrelated unit. The existing real ore admission remains unchanged.

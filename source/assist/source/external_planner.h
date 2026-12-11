@@ -21,7 +21,7 @@ class Planner {
  struct Advanced {
   uint32_t token=0,cell=0,target=0,mode=0,skipTarget=0;int sent=-100000,shotStart=-1,observedStart=-1,skipUntil=0,observedX=0,observedY=0,attackProgress=0,progressX=0,progressY=0,lastFireStamp=-1,moveFailures=0;
   uint32_t scannedAt=0,pursuit=0,moveCell=0;int stance=unitmodes::Mixed;bool scanned=false;
-  bool attacking=false,stopped=false,pendingShot=false,retryShot=false,urgent=true,global=false;nativeorders::Progress progress;
+  bool attacking=false,stopped=false,pendingShot=false,retryShot=false,urgent=true,global=false,enhancedAcquisition=false;nativeorders::Progress progress;
  };
  struct OreJob {
   uint32_t id,refinery,token,waitCell=0;int stage=ore::Waiting,sent=-100000,x=0,y=0,progressFrame=0,repaths=0,dockAttempts=0;
@@ -61,6 +61,18 @@ class Planner {
    if(d<1){dx=1;dy=0;d=1;}x=int(a.x+dx*384/d)/256;y=int(a.y+dy*384/d)/256;
   }
   return x>0&&x<512&&y>0&&y<512?uint32_t(y*1000+x):0;
+ }
+ static bool completeCombatCoverage(const World&w,const Actor&a){
+  return a.combatFirst>=0&&a.combatCount>=0&&a.combatFirst<=w.combatCount&&
+   a.combatCount<=w.combatCount-a.combatFirst;
+ }
+ static bool magneticProof(const CombatProbe&p){
+  return !(p.flags&4)&&(p.flags&(RetailCandidate|MagneticCandidate))==(RetailCandidate|MagneticCandidate)&&p.retailScore>0;
+ }
+ static const CombatProbe* magneticProbeFor(const World&w,const Actor&a,uint32_t id){
+  if(!id||!completeCombatCoverage(w,a))return nullptr;
+  for(int n=0;n<a.combatCount;++n){const auto&p=w.combat[a.combatFirst+n];if(p.target==id&&magneticProof(p))return &p;}
+  return nullptr;
  }
  static bool attackMadeProgress(const Actor&a,Advanced&task,int frame){
   int64_t dx=int64_t(a.x)-task.progressX,dy=int64_t(a.y)-task.progressY;
@@ -184,7 +196,7 @@ public:
   };
   stepOptions_={veteran,elite,pathTimeout,scanHz,targetPriority,rangeCells};
   frame_=world.frame;inputSerial_=world.inputSerial;flags_=flags;dropEnabled_=autoDrop;magnetronModes_=magnetronModes;dropObserved_=observeDrop;queued=docking=yielded=0;targetChecks=0;
-  actors_.clear();enemies_.clear();refineries_.clear();trucks_.clear();areas_.clear();bool enemiesBuilt=false;
+  actors_.clear();enemies_.clear();refineries_.clear();trucks_.clear();areas_.clear();
   bool useOre=(flags&AutoOreReturn)||!ore_.empty(),useCombat=(flags&(AdvancedInput|MagnetronInput))&&world.intentCount;
   for(int i=0;i<world.count;++i){const auto&a=world.actors[i];if(!a.id)continue;actors_.add(a);
    if(useOre){if(a.kind==3&&(a.flags&Own))refineries_.push_back(&a);if(truck(&a))trucks_.push_back(&a);}
@@ -199,7 +211,7 @@ public:
   }
   if(flags&AntiTheft){
    for(auto it=defenseSent_.begin();it!=defenseSent_.end();)if(!actor(it->first))it=defenseSent_.erase(it);else ++it;
-   for(int n=0;n<world.count;++n){const auto&e=world.actors[n];if(positionValid(e)&&(e.flags&Enemy)&&!(e.flags&(Cloaked|Transported|Limbo|OffMap|Protected)))enemies_.add(n,e);}enemiesBuilt=true;
+   for(int n=0;n<world.count;++n){const auto&e=world.actors[n];if(positionValid(e)&&(e.flags&Enemy)&&!(e.flags&(Cloaked|Transported|Limbo|OffMap|Protected)))enemies_.add(n,e);}
    int visited=0,checked=0,sent=0;
    for(;visited<world.count&&checked<128&&sent<6;++visited){int n=(defenseCursor_+visited)%world.count;const auto&a=world.actors[n];
     if(!(a.flags&PointDefense)||!(a.flags&Own)||!positionValid(a)||(a.flags&(Disabled|Limbo|OffMap|Transported)))continue;++checked;
@@ -228,6 +240,7 @@ public:
    for(int i=0;i<world.intentCount;++i){const auto&intent=world.intents[i];const Actor* a=actor(intent.id);if(!intent.id||intent.mode>MagnetronMove||intent.cell%1000<=0||intent.cell%1000>=512||intent.cell/1000<=0||intent.cell/1000>=512)continue;bool mag=intent.mode==MagnetronMove;
     const bool global=(intent.global&IntentGlobal)!=0;
     const int stance=global?intentStance(intent.global):int(unitmodes::Mixed);
+    const bool enhanced=!mag||(intent.global&IntentEnhancedAcquisition)!=0;
     if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(global?2u:1u))))continue;
     if(global&&!unitmodes::automaticAcquisitionStance(stance))continue;
     if(a&&(!(a->flags&Own)||a->manualVersion!=intent.token))continue;
@@ -243,7 +256,7 @@ public:
      continue;
     }
     active.insert(intent.id);auto&task=advanced_[intent.id];
-    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=global||task.stance!=stance){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=global;task.stance=stance;task.progress.begin(a->x,a->y,world.frame);}
+    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=global||task.stance!=stance||task.enhancedAcquisition!=enhanced){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=global;task.stance=stance;task.enhancedAcquisition=enhanced;task.progress.begin(a->x,a->y,world.frame);}
     if(global&&mag)task.progress.hold=true;
     task.observedStart=a->rearmStart;task.observedX=a->x;task.observedY=a->y;
     if(mag&&task.pendingShot){const Actor* t=actor(task.target);
@@ -259,8 +272,13 @@ public:
      }else{
       attackMadeProgress(*a,task,world.frame);
       int64_t tx=t?int64_t(a->x)-t->x:0,ty=t?int64_t(a->y)-t->y:0;
-      const bool reachable=t&&(t->flags&Enemy)&&magneticAcquisition(*a,*t,tx*tx+ty*ty,rangePadding);
-      const bool inRange=reachable&&canTarget(*a,*t,tx*tx+ty*ty,true);
+      const auto*proof=magneticProbeFor(world,*a,task.target);
+      // The pending command may lie outside a completed scan's early-stop
+      // rings. Geometry fallback only measures its progress, never admits
+      // another attack. A published proof takes precedence (e.g. detection).
+      const bool reachable=t&&(t->flags&Enemy)&&(proof?(proof->flags&InAcquisitionRange)!=0:
+       magneticAcquisition(*a,*t,tx*tx+ty*ty,rangePadding));
+      const bool inRange=reachable&&(proof?(proof->flags&InWeaponRange)!=0:canTarget(*a,*t,tx*tx+ty*ty,true));
       const bool sameTarget=a->target==task.target;
       // A matching Attack can wait through the previous shot's rearm. The
       // stalled-shot budget starts after that observed cooldown, not at send.
@@ -290,9 +308,11 @@ public:
     if(!mag){stepAdvanced(world,*a,task,combat,veteran,elite,pathTimeout,scanHz,targetPriority);continue;}
     task.urgent=false;task.scanned=true;task.scannedAt=world.tick;
     const Actor* current=task.attacking?actor(task.target):nullptr;if(current&&!positionValid(*current))current=nullptr;
-    int64_t currentDistance=0;if(current){int64_t dx=int64_t(a->x)-current->x,dy=int64_t(a->y)-current->y;currentDistance=dx*dx+dy*dy;}
-    bool currentValid=current&&(current->flags&Enemy)&&(task.global&&task.stance==unitmodes::GuardStance?canTarget(*a,*current,currentDistance,true):magneticAcquisition(*a,*current,currentDistance,rangePadding));
     if(task.global&&task.stance==unitmodes::GuardStance&&task.attacking&&a->target&&!current){task.progress.combat(a->x,a->y,world.frame);continue;}
+    const auto acquisitionSource=targetselection::sourceForIntent(task.global,
+     task.stance==unitmodes::GuardStance,task.stance==unitmodes::AreaGuardStance,task.enhancedAcquisition);
+    const auto priority=targetselection::priorityFor(acquisitionSource,uint32_t(targetPriority));
+    const bool coverage=completeCombatCoverage(world,*a);
     // Don't continuously reset a shot waiting for its native event/animation.
     // A reload timer is ammo replenishment, not the weapon's rearm timer.
     // Once a shot/lift is observed, the next native Attack must be allowed to
@@ -312,7 +332,9 @@ public:
      const bool nativeAttack=a->mission==1||a->queued==1;
      const Actor*nativeTarget=actor(a->target);
      if(a->target&&!nativeTarget){task.progress.combat(a->x,a->y,world.frame);continue;} // An unpublished target page is not proof the native target disappeared.
-     if(!nativeTarget||!positionValid(*nativeTarget)||!(nativeTarget->flags&Enemy)||!compatibleTarget(*a,*nativeTarget,true)){
+     const auto*proof=nativeTarget?magneticProbeFor(world,*a,nativeTarget->id):nullptr;
+     if(!nativeTarget||!positionValid(*nativeTarget)||!(nativeTarget->flags&Enemy)||
+        (!proof&&!compatibleTarget(*a,*nativeTarget,true))){
       if(task.stopped&&nativeAttack&&world.frame-task.sent>=12)task.stopped=false;
       if((task.attacking||nativeAttack)&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose})){++sent;task.stopped=true;}
       else{task.target=0;task.attacking=false;}
@@ -320,7 +342,7 @@ public:
      }
      task.target=nativeTarget->id;
      int64_t dx=int64_t(a->x)-nativeTarget->x,dy=int64_t(a->y)-nativeTarget->y;
-     const bool inRange=canTarget(*a,*nativeTarget,dx*dx+dy*dy,true);
+     const bool inRange=proof?(proof->flags&InWeaponRange)!=0:canTarget(*a,*nativeTarget,dx*dx+dy*dy,true);
      if(!inRange){
       // Native Area Guard owns the approach. If our prior in-range Attack
       // became a pursuit, restore Area Guard rather than chase past its area.
@@ -334,34 +356,52 @@ public:
      // Avoid replacing a just-restored Area Guard mission before the native
      // mission has had a short chance to reacquire/approach its target.
      if(task.stopped&&world.frame-task.sent<12){task.progress.combat(a->x,a->y,world.frame);continue;}
+     if(!proof||!(proof->flags&InWeaponRange)||!(proof->flags&InNativeArea)){
+      task.progress.combat(a->x,a->y,world.frame);continue;
+     }
      task.stopped=false;
-     // Only the native Area Guard target, and only inside weapon range, may
-     // be converted into an Attack event. Movement remains native.
+     // Only the proven native Area Guard target, and only inside weapon
+     // range, may be converted into an Attack event. Movement remains native.
      if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,nativeTarget->id,0,1,0,purpose}))++sent;
      task.progress.combat(a->x,a->y,world.frame);continue;
     }
     // An accepted Idle may be queued several frames ahead of the observation.
     // Do not immediately replace it with the same still-active Attack.
     if(task.stopped&&(a->liftTarget||a->target||a->mission==1)&&world.frame-task.sent<12)continue;
-    if(!enemiesBuilt){for(int j=0;j<world.count;++j){const auto&e=world.actors[j];if(positionValid(e)&&(e.flags&Enemy)&&!(e.flags&(Cloaked|Transported|Limbo|OffMap|Protected)))enemies_.add(j,e);}enemiesBuilt=true;}
-    const Actor* best=nullptr;double score=-1,bestValue=-1;int64_t nearestDistance=INT64_MAX;bool rangeTarget=false,bestInRange=false,bestStalled=false;
-    enemies_.nearby(a->x,a->y,a->range+rangePadding,[&](int j){const auto&enemy=world.actors[j];++targetChecks;
-     int64_t dx=int64_t(a->x)-enemy.x,dy=int64_t(a->y)-enemy.y,distance=dx*dx+dy*dy;
-     if(!magneticAcquisition(*a,enemy,distance,rangePadding))return;
-     const bool inRange=canTarget(*a,enemy,distance,true);
-     if(task.global&&task.stance==unitmodes::GuardStance&&!inRange)return;
-     rangeTarget=true;if(enemy.id==a->liftTarget)return; // Real attachment only, never another queued Attack.
-     double value=nativeorders::value(enemy.cost,enemy.veterancy,veteran,elite);
-     double rank=!mag&&targetPriority==1?double(a->weapons[weaponIndex(*a,enemy)].effectiveness[enemy.armor]):value;
-     bool keep=currentValid&&enemy.id==task.target,kept=currentValid&&best&&best->id==task.target;
-     const bool closer=distance<nearestDistance||(distance==nearestDistance&&(!best||enemy.id<best->id));
-     const bool tie=(keep&&!kept)||(keep==kept&&closer);
-     const bool higher=rank>score||(rank==score&&(value>bestValue||(value==bestValue&&tie)));
-     const bool stalled=task.retryShot&&enemy.id==task.target;
-     if(!best||(!bestInRange&&inRange)||(bestInRange==inRange&&(bestStalled!=stalled?!stalled:higher))){
-      bestInRange=inRange;bestStalled=stalled;best=&enemy;score=rank;bestValue=value;nearestDistance=distance;
+    if(!coverage){
+     // An unknown scan never means "no threat". A positively observed raised
+     // attachment may still complete its independent release operation.
+     if(a->liftTarget&&(!task.stopped||world.frame-task.sent>=12)&&
+        sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
+     task.progress.combat(a->x,a->y,world.frame);continue;
+    }
+    const Actor* best=nullptr;targetselection::CandidateRank bestRank{};
+    int32_t bestRetailScore=0;bool rangeTarget=false,bestInRange=false,bestStalled=false,bestTooClose=false;
+    for(int n=0;n<a->combatCount;++n){
+     const auto&probe=world.combat[a->combatFirst+n];const Actor*enemy=actor(probe.target);++targetChecks;
+     if(!magneticProof(probe)||!enemy||!positionValid(*enemy)||enemy->kind!=2||
+        !(enemy->flags&Enemy)||enemy->flags&(Airborne|Manipulated|Organic|Protected|Transported|Limbo|OffMap)||
+        ((enemy->flags&Cloaked)&&!(probe.flags&DetectedASWTarget)))continue;
+     const bool inRange=(probe.flags&InWeaponRange)!=0;
+     if(!targetselection::admitted(acquisitionSource,true,targetselection::Threat::Accepted,inRange,
+        (probe.flags&InNativeArea)!=0,(probe.flags&InAcquisitionRange)!=0))continue;
+     rangeTarget=true;if(enemy->id==a->liftTarget)continue;
+     const bool stalled=task.retryShot&&enemy->id==task.target;
+     const targetselection::CandidateRank rank{inRange,nativeorders::value(enemy->cost,enemy->veterancy,veteran,elite),
+      double(probe.effectiveness),enemy->id==a->target,0,enemy->id};
+     if(targetselection::customPriority(priority)&&!std::isfinite(targetselection::primaryScore(priority,rank)))continue;
+     // Stalled-shot exclusion is a mechanical retry, not a targeting
+     // strategy. Within each eligible class keep the common comparator and
+     // native first-on-tie traversal order. Use the stalled target only if no
+     // other admitted candidate exists.
+     const bool better=!best||(bestStalled!=stalled?!stalled:
+       targetselection::customPriority(priority)?targetselection::preferCustom(priority,rank,bestRank):
+        targetselection::retailReplaceWinner(probe.retailScore,bestRetailScore));
+     if(better){
+      best=enemy;bestRank=rank;bestRetailScore=probe.retailScore;
+      bestInRange=inRange;bestStalled=stalled;bestTooClose=(probe.flags&NeedsReposition)!=0;
      }
-    });
+    }
     if(task.global&&task.stance==unitmodes::GuardStance&&!task.attacking&&!task.retryShot&&best&&bestInRange&&a->target==best->id&&(a->mission==1||a->queued==1)){
      task.attacking=true;task.target=best->id;task.pendingShot=false;task.stopped=false;task.progress.combat(a->x,a->y,world.frame);continue;
     }
@@ -374,8 +414,7 @@ public:
        if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
        continue;
       }
-      const auto&weapon=a->weapons[weaponIndex(*a,*best)];bool tooClose=nearestDistance<int64_t(weapon.minimum)*weapon.minimum;
-      uint32_t destination=rangeMoveCell(*a,*best,tooClose);bool pending=continueMove&&world.frame-task.sent<12;
+      uint32_t destination=rangeMoveCell(*a,*best,bestTooClose);bool pending=continueMove&&world.frame-task.sent<12;
       bool moving=continueMove&&a->mission==2&&a->destinationCell==task.moveCell;
       int64_t dx=int64_t(a->x)-(int(task.moveCell%1000)*256+128),dy=int64_t(a->y)-(int(task.moveCell/1000)*256+128);
       bool arrived=dx*dx+dy*dy<=128*128;

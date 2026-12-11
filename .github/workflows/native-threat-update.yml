@@ -1,3 +1,4 @@
+# Magnetic acquisition checkpoint: paired Assist v132 binary/ABI verification.
 name: Native threat matched Update package
 on:
   push:

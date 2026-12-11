@@ -31,7 +31,7 @@ if args.baseline:
     legacy = function(old, "static planner::CombatProbe probeCombatPair(") + "\n" + function(old, "static void collectCombatProbes(")
     legacy = legacy.replace("probeCombatPair", "legacyProbeCombatPair").replace("collectCombatProbes", "legacyCollectCombatProbes")
 else:
-    legacy = function(probe, "static void collectCombatProbes(").replace("collectCombatProbes", "legacyCollectCombatProbes").replace(",&batch,n,rawOnly,true,source,&scanRange,&scanPoint,sourceZone,movementZone)", ",nullptr,-1,rawOnly,true,source,&scanRange,&scanPoint,sourceZone,movementZone)").replace(",&batch,n,rawOnly)", ",nullptr,-1,rawOnly)").replace(",&batch,n)", ",nullptr,-1)")
+    legacy = function(probe, "static void collectCombatProbes(").replace("collectCombatProbes", "legacyCollectCombatProbes").replace(",&batch,n,rawOnly,true,source,&scanRange,&scanPoint,sourceZone,movementZone,false,magnetic)", ",nullptr,-1,rawOnly,true,source,&scanRange,&scanPoint,sourceZone,movementZone,false,magnetic)").replace(",&batch,n,rawOnly)", ",nullptr,-1,rawOnly)").replace(",&batch,n)", ",nullptr,-1)")
 raw = (root / "raw_combat.h").read_text()
 raw = raw.replace("static planner::Weapon rawWeaponFresh(uint32_t weapon){", "static planner::Weapon rawWeaponFresh(uint32_t weapon){++freshWeapons;")
 raw = raw.replace("planner::Actor& a,bool weapons,bool cached=false){", "planner::Actor& a,bool weapons,bool cached=false){if(sourcePointers.count(p))++sourceSamples;else ++targetSamples;")
@@ -78,7 +78,7 @@ static uint32_t worldByID(uint32_t id){
  if(id==toggleNativeTarget)sh->nativeCombatQueries=1;
  return it->second;
 }
-struct NativeOrder{int mode=planner::OrdinaryMove;bool panelSuspended=false,global=true,attacking=false;int stance=unitmodes::AttackStance;uint32_t token=1;targetselection::ScanCadence emptyScan{};};static NativeOrder nativeOrders[128];
+struct NativeOrder{int mode=planner::OrdinaryMove;bool panelSuspended=false,global=true,attacking=false,enhancedAcquisition=false;int stance=unitmodes::AttackStance;uint32_t token=1;targetselection::ScanCadence emptyScan{};};static NativeOrder nativeOrders[128];
 static int orderIndex(uint32_t p){for(unsigned n=0;n<sources.size();++n)if(sources[n]==p)return int(n);return -1;}
 static bool burstOwns(uint32_t){return false;}
 static bool dodgeOwns(uint32_t){return false;}
@@ -86,8 +86,8 @@ static bool live(uint32_t p){return worldObjects.contains(p);}
 static bool own(uint32_t p,uint32_t h){return h==lastHouse&&live(p)&&sourcePointers.count(p);}
 static bool nativeEnemy(uint32_t p,uint32_t h){return h==lastHouse&&live(p)&&!sourcePointers.count(p);}
 static uint32_t readMapCell(int x,int y){auto i=mapCells.find(y*512+x);if(i==mapCells.end())return 0;++mapHits;return i->second;}
-static int zoneAnswer=1;static bool nativeDependencyReady(uint32_t address){return address==0x56D230;}
-template<class T,class... Args>static T call(uint32_t address,Args...){if(address==0x56D230)return T(zoneAnswer);assert(false);return {};}
+static int zoneAnswer=1,zoneCalls=0;static bool zoneDifferent=false;static bool nativeDependencyReady(uint32_t address){return address==0x56D230;}
+template<class T,class... Args>static T call(uint32_t address,Args...){if(address==0x56D230)return T(zoneAnswer+(zoneDifferent&&(zoneCalls++&1)?1:0));assert(false);return {};}
 @RAW@
 extern "C" int GuardedObjectAir(unsigned p,int*out){*out=rawObjectAirborne(p,kind(p));return 1;}
 extern "C" int GuardedCombatWeapon(unsigned p,unsigned q,unsigned*w,int*slot,int*close,int*air){
@@ -266,6 +266,56 @@ int main(){
  check(planner::compatibleTarget(a,b,true),"ground vehicle remains eligible for magnetic acquisition");
  put<int>(q+0x94,3);b=actor(q,false);check(!planner::compatibleTarget(a,b,true),"air layer transition must invalidate magnetic target");
  std::puts("PASS permanent flyer, grounded jumpjet, airborne transition and magnetic target exclusion");
+ // Run the real magnetic acquisition branch, not a manufactured probe list.
+ build(*input,1,8,2);p=sources[0];q=targets[2];const auto q2=targets[6];
+ mapCells.clear();
+ for(int i=0;i<2;++i){
+  const auto victim=i?q2:q;const auto type=typeOf(victim,2);
+  put<bool>(victim+0x134,false);put<int>(victim+0x94,2);put<int>(victim+0xA4,0);
+  put<bool>(type+0xD97,false);put<int>(victim+0xAC,5);
+  put<int>(victim+0x9C,(33+i)*256+128);put<int>(victim+0xA0,32*256+128);
+  const auto c=alloc();put<uint32_t>(c+0xE4,victim);mapCells[32*512+33+i]=c;
+  put<double>(type+0x2C0,i?100.0:0.0);
+  input->actors[1+(i?6:2)]=actor(victim,false);
+  input->actors[1+(i?6:2)].cost=i?10:1000;
+ }
+ const auto st=typeOf(p,2);put<double>(st+0x2C8,100.0);
+ input->actors[0]=actor(p,true);auto&task=nativeOrders[0];
+ task.mode=planner::MagnetronMove;task.global=false;task.enhancedAcquisition=false;
+ *batched=*input;zeroCounts();collectCombatProbes(*batched,true);
+ const uint32_t magProof=planner::RetailCandidate|planner::MagneticCandidate;
+ check(batched->actors[0].combatCount==2&&batched->combatCount==2,
+       "magnetic acquisition publishes both admitted ring candidates");
+ check(batched->combat[0].target==get<uint32_t>(q+0x10)&&
+       batched->combat[1].target==get<uint32_t>(q2+0x10),
+       "magnetic proof preserves native traversal order");
+ for(int i=0;i<2;++i)check((batched->combat[i].flags&magProof)==magProof&&
+    batched->combat[i].retailScore>0,"magnetic proof contains accepted native threat score");
+ check(batched->combat[0].retailScore!=batched->combat[1].retailScore,
+       "magnetic capture uses native threat facts, not cost only");
+ check(!nativeCalls,"raw magnetic collector must not call native weapon or threat selection");
+ auto liveProbe=liveRetailAcquisitionProbe(p,q,lastHouse,RetailProbeNativeMove,false,true);
+ check((liveProbe.flags&magProof)==magProof,"magnetic live probe accepts same ground vehicle");
+ put<int>(q+0xAC,23);*batched=*input;collectCombatProbes(*batched,true);
+ check(batched->combatCount==1&&batched->combat[0].target==get<uint32_t>(q2+0x10),
+       "magnetic scan excludes NoThreat mission");
+ check(!(liveRetailAcquisitionProbe(p,q,lastHouse,RetailProbeNativeMove,false,true).flags&magProof),
+       "magnetic live probe independently rejects NoThreat mission");
+ put<int>(q+0xAC,5);put<bool>(typeOf(q,2)+0xD97,true);
+ check(!(liveRetailAcquisitionProbe(p,q,lastHouse,RetailProbeNativeMove,false,true).flags&magProof),
+       "organic vehicle cannot get magnetic proof");
+ put<bool>(typeOf(q,2)+0xD97,false);put<bool>(q+0x134,true);
+ check(!(liveRetailAcquisitionProbe(p,q,lastHouse,RetailProbeNativeMove,false,true).flags&magProof),
+       "airborne vehicle cannot get magnetic proof");
+ put<bool>(q+0x134,false);put<uint32_t>(p+0x2B4,q2);
+ input->actors[0]=actor(p,true);task.global=true;task.stance=unitmodes::AreaGuardStance;
+ runtimeDirectActions=true;zoneAnswer=1;
+ *batched=*input;collectCombatProbes(*batched,true);
+ check(batched->combatCount==1&&batched->combat[0].target==get<uint32_t>(q2+0x10)&&
+       (batched->combat[0].flags&planner::InNativeArea),"magnetic AreaGuard considers only its native target");
+ zoneDifferent=true;zoneCalls=0;*batched=*input;collectCombatProbes(*batched,true);
+ check(!batched->combatCount,"magnetic AreaGuard must respect movement-zone admission");
+ std::puts("PASS magnetic Runtime sampling: ordered proof, shared threat gates, ground-only and native AreaGuard");
 }
 '''.replace("@RAW@", raw).replace("@COLLECTOR@", collector).replace("@LEGACY@", legacy)
 with tempfile.TemporaryDirectory(prefix="combat-probe-sampling-") as tmp:

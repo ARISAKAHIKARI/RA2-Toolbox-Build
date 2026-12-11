@@ -5,6 +5,11 @@
 #include <utility>
 using namespace assist::targetselection;
 int main(){
+ assert(sourceForIntent(false,false,false,false)==Source::NativeAttackMove);
+ assert(sourceForIntent(false,false,false,true)==Source::AdvancedAttackMove);
+ assert(sourceForIntent(true,false,false,true)==Source::Attack);
+ assert(sourceForIntent(true,true,false,true)==Source::Guard);
+ assert(sourceForIntent(true,false,true,true)==Source::AreaGuard);
  for(auto source:{Source::Guard,Source::AreaGuard,Source::Attack,Source::NativeAttackMove,Source::AdvancedAttackMove}){
   assert(policy(source).threatRequired);
   assert(!admitted(source,true,Threat::Unknown,true,true,true));

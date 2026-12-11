@@ -14,7 +14,6 @@ on:
       - 'source/assist/source/target_selection_engine.h'
       - 'source/assist/source/combat_scan_cadence.h'
       - 'source/assist/source/combat_ownership_types.h'
-      - 'source/assist/source/combat_retarget_policy.h'
       - 'source/assist/tests/combat_scan_cadence.cpp'
       - 'source/assist/source/native_orders_bridge.h'
       - 'source/assist/source/combat_probe_bridge.h'
@@ -23,14 +22,19 @@ on:
       - 'source/assist/source/protocol.h'
       - 'source/assist/source/advanced_decision.h'
       - 'source/assist/source/external_planner.h'
-      - 'source/assist/tests/combat_scan_cadence.cpp'
       - 'source/assist/tests/combat_probe_sampling.py'
       - 'source/assist/tests/combat_live_admission.py'
       - 'source/assist/tests/retail_planner_selection.cpp'
       - 'source/assist/tests/tactical_frame_sampling.cpp'
       - 'source/assist/tests/tactical_frame_sampling.py'
-      - 'source/assist/tests/tactical_frame_sampling.cpp'
       - 'source/assist/tests/retail_threat_scan.cpp'
+      - 'source/assist/tests/magnetic_threat_selection.cpp'
+      - 'source/assist/tests/fixtures/magnetic_threat_fixture.h'
+      - 'source/assist/tests/magnetron*.cpp'
+      - 'source/assist/tests/anti_theft_sample_cache.py'
+      - 'source/tools/verify_windows_outputs.py'
+      - 'source/tools/verify_crossbit_abi.py'
+      - 'source/tools/test_assist_abi_contract.py'
       - '.github/workflows/native-threat-policy.yml'
   workflow_dispatch:
 permissions:
@@ -55,3 +59,9 @@ jobs:
           python source/assist/tests/tactical_frame_sampling.py --out /tmp/tactical-threat
           python source/assist/tests/combat_probe_sampling.py
           python source/assist/tests/combat_live_admission.py
+          for fixture in magnetic_threat_selection magnetron magnetron_compute magnetron_rof; do
+            g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
+            "/tmp/$fixture"
+          done
+          python source/assist/tests/anti_theft_sample_cache.py --after-only --out /tmp/anti-theft-threat
+          python source/tools/test_assist_abi_contract.py

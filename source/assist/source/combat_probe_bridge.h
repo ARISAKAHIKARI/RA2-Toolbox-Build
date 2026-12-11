@@ -75,6 +75,7 @@ enum RetailProbeSource {
  RetailProbeGuard=int(targetselection::Source::Guard),
  RetailProbeAreaGuard=int(targetselection::Source::AreaGuard),
  RetailProbeAttack=int(targetselection::Source::Attack),
+ RetailProbeNativeMove=int(targetselection::Source::NativeAttackMove),
  RetailProbeAdvancedMove=int(targetselection::Source::AdvancedAttackMove)
 };
 struct RetailPoint {int32_t x=0,y=0,z=0;bool known=false;};
@@ -139,7 +140,7 @@ static RetailScanRange retailScanRange(uint32_t p,const planner::Actor&a,int sou
   if(range<0)range=0;if(range>4096)range=4096;
   if(range>0){out.hard=true;out.hardLeptons=int32_t(range);bound=range/256;}
   else bound=int64_t(weaponRange/256)+airBonus/256+1;
- }else if(source==RetailProbeAdvancedMove){
+ }else if(source==RetailProbeAdvancedMove||source==RetailProbeNativeMove){
   bound=(std::max<int64_t>(a.range,0)+std::max(padding,0)+256+255)/256;
  }else return out;
  if(bound<0)bound=0;if(bound>512)bound=512;
@@ -150,7 +151,7 @@ static targetselection::retail::Gate retailScanRangeGate(uint32_t p,uint32_t q,
  const RetailScanRange&range){
  using targetselection::retail::Gate;
  if(!range.known)return Gate::Unknown;
- if(source==RetailProbeAdvancedMove)
+ if(source==RetailProbeAdvancedMove||source==RetailProbeNativeMove)
   return targetselection::retail::booleanGate(true,(probe.flags&planner::InAcquisitionRange)!=0);
  if(!range.hard){
   if(source!=RetailProbeAttack)
@@ -318,7 +319,7 @@ static bool explicitASWSource(uint32_t p,const planner::Actor&a){
  const int mode=unitASWOverrides.mode({p,get<uint32_t>(p+0x10)},lastHouse,match);
  return unitmodes::gatedSpecial(mode,sh->longRangeASW!=0,true)==1;
 }
-static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false,bool requireRetailThreat=false,int sourceMode=RetailProbeAttack,const RetailScanRange*scanRange=nullptr,const RetailPoint*scanPoint=nullptr,int sourceZone=-1,int movementZone=-1,bool inRangeOnly=false){
+static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false,bool requireRetailThreat=false,int sourceMode=RetailProbeAttack,const RetailScanRange*scanRange=nullptr,const RetailPoint*scanPoint=nullptr,int sourceZone=-1,int movementZone=-1,bool inRangeOnly=false,bool magneticOnly=false){
  planner::CombatProbe result{};result.target=get<uint32_t>(q+0x10);
  uint32_t weapon=0;int slot=0,close=0,airborne=0;
  const bool spawnStance=planner::spawnLauncher(actor)&&unitStanceMode(p)==unitmodes::AttackStance;
@@ -339,7 +340,7 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  if(detectedASW){char id[24]{};if(!readLiveWorld(weapon+0x24,id,23)||strcmp(id,"ASWLauncher")||!planner::unlimitedSpawnRange(source.weapons[0]))return result;}
  if(detected)target.flags&=~planner::Cloaked;
  if(airborne)target.flags|=planner::Airborne;else target.flags&=~planner::Airborne;
- if(!planner::compatibleTarget(source,target,false))return result;
+ if(!planner::compatibleTarget(source,target,magneticOnly))return result;
  result.slot=slot;result.effectiveness=source.weapons[0].effectiveness[target.armor];
  if(detected)result.flags|=planner::DetectedASWTarget;
  if(close||(spawnStance&&planner::unlimitedSpawnRange(source.weapons[0])))result.flags|=planner::InWeaponRange|planner::InAcquisitionRange;
@@ -350,7 +351,7 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
    int64_t distance=dx*dx+dy*dy;
    if(std::abs(dz)<=1048576&&selected.minimum>0&&distance+dz*dz<int64_t(selected.minimum)*selected.minimum)
     result.flags|=planner::InAcquisitionRange|planner::NeedsReposition;
-   else if(padding>0&&planner::canTarget(source,target,distance,false,padding))result.flags|=planner::InAcquisitionRange;
+   else if(padding>0&&planner::canTarget(source,target,distance,magneticOnly,padding))result.flags|=planner::InAcquisitionRange;
   }
  }
  if(requireRetailThreat&&(!inRangeOnly||(result.flags&planner::InWeaponRange))){
@@ -361,15 +362,16 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
   if(evaluation.threat==::assist::targetselection::retail::Threat::Rejected)return {};
   if(evaluation.threat!=::assist::targetselection::retail::Threat::Accepted){result.flags=4;return result;}
   result.retailScore=evaluation.score;result.flags|=planner::RetailCandidate;
+  if(magneticOnly)result.flags|=planner::MagneticCandidate;
  }
  return result;
 }
-static int retailProbeSourceForIntent(bool global,int stance){
+static int retailProbeSourceForIntent(bool global,int stance,bool explicitAdvanced=true){
  return int(targetselection::sourceForIntent(global,stance==unitmodes::GuardStance,
-  stance==unitmodes::AreaGuardStance));
+  stance==unitmodes::AreaGuardStance,explicitAdvanced));
 }
 static int retailAcquisitionPadding(int source){
- return source==RetailProbeAdvancedMove?int(std::min(uint32_t(sh->advancedRangeCells),30u))*256:0;
+ return (source==RetailProbeAdvancedMove||source==RetailProbeNativeMove)?int(std::min(uint32_t(sh->advancedRangeCells),30u))*256:0;
 }
 struct RetailAcquisitionContext {
  RetailScanRange range{};RetailPoint point{};
@@ -406,14 +408,14 @@ static planner::CombatProbe restrictRetailAcquisition(int source,planner::Combat
   probe.flags|=planner::InNativeArea|planner::InAcquisitionRange;
  }
  if(source==RetailProbeAreaGuard)probe.flags|=planner::InNativeArea|planner::InAcquisitionRange;
- if(source==RetailProbeAdvancedMove&&!(probe.flags&planner::InAcquisitionRange))return {};
+ if((source==RetailProbeAdvancedMove||source==RetailProbeNativeMove)&&!(probe.flags&planner::InAcquisitionRange))return {};
  return probe;
 }
 // Live admission reconstructs the two Actors from the current objects, not
 // the previous planner publication. This preserves the ID and hostility
 // evidence needed by the same retail evaluator used during acquisition.
 static planner::CombatProbe liveRetailAcquisitionProbe(uint32_t p,uint32_t q,uint32_t house,int source,
- bool inRangeOnly=false){
+ bool inRangeOnly=false,bool magneticOnly=false){
  planner::CombatProbe unknown{};unknown.flags=4;
  if(!p||!q||!house)return {};
  const int sk=kind(p),tk=kind(q);const uint32_t st=typeOf(p,sk),tt=typeOf(q,tk);
@@ -439,7 +441,7 @@ static planner::CombatProbe liveRetailAcquisitionProbe(uint32_t p,uint32_t q,uin
  const auto context=retailAcquisitionContext(p,a,source,padding);
  if(!context.complete)return unknown;
  return restrictRetailAcquisition(source,probeCombatPair(p,q,a,t,padding,nullptr,-1,false,true,
-  source,&context.range,&context.point,context.sourceZone,context.movementZone,inRangeOnly));
+  source,&context.range,&context.point,context.sourceZone,context.movementZone,inRangeOnly,magneticOnly));
 }
 // Native roster identity lookup lets the ring scanner resolve a cell's
 // first non-allied techno without rescanning the complete world array.
@@ -515,7 +517,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
  // Retain actor order and original indices, but never walk friendly actors
  // again for every source. A native selector can change live fields, so UID
  // lookup, selector calls and batch invalidation below remain per pair.
- static int enemyIndices[planner::MaxActors],airIndices[planner::MaxActors];
+ static int enemyIndices[planner::MaxActors],airIndices[planner::MaxActors],acceptedOrder[planner::MaxActors];
  static planner::CombatProbe probeByActor[planner::MaxActors];
  static uint32_t probeStamp[planner::MaxActors],seenStamp[planner::MaxActors],probeGeneration=0;
  int enemies=0,airCount=0;
@@ -535,18 +537,21 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
  for(;visited<w.count&&sources<128;++visited){int index=(cursor+visited)%w.count;auto&a=w.actors[index];
   if(!(a.flags&planner::Own)||a.flags&(planner::Disabled|planner::Transported|planner::Limbo|planner::OffMap|planner::Manipulated))continue;
   uint32_t p=worldByID(a.id);int order=p&&p==a.sourcePointer?orderIndex(p):-1;
-  if(order<0||nativeOrders[order].mode!=planner::OrdinaryMove||nativeOrders[order].panelSuspended||burstOwns(a.id)||dodgeOwns(a.id))continue;
+  if(order<0||(nativeOrders[order].mode!=planner::OrdinaryMove&&nativeOrders[order].mode!=planner::MagnetronMove)||nativeOrders[order].panelSuspended||burstOwns(a.id)||dodgeOwns(a.id))continue;
   if(rawOnly&&planner::spawnLauncher(a)&&unitStanceMode(p)==unitmodes::AttackStance)continue;
   auto& task=nativeOrders[order];
-  const bool idleThrottle=localRuntime&&idleOrdinaryAcquisition(a,task);
-  const int source=retailProbeSourceForIntent(task.global,task.stance);
+  const bool magnetic=task.mode==planner::MagnetronMove;
+  // A released magnetic victim can become eligible on the very next frame.
+  // Preserve that rotation cadence; only ordinary idle scans use empty delay.
+  const bool idleThrottle=localRuntime&&!magnetic&&idleOrdinaryAcquisition(a,task);
+  const int source=retailProbeSourceForIntent(task.global,task.stance,!magnetic||task.enhancedAcquisition);
   const auto priority=targetselection::priorityFor(static_cast<targetselection::Source>(source),uint32_t(sh->advancedPriority));
   const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),uint32_t(priority)};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
   if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount>=planner::MaxCombatProbes)break;
-  ++sources;const int first=w.combatCount;bool faulted=false;
-  const bool asw=explicitASWSource(p,a);
+  ++sources;const int first=w.combatCount;bool faulted=false;int acceptedCount=0;
+  const bool asw=!magnetic&&explicitASWSource(p,a);
   const int padding=retailAcquisitionPadding(source);
   const auto context=retailAcquisitionContext(p,a,source,padding);
   const auto&scanRange=context.range;const auto&scanPoint=context.point;
@@ -555,15 +560,18 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   ++probeGeneration;if(!probeGeneration){std::memset(probeStamp,0,sizeof probeStamp);std::memset(seenStamp,0,sizeof seenStamp);probeGeneration=1;}
   bool hasAA=false,hasGround=false,hasWeapon=false;
   for(const auto&weapon:a.weapons){
+   if(magnetic&&!planner::magnetic(weapon))continue;
    hasAA|=(weapon.flags&planner::AirWeapon)!=0;hasGround|=(weapon.flags&planner::GroundWeapon)!=0;
    hasWeapon|=planner::validWeaponRange(weapon)||planner::unlimitedSpawnRange(weapon);
   }
   targetselection::retail::ScanSpec spec{};
-  spec.flat=false;
-  spec.air=hasAA;spec.airOnly=spec.air&&!hasGround;
+  // Area Guard's native pursuit remains authoritative. A magnetic Area
+  // Guard observes its current native target instead of choosing another.
+  spec.flat=magnetic&&source==RetailProbeAreaGuard;
+  spec.air=!magnetic&&hasAA;spec.airOnly=spec.air&&!hasGround;
   spec.disableEarlyStop=false;
   spec.x=scanPoint.x/256;spec.y=scanPoint.y/256;spec.bound=scanRange.bound;
-  spec.flatCount=0;
+  spec.flatCount=spec.flat?1u:0u;
   spec.airCount=spec.air?unsigned(airCount):0u;
   if(!hasWeapon){spec.flatCount=0;spec.airCount=0;spec.bound=0;}
   auto air=[&](unsigned i)->targetselection::retail::Offer{
@@ -583,11 +591,12 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    seenStamp[n]=probeGeneration;
    const auto&t=w.actors[n];uint32_t q=worldByID(id);
    if(!q||q!=t.sourcePointer)return {};
+   if(magnetic&&id==a.liftTarget)return rejected();
    const bool sensed=(t.flags&planner::Cloaked)&&detectedByHouseSensor(q,lastHouse);
    if((t.flags&planner::Cloaked)&&!sensed&&!asw)return rejected();
    if(++queries>planner::MaxCombatProbes)return {};
    const auto probe=restrictRetailAcquisition(source,
-    probeCombatPair(p,q,a,t,padding,&batch,n,rawOnly,true,source,&scanRange,&scanPoint,sourceZone,movementZone));
+    probeCombatPair(p,q,a,t,padding,&batch,n,rawOnly,true,source,&scanRange,&scanPoint,sourceZone,movementZone,false,magnetic));
    if(probe.flags&4)return {};
    if(!(probe.flags&planner::RetailCandidate))return rejected();
    probeByActor[n]=probe;probeStamp[n]=probeGeneration;
@@ -599,6 +608,9 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    c.rank.id=id;c.rank.inRange=c.inWeaponRange;
    c.rank.value=nativeorders::value(t.cost,t.veterancy,int(sh->veteranPercent),int(sh->elitePercent));
    c.rank.effectiveness=probe.effectiveness;
+   if(magnetic&&targetselection::admitted(static_cast<targetselection::Source>(source),true,
+      targetselection::Threat::Accepted,c.inWeaponRange,c.inNativeArea,c.inRoute))
+    acceptedOrder[acceptedCount++]=n;
    return c;
   };
   targetselection::Selection scan{};
@@ -608,7 +620,12 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   if(!faulted&&scan.winner){
    const int winner=combatActorIndex(scan.winner);
    if(winner<0||probeStamp[winner]!=probeGeneration)faulted=true;
-   else w.combat[w.combatCount++]=probeByActor[winner];
+   else if(magnetic){
+    // Preserve native traversal order for mechanical stalled-shot fallback.
+    // Every published candidate passed the same gate; no new roster scan.
+    if(acceptedCount>planner::MaxCombatProbes-first)faulted=true;
+    else for(int n=0;n<acceptedCount;++n)w.combat[w.combatCount++]=probeByActor[acceptedOrder[n]];
+   }else w.combat[w.combatCount++]=probeByActor[winner];
   }
   if(faulted){w.combatCount=first;if(idleThrottle)task.emptyScan.record(key,uint32_t(w.frame),false,delays);continue;}
   a.combatFirst=first;a.combatCount=w.combatCount-first;

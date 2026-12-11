@@ -54,6 +54,7 @@ def main():
             parts+=['#include "anti_theft_sample_bridge.h"']
             parts.extend(function(tactical, signature) for signature in (
                 'static bool pureMagnetronDrop(', 'static bool heldPureDrop(', 'static bool nativePlannedPath(',
+                'static bool manualMagnetronFirstPending(', 'static unsigned heldMagnetronAttackBlock(',
                 'static unsigned panelAttackBlock(', 'static uint32_t panelAttackIntentFlags('))
         parts+=['static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial,planningWorldPublication;',function(orders,'static bool publishPlanningWorld(')]
         route='\n\n'.join(parts)+'\n';(directory/'production.h').write_text(route)

@@ -155,9 +155,11 @@ struct NativeOrder {
  uint32_t id=0,cell=0,token=0,mode=0;bool global=false;uint32_t p=0;
  uint32_t nearest=0,target=0;int gx=0,gy=0;nativeorders::Progress progress;bool attacking=false;
  bool panelAttack=false,panelStarted=false,panelSuspended=false;int stance=unitmodes::Mixed;targetselection::ScanCadence emptyScan{};
+ bool enhancedAcquisition=false;uint32_t manualFirstPointer=0,manualFirstID=0;int manualFirstFrame=-1;
 };
 static NativeOrder nativeOrders[128];static int nativeCount=0;
 static ObjectIndex advancedObjects,globalMagnetronPauseIndex;
+static void clearPanelMagnetronPause(uint32_t){globalMagnetronPauseIndex.clear();}
 static int globalMagnetronPauseOverflow=-1;
 static int orderIndex(uint32_t p){for(int n=0;n<nativeCount;++n)if(nativeOrders[n].p==p)return n;return -1;}
 static bool effectiveGlobalMagnetron(uint32_t){return sh->magnetronGlobal!=0;}
@@ -960,6 +962,8 @@ static void testIdleMagnetronAcquisition(){
  const auto magnet=object(type,2,20),victim=object(victimType,2,21,0x30000,1500,1000);
  const auto weapon=makeWeapon(type,false,true);
  set<bool>(weapon+0x15C,true);set<bool>(get<uint32_t>(weapon+0xAC)+0x15B,true);
+ set<int>(type+0x68,100);set<int>(victimType+0x68,100);set<bool>(victim+0x3D5,true);set<int>(victim+0x70,100);
+ const auto cell=alloc();set<uint32_t>(cell+0xE4,victim);set<uint32_t>(0x400000+(3*512+5)*4,cell);
  set<int>(magnet+0xAC,5);set<int>(magnet+0xB4,-1);
  vectorAt(0xA8EC78,0x800000,{magnet,victim});seal();
  runtimeDirectActions=true;
@@ -1003,6 +1007,9 @@ static void testIdleMagnetronAcquisition(){
  check(!enrollGlobalMagnetron(magnet,lastHouse),"idle enrollment overrode a planned route");
  set<uint32_t>(magnet+0x514,0);set<uint32_t>(magnet+0x2B4,victim);
  check(!enrollGlobalMagnetron(magnet,lastHouse),"idle enrollment overrode a native target outside pure infinite mode");
+ set<uint8_t>(magnet+0x50C,0);
+ check(!enrollGlobalMagnetron(magnet,lastHouse,true),"unclassified current target was treated as automatic");
+ set<uint8_t>(magnet+0x50C,1);
  check(enrollGlobalMagnetron(magnet,lastHouse,true),"pure infinite failed to adopt a native Guard target");
  nativeCount=0;advancedObjects.clear();
  set<int>(magnet+0xAC,11);
@@ -1020,6 +1027,33 @@ static void testIdleMagnetronAcquisition(){
        "manual Attack without a configured acquisition stance was adopted");
  globalMagnetronPauseIndex.clear();
  nativeCount=0;advancedObjects.clear();
+ // A manually queued first shot is not an automatic search, even in the
+ // persistent Attack stance. Transfer only after a matching attachment.
+ check(unitStanceOverrides.set({magnet,20},lastHouse,match,unitmodes::AttackStance),"manual magnetic stance setup");
+ set<uint32_t>(magnet+0x2AC,0);set<uint32_t>(victim+0x2B0,0);
+ set<uint32_t>(magnet+0x2B4,0);set<int>(magnet+0xAC,5);set<int>(magnet+0xB4,-1);set<uint8_t>(magnet+0x50C,0);
+ check(continueManualInfiniteAttack(magnet,victim,lastHouse)&&nativeCount==1,"manual infinite continuation registration");
+ check(panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended,"first native manual shot was immediately replaced");
+ set<int>(0xA8ED84,snap.frame+20);
+ check(panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended,"short idle observation stole delayed manual input");
+ set<int>(magnet+0xAC,1);set<uint32_t>(magnet+0x2B4,victim);
+ check(panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended,"elapsed frames stole a still-active manual attack");
+ set<uint32_t>(magnet+0x2AC,victim);
+ check(panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended,"nonreciprocal attachment released manual ownership");
+ set<uint32_t>(victim+0x2B0,magnet);
+ check(!(panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended)&&!nativeOrders[0].manualFirstID&&nativeOrders[0].target==21,
+       "confirmed first manual attachment could not resume infinite rotation");
+ nativeCount=0;advancedObjects.clear();
+ set<uint32_t>(magnet+0x2AC,0);set<uint32_t>(victim+0x2B0,0);
+ set<uint32_t>(magnet+0x2B4,0);set<int>(magnet+0xAC,5);
+ check(continueManualInfiniteAttack(magnet,victim,lastHouse),"second manual continuation registration");
+ const int firstFrame=nativeOrders[0].manualFirstFrame;
+ set<int>(0xA8ED84,firstFrame+89);
+ check(panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended,"manual grace shortened");
+ set<int>(0xA8ED84,firstFrame+90);
+ check(!(panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended)&&!nativeOrders[0].manualFirstID,
+       "positively idle manual continuation never resumed");
+ nativeCount=0;advancedObjects.clear();unitStanceOverrides.clear();
  runtimeDirectActions=false;
  std::puts("PASS idle, Guard and Area Guard acquisition, manual attachment handoff, sustained magnetic rotation and pending native command protection");
 }

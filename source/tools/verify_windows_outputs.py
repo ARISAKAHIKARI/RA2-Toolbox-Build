@@ -39,10 +39,10 @@ SYSTEM = {'kernel32.dll', 'user32.dll', 'gdi32.dll', 'winmm.dll', 'gdiplus.dll',
           'msvcrt.dll', 'ucrtbase.dll', 'ntdll.dll', 'version.dll', 'ws2_32.dll',
           'shlwapi.dll', 'oleaut32.dll', 'imm32.dll'}
 NEURAL_SYSTEM = SYSTEM | {'d3d12.dll', 'dxgi.dll', 'wintrust.dll', 'crypt32.dll'}
-ASSIST_PROTOCOL = 130
-# Exact v130 ABI, including the Runtime reservation badge view. Both Host and
-# Game Runtime exports must match this pinned protocol and Shared byte size.
-ASSIST_SHARED_BYTES = 23325144
+ASSIST_PROTOCOL = 132
+# v131 added one int32 retailScore to each of 32768 CombatProbes. v132
+# changes flag semantics, not layout. Pin both exports to the exact ABI.
+ASSIST_SHARED_BYTES = 23456216
 ASSIST_MAPPING = f'Local\\RA2Assist_v{ASSIST_PROTOCOL}_'
 ENTRY_PROTOCOL = 3
 ENTRY_REQUEST_BYTES = 108
@@ -50,6 +50,20 @@ RUNTIME_PROTOCOL = 4
 RUNTIME_CONTROL_BYTES = 176
 CURSOR_PROTOCOL = 157
 CURSOR_MAPPING = f'Local\\RA2CursorBridge_v{CURSOR_PROTOCOL}_%lu'
+
+
+def verify_source_assist_protocol(header=ROOT / 'assist/source/protocol.h'):
+    match = re.search(r'\bVersion\s*=\s*(\d+)\s*;', header.read_text('utf-8'))
+    if not match or int(match.group(1)) != ASSIST_PROTOCOL:
+        raise ValueError('protocol.h changed without updating the pinned Assist ABI contract')
+
+
+def verify_assist_abi(host, runtime):
+    a, b = struct.unpack('<II', host), struct.unpack('<II', runtime)
+    expected = (ASSIST_PROTOCOL, ASSIST_SHARED_BYTES)
+    if a != b or a != expected:
+        raise ValueError(f'host/bridge protocol or Shared structure size mismatch: Host={a}, Runtime={b}, expected={expected}')
+    return a
 
 
 def verify_cursor_mapping(pe, label):
@@ -250,9 +264,7 @@ def verify(root, host_arch='x86', neural_helper=False, webview2=False):
                 recs[NEURAL]['process_manifest'] = verify_worker_manifest(images[NEURAL], 'amd64', 'x64 neural helper')
             a = host.at_rva(host.exports()['AssistHostProtocolInfo'], 8)
             b = bridge.at_rva(bridge.exports()['AssistProtocolInfo'], 8)
-            protocol, shared_bytes = struct.unpack('<II', a)
-            if a != b or protocol != ASSIST_PROTOCOL or shared_bytes != ASSIST_SHARED_BYTES:
-                raise ValueError(f'host/bridge protocol or Shared structure size mismatch: Host={struct.unpack("<II", a)}, Runtime={struct.unpack("<II", b)}, expected={(ASSIST_PROTOCOL, ASSIST_SHARED_BYTES)}')
+            protocol, shared_bytes = verify_assist_abi(a, b)
             marker = (ASSIST_MAPPING + '\0').encode('utf-16le')
             if 'AssistHostMappingPrefix' not in host.exports() or host.at_rva(host.exports()['AssistHostMappingPrefix'],len(marker)) != marker:
                 raise ValueError('host mapping namespace mismatch')
@@ -301,13 +313,17 @@ def main():
     root = args.root.resolve()
     for name in ('BUILD-VERIFIED-v130.tag', 'WINDOWS_BUILD_ARTIFACTS.json'):
         (root / name).unlink(missing_ok=True)
+    verify_source_assist_protocol()
     recs, errors = verify(root, args.host_arch, args.neural_helper, args.webview2)
     if errors:
         print('BUILD NOT VERIFIED:\n' + '\n'.join(errors))
         return 1
     architecture_label = 'PE32/ABI' if args.host_arch == 'x86' else 'x64 host/x86 runtime/broker ABI'
+    # Keep the legacy marker filename used by existing packaging scripts;
+    # its contents and the JSON report identify the actual validated ABI.
     (root / 'BUILD-VERIFIED-v130.tag').write_text(
         f'v{RELEASE_LABEL} SingleRuntime: {architecture_label}/import/version checks passed\n'
+        f'Assist protocol={ASSIST_PROTOCOL}, Shared={ASSIST_SHARED_BYTES} bytes\n'
         'Game runtime and multiplayer not tested\n', encoding='utf-8')
     (root / 'WINDOWS_BUILD_ARTIFACTS.json').write_text(json.dumps({
         'label': RELEASE_LABEL + ' SingleRuntime', 'file_version': RELEASE_FILE_VERSION,

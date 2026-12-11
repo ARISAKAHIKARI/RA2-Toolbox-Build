@@ -1,4 +1,4 @@
-#include "../source/external_planner.h"
+#include "fixtures/magnetic_threat_fixture.h"
 #include <cassert>
 #include <memory>
 #include <set>
@@ -14,7 +14,7 @@ int main(){
  w.actors[3].flags|=Manipulated;
  for(unsigned combo=0;combo<8;++combo){uint32_t mask=(combo&1?1u<<compute::Magnetron:0)|(combo&2?1u<<compute::MagnetronGlobal:0)|(combo&4?1u<<compute::MagnetronDrop:0);
   for(bool hazard:{false,true}){w.actors[0].liftTarget=hazard?21:0;w.actors[0].liftHeight=hazard?1:0;w.actors[0].flags=Own|(hazard?DropHazard:0);std::set<unsigned> attacks,drops;
-   for(bool inside:{false,true}){Planner planner;auto result=planner.step(w,compute::plannerFlags(MagnetronInput,mask,inside),200,300,90,0,0,2,compute::inside(mask,compute::MagnetronDrop)==inside,compute::magnetronIntents(mask,inside),true);
+   for(bool inside:{false,true}){Planner planner;auto result=magneticfixture::step(planner,w,compute::plannerFlags(MagnetronInput,mask,inside),200,300,90,0,0,2,compute::inside(mask,compute::MagnetronDrop)==inside,compute::magnetronIntents(mask,inside),true);
     for(const auto&o:result){if(o.purpose==MagnetronDropOrder){assert(compute::inside(mask,compute::MagnetronDrop)==inside&&drops.insert(o.unit).second);}
      else{assert(o.purpose==MagnetronOrder&&o.mission==1&&o.unit!=12);assert(compute::inside(mask,o.unit==10?compute::Magnetron:compute::MagnetronGlobal)==inside&&attacks.insert(o.unit).second);}}
    }

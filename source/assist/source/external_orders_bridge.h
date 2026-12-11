@@ -449,28 +449,26 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(o.mission==11&&(!mag||globalIndex<0||!nativeOrders[globalIndex].global||nativeOrders[globalIndex].stance!=unitmodes::AreaGuardStance))return false;
  if(o.mission==1&&!o.target)return false;
  if(o.target){uint32_t target=worldByID(o.target);if((!combat&&!defense)||o.mission!=1||!target||!nativeEnemy(target,house)||get<int>(target+0x6C)<=0||!get<bool>(target+0x74)||get<bool>(target+0x81)||!get<bool>(target+0x90)||get<uint32_t>(target+0x11C))return false;
-  const bool cloaked=get<int>(target+0x220)!=0;if(cloaked&&(!combat||mag))return false;
-  if(combat&&!mag){
-   // The previous publication is not permission to execute. Reapply the
-   // common threat/stance gate with positively identified current objects.
+  const bool cloaked=get<int>(target+0x220)!=0;if(cloaked&&!combat)return false;
+  if(combat){
+   // The publication is not permission to execute. Both magnetic and
+   // ordinary acquisition now recheck the same threat/source contract.
    if(globalIndex<0)return false;
    const auto&task=nativeOrders[globalIndex];
-   const auto probe=liveRetailAcquisitionProbe(unit,target,house,
-    retailProbeSourceForIntent(task.global,task.stance));
-   if(!(probe.flags&planner::RetailCandidate)||
-      !(probe.flags&(planner::InWeaponRange|planner::NeedsReposition)))return false;
+   const auto source=retailProbeSourceForIntent(task.global,task.stance,!mag||task.enhancedAcquisition);
+   const auto probe=liveRetailAcquisitionProbe(unit,target,house,source,false,mag);
+   if(!(probe.flags&planner::RetailCandidate))return false;
+   if(mag){
+    if(!(probe.flags&planner::MagneticCandidate)||!(probe.flags&planner::InAcquisitionRange))return false;
+    if(task.global&&(task.stance==unitmodes::GuardStance||task.stance==unitmodes::AreaGuardStance)&&
+       !(probe.flags&planner::InWeaponRange))return false;
+   }else if(!(probe.flags&(planner::InWeaponRange|planner::NeedsReposition)))return false;
   }else{
    planner::Actor source{},victim{};int sk=kind(unit),tk=kind(target);uint32_t st=typeOf(unit,sk),tt=typeOf(target,tk);if(!st||!tt)return false;
    victim.kind=tk;rawCombatInfo(unit,st,sk,source,true);rawCombatInfo(target,tt,tk,victim,false);if(cloaked)victim.flags|=planner::Cloaked;
    int64_t dx=int64_t(get<int>(unit+0x9C))-get<int>(target+0x9C),dy=int64_t(get<int>(unit+0xA0))-get<int>(target+0xA0);
    if(dx< -1048576||dx>1048576||dy< -1048576||dy>1048576)return false;
-   if(mag){
-    const int stance=globalIndex>=0&&nativeOrders[globalIndex].global?nativeOrders[globalIndex].stance:unitmodes::Mixed;
-    const int64_t distance=dx*dx+dy*dy;
-    if((stance==unitmodes::GuardStance||stance==unitmodes::AreaGuardStance)&&o.mission==1?
-       !planner::canTarget(source,victim,distance,true,0):
-       !planner::magneticAcquisition(source,victim,distance,int(std::min(uint32_t(sh->advancedRangeCells),30u))*256))return false;
-   }else if(!planner::canTarget(source,victim,dx*dx+dy*dy,false,0))return false;
+   if(!planner::canTarget(source,victim,dx*dx+dy*dy,false,0))return false;
   }
  }
  if(o.pursuit){
@@ -481,19 +479,12 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
    if(!unitmodes::automaticPursuitAllowed(stance,nativeAreaTarget))return false;
   }
   uint32_t target=worldByID(o.pursuit);if(!target||!nativeEnemy(target,house))return false;
-  if(mag){
-   planner::Actor source{},victim{};rawCombatInfo(unit,typeOf(unit,kind(unit)),kind(unit),source,true);rawCombatInfo(target,typeOf(target,kind(target)),kind(target),victim,false);
-   const int padding=int(std::min(uint32_t(sh->advancedRangeCells),30u))*256;
-   int64_t dx=int64_t(get<int>(unit+0x9C))-get<int>(target+0x9C),dy=int64_t(get<int>(unit+0xA0))-get<int>(target+0xA0);
-   if(!planner::magneticAcquisition(source,victim,dx*dx+dy*dy,padding)||planner::canTarget(source,victim,dx*dx+dy*dy,true))return false;
-  }else{
-   if(globalIndex<0)return false;
-   const auto&task=nativeOrders[globalIndex];
-   const auto probe=liveRetailAcquisitionProbe(unit,target,house,
-    retailProbeSourceForIntent(task.global,task.stance));
-   if(!(probe.flags&planner::RetailCandidate)||!(probe.flags&planner::InAcquisitionRange)||
-      (probe.flags&planner::InWeaponRange))return false;
-  }
+  if(globalIndex<0)return false;
+  const auto&task=nativeOrders[globalIndex];
+  const auto source=retailProbeSourceForIntent(task.global,task.stance,!mag||task.enhancedAcquisition);
+  const auto probe=liveRetailAcquisitionProbe(unit,target,house,source,false,mag);
+  if(!(probe.flags&planner::RetailCandidate)||!(probe.flags&planner::InAcquisitionRange)||
+     (mag&&!(probe.flags&planner::MagneticCandidate))||(probe.flags&planner::InWeaponRange))return false;
  }
  if(o.destinationTag==0x34){uint32_t destination=worldByID(o.destination);if(combat||o.mission!=7||!destination||!own(destination,house)||kind(destination)!=3)return false;}
  else if(o.destinationTag==11){if(o.mission!=2||!readMapCell(int(o.destination%1000),int(o.destination/1000)))return false;}
