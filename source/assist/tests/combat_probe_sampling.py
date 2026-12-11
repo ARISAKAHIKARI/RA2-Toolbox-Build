@@ -52,7 +52,7 @@ using namespace assist;
 static std::vector<unsigned char> memory(0xB00000);
 static uint32_t nextAddress=0x20000,match=1,lastHouse=1;
 static uint64_t reads,sourceSamples,targetSamples,freshWeapons,nativeCalls;
-static struct{uint32_t nativeCombatQueries=0,advancedRangeCells=4,longRangeASW=0,computeApplied=0,plannerTracking=0;}shared;
+static struct{uint32_t nativeCombatQueries=0,advancedRangeCells=4,longRangeASW=0,computeApplied=0,plannerTracking=0,advancedPriority=0;}shared;
 static auto*sh=&shared;
 static bool runtimeDirectActions=false;
 static int sampleReadDepth=0;
