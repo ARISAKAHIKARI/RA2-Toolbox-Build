@@ -1,4 +1,7 @@
 #include "retail_threat_facts.h"
+#include "retail_threat_scan.h"
+#include <cstring>
+#include <limits>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -256,6 +259,60 @@ static bool retailNativeArea(uint32_t p,uint32_t q,const planner::Actor&a,int so
  if(std::abs(dx)>1048576||std::abs(dy)>1048576||std::abs(dz)>1048576)return false;
  known=true;return dx*dx+dy*dy+dz*dz<=range*range;
 }
+// Native roster identity lookup lets the ring scanner resolve a cell's
+// first non-allied techno without rescanning the complete world array.
+static uint32_t combatActorKeys[32768];static int combatActorValues[32768];
+static void buildCombatActorMap(const planner::World&w){
+ std::memset(combatActorKeys,0,sizeof combatActorKeys);
+ for(int i=0;i<w.count;++i){const uint32_t id=w.actors[i].id;if(!id)continue;
+  uint32_t slot=(id*2654435761u)>>17;slot&=32767u;
+  for(int n=0;n<32768;++n){if(!combatActorKeys[slot]){combatActorKeys[slot]=id;combatActorValues[slot]=i;break;}
+   if(combatActorKeys[slot]==id){combatActorValues[slot]=i;break;}slot=(slot+1)&32767u;}
+ }
+}
+static int combatActorIndex(uint32_t id){
+ if(!id)return -1;uint32_t slot=(id*2654435761u)>>17;slot&=32767u;
+ for(int n=0;n<32768;++n){if(!combatActorKeys[slot])return -1;
+  if(combatActorKeys[slot]==id)return combatActorValues[slot];slot=(slot+1)&32767u;}
+ return -1;
+}
+static bool retailAlliedOwner(uint32_t object,uint32_t house,bool&known){
+ known=false;if(!object||!house)return false;
+ uint32_t owner=0;if(!read(object+0x21C,&owner,4)||owner<0x10000)return false;
+ if(owner==house){known=true;return true;}
+ int index=-1;uint32_t allies=0;
+ if(!read(owner+0x30,&index,4)||index<0||index>=32||!read(house+0x5788,&allies,4))return false;
+ known=true;return (allies&(uint32_t(1)<<index))!=0;
+}
+static targetselection::retail::Offer retailCellOffer(int x,int y,uint32_t house){
+ if(x<0||y<0||x>=512||y>=512)return {true,0};
+ const uint32_t cell=readMapCell(x,y);if(!cell)return {true,0};
+ const bool bridge=(get<uint32_t>(cell+0x140)&0x100)!=0;
+ uint32_t object=get<uint32_t>(cell+(bridge?0xE8:0xE4));
+ for(int step=0;object&&step<256;++step){
+  if(object<0x10000)return {false,0};
+  if(kind(object)>=0){
+   if(!worldObjects.contains(object))return {false,0};
+   bool known=false;const bool allied=retailAlliedOwner(object,house,known);
+   if(!known)return {false,0};
+   if(!allied){const uint32_t id=rawObjectID(object);return id?targetselection::retail::Offer{true,id}:targetselection::retail::Offer{false,0};}
+  }
+  object=get<uint32_t>(object+0x30);
+ }
+ return object?targetselection::retail::Offer{false,0}:targetselection::retail::Offer{true,0};
+}
+static int retailScanBound(uint32_t p,const planner::Actor&a,int source,int padding,bool&known){
+ known=false;int64_t range=0;
+ if(source==RetailProbeGuard||source==RetailProbeAreaGuard){
+  const uint32_t type=typeOf(p,kind(p));int32_t guard=0;
+  if(!type||!read(type+0x5B8,&guard,4))return 0;
+  range=guard>0?guard:int64_t(a.range)+256;
+  if(source==RetailProbeAreaGuard)range=std::min<int64_t>(range*2,4096);
+ }else if(source==RetailProbeAdvancedMove)range=std::max<int64_t>(a.range,0)+padding+256;
+ else {known=true;return 0;}
+ if(range<0||range>65536)return 0;
+ known=true;return std::max(1,std::min(512,int((range+255)/256)));
+}
 static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Enemy)&&!(a.flags&(planner::Protected|planner::Cloaked|planner::Limbo|planner::OffMap|planner::Transported));}
 // Only idle, completed-empty scans are throttled in this migration step.
  // Existing targets, movement, shot retries and acknowledgements still use
@@ -284,19 +341,23 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
  // Retain actor order and original indices, but never walk friendly actors
  // again for every source. A native selector can change live fields, so UID
  // lookup, selector calls and batch invalidation below remain per pair.
- static int enemyIndices[planner::MaxActors];
- int enemies=0;
+ static int enemyIndices[planner::MaxActors],airIndices[planner::MaxActors];
+ static planner::CombatProbe probeByActor[planner::MaxActors];
+ static uint32_t probeStamp[planner::MaxActors],seenStamp[planner::MaxActors],probeGeneration=0;
+ int enemies=0,airCount=0;
+ buildCombatActorMap(w);
  for(int n=0;n<w.count;++n){
+  targetSamples[n].epoch=0;
   const auto&t=w.actors[n];uint32_t q=worldByID(t.id);
   const bool detected=(t.flags&planner::Cloaked)&&q&&detectedByHouseSensor(q,lastHouse);
-  if(combatCandidate(t)||detected){enemyIndices[enemies++]=n;targetSamples[n].epoch=0;}
+  if(combatCandidate(t)||detected){enemyIndices[enemies++]=n;if(t.flags&planner::Airborne)airIndices[airCount++]=n;}
  }
  CombatProbeBatch batch{targetSamples};
  int visited=0,queries=0,sources=0;
  const bool localRuntime=runtimeDirectActions&&!sampleReadDepth&&sh->computeApplied==compute::All&&!sh->plannerTracking;
  targetselection::CadenceConfig delays{};bool delaysRead=false;
- // Finish a source atomically within this fresh world. At least one source
- // fits even at MaxActors; never publish half a candidate set as "no target".
+ // Finish one native-ordered scan atomically per source. Flat Attack keeps
+ // global techno order; Guard/MoveAttack use air prepass then cell rings.
  for(;visited<w.count&&sources<128;++visited){int index=(cursor+visited)%w.count;auto&a=w.actors[index];
   if(!(a.flags&planner::Own)||a.flags&(planner::Disabled|planner::Transported|planner::Limbo|planner::OffMap|planner::Manipulated))continue;
   uint32_t p=worldByID(a.id);int order=p&&p==a.sourcePointer?orderIndex(p):-1;
@@ -308,29 +369,80 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   const targetselection::ScanIdentity key{w.match,a.id,p,task.token,static_cast<targetselection::Source>(source),int(sh->advancedPriority)};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
   if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
-  if(queries+enemies>planner::MaxCombatProbes||w.combatCount+enemies>planner::MaxCombatProbes)break;
+  if(queries+enemies>planner::MaxCombatProbes||w.combatCount>=planner::MaxCombatProbes)break;
   ++sources;const int first=w.combatCount;bool faulted=false;
   const bool asw=explicitASWSource(p,a);
-  for(int at=0;at<enemies;++at){
-   const int n=enemyIndices[at];const auto&t=w.actors[n];uint32_t q=worldByID(t.id);
-   // A missed UID in this publication leaves acquisition incomplete. Do not
-   // publish an empty candidate list that can interrupt an existing Attack.
-   if(!q||q!=t.sourcePointer){faulted=true;break;}
+  const int padding=source==RetailProbeAdvancedMove?int(std::min(uint32_t(sh->advancedRangeCells),30u))*256:0;
+  bool boundKnown=false;const int bound=retailScanBound(p,a,source,padding,boundKnown);
+  if(!boundKnown){faulted=true;}
+  ++probeGeneration;if(!probeGeneration){std::memset(probeStamp,0,sizeof probeStamp);std::memset(seenStamp,0,sizeof seenStamp);probeGeneration=1;}
+  bool hasAA=false,hasGround=false,hasWeapon=false;
+  for(const auto&weapon:a.weapons){
+   hasAA|=(weapon.flags&planner::AirWeapon)!=0;hasGround|=(weapon.flags&planner::GroundWeapon)!=0;
+   hasWeapon|=planner::validWeaponRange(weapon)||planner::unlimitedSpawnRange(weapon);
+  }
+  targetselection::retail::ScanSpec spec{};
+  spec.flat=source==RetailProbeAttack||source==RetailProbeAreaGuard;
+  spec.airFirst=!spec.flat&&hasAA;spec.airOnly=spec.airFirst&&!hasGround;
+  spec.disableEarlyStop=false;spec.hasWeapon=hasWeapon;
+  spec.x=a.x/256;spec.y=a.y/256;spec.bound=bound;
+  spec.flatCount=source==RetailProbeAreaGuard?(a.target?1u:0u):unsigned(enemies);
+  spec.airCount=unsigned(airCount);
+  auto air=[&](unsigned i)->targetselection::retail::Offer{
+   if(i>=unsigned(airCount))return {true,0};return {true,w.actors[airIndices[i]].id};
+  };
+  auto flat=[&](unsigned i)->targetselection::retail::Offer{
+   if(source==RetailProbeAreaGuard)return {true,a.target};
+   if(i>=unsigned(enemies))return {true,0};return {true,w.actors[enemyIndices[i]].id};
+  };
+  auto cell=[&](int x,int y){return retailCellOffer(x,y,lastHouse);};
+  auto evaluate=[&](uint32_t id)->targetselection::retail::Evaluation{
+   const int n=combatActorIndex(id);if(n<0)return {targetselection::retail::Threat::Unknown,0};
+   if(seenStamp[n]==probeGeneration)return {targetselection::retail::Threat::Rejected,0};
+   seenStamp[n]=probeGeneration;
+   const auto&t=w.actors[n];uint32_t q=worldByID(id);
+   if(!q||q!=t.sourcePointer)return {targetselection::retail::Threat::Unknown,0};
    const bool sensed=(t.flags&planner::Cloaked)&&detectedByHouseSensor(q,lastHouse);
-   if((t.flags&planner::Cloaked)&&!sensed&&!asw)continue;
-   ++queries;
-   const int padding=source==RetailProbeAdvancedMove?
-    int(std::min(uint32_t(sh->advancedRangeCells),30u))*256:0;
+   if((t.flags&planner::Cloaked)&&!sensed&&!asw)return {targetselection::retail::Threat::Rejected,0};
+   if(++queries>planner::MaxCombatProbes)return {targetselection::retail::Threat::Unknown,0};
    auto probe=probeCombatPair(p,q,a,t,padding,&batch,n,rawOnly,true);
-   if(probe.flags&4){faulted=true;break;}
-   if(!(probe.flags&planner::RetailCandidate))continue;
+   if(probe.flags&4)return {targetselection::retail::Threat::Unknown,0};
+   if(!(probe.flags&planner::RetailCandidate))return {targetselection::retail::Threat::Rejected,0};
    if(source==RetailProbeAttack)probe.flags|=planner::InAcquisitionRange;
-   if(source==RetailProbeAreaGuard){
-    bool areaKnown=false;const bool area=retailNativeArea(p,q,a,source,areaKnown);
-    if(!areaKnown){faulted=true;break;}
-    if(area&&t.id==a.target)probe.flags|=planner::InNativeArea;
+   if(source==RetailProbeGuard){
+    if(!(probe.flags&planner::InWeaponRange))return {targetselection::retail::Threat::Rejected,0};
+    probe.flags|=planner::InNativeArea|planner::InAcquisitionRange;
    }
-   w.combat[w.combatCount++]=probe;
+   if(source==RetailProbeAreaGuard){
+    if(id!=a.target||!(probe.flags&planner::InWeaponRange))return {targetselection::retail::Threat::Rejected,0};
+    bool areaKnown=false;const bool area=retailNativeArea(p,q,a,source,areaKnown);
+    if(!areaKnown)return {targetselection::retail::Threat::Unknown,0};
+    if(!area)return {targetselection::retail::Threat::Rejected,0};
+    probe.flags|=planner::InNativeArea|planner::InAcquisitionRange;
+   }
+   if(source==RetailProbeAdvancedMove&&!(probe.flags&planner::InAcquisitionRange))
+    return {targetselection::retail::Threat::Rejected,0};
+   probeByActor[n]=probe;probeStamp[n]=probeGeneration;
+   const auto priority=targetselection::priorityFor(static_cast<targetselection::Source>(source),sh->advancedPriority);
+   if(source==RetailProbeAdvancedMove&&targetselection::customPriority(priority)){
+    targetselection::CandidateRank candidate{};candidate.id=id;
+    candidate.value=nativeorders::value(t.cost,t.veterancy,int(sh->veteranPercent),int(sh->elitePercent));
+    candidate.effectiveness=probe.effectiveness;
+    const double value=targetselection::primaryScore(priority,candidate);
+    const double scale=priority==targetselection::PriorityId::Value?100.0:1000000.0;
+    if(!std::isfinite(value)||value<0||value*scale>double(INT32_MAX))
+     return {targetselection::retail::Threat::Unknown,0};
+    return {targetselection::retail::Threat::Accepted,int32_t(std::llround(value*scale))};
+   }
+   return {targetselection::retail::Threat::Accepted,probe.retailScore};
+  };
+  targetselection::retail::ScanResult scan{};
+  if(!faulted)scan=targetselection::retail::scan(spec,air,flat,cell,evaluate);
+  if(!scan.complete)faulted=true;
+  if(!faulted&&scan.winner){
+   const int winner=combatActorIndex(scan.winner);
+   if(winner<0||probeStamp[winner]!=probeGeneration)faulted=true;
+   else w.combat[w.combatCount++]=probeByActor[winner];
   }
   if(faulted){w.combatCount=first;if(idleThrottle)task.emptyScan.record(key,uint32_t(w.frame),false,delays);continue;}
   a.combatFirst=first;a.combatCount=w.combatCount-first;
