@@ -23,7 +23,7 @@ class Planner {
   uint32_t scannedAt=0,pursuit=0,moveCell=0;int stance=unitmodes::Mixed;bool scanned=false;
   bool attacking=false,stopped=false,pendingShot=false,retryShot=false,urgent=true,global=false,enhancedAcquisition=false;nativeorders::Progress progress;
   nativeorders::Continuation continuation{};
-  uint32_t pointer=0,type=0;bool areaAnchor=false,areaManaged=false;
+  uint32_t pointer=0,type=0;bool areaAnchor=false,areaManaged=false,areaReturning=false;
  };
  struct OreJob {
   uint32_t id,refinery,token,waitCell=0;int stage=ore::Waiting,sent=-100000,x=0,y=0,progressFrame=0,repaths=0,dockAttempts=0;
@@ -154,7 +154,7 @@ class Planner {
      uint32_t(w.tick-task.scannedAt)<uint32_t(1000/std::clamp(scanHz,10,60)))return;
   task.scanned=true;task.scannedAt=w.tick;task.urgent=false;
   const bool atAnchor=a.x/256==int(task.cell%1000)&&a.y/256==int(task.cell/1000);
-  const bool returning=task.areaManaged&&task.moveCell==task.cell&&task.continuation.mission==2;
+  const bool returning=task.areaManaged&&task.areaReturning;
   if(best){
    // Same positively observed target: leave the native approach/attack
    // alone. Magnetic in-range acquisition still needs an Attack event.
@@ -170,7 +170,7 @@ class Planner {
   // Only a toolbox-accepted pursuit has to restore the saved center.
   if(!task.areaManaged)return;
   if(atAnchor){
-   if(a.mission==11&&!a.target&&!a.destination&&!a.destinationCell){task.areaManaged=false;return;}
+   if(a.mission==11&&!a.target&&!a.destination&&!a.destinationCell){task.areaManaged=task.areaReturning=false;return;}
    if(w.frame-task.sent>=2&&(!task.stopped||w.frame-task.sent>=12))
     add(out,{a.id,task.token,0,0,11,0,purpose});
    return;
@@ -205,8 +205,10 @@ public:
    task.pendingShot=order.mission==1;task.retryShot=false;task.shotStart=task.observedStart;task.urgent=false;
    if(order.mission==1){task.attackProgress=frame;task.progressX=task.observedX;task.progressY=task.observedY;task.lastFireStamp=task.observedStart;}
    task.pursuit=order.pursuit;task.moveCell=order.destination;
-   if(task.areaAnchor&&(order.mission==1||order.mission==2||order.mission==11))task.areaManaged=true;
-   if(order.mission==2&&!sameLeg){task.progress.begin(task.observedX,task.observedY,frame);task.moveFailures=0;}
+   if(task.areaAnchor&&(order.mission==1||order.mission==2||order.mission==11)){
+    task.areaManaged=true;task.areaReturning=order.mission==2&&order.destination==task.cell;
+   }
+   if(order.mission==2&&!sameLeg){task.progress={};task.progress.begin(task.observedX,task.observedY,frame);task.moveFailures=0;}
   }else for(size_t i=0;i<ore_.size();++i)if(ore_[i].id==order.unit&&ore_[i].token==order.token){
    // An acknowledgement computed before defense began cannot advance its
    // frozen queue entry. Runtime admission also rejects stale ore commands.
@@ -331,8 +333,25 @@ public:
      task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=global;task.stance=stance;task.enhancedAcquisition=enhanced;task.moveCell=global?0:intent.cell;task.progress.begin(a->x,a->y,world.frame);
     }
     task.pointer=a->sourcePointer;task.type=a->type;
-    task.areaAnchor=areaAnchor;if(areaAnchor&&(intent.global&IntentAreaManaged))task.areaManaged=true;
-    if(global&&mag)task.progress.hold=true;
+    task.areaAnchor=areaAnchor;
+    if(areaAnchor){
+     if(intent.global&IntentAreaManaged)task.areaManaged=true;
+     // Runtime is the durable return owner. A newly selected calculation
+     // backend must not enqueue another Move just because its private
+     // continuation and progress counters start empty.
+     if((intent.global&IntentAreaReturning)&&!task.areaReturning){
+      task.areaManaged=task.areaReturning=true;task.moveCell=task.cell;task.sent=world.frame;
+      task.progress={};task.progress.begin(a->x,a->y,world.frame);
+      if(a->mission!=2&&a->destinationCell!=task.cell&&
+         (a->x/256!=int(task.cell%1000)||a->y/256!=int(task.cell/1000)))
+       task.continuation.submitted(2,0,task.cell,world.frame);
+     }
+     if(!(intent.global&IntentAreaManaged)&&a->mission==11&&a->queued==-1&&
+        !a->target&&!a->destination&&!a->destinationCell&&
+        a->x/256==int(task.cell%1000)&&a->y/256==int(task.cell/1000))
+      task.areaManaged=task.areaReturning=false;
+    }
+    if(global&&mag&&!areaAnchor)task.progress.hold=true;
     task.observedStart=a->rearmStart;task.observedX=a->x;task.observedY=a->y;
     const bool renewed=task.continuation.observe(world.frame,a->mission,a->queued,a->target,a->destinationCell);
     if(renewed){
