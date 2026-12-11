@@ -171,7 +171,7 @@ static targetselection::retail::Gate retailScanRangeGate(uint32_t p,uint32_t q,
 static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& actor,
  const planner::Actor& victim,const planner::Actor& source,const planner::CombatProbe& probe,
  bool cloakDetected,targetselection::retail::Evaluation& evaluation,int sourceMode,
- const RetailScanRange&scanRange,const RetailPoint&scanPoint,
+ const RetailScanRange&scanRange,const RetailPoint&scanPoint,int sourceZone,int movementZone,
  CombatProbeBatch*batch=nullptr,int targetIndex=-1){
  using namespace targetselection::retail;
  evaluation=Evaluation{};
@@ -207,7 +207,18 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  gates.set(Check::NoThreatMission,booleanGate(true,mission!=13&&mission!=23));
  gates.set(Check::Height,Gate::Pass); // no tunnel-height override is active in the retail rules path
  gates.set(Check::Transport,booleanGate(true,!(victim.flags&planner::Transported)&&!get<uint32_t>(q+0x11C)));
- gates.set(Check::MovementZone,Gate::Pass); // ring topology is supplied by the ordered cell adapter
+ Gate movementZoneGate=Gate::Pass;
+ if(sourceMode==RetailProbeAreaGuard){
+  int32_t x=0,y=0;
+  if(sourceZone<0||movementZone<0||!read(q+0x9C,&x,4)||!read(q+0xA0,&y,4))
+   movementZoneGate=Gate::Unknown;
+  else{
+   struct CellCoord{int16_t x,y;} candidateCell{int16_t(x/256),int16_t(y/256)};
+   const int candidateZone=call<int>(0x56D230,0x87F7E8,&candidateCell,movementZone,1);
+   movementZoneGate=candidateZone<0?Gate::Unknown:booleanGate(true,candidateZone==sourceZone);
+  }
+ }
+ gates.set(Check::MovementZone,movementZoneGate); // AreaGuard zone uses MapClass::GetZoneID.
  gates.set(Check::Enemy,booleanGate(true,(victim.flags&planner::Enemy)!=0));
  gates.set(Check::HarvesterTruce,Gate::Pass);
  gates.set(Check::ScanRange,retailScanRangeGate(p,q,victim,probe,sourceMode,scanRange));
@@ -293,7 +304,7 @@ static bool explicitASWSource(uint32_t p,const planner::Actor&a){
  const int mode=unitASWOverrides.mode({p,get<uint32_t>(p+0x10)},lastHouse,match);
  return unitmodes::gatedSpecial(mode,sh->longRangeASW!=0,true)==1;
 }
-static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false,bool requireRetailThreat=false,int sourceMode=RetailProbeAttack,const RetailScanRange*scanRange=nullptr,const RetailPoint*scanPoint=nullptr){
+static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false,bool requireRetailThreat=false,int sourceMode=RetailProbeAttack,const RetailScanRange*scanRange=nullptr,const RetailPoint*scanPoint=nullptr,int sourceZone=-1,int movementZone=-1){
  planner::CombatProbe result{};result.target=get<uint32_t>(q+0x10);
  uint32_t weapon=0;int slot=0,close=0,airborne=0;
  const bool spawnStance=planner::spawnLauncher(actor)&&unitStanceMode(p)==unitmodes::AttackStance;
@@ -330,7 +341,7 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  }
  if(requireRetailThreat){
   targetselection::retail::Evaluation evaluation{};
-  if(!scanRange||!scanPoint||!retailThreatEvaluation(p,q,actor,victim,source,result,detected,evaluation,sourceMode,*scanRange,*scanPoint,batch,targetIndex)){
+  if(!scanRange||!scanPoint||!retailThreatEvaluation(p,q,actor,victim,source,result,detected,evaluation,sourceMode,*scanRange,*scanPoint,sourceZone,movementZone,batch,targetIndex)){
    result.flags=4;return result;
   }
   if(evaluation.threat==::assist::targetselection::retail::Threat::Rejected)return {};
@@ -454,6 +465,17 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
           !read(p+0xA4,&scanPoint.z,4))faulted=true;
   else scanPoint.known=true;
   if(!scanRange.known||!scanPoint.known)faulted=true;
+  int sourceZone=-1,movementZone=-1;
+  if(source==RetailProbeAreaGuard){
+   const uint32_t sourceType=typeOf(p,kind(p));int32_t sx=0,sy=0;
+   if(!sourceType||!read(sourceType+0x5B4,&movementZone,4)||
+      !read(p+0x9C,&sx,4)||!read(p+0xA0,&sy,4)||!nativeDependencyReady(0x56D230))faulted=true;
+   else{
+    struct CellCoord{int16_t x,y;} sourceCell{int16_t(sx/256),int16_t(sy/256)};
+    sourceZone=call<int>(0x56D230,0x87F7E8,&sourceCell,movementZone,1);
+    if(sourceZone<0)faulted=true;
+   }
+  }
   ++probeGeneration;if(!probeGeneration){std::memset(probeStamp,0,sizeof probeStamp);std::memset(seenStamp,0,sizeof seenStamp);probeGeneration=1;}
   bool hasAA=false,hasGround=false,hasWeapon=false;
   for(const auto&weapon:a.weapons){
@@ -485,7 +507,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    const bool sensed=(t.flags&planner::Cloaked)&&detectedByHouseSensor(q,lastHouse);
    if((t.flags&planner::Cloaked)&&!sensed&&!asw)return {targetselection::retail::Threat::Rejected,0};
    if(++queries>planner::MaxCombatProbes)return {targetselection::retail::Threat::Unknown,0};
-   auto probe=probeCombatPair(p,q,a,t,padding,&batch,n,rawOnly,true,source,&scanRange,&scanPoint);
+   auto probe=probeCombatPair(p,q,a,t,padding,&batch,n,rawOnly,true,source,&scanRange,&scanPoint,sourceZone,movementZone);
    if(probe.flags&4)return {targetselection::retail::Threat::Unknown,0};
    if(!(probe.flags&planner::RetailCandidate))return {targetselection::retail::Threat::Rejected,0};
    if(source==RetailProbeAttack)probe.flags|=planner::InAcquisitionRange;
