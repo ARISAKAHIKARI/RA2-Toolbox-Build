@@ -372,3 +372,5 @@
 
 | 游戏线程采样、半透明逐像素校验与长队列分帧（pre.3） | [游戏线程阻塞修复](2026-11-14-mainthread-stalls.md) | Host VisualCache controlSource Resources halfShroud 128 64 |
 | pre.4 原生查询批次、躲弹索引与轻量来源历史 | [查询与历史成本修复](2026-11-14-native-query-and-history-cost.md) | queryEnterAction TargetIndex LoadObservation missile Observation |
+
+- [2026-12-11：原版威胁判定与目标选择迁移](2026-12-11-native-threat-selection.md)：GreatestThreat、CanAutoTargetObject、原版扫描范围与排序；当前为参考资料及策略契约，待零售二进制验证和 Runtime 接线。
