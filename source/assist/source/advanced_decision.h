@@ -1,34 +1,35 @@
 // Included inside Planner: pure value-only target ranking, same on both sides.
  void stepAdvanced(const World&w,const Actor&a,Advanced&task,std::vector<Order>&out,int veteran,int elite,int pathTimeout,int scanHz,int priority){
   if(a.combatFirst<0||a.combatCount<0||a.combatFirst>w.combatCount||a.combatCount>w.combatCount-a.combatFirst)return;
-  const Actor* best=nullptr;bool bestReady=false,bestReposition=false;double score=-1,value=-1;int64_t distance=INT64_MAX;
+  const auto source=targetselection::sourceForIntent(task.global,
+   task.stance==unitmodes::GuardStance,task.stance==unitmodes::AreaGuardStance);
+  const auto priorityId=targetselection::priorityFor(source,uint32_t(priority));
+  const bool nativeRanking=priorityId==targetselection::PriorityId::Native;
+  const Actor* best=nullptr;bool bestReady=false,bestReposition=false;double score=-1;
   const Actor* current=actor(task.target);bool currentReady=false,currentReposition=false;
-  const bool observingNative=task.global&&!task.scanned&&(a.mission==1||a.queued==1);
-  bool nativeReady=false;
   for(int n=0;n<a.combatCount;++n){const auto&probe=w.combat[a.combatFirst+n];const Actor*t=actor(probe.target);++targetChecks;
-   if(!t||!positionValid(*t)||!(t->flags&Enemy)||t->flags&(Protected|Limbo|OffMap|Transported)||((t->flags&Cloaked)&&!(probe.flags&DetectedASWTarget))||!(probe.flags&InAcquisitionRange))continue;
+   if(!t||!positionValid(*t)||!(t->flags&Enemy)||t->flags&(Protected|Limbo|OffMap|Transported)||
+      ((t->flags&Cloaked)&&!(probe.flags&DetectedASWTarget))||!(probe.flags&targetselection::retail::Threat::Accepted))continue;
+   if(!(probe.flags&RetailCandidate))continue;
    bool ready=(probe.flags&InWeaponRange)!=0;
+   const bool inNativeArea=(probe.flags&InNativeArea)!=0||(source==targetselection::Source::AreaGuard&&t->id==a.target);
+   const bool inRoute=(probe.flags&InAcquisitionRange)!=0;
+   if(!targetselection::admitted(source,true,targetselection::Threat::Accepted,ready,inNativeArea,inRoute))continue;
    if(task.global&&!unitmodes::automaticTargetAllowed(task.stance,ready,t->id==a.target))continue;
    if(t->id==task.target){currentReady=ready;currentReposition=(probe.flags&NeedsReposition)!=0;}
-   if(observingNative&&t->id==a.target&&ready)nativeReady=true;
    if(t->id==task.skipTarget&&w.frame<task.skipUntil)continue;
-   int64_t dx=int64_t(a.x)-t->x,dy=int64_t(a.y)-t->y,d=dx*dx+dy*dy;
-   double v=nativeorders::value(t->cost,t->veterancy,veteran,elite),rank=priority==1?probe.effectiveness:v;
-   bool keep=t->id==task.target,kept=best&&best->id==task.target;
-   if(!best||ready>bestReady||(ready==bestReady&&(rank>score||(rank==score&&(v>value||(v==value&&((keep&&!kept)||(keep==kept&&(d<distance||(d==distance&&t->id<best->id)))))))))){
-    best=t;bestReady=ready;bestReposition=(probe.flags&NeedsReposition)!=0;score=rank;value=v;distance=d;
+   const double rank=nativeRanking?double(probe.retailScore):
+    priorityId==targetselection::PriorityId::Effectiveness?double(probe.effectiveness):
+    nativeorders::value(t->cost,t->veterancy,veteran,elite);
+   const bool better=!best||(nativeRanking?rank>score:
+    (ready>bestReady||(ready==bestReady&&rank>score)));
+   if(better){
+    best=t;bestReady=ready;bestReposition=(probe.flags&NeedsReposition)!=0;score=rank;
    }
+  }
   }
   if(task.global&&best&&!bestReady&&!unitmodes::automaticPursuitAllowed(task.stance,best->id==a.target))return;
   const bool moving=a.mission==2||a.mission==29||a.queued==2||a.queued==29||a.destination||a.destinationCell;
-  // A newly adopted stance can already have a native, in-range target.
-  // Treat that shot as observed instead of replacing it on the first scan.
-  if(nativeReady&&!moving){
-   task.attacking=task.scanned=true;task.urgent=false;task.target=a.target;
-   task.pendingShot=a.mission!=1;task.sent=task.attackProgress=w.frame;task.scannedAt=w.tick;
-   task.lastFireStamp=a.rearmStart;task.progress.combat(a.x,a.y,w.frame);
-   return;
-  }
   if(task.pendingShot&&a.target==task.target&&a.mission==1&&(!moving||currentReposition))task.pendingShot=false;
   // Observe an in-flight Attack before issuing a duplicate. An in-range enemy
   // still suppresses all Move proposals while that event crosses the network.
