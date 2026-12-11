@@ -4,6 +4,16 @@ namespace assist::targetselection {
 // This policy is a contract for the native acquisition adapter. It does not
 // infer threat from cost, armament, or ThreatPosed, and does not call the game.
 enum class Source:uint8_t { ManualObject,ManualGround,Guard,AreaGuard,Attack,NativeAttackMove,AdvancedAttackMove };
+// Runtime intent provenance is the authority for ranking mode. A direct
+// enhanced Move/Attack task is AdvancedAttackMove; only persistent panel
+// stances may resolve to Attack/Guard/AreaGuard. Never infer this from the
+// current native mission, which may be stale while an order is in flight.
+constexpr Source sourceForIntent(bool global,bool guard,bool areaGuard){
+ if(!global)return Source::AdvancedAttackMove;
+ if(areaGuard)return Source::AreaGuard;
+ if(guard)return Source::Guard;
+ return Source::Attack;
+}
 enum class Threat:uint8_t { Unknown,Rejected,Accepted };
 enum class Ranking:uint8_t { ExplicitTarget,Native,Custom };
 // Stable IDs, independent of enum ordering and task-source permissions.
