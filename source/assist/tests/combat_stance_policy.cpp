@@ -30,9 +30,13 @@ int main(){
  assert(passiveMagnetronMission(5)&&passiveMagnetronMission(11));
  assert(!passiveMagnetronMission(-1)&&!passiveMagnetronMission(0));
  assert(!passiveMagnetronMission(6)&&!passiveMagnetronMission(13));
- assert(idleMagnetronMissions(5,-1)&&idleMagnetronMissions(11,11));
+ assert(idleMagnetronMissions(5,-1)&&idleMagnetronMissions(11,11)&&idleMagnetronMissions(5,1));
  assert(!idleMagnetronMissions(0,0)&&!idleMagnetronMissions(6,6));
+ assert(nativeStance(5,1)==GuardStance&&nativeStance(11,1)==AreaGuardStance);
+ assert(nativeStance(5,2)==Mixed&&nativeStance(0,-1)==Mixed);
  assert(magneticStanceAcquisition(5,-1,false,false));
+ assert(magneticStanceAcquisition(5,1,false,false));
+ assert(magneticStanceAcquisition(1,5,false,false));
  assert(magneticStanceAcquisition(11,11,false,false));
  assert(!magneticStanceAcquisition(1,-1,false,false));
  assert(magneticStanceAcquisition(1,-1,true,false));
