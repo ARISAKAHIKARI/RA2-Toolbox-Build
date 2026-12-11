@@ -187,7 +187,7 @@ int main(){
  for(int status: {-1,0,1}){
   build(*input,3,4,0);sh->nativeCombatQueries=1;nativeStatus=status;*legacy=*input;*batched=*input;
   zeroCounts();legacyCollectCombatProbes(*legacy);auto old=counts();zeroCounts();collectCombatProbes(*batched);auto now=counts();equal(*legacy,*batched);
-  check(old.native==now.native&&now.source==0&&now.target==12,"native selector path samples reverse-weapon facts once per target pair");
+  check(old.native==now.native&&now.source==0&&now.target==(status==1?12:0),"native selector only needs reverse-weapon samples after it accepts a candidate");
  }
  std::puts("PASS native experimental calls, zero/fault status and source-atomic coverage");
  build(*input,3,4,0);sh->nativeCombatQueries=1;*batched=*input;zeroCounts();collectCombatProbes(*batched,true);
