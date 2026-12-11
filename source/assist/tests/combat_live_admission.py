@@ -55,19 +55,28 @@ int main(){
  task.mode=planner::OrdinaryMove;
  planner::Order shot{};shot.unit=20;shot.target=30;shot.mission=1;shot.purpose=planner::CombatOrder;
  require(externalOrderValid(shot,lastHouse),"positive in-range accepted threat");
- // Human detector, explicit local scenario preference, and normal state.
- set<uint8_t>(q+0x513,1);set<int>(q+0x1EC,1);
- require(!externalOrderValid(shot,lastHouse),"AI-only blink is not a human detector");
- set<bool>(st+0xD31,true);
- require(externalOrderValid(shot,lastHouse),"native detector accepts disguise");
- set<bool>(st+0xD31,false);set<int>(q+0x1EC,0);
- sh->advancedPriority=targetselection::LocalScenarioDisguiseFlag;
- require(!externalOrderValid(shot,lastHouse),"local preference is inactive in network sessions");
- set<int>(0xA8B238,5);
- require(externalOrderValid(shot,lastHouse),"explicit local scenario preference");
- sh->advancedPriority=0;
- require(!externalOrderValid(shot,lastHouse),"default restored");
- set<int>(0xA8B238,3);set<uint8_t>(q+0x513,0);
+ // The same capture/delivery gate is used in every admitted session.
+ set<uint8_t>(q+0x513,1);set<uint8_t>(q+0x41B,1);set<int>(q+0x1EC,1);
+ for(int mode:{0,3,4,5}){
+  set<int>(0xA8B238,mode);
+  sh->advancedPriority=0;set<bool>(st+0xD31,false);
+  require(!externalOrderValid(shot,lastHouse),"default: AI-only blink is not a human detector");
+  set<bool>(st+0xD31,true);
+  require(externalOrderValid(shot,lastHouse),"native detector accepts disguise");
+  set<bool>(st+0xD31,false);
+  sh->advancedPriority=targetselection::TargetDisguisedUnitsFlag;
+  require(externalOrderValid(shot,lastHouse),"explicit disguise preference in an admitted session");
+  set<bool>(tt+0x231,false);
+  require(!externalOrderValid(shot,lastHouse),"disguise preference cannot bypass LegalTarget");
+  set<bool>(tt+0x231,true);set<int>(q+0x220,2);
+  require(!externalOrderValid(shot,lastHouse),"disguise preference cannot reveal undetected cloak");
+  set<int>(q+0x220,0);set<int>(q+0xAC,23);
+  require(!externalOrderValid(shot,lastHouse),"disguise preference cannot bypass NoThreat mission");
+  set<int>(q+0xAC,5);
+  sh->advancedPriority=0;
+  require(!externalOrderValid(shot,lastHouse),"disabling preference revalidates prior candidate");
+ }
+ set<int>(0xA8B238,3);set<int>(q+0x1EC,0);set<uint8_t>(q+0x513,0);
  require(externalOrderValid(shot,lastHouse),"native disguise ended");
  // Same building, same selected weapon: eligibility is independent of mode.
  set<uint32_t>(q,0x7E3EBC);set<uint32_t>(q+0x520,tt);

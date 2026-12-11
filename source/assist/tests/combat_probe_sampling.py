@@ -62,7 +62,11 @@ static unitmodes::Overrides unitASWOverrides;
 static int unitStanceMode(uint32_t){return unitmodes::Mixed;}
 template<class T>static T get(uint32_t at){++reads;assert(at+sizeof(T)<=memory.size());T v;std::memcpy(&v,memory.data()+at,sizeof v);return v;}
 static bool readLiveWorld(uint32_t at,void*out,size_t n){++reads;if(uint64_t(at)+n>memory.size())return false;std::memcpy(out,memory.data()+at,n);return true;}
-static bool read(uint32_t at,void*out,size_t n){return readLiveWorld(at,out,n);}
+static uint32_t blockedAt=0;static unsigned blockedReads=0;
+static bool read(uint32_t at,void*out,size_t n){
+ if(blockedAt&&at<=blockedAt&&uint64_t(at)+n>blockedAt){++reads;++blockedReads;return false;}
+ return readLiveWorld(at,out,n);
+}
 template<class T>static void put(uint32_t at,T v){assert(at+sizeof(T)<=memory.size());std::memcpy(memory.data()+at,&v,sizeof v);}
 static uint32_t alloc(){auto p=nextAddress;nextAddress+=0x2000;assert(nextAddress<0xA00000);return p;}
 static int kind(uint32_t p){uint32_t v=get<uint32_t>(p);return v==0x7F5C70?2:v==0x7EB058?1:v==0x7E3EBC?3:v==0x7E22A4?0:-1;}
@@ -191,7 +195,59 @@ static void landTargetGateTests(){
  mapCells.clear();
  check(retailLandTargetGate(q,2)==targetselection::retail::Gate::Unknown,"missing candidate cell remains unknown");
 }
+static void threatAdmissionReadTests(){
+ using targetselection::retail::Evaluation;
+ using targetselection::retail::Threat;
+ auto w=std::make_unique<planner::World>();build(*w,1,4,0);
+ const auto p=sources[0],q=targets[1],st=typeOf(p,kind(p)),tt=typeOf(q,kind(q));
+ auto actor=w->actors[0],victim=w->actors[2];
+ planner::Actor selected=actor;
+ selected.flags|=planner::FixedWeapon;
+ planner::CombatProbe proof{};proof.slot=0;proof.effectiveness=1;
+ proof.flags=planner::InWeaponRange|planner::InAcquisitionRange;
+ const RetailScanRange range{0,16,false,true};
+ const RetailPoint point{actor.x,actor.y,actor.z,true};
+ auto eval=[&](){
+  Evaluation e{};
+  if(!retailThreatEvaluation(p,q,actor,victim,selected,proof,false,e,RetailProbeGuard,range,point,-1,-1))return Threat::Unknown;
+  return e.threat;
+ };
+ auto blocked=[&](uint32_t at){blockedAt=at;blockedReads=0;};
+ auto unblocked=[&](){blockedAt=0;};
+ sh->advancedPriority=0;put<int>(0xA8B238,3);put<int>(q+0xAC,5);
+ check(eval()==Threat::Accepted,"reference candidate accepted");
+ blocked(st+0x2C8);
+ put<int>(q+0xAC,23);
+ check(eval()==Threat::Rejected&&blockedReads==0,"known NoThreat must not read unrelated scoring coefficients");
+ put<int>(q+0xAC,5);
+ check(eval()==Threat::Unknown&&blockedReads>0,"eligible candidate with missing score stays unknown");
+ unblocked();
+ blocked(q+0x3D5);
+ check(eval()==Threat::Unknown,"missing playfield evidence must not clear a current target");
+ put<int>(q+0xAC,23);
+ check(eval()==Threat::Rejected,"known independent rejection dominates an unknown playfield");
+ put<int>(q+0xAC,5);unblocked();
+ put<bool>(q+0x513,true);
+ blocked(st+0x2C8);
+ check(eval()==Threat::Rejected&&blockedReads==0,"disabled disguise option rejects without scoring reads");
+ unblocked();
+ blocked(q+0x513);
+ check(eval()==Threat::Unknown&&blockedReads>0,"missing disguise evidence stays unknown without detector or option");
+ blocked(q+0x513);put<bool>(st+0xD31,true);
+ check(eval()==Threat::Accepted&&blockedReads==0,"native detector needs no disguise byte");
+ put<bool>(st+0xD31,false);
+ sh->advancedPriority=targetselection::TargetDisguisedUnitsFlag;blocked(q+0x513);
+ check(eval()==Threat::Accepted&&blockedReads==0,"explicit option is independent of disguise-byte reads");
+ blocked(st+0xD31);
+ check(eval()==Threat::Accepted&&blockedReads==0,"explicit option needs no detector field");
+ unblocked();
+ put<bool>(tt+0x231,false);
+ check(eval()==Threat::Rejected,"explicit option cannot bypass LegalTarget");
+ put<bool>(tt+0x231,true);sh->advancedPriority=0;
+ std::puts("PASS actual retail gate: known rejection before scoring, checked missing facts, independent disguise policy");
+}
 int main(){
+ threatAdmissionReadTests();
  landTargetGateTests();std::puts("PASS LandTargeting=2 floor/water/bridge/slope tri-state gate");
  // Moving actor is already four cells east of the original area center.
  // The hard radius must use the same ArchiveTarget coordinate as ring walk
@@ -253,10 +309,50 @@ int main(){
  build(*input,128,256,0);*legacy=*input;*batched=*input;std::memcpy(cacheBefore,weaponCache,sizeof weaponCache);
  zeroCounts();legacyCollectCombatProbes(*legacy);auto before=counts();std::memcpy(weaponCache,cacheBefore,sizeof weaponCache);
  zeroCounts();collectCombatProbes(*batched);auto after=counts();equal(*legacy,*batched);
- if(!(before.source==19200&&before.target==38400&&after.source==128&&after.target==161))std::cerr<<"full-budget before="<<before.source<<"/"<<before.target<<" after="<<after.source<<"/"<<after.target<<"\n";check(before.source==19200&&before.target==38400&&after.source==128&&after.target==161,"full pair-budget sample count");
+ if(!(before.source==19200&&before.target==35502&&after.source==128&&after.target==161))std::cerr<<"full-budget before="<<before.source<<"/"<<before.target<<" after="<<after.source<<"/"<<after.target<<"\n";check(before.source==19200&&before.target==35502&&after.source==128&&after.target==161,"full pair-budget sample count");
  std::printf("PASS 128 sources x 256 targets: Actor captures %llu+%llu -> %llu+%llu; fresh Weapon reads %llu -> %llu; field reads %llu -> %llu\n",
   (unsigned long long)before.source,(unsigned long long)before.target,(unsigned long long)after.source,(unsigned long long)after.target,
   (unsigned long long)before.fresh,(unsigned long long)after.fresh,(unsigned long long)before.read,(unsigned long long)after.read);
+ // Far ground enemies do not participate in an air/ring scan and must
+ // not reserve pair budget for every source. Keep the same near candidates.
+ *legacy=*input;
+ for(int n=legacy->count;n<planner::MaxActors;++n){
+  planner::Actor far{};far.id=20000u+uint32_t(n);far.flags=planner::Enemy;
+  far.x=far.y=480*256;far.combatFirst=-1;legacy->actors[legacy->count++]=far;
+ }
+ std::memcpy(weaponCache,cacheBefore,sizeof weaponCache);
+ collectCombatProbes(*legacy);
+ check(legacy->combatCount==batched->combatCount,"unoffered far roster entries consumed near-target probe budget");
+ for(int n=0;n<128;++n)check(legacy->actors[n].combatFirst>=0,"near source starved by far roster count");
+ std::puts("PASS sparse 16K actor publication uses actual offered-candidate budget");
+
+ // A dense full-ring scan exceeds the per-pass query budget. No partial
+ // winner may be published, and the interrupted source is retried first.
+ build(*input,128,300,0);sh->advancedPriority=targetselection::DisableEarlyStopFlag;
+ *legacy=*input;collectCombatProbes(*legacy);
+ int interrupted=0;
+ while(interrupted<128&&legacy->actors[interrupted].combatFirst>=0)++interrupted;
+ if(!(interrupted>0&&interrupted<128))std::fprintf(stderr,"dense interrupted index %d\n",interrupted);
+ check(interrupted>0&&interrupted<128,"dense scan must hit actual pair budget");
+ check(legacy->actors[interrupted].combatFirst==-1,"budget interruption must not look like a completed empty scan");
+ *batched=*input;++batched->frame;put<int>(0xA8ED84,batched->frame);
+ collectCombatProbes(*batched);
+ check(batched->actors[interrupted].combatFirst==0,"round-robin retry must begin with the interrupted source");
+ sh->advancedPriority=0;
+ std::puts("PASS dense pair-budget exhaustion retains source-atomic retry position");
+ // Confirm the actual collector, not just the pure gate, observes the
+ // preference identically in each supported game mode.
+ for(int mode:{0,3,4,5}){
+  build(*input,1,4,0);
+  put<int>(0xA8B238,mode);
+  for(auto q:targets){put<bool>(q+0x513,true);put<uint8_t>(q+0x41B,1);}
+  sh->advancedPriority=0;*legacy=*input;collectCombatProbes(*legacy);
+  check(!legacy->combatCount&&legacy->actors[0].combatFirst>=0,"disabled disguise preference produces complete empty scan");
+  sh->advancedPriority=targetselection::TargetDisguisedUnitsFlag;*batched=*input;collectCombatProbes(*batched);
+  check(batched->combatCount==1&&(batched->combat[0].flags&planner::RetailCandidate),"enabled disguise preference admits winner in every supported mode");
+ }
+ sh->advancedPriority=0;
+ std::puts("PASS capture disguise preference in campaign, skirmish and both supported network modes");
  for(int status: {-1,0,1}){
   build(*input,3,4,0);sh->nativeCombatQueries=1;nativeStatus=status;*legacy=*input;*batched=*input;
   zeroCounts();legacyCollectCombatProbes(*legacy);auto old=counts();zeroCounts();collectCombatProbes(*batched);auto now=counts();equal(*legacy,*batched);

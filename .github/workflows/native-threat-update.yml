@@ -5,6 +5,7 @@ on:
     branches:
       - work/d327ccc-native-threat-policy
       - work/a07c052-native-b-penalty-control
+      - work/110981e-disguise-target-audit
     paths:
       - '.github/workflows/native-threat-update.yml'
       - 'source/assist/source/retail_threat_model.h'

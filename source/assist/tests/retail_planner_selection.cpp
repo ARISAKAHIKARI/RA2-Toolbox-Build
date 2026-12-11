@@ -36,6 +36,9 @@ int main(){
  p.reset();a.combatFirst=0;a.combatCount=w.combatCount=2;
  w.combat[0]={20,RetailCandidate|InAcquisitionRange|InWeaponRange,0,1.f,10};
  w.combat[1]={21,RetailCandidate|InAcquisitionRange|InWeaponRange,0,1.f,100};
+ w.combat[0].flags|=ProbeUnknown;
+ assert(step().empty()); // a partial slice cannot act on a different known winner
+ w.combat[0].flags&=~uint32_t(ProbeUnknown);
  orders=step();assert(orders.size()==1&&orders[0].target==21);
  p.reset();w.intents[0].global=0;orders=step();
  assert(orders.size()==1&&orders[0].target==20);

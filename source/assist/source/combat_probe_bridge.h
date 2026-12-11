@@ -162,29 +162,26 @@ static targetselection::retail::Gate retailScanRangeGate(uint32_t p,uint32_t q,
   if(source!=RetailProbeAttack)
    return targetselection::retail::booleanGate(true,(probe.flags&planner::InWeaponRange)!=0);
   if(probe.flags&planner::InWeaponRange)return Gate::Pass;
-  int32_t sx=0,sy=0,tx=0,ty=0;
-  if(!read(p+0x9C,&sx,4)||!read(p+0xA0,&sy,4)||
-     !read(q+0x9C,&tx,4)||!read(q+0xA0,&ty,4))return Gate::Unknown;
-  const auto ring=std::max(std::abs(int64_t(sx)/256-int64_t(tx)/256),
-                           std::abs(int64_t(sy)/256-int64_t(ty)/256));
+  int32_t s[2]{},t[2]{};
+  if(!read(p+0x9C,s,sizeof s)||!read(q+0x9C,t,sizeof t))return Gate::Unknown;
+  const auto ring=std::max(std::abs(int64_t(s[0])/256-int64_t(t[0])/256),
+                           std::abs(int64_t(s[1])/256-int64_t(t[1])/256));
   return targetselection::retail::booleanGate(true,ring<range.bound);
  }
  if(range.hardLeptons<0)return Gate::Fail;
- int32_t sx=0,sy=0,sz=0,tx=0,ty=0,tz=0;
+ int32_t s[3]{scanPoint.x,scanPoint.y,scanPoint.z},t[3]{};
  // AreaGuard scans and scores relative to ArchiveTarget, not the moving
  // unit. Use that same point in the hard radius gate, including live admission.
- if(source==RetailProbeAreaGuard){
-  if(!scanPoint.known)return Gate::Unknown;
-  sx=scanPoint.x;sy=scanPoint.y;sz=scanPoint.z;
- }else if(!read(p+0x9C,&sx,4)||!read(p+0xA0,&sy,4)||!read(p+0xA4,&sz,4))return Gate::Unknown;
- if(!read(q+0x9C,&tx,4)||!read(q+0xA0,&ty,4)||!read(q+0xA4,&tz,4))return Gate::Unknown;
+ if(source==RetailProbeAreaGuard){if(!scanPoint.known)return Gate::Unknown;}
+ else if(!read(p+0x9C,s,sizeof s))return Gate::Unknown;
+ if(!read(q+0x9C,t,sizeof t))return Gate::Unknown;
  bool high=false;
  if(victim.flags&planner::Airborne){
   int32_t height=0;bool marked=false;uint32_t cell=0;
   if(!retailObjectHeight(q,height,marked,cell))return Gate::Unknown;
   high=marked&&height>=208;
  }
- const int64_t dx=int64_t(sx)-tx,dy=int64_t(sy)-ty,dz=int64_t(sz)-tz;
+ const int64_t dx=int64_t(s[0])-t[0],dy=int64_t(s[1])-t[1],dz=int64_t(s[2])-t[2];
  if(std::abs(dx)>1048576||std::abs(dy)>1048576||std::abs(dz)>1048576)return Gate::Unknown;
  const int64_t squared=dx*dx+dy*dy+(high?0:dz*dz);
  const double distance=std::sqrt(double(squared));
@@ -203,98 +200,151 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  const int sk=kind(p),tk=kind(q);const uint32_t sourceType=typeOf(p,sk),targetType=typeOf(q,tk);
  if(sk<0||tk<0||!sourceType||!targetType||probe.slot<0)return false;
  const auto reader=[](uint32_t at,void*out,size_t size){return read(at,out,size);};
- const TypeFacts sf=readTypeFacts(reader,sourceType,sk==1,sk==3,sk==2);
- const TypeFacts tf=readTypeFacts(reader,targetType,tk==1,tk==3,tk==2);
- if(!sf.coefficientsKnown||!sf.guardRangeKnown||!sf.vhpScanKnown||!sf.landTargetingKnown||
-    !tf.specialKnown||!tf.strengthKnown||!tf.legalKnown||!tf.insignificantKnown||
-    !sf.detectDisguiseKnown||(sk==1&&(!sf.engineerKnown||!sf.vehicleThiefKnown))||
-    (tk==3&&!tf.invisibleKnown)||(tk==2&&!tf.isTrainKnown))return false;
- planner::Actor target=victim;
- bool sampled=batch&&targetIndex>=0&&batch->targets[targetIndex].epoch==batch->epoch&&
-  batch->targets[targetIndex].pointer==q&&batch->targets[targetIndex].type==targetType;
- if(sampled){
-  const auto&sample=batch->targets[targetIndex];target.flags=victim.flags|sample.flags;target.target=sample.target;
-  target.kind=sample.kind;target.armor=sample.armor;target.x=sample.x;target.y=sample.y;target.z=sample.z;
-  target.weapons[0]=sample.weapons[0];target.weapons[1]=sample.weapons[1];
- }else rawCombatInfo(q,targetType,tk,target,true);
- Gates gates{}; // Unobserved native gates remain UNKNOWN; only proven/inapplicable gates are set below.
- applyTypeFacts(gates,tf);
- gates.set(Check::WeaponSelected,booleanGate(true,probe.slot>=0));
- gates.set(Check::FireLegalWithoutRange,Gate::Pass); // probe's raw selector and compatibility gate
- gates.set(Check::PassiveVerses,passiveVerses(true,probe.effectiveness));
- gates.set(Check::LandTarget,retailLandTargetGate(q,sf.landTargeting));
- const int hp=get<int>(q+0x6C);const bool alive=live(q)&&hp>0&&get<bool>(q+0x74);
- gates.set(Check::Live,booleanGate(true,alive));
- const bool cloaked=(victim.flags&planner::Cloaked)||get<int>(q+0x220)!=0;
- gates.set(Check::CloakSensor,booleanGate(true,!cloaked||cloakDetected));
- gates.set(Check::Playfield,booleanGate(true,get<bool>(q+0x3D5)));
- const int mission=get<int>(q+0xAC);
- gates.set(Check::NoThreatMission,booleanGate(true,mission!=13&&mission!=23));
+ Gates gates{}; // A known rejection dominates even if an unrelated fact is missing.
+ const auto reject=[&](Check check,Gate gate){
+  gates.set(check,gate);
+  if(gate!=Gate::Fail)return false;
+  evaluation={::assist::targetselection::retail::Threat::Rejected,0};
+  return true;
+ };
+ gates.set(Check::WeaponSelected,Gate::Pass);
+ gates.set(Check::FireLegalWithoutRange,Gate::Pass); // probe's selector and compatibility gate
+ if(reject(Check::Enemy,booleanGate(true,(victim.flags&planner::Enemy)!=0))||
+    reject(Check::PassiveVerses,passiveVerses(true,probe.effectiveness)))return true;
+ // Use checked live object observations. A failed read is not a dead, hidden,
+ // or newly idle target; this same gate also protects moving-target release.
+ uint8_t life[0x25]{};
+ int hp=0;
+ const bool lifeKnown=read(q+0x6C,life,sizeof life);
+ if(lifeKnown)std::memcpy(&hp,life,sizeof hp);
+ if(reject(Check::Live,booleanGate(lifeKnown,hp>0&&life[8]&&!life[0x15]&&life[0x24])))return true;
+ uint8_t onPlayfield=0;
+ const bool playfieldKnown=read(q+0x3D5,&onPlayfield,1);
+ if(reject(Check::Playfield,booleanGate(playfieldKnown,onPlayfield!=0)))return true;
+ int mission=-1;
+ const bool missionKnown=read(q+0xAC,&mission,4);
+ if(reject(Check::NoThreatMission,booleanGate(missionKnown,mission!=13&&mission!=23)))return true;
+ uint32_t carrier=0;
+ const bool transported=(victim.flags&planner::Transported)!=0;
+ const bool carrierKnown=transported||read(q+0x11C,&carrier,4);
+ if(reject(Check::Transport,booleanGate(carrierKnown,!transported&&!carrier)))return true;
+ int cloak=0;
+ const bool capturedCloak=(victim.flags&planner::Cloaked)!=0;
+ const bool cloakKnown=cloakDetected||capturedCloak||read(q+0x220,&cloak,4);
+ if(reject(Check::CloakSensor,booleanGate(cloakKnown,cloakDetected||(!capturedCloak&&!cloak))))return true;
+ const TypeFacts tf=readTypeFacts(reader,targetType,false,tk==3,tk==2&&sk==1,TypeFactPart::TargetAdmission);
+ if(reject(Check::LegalTarget,booleanGate(tf.legalKnown,tf.legal))||
+    reject(Check::VisibleBuilding,booleanGate(tk!=3||tf.invisibleKnown,tk!=3||!tf.invisibleInGame)))return true;
+ const bool insignificantException=(victim.flags&planner::Controlled)||tk==3;
+ if(reject(Check::Insignificant,booleanGate(insignificantException||tf.insignificantKnown,
+     insignificantException||!tf.insignificant)))return true;
+ const uint32_t options=sh?uint32_t(sh->advancedPriority):0;
+ const bool includeDisguised=targetselection::targetDisguisedUnitsEnabled(options);
+ const TypeFacts sf=readTypeFacts(reader,sourceType,sk==1&&(tk==2||tk==3),false,false,
+  TypeFactPart::SourceAdmission,!includeDisguised);
+ // The human scanner does not use the AI-only disguise blink/roll. This
+ // independent preference applies to all admitted sessions, not just SP.
+ const Gate detector=booleanGate(sf.detectDisguiseKnown,sf.detectDisguise);
+ Gate disguised=Gate::Unknown;
+ if(!includeDisguised&&detector!=Gate::Pass){
+  uint8_t value=0;const bool known=read(q+0x513,&value,1)&&value<=1;
+  disguised=booleanGate(known,value!=0);
+ }
+ if(reject(Check::Disguise,disguiseGate(disguised,detector,includeDisguised)))return true;
+ Gate trainGate=Gate::Pass;
+ if(tk==2&&sk==1){
+  if((tf.isTrainKnown&&!tf.isTrain)||(sf.vehicleThiefKnown&&!sf.vehicleThief))trainGate=Gate::Pass;
+  else if(tf.isTrainKnown&&sf.vehicleThiefKnown)trainGate=Gate::Fail;
+  else trainGate=Gate::Unknown;
+ }
+ if(reject(Check::Train,trainGate))return true;
+ Gate discovery=Gate::Pass;
+ if(tk!=0){
+  int gameMode=-1;
+  if(!read(0xA8B238,&gameMode,4))discovery=Gate::Unknown;
+  else if(gameMode==0){
+   uint8_t owned=0,discovered=0;
+   if(!read(q+0x41A,&owned,1)||!read(q+0x41B,&discovered,1))discovery=Gate::Unknown;
+   else discovery=booleanGate(true,owned||discovered);
+  }
+ }
+ if(reject(Check::Discovery,discovery))return true;
+ if(reject(Check::LandTarget,sf.landTargetingKnown?retailLandTargetGate(q,sf.landTargeting):Gate::Unknown)||
+    reject(Check::ScanRange,retailScanRangeGate(p,q,victim,probe,sourceMode,scanRange,scanPoint)))return true;
  gates.set(Check::Height,Gate::Pass); // no tunnel-height override is active in the retail rules path
- gates.set(Check::Transport,booleanGate(true,!(victim.flags&planner::Transported)&&!get<uint32_t>(q+0x11C)));
+ gates.set(Check::HarvesterTruce,Gate::Pass);
+ gates.set(Check::ClassMask,Gate::Pass); // selected projectile class + armor mask were checked by compatibleTarget
+ gates.set(Check::PassiveHouse,Gate::Pass); // captured Enemy already excludes allied and passive houses
+ gates.set(Check::Mask,Gate::Pass);
+ gates.set(Check::BridgeLayer,Gate::Pass);
  Gate movementZoneGate=Gate::Pass;
  if(sourceMode==RetailProbeAreaGuard){
-  int32_t x=0,y=0;
-  if(sourceZone<0||movementZone<0||!read(q+0x9C,&x,4)||!read(q+0xA0,&y,4))
-   movementZoneGate=Gate::Unknown;
+  int32_t xy[2]{};
+  if(sourceZone<0||movementZone<0||!read(q+0x9C,xy,sizeof xy))movementZoneGate=Gate::Unknown;
   else{
-   struct CellCoord{int16_t x,y;} candidateCell{int16_t(x/256),int16_t(y/256)};
+   struct CellCoord{int16_t x,y;} candidateCell{int16_t(xy[0]/256),int16_t(xy[1]/256)};
    const int candidateZone=call<int>(0x56D230,0x87F7E8,&candidateCell,movementZone,1);
    movementZoneGate=candidateZone<0?Gate::Unknown:booleanGate(true,candidateZone==sourceZone);
   }
  }
- gates.set(Check::MovementZone,movementZoneGate); // AreaGuard zone uses MapClass::GetZoneID.
- gates.set(Check::Enemy,booleanGate(true,(victim.flags&planner::Enemy)!=0));
- gates.set(Check::HarvesterTruce,Gate::Pass);
- gates.set(Check::ScanRange,retailScanRangeGate(p,q,victim,probe,sourceMode,scanRange,scanPoint));
- int gameMode=-1;if(!read(0xA8B238,&gameMode,4))return false;
- if(gameMode==0&&tk!=0){
-  uint8_t owned=0,discovered=0;
-  if(!read(q+0x41A,&owned,1)||!read(q+0x41B,&discovered,1))return false;
-  gates.set(Check::Discovery,booleanGate(true,owned||discovered));
- }else gates.set(Check::Discovery,Gate::Pass);
- gates.set(Check::VisibleBuilding,booleanGate(tk!=3||tf.invisibleKnown,tk!=3||!tf.invisibleInGame));
- gates.set(Check::ClassMask,Gate::Pass); // selected projectile class + armor mask were checked by compatibleTarget
- gates.set(Check::PassiveHouse,Gate::Pass); // captured Enemy already excludes allied and passive houses
- const bool insignificantAllowed=!tf.insignificant||(victim.flags&planner::Controlled)||tk==3;
- gates.set(Check::Insignificant,booleanGate(tf.insignificantKnown,insignificantAllowed));
- const bool trainReject=tk==2&&tf.isTrain&&sk==1&&sf.vehicleThief;
- gates.set(Check::Train,booleanGate(tk!=2||tf.isTrainKnown, !trainReject));
- uint8_t disguisedByte=0;
- if(!read(q+0x513,&disguisedByte,1))return false;
- const bool disguised=disguisedByte!=0;
- // The human scanner does not use the AI-only disguise blink/roll.
- gates.set(Check::Disguise,disguiseGate(disguised,sf.detectDisguise,
-  sh&&targetselection::localScenarioDisguiseOverride(uint32_t(sh->advancedPriority),gameMode)));
- gates.set(Check::Mask,Gate::Pass);
+ if(reject(Check::MovementZone,movementZoneGate))return true; // AreaGuard zone uses MapClass::GetZoneID.
+ // Reverse weapon facts are needed only for an armed-building gate or for
+ // the score of a candidate that survived the independent admission gates.
+ planner::Actor target=victim;
+ bool targetLoaded=false;
+ const auto loadTarget=[&](){
+  if(targetLoaded)return;
+  const bool sampled=batch&&targetIndex>=0&&batch->targets[targetIndex].epoch==batch->epoch&&
+   batch->targets[targetIndex].pointer==q&&batch->targets[targetIndex].type==targetType;
+  if(sampled){
+   const auto&sample=batch->targets[targetIndex];target.flags=victim.flags|sample.flags;target.target=sample.target;
+   target.kind=sample.kind;target.armor=sample.armor;target.x=sample.x;target.y=sample.y;target.z=sample.z;
+   target.weapons[0]=sample.weapons[0];target.weapons[1]=sample.weapons[1];
+  }else rawCombatInfo(q,targetType,tk,target,true);
+  targetLoaded=true;
+ };
  // G24 applies to the player-commanded scanner, not campaign alone.
  Gate buildingGate=Gate::Pass;
- if(tk==3&&(actor.flags&planner::Own)&&!(sk==1&&sf.engineer)){
-  uint32_t team=0;if(sk!=3&&!read(p+0x5D4,&team,4))return false;
-  if(!team){
-   int occupants=0;if(!read(q+0x110,&occupants,4)||occupants<0)return false;
-   if(occupants>0)buildingGate=Gate::Unknown;
-   else{
-    const bool armed=planner::validWeaponRange(target.weapons[0])||planner::validWeaponRange(target.weapons[1]);
-    buildingGate=humanBuildingGate(true,true,false,booleanGate(true,armed),booleanGate(tf.threatPosedKnown,tf.threatPosed!=0));
-   }
-   // Native 1x1 undeployable exception; no foundation reads for normal buildings.
-   if(buildingGate!=Gate::Pass){
-    uint32_t undeploy=0;if(!read(targetType+0x408,&undeploy,4))return false;
-    if(undeploy){
-     int foundation=-1,w=0,h=0;
-     if(!read(targetType+0xEF0,&foundation,4)||foundation<0||foundation>=21||
-        !read(0x8192B8+uint32_t(foundation)*4,&w,4)||!read(0x819310+uint32_t(foundation)*4,&h,4))return false;
-     if(w==1&&h==1)buildingGate=Gate::Pass;
+ if(tk==3&&(actor.flags&planner::Own)){
+  if(sk==1&&!sf.engineerKnown)buildingGate=Gate::Unknown;
+  else if(!(sk==1&&sf.engineer)){
+   uint32_t team=0;
+   if(sk!=3&&!read(p+0x5D4,&team,4))buildingGate=Gate::Unknown;
+   else if(!team){
+    int occupants=0;
+    if(!read(q+0x110,&occupants,4)||occupants<0||occupants>0)buildingGate=Gate::Unknown;
+    else{
+     const Gate threat=booleanGate(tf.threatPosedKnown,tf.threatPosed!=0);
+     if(threat==Gate::Fail)buildingGate=Gate::Fail;
+     else{
+      loadTarget();
+      const bool armed=planner::validWeaponRange(target.weapons[0])||planner::validWeaponRange(target.weapons[1]);
+      buildingGate=humanBuildingGate(true,true,false,booleanGate(true,armed),threat);
+     }
+    }
+    // Native 1x1 undeployable exception; no foundation reads for normal buildings.
+    if(buildingGate!=Gate::Pass){
+     uint32_t undeploy=0;
+     if(!read(targetType+0x408,&undeploy,4))buildingGate=Gate::Unknown;
+     else if(undeploy){
+      int foundation=-1,w=0,h=0;
+      if(!read(targetType+0xEF0,&foundation,4)||foundation<0||foundation>=21||
+         !read(0x8192B8+uint32_t(foundation)*4,&w,4)||!read(0x819310+uint32_t(foundation)*4,&h,4))buildingGate=Gate::Unknown;
+      else if(w==1&&h==1)buildingGate=Gate::Pass;
+     }
     }
    }
   }
  }
- gates.set(Check::HumanBuilding,buildingGate);
- gates.set(Check::BridgeLayer,Gate::Pass);
+ if(reject(Check::HumanBuilding,buildingGate))return true;
  const auto eligible=eligibility(gates);
- if(eligible!=::assist::targetselection::retail::Threat::Accepted){evaluation=Evaluation{eligible,0};return true;}
- if(tf.strength<=0)return false;
+ if(eligible!=::assist::targetselection::retail::Threat::Accepted){evaluation={eligible,0};return true;}
+ // No scoring reads can make a known inadmissible candidate incomplete.
+ const TypeFacts sourceScore=readTypeFacts(reader,sourceType,false,false,false,TypeFactPart::SourceScore);
+ const TypeFacts targetScore=readTypeFacts(reader,targetType,false,false,false,TypeFactPart::TargetScore);
+ if(!sourceScore.coefficientsKnown||!sourceScore.guardRangeKnown||!sourceScore.vhpScanKnown||
+    !targetScore.specialKnown||!targetScore.strengthKnown||targetScore.strength<=0)return false;
+ loadTarget();
  ScoreFacts facts{};facts.complete=true;facts.standardCombatModifiers=true;
  facts.sourceWeapon=true;facts.sourceVerses=probe.effectiveness;
  const auto targetWeapon=combatquery::choose(target,source);
@@ -304,8 +354,8 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
   facts.targetWeapon=true;facts.targetVerses=weapon.effectiveness[source.armor];
  }
  facts.targetAttackingSource=target.target==actor.id;
- facts.removeUnattackedTargetBPenalty=sh&&targetselection::removeUnattackedTargetBPenalty(uint32_t(sh->advancedPriority));
- facts.targetSpecialThreat=tf.specialThreat;
+ facts.removeUnattackedTargetBPenalty=targetselection::removeUnattackedTargetBPenalty(options);
+ facts.targetSpecialThreat=targetScore.specialThreat;
  uint32_t sourceHouse=0,targetHouse=0;
  if(!read(p+0x21C,&sourceHouse,4)||!read(q+0x21C,&targetHouse,4))return false;
  if(sourceHouse>=0x10000&&targetHouse>=0x10000){
@@ -316,24 +366,27 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  if(facts.currentEnemyHouse){
   uint32_t rules=0;if(!read(0x8871E0,&rules,4)||rules<0x10000||!read(rules+0x1090,&facts.enemyHouseBonus,8))return false;
  }
- facts.healthRatio=double(hp)/double(tf.strength);
- const int32_t referenceX=sourceMode==RetailProbeAreaGuard?scanPoint.x:get<int>(p+0x9C);
-  const int32_t referenceY=sourceMode==RetailProbeAreaGuard?scanPoint.y:get<int>(p+0xA0);
-  const int32_t referenceZ=sourceMode==RetailProbeAreaGuard?scanPoint.z:get<int>(p+0xA4);
-  const int64_t dx=int64_t(referenceX)-get<int>(q+0x9C);
-  const int64_t dy=int64_t(referenceY)-get<int>(q+0xA0);
-  const int64_t dz=int64_t(referenceZ)-get<int>(q+0xA4);
+ facts.healthRatio=double(hp)/double(targetScore.strength);
+ int32_t reference[3]{scanPoint.x,scanPoint.y,scanPoint.z},position[3]{};
+ if((sourceMode!=RetailProbeAreaGuard&&!read(p+0x9C,reference,sizeof reference))||
+    !read(q+0x9C,position,sizeof position))return false;
+ const int64_t dx=int64_t(reference[0])-position[0],dy=int64_t(reference[1])-position[1],dz=int64_t(reference[2])-position[2];
  if(std::abs(dx)>1048576||std::abs(dy)>1048576||std::abs(dz)>1048576)return false;
  const double distance=std::sqrt(double(dx*dx+dy*dy+dz*dz));
  if(!std::isfinite(distance)||distance>double(INT32_MAX))return false;
  facts.distanceLeptons=int32_t(distance);
  facts.weaponRangeLeptons=source.weapons[0].range;
- facts.guardRangeLeptons=sf.guardRange;
+ facts.guardRangeLeptons=sourceScore.guardRange;
  facts.reference=sourceMode==RetailProbeAreaGuard?Reference::ExplicitCoordinate:Reference::Object;
- facts.vhp=sf.vhpScan==0?Vhp::None:sf.vhpScan==1?Vhp::Normal:sf.vhpScan==2?Vhp::Strong:Vhp::None;
- if(sf.vhpScan<0||sf.vhpScan>2)return false;
- facts.estimatedHealth=get<int>(q+0x70);facts.strength=tf.strength;
- evaluation=evaluate(gates,sf.coefficients,facts);
+ switch(sourceScore.vhpScan){
+ case 0:facts.vhp=Vhp::None;break;
+ case 1:facts.vhp=Vhp::Normal;break;
+ case 2:facts.vhp=Vhp::Strong;break;
+ default:return false;
+ }
+ if(facts.vhp!=Vhp::None&&!read(q+0x70,&facts.estimatedHealth,4))return false;
+ facts.strength=targetScore.strength;
+ evaluation=evaluate(gates,sourceScore.coefficients,facts);
  return evaluation.threat!=::assist::targetselection::retail::Threat::Unknown;
 }
 static bool rawASWUnit(uint32_t p){
@@ -573,20 +626,23 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
  // Scratch storage avoids a large game-thread stack allocation. Validity is
  // reset for every publication; no object sample survives into a later batch.
  static CombatProbeTargetSample targetSamples[planner::MaxActors];
- // Eligibility is derived from immutable actor flags for this publication.
- // Retain actor order and original indices, but never walk friendly actors
- // again for every source. A native selector can change live fields, so UID
- // lookup, selector calls and batch invalidation below remain per pair.
- static int enemyIndices[planner::MaxActors],airIndices[planner::MaxActors],acceptedOrder[planner::MaxActors];
+ // Only the air prepass needs a roster. Ground candidates are offered by
+ // the native cell walk, not by a global enemy list. Defer their identity
+ // and sensor reads to the actual offered candidate.
+ static int airIndices[planner::MaxActors],acceptedOrder[planner::MaxActors];
  static planner::CombatProbe probeByActor[planner::MaxActors];
  static uint32_t probeStamp[planner::MaxActors],seenStamp[planner::MaxActors],probeGeneration=0;
- int enemies=0,airCount=0;
+ int airCount=0;
  buildCombatActorMap(w);
  for(int n=0;n<w.count;++n){
   targetSamples[n].epoch=0;
-  const auto&t=w.actors[n];uint32_t q=worldByID(t.id);
-  const bool detected=(t.flags&planner::Cloaked)&&q&&detectedByHouseSensor(q,lastHouse);
-  if(combatCandidate(t)||detected){enemyIndices[enemies++]=n;if(t.flags&planner::Airborne)airIndices[airCount++]=n;}
+  const auto&t=w.actors[n];
+  if(!(t.flags&planner::Airborne))continue;
+  if(combatCandidate(t)){airIndices[airCount++]=n;continue;}
+  if(t.flags&planner::Cloaked){
+   const uint32_t q=worldByID(t.id);
+   if(q&&detectedByHouseSensor(q,lastHouse))airIndices[airCount++]=n;
+  }
  }
  CombatProbeBatch batch{targetSamples};
  int visited=0,queries=0,sources=0;
@@ -623,8 +679,11 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   if(localRuntime&&!activeThrottle)task.activeScan={};
   if(activeThrottle&&!task.activeScan.due(key,uint32_t(w.frame),w.tick,period,a.target,a.mission,a.queued,attachment,raised))continue;
   if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
-  if(queries+enemies>planner::MaxCombatProbes||w.combatCount>=planner::MaxCombatProbes)break;
-  ++sources;const int first=w.combatCount;bool faulted=false;int acceptedCount=0;
+  // Charge actual candidate probes, not the number of enemies on the map.
+  // Every source still publishes atomically; an exhausted source gets the
+  // first opportunity in the next publication instead of being skipped.
+  if(queries>=planner::MaxCombatProbes||w.combatCount>=planner::MaxCombatProbes)break;
+  ++sources;const int first=w.combatCount;bool faulted=false,budgetExhausted=false;int acceptedCount=0;
   const bool asw=!magnetic&&explicitASWSource(p,a);
   const int padding=retailAcquisitionPadding(source);
   const auto context=retailAcquisitionContext(p,a,source,padding);
@@ -645,15 +704,13 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   spec.air=!magnetic&&hasAA;spec.airOnly=spec.air&&!hasGround;
   spec.disableEarlyStop=targetselection::disableEarlyStop(selectionOptions);
   spec.x=scanPoint.x/256;spec.y=scanPoint.y/256;spec.bound=scanRange.bound;
-  spec.flatCount=spec.flat?1u:0u;
-  spec.airCount=spec.air?unsigned(airCount):0u;
-  if(!hasWeapon){spec.flatCount=0;spec.airCount=0;spec.bound=0;}
+  spec.airCount=spec.air?unsigned(airCount):0u;spec.abortOnIncomplete=!sampleReadDepth;
+  if(!hasWeapon){spec.airCount=0;spec.bound=0;}
   auto air=[&](unsigned i)->targetselection::retail::Offer{
    if(i>=unsigned(airCount))return {true,0};return {true,w.actors[airIndices[i]].id};
   };
-  auto flat=[&](unsigned i)->targetselection::retail::Offer{
-   if(i>=unsigned(enemies))return {true,0};return {true,w.actors[enemyIndices[i]].id};
-  };
+  // The separate flat Hunt path is not connected to these stances.
+  auto flat=[](unsigned)->targetselection::retail::Offer{return {true,0};};
   auto cell=[&](int x,int y){return retailCellOffer(x,y,lastHouse);};
   auto evidence=[&](uint32_t id)->targetselection::CandidateEvidence{
    using targetselection::CandidateEvidence;
@@ -667,7 +724,8 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    if(magnetic&&id==a.liftTarget)return rejected();
    const bool sensed=(t.flags&planner::Cloaked)&&detectedByHouseSensor(q,lastHouse);
    if((t.flags&planner::Cloaked)&&!sensed&&!asw)return rejected();
-   if(++queries>planner::MaxCombatProbes)return {};
+   if(queries>=planner::MaxCombatProbes){budgetExhausted=true;return {};}
+   ++queries;
    const auto probe=restrictRetailAcquisition(source,
     probeCombatPair(p,q,a,t,padding,&batch,n,rawOnly,true,source,&scanRange,&scanPoint,sourceZone,movementZone,false,magnetic));
    if(probe.flags&4)return {};
@@ -696,7 +754,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    else if(magnetic){
     // Preserve native traversal order for mechanical stalled-shot fallback.
     // Every published candidate passed the same gate; no new roster scan.
-    if(acceptedCount>planner::MaxCombatProbes-first)faulted=true;
+    if(acceptedCount>planner::MaxCombatProbes-first)faulted=budgetExhausted=true;
     else for(int n=0;n<acceptedCount;++n)w.combat[w.combatCount++]=probeByActor[acceptedOrder[n]];
    }else w.combat[w.combatCount++]=probeByActor[winner];
   }
@@ -705,6 +763,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    if(moving&&movingProbeTrace&&(a.flags&planner::Selected))movingProbeTrace(p,movingacquisition::ScanUnknown,1,0);
    if(idleThrottle)task.emptyScan.record(key,uint32_t(w.frame),false,delays);
    if(activeThrottle)task.activeScan.record(key,uint32_t(w.frame),w.tick,period,a.target,a.mission,a.queued,false,attachment,raised);
+   if(budgetExhausted)break; // leave the round-robin cursor on this source
    continue;
   }
   a.combatFirst=first;a.combatCount=w.combatCount-first;

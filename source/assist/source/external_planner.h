@@ -65,11 +65,16 @@ class Planner {
   return x>0&&x<512&&y>0&&y<512?uint32_t(y*1000+x):0;
  }
  static bool completeCombatCoverage(const World&w,const Actor&a){
-  return a.combatFirst>=0&&a.combatCount>=0&&a.combatFirst<=w.combatCount&&
-   a.combatCount<=w.combatCount-a.combatFirst;
+  if(a.combatFirst<0||a.combatCount<0||a.combatFirst>w.combatCount||
+     a.combatCount>w.combatCount-a.combatFirst)return false;
+  // A producer must publish atomically. Defensively treat any explicitly
+  // unknown probe in a claimed-complete slice as an incomplete source, not
+  // an empty result or permission to choose a different positive candidate.
+  for(int n=0;n<a.combatCount;++n)if(w.combat[a.combatFirst+n].flags&ProbeUnknown)return false;
+  return true;
  }
  static bool magneticProof(const CombatProbe&p){
-  return !(p.flags&4)&&(p.flags&(RetailCandidate|MagneticCandidate))==(RetailCandidate|MagneticCandidate)&&p.retailScore>0;
+  return !(p.flags&ProbeUnknown)&&(p.flags&(RetailCandidate|MagneticCandidate))==(RetailCandidate|MagneticCandidate)&&p.retailScore>0;
  }
  static const CombatProbe* magneticProbeFor(const World&w,const Actor&a,uint32_t id){
   if(!id||!completeCombatCoverage(w,a))return nullptr;

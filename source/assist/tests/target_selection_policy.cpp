@@ -48,12 +48,19 @@ int main(){
  assert(priorityFor(Source::Attack,RemoveUnattackedTargetBPenaltyFlag|1u)==PriorityId::Native);
  assert(removeUnattackedTargetBPenalty(RemoveUnattackedTargetBPenaltyFlag));
  assert(!removeUnattackedTargetBPenalty(0));
- const auto local=packScanOptions(1,true,true,false,false,true);
- assert(priorityFor(Source::AdvancedAttackMove,local)==PriorityId::Effectiveness);
- for(int mode=-1;mode<=8;++mode){
-  assert(localScenarioDisguiseOverride(local,mode)==(mode==0||mode==5));
-  assert(!localScenarioDisguiseOverride(0,mode));
+ // All five options retain independent bits and do not affect ranking IDs.
+ for(unsigned bits=0;bits<32;++bits){
+  const auto opts=packScanOptions(1,bool(bits&1),bool(bits&2),bool(bits&4),bool(bits&8),bool(bits&16));
+  assert(targetDisguisedUnitsEnabled(opts)==bool(bits&16));
+  assert(removeUnattackedTargetBPenalty(opts)==bool(bits&1));
+  assert(disableEarlyStop(opts)==bool(bits&2));
+  assert(movingAcquisitionEnabled(opts)==bool(bits&4));
+  assert(expandedMovingAcquisitionEnabled(opts)==((bits&12)==12));
+  assert(priorityFor(Source::AdvancedAttackMove,opts)==PriorityId::Effectiveness);
+  assert(priorityFor(Source::Guard,opts)==PriorityId::Native);
  }
+ assert((CommonScanOptions&TargetDisguisedUnitsFlag)!=0);
+ assert(!targetDisguisedUnitsEnabled(packScanOptions(TargetDisguisedUnitsFlag|1u,false,false)));
  for(unsigned bits=0;bits<4;++bits){
   const auto opts=packScanOptions(1,true,true,bool(bits&1),bool(bits&2));
   assert(movingAcquisitionEnabled(opts)==bool(bits&1));

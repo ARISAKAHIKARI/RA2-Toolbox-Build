@@ -36,10 +36,16 @@ int main(){
  for(const auto&o:step())assert(!o.target);
  p.reset();w.combat[0].flags=proof|4;w.combat[1].flags=proof&~uint32_t(MagneticCandidate);
  for(const auto&o:step())assert(!o.target); // unknown flag dominates stale positive proof
- // Area Guard uses its native selected target, with an actual common proof.
+ // An explicitly unknown candidate invalidates the entire claimed slice,
+ // including any other positive proof. Once complete, stationary AreaGuard
+ // may replace a positively automatic target with another admitted winner.
  p.reset();w.intents[0].global=IntentGlobal|intentStanceFlags(unitmodes::AreaGuardStance);
  a.mission=11;a.target=21;w.combat[1].flags=proof;
  assert(step().empty());w.combat[0].flags=proof;chosen(21);
+ p.reset();w.combat[0].flags=0;chosen(22);
+ p.reset();a.mission=2;a.destinationCell=33033;
+ assert(step().empty()); // do not disrupt native pursuit
+ a.mission=11;a.destinationCell=0;
  // Independent positive-height beam release survives a missing scan.
  p.reset();w.intents[0].global=IntentGlobal|intentStanceFlags(unitmodes::AttackStance);
  a.combatFirst=-1;a.target=a.liftTarget=21;a.mission=1;a.liftHeight=0;

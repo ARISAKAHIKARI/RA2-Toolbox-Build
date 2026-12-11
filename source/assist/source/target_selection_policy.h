@@ -1,12 +1,11 @@
 #pragma once
 #include <stdint.h>
-#include "event_delivery.h"
 namespace assist::targetselection {
-// Packed in Shared.advancedPriority bits 31/30; lower bits remain the stable ranking ID.
+// Packed in Shared.advancedPriority bits 31..27; lower bits remain the stable ranking ID.
 constexpr uint32_t RemoveUnattackedTargetBPenaltyFlag=0x80000000u;
 constexpr uint32_t DisableEarlyStopFlag=0x40000000u;
-constexpr uint32_t LocalScenarioDisguiseFlag=0x08000000u;
-constexpr uint32_t CommonScanOptions=RemoveUnattackedTargetBPenaltyFlag|DisableEarlyStopFlag|LocalScenarioDisguiseFlag;
+constexpr uint32_t TargetDisguisedUnitsFlag=0x08000000u;
+constexpr uint32_t CommonScanOptions=RemoveUnattackedTargetBPenaltyFlag|DisableEarlyStopFlag|TargetDisguisedUnitsFlag;
 constexpr uint32_t MovingAcquisitionFlag=0x20000000u,ExpandMovingAcquisitionFlag=0x10000000u;
 constexpr uint32_t AcquisitionOptions=CommonScanOptions|MovingAcquisitionFlag|ExpandMovingAcquisitionFlag;
 constexpr bool movingAcquisitionEnabled(uint32_t options){return (options&MovingAcquisitionFlag)!=0;}
@@ -14,12 +13,14 @@ constexpr bool expandedMovingAcquisitionEnabled(uint32_t options){
  return movingAcquisitionEnabled(options)&&(options&ExpandMovingAcquisitionFlag)!=0;
 }
 constexpr bool disableEarlyStop(uint32_t options){return (options&DisableEarlyStopFlag)!=0;}
-constexpr bool localScenarioDisguiseOverride(uint32_t options,int mode){
- return (options&LocalScenarioDisguiseFlag)&&eventdelivery::isSingleplayer(mode);
+// This preference changes only the toolbox's automatic disguise gate.
+// Session admission and native command delivery have their own checks.
+constexpr bool targetDisguisedUnitsEnabled(uint32_t options){
+ return (options&TargetDisguisedUnitsFlag)!=0;
 }
-constexpr uint32_t packScanOptions(uint32_t priority,bool removeB,bool fullScan,bool moving=false,bool expand=false,bool localDisguise=false){
+constexpr uint32_t packScanOptions(uint32_t priority,bool removeB,bool fullScan,bool moving=false,bool expand=false,bool includeDisguised=false){
  return (priority&~AcquisitionOptions)|(removeB?RemoveUnattackedTargetBPenaltyFlag:0u)|(fullScan?DisableEarlyStopFlag:0u)|
-  (moving?MovingAcquisitionFlag:0u)|(moving&&expand?ExpandMovingAcquisitionFlag:0u)|(localDisguise?LocalScenarioDisguiseFlag:0u);
+  (moving?MovingAcquisitionFlag:0u)|(moving&&expand?ExpandMovingAcquisitionFlag:0u)|(includeDisguised?TargetDisguisedUnitsFlag:0u);
 }
 // Saved child preference is not effective unless its independent master is on.
 struct MovingAcquisitionOptions {

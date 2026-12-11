@@ -15,38 +15,58 @@ struct TypeFacts {
  bool legal=false,insignificant=false,invisibleInGame=false,isTrain=false,
       detectDisguise=false,vehicleThief=false,engineer=false;
 };
+// Production only requests the facts applicable to the current admission or
+// scoring role. Keep All for the reference fixtures and other type readers.
+enum class TypeFactPart:uint8_t { All,SourceAdmission,TargetAdmission,SourceScore,TargetScore };
 template<class Read> TypeFacts readTypeFacts(Read&& read,uint32_t type,
- bool infantry=false,bool building=false,bool unit=false){
+ bool infantry=false,bool building=false,bool unit=false,TypeFactPart part=TypeFactPart::All,
+ bool readDetector=true){
  TypeFacts out{};
  if(type<0x10000||type>UINT32_MAX-0x1702)return out;
+ const bool all=part==TypeFactPart::All;
+ const bool sourceAdmission=all||part==TypeFactPart::SourceAdmission;
+ const bool targetAdmission=all||part==TypeFactPart::TargetAdmission;
+ const bool sourceScore=all||part==TypeFactPart::SourceScore;
+ const bool targetScore=all||part==TypeFactPart::TargetScore;
  // VERA20k threat_coefficients.rs: Type+2C8..2E8. SpecialThreatValue
  // immediately precedes those five doubles in YRpp TechnoTypeClass.
- double weights[6]{};
- if(read(type+0x2C0,weights,sizeof weights)){
-  out.specialKnown=true;out.specialThreat=weights[0];
-  out.coefficientsKnown=true;
-  out.coefficients={weights[1],weights[2],weights[3],weights[4],weights[5]};
+ if(all){
+  double weights[6]{};
+  if(read(type+0x2C0,weights,sizeof weights)){
+   out.specialKnown=true;out.specialThreat=weights[0];out.coefficientsKnown=true;
+   out.coefficients={weights[1],weights[2],weights[3],weights[4],weights[5]};
+  }
+ }else if(sourceScore){
+  double weights[5]{};
+  if(read(type+0x2C8,weights,sizeof weights)){
+   out.coefficientsKnown=true;
+   out.coefficients={weights[0],weights[1],weights[2],weights[3],weights[4]};
+  }
+ }else if(targetScore)out.specialKnown=read(type+0x2C0,&out.specialThreat,8);
+ if(sourceScore){
+  out.guardRangeKnown=read(type+0x5B8,&out.guardRange,4);
+  out.vhpScanKnown=read(type+0x394,&out.vhpScan,4);
  }
- out.guardRangeKnown=read(type+0x5B8,&out.guardRange,4);
- out.threatPosedKnown=read(type+0x670,&out.threatPosed,4);
- out.strengthKnown=read(type+0x68,&out.strength,4);
- out.vhpScanKnown=read(type+0x394,&out.vhpScan,4);
- out.landTargetingKnown=read(type+0x604,&out.landTargeting,4);
- uint8_t flags[2]{};
- if(read(type+0x231,flags,sizeof flags)){
-  out.legalKnown=flags[0]<=1;out.legal=flags[0]!=0;
-  out.insignificantKnown=flags[1]<=1;out.insignificant=flags[1]!=0;
+ if(targetScore)out.strengthKnown=read(type+0x68,&out.strength,4);
+ if(sourceAdmission)out.landTargetingKnown=read(type+0x604,&out.landTargeting,4);
+ if(targetAdmission){
+  if(all||building)out.threatPosedKnown=read(type+0x670,&out.threatPosed,4);
+  uint8_t flags[2]{};
+  if(read(type+0x231,flags,sizeof flags)){
+   out.legalKnown=flags[0]<=1;out.legal=flags[0]!=0;
+   out.insignificantKnown=flags[1]<=1;out.insignificant=flags[1]!=0;
+  }
  }
  uint8_t value=0;
- if(read(type+0xD31,&value,1)){out.detectDisguiseKnown=value<=1;out.detectDisguise=value!=0;}
- if(infantry){
+ if(sourceAdmission&&readDetector&&read(type+0xD31,&value,1)){out.detectDisguiseKnown=value<=1;out.detectDisguise=value!=0;}
+ if(sourceAdmission&&infantry){
   value=0;if(read(type+0xEC6,&value,1)){out.vehicleThiefKnown=value<=1;out.vehicleThief=value!=0;}
   value=0;if(read(type+0xEC3,&value,1)){out.engineerKnown=value<=1;out.engineer=value!=0;}
  }
- if(building){
+ if(targetAdmission&&building){
   value=0;if(read(type+0x1701,&value,1)){out.invisibleKnown=value<=1;out.invisibleInGame=value!=0;}
  }
- if(unit){
+ if(targetAdmission&&unit){
   value=0;if(read(type+0xC94,&value,1)){out.isTrainKnown=value<=1;out.isTrain=value!=0;}
  }
  return out;

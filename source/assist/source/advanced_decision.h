@@ -1,6 +1,6 @@
 // Included inside Planner: source-aware ranking over Runtime-published evidence.
  void stepAdvanced(const World&w,const Actor&a,Advanced&task,std::vector<Order>&out,int veteran,int elite,int pathTimeout,int scanHz,int priority){
-  if(a.combatFirst<0||a.combatCount<0||a.combatFirst>w.combatCount||a.combatCount>w.combatCount-a.combatFirst)return;
+  if(!completeCombatCoverage(w,a))return;
   if(task.continuation.awaiting()){
    task.urgent=false;if(task.continuation.mission==1)task.progress.combat(a.x,a.y,w.frame);return;
   }

@@ -180,7 +180,7 @@ struct Shared {
  // Requested mask is host-owned; Runtime latches it only at a new match.
  // This prevents pending state/receipts from being executed by two planners.
  volatile uint32_t computeRequested=compute::Fixed,computeApplied=compute::Fixed;
- uint32_t advancedScanHz=10,advancedPriority=0; // low bits: priority ID; bit 31: remove non-retaliating-target B penalty; bit 30: disable early ring termination; bits 29/28: ordinary-move master/effective expansion.
+ uint32_t advancedScanHz=10,advancedPriority=0; // low bits: priority ID; bit 31: remove non-retaliating-target B penalty; bit 30: disable early ring termination; bits 29/28: ordinary-move master/effective expansion; bit 27: include disguised units.
  volatile uint32_t runtimeTracking=0,runtimePlannerMicros=0;
  // Runtime produces raw immutable tasks; host publishes pure results and the
  // computed serial last. Neither field is a command/event receipt.

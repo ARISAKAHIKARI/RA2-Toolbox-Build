@@ -59,7 +59,7 @@ static int selectedTypeIndex(){return 0;}
 static WORD typeBinding(const char*){return 0;}
 static struct{void clear(){}}typeTap;
 static AdditionalSettings extra;
-static int advancedScanHz=10,advancedTargetPriority=0,shiftClickMode=0,shiftClickGap=0;static bool shiftClickEnabled=false,removeUnattackedTargetBPenalty=true,disableTargetEarlyStop=true,movingAcquisition=false,expandMovingAcquisitionUnits=false,localScenarioDisguise=false;
+static int advancedScanHz=10,advancedTargetPriority=0,shiftClickMode=0,shiftClickGap=0;static bool shiftClickEnabled=false,removeUnattackedTargetBPenalty=true,disableTargetEarlyStop=true,movingAcquisition=false,expandMovingAcquisitionUnits=false,targetDisguisedUnits=false;
 namespace airway{static unsigned resets=0;static void reset(){++resets;}}
 static struct{unsigned clears=0;void clear(){++clears;}}pointerMatches;
 static struct{void clear(){}}infantryEntryResult;
@@ -134,6 +134,15 @@ feature_save=io.split('static bool saveAdditionalSettings(){',1)[1].split(' writ
 manual_reveal='write(L"Experimental",L"ManualReveal",'+io.split('write(L"Experimental",L"ManualReveal",',1)[1].split(';',1)[0]+';'
 feature_save+=manual_reveal
 prefix+="\nstatic void loadFeatureTypes(){"+feature_load+"}\nstatic void saveFeatureTypes(){"+feature_save+"}\n"
+# Exercise the actual Host INI expressions, retaining the old profile key.
+main=(root/'assist/source/main.cpp').read_text()
+disguise_load='targetDisguisedUnits=value('+main.split('targetDisguisedUnits=value(',1)[1].split(';',1)[0]+';'
+disguise_save='write(L"NativeOrders",L"LocalScenarioDisguise",'+main.split('write(L"NativeOrders",L"LocalScenarioDisguise",',1)[1].split(';',1)[0]+';'
+prefix+="\nstatic void loadDisguise(){"+disguise_load+"}\nstatic void saveDisguise(){"+disguise_save+"}\n"
+controls=(root/'assist/source/tactical_controls.h').read_text()
+assert 'toggle(823,L"自动索敌包含伪装单位",targetDisguisedUnits)' in controls
+for profile_path in (root/'defaults/Assist.ini',root/'shared/source/initial_profiles.h'):
+    assert 'LocalScenarioDisguise=0' in profile_path.read_text()
 suffix=r''' 
 int main(){
  assert(minimapScale==10);
@@ -414,8 +423,13 @@ int main(){
  fields[819]=1;assert(autoSettingChanged(819,BN_CLICKED)&&removeUnattackedTargetBPenalty);
  fields[820]=0;assert(autoSettingChanged(820,BN_CLICKED)&&!disableTargetEarlyStop&&removeUnattackedTargetBPenalty);
  fields[820]=1;assert(autoSettingChanged(820,BN_CLICKED)&&disableTargetEarlyStop);
- fields[823]=1;assert(autoSettingChanged(823,BN_CLICKED)&&localScenarioDisguise);
- fields[823]=0;assert(autoSettingChanged(823,BN_CLICKED)&&!localScenarioDisguise);
+ profile.erase(L"LocalScenarioDisguise");loadDisguise();assert(!targetDisguisedUnits);
+ for(int option:{1,0}){
+  fields[823]=option;autoSavePending=false;
+  assert(autoSettingChanged(823,BN_CLICKED)&&targetDisguisedUnits==bool(option)&&autoSavePending);
+  saveDisguise();targetDisguisedUnits=!option;loadDisguise();
+  assert(targetDisguisedUnits==bool(option)&&profile[L"LocalScenarioDisguise"]==option);
+ }
  fields[822]=1;assert(autoSettingChanged(822,BN_CLICKED)&&!expandMovingAcquisitionUnits);
  fields[821]=1;assert(autoSettingChanged(821,BN_CLICKED)&&movingAcquisition);
  fields[822]=1;assert(autoSettingChanged(822,BN_CLICKED)&&expandMovingAcquisitionUnits);

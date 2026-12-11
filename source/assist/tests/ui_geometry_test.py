@@ -78,7 +78,7 @@ static bool techDirectProduce,techMode,csMode,hookAdvanced,hookSmartUnload=true,
  oreMode,showDetails,csHoldEnabled,buildAnywhereMode,ready;
 static unsigned socialKeys[9]{},autoRevealDone=0;static void publishSuiteDisplay(){}
 static unsigned idleAircraftKey=1616;static int advancedRangeCells=2;static unsigned hotkeys[12]{},csKey,advancedKey,unloadKey,ejectKey,magnetronKey,csHoldKey;
-static HWND game=1;static bool enabled=true;static std::wstring hoverHelp,statusText;static int advancedScanHz=10,advancedTargetPriority=0,shiftClickMode=0,shiftClickGap=0;static bool shiftClickEnabled=false,removeUnattackedTargetBPenalty=true,disableTargetEarlyStop=true,movingAcquisition=false,expandMovingAcquisitionUnits=false,localScenarioDisguise=false;
+static HWND game=1;static bool enabled=true;static std::wstring hoverHelp,statusText;static int advancedScanHz=10,advancedTargetPriority=0,shiftClickMode=0,shiftClickGap=0;static bool shiftClickEnabled=false,removeUnattackedTargetBPenalty=true,disableTargetEarlyStop=true,movingAcquisition=false,expandMovingAcquisitionUnits=false,targetDisguisedUnits=false;
 static struct {int techOpen=0,c4TestStatus=0,placementStatus=0,nativeAirStatus=0,renderRevealStatus=0,commandStatus=1,entryReentrant=0,entryContended=0,session=5,lastSubmitError=0,queueSent=0,commandRejected=0,queueFull=0,queueTimingFailure=0,status=1,nativeHookStatus=1,advancedUnits=0,unloadPending=0,ejectWatched=0,csHookStatus=1,oreQueued=0,oreDocking=0,oreManual=0,oreDelivered=0,oreUnverified=0,magnetShots=0,magnetUnverified=0,hookConflicts=0,megaQueueAccepted=0,megaQueueRejected=0,megaQueueStatus=0,objectQueueAccepted=0,objectQueueRejected=0,objectQueueStatus=0;} snap;
 static struct {int size=0;} commandQueue;
 static struct {bool readFresh(uint32_t,void*,size_t){return false;}} externalReader;
@@ -172,6 +172,7 @@ int main(){
   int found=0;for(auto&w:windows)found+=w.id==id;if(found!=1){std::cerr<<"Missing/duplicate ID "<<id<<" count "<<found<<"\n";return 1;}
  }
  assert(windows[at(819).hwnd].checked&&windows[at(820).hwnd].checked); // New profile default enables B-penalty removal.
+ assert(!windows[at(823).hwnd].checked&&windows[at(823).hwnd].text==L"自动索敌包含伪装单位");
  for(int id:{108,208,913,914,739,790,791,792,805,806,882,883,884,9234,9235,832,833,9609})assert(!GetDlgItem(ui,id));
  for(int id=9000;id<9000+compute::Count;++id)assert(!GetDlgItem(ui,id));
  for(size_t i=0;i<pageControls.size();++i){const auto&a=pageControls[i];if(a.page<0)continue;assert(a.page>=0&&a.page<suite::categories::Count&&a.rect.y>=uilayout::BodyTop);

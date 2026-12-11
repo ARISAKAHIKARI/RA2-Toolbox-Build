@@ -189,10 +189,14 @@ static void movingAcquisitionTick(const planner::World&w,uint32_t house,int fram
   if(it==movingAcquisitionStates.end())continue;
   auto&s=it->second;
   if(!s.due(frame,uint32_t(sh->advancedPriority)))continue;
+  if(a.combatFirst<0||a.combatCount<0||a.combatCount>1||a.combatFirst>w.combatCount||
+     a.combatCount>w.combatCount-a.combatFirst||
+     (a.combatCount&&(w.combat[a.combatFirst].flags&planner::ProbeUnknown))){
+   s.unavailable();continue; // no completed-scan delay for incomplete evidence
+  }
   s.scanned(frame,period);
   movingacquisition::Observation liveState{};
   if(!movingReadObservation(a.sourcePointer,a.type,a.kind,house,liveState)||!s.observed.same(liveState))continue;
-  if(a.combatFirst<0||a.combatCount<0||a.combatCount>1||a.combatFirst+a.combatCount>w.combatCount)continue;
   const uint32_t chosen=a.combatCount?w.combat[a.combatFirst].target:0;
   if(chosen==liveState.targetID){
    movingTrace(a.sourcePointer,chosen?movingacquisition::Held:movingacquisition::ScanEmpty,chosen?uint32_t(a.rearmDuration):uint32_t(a.range),chosen);

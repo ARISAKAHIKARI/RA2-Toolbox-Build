@@ -20,6 +20,10 @@ struct ScanResult {
 struct ScanSpec {
  int x=0,y=0,bound=0;bool flat=false,air=false,airOnly=false,disableEarlyStop=false;
  unsigned airCount=0,flatCount=0;
+ // A direct scan has no reason to read further candidates after its result
+ // becomes unusable. Sealed graph callers may still gather page demands in
+ // the remainder of the current ring/roster.
+ bool abortOnIncomplete=false;
 };
 // All callbacks read the same immutable generation. Missing earlier
 // candidates can change a tie or an early-stop decision: no command may use
@@ -35,12 +39,13 @@ ScanResult scanOrdered(const ScanSpec& spec,Air air,Flat flat,Cell cell,Consider
   ++result.evaluated;
   if(!consider(o.id))result.complete=false;
  };
- if(spec.air)for(unsigned i=0;i<spec.airCount;++i)offer(air(i));
+ const auto keepReading=[&](){return result.complete||!spec.abortOnIncomplete;};
+ if(spec.air)for(unsigned i=0;i<spec.airCount&&keepReading();++i)offer(air(i));
  if(!result.complete)return result;
  if(spec.airOnly)return result;
- if(spec.flat){for(unsigned i=0;i<spec.flatCount;++i)offer(flat(i));return result;}
+ if(spec.flat){for(unsigned i=0;i<spec.flatCount&&keepReading();++i)offer(flat(i));return result;}
  for(int r=0;r<spec.bound;++r){
-  visitRetailRing(spec.x,spec.y,r,[&](int x,int y){offer(cell(x,y));});
+  visitRetailRing(spec.x,spec.y,r,[&](int x,int y){if(keepReading())offer(cell(x,y));});
   result.rings=r+1;
   if(!result.complete)return result;
   if(retailEarlyStop(r,spec.bound,hasWinner(),spec.disableEarlyStop)){

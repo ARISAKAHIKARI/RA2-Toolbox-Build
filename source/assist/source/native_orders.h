@@ -5,7 +5,8 @@ constexpr int MaxOrders=8192, MaxPassengers=16384, WorkPerFrame=64, EventBudget=
 inline double value(int cost,float veterancy,int veteranPercent=200,int elitePercent=300){
  if(cost<0)cost=0;
  int weight=veterancy>=2?elitePercent:veterancy>=1?veteranPercent:100;
- if(weight<100)weight=100;if(weight>10000)weight=10000;
+ if(weight<100)weight=100;
+ if(weight>10000)weight=10000;
  return double(cost)*weight/100.0;
 }
 inline bool fireEligible(int error){return error==0||error==2||error==3||error==4||error==7||error==9||error==10||error==11;}

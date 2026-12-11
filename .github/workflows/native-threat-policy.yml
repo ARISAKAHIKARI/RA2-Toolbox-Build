@@ -5,6 +5,7 @@ on:
     branches:
       - work/d327ccc-native-threat-policy
       - work/a07c052-native-b-penalty-control
+      - work/110981e-disguise-target-audit
     paths:
       - 'source/assist/source/target_selection_policy.h'
       - 'source/assist/tests/target_selection_policy.cpp'
@@ -17,6 +18,9 @@ on:
       - 'source/assist/source/combat_scan_cadence.h'
       - 'source/assist/source/combat_ownership_types.h'
       - 'source/assist/tests/combat_scan_cadence.cpp'
+      - 'source/assist/tests/moving_acquisition_state.cpp'
+      - 'source/assist/source/moving_acquisition_state.h'
+      - 'source/assist/source/native_orders.h'
       - 'source/assist/source/native_orders_bridge.h'
       - 'source/assist/source/combat_probe_bridge.h'
       - 'source/assist/source/external_orders_bridge.h'
@@ -66,6 +70,8 @@ jobs:
           /tmp/retail_threat_scan
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/combat_scan_cadence.cpp -o /tmp/combat_scan_cadence
           /tmp/combat_scan_cadence
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/moving_acquisition_state.cpp -o /tmp/moving_acquisition_state
+          /tmp/moving_acquisition_state
           g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/retail_planner_selection.cpp -o /tmp/retail_planner_selection
           /tmp/retail_planner_selection
           python source/assist/tests/tactical_frame_sampling.py --out /tmp/tactical-threat

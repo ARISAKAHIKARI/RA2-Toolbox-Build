@@ -53,11 +53,34 @@ int main(){
  Gates scoreGates{};for(unsigned i=0;i<unsigned(Check::Count);++i)scoreGates.set(static_cast<Check>(i),Gate::Pass);
  // Native disguise admission remains independent from all score options.
  for(unsigned bits=0;bits<8;++bits){
-  const bool disguised=bits&1,detector=bits&2,localOverride=bits&4;
-  const bool pass=!disguised||detector||localOverride;
-  auto gates=scoreGates;gates.set(Check::Disguise,disguiseGate(disguised,detector,localOverride));
+  const bool disguised=bits&1,detector=bits&2,includeDisguised=bits&4;
+  const bool pass=!disguised||detector||includeDisguised;
+  auto gates=scoreGates;gates.set(Check::Disguise,disguiseGate(disguised,detector,includeDisguised));
   assert(eligibility(gates)==(pass?retail::Threat::Accepted:retail::Threat::Rejected));
  }
+ // Missing disguise facts are irrelevant only when one independent pass is known.
+ assert(disguiseGate(Gate::Unknown,Gate::Unknown,true)==Gate::Pass);
+ assert(disguiseGate(Gate::Unknown,Gate::Pass,false)==Gate::Pass);
+ assert(disguiseGate(Gate::Fail,Gate::Unknown,false)==Gate::Pass);
+ assert(disguiseGate(Gate::Pass,Gate::Unknown,false)==Gate::Unknown);
+ assert(disguiseGate(Gate::Unknown,Gate::Fail,false)==Gate::Unknown);
+ assert(disguiseGate(Gate::Pass,Gate::Fail,false)==Gate::Fail);
+ // A source/target role must not fetch the other role's scoring fields.
+ auto sourceScore=readTypeFacts(read,base,false,false,false,TypeFactPart::SourceScore);
+ assert(sourceScore.coefficientsKnown&&sourceScore.coefficients.distance==60&&!sourceScore.specialKnown&&!sourceScore.legalKnown);
+ auto targetScore=readTypeFacts(read,base,false,false,false,TypeFactPart::TargetScore);
+ assert(targetScore.specialKnown&&targetScore.specialThreat==10&&targetScore.strengthKnown&&!targetScore.coefficientsKnown&&!targetScore.legalKnown);
+ auto targetAdmission=readTypeFacts(read,base,false,true,false,TypeFactPart::TargetAdmission);
+ assert(targetAdmission.legalKnown&&targetAdmission.threatPosedKnown&&!targetAdmission.coefficientsKnown&&!targetAdmission.specialKnown);
+ // Direct Runtime aborts on unknown, while the sealed/reference path may
+ // collect the rest of an already-incomplete ring's missing-page demands.
+ ScanSpec incomplete;incomplete.x=incomplete.y=10;incomplete.bound=2;
+ unsigned cellReads=0;
+ auto missingCell=[&](int,int){++cellReads;return Offer{false,0};};
+ incomplete.abortOnIncomplete=true;
+ assert(!scan(incomplete,none,none,missingCell,eval).complete&&cellReads==1);
+ incomplete.abortOnIncomplete=false;cellReads=0;
+ assert(!scan(incomplete,none,none,missingCell,eval).complete&&cellReads==2);
  Coefficients scoreCoefficients{};scoreCoefficients.targetEffectiveness=-200;
  ScoreFacts scoreFacts{};scoreFacts.complete=true;scoreFacts.standardCombatModifiers=true;
  scoreFacts.targetWeapon=true;scoreFacts.targetVerses=1.0;scoreFacts.strength=1000;

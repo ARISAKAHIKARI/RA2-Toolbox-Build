@@ -1,4 +1,5 @@
 #include "../source/combat_scan_cadence.h"
+#include "../source/target_selection_policy.h"
 #include "../source/native_orders.h"
 #include <cassert>
 #include <cstring>
@@ -90,6 +91,12 @@ int main(){
  assert(magnetic.due(newAnchor,202,2040,100,20,1,-1,20,true));
  auto policyChanged=newer;policyChanged.probePolicy=2;
  assert(magnetic.due(policyChanged,202,2040,100,20,1,-1,20,true));
+ // The common disguise preference invalidates an otherwise current scan.
+ auto disguiseChanged=newer;disguiseChanged.priority|=TargetDisguisedUnitsFlag;
+ assert(magnetic.due(disguiseChanged,201,2020,100,20,1,-1,20,true));
+ ScanCadence empty;empty.record(newer,201,true,config);
+ assert(!empty.due(newer,201,Ownership::Idle));
+ assert(empty.due(disguiseChanged,201,Ownership::Idle));
  bool seen[3]{};for(unsigned i=1;i<100;++i)seen[scanJitter(i,1,1)]=true;
  assert(seen[0]&&seen[1]&&seen[2]);
 }
