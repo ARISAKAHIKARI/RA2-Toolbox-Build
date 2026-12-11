@@ -1,6 +1,5 @@
 #pragma once
-#include "target_selection_policy.h"
-#include "combat_retarget_policy.h"
+#include "combat_ownership_types.h"
 namespace assist::targetselection {
 struct TargetingDelays {int32_t normal=27,area=36;};
 struct NativeScanFacts {
@@ -35,18 +34,18 @@ struct CadenceConfig {
  TargetingDelays retail{};
  uint32_t attackFrames=27,advancedFrames=6; // local defaults, not retail Hunt
 };
-constexpr uint32_t delayFor(Source source,const CadenceConfig& config){
+constexpr uint32_t delayFor(uint8_t source,const CadenceConfig& config){
  switch(source){
- case Source::Guard:case Source::NativeAttackMove:
+ case 2:case 5:
   return config.retail.normal>=0?uint32_t(config.retail.normal):27u;
- case Source::AreaGuard:
+ case 3:
   return config.retail.area>=0?uint32_t(config.retail.area):36u;
- case Source::Attack:return config.attackFrames;
- case Source::AdvancedAttackMove:return config.advancedFrames;
+ case 4:return config.attackFrames;
+ case 6:return config.advancedFrames;
  default:return 0;
  }
 }
-struct ScanIdentity {uint32_t match=0,id=0,pointer=0,revision=0;Source source=Source::Guard;uint32_t priority=0;};
+struct ScanIdentity {uint32_t match=0,id=0,pointer=0,revision=0;uint8_t source=2;uint32_t priority=0;};
 constexpr bool sameScan(const ScanIdentity&a,const ScanIdentity&b){
  return a.match==b.match&&a.id==b.id&&a.pointer==b.pointer&&a.revision==b.revision&&a.source==b.source&&a.priority==b.priority;
 }
@@ -55,7 +54,7 @@ struct ScanCadence {
  bool initialized=false,attempted=false,completed=false,retry=false;
  constexpr void reset(const ScanIdentity& id){*this={};key=id;initialized=true;}
  constexpr bool due(const ScanIdentity& id,uint32_t frame,Ownership owner,bool invalidated=false)const{
-  if(!id.match||!id.id||!id.pointer||!policy(id.source).threatRequired||
+  if(!id.match||!id.id||!id.pointer||id.source<2||id.source>6||
      (owner!=Ownership::Idle&&owner!=Ownership::NativeAutomatic&&owner!=Ownership::ToolAutomatic))return false;
   if(!initialized||!sameScan(key,id))return true;
   if(attempted&&lastAttempt==frame)return false;
