@@ -19,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/ra2-checks
-          for fixture in moving_acquisition_state movement_attack_continuation retail_planner_selection combat_scan_cadence target_selection_policy retail_threat_scan layered_cameo_cache cameo_catalog unit_info_panel_mix_cameos unit_monitor_mix_archive world_frame_display_split; do
+          for fixture in moving_acquisition_state movement_attack_continuation retail_planner_selection magnetron combat_scan_cadence target_selection_policy retail_threat_scan layered_cameo_cache cameo_catalog unit_info_panel_mix_cameos unit_monitor_mix_archive world_frame_display_split; do
             g++ -std=c++17 -O2 -UNDEBUG -pthread -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/ra2-checks/$fixture"
             "/tmp/ra2-checks/$fixture"
           done
