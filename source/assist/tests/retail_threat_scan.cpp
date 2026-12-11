@@ -51,6 +51,13 @@ int main(){
  f.occupants=0;f.bunkerKnown=true;f.bunkerPresent=true;assert(!liveThreatPosed(f).known);
  f.bunkerType=&type;assert(liveThreatPosed(f).value==15);
  Gates scoreGates{};for(unsigned i=0;i<unsigned(Check::Count);++i)scoreGates.set(static_cast<Check>(i),Gate::Pass);
+ // Native disguise admission remains independent from all score options.
+ for(unsigned bits=0;bits<8;++bits){
+  const bool disguised=bits&1,detector=bits&2,exposed=bits&4;
+  const bool pass=!disguised||detector||exposed;
+  auto gates=scoreGates;gates.set(Check::Disguise,disguiseGate(disguised,detector,exposed));
+  assert(eligibility(gates)==(pass?retail::Threat::Accepted:retail::Threat::Rejected));
+ }
  Coefficients scoreCoefficients{};scoreCoefficients.targetEffectiveness=-200;
  ScoreFacts scoreFacts{};scoreFacts.complete=true;scoreFacts.standardCombatModifiers=true;
  scoreFacts.targetWeapon=true;scoreFacts.targetVerses=1.0;scoreFacts.strength=1000;
