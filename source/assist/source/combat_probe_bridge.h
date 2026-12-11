@@ -153,7 +153,7 @@ static RetailScanRange retailScanRange(uint32_t p,const planner::Actor&a,int sou
 }
 static targetselection::retail::Gate retailScanRangeGate(uint32_t p,uint32_t q,
  const planner::Actor&victim,const planner::CombatProbe&probe,int source,
- const RetailScanRange&range){
+ const RetailScanRange&range,const RetailPoint&scanPoint){
  using targetselection::retail::Gate;
  if(!range.known)return Gate::Unknown;
  if(source==RetailProbeAdvancedMove||source==RetailProbeNativeMove)
@@ -171,8 +171,13 @@ static targetselection::retail::Gate retailScanRangeGate(uint32_t p,uint32_t q,
  }
  if(range.hardLeptons<0)return Gate::Fail;
  int32_t sx=0,sy=0,sz=0,tx=0,ty=0,tz=0;
- if(!read(p+0x9C,&sx,4)||!read(p+0xA0,&sy,4)||!read(p+0xA4,&sz,4)||
-    !read(q+0x9C,&tx,4)||!read(q+0xA0,&ty,4)||!read(q+0xA4,&tz,4))return Gate::Unknown;
+ // AreaGuard scans and scores relative to ArchiveTarget, not the moving
+ // unit. Use that same point in the hard radius gate, including live admission.
+ if(source==RetailProbeAreaGuard){
+  if(!scanPoint.known)return Gate::Unknown;
+  sx=scanPoint.x;sy=scanPoint.y;sz=scanPoint.z;
+ }else if(!read(p+0x9C,&sx,4)||!read(p+0xA0,&sy,4)||!read(p+0xA4,&sz,4))return Gate::Unknown;
+ if(!read(q+0x9C,&tx,4)||!read(q+0xA0,&ty,4)||!read(q+0xA4,&tz,4))return Gate::Unknown;
  bool high=false;
  if(victim.flags&planner::Airborne){
   int32_t height=0;bool marked=false;uint32_t cell=0;
@@ -241,7 +246,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  gates.set(Check::MovementZone,movementZoneGate); // AreaGuard zone uses MapClass::GetZoneID.
  gates.set(Check::Enemy,booleanGate(true,(victim.flags&planner::Enemy)!=0));
  gates.set(Check::HarvesterTruce,Gate::Pass);
- gates.set(Check::ScanRange,retailScanRangeGate(p,q,victim,probe,sourceMode,scanRange));
+ gates.set(Check::ScanRange,retailScanRangeGate(p,q,victim,probe,sourceMode,scanRange,scanPoint));
  const int gameMode=get<int>(0xA8B238);
  if(gameMode==0&&tk!=0){
   uint8_t owned=0,discovered=0;
