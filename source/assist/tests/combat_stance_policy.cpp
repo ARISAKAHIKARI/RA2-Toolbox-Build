@@ -1,6 +1,7 @@
 #include "../source/planner_types.h"
 #include "../source/native_magnetron_policy.h"
 #include <cassert>
+#include <initializer_list>
 int main(){
  using namespace unitmodes;
  assert(automaticAcquisitionStance(AttackStance));
