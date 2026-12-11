@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "../../shared/source/unit_mode_wire.h"
 namespace assist { namespace planner {
 constexpr int MaxActors=16384,MaxIntents=8192,MaxRefineries=512,MaxOrders=32,MaxWaitingCells=128,MaxCombatProbes=32768;
 enum ActorFlags { Own=1,Enemy=2,Selected=4,Disabled=8,Harvester=16,Unloading=32,Transported=64,Cloaked=128,Limbo=256,OffMap=512,Airborne=1024,Manipulated=2048,Organic=4096,Protected=8192,PsionicImmune=16384,PsychicImmune=32768,FixedWeapon=65536,StagedWeapon=131072,Controlled=262144,TemporalTarget=524288,TemporalImmune=1048576,ParasiteImmune=2097152,Infested=4194304,OutOfAmmo=8388608,BurstFiring=16777216,SustainedFire=33554432,OrePaused=67108864, PointDefense=134217728, Saboteur=268435456, DropHazard=536870912, HarvesterDefending=0x40000000u, ParasiteThreat=0x80000000u };
@@ -18,7 +19,9 @@ struct Actor {
 enum IntentMode { OrdinaryMove=0,MagnetronMove=1 };
 // Existing global word is a flags field; wire size and field offsets stay
 // unchanged. Suspended intents are persistent but cannot generate orders.
-enum IntentFlags:uint32_t {IntentGlobal=1u,IntentSuspended=2u};
+enum IntentFlags:uint32_t {IntentGlobal=1u,IntentSuspended=2u,IntentStanceShift=2u,IntentStanceMask=7u<<IntentStanceShift};
+inline uint32_t intentStanceFlags(int stance){return unitmodes::validStance(stance)?(uint32_t(stance+1)<<IntentStanceShift):0u;}
+inline int intentStance(uint32_t flags){const uint32_t value=(flags&IntentStanceMask)>>IntentStanceShift;return value>=1&&value<=4?int(value-1):int(unitmodes::Mixed);}
 struct Intent {uint32_t id,cell,token,mode;uint32_t global=0;};
 struct WaitingCell {uint32_t cell,occupation;int land;};
 struct Refinery {uint32_t id;int cellX,cellY,dockStyleA,dockStyleB,count;WaitingCell waiting[MaxWaitingCells];};
