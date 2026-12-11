@@ -8,6 +8,10 @@ on:
       - 'source/assist/tests/target_selection_policy.cpp'
       - 'source/assist/source/retail_threat_model.h'
       - 'source/assist/tests/retail_threat_model.cpp'
+      - 'source/assist/source/retail_threat_facts.h'
+      - 'source/assist/source/retail_threat_scan.h'
+      - 'source/assist/source/combat_retarget_policy.h'
+      - 'source/assist/tests/retail_threat_scan.cpp'
       - '.github/workflows/native-threat-policy.yml'
   workflow_dispatch:
 permissions:
@@ -23,3 +27,5 @@ jobs:
           /tmp/target_selection_policy
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/retail_threat_model.cpp -o /tmp/retail_threat_model
           /tmp/retail_threat_model
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/retail_threat_scan.cpp -o /tmp/retail_threat_scan
+          /tmp/retail_threat_scan
