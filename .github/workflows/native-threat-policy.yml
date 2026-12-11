@@ -26,6 +26,7 @@ on:
       - 'source/assist/tests/combat_probe_sampling.py'
       - 'source/assist/tests/tactical_frame_sampling.cpp'
       - 'source/assist/tests/tactical_frame_sampling.py'
+      - 'source/assist/tests/tactical_frame_sampling.cpp'
       - 'source/assist/tests/retail_threat_scan.cpp'
       - '.github/workflows/native-threat-policy.yml'
   workflow_dispatch:
