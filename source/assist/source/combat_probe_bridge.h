@@ -74,7 +74,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  bool cloakDetected,targetselection::retail::Evaluation& evaluation,
  CombatProbeBatch*batch=nullptr,int targetIndex=-1){
  using namespace targetselection::retail;
- evaluation={};
+ evaluation=Evaluation{};
  const int sk=kind(p),tk=kind(q);const uint32_t sourceType=typeOf(p,sk),targetType=typeOf(q,tk);
  if(sk<0||tk<0||!sourceType||!targetType||probe.slot<0)return false;
  const auto reader=[](uint32_t at,void*out,size_t size){return read(at,out,size);};
@@ -140,7 +140,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  }else gates.set(Check::HumanBuilding,Gate::Pass);
  gates.set(Check::BridgeLayer,Gate::Pass);
  const auto eligible=eligibility(gates);
- if(eligible!=Threat::Accepted){evaluation={eligible,0};return true;}
+ if(eligible!=::assist::targetselection::Threat::Accepted){evaluation=Evaluation{eligible,0};return true;}
  if(tf.strength<=0)return false;
  ScoreFacts facts{};facts.complete=true;facts.standardCombatModifiers=true;
  facts.sourceWeapon=true;facts.sourceVerses=probe.effectiveness;
@@ -177,7 +177,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  if(sf.vhpScan<0||sf.vhpScan>2)return false;
  facts.estimatedHealth=get<int>(q+0x70);facts.strength=tf.strength;
  evaluation=evaluate(gates,sf.coefficients,facts);
- return evaluation.threat!=Threat::Unknown;
+ return evaluation.threat!=::assist::targetselection::Threat::Unknown;
 }
 static bool rawASWUnit(uint32_t p){
  if(kind(p)!=2)return false;const uint32_t t=typeOf(p,2);char id[24]{};
@@ -229,8 +229,8 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
   if(!retailThreatEvaluation(p,q,actor,victim,source,result,detected,evaluation,batch,targetIndex)){
    result.flags=4;return result;
   }
-  if(evaluation.threat==targetselection::retail::Threat::Rejected)return {};
-  if(evaluation.threat!=targetselection::retail::Threat::Accepted){result.flags=4;return result;}
+  if(evaluation.threat==::assist::targetselection::Threat::Rejected)return {};
+  if(evaluation.threat!=::assist::targetselection::Threat::Accepted){result.flags=4;return result;}
   result.retailScore=evaluation.score;result.flags|=planner::RetailCandidate;
  }
  return result;
@@ -238,12 +238,12 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
 static bool retailNativeArea(uint32_t p,uint32_t q,const planner::Actor&a,
  targetselection::Source source,bool&known){
  known=false;
- if(source==targetselection::Source::Attack){known=true;return true;}
- if(source!=targetselection::Source::Guard&&source!=targetselection::Source::AreaGuard){known=true;return false;}
+ if(source==::assist::targetselection::Source::Attack){known=true;return true;}
+ if(source!=::assist::targetselection::Source::Guard&&source!=::assist::targetselection::Source::AreaGuard){known=true;return false;}
  const uint32_t type=typeOf(p,kind(p));int32_t guard=0;
  if(!type||!read(type+0x5B8,&guard,4))return false;
  int64_t range=guard>0?guard:int64_t(a.range)+256;
- if(source==targetselection::Source::AreaGuard)range=std::min<int64_t>(range*2,4096);
+ if(source==::assist::targetselection::Source::AreaGuard)range=std::min<int64_t>(range*2,4096);
  if(range<0||range>65536)return false;
  const int64_t dx=int64_t(get<int>(p+0x9C))-get<int>(q+0x9C);
  const int64_t dy=int64_t(get<int>(p+0xA0))-get<int>(q+0xA0);
@@ -299,7 +299,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   if(rawOnly&&planner::spawnLauncher(a)&&unitStanceMode(p)==unitmodes::AttackStance)continue;
   auto& task=nativeOrders[order];
   const bool idleThrottle=localRuntime&&idleOrdinaryAcquisition(a,task);
-  const auto source=targetselection::sourceForIntent(task.global,
+  const auto source=::assist::targetselection::sourceForIntent(task.global,
    task.stance==unitmodes::GuardStance,task.stance==unitmodes::AreaGuardStance);
   const targetselection::ScanIdentity key{w.match,a.id,p,task.token,source,0};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
@@ -315,13 +315,13 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    const bool sensed=(t.flags&planner::Cloaked)&&detectedByHouseSensor(q,lastHouse);
    if((t.flags&planner::Cloaked)&&!sensed&&!asw)continue;
    ++queries;
-   const int padding=source==targetselection::Source::AdvancedAttackMove?
+   const int padding=source==::assist::targetselection::Source::AdvancedAttackMove?
     int(std::min(uint32_t(sh->advancedRangeCells),30u))*256:0;
    auto probe=probeCombatPair(p,q,a,t,padding,&batch,n,rawOnly,true);
    if(probe.flags&4){faulted=true;break;}
    if(!(probe.flags&planner::RetailCandidate))continue;
-   if(source==targetselection::Source::Attack)probe.flags|=planner::InAcquisitionRange;
-   if(source==targetselection::Source::AreaGuard){
+   if(source==::assist::targetselection::Source::Attack)probe.flags|=planner::InAcquisitionRange;
+   if(source==::assist::targetselection::Source::AreaGuard){
     bool areaKnown=false;const bool area=retailNativeArea(p,q,a,source,areaKnown);
     if(!areaKnown){faulted=true;break;}
     if(area&&t.id==a.target)probe.flags|=planner::InNativeArea;
