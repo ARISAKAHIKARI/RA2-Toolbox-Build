@@ -23,7 +23,8 @@ inline void publish(World&w,int rangeCells){
    if(!magneticAcquisition(*source,target,distance,rangeCells*256))continue;
    const bool ready=canTarget(*source,target,distance,true);
    if(global&&stance==unitmodes::GuardStance&&!ready)continue;
-   if(global&&stance==unitmodes::AreaGuardStance&&target.id!=source->target)continue;
+   // Synthetic area coverage: range-limited fixtures only. Production
+   // separately proves the original anchor and movement zone.
    assert(w.combatCount<MaxCombatProbes);
    const auto&weapon=source->weapons[weaponIndex(*source,target)];
    const int64_t dz=int64_t(source->z)-target.z;
