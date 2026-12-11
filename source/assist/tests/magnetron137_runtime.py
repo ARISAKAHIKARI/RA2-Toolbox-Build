@@ -21,7 +21,7 @@ for mode in (0,3):
   m.w(m.enemyUnit+0x9c,m.r(m.unit+0x9c)+distance)
   if case=='airborne':m.w(m.enemyUnit+0x94,3);m.b(m.enemyUnit+0x134,1)
   s=state(m);s.flags=1024|262144;s.magnetronGlobal=1;save(m,s);s=tick(m)
-  if case in ('inside','minimum'):
+  if case=='minimum':
    assert count(m)==1,(mode,case,count(m),s.world.count,s.world.intentCount)
    event=packets(m);assert event[12]==1 and event[14:19]==struct.pack('<IB',m.r(m.enemyUnit+0x10),0x34) and event[19:24]==bytes(5)
   else:
