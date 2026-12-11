@@ -49,6 +49,7 @@ def main():
         parts+=['#include "raw_combat.h"']
         raw=(src/'harvester_defense_raw.h').read_text()
         parts += [function(raw,s) for s in ('static bool minerDefenseMiner(', 'static bool minerDefenseDock(')]
+        parts.append(function(current, 'static bool readMapCellChecked(int x,int y,uint32_t&cell){') if 'static bool readMapCellChecked(int x,int y,uint32_t&cell){' in current else 'static bool readMapCellChecked(int x,int y,uint32_t&cell){cell=readMapCell(x,y);return true;}')
         parts+=['static bool dodgeOwns(uint32_t){return false;}\n#include "combat_query_bridge.h"\n#include "combat_probe_bridge.h"\n#include "planner_world_copy.h"']
         if name=='current':
             parts+=['#include "anti_theft_sample_bridge.h"']

@@ -25,7 +25,7 @@ template<class Read,class Resolve> class Sampler {
  using ArtRead=bool(*)(uint32_t,void*,size_t);
  TypeIndex typeIndex_;
  external::catalogue::Dependencies cataloguePages_;
- Read read; Resolve resolve;AssetLoad files=nullptr;CameoResolve resolveCameo=nullptr;ArtRead art=nullptr; IconCache* cache=nullptr; Snapshot state{};external::layout::Result probe_{}; roundstate::Stamp previous{}; bool haveRound=false; int iconCursor=0; uint32_t ticks=0,matchSerial=0,catalogueAt=0,paletteAt=0;bool paletteAttempted=false;uint64_t catalogueHash=0;bool catalogueReady=false; bool prevBuildings=true; uint32_t sidebarAt=0;bool sidebarKnown=false; uint8_t iconBuffer[32+256*1024]{}; int ownedBuffer[4096]{};
+ Read read; Resolve resolve;AssetLoad files=nullptr;CameoResolve resolveCameo=nullptr;ArtRead art=nullptr,sidebar=nullptr;AssetLoad diskFiles=nullptr;CameoResolve diskResolve=nullptr; IconCache* cache=nullptr; Snapshot state{};external::layout::Result probe_{}; roundstate::Stamp previous{}; bool haveRound=false; int iconCursor=0; uint32_t ticks=0,matchSerial=0,catalogueAt=0,paletteAt=0;bool paletteAttempted=false;uint64_t catalogueHash=0;bool catalogueReady=false; bool prevBuildings=true; uint32_t sidebarAt=0;bool sidebarKnown=false; uint8_t iconBuffer[32+256*1024]{}; int ownedBuffer[4096]{};
  const Snapshot& invalidate(uint32_t tick,bool forgetRound=false){
   memset(&state,0,sizeof state);typeIndex_.clear();state.tick=tick;state.match=matchSerial;if(forgetRound)haveRound=false;catalogueReady=false;catalogueHash=0;iconCursor=0;sidebarKnown=false;sidebarAt=0;paletteAttempted=false;return state;
  }
@@ -42,7 +42,12 @@ template<class Read,class Resolve> class Sampler {
   if(readCameoFile(t,files))return true;
   if(resolveCameo){Type alternate=t;alternate.cameo[0]=0;resolveCameo(alternate,state.match);
    if(alternate.cameo[0]&&strcmp(alternate.cameo,t.cameo)&&readCameoFile(alternate,files)){t=alternate;return true;}}
-  return readCameo(artReader(),resolve,t,iconBuffer,sizeof iconBuffer,nullptr);
+  if(readCameo(artReader(),resolve,t,iconBuffer,sizeof iconBuffer,files))return true;
+  // Live name may be unusable while the installation still has a valid
+  // Rule/Image/Art mapping. It is not necessary to erase the retained icon.
+  if(diskResolve&&diskFiles){Type baseline=t;baseline.cameo[0]=0;diskResolve(baseline,state.match);
+   if(readCameoFile(baseline,diskFiles)){t=baseline;return true;}}
+  return false;
  }
  void palette(uint32_t tick){
   // Palette is a resource, not a per-frame world fact. Verify periodically,
@@ -54,11 +59,17 @@ template<class Read,class Resolve> class Sampler {
   readCameoPalette(artReader(),state,files);
  }
  bool types(bool buildings) {
-  // Artwork survives a match. Rebuilding Type pointers must not start a new
+  // Installation artwork survives a match. Rebuilding Type pointers must not start a new
   // disk scan or abandon the previous match's pending icon writes.
   uint32_t arrays[]={0xA8E348,0xA83CE0,0xA8B218,0xA83C68};
   auto unavailable=[&](uint32_t at){probe_={external::layout::Stage::UnreadableTypeCatalogue,at,0};return false;};
   auto required=[&](uint32_t at,void*out,size_t n){return bytes(at,out,n)||unavailable(at);};
+  // Only a successful catalogue replacement changes the set of rows.
+  // Preserve already painted same-type pixels while name/art changes are
+  // resolved by the bounded icon worker. No pixels cross a new round.
+  const std::vector<Type> prior(state.types,state.types+state.typeCount);
+  std::map<uint32_t,size_t> priorIndex;
+  for(size_t i=0;i<prior.size();++i)priorIndex.emplace(prior[i].ptr,i);
   state.typeCount=0;state.truncated=0;iconCursor=0;
   for(int c=0;c<(buildings?4:3);c++){
    uint32_t items=0;int capacity=0,count=0;const uint32_t at=arrays[c];
@@ -68,8 +79,13 @@ template<class Read,class Resolve> class Sampler {
    for(size_t ix=0;ix<v.size();ix++){
     uint32_t p=v[ix];if(p<0x10000)return unavailable(items+uint32_t(ix)*4);
     char cameo[25]={};Type pending{};int level=0;uint32_t owners=0;uint8_t insignificant=0,spawned=0;
-    if(!required(p+1750,cameo,24)||!required(p+36,pending.id,23)||!required(p+1588,&level,4)||
+    if(!required(p+36,pending.id,23)||!required(p+1588,&level,4)||
        !required(p+1740,&owners,4)||!required(p+562,&insignificant,1)||!required(p+3412,&spawned,1))return false;
+    if(!pending.id[0])return unavailable(p+36);
+    // Cameo bytes are art metadata, not ownership/counter admission.
+    // In the integrated path artReader uses only published resource bytes;
+    // a transient miss leaves the name unknown and lets local Rules/Art work.
+    if(!artReader()(p+1750,cameo,24))std::memset(cameo,0,sizeof cameo);
     pending.ptr=p;pending.category=c;pending.index=int(ix);pending.id[23]=0;memcpy(pending.cameo,cameo,sizeof cameo);if(resolveCameo){
      resolveCameo(pending,state.match);
      // Keep a nonempty original name if resolution is temporarily unavailable.
@@ -77,8 +93,23 @@ template<class Read,class Resolve> class Sampler {
      if(!pending.cameo[0]&&cameo[0])memcpy(pending.cameo,cameo,sizeof cameo);
     }
     bool has=pending.cameo[0]&&!sameAscii(pending.cameo,"none")&&!sameAscii(pending.cameo,"<none>");
-    if(!buildable(level,owners,insignificant!=0,spawned!=0,has))continue;
+    // A missing/unmaterialized name is not proof that this type should be
+    // removed from statistics. Explicit None stays excluded unless Art/Rules
+    // resolved a real name. Counts never depend on successful SHP decoding.
+    const bool unknownName=!pending.cameo[0];
+    if(!buildable(level,owners,insignificant!=0,spawned!=0,has||unknownName))continue;
     if(state.typeCount==MaxTypes){state.truncated++;continue;}
+    if(auto old=priorIndex.find(p);old!=priorIndex.end()){
+     const auto&oldType=prior[old->second];
+     if(oldType.category==c&&sameAscii(oldType.id,pending.id)&&oldType.iconReady){
+      const bool nameChanged=!sameAscii(oldType.cameo,pending.cameo);
+      std::memcpy(pending.icon,oldType.icon,sizeof pending.icon);pending.iconReady=oldType.iconReady;
+      // Do not persist old pixels under a newly observed filename. The
+      // next real decode will clear iconCached, then store the new mapping.
+      pending.iconCached=nameChanged?1:oldType.iconCached;
+      pending.iconRetry=nameChanged?0:oldType.iconRetry;
+     }
+    }
     state.types[state.typeCount++]=pending;
    }
   }
@@ -88,7 +119,8 @@ template<class Read,class Resolve> class Sampler {
  // Cameo sequence. Its live reads are deliberately outside the sealed world
  // read path, so an unavailable sidebar never invalidates unit statistics.
  void orderSidebar(uint32_t tick,bool reload){
-  if(!art||(!reload&&sidebarKnown&&uint32_t(tick-sidebarAt)<500))return;
+  const auto orderRead=sidebar?sidebar:art;
+  if(!orderRead||(!reload&&sidebarKnown&&uint32_t(tick-sidebarAt)<500))return;
   if(!reload&&sidebarAt&&uint32_t(tick-sidebarAt)<500)return;
   sidebarAt=tick;
   std::array<std::array<int,4096>,4> ranks;
@@ -96,8 +128,8 @@ template<class Read,class Resolve> class Sampler {
   for(int tab=0;tab<4;++tab){
    const uint32_t strip=0x87F7E8+0x1544+uint32_t(tab)*3988;
    int count=-1,entries[75*13]{};
-   if(!art(strip+84,&count,4)||count<0||count>75||
-      (count&&!art(strip+88,entries,size_t(count)*52)))return;
+   if(!orderRead(strip+84,&count,4)||count<0||count>75||
+      (count&&!orderRead(strip+88,entries,size_t(count)*52)))return;
    for(int i=0;i<count;++i){
     const int index=entries[i*13],kind=entries[i*13+1];
     const int cat=kind==16?0:kind==40?1:kind==3?2:kind==7?3:-1;
@@ -136,8 +168,9 @@ template<class Read,class Resolve> class Sampler {
   }
  }
 public:
- Sampler(Read r,Resolve s,IconCache* c=nullptr,AssetLoad f=nullptr,CameoResolve cr=nullptr,ArtRead ar=nullptr):
-  read(r),resolve(s),files(f),resolveCameo(cr),art(ar),cache(c){}
+ Sampler(Read r,Resolve s,IconCache* c=nullptr,AssetLoad f=nullptr,CameoResolve cr=nullptr,ArtRead ar=nullptr,
+   ArtRead sr=nullptr,AssetLoad df=nullptr,CameoResolve dr=nullptr):
+  read(r),resolve(s),files(f),resolveCameo(cr),art(ar),sidebar(sr),diskFiles(df),diskResolve(dr),cache(c){}
  external::layout::Result probe()const{return probe_;}
  void reset(){probe_={};cataloguePages_.clear();invalidate(0,true);}
  const Snapshot& sample(uint32_t tick,bool buildings){
@@ -152,7 +185,10 @@ public:
   bool reload=newRound||prevBuildings!=buildings||!state.typeCount;
   if(reload||!catalogueReady||uint32_t(tick-catalogueAt)>=500){
    external::catalogue::Stamp stamp;catalogueAt=tick;
-   if(cataloguePages_.capture(read,stamp)){reload=reload||!catalogueReady||catalogueHash!=stamp.hash;catalogueHash=stamp.hash;catalogueReady=true;}
+   if(cataloguePages_.captureStatistics(read,stamp,[&](uint32_t at,void*out,size_t n){
+    if(!artReader()(at,out,n))std::memset(out,0,n);
+    return true; // entry identity/count metadata remains strictly checked
+   })){reload=reload||!catalogueReady||catalogueHash!=stamp.hash;catalogueHash=stamp.hash;catalogueReady=true;}
    else catalogueReady=false;
   }
   // A successful metadata stamp does not certify the later table reads.
@@ -212,7 +248,10 @@ public:
    if(used!=(pass==0))continue;
    if(cache&&!state.paletteReady)cache->restorePalette(t,state);
    if(cache&&t.iconReady==1&&!t.iconCached)t.iconCached=cache->remember(t,state);
-   if(t.iconReady==1)continue;
+   // Retain the decoded icon immediately, but periodically re-resolve
+   // names/bytes for visible types. A local baseline can then upgrade to
+   // live overrides without a catalogue rebuild or a paint-time read.
+   if(t.iconReady==1&&(!used||int32_t(tick-t.iconRetry)<0))continue;
    if(cache&&(!t.iconReady||(t.iconReady==2&&!state.paletteReady)))cache->restore(t,state);
    bool missing=!t.iconReady;
    if(used&&missing)state.missingIcons++;
@@ -236,10 +275,12 @@ public:
       }else candidate=t;
      }
     }
-    if(candidate.iconReady==1||loadIcon(candidate)){
-     t=candidate;--budget;if(used&&missing)state.missingIcons--;
+    // A current read/decoder result, not a carried iconReady bit, certifies
+    // a refresh. Preserve t on failure and retry on the bounded cadence.
+    if(loadIcon(candidate)){
+     candidate.iconRetry=tick+5000;t=candidate;--budget;if(used&&missing)state.missingIcons--;
      if(cache)t.iconCached=cache->remember(t,state);
-    }
+    }else if(t.iconReady==1)t.iconRetry=tick+1000;
    }
   }
   if(state.typeCount)iconCursor=(iconCursor+4)%state.typeCount;

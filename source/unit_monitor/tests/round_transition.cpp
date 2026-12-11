@@ -40,14 +40,15 @@ static bool fixtureArt(uint32_t p,void*out,size_t n){
  if(sidebarUnavailable&&p>=first&&p<first+4*3988)return false;
  return artFixture&&artFixture->read(p,out,n);
 }
+static bool iconUpdated=false;
 static void fixtureResolveCameo(um::Type&t,uint32_t){
- assert(std::string(t.cameo)=="E1ICON");
- strcpy(t.cameo,iconAvailable?"RIGHT.SHP":"WRONG.SHP");
+ assert(std::string(t.id)=="E1"&&(t.cameo[0]==0||std::string(t.cameo)=="E1ICON"));
+ strcpy(t.cameo,iconAvailable?(iconUpdated?"UPDATED.SHP":"RIGHT.SHP"):"WRONG.SHP");
 }
 static bool fixtureAssets(const char*name,std::vector<uint8_t>&out){
  if(!strcmp(name,"cameo.pal")){out.assign(768,0);out[21]=63;return true;}
- if(!iconAvailable||strcmp(name,"RIGHT.SHP"))return false;
- out.assign(33,0);out[2]=out[4]=out[12]=out[14]=1;out[28]=32;out[32]=7;return true;
+ if(!iconAvailable||strcmp(name,iconUpdated?"UPDATED.SHP":"RIGHT.SHP"))return false;
+ out.assign(33,0);out[2]=out[4]=out[12]=out[14]=1;out[28]=32;out[32]=iconUpdated?9:7;return true;
 }
 int main(){
  int cases=0;
@@ -78,7 +79,12 @@ int main(){
   iconAvailable=true;f.m.bookends=0;const auto&next=f.sampler->sample(700,true);
   assert(next.status==1&&next.types[0].iconReady==1&&next.types[0].icon[0]==7&&next.missingIcons==0);
   assert(std::string(next.types[0].cameo)=="RIGHT.SHP"&&next.players[0].cells[0].owned==5);
-  artFixture=nullptr;iconAvailable=false;++cases;
+  iconUpdated=true;f.m.bookends=0;const auto&upgraded=f.sampler->sample(6000,true);
+  assert(upgraded.status==1&&upgraded.types[0].iconReady==1&&upgraded.types[0].icon[0]==9&&
+   std::string(upgraded.types[0].cameo)=="UPDATED.SHP"&&upgraded.players[0].cells[0].owned==5);
+  iconAvailable=false;f.m.bookends=0;const auto&retained=f.sampler->sample(12000,true);
+  assert(retained.types[0].iconReady==1&&retained.types[0].icon[0]==9&&retained.players[0].cells[0].owned==5);
+  artFixture=nullptr;iconUpdated=iconAvailable=false;++cases;
  }
  {Fixture f(nullptr,resolveCameo);f.m.data[Infantry+1750]=0;auto&first=f.sample();assert(first.typeCount==1&&resolvedMatches.back()==first.match);auto old=first.match;
   f.m.put(0xA8ED84,1);auto&next=f.sample();assert(next.typeCount==1&&next.match!=old&&resolvedMatches.back()==next.match);assert(std::string(next.types[0].cameo)=="LIVE"+std::to_string(next.match)+".SHP");++cases;

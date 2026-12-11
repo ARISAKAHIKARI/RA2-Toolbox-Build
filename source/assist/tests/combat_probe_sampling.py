@@ -86,6 +86,8 @@ static bool live(uint32_t p){return worldObjects.contains(p);}
 static bool own(uint32_t p,uint32_t h){return h==lastHouse&&live(p)&&sourcePointers.count(p);}
 static bool nativeEnemy(uint32_t p,uint32_t h){return h==lastHouse&&live(p)&&!sourcePointers.count(p);}
 static uint32_t readMapCell(int x,int y){auto i=mapCells.find(y*512+x);if(i==mapCells.end())return 0;++mapHits;return i->second;}
+static bool badCellRead=false;
+static bool readMapCellChecked(int x,int y,uint32_t&cell){cell=readMapCell(x,y);return !badCellRead;}
 static int zoneAnswer=1,zoneCalls=0;static bool zoneDifferent=false;static bool nativeDependencyReady(uint32_t address){return address==0x56D230;}
 template<class T,class... Args>static T call(uint32_t address,Args...){if(address==0x56D230)return T(zoneAnswer+(zoneDifferent&&(zoneCalls++&1)?1:0));assert(false);return {};}
 @RAW@
@@ -226,7 +228,8 @@ int main(){
  put<uint32_t>(cell+0xE8,targets[0]);offered=retailCellOffer(cx,cy,lastHouse);
  check(offered.known&&offered.id==get<uint32_t>(targets[0]+0x10),"nonempty upper list did not retain native precedence");
  put<uint32_t>(cell+0xE8,1);check(!retailCellOffer(cx,cy,lastHouse).known,"invalid upper list became an empty cell");
- std::puts("PASS native cell offer: upper-list precedence and empty-upper ground fallback");
+ badCellRead=true;check(!retailCellOffer(cx,cy,lastHouse).known,"unreadable cell directory cannot certify an empty ring");badCellRead=false;
+ std::puts("PASS native cell offer: upper-list precedence, empty-upper ground fallback and unreadable cells");
  build(*input,128,256,0);*legacy=*input;*batched=*input;std::memcpy(cacheBefore,weaponCache,sizeof weaponCache);
  zeroCounts();legacyCollectCombatProbes(*legacy);auto before=counts();std::memcpy(weaponCache,cacheBefore,sizeof weaponCache);
  zeroCounts();collectCombatProbes(*batched);auto after=counts();equal(*legacy,*batched);
@@ -294,8 +297,18 @@ int main(){
  check(batched->combat[0].retailScore!=batched->combat[1].retailScore,
        "magnetic capture uses native threat facts, not cost only");
  check(!nativeCalls,"raw magnetic collector must not call native weapon or threat selection");
+ // The production final admission now reads checked ownership and life
+ // facts, rather than trusting the fixture's boolean nativeEnemy stub.
+ lastHouse=0xA10000;const uint32_t enemy=0xA20000,country=0xA30000;
+ put<uint32_t>(p+0x21C,lastHouse);put<uint32_t>(q+0x21C,enemy);put<uint32_t>(q2+0x21C,enemy);
+ put<uint32_t>(enemy+0x34,country);put<int>(enemy+0x30,1);
+ put<int>(lastHouse+0x5600,-1);put<uint32_t>(lastHouse+0x5788,0);
  auto liveProbe=liveRetailAcquisitionProbe(p,q,lastHouse,RetailProbeNativeMove,false,true);
  check((liveProbe.flags&magProof)==magProof,"magnetic live probe accepts same ground vehicle");
+ put<uint32_t>(enemy+0x34,0xC00000);
+ check((liveRetailAcquisitionProbe(p,q,lastHouse,RetailProbeNativeMove,false,true).flags&planner::ProbeUnknown)!=0,
+       "unreadable target country cannot be evidence for automatic release");
+ put<uint32_t>(enemy+0x34,country);
  put<int>(q+0xAC,23);*batched=*input;collectCombatProbes(*batched,true);
  check(batched->combatCount==1&&batched->combat[0].target==get<uint32_t>(q2+0x10),
        "magnetic scan excludes NoThreat mission");

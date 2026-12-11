@@ -49,11 +49,11 @@ struct Field {const char*name;uint32_t address;size_t bytes;unsigned skip;bool f
 }
 int main(){
  const Field fields[]={
-  {"cameo",Infantry+1750,24,1,false},{"id",Infantry+36,23,0,false},
+  {"cameo",Infantry+1750,24,0,false},{"id",Infantry+36,23,0,false},
   {"level",Infantry+1588,4,1,false},{"owners",Infantry+1740,4,1,false},
   {"insignificant",Infantry+562,1,1,true},{"spawned",Infantry+3412,1,1,true},
-  {"vector_items",0xA8E348+4,4,2,false},{"vector_capacity",0xA8E348+8,4,1,false},
-  {"vector_count",0xA8E348+16,4,2,false},{"vector_entries",InfantryItems,8,0,false}
+  {"vector_items",0xA8E348+4,4,0,false},{"vector_capacity",0xA8E348+8,4,0,false},
+  {"vector_count",0xA8E348+16,4,0,false},{"vector_entries",InfantryItems,8,1,false}
  };
  for(bool warm:{false,true})for(const auto&field:fields){
   Case c;currentCase=field.name;++scenarios;
@@ -65,7 +65,9 @@ int main(){
   c.fault={field.address,field.bytes,field.skip};
   const auto&failed=c.sample(700);
   check(c.fault.fired,"failure must occur after the successful catalogue stamp");
-  check(failed.status==0&&failed.typeCount==0&&failed.playerCount==0,"partial catalogue must not be published as complete");
+  if(std::string(field.name)=="cameo")
+   check(c.complete(failed),"optional cameo metadata failure must not suppress known statistics");
+  else check(failed.status==0&&failed.typeCount==0&&failed.playerCount==0,"partial identity catalogue must not be published as complete");
   check(c.complete(c.sample(950),field.filtered),"the next healthy sample must recover every eligible type");
   const bool later=c.complete(c.sample(1600),field.filtered);check(later,"unchanged metadata must not retain an incomplete table");
   recovered+=later;

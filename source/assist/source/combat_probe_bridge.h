@@ -431,11 +431,23 @@ static planner::CombatProbe liveRetailAcquisitionProbe(uint32_t p,uint32_t q,uin
  if(!p||!q||!house)return {};
  const int sk=kind(p),tk=kind(q);const uint32_t st=typeOf(p,sk),tt=typeOf(q,tk);
  if(sk<0||tk<0||!st||!tt)return unknown;
- if(!own(p,house)||!nativeEnemy(q,house))return {};
+ // Use checked facts on the final retarget/release path. nativeEnemy's
+ // boolean is appropriate for discovery, but a failed alliance/owner read
+ // must not be promoted to a complete negative and clear an active target.
+ uint32_t owner=0,sourceOwner=0,country=0,allies=0;int index=-1;uint8_t passive=0;
+ if(!read(p+0x21C,&sourceOwner,4)||!read(q+0x21C,&owner,4)||owner<0x10000)return unknown;
+ if(sourceOwner!=house||owner==house)return {};
+ if(!read(owner+0x34,&country,4)||country<0x10000||!read(country+0x1A6,&passive,1)||
+    !read(owner+0x30,&index,4)||index<0||index>=32||!read(house+0x5788,&allies,4))return unknown;
+ if(passive||(allies&(1u<<index)))return {};
  planner::Actor a{},t{};
  a.id=rawObjectID(p);t.id=rawObjectID(q);
  if(!a.id||!t.id||worldByID(a.id)!=p||worldByID(t.id)!=q)return unknown;
  a.sourcePointer=p;t.sourcePointer=q;a.type=st;t.type=tt;
+ uint8_t sourceLife[0x25]{};
+ if(!read(p+0x6C,sourceLife,sizeof sourceLife))return unknown;
+ int sourceHP=0;std::memcpy(&sourceHP,sourceLife,4);
+ if(sourceHP<=0||!sourceLife[8]||sourceLife[0x15]||!sourceLife[0x24])return {};
  int32_t positions[3]{};
  if(!read(p+0x9C,positions,sizeof positions))return unknown;
  a.x=positions[0];a.y=positions[1];a.z=positions[2];
@@ -481,7 +493,8 @@ static bool retailAlliedOwner(uint32_t object,uint32_t house,bool&known){
 }
 static targetselection::retail::Offer retailCellOffer(int x,int y,uint32_t house){
  if(x<0||y<0||x>=512||y>=512)return {true,0};
- const uint32_t cell=readMapCell(x,y);if(!cell)return {true,0};
+ uint32_t cell=0;if(!readMapCellChecked(x,y,cell))return {false,0};
+ if(!cell)return {true,0};
  // The reference cell walk prefers a nonempty upper list, not the
  // presence of bridge terrain. A bridge with no upper occupants still
  // offers its ground-list candidate. A failed list read is not empty.

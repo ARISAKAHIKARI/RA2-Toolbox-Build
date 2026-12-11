@@ -227,6 +227,12 @@ template<class Read>class CaptureGraph {
   for(uint32_t p:list){
    if(!range(p,0xD55))continue;
    block(p+0x24,24);block(p+0x232,1);block(p+0x634,0xBA);block(p+0xD54,1);
+   if(resourceArt()&&(demand_&Resources)){
+    // Future/unbuilt types need the same published name and lazy SHP root
+    // as active actors. Capture just the binding, not all TypeClass bytes.
+    block(p+0x1F8,25);block(p+0x6F0,4);
+    shapeReference(value<uint32_t>(p+0x6F0));
+   }
    if(demand_&(TypeCatalogue|HostVisualCatalogue)){
     block(p,4);block(p+0x610,4);block(p+0xCCE,1);
     auxiliary(value<uint32_t>(p+0x60),80);
@@ -236,6 +242,13 @@ template<class Read>class CaptureGraph {
  }
  // Unit Monitor shares the type metadata used by the Runtime catalogue.
  void monitorStats(const std::vector<uint32_t>&houses){
+  if(displayGraphSource(frame_.key)){
+   for(uint32_t tab=0;tab<4;++tab){
+    const uint32_t strip=0x87F7E8+0x1544+tab*3988;
+    const int count=value<int>(strip+84,-1);
+    if(count>0&&count<=75)block(strip+88,size_t(count)*52);
+   }
+  }
   constexpr uint32_t counters[]={0x5528u,0x5514u,0x553Cu,0x5500u};
   auto&list=scratch_->docks;
   for(size_t i=0;i<4;++i){
@@ -569,7 +582,16 @@ public:
    }
   }
   if(demand_&Resources){
-   if(resourceArt())sceneConverter(value<uint32_t>(0x87F6B0));
+   // Converter pointer and palette row must be captured deliberately, not
+   // incidentally by a nearby global or an actor already in the roster.
+   block(0x87F6B0,4);
+   if(resourceArt()){
+    const auto converter=value<uint32_t>(0x87F6B0);
+    if(range(converter,0x178)){
+     block(converter+4,4);block(converter+0x174,4);
+     if(value<int>(converter+4)==2)block(value<uint32_t>(converter+0x174),512);
+    }
+   }
    block(0x87F7E8+0x1500,0x53A0-0x1500);
    // Local building and defense factories own their current products even
    // when those products are in limbo and absent from the Techno vector.
@@ -642,7 +664,8 @@ public:
    for(uint32_t p:list)enqueue(p);
   if(!vector(0xA80228,32,list))return false;for(uint32_t p:list)house(p);
   if(demand_&MonitorStats)monitorStats(list);
-  else if(demand_&TypeCatalogue)for(uint32_t table:CatalogueTables)catalogueTypes(table,scratch_->docks);
+  else if((demand_&TypeCatalogue)||((demand_&Resources)&&resourceArt()&&!(demand_&HostVisualCatalogue)))
+   for(uint32_t table:CatalogueTables)catalogueTypes(table,scratch_->docks);
   if(demand_&(Bullets|Visual)){
    if(!vector(0xA8ED40,16384,list))return false;
    for(uint32_t p:list){if(!working())return false;block(p,0x200);const auto t=value<uint32_t>(p+0xAC);auxiliary(t,0x400);shapeType(t);if(sceneArt()&&range(t,0x400)&&value<uint8_t>(t+0x236))voxelReference(t+0xB0);enqueue(value<uint32_t>(p+0xB0));enqueue(value<uint32_t>(p+0x10C));}

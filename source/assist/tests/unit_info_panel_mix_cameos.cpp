@@ -214,5 +214,20 @@ int main(){
   unitpanelcameo::finishAttempt(attempt,7000,false,true);
   assert(!attempt.ready&&!attempt.provisional&&!unitpanelcameo::needsAttempt(attempt,7249)&&unitpanelcameo::needsAttempt(attempt,7250));
  }
+ {
+  // No Runtime resource scope or native type pointer is needed for the
+  // installation layer; only the already observed type identifier.
+  Fixture f;f.files["CAMEO.PAL"]=Fixture::colors();f.files["MODUNIT.SHP"]=Fixture::shape(9);
+  current=&f;unitpanelcameo::Cache disk;unitpanelcameo::Icon baseline,live,visible;
+  assert(disk.loadDiskOne([](const std::string&id){return std::string(id=="TESTUNIT"?"MODUNIT.SHP":"");},load,"TESTUNIT",1000,baseline));
+  assert(baseline.provisional&&!baseline.published&&baseline.argb[0]==0xfffc0000u&&f.calls==0);
+  assert(unitpanelcameo::adoptAttempt(visible,baseline));
+  live=baseline;live.argb[0]=0xff0000ffu;live.published=true;live.provisional=false;
+  assert(unitpanelcameo::adoptAttempt(visible,live)&&visible.published);
+  baseline.retryAt=8000;assert(!unitpanelcameo::adoptAttempt(visible,baseline)&&visible.argb[0]==0xff0000ffu&&visible.published);
+  assert(visible.provisional&&visible.retryAt==8000);
+  assert(!disk.loadDiskOne([](const std::string&){return std::string("MODUNIT.SHP");},load,"",9000,baseline));
+  std::puts("PASS installation-only HUD decode, live promotion, no downgrade on missing publication and no guessed ID");
+ }
  std::printf("unit-panel MIX: file first, native fallback, palette, session and throttle PASS\n");
 }

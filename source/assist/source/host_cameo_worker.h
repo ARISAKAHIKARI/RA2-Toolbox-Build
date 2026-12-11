@@ -12,18 +12,24 @@ using ResourceReader=external::ReadSession;
 struct Request {
  std::shared_ptr<const external::ProcessConnection> connection;
  uint32_t match=0,type=0,ticket=0,scenario=0,cells=0;
+ std::string id; // From the current immutable tactical type metadata.
 };
-enum class Outcome:uint8_t { Invalid, WorldMismatch, AssetPending, DecodeFailed, Ready, Provisional, Exception };
+enum class Outcome:uint8_t { Invalid, WorldMismatch, TypeMismatch, AssetPending, DecodeFailed, Ready, Provisional, Exception };
 struct Completion {uint32_t ticket=0,type=0;unitpanelcameo::Icon icon;Outcome outcome=Outcome::Invalid;uint32_t bind=0,displayRead=0;unitpanelcameo::Attempt attempt;};
 struct Diagnostics {uint64_t requests=0,ready=0,provisional=0,pending=0,decodeFailed=0,worldMismatch=0,invalid=0,exceptions=0,timeouts=0,identityRejected=0,resets=0,scopePending=0,palettePending=0,imagePending=0;uint32_t lastPendingType=0,lastPendingBind=0,lastDisplayRead=0,activeTicket=0,activeAge=0,lastFailureType=0,lastTimeoutType=0;unitpanelcameo::Attempt lastFailureAttempt;unitpanelcameo::Attempt lastAttempt;};
 class Decoder {
  ResourceReader reader_;
  external::cameraassets::Context<ResourceReader> assets_{reader_};
- unitpanelcameo::Cache decoder_;
- uint64_t generation_=0;uint32_t match_=0;
+ unitpanelcameo::Cache decoder_,diskDecoder_;
+ external::assets::Files diskFiles_;
+ external::assets::CameoCatalog diskCatalog_;
+ uint64_t generation_=0;uint32_t match_=0,scenario_=0,cells_=0;
  inline static thread_local Decoder* active_=nullptr;
  static bool files(const char*name,std::vector<uint8_t>&out){
   return active_&&active_->assets_.cameo(name,out);
+ }
+ static bool diskFiles(const char*name,std::vector<uint8_t>&out){
+  return active_&&active_->diskFiles_.load(name,out);
  }
  bool world(const Request&r){
   const auto token=reader_.worldFrameToken();
@@ -35,23 +41,29 @@ public:
   auto result=std::make_shared<Completion>();result->ticket=r.ticket;result->type=r.type;
   result->icon.retryAt=GetTickCount();
   if(!r.connection||!r.match||!r.scenario||!r.cells)return result;
-  if(generation_!=r.connection->generation||match_!=r.match){
-   assets_.retire();decoder_.clear();reader_.close();
-   generation_=r.connection->generation;match_=r.match;
+  if(generation_!=r.connection->generation||match_!=r.match||scenario_!=r.scenario||cells_!=r.cells){
+   retire();generation_=r.connection->generation;match_=r.match;scenario_=r.scenario;cells_=r.cells;
   }
   reader_.forbidRemoteReads();
   if(!reader_.open(r.connection->pid)||reader_.generation()!=r.connection->generation){result->outcome=Outcome::WorldMismatch;return result;}
+  // Decode an installation baseline before binding the scene resource
+  // publication. It uses only the ID from the verified tactical selection.
+  struct Bind {Decoder*&slot;Bind(Decoder*&s,Decoder*p):slot(s){slot=p;}~Bind(){slot=nullptr;}} bind(active_,this);
+  diskFiles_.update(reader_,r.connection->pid,r.match,true);
+  diskCatalog_.updatePinned([&](const char*n){return diskFiles_.pin(n);},diskFiles_.revision());
+  diskDecoder_.clear();
+  diskDecoder_.loadDiskOne([&](const std::string&id){return diskCatalog_.resolve(id,"","",false,true);},
+   &diskFiles,r.id,GetTickCount(),result->icon);
+  auto pending=[&]{
+   result->outcome=result->icon.ready?Outcome::Provisional:Outcome::AssetPending;
+   unitpanelcameo::finishAttempt(result->icon,GetTickCount(),true,true);
+  };
   reader_.setWorldDemand(worldframe::Resources);
   external::WorldFrameScope scope(reader_,r.match);
   result->bind=uint32_t(reader_.lastWorldBind);result->displayRead=uint32_t(reader_.lastDisplayRead);
-  if(!scope){result->outcome=Outcome::AssetPending;unitpanelcameo::finishAttempt(result->icon,GetTickCount(),true,true);return result;}
+  if(!scope){pending();return result;}
   if(!world(r)){result->outcome=Outcome::WorldMismatch;unitpanelcameo::finishAttempt(result->icon,GetTickCount(),false,false);return result;}
   assets_.identity(r.connection->pid,r.match,false);
-  // A pending shared archive probe must not block loose-file or native SHP
-  // and palette fallbacks. Keep this worker independent of the UI thread.
-  // The existing file callback is a plain function pointer. Bind it only
-  // within this worker invocation; no global Host asset context is borrowed.
-  struct Bind {Decoder*&slot;Bind(Decoder*&s,Decoder*p):slot(s){slot=p;}~Bind(){slot=nullptr;}} bind(active_,this);
   bool resourceMissing=false;
   // Read exact published strings without probing past their immutable extent.
   struct PublishedRead {
@@ -63,19 +75,32 @@ public:
     const bool ok=reader.readPublishedString(at,limit,out);missing|=!ok;return ok;
    }
   } read{reader_,resourceMissing};
-  bool metadataPending=false;
-  decoder_.loadOne(read,[&](um::Type&t){assets_.resolveCameo(t);metadataPending=!assets_.cameoCatalog.ready();},&files,r.type,GetTickCount(),result->icon,&result->attempt);
-  // A failed published resource read is an incomplete input, not a permanent
-  // SHP decode failure. Do not clear a successful icon for optional misses.
-  const bool pending=metadataPending||assets_.files.pending()||(!result->icon.ready&&resourceMissing);
+  // Never let a disk-resolved filename masquerade as a positive live
+  // override. The raw SHP path and a published INI/name are separate proof.
+  char publishedID[24]{};
+  const bool identified=read(r.type+0x24,publishedID,23)&&publishedID[0];
+  if(identified&&!r.id.empty()&&external::assets::name(publishedID)!=external::assets::name(r.id)){
+   result->outcome=Outcome::TypeMismatch;unitpanelcameo::finishAttempt(result->icon,GetTickCount(),false,false);return result;
+  }
+  if(!identified){pending();return result;}
+  unitpanelcameo::Icon live;
+  decoder_.clear(); // bounded worker refresh, including the palette
+  const auto now=GetTickCount64();
+  assets_.cameoCatalog.beginPresentation(now);
+  decoder_.loadOne(read,[&](um::Type&t){
+   char image[26]{};read(t.ptr+0x1F8,image,25);
+   const auto file=assets_.cameoCatalog.resolvePublished(assets_.files.revision()^(now/5000),t.id,image,t.cameo);
+   std::memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)std::memcpy(t.cameo,file.data(),file.size());
+  },&files,r.type,GetTickCount(),live,&result->attempt);
+  if(live.ready){live.published=true;result->icon=std::move(live);}
   const bool sameWorld=world(r);
-  unitpanelcameo::finishAttempt(result->icon,GetTickCount(),sameWorld,pending);
-  if(pending||!sameWorld)decoder_.clear(); // retry provisional palette/metadata on the worker
+  const bool incomplete=assets_.files.pending()||resourceMissing||!result->icon.published;
+  unitpanelcameo::finishAttempt(result->icon,GetTickCount(),sameWorld,incomplete);
   result->outcome=!sameWorld?Outcome::WorldMismatch:result->icon.ready?
-   (pending?Outcome::Provisional:Outcome::Ready):(pending?Outcome::AssetPending:Outcome::DecodeFailed);
+   (incomplete?Outcome::Provisional:Outcome::Ready):(incomplete?Outcome::AssetPending:Outcome::DecodeFailed);
   return result;
  }
- void retire(){assets_.retire();decoder_.clear();reader_.close();generation_=0;match_=0;}
+ void retire(){assets_.retire();decoder_.clear();diskDecoder_.clear();diskFiles_.clear();diskCatalog_.clear();reader_.close();generation_=0;match_=scenario_=cells_=0;}
 };
 // Single shared Host service, used from the owner/UI thread. Each miss is
 // a bounded value request, with one outstanding load. No read, file open,
@@ -88,11 +113,12 @@ class Manager {
   catch(...){auto failed=std::make_shared<Completion>();failed->ticket=r.ticket;failed->type=r.type;failed->icon.retryAt=GetTickCount();failed->outcome=Outcome::Exception;return std::shared_ptr<const Completion>(failed);}
  }};
  std::map<uint32_t,unitpanelcameo::Icon> icons_;
+ std::map<uint32_t,std::string> ids_;
  Diagnostics diagnostics_;
  uint64_t generation_=0;uint32_t match_=0,scenario_=0,cells_=0,serial_=0,active_=0,activeType_=0,revision_=0,started_=0;
  std::shared_ptr<const external::ProcessConnection> connection_;
  void reset(){
-  active_=activeType_=0;icons_.clear();++revision_;++diagnostics_.resets;
+  active_=activeType_=0;icons_.clear();ids_.clear();++revision_;++diagnostics_.resets;
   worker_.retire([this]{decoder_.retire();});
  }
 public:
@@ -126,10 +152,13 @@ public:
      break;
     case Outcome::DecodeFailed:++diagnostics_.decodeFailed;diagnostics_.lastFailureType=result->type;diagnostics_.lastFailureAttempt=result->attempt;break;
     case Outcome::WorldMismatch:++diagnostics_.worldMismatch;break;
+    case Outcome::TypeMismatch:++diagnostics_.identityRejected;break;
     case Outcome::Exception:++diagnostics_.exceptions;break;
     default:++diagnostics_.invalid;break;
    }
-   if(unitpanelcameo::adoptAttempt(icons_[result->type],result->icon))++revision_;
+   if(result->outcome==Outcome::TypeMismatch){
+    if(icons_.erase(result->type))++revision_;
+   }else if(unitpanelcameo::adoptAttempt(icons_[result->type],result->icon))++revision_;
   }else if(uint32_t(now-started_)>=15000){
    // Recover even if a worker exception prevented publication; no join.
    const uint32_t timedOut=activeType_;active_=activeType_=0;worker_.invalidate();++diagnostics_.timeouts;diagnostics_.lastTimeoutType=timedOut;
@@ -144,19 +173,36 @@ public:
  const unitpanelcameo::Icon* get(uint32_t type)const{
   const auto it=icons_.find(type);return it!=icons_.end()&&it->second.ready?&it->second:nullptr;
  }
+ // Bind an observed tactical ID before scheduling/painting. A pointer
+ // reused for another type invalidates pending work and retained pixels.
+ void observeType(uint32_t type,std::string id){
+  if(type<0x10000||type>=0x80000000u||id.empty()||id.size()>=24)return;
+  id=external::assets::name(id);
+  auto it=ids_.find(type);
+  if(it!=ids_.end()&&it->second!=id){
+   if(icons_.erase(type))++revision_;
+   if(activeType_==type){active_=activeType_=0;worker_.invalidate();}
+  }else if(it==ids_.end()&&ids_.size()>=512){
+   if(icons_.erase(ids_.begin()->first))++revision_;ids_.erase(ids_.begin());
+  }
+  ids_[type]=std::move(id);
+ }
  // Subscription must remain live through a decode retry's backoff.
- bool needsResources(uint32_t type)const{
+ // Verified icons also receive a low-rate refresh for live overrides.
+ bool needsResources(uint32_t type,uint32_t now)const{
   if(type<0x10000||type>=0x80000000u)return false;
-  const auto it=icons_.find(type);return it==icons_.end()||!it->second.ready||it->second.provisional;
+  const auto it=icons_.find(type);return it==icons_.end()||!it->second.ready||it->second.provisional||uint32_t(now-it->second.retryAt)>=5000;
  }
  bool request(uint32_t type,uint32_t now){
   if(active_)return false;
   if(!connection_||!match_||!scenario_||!cells_||type<0x10000||type>=0x80000000u){++diagnostics_.identityRejected;return false;}
   const auto it=icons_.find(type);
-  if(it!=icons_.end()&&!unitpanelcameo::needsAttempt(it->second,now))return false;
+  if(it!=icons_.end()&&!unitpanelcameo::needsAttempt(it->second,now)&&
+     !(it->second.ready&&!it->second.provisional&&uint32_t(now-it->second.retryAt)>=5000))return false;
   if(!++serial_)++serial_;
   active_=serial_;activeType_=type;started_=now;
-  try{worker_.submit({connection_,match_,type,serial_,scenario_,cells_});}
+  const auto id=ids_.find(type);
+  try{worker_.submit({connection_,match_,type,serial_,scenario_,cells_,id==ids_.end()?std::string{}:id->second});}
   catch(...){active_=activeType_=0;++diagnostics_.exceptions;return false;}
   ++diagnostics_.requests;return true;
  }

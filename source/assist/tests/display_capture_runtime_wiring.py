@@ -264,10 +264,22 @@ assert "read_(" not in projection
 reservation=(root/"construction_host.h").read_text(encoding="utf-8")
 assert "paintReader.forbidRemoteReads()" in reservation
 assert "external::WorldFrameScope source(paintReader,request.match)" in reservation
-assert "externalReader.readPublishedResource(at,out,size)" in reservation
+assert "paintReader.readPublishedResource(at,out,size)" in reservation
 assert "externalReader.readLive(" not in reservation
 watch=(root/"watch_host.h").read_text(encoding="utf-8")
 assert "const bool watch=watchhost::needsScene();" in main
 watch_demand=watch.split("static bool needsScene(){",1)[1].split("static std::shared_ptr",1)[0]
 assert "pendingPin.pid==pid" in watch_demand and "std::any_of" in watch_demand and "extra.watchDanger&&!autoSuppressed" in watch_demand
 print("PASS passive reservation assets and actual watch demand are publication-bound")
+
+# Integrated monitor: one-way publication gate, standalone only when no
+# matching Runtime producer exists. Local assets and sidebar cannot poison stats.
+monitor=(root.parent.parent/"unit_monitor/source/sampling_task.h").read_text()
+assert "if(sharedWorld_)reader_->forbidRemoteReads();" in monitor
+assert "sharedWorld_?c.reader_->readPublishedResource(p,out,n):c.reader_->readLive(p,out,n)" in monitor
+assert "worldframe::MonitorStats|worldframe::Resources" in monitor
+assert "token&&token->read(p,out,n)" in monitor
+hud=(root/"host_cameo_worker.h").read_text()
+assert hud.index("diskDecoder_.loadDiskOne")<hud.index("WorldFrameScope scope")
+assert "if(!scope){pending();return result;}" in hud
+print("PASS independent local HUD baseline and integrated monitor publication boundary")

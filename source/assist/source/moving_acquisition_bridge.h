@@ -2,47 +2,30 @@
 // Ordinary-Move acquisition shares the native ordered scanner and normal
 // EventClass gateway. Opt-in for any session supported by the normal event gateway.
 // No unit memory writes, target-only hooks, or alternate event transport.
-namespace movingacquisition {
-struct Observation {
- uint32_t pointer=0,id=0,revision=0,destination=0,cell=0,aux=0,auxCell=0,target=0,targetID=0;
- bool passive=false;
- bool sameRoute(const Observation&o)const{
-  return pointer==o.pointer&&id==o.id&&revision==o.revision&&destination==o.destination&&
-   cell==o.cell&&aux==o.aux&&auxCell==o.auxCell;
- }
- bool same(const Observation&o)const{return sameRoute(o)&&target==o.target&&targetID==o.targetID&&passive==o.passive;}
-};
-struct State {
- Observation observed{};uint32_t options=0,ownedTarget=0,ownedID=0,submittedTarget=0,submittedID=0;
- int frame=-1,nextScan=0,submittedFrame=-1;bool pending=false,ready=false;
- bool owned(const Observation&o)const{return o.target&&o.target==ownedTarget&&o.targetID==ownedID;}
- bool observe(const Observation&o,uint32_t flags,int now){
-  ready=false;
-  if(frame<0||now<frame||!observed.sameRoute(o)){
-   *this={};observed=o;options=flags;frame=now;return false; // establish the route before the next decision
-  }
-  if(options!=flags){options=flags;nextScan=now;}
-  if(pending){
-   if(o.target==submittedTarget&&o.targetID==submittedID){
-    ownedTarget=o.target;ownedID=o.targetID;pending=false;
-   }else if(now-submittedFrame<120){observed=o;frame=now;return false;}
-   else{pending=false;ownedTarget=ownedID=0;nextScan=now+30;}
-  }
-  if(!owned(o)){ownedTarget=ownedID=0;}
-  observed=o;frame=now;
-  ready=(!o.target||o.passive||owned(o))&&now>=nextScan;
-  return ready;
- }
- void submitted(uint32_t pointer,uint32_t id,int now){
-  submittedTarget=pointer;submittedID=id;submittedFrame=now;pending=true;
- }
-};
-}
+#include "moving_acquisition_state.h"
 static std::unordered_map<uint32_t,movingacquisition::State> movingAcquisitionStates;
 static uint32_t movingAcquisitionMatch=0;
+static int movingPrunedFrame=-1;
 static bool movingScannedActors[planner::MaxActors]{};
+static void resetMovingAcquisition(){
+ movingAcquisitionStates.clear();movingAcquisitionMatch=0;movingPrunedFrame=-1;
+}
 static bool movingAcquisitionRequested(){
  return sh&&targetselection::movingAcquisitionEnabled(uint32_t(sh->advancedPriority));
+}
+static void maintainMovingAcquisition(int frame){
+ if(!movingAcquisitionRequested()||movingAcquisitionMatch!=match){
+  movingAcquisitionStates.clear();movingAcquisitionMatch=match;movingPrunedFrame=-1;return;
+ }
+ // Do not interpret an incomplete roster as an empty world. Reclaim dead,
+ // converted, replaced and long-inactive entries on a bounded cadence.
+ if(!commandRosterReady()||(movingPrunedFrame>=0&&frame>=movingPrunedFrame&&frame-movingPrunedFrame<30))return;
+ movingPrunedFrame=frame;
+ for(auto it=movingAcquisitionStates.begin();it!=movingAcquisitionStates.end();){
+  const auto&o=it->second.observed;
+  if(it->second.expired(frame)||worldObjects.byId(it->first)!=o.pointer)it=movingAcquisitionStates.erase(it);
+  else ++it;
+ }
 }
 static bool movingAcquisitionActive(){
  return movingAcquisitionRequested()&&runtimeDirectActions&&!sampleReadDepth&&
@@ -56,16 +39,23 @@ static bool movingCellToken(uint32_t pointer,uint32_t&token){
  token=uint32_t(y)*1000u+uint32_t(x);return true;
 }
 static bool movingReadObservation(uint32_t p,uint32_t type,int k,uint32_t house,movingacquisition::Observation&out){
- if(k!=2||!p||!type||!own(p,house)||!live(p)||!get<bool>(p+0x74)||get<bool>(p+0x81)||
-    get<bool>(p+0x1C8)||get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x2B0))return false;
- uint8_t mobile=0,opportunity=0,passiveAcquire=0,turret=0,balloon=0;
+ if(k!=2||!p||!type||!own(p,house))return false;
+ uint8_t onMap=0,limbo=0,disabled=0;uint32_t carrier=0,controller=0,actualType=0;
+ if(!read(p+0x74,&onMap,1)||!onMap||!read(p+0x81,&limbo,1)||limbo||
+    !read(p+0x1C8,&disabled,1)||disabled||!read(p+0x11C,&carrier,4)||carrier||
+    !read(p+0x2B0,&controller,4)||controller||!read(p+0x6C4,&actualType,4)||actualType!=type)return false;
+ uint8_t mobile=0,opportunity=0,passiveAcquire=0,turret=0,balloon=0,miner=0,chronoMiner=0;
  if(!read(type+0x6AE,&mobile,1)||!read(type+0x6AF,&opportunity,1)||!read(type+0xD99,&passiveAcquire,1)||
-    !read(type+0xCA1,&turret,1)||!read(type+0xD6A,&balloon,1))return false;
+    !read(type+0xCA1,&turret,1)||!read(type+0xD6A,&balloon,1)||
+    !read(type+0xE0E,&miner,1)||!read(type+0xE0F,&chronoMiner,1))return false;
+ const uint32_t id=rawObjectID(p);
+ if(!id||worldObjects.byId(id)!=p)return false;
+ const int saved=unitStanceOverrides.mode({p,id},house,match);
  const uint32_t options=uint32_t(sh->advancedPriority);
  const targetselection::MovingAcquisitionOptions policy{targetselection::movingAcquisitionEnabled(options),
   targetselection::expandedMovingAcquisitionEnabled(options)};
- if(!mobile||!passiveAcquire||!turret||balloon||!policy.permits(opportunity!=0,unitStanceMode(p)==unitmodes::HarmlessStance)||
-    get<bool>(type+0xE0E)||get<bool>(type+0xE0F))return false;
+ if(!mobile||!passiveAcquire||!turret||balloon||!policy.permits(opportunity!=0,saved==unitmodes::HarmlessStance)||
+    miner||chronoMiner)return false;
  int mission=-1,queued=-1,retained=-1,queueCount=-1,listCount=-1;
  uint32_t destination=0,aux=0,archive=0,suspended=0,suspendedNav=0,megaDest=0,megaTarget=0,team=0,slave=0;
  uint8_t passive=0,forced=0;
@@ -80,7 +70,7 @@ static bool movingReadObservation(uint32_t p,uint32_t type,int k,uint32_t house,
     !read(p+0x1F8,&forced,1)||forced||
     !read(p+0x5A4,&destination,4)||!read(p+0x5A0,&aux,4)||
     !read(p+0x2B4,&out.target,4)||!read(p+0x50C,&passive,1)||nativePlannedPath(p))return false;
- out.pointer=p;out.id=rawObjectID(p);out.destination=destination;out.aux=aux;out.passive=passive==1;
+ out.pointer=p;out.id=id;out.type=type;out.destination=destination;out.aux=aux;out.passive=passive==1;
  if(!out.id||!manualVersions.trackable(out.id)||worldByID(out.id)!=p||
     stickyOwns(p)||formationOwns(out.id)||burstOwns(out.id)||dodgeOwns(out.id)||
     minerDefenseOwns(out.id)||loadLedger.ownsTask(out.id,p,[](uint32_t id){return manualVersions.get(id);}))return false;
@@ -94,14 +84,28 @@ static bool movingReadObservation(uint32_t p,uint32_t type,int k,uint32_t house,
  return true;
 }
 static bool movingCaptureEligible(uint32_t p,uint32_t type,int k,uint32_t house){
- if(!movingAcquisitionActive()||k!=2)return false;
+ // This callback is supplied only by an admitted Runtime planning lane.
+ // Revalidate the master switch here; the full session gate is repeated
+ // again on every actual submission rather than once for every roster unit.
+ if(!movingAcquisitionRequested()||k!=2)return false;
  const uint32_t id=rawObjectID(p);
- if(auto existing=movingAcquisitionStates.find(id);existing!=movingAcquisitionStates.end())existing->second.ready=false;
- if(get<int>(p+0xAC)!=2){movingAcquisitionStates.erase(id);return false;}
+ if(!id)return false;
  if(movingAcquisitionMatch!=match){movingAcquisitionMatch=match;movingAcquisitionStates.clear();}
+ auto existing=movingAcquisitionStates.find(id);
+ int mission=-1;
+ if(!read(p+0xAC,&mission,4)){
+  if(existing!=movingAcquisitionStates.end())existing->second.unavailable();
+  return false;
+ }
+ if(mission!=2){movingAcquisitionStates.erase(id);return false;}
  movingacquisition::Observation o{};
- if(!movingReadObservation(p,type,k,house,o)){movingAcquisitionStates.erase(id);return false;}
- const int frame=get<int>(0xA8ED84);
+ if(!movingReadObservation(p,type,k,house,o)){
+  // Keep pending receipt and established ownership across temporary failed
+  // evidence. A successfully observed new route or UID invalidates it.
+  if(existing!=movingAcquisitionStates.end())existing->second.unavailable();
+  return false;
+ }
+ int frame=-1;if(!read(0xA8ED84,&frame,4)||frame<0){if(existing!=movingAcquisitionStates.end())existing->second.unavailable();return false;}
  auto it=movingAcquisitionStates.find(o.id);
  if(it==movingAcquisitionStates.end()){
   if(movingAcquisitionStates.size()>=planner::MaxActors)return false;
@@ -113,8 +117,8 @@ static bool movingProbeDue(const planner::Actor&a){
  auto it=movingAcquisitionStates.find(a.id);
  if(it==movingAcquisitionStates.end())return false;
  const auto&s=it->second;const auto&o=s.observed;
- return s.ready&&s.frame==get<int>(0xA8ED84)&&s.frame>=s.nextScan&&!s.pending&&
-  o.pointer==a.sourcePointer&&o.revision==a.manualVersion&&a.mission==2&&
+ return s.due(get<int>(0xA8ED84),uint32_t(sh->advancedPriority))&&
+  o.pointer==a.sourcePointer&&o.type==a.type&&o.revision==a.manualVersion&&a.mission==2&&
   o.cell==a.destinationCell&&o.targetID==a.target&&(!o.target||o.passive||s.owned(o))&&
   !(a.flags&(planner::Airborne|planner::BurstFiring|planner::SustainedFire|planner::OutOfAmmo))&&
   !planner::spawnLauncher(a);
@@ -124,14 +128,17 @@ static void movingAcquisitionTick(const planner::World&w,uint32_t house,int fram
  const auto delays=runtimeTargetingDelays();
  const int hz=std::clamp(int(sh->advancedScanHz),10,60);
  const int period=std::max(1,std::min(int(delays.retail.normal/4),60/hz));
- int budget=8;
- for(int n=0;n<w.count&&budget>0;++n){
+ static int cursor=0;static uint32_t cursorMatch=0;
+ if(cursorMatch!=match){cursorMatch=match;cursor=0;}
+ int budget=8,visited=0;
+ for(;visited<w.count&&budget>0;++visited){
+  const int n=(cursor+visited)%w.count;
   if(!movingScannedActors[n])continue;
   const auto&a=w.actors[n];auto it=movingAcquisitionStates.find(a.id);
   if(it==movingAcquisitionStates.end())continue;
   auto&s=it->second;
-  if(s.options!=uint32_t(sh->advancedPriority)||s.pending||s.frame!=frame)continue;
-  s.ready=false;s.nextScan=frame+period;
+  if(!s.due(frame,uint32_t(sh->advancedPriority)))continue;
+  s.scanned(frame,period);
   movingacquisition::Observation liveState{};
   if(!movingReadObservation(a.sourcePointer,a.type,a.kind,house,liveState)||!s.observed.same(liveState))continue;
   if(a.combatFirst<0||a.combatCount<0||a.combatCount>1||a.combatFirst+a.combatCount>w.combatCount)continue;
@@ -148,7 +155,7 @@ static void movingAcquisitionTick(const planner::World&w,uint32_t house,int fram
    // Incomplete acquisition or unknown live evidence never clears a target.
    if(!s.owned(liveState))continue;
    const auto p=liveRetailAcquisitionProbe(a.sourcePointer,liveState.target,house,RetailProbeOpportunityMove,true);
-   if((p.flags&4)||(p.flags&planner::InWeaponRange))continue;
+   if((p.flags&planner::ProbeUnknown)||(p.flags&planner::InWeaponRange))continue;
   }
   planner::Actor current{};rawCombatInfo(a.sourcePointer,a.type,a.kind,current,true);
   if(current.flags&(planner::BurstFiring|planner::SustainedFire))continue;
@@ -163,4 +170,5 @@ static void movingAcquisitionTick(const planner::World&w,uint32_t house,int fram
    s.submitted(target,chosen,frame);consumePlanning(0);--budget;
   }
  }
+ if(w.count)cursor=(cursor+visited)%w.count;
 }

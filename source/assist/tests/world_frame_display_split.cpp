@@ -199,7 +199,33 @@ void rawArtworkOnce(){
  std::puts("PASS Runtime raw artwork captures exact SHP extent once and does not recapture for repeated frames");
 }
 }
-int main(){
+static void plannedCameoBindings(){
+ using namespace fixture;
+ Memory memory;setup(memory);auto k=key();
+ constexpr uint32_t future=0x740100,list=0x750000,ref=0x760100,name=0x780100;
+ constexpr uint32_t converter=0x790100,palette=0x7A0100;
+ memory.vector(0xA8E348,list,{future});
+ memory.put(future+0x24,"FUTURE");memory.put(future+0x1F8,"FUTUREART");
+ memory.put(future+0x6D6,"FUTUREICON");memory.put(future+0x6F0,ref);
+ memory.put(ref,uint16_t(0xffff));memory.put(ref+8,name);
+ memory.put(0x87F6B0,converter);memory.put(converter+4,2);memory.put(converter+0x174,palette);
+ memory.put(palette+510,uint16_t(0x1234));
+ // Force narrow dependency collection instead of accidental full-page coverage.
+ memory.partialPages.insert(future&~4095u);
+ worldframe::DisplayCapture worker;
+ const auto capture=[&](uint32_t profile){return worker.capture(k,profile,Read{&memory},[]{return 104u;},[]{return true;});};
+ const auto*stats=capture(worldframe::Base|worldframe::MonitorStats|worldframe::Resources);
+ assert(stats);char id[7]{},image[10]{},cameo[11]{};uint32_t shape=0;uint16_t color=0;
+ assert(stats->read(future+0x24,id,sizeof id)&&std::string(id)=="FUTURE");
+ assert(stats->read(future+0x1F8,image,sizeof image)&&std::string(image)=="FUTUREART");
+ assert(stats->read(future+0x6D6,cameo,sizeof cameo)&&std::string(cameo)=="FUTUREICON");
+ assert(stats->read(future+0x6F0,&shape,4)&&shape==ref);
+ assert(stats->read(palette+510,&color,2)&&color==0x1234);
+ assert(std::any_of(worker.artworkRoots().begin(),worker.artworkRoots().end(),[&](const auto&r){return r.kind==worldframe::artwork::Name&&r.address==name;}));
+ const auto*base=capture(worldframe::Base);assert(base&&!base->read(future+0x6F0,&shape,4));
+ std::puts("PASS producer captures future type ID/image/cameo/reference and exact palette row only in asset profiles");
+}
+int main(){plannedCameoBindings();
  rawArtworkOnce();
  sceneGlobalCoverage();
  plannedCrates();

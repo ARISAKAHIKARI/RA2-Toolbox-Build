@@ -110,6 +110,17 @@ int main(int argc,char**argv){
   assert(!resolution.presentationResolution(100,80,-1,80)&&resolution.presentationRasterScale()==1&&resolution.revision()==nativeRevision);
  }
  std::cout<<"PASS production Context observed-resolution raster selection, same-scale revision reuse, unsupported-ratio fallback and native-detail isolation\n";
+ {
+  gameassets::Context localOnly(externalReader);
+  externalReader.missingField=0xABEFE0; // published archive list missing
+  localOnly.identity(pid,900,false);
+  assert(localOnly.files.pending()&&localOnly.files.installation().verified());
+  auto local=localOnly.files.pin("LONGINFANTRY.SHP");assert(local&&*local==shp);
+  auto diskRevision=localOnly.files.installation().revision();
+  externalReader.missingField=0;externalReader.complete=true;clockValue+=1001;localOnly.updateFiles();
+  assert(localOnly.files.installation().revision()==diskRevision&&localOnly.files.pin("LONGINFANTRY.SHP"));
+  std::cout<<"PASS render archive fallback when native archive inventory is absent; independent installation revision retained\n";
+ }
  gameassets::ActorArt art;assert(gameassets::captureActor(p,t,42,art));assert(!art.voxel&&!art.shape.empty());assert(art.colors[3]==0xff0c1824u);
  external::GameView game(gameassets::context.read);external::voxel::Image image;
  {gameassets::Context other(externalReader);other.identity(pid,commandMatch());gameassets::ActorArt captured;assert(other.captureActor(p,t,42,captured));
@@ -193,8 +204,9 @@ int main(int argc,char**argv){
  assert(gameassets::context.refreshOverlayPalette(mine,0,0,true,overlayChanged)&&overlayChanged);
  assert(gameassets::context.refreshOverlayPalette(mine,0,0,true,overlayChanged)&&!overlayChanged);
  assert(gameassets::overlay(mine,0,0,image,true)&&image.pixels[0]==external::voxel::premultiply(0xff0000ffu,1,255));
- word(memory,mineConvert+0x174,0);assert(!gameassets::context.refreshOverlayPalette(mine,0,0,true,overlayChanged));
- word(memory,mineConvert+0x174,minePalette);assert(gameassets::context.refreshOverlayPalette(mine,0,0,true,overlayChanged)&&!overlayChanged);
+ word(memory,mineConvert+0x174,0);assert(gameassets::context.refreshOverlayPalette(mine,0,0,true,overlayChanged)&&overlayChanged);
+ assert(!gameassets::context.overlayPalettes_.at({mine,true}).live&&gameassets::context.overlayPalettes_.at({mine,true}).colors[3]==0xff747474u);
+ word(memory,mineConvert+0x174,minePalette);assert(gameassets::context.refreshOverlayPalette(mine,0,0,true,overlayChanged)&&overlayChanged&&gameassets::context.overlayPalettes_.at({mine,true}).live);
  half(memory,minePalette+3*2,0xF800);assert(gameassets::overlay(mine,0,0,image,true));
  memory[mine+0x2B1]=0;assert(gameassets::overlay(mine,0,0,image,true)&&image.pixels[0]==external::voxel::premultiply(0xFF444444u,1,255)&&image.y==mineY+16);
  memory[mine+0x2B1]=1;memcpy(memory.data()+0x7E1B78+78,"TEM",4);memcpy(memory.data()+0x7E1B78+68,"ISOTEM",7);
@@ -245,8 +257,8 @@ int main(int argc,char**argv){
  assert(gameassets::context.refreshActorPalette(art,paletteChanged)&&paletteChanged&&art.colors[8]==0xff5a8cbe&&art.paletteRevision==paletteRevision+1);
  assert(art.shape.data()==retainedShape&&art.shape.size()==retainedBytes);assert(gameassets::renderActor(art,ap,image)&&image.pixels[0]==0xff5a8cbe);
  assert(gameassets::context.refreshActorPalette(art,paletteChanged)&&!paletteChanged);
- word(memory,animConvert,0);auto coherent=art.colors;assert(!gameassets::context.refreshActorPalette(art,paletteChanged)&&art.colors==coherent);
- word(memory,animConvert,0x7ED0A4);assert(gameassets::context.refreshActorPalette(art,paletteChanged)&&!paletteChanged);
+ word(memory,animConvert,0);auto coherent=art.colors;assert(gameassets::context.refreshActorPalette(art,paletteChanged)&&paletteChanged&&!art.paletteLive);
+ word(memory,animConvert,0x7ED0A4);assert(gameassets::context.refreshActorPalette(art,paletteChanged)&&paletteChanged&&art.paletteLive&&art.colors==coherent);
  auto assignedLight=external::lighting::animation(gameassets::context.read,anim,animType,26112,21760,208,{});assert(assignedLight.intensity==1320&&assignedLight.tint==external::lighting::State{}.tint);
  // An explicit UseCellLightConvert animation uses the terrain palette/tint;
  // NormalLight leaves that tint in place and only fixes intensity to 1000.
@@ -518,7 +530,8 @@ int main(int argc,char**argv){
  liveVpl(3);lighting.identity(pid+1,8);geometryRevision=lighting.revision();auto retainedModel=v.model.faces.data();
  lighting.beginPresentation();assert(gameassets::Context::liveVoxel(v));checkVoxel(3);
  liveVpl(7);lighting.beginPresentation();checkVoxel(7);assert(lighting.revision()==geometryRevision&&v.model.faces.data()==retainedModel);
- word(memory,0xB2FB58,0);lighting.beginPresentation();assert(!lighting.renderActor(v,{},image)&&lighting.failure=="voxel-current-vpl-unavailable");
+ word(memory,0xB2FB58,0);lighting.beginPresentation();assert(!lighting.voxelNative);checkVoxel(2);
+ disk.erase("VOXELS.VPL");lighting.beginPresentation();assert(!lighting.renderActor(v,{},image)&&lighting.failure=="voxel-current-vpl-unavailable");
  liveVpl(3);lighting.beginPresentation();checkVoxel(3);assert(lighting.revision()==geometryRevision);
  std::cout<<"PASS production VPL memory priority, legacy recovery, same-clock live presentation, geometry retention and unavailable-source rejection\n";
  // Bullet visuals are neither Techno health objects nor ordinary unit art.

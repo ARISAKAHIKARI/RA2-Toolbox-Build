@@ -361,32 +361,42 @@ public:
   if(!match||model_.match!=match||!lastGoodAt_||DWORD(now-lastGoodAt_)>=550||folded_||model_.selected<=0||model_.groupCount<=0)return false;
   const auto&assets=hostcameo::manager();
   if(model_.selected==1){
-   if(assets.needsResources(model_.single.type))return true;
+   if(assets.needsResources(model_.single.type,now))return true;
    const int first=std::max(0,page_)*panelmetrics::CargoPerPage;
-   for(int i=first;i<std::min(model_.passengerCount,first+panelmetrics::CargoPerPage);++i)if(assets.needsResources(model_.passenger[i].type))return true;
+   for(int i=first;i<std::min(model_.passengerCount,first+panelmetrics::CargoPerPage);++i)if(assets.needsResources(model_.passenger[i].type,now))return true;
   }else{
    const int first=std::max(0,page_)*9;
-   for(int i=first;i<std::min(model_.groupCount,first+9);++i)if(assets.needsResources(model_.groups[i].type))return true;
+   for(int i=first;i<std::min(model_.groupCount,first+9);++i)if(assets.needsResources(model_.groups[i].type,now))return true;
   }
   return false;
  }
  void refreshCameos(const external::unitpanel::Model&model,
         std::shared_ptr<const external::ProcessConnection> connection,
-        uint32_t scenario,uint32_t cells,DWORD now,void(*renewResources)()){
+        const worldframe::Token&source,DWORD now,void(*renewResources)()){
   auto&assets=hostcameo::manager();
-  assets.identity(std::move(connection),model.match,scenario,cells);assets.poll(now);
+  if(!source||source->key.match!=model.match)return;
+  assets.identity(std::move(connection),model.match,source->key.scenario,source->key.cells);assets.poll(now);
+  // Read immutable metadata from the already pinned tactical source. No
+  // new process reads, no change to the wire layout, no localized name guess.
+  auto observe=[&](uint32_t type){
+   char id[24]{};
+   if(type>=0x10000&&type<0x7fffffe8u&&source->read(type+0x24,id,23)&&id[0])
+    assets.observeType(type,id);
+  };
+  for(int i=0;i<model.groupCount;++i)observe(model.groups[i].type);
+  if(model.selected==1){observe(model.single.type);for(int i=0;i<model.passengerCount;++i)observe(model.passenger[i].type);}
   if(cameoRevision_!=assets.revision()){cameoRevision_=assets.revision();invalidate();}
   if(folded_||model.selected<=0||model.groupCount<=0)return;
   // The producer's lease is 250ms; pending decode retries wait 500ms or more.
   // Renew from the visible panel independently of the worker/request gate.
   bool needed=false;
   if(model.selected==1){
-   needed=assets.needsResources(model.single.type);
+   needed=assets.needsResources(model.single.type,now);
    const int first=std::max(0,page_)*panelmetrics::CargoPerPage;
-   for(int i=first;i<std::min(model.passengerCount,first+panelmetrics::CargoPerPage);++i)needed|=assets.needsResources(model.passenger[i].type);
+   for(int i=first;i<std::min(model.passengerCount,first+panelmetrics::CargoPerPage);++i)needed|=assets.needsResources(model.passenger[i].type,now);
   }else{
    const int first=std::max(0,page_)*9;
-   for(int i=first;i<std::min(model.groupCount,first+9);++i)needed|=assets.needsResources(model.groups[i].type);
+   for(int i=first;i<std::min(model.groupCount,first+9);++i)needed|=assets.needsResources(model.groups[i].type,now);
   }
   if(needed&&renewResources)renewResources();
   // Visible page first; one miss in flight, no time-based artificial delay

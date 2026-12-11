@@ -27,11 +27,13 @@ public:
   {
    std::lock_guard<std::mutex>lock(mutex_);
    auto hit=entries_.find(key);
-   if(hit!=entries_.end()&&uint32_t(now-hit->second.observed)<5000)return hit->second;
+   if(hit!=entries_.end()&&uint32_t(now-hit->second.observed)<(hit->second.complete?5000u:500u))return hit->second;
    if(!building_.insert(key).second){SourceObservation pending;pending.pending=true;return pending;}
   }
   Flight flight{*this,key};auto result=observe();
-  if(result.complete){
+  // Cache a failed observation briefly, not its precedence as truth.
+  // Multiple Host workers must not perform the same incomplete index walk.
+  if(result.complete||(!result.pending&&!result.directory)){
    std::lock_guard<std::mutex>lock(mutex_);
    if(entries_.size()>=16&&!entries_.count(key)){
     auto oldest=std::max_element(entries_.begin(),entries_.end(),[&](const auto&a,const auto&b){
@@ -72,8 +74,8 @@ class Files {
   LARGE_INTEGER pos;pos.QuadPart=offset;DWORD got=0;bool ok=SetFilePointerEx(f,pos,nullptr,FILE_BEGIN)&&ReadFile(f,out,DWORD(n),&got,nullptr)&&got==n;CloseHandle(f);return ok;
  }
 public:
- void clear(){root.clear();directory.reset();last=epoch=process=0;fingerprint=metadataFingerprint=connection_=0;pending_=complete_=attempted_=false;interval_=5000;}
- template<class Reader>void update(Reader&r,uint32_t pid,uint32_t match,bool diskOnly=false){
+ void clear(){root.clear();directory.reset();last=epoch=process=0;fingerprint=metadataFingerprint=connection_=0;pending_=complete_=attempted_=diskOnly_=false;interval_=5000;}
+ template<class Reader>void update(Reader&r,uint32_t pid,uint32_t match,bool diskOnly=false,bool requireVerified=false){
   const uint32_t now=GetTickCount();const auto generation=connection(r,0);
   if(pid==process&&match==epoch&&connection_==generation&&diskOnly_==diskOnly&&attempted_&&uint32_t(now-last)<interval_)return;
   if(pid!=process||match!=epoch||connection_!=generation||diskOnly_!=diskOnly)clear();process=pid;epoch=match;connection_=generation;diskOnly_=diskOnly;
@@ -100,6 +102,7 @@ public:
   };
   std::vector<LiveIndex> decoded;
   if(!diskOnly)decoded=indices(ObservedRead{&r,&observedAll});
+  if(requireVerified&&!observedAll)return {{},0,0,now,false,false};
   // Re-scan metadata, but do not repeat RSA/Blowfish and index reads every five
   // seconds while the installation and game's decoded directory are unchanged.
   uint64_t next=14695981039346656037ull;auto fold=[&](const void*p,size_t n){const auto*b=static_cast<const uint8_t*>(p);for(size_t i=0;i<n;++i){next^=b[i];next*=1099511628211ull;}};
@@ -144,6 +147,7 @@ public:
   last=result.observed;interval_=result.complete?5000:1000;
  }
  size_t count()const{return directory?directory->count():0;}
+ bool verified()const{return complete_;}
  DirectoryBank::Pin directoryPin()const{return directory;}
  bool pending()const{return pending_;}
  uint64_t revision()const{return fingerprint^(metadataFingerprint*0x9e3779b97f4a7c15ull)^(uint64_t(process)<<32)^epoch;}
@@ -187,6 +191,40 @@ public:
  }
  bool load(const std::string&nm,SharedBytes&out){auto bytes=pin(nm);if(!bytes)return false;out=SharedBytes(std::move(bytes));return true;}
  // Legacy callers that require an owned/mutable buffer opt into a copy.
+ bool load(const std::string&nm,std::vector<uint8_t>&out){auto bytes=pin(nm);if(!bytes)return false;out=*bytes;return true;}
+};
+// Installation and the published native directory are independent domains.
+// Live inventory changes must not invalidate the installation directory.
+// A verified live (or retained verified) entry wins; an unverified partial
+// mount list cannot hide a working disk entry. Neither layer reads game bytes
+// when looking up a file. The callers choose which evidence to use for names.
+class LayeredFiles {
+ Files published_,installation_;
+public:
+ void clear(){published_.clear();installation_.clear();}
+ void clearPublished(){published_.clear();}
+ template<class Live,class Disk>void update(Live&live,Disk&disk,uint32_t pid,uint32_t match){
+  installation_.update(disk,pid,match,true);
+  published_.update(live,pid,match,false,true);
+ }
+ template<class Disk>void updateInstallation(Disk&disk,uint32_t pid,uint32_t match){
+  installation_.update(disk,pid,match,true);
+ }
+ Files& installation(){return installation_;}
+ const Files& installation()const{return installation_;}
+ bool pending()const{return published_.pending()||!published_.verified();}
+ size_t count()const{return std::max(published_.count(),installation_.count());}
+ DirectoryBank::Pin directoryPin()const{return published_.verified()?published_.directoryPin():installation_.directoryPin();}
+ uint64_t revision()const{
+  // Both inputs are material revisions, not publication serial numbers.
+  return published_.revision()^(installation_.revision()*0xD6E8FEB86659FD93ull);
+ }
+ ArchiveByteBank::Bytes pin(const std::string&nm){
+  if(published_.verified())if(auto bytes=published_.pin(nm))return bytes;
+  if(auto bytes=installation_.pin(nm))return bytes;
+  return published_.verified()?ArchiveByteBank::Bytes{}:published_.pin(nm);
+ }
+ bool load(const std::string&nm,SharedBytes&out){auto bytes=pin(nm);if(!bytes)return false;out=SharedBytes(std::move(bytes));return true;}
  bool load(const std::string&nm,std::vector<uint8_t>&out){auto bytes=pin(nm);if(!bytes)return false;out=*bytes;return true;}
 };
 }}

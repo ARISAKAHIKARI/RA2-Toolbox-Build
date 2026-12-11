@@ -18,6 +18,7 @@ static bool oreMiner(uint32_t type){return type&&oreTypeAllowed(type,true)&&
 #include "ore_queue.h"
 // Runtime samples raw fields and original read-only weapon/range decisions.
 // The same pure planner ranks those facts in the configured EXE or Runtime location.
+static bool readMapCellChecked(int x,int y,uint32_t&cell);
 #include "combat_probe_bridge.h"
 static planner::World planningWorld,planningCapture;static int planningFrame=-1;static uint32_t planningSerial,inputSerial,planningWorldPublication;
 static int pausedOreFrame=-1;static uint32_t pausedOreInputSerial=0;
@@ -73,6 +74,15 @@ static uint32_t rawObjectID(uint32_t pointer){
   return expected&&readObjectIdentity(pointer,actual)&&actual==expected?actual:0;
  }
  uint32_t id=0;return worldObjects.contains(pointer)&&readObjectIdentity(pointer,id)?id:0;
+}
+static bool readMapCellChecked(int x,int y,uint32_t&cell){
+ cell=0;if(x<=0||y<=0||x>=512||y>=512)return true;
+ struct Header{uint32_t cells;int count;};Header header{};
+ if(!read(0x87F7E8+316,&header,sizeof header)||header.count<0||header.count>512*512||
+    (header.count&&(header.cells<0x10000||uint64_t(header.cells)+uint64_t(header.count)*4>0x80000000ull)))return false;
+ const int index=y*512+x;
+ if(index>=header.count)return true;
+ return read(header.cells+uint32_t(index)*4,&cell,4)&&(!cell||(cell>=0x10000&&cell<0x80000000u));
 }
 static uint32_t readMapCell(int x,int y){
  if(x<=0||y<=0||x>=512||y>=512)return 0;int index=y*512+x,count=get<int>(0x87F7E8+320);uint32_t cells=get<uint32_t>(0x87F7E8+316);

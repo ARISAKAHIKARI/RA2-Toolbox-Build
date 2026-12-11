@@ -7,7 +7,7 @@ import os,subprocess,tempfile
 root=Path(__file__).resolve().parents[2]
 host=Path(os.environ.get('CONSTRUCTION_HOST',root/'assist/source/construction_host.h')).read_text()
 position=host[host.index('static void resizePanel()'):host.index('static bool usable();')]
-types=host[host.index('struct PaintRequest {'):host.index('struct PanelPainter {')]
+types=host[host.index('struct PaintRequest {'):host.index('static um::LayeredCameos::Result preparePanelIcon(') if 'static um::LayeredCameos::Result preparePanelIcon(' in host else host.index('struct PanelPainter {')]
 modern='static std::shared_ptr<const Painted> paintedFrame;' in host
 helpers=host[host.index('static std::shared_ptr<const Painted> paintedFrame;' if modern else 'static LRESULT CALLBACK proc('):host.index('static void service()')]
 prefix=('#define TARGETED_STACK_CANCEL\n' if 'static void removeVisibleRow(' in host else '')+('#define OBSERVATION_GATE\n' if 'panelObservationReady' in helpers else '')+r'''

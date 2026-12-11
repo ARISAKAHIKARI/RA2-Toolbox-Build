@@ -2992,7 +2992,7 @@ static void paint(){
   // stay alive. The cameo worker validates generation/match/scenario/cells
   // before and after decoding; this does not authorize a retained command.
   if(externalWorldSource)unitpanelhost::panel.refreshCameos(selectionModel,
-   externalReader.connectionIdentity(),externalWorldSource->key.scenario,externalWorldSource->key.cells,GetTickCount(),[]{externalReader.subscribeDisplay(worldframe::Resources);});
+   externalReader.connectionIdentity(),externalWorldSource,GetTickCount(),[]{externalReader.subscribeDisplay(worldframe::Resources);});
   unitpanelhost::panel.update(selectionModel,screenX,screenBottom,available,panelStateReady,panelModesVisible);
  }else if(unitPanelEnabled){panelMagnetronReceipt=panelMagnetronMatch=0;
   if(externalWorldSource&&externalWorldSource->tacticalDisplay&&(externalWorldSource->tacticalDisplay->unavailable&external::presentation::Tactical::Panel))unitpanelhost::panel.hide();

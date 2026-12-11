@@ -17,33 +17,57 @@ struct SampleResult {
 // Owned exclusively by the sampling worker. Callbacks are synchronous and
 // scoped to this task; neither the UI reader nor its page cache is shared.
 class SamplingTask {
- external::ReadSession reader_;external::assets::Files files_;
- uint64_t generation_=0,connection_=0;uint32_t pid_=0,match_=0;IconCache* cache_;
+ std::unique_ptr<external::ReadSession> reader_;external::assets::LayeredFiles files_;external::assets::CameoCatalog diskCameos_;
+ uint64_t generation_=0,connection_=0;uint32_t pid_=0,match_=0,filesCheckedAt_=0;bool filesChecked_=false;IconCache* cache_;
  worldframe::Key lastWorld_{};
  bool sharedWorld_=false;
  struct AssetReader {
-  external::ReadSession& reader;
+  external::ReadSession& reader;bool published;
   bool imagePath(wchar_t*p,DWORD*n){return reader.imagePath(p,n);}
-  uint64_t generation()const{return reader.generation();}
-  bool readFresh(uint32_t p,void*out,size_t n){return reader.readLive(p,out,n);}
+  uint64_t generation()const{return reader.generation()^(published?uint64_t(reader.publishedResourceInventory())*0xD6E8FEB86659FD93ull:0); }
+  bool readFresh(uint32_t p,void*out,size_t n){return published?reader.readPublishedResource(p,out,n):reader.readLive(p,out,n);}
+  bool cstring(uint32_t p,size_t limit,std::string&out){
+   return published?reader.readPublishedString(p,limit,out):external::assets::resourceNameFallback([&](uint32_t at,void*dest,size_t n){return readFresh(at,dest,n);},p,limit,out);
+  }
  };
  inline static thread_local SamplingTask* current_=nullptr;
- static bool memory(uint32_t p,void*out,size_t n){return current_&&current_->reader_.readLive(p,out,n);}
- static bool artMemory(uint32_t p,void*out,size_t n){
-  auto&r=current_->reader_;
-  return r.worldFrameActive()?r.readLive(p,out,n):r.read(p,out,n);
+ static bool memory(uint32_t p,void*out,size_t n){
+  if(!current_)return false;auto&c=*current_;
+  return c.sharedWorld_?c.reader_->readPublishedResource(p,out,n):c.reader_->readLive(p,out,n);
+ }
+ static bool artMemory(uint32_t p,void*out,size_t n){return memory(p,out,n);}
+ static bool sidebarMemory(uint32_t p,void*out,size_t n){
+  auto&c=*current_;if(!c.sharedWorld_)return c.reader_->read(p,out,n);
+  const auto token=c.reader_->worldFrameToken();return token&&token->read(p,out,n);
  }
  external::assets::RuntimeCameos<decltype(&memory)> cameos_{&memory};
  std::unique_ptr<Sampler<external::SharedReadView,external::NoResolve>> sampler_;
- static bool load(const char*name,std::vector<uint8_t>&out){auto&c=*current_;AssetReader art{c.reader_};c.files_.update(art,c.pid_,c.match_);return c.files_.load(name,out);}
+ void updateFiles(uint32_t match){
+  if(match_!=match){cameos_.clear();diskCameos_.clear();files_.clear();match_=match;filesChecked_=false;}
+  const auto now=GetTickCount();if(filesChecked_&&uint32_t(now-filesCheckedAt_)<250)return;
+  filesChecked_=true;filesCheckedAt_=now;
+  AssetReader art{*reader_,sharedWorld_};files_.update(art,*reader_,pid_,match_);
+  auto&disk=files_.installation();
+  diskCameos_.updatePinned([&](const char*name){return disk.pin(name);},disk.revision());
+ }
+ static bool load(const char*name,std::vector<uint8_t>&out){auto&c=*current_;return c.files_.load(name,out);}
+ static bool loadDisk(const char*name,std::vector<uint8_t>&out){return current_->files_.installation().load(name,out);}
+ static void resolveDisk(Type&t,uint32_t match){
+  auto&c=*current_;c.updateFiles(match);
+  auto file=c.diskCameos_.resolve(t.id,"","",false,true);
+  std::memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)std::memcpy(t.cameo,file.data(),file.size());
+ }
  static void resolve(Type&t,uint32_t match){
-  auto&c=*current_;if(c.match_!=match){c.cameos_.clear();c.match_=match;}AssetReader art{c.reader_};c.files_.update(art,c.pid_,match);
-  char image[26]{};art.readFresh(t.ptr+0x1F8,image,25);
+  auto&c=*current_;c.updateFiles(match);
+  char image[26]{};memory(t.ptr+0x1F8,image,25);
   const auto now=GetTickCount64();c.cameos_.beginPresentation(now);
-  auto file=c.cameos_.resolvePinned([&](const char*name){return c.files_.pin(name);},c.files_.revision(),c.files_.revision()^(now/5000),t.id,image,t.cameo);
+  // Native metadata, when positively observed, wins; disk baseline can map
+  // unmaterialized types even when native cameo is empty or None.
+  auto file=c.cameos_.resolvePublished(c.files_.revision()^(now/5000),t.id,image,t.cameo);
+  if(file.empty())file=c.diskCameos_.resolve(t.id,"","",false,true);
   memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
  }
- void reset(){sampler_.reset();files_.clear();cameos_.clear();reader_.close();lastWorld_={};sharedWorld_=false;match_=0;}
+ void reset(){sampler_.reset();files_.clear();cameos_.clear();diskCameos_.clear();reader_.reset();lastWorld_={};sharedWorld_=false;match_=0;filesChecked_=false;}
 public:
  explicit SamplingTask(IconCache*cache):cache_(cache){}
  std::shared_ptr<const SampleResult> run(const SampleRequest&request){
@@ -51,22 +75,26 @@ public:
   if(!pid_)return {};
   auto result=std::make_shared<SampleResult>();result->request=request;
   result->sharedWorld=external::hasMonitorWorldProducer(pid_,connection_);
-  if(!reader_.open(pid_)){result->openError=reader_.lastOpenError;result->snapshot=std::make_shared<const Snapshot>();return result;}
-  // PID reuse may open a different process before the UI detects its old
-  // handle's exit. Never publish that new process under the old identity.
-  if(reader_.generation()!=request.connection)return {};
+  if(!reader_||sharedWorld_!=result->sharedWorld){
+   reset();sharedWorld_=result->sharedWorld;reader_=std::make_unique<external::ReadSession>();
+   // The integrated monitor is a true publication-only consumer, even
+   // during exceptions, failed scopes or accidental legacy read calls.
+   if(sharedWorld_)reader_->forbidRemoteReads();
+  }
+  if(!reader_->open(pid_)){result->openError=reader_->lastOpenError;result->snapshot=std::make_shared<const Snapshot>();return result;}
+  if(reader_->generation()!=request.connection)return {};
   struct Binding {SamplingTask*previous;Binding(SamplingTask*p):previous(current_){current_=p;}~Binding(){current_=previous;}} binding(this);
   if(!sampler_)sampler_=std::make_unique<Sampler<external::SharedReadView,external::NoResolve>>(
-    external::SharedReadView{&reader_},external::NoResolve{},cache_,load,resolve,artMemory);
-  if(sharedWorld_!=result->sharedWorld){sampler_->reset();lastWorld_={};sharedWorld_=result->sharedWorld;}
+    external::SharedReadView{reader_.get()},external::NoResolve{},cache_,load,resolve,artMemory,sidebarMemory,loadDisk,resolveDisk);
   if(sharedWorld_){
-   reader_.setWorldDemand(worldframe::MonitorStats);
-   external::WorldFrameScope world(reader_,0);
+   reader_->setWorldDemand(worldframe::MonitorStats|worldframe::Resources);
+   external::WorldFrameScope world(*reader_,0);
    if(!world){result->waitingForWorld=true;return result;}
-   result->source=reader_.worldFrameToken()->key;
+   result->source=reader_->worldFrameToken()->key;
    const bool changed=lastWorld_.match&&!lastWorld_.sameWorld(result->source);
-   if(changed)sampler_->reset();
+   if(changed){sampler_->reset();files_.clear();cameos_.clear();diskCameos_.clear();match_=0;filesChecked_=false;}
    lastWorld_=result->source;
+   if(match_)updateFiles(match_);
    const auto&snapshot=sampler_->sample(GetTickCount(),true);
    if(world.complete()&&snapshot.status==1)result->snapshot=std::make_shared<const Snapshot>(snapshot);
    else{
@@ -75,8 +103,8 @@ public:
     // changed underneath the monitor and the new statistics are incomplete.
     if(changed)result->snapshot=std::make_shared<const Snapshot>();
    }
-  }else result->snapshot=std::make_shared<const Snapshot>(sampler_->sample(GetTickCount(),true));
-  result->probe=sampler_->probe();result->readError=reader_.lastReadError;return result;
+  }else {if(match_)updateFiles(match_);result->snapshot=std::make_shared<const Snapshot>(sampler_->sample(GetTickCount(),true));}
+  result->probe=sampler_->probe();result->readError=reader_->lastReadError;return result;
  }
 };
 }

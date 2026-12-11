@@ -1,0 +1,35 @@
+name: Command, Host and installation assets
+on:
+  push:
+    branches:
+      - work/0a9b714-command-host-assets
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify command state, sealed asset binding and icon baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ra2-checks
+          for fixture in moving_acquisition_state target_selection_policy retail_threat_scan layered_cameo_cache cameo_catalog unit_info_panel_mix_cameos unit_monitor_mix_archive world_frame_display_split; do
+            g++ -std=c++17 -O2 -UNDEBUG -pthread -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/ra2-checks/$fixture"
+            "/tmp/ra2-checks/$fixture"
+          done
+          for fixture in catalogue_recovery cameo_palette owned_counter round_transition; do
+            g++ -std=c++17 -O2 -UNDEBUG -pthread "source/unit_monitor/tests/$fixture.cpp" -o "/tmp/ra2-checks/$fixture"
+            "/tmp/ra2-checks/$fixture"
+          done
+          python source/assist/tests/combat_probe_sampling.py
+          python source/assist/tests/combat_live_admission.py
+          python source/assist/tests/construction_paint_test.py
+          python source/assist/tests/game_assets_host_test.py
+          python source/assist/tests/display_capture_runtime_wiring.py
+  matched-update:
+    needs: focused
+    uses: ./.github/workflows/p0-closeout-update.yml

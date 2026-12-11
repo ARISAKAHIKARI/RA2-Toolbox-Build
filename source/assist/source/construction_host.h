@@ -260,7 +260,6 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
  const uint64_t connection=paintReader.generation();
  decodedPanelIcons.identity(connection,request.match);
  paintDiskFiles.update(paintReader,request.pid,request.match,true);
- if(paintDiskFiles.pending())paintDiskCatalog.clear();
  paintDiskCatalog.updatePinned([](const char*n){return paintDiskFiles.pin(n);},paintDiskFiles.revision());
  const bool published=bool(source)&&bool(paintReader.worldFrameToken());
  if(published)paintAssets.identity(request.pid,request.match,false);

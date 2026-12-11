@@ -25,7 +25,7 @@ struct TypeProbe {
  uint32_t pointer=0,items=0,owners=0;int level=-1;
  uint8_t insignificant=0,spawned=0;char id[24]{};
 };
-template<class Read,class Visit> bool captureVisit(Read read,Stamp&out,Visit visit){
+template<class Read,class Visit,class CameoRead> bool captureVisitWithCameos(Read read,Stamp&out,Visit visit,CameoRead cameoRead){
  Stamp next;auto mix=[&](const void*p,size_t n){auto*b=(const uint8_t*)p;while(n--)next.hash=(next.hash^*b++)*1099511628211ull;};
  struct Header {uint32_t items;int capacity;uint32_t flags;int count;};
  static_assert(sizeof(Header)==16,"native vector header layout");
@@ -40,7 +40,7 @@ template<class Read,class Visit> bool captureVisit(Read read,Stamp&out,Visit vis
    const int count=std::min(Chunk,n-first);
    if(!read(p+uint32_t(first)*4,pointers,size_t(count)*4))return false;
    for(int i=0;i<count;++i){uint32_t t=pointers[i],owners=0;int level=-1;uint8_t insignificant=0,spawned=0;char id[24]{},cameo[24]{};
-    if(t<0x10000||!read(t+0x24,id,24)||!id[0]||!read(t+0x634,&level,4)||!read(t+0x6CC,&owners,4)||!read(t+0x232,&insignificant,1)||!read(t+0xD54,&spawned,1)||!read(t+0x6D6,cameo,24))return false;
+    if(t<0x10000||!read(t+0x24,id,24)||!id[0]||!read(t+0x634,&level,4)||!read(t+0x6CC,&owners,4)||!read(t+0x232,&insignificant,1)||!read(t+0xD54,&spawned,1)||!cameoRead(t+0x6D6,cameo,24))return false;
     mix(&t,4);mix(id,24);mix(cameo,24);mix(&level,4);mix(&owners,4);mix(&insignificant,1);mix(&spawned,1);
     TypeProbe probe{};probe.pointer=t;probe.items=p;probe.owners=owners;probe.level=level;probe.insignificant=insignificant;probe.spawned=spawned;
     std::copy_n(id,24,probe.id);visit(a,first+i,probe);
@@ -49,6 +49,9 @@ template<class Read,class Visit> bool captureVisit(Read read,Stamp&out,Visit vis
   Header after{};if(!read(a+4,&after,sizeof after)||after.items!=p||after.count!=n)return false;
  }
  if(!next.count)return false;out=next;return true;
+}
+template<class Read,class Visit> bool captureVisit(Read read,Stamp&out,Visit visit){
+ return captureVisitWithCameos(read,out,visit,read);
 }
 template<class Read> bool capture(Read read,Stamp&out){
  return captureVisit(read,out,[](uint32_t,int,const TypeProbe&){});
@@ -80,6 +83,14 @@ public:
  }
  template<class R>bool capture(R read,Stamp&out){
   return collect(read,[&](auto tracked){return catalogue::capture(tracked,out);},pages_,candidate_);
+ }
+ // Statistics may sample name bytes from their optional art domain. They
+ // still detect a known name change, without turning an art miss into a
+ // failed dynamic roster/counter observation.
+ template<class R,class CameoRead>bool captureStatistics(R read,Stamp&out,CameoRead cameoRead){
+  return collect(read,[&](auto tracked){
+   return captureVisitWithCameos(tracked,out,[](uint32_t,int,const TypeProbe&){},cameoRead);
+  },pages_,candidate_);
  }
  // Projection fields (e.g. localized names) need their own dependency set.
  // A stamp-only success must never discard those pages, and an incomplete

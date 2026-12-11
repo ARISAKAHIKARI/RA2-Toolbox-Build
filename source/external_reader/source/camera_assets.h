@@ -35,7 +35,7 @@ namespace external { namespace cameraassets {
 // One context per read session/thread; decoders and rules are shared by the
 // observation windows and real-scene minimap without sharing mutable readers.
 template<class Reader>class Context {
- Reader&reader_;uint32_t process_=0,match_=0;
+ Reader&reader_;uint32_t process_=0,match_=0;uint64_t connectionGeneration_=0;
  uint32_t rawRevision_=0,inventoryRevision_=0;
  template<class R>static auto rawRevision(R&r,int)->decltype(r.publishedResourceRevision()){return r.publishedResourceRevision();}
  template<class R>static uint32_t rawRevision(R&,long){return 0;}
@@ -49,6 +49,8 @@ template<class Reader>class Context {
  std::map<std::array<uint32_t,256>,std::weak_ptr<const std::vector<uint32_t>>>gpuPalettes_;
  std::shared_ptr<const gpuvoxel::PacketCache::VplSnapshot>gpuVplSnapshot_;
  uint64_t gpuVplSignature_=0;
+ assets::ArchiveByteBank::Bytes localVplBytes_;
+ external::voxel::Vpl localVpl_;
  int detail_=0;
  resolutionsampling::Selection resolution_;
  pixelupgrade::PaletteRange paletteRange_=pixelupgrade::PaletteRange::OriginalDAC;
@@ -144,26 +146,30 @@ public:
  void clearWorldCaches(){cameoCatalog.clear();presentationRevision_=0;presentationRevisionKnown_=false;presentationPalettes_.clear();presentationArt_.clear();overlayPalettes_.clear();gpuPackets_.clear();voxelGeometry_.clear();gpuPalettes_.clear();gpuVplSnapshot_.reset();gpuVplSignature_=0;terrainPaletteLive_=presentation_=presentationVplFresh_=false;voxelLight={};voxelChecked=voxelNative=false;voxelRevision=~uint64_t(0);}
  // The reader is already closed. Drop per-session bytes without performing
  // any live resource lookup; shared bounded installation caches stay shared.
- void retire(){clearWorldCaches();process_=match_=0;files.clear();}
+ void retire(){clearWorldCaches();process_=match_=0;connectionGeneration_=0;files.clear();localVplBytes_.reset();localVpl_={};}
  void identity(uint32_t process,uint32_t match,bool lighting=true){
   const uint32_t raw=rawRevision(reader_,0),inventory=inventoryRevision(reader_,0);
-  const bool newInventory=process_!=process||match_!=match||inventoryRevision_!=inventory;
-  if(newInventory){clearWorldCaches();buildingMask.reset();maskRevision=~uint64_t(0);files.clear();artINI.clear();rulesINI.clear();iniReady=false;}
+  const auto connection=ResourceRead::generationOf(reader_,0);
+  const bool newWorld=process_!=process||match_!=match||connectionGeneration_!=connection;
+  const bool newInventory=newWorld||inventoryRevision_!=inventory;
+  if(newInventory){clearWorldCaches();buildingMask.reset();maskRevision=~uint64_t(0);
+   if(newWorld){files.clear();localVplBytes_.reset();localVpl_={};}else files.clearPublished();
+   artINI.clear();rulesINI.clear();iniReady=false;}
   else if(rawRevision_!=raw){
    // GPU packets and animated geometry are keyed by immutable model owners,
    // exact palette and VPL identity. They cannot alias a recaptured model.
    // Retain their bounded LRUs; discard only pointer/revision-bound state.
    presentationRevisionKnown_=false;presentationPalettes_.clear();presentationArt_.clear();overlayPalettes_.clear();buildingMask.reset();maskRevision=~uint64_t(0);
   }
-  process_=process;match_=match;rawRevision_=raw;inventoryRevision_=inventory;
+  process_=process;match_=match;connectionGeneration_=connection;rawRevision_=raw;inventoryRevision_=inventory;
   if(lighting)update();else updateFiles();
  }
 
-external::assets::Files files;
+external::assets::LayeredFiles files;
 std::string failure;
 worldframe::ResourceDependency failedMaterialDependency_{};
 worldframe::ResourceDependency failedMaterialDependency()const{return failedMaterialDependency_;}
-void updateFiles(){files.update(resourceRead,process_,match_);}
+void updateFiles(){files.update(resourceRead,reader_,process_,match_);}
 void update(){updateFiles();vpl();}
 // An unavailable theatre is not theatre zero. A render may only replace its
 // complete front after this checked snapshot; legacy cache users retain the
@@ -215,10 +221,25 @@ external::assets::EffectiveINI<ResourceRead> artINI,rulesINI;uint64_t iniRevisio
   // live presentation captures every pass and keeps geometry revision separate.
   // The live double-read above is still mandatory. An unchanged, freshly
   // verified VPL need not expand the same 32 pages into 256 GPU pages again.
-  if(voxelLight.capture(read)){voxelNative=true;if(force)presentationVplFresh_=true;if(gpuPresentation_)gpuVplSnapshot();return;}
-  if(force)return; // current-presentation VXL never uses stale or guessed light tables
-  if(voxelLight.ready())return;
-  std::vector<uint8_t>b;if(files.load("VOXELS.VPL",b))voxelLight.load(b);
+  if(Read::isolate(reader_,[&]{return voxelLight.capture(read);},0)){
+   voxelNative=true;if(force)presentationVplFresh_=true;if(gpuPresentation_)gpuVplSnapshot();return;
+  }
+  // Load a validated table from the current installation, not the previous
+  // live table. Current poses and owners remain from the sealed world.
+  // A presentation can use file lighting while its live asset is pending,
+  // and the next verified live sample automatically supersedes it.
+  if(!force&&voxelLight.ready())return;
+  auto bytes=files.pin("VOXELS.VPL");
+  if(bytes!=localVplBytes_){
+   localVplBytes_=std::move(bytes);localVpl_={};
+   if(localVplBytes_)localVpl_.load(*localVplBytes_);
+  }
+  if(localVpl_.ready()){
+   const bool changed=voxelLight.signature()!=localVpl_.signature();
+   if(changed)voxelLight=localVpl_;
+   voxelNative=false;if(force)presentationVplFresh_=true;if(gpuPresentation_)gpuVplSnapshot();return;
+  }
+  if(force){voxelLight={};voxelNative=false;gpuVplSnapshot();}
  }
 void metadata(){uint64_t revision=files.revision();uint64_t generation=revision^(inventoryRevision_?uint64_t(inventoryRevision_)*0xD6E8FEB86659FD93ull:GetTickCount64()/5000);artINI.generation(generation);rulesINI.generation(generation);if(revision==iniRevision&&iniReady)return;
  if(revision!=iniRevision){iniRevision=revision;iniReady=false;artINI.clear();rulesINI.clear();}
@@ -227,7 +248,14 @@ void metadata(){uint64_t revision=files.revision();uint64_t generation=revision^
  const bool artReady=artINI.parsePinned(std::move(art)),rulesReady=rulesINI.parsePinned(std::move(rules));
  iniReady=artReady&&rulesReady;
 }
-std::string artName(uint32_t type){metadata();std::string stem=text(type+0x1F8,25);if(stem.empty()){auto id=text(type+0x24,24);stem=rulesINI.get(id,"IMAGE");if(stem.empty())stem=id;}return external::assets::name(stem);}
+std::string artName(uint32_t type){metadata();std::string stem;
+ // The type identity must be observed; a missing optional native image name
+ // can be resolved via the installation Rule/Art binding without poisoning
+ // the dynamic scene. Do not infer an object's identity from file names.
+ Read::isolate(reader_,[&]{stem=text(type+0x1F8,25);return !stem.empty();},0);
+ if(stem.empty()){auto id=text(type+0x24,24);stem=rulesINI.get(id,"IMAGE");if(stem.empty())stem=id;}
+ return external::assets::name(stem);
+}
 ArtSections artSections(uint32_t type){
  // Geometry, sprite names and palette lookup all use the same art binding
  // during this pinned render. A new presentation resolves it again.
@@ -277,7 +305,7 @@ bool convertedPalette(uint32_t convert,std::array<uint32_t,256>&out){
  for(int i=0;i<256;++i){out[i]=nativepacked::color(colors[i],0xff000000u,rgb555);
  }out[0]=0;lastPaletteLive_=true;return true;
 }
-bool palette(bool iso,std::array<uint32_t,256>&out){lastPaletteLive_=false;if(iso&&external::terrain::palette(read,0xABBED0,out)){lastPaletteLive_=true;terrainPaletteLive_=true;return true;}if(iso&&terrainPaletteLive_)return false;std::vector<uint8_t> bytes;std::string n=iso?theater(68,10):"UNIT"+theater(78,3);if(n.empty()){failure="palette-theater-name";return false;}n+=".PAL";if(!files.load(n,bytes)){failure="palette-not-found:"+n;return false;}if(!external::assets::pal(bytes,out,paletteRange_)){failure="palette-format:"+n;return false;}return true;}
+bool palette(bool iso,std::array<uint32_t,256>&out){lastPaletteLive_=false;if(iso&&Read::isolate(reader_,[&]{return external::terrain::palette(read,0xABBED0,out);},0)){lastPaletteLive_=true;terrainPaletteLive_=true;return true;}std::vector<uint8_t> bytes;std::string n=iso?theater(68,10):"UNIT"+theater(78,3);if(n.empty()){failure="palette-theater-name";return false;}n+=".PAL";if(!files.load(n,bytes)){failure="palette-not-found:"+n;return false;}if(!external::assets::pal(bytes,out,paletteRange_)){failure="palette-format:"+n;return false;}return true;}
 std::vector<std::string> spriteNames(uint32_t type,uint32_t pointer,bool overlay=false,bool buildingPart=false,uint32_t parentType=0){
  auto live=external::assets::shapeName(resourceRead,pointer);const auto sections=artSections(type);
  bool seasonal=(word(type+0x22C)&255)||artYes(sections,"THEATER");
@@ -314,7 +342,7 @@ bool sampleSpritePalette(uint32_t type,const std::string&file,bool overlay,uint3
  bool iso=artYes(sections,"TERRAINPALETTE")||seasonal||terrain;
  // A type-specific live scheme already contains its custom palette and remap.
  // The global unit scheme cannot substitute for a missing custom scheme.
- if(!overlay&&!iso&&(custom.empty()||word(type+0xDF0))&&external::voxel::palette(read,type,owner,out)){lastPaletteLive_=true;return true;}
+ if(!overlay&&!iso&&Read::isolate(reader_,[&]{return (custom.empty()||word(type+0xDF0))&&external::voxel::palette(read,type,owner,out);},0)){lastPaletteLive_=true;return true;}
  bool ok=false;
  if(!custom.empty()){custom=external::assets::name(custom);if(custom.size()>4&&custom.substr(custom.size()-4)==".PAL")ok=paletteFile(custom,out);
   else ok=paletteFile(custom+theater(78,3)+".PAL",out)||paletteFile(custom+".PAL",out);
@@ -322,7 +350,7 @@ bool sampleSpritePalette(uint32_t type,const std::string&file,bool overlay,uint3
  else if(iso&&seasonal)ok=paletteFile("ISO"+external::assets::name(file.substr(file.size()-3))+".PAL",out);
  else ok=palette(iso,out);
  if(!ok)return false;
- if(!iso&&!overlay&&owner>=0x10000){uint8_t rgb[3]{};if(read(owner+22265,rgb,3))for(int i=16;i<32;++i){unsigned f=unsigned(8+i-16);out[i]=0xff000000u|((unsigned(rgb[0])*f/23)<<16)|((unsigned(rgb[1])*f/23)<<8)|(unsigned(rgb[2])*f/23);}}
+ if(!iso&&!overlay&&owner>=0x10000){uint8_t rgb[3]{};if(!read(owner+22265,rgb,3))return false;for(int i=16;i<32;++i){unsigned f=unsigned(8+i-16);out[i]=0xff000000u|((unsigned(rgb[0])*f/23)<<16)|((unsigned(rgb[1])*f/23)<<8)|(unsigned(rgb[2])*f/23);}}
  return true;
 }
 double conditionYellow(){
@@ -354,7 +382,7 @@ bool refreshOverlayPalette(uint32_t type,uint32_t pointer,int frame,bool terrain
  auto&binding=found->second;
  return external::livepalette::refresh(binding.colors,binding.live,binding.revision,changed,[&](external::livepalette::Sample&sample){
   bool ok=spritePalette(type,binding.file,true,0,sample.colors,terrain);sample.live=lastPaletteLive_;return ok;
- });
+ },true);
 }
 bool overlay(uint32_t type,uint32_t pointer,int frame,external::voxel::Image&out,bool terrain=false){assets::SharedBytes bytes;std::string file;bool disk=shapeBytes(type,pointer,bytes,file,!terrain);std::array<uint32_t,256>pal{};if(!spritePalette(type,file,true,0,pal,terrain))return false;
  bool paletteLive=lastPaletteLive_,paletteChanged=false;uint64_t paletteRevision=1;
@@ -371,8 +399,10 @@ bool overlay(uint32_t type,uint32_t pointer,int frame,external::voxel::Image&out
  if(ok&&!terrain)terrainsprite::overlayDepth(out,(word(type+0x2A9)&255)!=0,(word(type+0x2A8)&255)!=0,(word(type+0x2B3)&255)!=0,(word(type+0x2B5)&255)!=0);
  return ok;}
 bool sprite(uint32_t type,uint32_t pointer,const std::array<uint32_t,256>&pal,int frame,external::voxel::Image&out){
- assets::SharedBytes bytes;std::string filename;if(!shapeBytes(type,pointer,bytes,filename))return false;
- if(external::assets::shp(bytes.view(),frame,pal,out))return true;failure="sprite-load/decode:"+filename+" frame="+std::to_string(frame);return false;
+ assets::SharedBytes bytes;std::string filename;shapeBytes(type,pointer,bytes,filename);
+ if(!bytes.empty()&&external::assets::shp(bytes.view(),frame,pal,out))return true;
+ if(external::voxel::sprite(resourceRead,pointer,pal,out,frame,nullptr,255))return true;
+ failure="sprite-load/decode:"+filename+" frame="+std::to_string(frame);return false;
 }
 // A saved bib/custom rubble is a distinct resource. Its fallback must not
 // silently substitute the building body when the live SHP is demand-loaded.
@@ -777,7 +807,7 @@ bool refreshActorPalette(ActorArt&art,bool&changed){
    ok=terrainPalette?palette(true,sample.colors):spritePalette(art.type,art.paletteFilename,false,art.owner,sample.colors);
   }
   sample.live=lastPaletteLive_;return ok;
- });
+ },true); // current file source, matching identity, stable two-sample colors
 }
 // Share already drawn native materials across main/watch/map contexts. Source
 // fingerprints are computed once per immutable capture, not once per pose.

@@ -20,14 +20,14 @@ struct Attempt {AttemptStage stage=AttemptStage::NotStarted;std::string id,nativ
 struct Icon {
  std::array<uint32_t,um::IW*um::IH> argb{};
  uint32_t retryAt=0,retryDelay=5000;
- bool ready=false,provisional=false;
+ bool ready=false,provisional=false,published=false;
 };
 // A successfully decoded icon is independently presentable. An unrelated
 // in-flight source/INI observation may require an upgrade, not a blank HUD.
 // A changed world, in contrast, must never publish the old world's pixels.
 inline void finishAttempt(Icon&icon,uint32_t now,bool sameWorld,bool assetPending){
  icon.retryAt=now;
- if(!sameWorld)icon.ready=false;
+ if(!sameWorld){icon.ready=false;icon.published=false;}
  icon.provisional=sameWorld&&icon.ready&&assetPending;
  icon.retryDelay=!sameWorld?250u:assetPending?(icon.ready?5000u:500u):5000u;
 }
@@ -37,8 +37,11 @@ inline bool needsAttempt(const Icon&icon,uint32_t now){
 // Keep a previously decoded icon from the same identity during temporary
 // refresh failures. Caller retires all icons on identity changes.
 inline bool adoptAttempt(Icon&current,const Icon&next){
- if(!next.ready&&current.ready){
+ if(current.ready&&(!next.ready||(current.published&&!next.published))){
   current.retryAt=next.retryAt;current.retryDelay=next.retryDelay;
+  // A temporary loss of the resource scope cannot demote previously
+  // verified live metadata to an installation guess.
+  if(current.published)current.provisional=true;
   return false;
  }
  const bool changed=current.ready!=next.ready||
@@ -119,6 +122,20 @@ public:
   const bool ok=readIcon(read,resolve,files,type,out,attempt);
   if(ok&&attempt)attempt->stage=AttemptStage::Ready;
   return ok;
+ }
+ // Installation-only decode uses an independently verified type ID.
+ // Passing an empty ID cannot guess a file from an address or UI name.
+ template<class Resolve>bool loadDiskOne(Resolve resolve,um::AssetLoad files,const std::string&id,uint32_t now,Icon&out){
+  out={};out.retryAt=now;
+  if(id.empty()||id.size()>=24)return false;
+  const auto noRead=[](uint32_t,void*,size_t){return false;};
+  if(!palette(noRead,now,files))return false;
+  um::Type t{};const auto file=resolve(id);
+  if(file.empty()||file.size()>=sizeof t.cameo)return false;
+  std::memcpy(t.cameo,file.data(),file.size());
+  if(!um::readCameoFile(t,files))return false;
+  for(size_t i=0;i<out.argb.size();++i)out.argb[i]=palette_[t.icon[i]];
+  out.ready=true;out.provisional=true;return true;
  }
  const Icon* get(uint32_t type)const{
   auto it=icons_.find(type);return it!=icons_.end()&&it->second.ready?&it->second:nullptr;
