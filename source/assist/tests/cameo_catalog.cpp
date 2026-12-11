@@ -1,6 +1,7 @@
 #include "../../external_reader/source/cameo_catalog.h"
 #include "../../unit_monitor/source/core.h"
 #include "../../unit_monitor/source/cameo_reader.h"
+#include "../../unit_monitor/source/layered_cameo_cache.h"
 #include <cassert>
 #include <map>
 #include <iostream>
@@ -100,5 +101,49 @@ int main(){
  };
  assert(um::readCameoWithMetadata(unavailable,resolveForecast,cache,future,palette,buffer,sizeof buffer,loadFile));
  assert(cache.writes==4&&!nativeReads&&std::string(future.cameo)=="FUTUREICON.SHP"&&future.icon[0]==2);
+ // A file-only catalogue and a live-only resolution are different layers.
+ CameoCatalog disk;disk.update(load,3);
+ assert(disk.resolve("FUTURE","","",false,true)=="FUTUREICON.SHP");
+ assert(c.resolve("FUTURE","","",false,true,false).empty());
+ c.live([](bool rules,const std::string&section,const std::string&key,std::string&out){
+  if(!rules&&section=="FUTURE"&&key=="CAMEO"){out="LIVEICON";return true;}return false;
+ });
+ assert(c.resolve("FUTURE","","",false,true,false)=="LIVEICON.SHP");
+ auto liveShape=shp;liveShape[34]=3;files["LIVEICON.SHP"]=liveShape;
+ files["CAMEO.PAL"].assign(768,0);files["CAMEO.PAL"][2*3]=63;files["CAMEO.PAL"][3*3+2]=63;
+ um::LayeredCameos layers;layers.identity(1,2);
+ unsigned diskLoads=0,liveLoads=0;
+ auto decodeFile=[&](const std::string&name,auto&pixels){
+  um::Type type{};assert(name.size()<sizeof type.cameo);std::strcpy(type.cameo,name.c_str());
+  palette.paletteReady=0;
+  if(!um::readCameoFile(type,loadFile)||!um::readCameoPalette(unavailable,palette,loadFile))return false;
+  for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
+  return true;
+ };
+ auto diskLoader=[&](auto&pixels){++diskLoads;return decodeFile(disk.resolve("FUTURE","","",false,true),pixels);};
+ bool liveAvailable=false;
+ auto liveLoader=[&](auto&pixels,bool baseline){
+  assert(baseline);++liveLoads;
+  return liveAvailable&&decodeFile(c.resolve("FUTURE","","",false,true,false),pixels);
+ };
+ auto initial=layers.get(1,"FUTURE",0,true,10,0,100,diskLoader,liveLoader);
+ assert(initial.pixels&&(*initial.pixels)[0]==0xfffc0000&&initial.upgradePending&&diskLoads==1&&!liveLoads&&!nativeReads);
+ auto absent=layers.get(1,"future",0x400000,true,10,20,101,diskLoader,liveLoader);
+ assert(absent.pixels&&(*absent.pixels)[0]==0xfffc0000&&absent.upgradePending&&diskLoads==1&&liveLoads==1);
+ auto stamp=layers.revision();liveAvailable=true;
+ auto updated=layers.get(1,"FUTURE",0x400000,true,10,21,1200,diskLoader,liveLoader);
+ assert(updated.pixels&&(*updated.pixels)[0]==0xff0000fc&&!updated.upgradePending&&layers.revision()>stamp&&diskLoads==1&&liveLoads==2);
+ stamp=layers.revision();liveAvailable=false;
+ auto failure=layers.get(1,"FUTURE",0x400000,false,10,22,1201,diskLoader,liveLoader);
+ assert(failure.pixels&&(*failure.pixels)[0]==0xff0000fc&&failure.upgradePending&&layers.revision()==stamp&&liveLoads==3);
+ auto unchanged=layers.get(1,"FUTURE",0x400000,false,10,22,1202,diskLoader,liveLoader);
+ assert(unchanged.pixels&&liveLoads==3&&diskLoads==1);
+ layers.identity(1,3);
+ auto nextMatch=layers.get(1,"FUTURE",0,true,10,0,1300,diskLoader,liveLoader);
+ assert(nextMatch.pixels&&(*nextMatch.pixels)[0]==0xfffc0000&&nextMatch.upgradePending&&diskLoads==1);
+ layers.identity(2,3);
+ auto nextProcess=layers.get(1,"FUTURE",0,true,10,0,1301,diskLoader,liveLoader);
+ assert(nextProcess.pixels&&diskLoads==2&&!nativeReads);
+ std::cout<<"PASS file-only baseline without TypeClass or published world, live upgrade, failure retention and cross-match isolation\\n";
  std::cout<<"PASS Rules Image -> Art Cameo/AltCameo, aliases, explicit none, flag-2 RLE, and forecasts with unavailable native cameo names or pointers\n";
 }
