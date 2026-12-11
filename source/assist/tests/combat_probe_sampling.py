@@ -68,7 +68,7 @@ static int kind(uint32_t p){uint32_t v=get<uint32_t>(p);return v==0x7F5C70?2:v==
 static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4)):0;}
 static uint32_t rawObjectID(uint32_t p){return p>=0x10000?get<uint32_t>(p+0x10):0;}
 static bool featureTypeAllowed(featuretypes::Feature,uint32_t){return true;}
-static std::unordered_map<uint32_t,uint32_t> objects;static std::unordered_set<uint32_t> sourcePointers;
+static std::unordered_map<uint32_t,uint32_t> objects;static std::unordered_set<uint32_t> sourcePointers;static std::unordered_map<int,uint32_t> mapCells;
 struct Roster {bool contains(uint32_t p)const{auto at=objects.find(rawObjectID(p));return at!=objects.end()&&at->second==p;}} worldObjects;
 static std::vector<uint32_t> sources,targets;
 static uint32_t toggleNativeTarget,mutationType,mutationTarget,mutationWeapon;static int nativeStatus=1;
@@ -82,7 +82,7 @@ static int orderIndex(uint32_t p){for(unsigned n=0;n<sources.size();++n)if(sourc
 static bool burstOwns(uint32_t){return false;}
 static bool dodgeOwns(uint32_t){return false;}
 static bool live(uint32_t p){return worldObjects.contains(p);}
-static uint32_t readMapCell(int,int){return 0;}
+static uint32_t readMapCell(int x,int y){auto i=mapCells.find(y*512+x);return i==mapCells.end()?0:i->second;}
 static bool nativeDependencyReady(uint32_t){return false;}
 template<class T,class... Args>static T call(uint32_t,Args...){assert(false);return {};}
 @RAW@
@@ -106,7 +106,7 @@ static uint32_t weapon(int range=4096,bool air=false,bool ground=true){
 }
 static uint32_t object(uint32_t type,int k,uint32_t id,int x,int y){
  auto p=alloc();const uint32_t vt[]={0x7E22A4,0x7EB058,0x7F5C70,0x7E3EBC};put<uint32_t>(p,vt[k]);
- put<uint32_t>(p+0x10,id);put<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4),type);
+ put<uint32_t>(p+0x10,id);put<uint32_t>(p+0x21C,0x30000);put<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4),type);
  put<int>(p+0x9C,x);put<int>(p+0xA0,y);put<int>(p+0xA4,0);put<int>(p+0x2FC,10);put<int>(p+0x6C,100);put<int>(p+0x70,100);put<bool>(p+0x74,true);put<bool>(p+0x90,true);put<bool>(p+0x3D5,true);put<int>(p+0xAC,0);put<int>(p+0x110,0);put<bool>(p+0x513,false);
  objects[id]=p;return p;
 }
@@ -115,7 +115,7 @@ static planner::Actor actor(uint32_t p,bool source){
  a.sourcePointer=p;a.flags=source?planner::Own:planner::Enemy;rawCombatInfo(p,a.type,kind(p),a,source,true);return a;
 }
 static void build(planner::World&w,int ns,int nt,int variant){
- memory.assign(memory.size(),0);nextAddress=0x20000;objects.clear();sourcePointers.clear();sources.clear();targets.clear();sh->nativeCombatQueries=0;put<int>(0xA8B238,1);
+ memory.assign(memory.size(),0);nextAddress=0x20000;objects.clear();sourcePointers.clear();mapCells.clear();sources.clear();targets.clear();sh->nativeCombatQueries=0;put<int>(0x30000+0x30,1);put<int>(0x30000+0x5600,-1);put<int>(0xA8B238,1);
  toggleNativeTarget=mutationType=mutationTarget=mutationWeapon=0;nativeStatus=1;std::memset(weaponCache,0,sizeof weaponCache);w={};w.match=++match;w.frame=100;put<int>(0xA8ED84,100);
  auto primary=weapon(),secondary=weapon(5000,true,true),elite=weapon(3000,true,true);
  auto primaryWH=get<uint32_t>(primary+0xAC),secondaryWH=get<uint32_t>(secondary+0xAC);
@@ -125,7 +125,8 @@ static void build(planner::World&w,int ns,int nt,int variant){
  if(variant==4)put<bool>(primaryWH+0x159,true);
  if(variant==5)put<bool>(primaryWH+0x15A,true);
  if(variant==6)put<bool>(primaryWH+0x178,true);
- for(int n=0;n<ns;++n){
+ std::vector<std::pair<int,int>> targetCells;for(int r=9;r<=15&&targetCells.size()<size_t(nt);++r){for(int d=-r;d<=r&&targetCells.size()<size_t(nt);++d){targetCells.push_back({8+d,8-r});if(targetCells.size()<size_t(nt))targetCells.push_back({8+d,8+r});}for(int e=1-r;e<r&&targetCells.size()<size_t(nt);++e){targetCells.push_back({8-r,8+e});if(targetCells.size()<size_t(nt))targetCells.push_back({8+r,8+e});}}
+  for(int n=0;n<ns;++n){
   auto type=alloc();put<bool>(type+0x231,true);put<bool>(type+0x232,false);put<bool>(type+0xD31,false);put<int>(type+0x68,100);put<int>(type+0x394,0);put<int>(type+0x5B8,0);put<int>(type+0x604,0);put<int>(type+0x670,10);put<double>(type+0x2C0,0.0);put<double>(type+0x2C8,1.0);put<double>(type+0x2D0,1.0);put<double>(type+0x2D8,1.0);put<double>(type+0x2E0,1.0);put<double>(type+0x2E8,-10.0);put<bool>(type+0xEC3,false);put<bool>(type+0xEC6,false);put<bool>(type+0xC94,false);put<bool>(type+0x1701,false);put<bool>(type+0xD3A,true);put<bool>(type+0xD38,true);
   put<int>(type+0x68C,256);put<uint32_t>(type+0x898,primary);put<uint32_t>(type+0x898+28,secondary);
   put<uint32_t>(type+0xA94,elite);put<uint32_t>(type+0xA94+28,secondary);
@@ -140,7 +141,7 @@ static void build(planner::World&w,int ns,int nt,int variant){
  for(int n=0;n<nt;++n){
   auto type=alloc();put<bool>(type+0x231,true);put<bool>(type+0x232,false);put<bool>(type+0xD31,false);put<int>(type+0x68,100);put<int>(type+0x394,0);put<int>(type+0x5B8,0);put<int>(type+0x604,0);put<int>(type+0x670,10);put<double>(type+0x2C0,0.0);put<double>(type+0x2C8,1.0);put<double>(type+0x2D0,1.0);put<double>(type+0x2D8,1.0);put<double>(type+0x2E0,1.0);put<double>(type+0x2E8,-10.0);put<bool>(type+0xC94,false);put<bool>(type+0x1701,false);put<bool>(type+0xD3A,n%3!=0);put<bool>(type+0xD38,n%3!=1);put<int>(type+0x9C,n%11);
   put<bool>(type+0xD35,n%4==0);put<bool>(type+0xD36,n%4==1);put<bool>(type+0xD97,n%5==0);
-  auto p=object(type,n%4,1000+n,2060+(n%8)*700,2048+(n%3)*100);put<int>(p+0xA4,(n%3)*128);
+  const auto cell=targetCells[size_t(n)%targetCells.size()];auto p=object(type,n%4,1000+n,cell.first*256+128,cell.second*256+128);put<int>(p+0xA4,(n%3)*128);auto cellPtr=alloc();put<uint32_t>(cellPtr+0xE4,p);mapCells[cell.second*512+cell.first]=cellPtr;
   if(n%4==2)put<bool>(p+0x134,true);
   targets.push_back(p);w.actors[w.count++]=actor(p,false);
  }
