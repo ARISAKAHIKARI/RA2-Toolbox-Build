@@ -55,6 +55,16 @@ int main(){
  task.mode=planner::OrdinaryMove;
  planner::Order shot{};shot.unit=20;shot.target=30;shot.mission=1;shot.purpose=planner::CombatOrder;
  require(externalOrderValid(shot,lastHouse),"positive in-range accepted threat");
+ // A disguise transition after sampling must be represented by the same
+ // admission rule at delivery. Native exposure restores normal eligibility.
+ set<uint8_t>(q+0x513,1);
+ require(!externalOrderValid(shot,lastHouse),"native disguise active after sampling");
+ set<int>(q+0x1EC,1);
+ require(externalOrderValid(shot,lastHouse),"native exposed disguise");
+ set<int>(q+0x1EC,0);
+ require(!externalOrderValid(shot,lastHouse),"native disguise recovered");
+ set<uint8_t>(q+0x513,0);
+ require(externalOrderValid(shot,lastHouse),"native disguise ended");
  set<int>(q+0xAC,23);
  require(!externalOrderValid(shot,lastHouse),"NoThreat mission changed after capture");
  set<int>(q+0xAC,5);set<bool>(q+0x3D5,false);
