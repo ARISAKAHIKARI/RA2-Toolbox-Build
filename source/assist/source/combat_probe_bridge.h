@@ -278,6 +278,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
   facts.targetWeapon=true;facts.targetVerses=weapon.effectiveness[source.armor];
  }
  facts.targetAttackingSource=target.target==actor.id;
+ facts.removeUnattackedTargetBPenalty=sh&&targetselection::removeUnattackedTargetBPenalty(uint32_t(sh->advancedPriority));
  facts.targetSpecialThreat=tf.specialThreat;
  uint32_t sourceHouse=0,targetHouse=0;
  if(!read(p+0x21C,&sourceHouse,4)||!read(q+0x21C,&targetHouse,4))return false;
@@ -545,8 +546,10 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   // Preserve that rotation cadence; only ordinary idle scans use empty delay.
   const bool idleThrottle=localRuntime&&!magnetic&&idleOrdinaryAcquisition(a,task);
   const int source=retailProbeSourceForIntent(task.global,task.stance,!magnetic||task.enhancedAcquisition);
-  const auto priority=targetselection::priorityFor(static_cast<targetselection::Source>(source),uint32_t(sh->advancedPriority));
-  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),uint32_t(priority)};
+  const uint32_t selectionOptions=uint32_t(sh->advancedPriority);
+  const auto priority=targetselection::priorityFor(static_cast<targetselection::Source>(source),selectionOptions);
+  const uint32_t scanPriority=uint32_t(priority)|(selectionOptions&targetselection::RemoveUnattackedTargetBPenaltyFlag);
+  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),scanPriority};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
   if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount>=planner::MaxCombatProbes)break;
