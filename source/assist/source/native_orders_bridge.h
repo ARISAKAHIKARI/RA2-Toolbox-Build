@@ -1093,6 +1093,7 @@ static unsigned heldMagnetronAttackBlock(const NativeOrder&o,uint32_t house){
  if(!o.global||o.mode!=planner::MagnetronMove)return 0;
  if(worldByID(o.id)!=o.p||!own(o.p,house)||manualVersions.get(o.id)!=o.token)return 8;
  if(o.manualFirstID||globalMagnetronPauseIndex.contains(o.p)||globalMagnetronPauseOverflow>=0)return 16;
+ if(o.stance==unitmodes::AreaGuardStance&&o.area.nativeObject)return 32;
  if(nativeMagnetronPendingFor(o.p))return 1;
  uint32_t current=0;if(!read(o.p+0x2B4,&current,4))return 64;
  if(o.stance==unitmodes::AreaGuardStance&&o.area.cell){
@@ -1216,6 +1217,7 @@ static unsigned panelAttackBlock(const NativeOrder&o,uint32_t house){
  if(worldByID(o.id)!=p||!own(p,house)||manualVersions.get(o.id)!=o.token)return 8;
  const auto*e=unitStanceOverrides.find({p,o.id},house,match);
  if(!unitmodes::automaticAcquisitionStance(o.stance))return 8;
+ if(o.stance==unitmodes::AreaGuardStance&&o.area.nativeObject)return 32;
  if(o.implicitStance){
   if(e||unitStanceMode(p)!=unitmodes::Mixed||!(sh->flags&AdvancedInput)||
      (rawMagnetron(p)&&effectiveGlobalMagnetron(p)))return 8;
@@ -1519,7 +1521,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
    int mission=-1,queued=-1;uint32_t target=0,destination=0;int32_t x=0,y=0;
    if(read(o.p+0xAC,&mission,4)&&read(o.p+0xB4,&queued,4)&&read(o.p+0x2B4,&target,4)&&
       read(o.p+0x5A4,&destination,4)&&read(o.p+0x9C,&x,4)&&read(o.p+0xA0,&y,4)){
-    if(!o.area.cell&&(mission==11||queued==11)){
+    if(!o.area.cell&&!o.area.nativeObject&&(mission==11||queued==11)){
      if(o.area.capture(o.p,mission==11&&!destination&&(queued==-1||queued==11),
         [](uint32_t p,void*out,size_t n){return read(p,out,n);},
         [](int cx,int cy){return readMapCell(cx,cy);},
