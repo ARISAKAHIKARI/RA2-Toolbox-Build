@@ -55,6 +55,25 @@ def run_case(mode, goal, enemy_cell, warmup, follow):
     assert m.invoke(0x737BA0, target, (target_coord, 0x80)) & 255, "Enemy placement failed"
     actor_id, target_id = m.read32(q.src + 0x10), m.read32(target + 0x10)
     goal_ptr = q.resident.ptrs[goal]
+    # The shared fixture's shot list can include another unit firing. Observe
+    # the native Unit::Fire entry and its successful bullet return separately,
+    # without changing any original-engine state.
+    from unicorn import UC_HOOK_CODE
+    from unicorn.x86_const import UC_X86_REG_ECX, UC_X86_REG_ESP, UC_X86_REG_EAX
+    source_shots = []
+    active_fire = [None]
+    def observe_fire(uc, address, size, data):
+        if address == 0x741340:
+            actor = uc.reg_read(UC_X86_REG_ECX)
+            target_arg = m.read32(uc.reg_read(UC_X86_REG_ESP) + 4)
+            active_fire[0] = (actor, target_arg)
+        elif address == 0x7413D3:
+            if active_fire[0] and active_fire[0][0] == q.src:
+                source_shots.append(dict(frame=q.frame, target=active_fire[0][1],
+                                         bullet=uc.reg_read(UC_X86_REG_EAX)))
+            active_fire[0] = None
+    u.hook_add(UC_HOOK_CODE, observe_fire, begin=0x741340, end=0x741340)
+    u.hook_add(UC_HOOK_CODE, observe_fire, begin=0x7413D3, end=0x7413D3)
     event = m.alloc(0x70)
     def send(mission_id, attack, destination):
         q.phase = "command_" + mode
@@ -80,7 +99,7 @@ def run_case(mode, goal, enemy_cell, warmup, follow):
                      drive_destination=base.xyz(u, loco + 0x34),
                      drive_head=base.xyz(u, loco + 0x40),
                      drive_storage=bytes(u.mem_read(loco, 0x70)).hex(),
-                     shots=len(q.shots),
+                     shots=len(source_shots),
                      target_health=base.i32(u, target + 0x6C))
         return state
 
@@ -104,6 +123,7 @@ def run_case(mode, goal, enemy_cell, warmup, follow):
         return dict(mode=mode, status="inconclusive", reason="No distinct target during established Move",
                     initial=initial, first_event=first, before=before, pre=pre)
     event_start = len(q.events)
+    shot_start = len(source_shots)
     issued = None
     if mode == "combined_move":
         issued = send(2, True, True)
@@ -115,7 +135,14 @@ def run_case(mode, goal, enemy_cell, warmup, follow):
         q.tick()
         after.append(snapshot())
     advanced = any(row["position"] != before["position"] for row in after)
-    observed_shot = any(row["shots"] > before["shots"] for row in after)
+    new_shots = source_shots[shot_start:]
+    requested_shots = [shot for shot in new_shots if shot["target"] == target and shot["bullet"]]
+    moving_requested_shots = [
+        shot for shot in requested_shots
+        if any(row["frame"] == shot["frame"] and row["mission"] == 2
+               and row["nav"] == goal_ptr and row["position"] != before["position"]
+               for row in after)
+    ]
     result = dict(mode=mode, status="observed", initial=initial, first_event=first,
                   before=before, issued=issued, immediate=immediate, after=after,
                   destination_preserved=immediate["nav"] == goal_ptr,
@@ -123,7 +150,10 @@ def run_case(mode, goal, enemy_cell, warmup, follow):
                   drive_head_unchanged=immediate["drive_head"] == before["drive_head"],
                   drive_storage_unchanged=immediate["drive_storage"] == before["drive_storage"],
                   target_assigned=immediate["target_ptr"] == target,
-                  continued_motion=advanced, fired=observed_shot,
+                  continued_motion=advanced, fired=bool(new_shots),
+                  fired_at_requested_target=bool(requested_shots),
+                  fired_at_requested_target_on_move=bool(moving_requested_shots),
+                  source_shots=new_shots,
                   passive_mark_after_assignment=immediate["passive"],
                   move_and_target_observed=any(row["mission"] == 2 and row["target_ptr"] == target
                                                and row["position"] != before["position"] for row in after),
@@ -133,7 +163,61 @@ def run_case(mode, goal, enemy_cell, warmup, follow):
     assert result["original_text_unchanged"]
     return result
 
+def assess(rows):
+    """Never interpret completion of the oracle as acceptance of its hypothesis."""
+    cases = {row["mode"]: row for row in rows}
+    if set(cases) != {"control", "combined_move", "attack_only"} or any(
+            row["status"] != "observed" for row in cases.values()):
+        return "inconclusive"
+    if not all(row.get("original_text_unchanged") for row in cases.values()):
+        return "inconclusive"
+    control, combined, attack = (cases[key] for key in
+                                 ("control", "combined_move", "attack_only"))
+    # The two events must start from the same native mission and position.
+    # Per-VM pointer values are not used to compare independent worlds.
+    fields = ("frame", "mission", "queued", "position", "health", "rearm", "passive", "mega")
+    for row in (combined, attack):
+        if any(control["before"].get(key) != row["before"].get(key) for key in fields):
+            return "inconclusive"
+    if not control.get("continued_motion") or not attack.get("target_assigned"):
+        return "inconclusive"
+    if attack.get("move_and_target_observed") and attack.get("destination_preserved"):
+        return "inconclusive"
+    if not all(combined.get(key) for key in (
+            "target_assigned", "destination_preserved", "continued_motion",
+            "drive_destination_unchanged", "drive_head_unchanged",
+            "move_and_target_observed", "fired_at_requested_target_on_move")):
+        return "not_demonstrated"
+    # A passing mechanism result is not production acceptance: expiry, burst,
+    # waypoint and multi-peer behavior still need their separate fixtures.
+    return "combined_move_mechanism_observed"
+
+def self_test():
+    before = dict(frame=10, mission=2, queued=-1, position=[1, 2, 3],
+                  health=400, rearm=[0, 0], passive=0, mega=-1)
+    common = dict(status="observed", before=before, original_text_unchanged=True,
+                  continued_motion=True)
+    control = dict(common, mode="control")
+    attack = dict(common, mode="attack_only", target_assigned=True)
+    combined = dict(common, mode="combined_move", target_assigned=True,
+                    destination_preserved=True, drive_destination_unchanged=True,
+                    drive_head_unchanged=True, move_and_target_observed=True,
+                    fired_at_requested_target_on_move=True)
+    def outcome(**changes):
+        return assess([control, dict(combined, **changes), attack])
+    assert outcome() == "combined_move_mechanism_observed"
+    assert outcome(fired_at_requested_target_on_move=False, fired=True) == "not_demonstrated"
+    assert outcome(destination_preserved=False) == "not_demonstrated"
+    assert outcome(drive_head_unchanged=False) == "not_demonstrated"
+    assert outcome(status="inconclusive") == "inconclusive"
+    assert outcome(before=dict(before, frame=11)) == "inconclusive"
+    assert outcome(original_text_unchanged=False) == "inconclusive"
+    print("PASS opportunity-fire result classifier (synthetic; no native execution)")
+    return 0
+
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        return self_test()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vera", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -150,12 +234,13 @@ def main():
         except Exception as exc:
             rows.append(dict(mode=mode, status="error", error=repr(exc)))
     payload = dict(schema="ra2toolbox.opportunity-fire-oracle.v1", fixture="VERA20K MTNK",
-                   goal=args.goal, enemy=args.enemy, cases=rows)
+                   goal=args.goal, enemy=args.enemy, cases=rows, assessment=assess(rows))
     args.output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     for row in rows:
         print(row["mode"], row["status"], row.get("reason", row.get("error", "")))
-    # Capturing a result is not acceptance of the production event path.
-    return 0 if all(row["status"] == "observed" for row in rows) else 1
+    print("assessment:", payload["assessment"])
+    # A mechanism observation still does not establish production acceptance.
+    return 0 if payload["assessment"] == "combined_move_mechanism_observed" else 1
 
 if __name__ == "__main__":
     raise SystemExit(main())
