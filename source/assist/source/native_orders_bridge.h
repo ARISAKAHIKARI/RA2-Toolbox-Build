@@ -43,6 +43,27 @@ static int unitStanceMode(uint32_t p){
  const int mode=unitStanceOverrides.size()?unitStanceOverrides.mode({p,get<uint32_t>(p+0x10)},get<uint32_t>(p+0x21C),match):unitmodes::Mixed;
  return unitmodes::stanceAllowed(mode,(sh->flags&AdvancedInput)!=0)?mode:unitmodes::Mixed;
 }
+// YRpp TechnoTypeClass; VERA20K pinned 7e65640: human idle guard pick
+// and passive-acquisition gates. This is a read-only type default, not
+// permission to attack or infer ownership of a temporarily active mission.
+static unitmodes::NativeStanceDefaults nativeStanceDefaults(uint32_t p){
+ unitmodes::NativeStanceDefaults out{};
+ const int k=kind(p);if(k!=1&&k!=2)return out;
+ const uint32_t type=typeOf(p,k);if(!type)return out;
+ uint8_t area=0,passive=0,opportunity=0,mobile=0;
+ if(!read(type+0xD39,&area,1)||!read(type+0xD99,&passive,1)||
+    !read(type+0x6AF,&opportunity,1)||!read(type+0x6AE,&mobile,1)||
+    area>1||passive>1||opportunity>1||mobile>1)return out;
+ out.known=true;out.defaultToGuardArea=area!=0;out.canPassiveAcquire=passive!=0;
+ out.opportunityFire=opportunity!=0;out.mobileFire=mobile!=0;return out;
+}
+static int panelDisplayedNativeStance(uint32_t p){
+ int mission=-1,queued=-1;
+ if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4))return unitmodes::Mixed;
+ const int observed=unitmodes::nativeStance(mission,queued);
+ if(observed!=unitmodes::Mixed)return observed;
+ return unitmodes::displayNativeStance(mission,queued,nativeStanceDefaults(p));
+}
 static bool effectiveGlobalMagnetron(uint32_t p){return unitStanceMode(p)!=unitmodes::HarmlessStance&&unitmodes::infiniteEnabled(unitMagnetronMode(p),sh->magnetronGlobal!=0,sh->magnetronDrop!=0);}
 static bool pureMagnetronDrop(uint32_t p){return unitmodes::pureDropMode(unitMagnetronMode(p),sh->magnetronDrop!=0);}
 // Ordinary acquisition may start a shot in Drop mode, but it must not
