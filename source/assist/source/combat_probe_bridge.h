@@ -75,22 +75,22 @@ static bool detectedByHouseSensor(uint32_t q,uint32_t house){
 // to marked, low-flying candidates; a flat cell is fully decidable from the
 // live Cell Level/LandType and the object's bridge layer. Slopes remain
 // UNKNOWN until their native slope-height interpolation is ported.
-static Gate retailLandTargetGate(uint32_t q,int landTargeting){
- if(landTargeting!=2)return Gate::Pass;
+static targetselection::retail::Gate retailLandTargetGate(uint32_t q,int landTargeting){
+ if(landTargeting!=2)return targetselection::retail::Gate::Pass;
  bool marked=false,onBridge=false;int32_t x=0,y=0,z=0;
  if(!read(q+0x74,&marked,1)||!read(q+0x8C,&onBridge,1)||
     !read(q+0x9C,&x,4)||!read(q+0xA0,&y,4)||!read(q+0xA4,&z,4))
-  return Gate::Unknown;
- if(!marked)return Gate::Pass;
- const uint32_t cell=readMapCell(x/256,y/256);if(!cell)return Gate::Unknown;
+  return targetselection::retail::Gate::Unknown;
+ if(!marked)return targetselection::retail::Gate::Pass;
+ const uint32_t cell=readMapCell(x/256,y/256);if(!cell)return targetselection::retail::Gate::Unknown;
  int8_t level=0;uint8_t slope=0,land=0;
  if(!read(cell+0x11B,&level,1)||!read(cell+0x11C,&slope,1)||
-    !read(cell+0xEC,&land,1))return Gate::Unknown;
- if(slope!=0)return Gate::Unknown;
+    !read(cell+0xEC,&land,1))return targetselection::retail::Gate::Unknown;
+ if(slope!=0)return targetselection::retail::Gate::Unknown;
  const int32_t ground=int32_t(level)*104;
  const int32_t height=z-ground-(onBridge?416:0);
- if(height>=208)return Gate::Pass;
- return land==2?Gate::Pass:Gate::Fail;
+ if(height>=208)return targetselection::retail::Gate::Pass;
+ return land==2?targetselection::retail::Gate::Pass:targetselection::retail::Gate::Fail;
 }
 static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& actor,
  const planner::Actor& victim,const planner::Actor& source,const planner::CombatProbe& probe,
