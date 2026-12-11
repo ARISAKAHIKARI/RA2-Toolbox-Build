@@ -399,7 +399,7 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
   if(combat){
    if(!unitmodes::automaticAcquisitionStance(active.stance))return false;
    if(active.stance==unitmodes::GuardStance&&o.mission==2)return false;
-   if(mag&&active.stance==unitmodes::AreaGuardStance&&(o.mission==1||o.mission==2))return false;
+   if(mag&&active.stance==unitmodes::AreaGuardStance&&o.mission==2)return false;
    if(active.stance==unitmodes::AreaGuardStance){
     if(o.target&&get<uint32_t>(unit+0x2B4)!=worldByID(o.target))return false;
     if(o.pursuit&&get<uint32_t>(unit+0x2B4)!=worldByID(o.pursuit))return false;
@@ -452,7 +452,8 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
   }else if(mag){
    const int stance=globalIndex>=0&&nativeOrders[globalIndex].global?nativeOrders[globalIndex].stance:unitmodes::Mixed;
    const int64_t distance=dx*dx+dy*dy;
-   if(stance==unitmodes::GuardStance?!planner::canTarget(source,victim,distance,true,0):
+   if((stance==unitmodes::GuardStance||stance==unitmodes::AreaGuardStance)&&o.mission==1?
+      !planner::canTarget(source,victim,distance,true,0):
       !planner::magneticAcquisition(source,victim,distance,int(std::min(uint32_t(sh->advancedRangeCells),30u))*256))return false;
   }else if(!planner::canTarget(source,victim,dx*dx+dy*dy,false,0))return false;
  }
