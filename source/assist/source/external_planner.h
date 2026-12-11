@@ -23,7 +23,7 @@ class Planner {
   uint32_t scannedAt=0,pursuit=0,moveCell=0;int stance=unitmodes::Mixed;bool scanned=false;
   bool attacking=false,stopped=false,pendingShot=false,retryShot=false,urgent=true,global=false,enhancedAcquisition=false;nativeorders::Progress progress;
   nativeorders::Continuation continuation{};
-  uint32_t pointer=0,type=0;
+  uint32_t pointer=0,type=0;bool areaAnchor=false,areaManaged=false;
  };
  struct OreJob {
   uint32_t id,refinery,token,waitCell=0;int stage=ore::Waiting,sent=-100000,x=0,y=0,progressFrame=0,repaths=0,dockAttempts=0;
@@ -124,6 +124,68 @@ class Planner {
    if(cell.cell&&cell.cell!=job.waitCell&&!cell.occupation&&cell.land!=2&&cell.land!=7&&!waitingCells_.count(cell.cell))return cell.cell;
   }return 0;
  }
+// One bounded pursuit/return policy for ordinary and magnetic AreaGuard.
+ // Callers preserve their respective receipt and weapon commitments first.
+ void stepAreaGuard(const World&w,const Actor&a,Advanced&task,std::vector<Order>&out,int scanHz,int pathTimeout,bool mag){
+  const int purpose=mag?MagnetronOrder:CombatOrder;
+  if(task.continuation.awaiting()||a.queued!=-1)return;
+  if(mag&&a.liftTarget){
+   if(magnetcycle::mayRotate(a.liftTarget,a.liftHeight)&&!task.pendingShot&&
+      (!task.stopped||w.frame-task.sent>=12)&&w.frame>task.sent)
+    add(out,{a.id,task.token,0,0,11,0,purpose});
+   return;
+  }
+  if(!completeCombatCoverage(w,a))return;
+  if(!mag&&a.target&&(a.flags&(BurstFiring|SustainedFire)))return;
+  const Actor*best=nullptr;int32_t score=0;bool ready=false;
+  for(int n=0;n<a.combatCount;++n){
+   const auto&p=w.combat[a.combatFirst+n];const Actor*t=actor(p.target);++targetChecks;
+   if((p.flags&(RetailCandidate|InNativeArea|InAcquisitionRange))!=(RetailCandidate|InNativeArea|InAcquisitionRange)||
+      (p.flags&ProbeUnknown)||!t||!positionValid(*t)||!(t->flags&Enemy)||
+      (t->flags&(Protected|Transported|Limbo|OffMap))||
+      ((t->flags&Cloaked)&&!(p.flags&DetectedASWTarget)))continue;
+   if(mag&&(!magneticProof(p)||t->kind!=2||(t->flags&(Airborne|Manipulated|Organic))))continue;
+   if(targetselection::retailReplaceWinner(p.retailScore,score)){
+    best=t;score=p.retailScore;ready=(p.flags&InWeaponRange)!=0;
+   }
+  }
+  if(best&&a.target&&a.target!=best->id&&task.scanned&&!task.urgent&&
+     !task.continuation.renew()&&scanHz>0&&
+     uint32_t(w.tick-task.scannedAt)<uint32_t(1000/std::clamp(scanHz,10,60)))return;
+  task.scanned=true;task.scannedAt=w.tick;task.urgent=false;
+  const bool atAnchor=a.x/256==int(task.cell%1000)&&a.y/256==int(task.cell/1000);
+  const bool returning=task.areaManaged&&task.moveCell==task.cell&&task.continuation.mission==2;
+  if(best){
+   // Same positively observed target: leave the native approach/attack
+   // alone. Magnetic in-range acquisition still needs an Attack event.
+   if(a.target==best->id&&(a.mission==1||(!returning&&a.mission==2)||
+      (a.mission==11&&(!mag||!ready)))){
+    task.target=best->id;task.progress.combat(a.x,a.y,w.frame);return;
+   }
+   if(task.stopped&&mag&&w.frame-task.sent<12)return;
+   if(w.frame-task.sent>=2)add(out,{a.id,task.token,best->id,0,1,0,purpose});
+   return;
+  }
+  // Native, untouched patrol remains responsible for its own return.
+  // Only a toolbox-accepted pursuit has to restore the saved center.
+  if(!task.areaManaged)return;
+  if(atAnchor){
+   if(a.mission==11&&!a.target&&!a.destination&&!a.destinationCell){task.areaManaged=false;return;}
+   if(w.frame-task.sent>=2&&(!task.stopped||w.frame-task.sent>=12))
+    add(out,{a.id,task.token,0,0,11,0,purpose});
+   return;
+  }
+  const bool observed=a.mission==2&&a.destinationCell==task.cell;
+  if(returning){
+   task.progress.update(a.x,a.y,w.frame,a.mission,int(task.cell%1000)*256+128,
+       int(task.cell/1000)*256+128,std::clamp(pathTimeout,30,900));
+   if(observed&&!task.progress.hold)return;
+   // A blocked original cell is not arrival. Reattempt slowly rather than
+   // establish a new center or emit a Move every frame.
+   if(observed&&w.frame-task.sent<std::max(120,pathTimeout))return;
+  }
+  if(w.frame-task.sent>=2)add(out,{a.id,task.token,0,task.cell,2,11,purpose});
+ }
 #include "advanced_decision.h"
 public:
  uint32_t oreBypasses=0,oreYieldAttempts=0,oreTurnTimeouts=0;
@@ -143,6 +205,7 @@ public:
    task.pendingShot=order.mission==1;task.retryShot=false;task.shotStart=task.observedStart;task.urgent=false;
    if(order.mission==1){task.attackProgress=frame;task.progressX=task.observedX;task.progressY=task.observedY;task.lastFireStamp=task.observedStart;}
    task.pursuit=order.pursuit;task.moveCell=order.destination;
+   if(task.areaAnchor&&(order.mission==1||order.mission==2||order.mission==11))task.areaManaged=true;
    if(order.mission==2&&!sameLeg){task.progress.begin(task.observedX,task.observedY,frame);task.moveFailures=0;}
   }else for(size_t i=0;i<ore_.size();++i)if(ore_[i].id==order.unit&&ore_[i].token==order.token){
    // An acknowledgement computed before defense began cannot advance its
@@ -245,6 +308,7 @@ public:
    for(int i=0;i<world.intentCount;++i){const auto&intent=world.intents[i];const Actor* a=actor(intent.id);if(!intent.id||intent.mode>MagnetronMove||intent.cell%1000<=0||intent.cell%1000>=512||intent.cell/1000<=0||intent.cell/1000>=512)continue;bool mag=intent.mode==MagnetronMove;
     const bool global=(intent.global&IntentGlobal)!=0;
     const int stance=global?intentStance(intent.global):int(unitmodes::Mixed);
+    const bool areaAnchor=global&&stance==unitmodes::AreaGuardStance&&(intent.global&IntentAreaAnchor)!=0;
     const bool enhanced=!mag||(intent.global&IntentEnhancedAcquisition)!=0;
     if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(global?2u:1u))))continue;
     if(global&&!unitmodes::automaticAcquisitionStance(stance))continue;
@@ -257,16 +321,17 @@ public:
      if(previous!=advanced_.end()){
       const auto&t=previous->second;
       if(t.token==intent.token&&t.cell==intent.cell&&t.mode==intent.mode&&t.global==global&&
-         t.stance==stance&&t.enhancedAcquisition==enhanced)suspended.insert(intent.id);
+         t.stance==stance&&t.enhancedAcquisition==enhanced&&t.areaAnchor==areaAnchor)suspended.insert(intent.id);
      }
      continue;
     }
     active.insert(intent.id);auto&task=advanced_[intent.id];
-    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=global||task.stance!=stance||task.enhancedAcquisition!=enhanced||
+    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=global||task.stance!=stance||task.enhancedAcquisition!=enhanced||task.areaAnchor!=areaAnchor||
        (task.pointer&&task.pointer!=a->sourcePointer)||(task.type&&task.type!=a->type)){
      task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=global;task.stance=stance;task.enhancedAcquisition=enhanced;task.moveCell=global?0:intent.cell;task.progress.begin(a->x,a->y,world.frame);
     }
     task.pointer=a->sourcePointer;task.type=a->type;
+    task.areaAnchor=areaAnchor;if(areaAnchor&&(intent.global&IntentAreaManaged))task.areaManaged=true;
     if(global&&mag)task.progress.hold=true;
     task.observedStart=a->rearmStart;task.observedX=a->x;task.observedY=a->y;
     const bool renewed=task.continuation.observe(world.frame,a->mission,a->queued,a->target,a->destinationCell);
@@ -346,6 +411,7 @@ public:
     // release the beam even while its rearm timer is running or suspended.
     // Native execution still owns ROF; this never edits a weapon or timer.
     if(!magnetcycle::mayRotate(a->liftTarget,a->liftHeight)||task.pendingShot){task.progress.combat(a->x,a->y,world.frame);continue;}
+    if(task.areaAnchor){stepAreaGuard(world,*a,task,combat,scanHz,pathTimeout,true);continue;}
     // AreaGuard scans the original native area for the same ranked winner
     // as other automatic stances. Keep the native approach/release lane;
     // a fresh in-range winner may replace a positively automatic target.
