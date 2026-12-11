@@ -110,7 +110,12 @@ inline void obtainDescription(ProcessInfo& info,bool background){
  if(info.identityError||info.path.empty())return;
  auto& cache=descriptionCache();DescriptionRequest request;bool startWorker=false;
  {std::lock_guard<std::mutex> lock(cache.mutex);const auto found=cache.values.find(info.pid);
-  if(found!=cache.values.end()&&sameDescriptionIdentity(found->second,info)&&!found->second.pending&&DWORD(GetTickCount()-found->second.tick)<3000){
+  if(found!=cache.values.end()&&sameDescriptionIdentity(found->second,info)&&!found->second.pending&&DWORD(GetTickCount()-found->second.tick)<
+     (background&&!found->second.error?60000u:3000u)){
+   // The running image is birth/path bound. A successful metadata lookup,
+   // including absence of a FileDescription, need not reopen the EXE every
+   // three seconds. Explicit enumeration and transient errors keep the
+   // original short refresh. New process identity invalidates immediately.
    info.description=found->second.description;info.error=info.descriptionError=found->second.error;return;
   }
   if(background){
