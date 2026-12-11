@@ -1,7 +1,7 @@
 #pragma once
 #include "target_selection_policy.h"
+#include "combat_ownership_types.h"
 namespace assist::targetselection {
-enum class Ownership:uint8_t { Unknown,Idle,NativeAutomatic,ToolAutomatic,Manual,OtherTask };
 struct OwnershipFacts {
  bool identityKnown=false,revisionKnown=false,manualActive=false,otherTask=false;
  bool hasTarget=false,nativeAutomaticEvidence=false,toolAutomaticEvidence=false;
