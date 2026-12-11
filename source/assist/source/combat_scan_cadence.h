@@ -1,4 +1,5 @@
 #pragma once
+#include "target_selection_policy.h"
 #include "combat_retarget_policy.h"
 namespace assist::targetselection {
 struct TargetingDelays {int32_t normal=27,area=36;};
