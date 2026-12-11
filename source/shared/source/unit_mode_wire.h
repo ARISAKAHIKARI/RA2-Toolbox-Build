@@ -50,6 +50,21 @@ inline int nativeStance(int mission,int queued){
  if(mission==23)return int(HarmlessStance);
  return int(Mixed);
 }
+// Type defaults are a display/profile fallback, never proof of an active
+// automatic task. CanPassiveAquire and OpportunityFire are independent of
+// stance; a non-passive weapon does not make a unit Harmless.
+struct NativeStanceDefaults {
+ bool known=false,defaultToGuardArea=false,canPassiveAcquire=false,opportunityFire=false,mobileFire=false;
+};
+constexpr bool nativeDefaultFallbackMission(int mission){
+ return mission==-1||mission==0||mission==1||mission==2||mission==13||mission==29;
+}
+inline int displayNativeStance(int mission,int queued,const NativeStanceDefaults& type){
+ const int observed=nativeStance(mission,queued);
+ if(observed!=Mixed)return observed;
+ if(!type.known||!nativeDefaultFallbackMission(mission)||!nativeDefaultFallbackMission(queued))return Mixed;
+ return type.defaultToGuardArea?AreaGuardStance:GuardStance;
+}
  // One acquisition contract for every automatic target selector. Attack is
  // the only unrestricted search mode; Guard is weapon-range bound. Area
  // Guard may fire only at its native area-selected target while in range;
