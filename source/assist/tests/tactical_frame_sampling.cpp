@@ -1225,6 +1225,33 @@ static void testDodgeThreatIndex(){
  index.clear();index.seal();index.visit(100,200,[&](int){++count;return true;});check(!count,"old threats survived callback reset");
  std::puts("PASS ordered native dodge index, duplicate keys, cap and callback reset");
 }
+static void testRuntimeEmptyCombatCadence(){
+ reset();sh->computeApplied=compute::All;sh->flags=AdvancedInput;
+ const uint32_t type=makeType(),p=object(type,2,20),rules=alloc();
+ makeWeapon(type);set<uint32_t>(0x8871E0,rules);set<int32_t>(rules+0xE04,13);set<int32_t>(rules+0xE08,9);
+ nativeOrders[0]={20,0,0,planner::OrdinaryMove,true,p};
+ auto&o=nativeOrders[0];o.stance=unitmodes::GuardStance;nativeCount=1;
+ worldObjects.unbind();worldObjects.clear();worldObjects.add(p,20);
+ runtimeDirectActions=true;
+ auto w=std::make_unique<planner::World>();w->match=match;w->frame=100;w->count=1;
+ auto&a=w->actors[0];a.id=20;a.sourcePointer=p;a.flags=planner::Own;a.mission=5;a.queued=-1;
+ collectCombatProbes(*w,true);
+ check(a.combatFirst==0&&a.combatCount==0&&o.emptyScan.completed&&o.emptyScan.delay>=9&&o.emptyScan.delay<=11,
+       "Runtime empty acquisition did not use current Rules delay");
+ a.combatFirst=-1;++w->frame;collectCombatProbes(*w,true);
+ check(a.combatFirst==-1,"completed-empty source scanned again before its deadline");
+ // A live task transition cancels throttling rather than pausing a shot.
+ a.target=30;a.mission=1;collectCombatProbes(*w,true);
+ check(a.combatFirst==0&&!o.emptyScan.initialized,"active attack was throttled");
+ a.target=0;a.mission=5;a.combatFirst=-1;++w->frame;collectCombatProbes(*w,true);
+ check(a.combatFirst==0&&o.emptyScan.completed,"lost target did not re-enter acquisition immediately");
+ a.combatFirst=-1;w->frame+=int(o.emptyScan.delay);collectCombatProbes(*w,true);
+ check(a.combatFirst==0&&o.emptyScan.last==uint32_t(w->frame),"due acquisition failed to rescan");
+ a.combatFirst=-1;++o.token;++w->frame;collectCombatProbes(*w,true);
+ check(a.combatFirst==0&&o.emptyScan.key.revision==o.token,"new input inherited old scan deadline");
+ runtimeDirectActions=false;
+ std::puts("PASS direct Runtime completed-empty combat cadence and active-target bypass");
+}
 static void testDirectCombatDodge(){
  reset();sh->computeApplied=compute::All;sh->flags=AdvancedInput;sh->dodgeEnabled=1;
  const uint32_t type=makeType(),airType=makeType(),p=object(type,2,20),
@@ -1527,5 +1554,5 @@ static void testCommandAdmission(){
  std::puts("PASS command admission releases blocked mailboxes and preserves the original valid selection");
 }
 #ifndef TACTICAL_FRAME_NO_MAIN
-int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testDeployedAutoBoard();testPickupGuardCandidates();testPickupStartRecovery();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();testCommandAdmission();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
+int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testDeployedAutoBoard();testPickupGuardCandidates();testPickupStartRecovery();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testRuntimeEmptyCombatCadence();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();testCommandAdmission();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
 #endif
