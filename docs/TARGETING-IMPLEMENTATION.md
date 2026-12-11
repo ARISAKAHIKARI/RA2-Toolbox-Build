@@ -193,3 +193,14 @@ State 以 UID 保存对象指针、manual revision、目的地及辅助格、当
 | P2 | 后续排序模式 | 保留稳定优先级 ID；不把 Hunt 混入现有 Attack |
 
 参考实现以 YRpp、VERA20K 为主；[历史研究笔记](../source/research/2026-12-11-native-threat-selection.md) 保留早期方案及其修改过程，旧段落中的“尚未接入”等状态不能覆盖本文件的当前锚点。VERA20K 固定参考版本为 [7e65640](https://github.com/YuriPlanet/vera20k/tree/7e65640246252491271a336d7de8c695c7b21f5c)，主要参考 combat/greatest_threat.rs、threat_range.rs、fire_error.rs、world/techno_ai/target_scan.rs、mission/mega_mission.rs、world/world_commands.rs、mission/retask.rs（均位于 src/sim 下）。引用的复刻源码不是对实际运行中原版 EXE 的验证。
+
+
+## 9. 姿态默认值与接续回归（7af03f1 后续分支）
+
+代码检查点 `8479fd5`，分支 `work/7af03f1-stance-defaults`，尚未合入 main。
+
+- 默认显示优先使用明确原生 Guard/AreaGuard/Harmless Mission，普通移动、攻击等过渡状态下使用 `DefaultToGuardArea` 类型默认值，读取失败或专用任务不猜测。新增 `NativeStanceDefaults` 独立表示 CanPassiveAquire / OpportunityFire / MobileFire；不把非被动武器当作无害，也不把 UI 默认值用作执行所有权。狗、磁电、犀牛、IFV 的普通类型参考行为及明确 Mission/队列优先级有聚焦回归。更复杂的老兵 GUARD_AREA、House IQ、team/slave/bunker 特例尚未复刻，真实 Mission 优先。
+- 修复 `nativeCombatQueries=0` 时 moving capture 已选中来源却走不带回调的 rawOnly 采集路径的问题。进入 callback-aware collector 后，原有 raw/native 武器选择开关仍有效。
+- 将真实移动观察状态机提取成 `moving_acquisition_state.h`，新增 `moving_acquisition_state.cpp` 回归，涵盖路线、手动 revision、被动目标、目标确认、超时和退避。未更改实际事件类型或目标提交行为。
+- 原版 MEGAMISSION AreaGuard 分支（VERA20K pinned 7e65640 的 world_commands.rs，原版 0x004C73EF..0x004C7430）将 target token 用作目的地与 ArchiveTarget，同时清空攻击目标。因此不能将普通 Move 的目标与目的地双参数方案直接套用到 AreaGuard，否则会改变警戒中心。普通 Guard 走一般 setter 路径，仍需证明 Guard+target 事件不产生追击且确实开火。暂不新增未经验证的警戒接管事件，也不改变原生区域警戒的中心和追击行为。
+- 这轮完成了普通类型的显示映射与现有移动路径修正；静止 Guard/AreaGuard 的全面生产接管、原版评分特殊分支未完成。新增 CI 已配置，实际结果以相应运行记录为准。
