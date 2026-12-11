@@ -55,6 +55,7 @@ struct Coefficients {
 struct ScoreFacts {
  bool complete=false; // coefficient source and every applicable term observed
  bool targetWeapon=false,targetAttackingSource=false,sourceWeapon=false,currentEnemyHouse=false;
+ bool removeUnattackedTargetBPenalty=false;
  double targetVerses=0,sourceVerses=0,targetSpecialThreat=0,enemyHouseBonus=0,healthRatio=0;
  int32_t distanceLeptons=0,weaponRangeLeptons=0,guardRangeLeptons=0;
  Reference reference=Reference::Object;
@@ -76,6 +77,7 @@ inline Evaluation evaluate(const Gates& gates,const Coefficients& c,const ScoreF
  // x87 exceptional/overflow behavior is explicitly outside this first model.
  double score=f.targetWeapon?c.targetEffectiveness*f.targetVerses:0.0;
  if(f.targetWeapon&&f.targetAttackingSource)score=-score;
+ else if(f.targetWeapon&&f.removeUnattackedTargetBPenalty)score=0.0;
  score+=c.specialThreat*f.targetSpecialThreat;
  if(f.currentEnemyHouse)score+=f.enemyHouseBonus;
  if(f.sourceWeapon)score+=c.myEffectiveness*f.sourceVerses;
