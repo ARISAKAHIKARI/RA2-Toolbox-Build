@@ -19,6 +19,8 @@ on:
       - 'source/assist/tests/retail_threat_scan.cpp'
       - 'source/assist/tests/target_selection_policy.cpp'
       - 'source/assist/tests/combat_scan_cadence.cpp'
+      - 'source/assist/tests/tactical_frame_sampling.cpp'
+      - 'source/assist/tests/tactical_frame_sampling.py'
       - 'source/assist/tests/auto_settings_ui_test.py'
       - 'source/assist/tests/ui_geometry_test.py'
       - 'source/shared/source/initial_profiles.h'
