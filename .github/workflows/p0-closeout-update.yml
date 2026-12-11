@@ -12,6 +12,7 @@ on:
       - 'source/shared/**'
       - 'source/tools/performance/**'
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:

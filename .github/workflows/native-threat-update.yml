@@ -1,0 +1,13 @@
+name: Native threat matched Update package
+on:
+  push:
+    branches:
+      - work/d327ccc-native-threat-policy
+    paths:
+      - '.github/workflows/native-threat-update.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  matched-update:
+    uses: ./.github/workflows/p0-closeout-update.yml
