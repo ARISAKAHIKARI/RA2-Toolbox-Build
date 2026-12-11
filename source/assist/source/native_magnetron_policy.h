@@ -17,7 +17,7 @@ inline bool idleMagnetronMissions(int mission,int queued){
 inline bool magneticStanceAcquisition(int mission,int queued,bool explicitStance,bool paused){
  if(paused)return false;
  if(mission==5||mission==11)return idleMagnetronMissions(mission,queued);
- if(mission==1&&(queued==5||queued==11))return true;
+ if((mission==1||mission==2)&&(queued==5||queued==11))return true;
  return explicitStance&&mission==1&&(queued==-1||queued==1);
 }
 
