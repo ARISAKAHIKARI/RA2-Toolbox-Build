@@ -301,11 +301,31 @@ public:
     // Observe only its current native target; never replace it with a global
     // scan or a toolbox Move/Attack that would turn it into unrestricted Hunt.
     if(task.global&&task.stance==unitmodes::AreaGuardStance){
-     if(a->liftTarget){if(!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;continue;}
+     if(a->liftTarget){
+      if(!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
+      continue;
+     }
      const Actor*nativeTarget=actor(a->target);
-     if(nativeTarget&&positionValid(*nativeTarget)&&(nativeTarget->flags&Enemy)&&compatibleTarget(*a,*nativeTarget,true)){
-      task.target=nativeTarget->id;task.attacking=a->mission==1||a->queued==1;task.stopped=false;
-     }else{task.target=0;task.attacking=false;}
+     if(!nativeTarget||!positionValid(*nativeTarget)||!(nativeTarget->flags&Enemy)||!compatibleTarget(*a,*nativeTarget,true)){
+      if(task.attacking&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
+      else{task.target=0;task.attacking=false;}
+      task.progress.combat(a->x,a->y,world.frame);continue;
+     }
+     task.target=nativeTarget->id;
+     int64_t dx=int64_t(a->x)-nativeTarget->x,dy=int64_t(a->y)-nativeTarget->y;
+     const bool inRange=canTarget(*a,*nativeTarget,dx*dx+dy*dy,true);
+     if(!inRange){
+      // Native Area Guard owns the approach. If our prior in-range Attack
+      // became a pursuit, restore Area Guard rather than chase past its area.
+      if(task.attacking&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
+      else task.attacking=false;
+      task.progress.combat(a->x,a->y,world.frame);continue;
+     }
+     if(a->mission==1||a->queued==1){task.attacking=true;task.stopped=false;task.progress.combat(a->x,a->y,world.frame);continue;}
+     if(a->mission==2||a->queued==2){task.attacking=false;task.stopped=false;task.progress.combat(a->x,a->y,world.frame);continue;}
+     // Only the native Area Guard target, and only inside weapon range, may
+     // be converted into an Attack event. Movement remains native.
+     if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,nativeTarget->id,0,1,0,purpose}))++sent;
      task.progress.combat(a->x,a->y,world.frame);continue;
     }
     // An accepted Idle may be queued several frames ahead of the observation.
