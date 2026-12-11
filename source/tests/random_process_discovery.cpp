@@ -146,7 +146,8 @@ int main(int argc,char**argv){
  assert(described.best.pid==81&&described.descriptionMatches==1&&described.uniqueWindowless);
  assert(!described.fingerprintCandidates&&versionReads==beforeReads+1);
  // Cached metadata stays available while its bounded background refresh runs.
- ticks+=3001;auto refreshing=scan();assert(refreshing.best.pid==81&&refreshing.descriptionPending==1);finishDescriptions();
+ ticks+=3001;auto cached=scan();assert(cached.best.pid==81&&!cached.descriptionPending&&versionReads==beforeReads+1);
+ ticks+=57000;auto refreshing=scan();assert(refreshing.best.pid==81&&refreshing.descriptionPending==1);finishDescriptions();
  // Reusing the PID for another program cannot reuse the old positive metadata.
  procs[81]={L"other.exe",L"C:\\Other\\unknown.exe",82};auto reused=scan();assert(!reused.best.pid);finishDescriptions();assert(!scan().best.pid);
  using namespace external::targetselection;
