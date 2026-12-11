@@ -69,8 +69,8 @@ static int kind(uint32_t p){uint32_t v=get<uint32_t>(p);return v==0x7F5C70?2:v==
 static uint32_t typeOf(uint32_t p,int k){return k>=0?get<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4)):0;}
 static uint32_t rawObjectID(uint32_t p){return p>=0x10000?get<uint32_t>(p+0x10):0;}
 static bool featureTypeAllowed(featuretypes::Feature,uint32_t){return true;}
-static std::unordered_map<uint32_t,uint32_t> objects;static std::unordered_set<uint32_t> sourcePointers;static std::unordered_map<int,uint32_t> mapCells;
-struct Roster {bool contains(uint32_t p)const{auto at=objects.find(rawObjectID(p));return at!=objects.end()&&at->second==p;}} worldObjects;
+static std::unordered_map<uint32_t,uint32_t> objects;static std::unordered_set<uint32_t> sourcePointers;static std::unordered_map<int,uint32_t> mapCells;static int mapHits=0,cellRosterHits=0;
+struct Roster {bool contains(uint32_t p)const{++cellRosterHits;auto at=objects.find(rawObjectID(p));return at!=objects.end()&&at->second==p;}} worldObjects;
 static std::vector<uint32_t> sources,targets;
 static uint32_t toggleNativeTarget,mutationType,mutationTarget,mutationWeapon;static int nativeStatus=1;
 static uint32_t worldByID(uint32_t id){
@@ -83,7 +83,7 @@ static int orderIndex(uint32_t p){for(unsigned n=0;n<sources.size();++n)if(sourc
 static bool burstOwns(uint32_t){return false;}
 static bool dodgeOwns(uint32_t){return false;}
 static bool live(uint32_t p){return worldObjects.contains(p);}
-static uint32_t readMapCell(int x,int y){auto i=mapCells.find(y*512+x);return i==mapCells.end()?0:i->second;}
+static uint32_t readMapCell(int x,int y){auto i=mapCells.find(y*512+x);if(i==mapCells.end())return 0;++mapHits;return i->second;}
 static bool nativeDependencyReady(uint32_t){return false;}
 template<class T,class... Args>static T call(uint32_t,Args...){assert(false);return {};}
 @RAW@
@@ -116,7 +116,7 @@ static planner::Actor actor(uint32_t p,bool source){
  a.sourcePointer=p;a.flags=source?planner::Own:planner::Enemy;rawCombatInfo(p,a.type,kind(p),a,source,true);return a;
 }
 static void build(planner::World&w,int ns,int nt,int variant){
- memory.assign(memory.size(),0);nextAddress=0x20000;objects.clear();sourcePointers.clear();mapCells.clear();sources.clear();targets.clear();sh->nativeCombatQueries=0;put<int>(0x30000+0x30,1);put<int>(0x30000+0x5600,-1);put<int>(0xA8B238,1);
+ memory.assign(memory.size(),0);nextAddress=0x20000;objects.clear();sourcePointers.clear();mapCells.clear();mapHits=cellRosterHits=0;sources.clear();targets.clear();sh->nativeCombatQueries=0;put<int>(0x30000+0x30,1);put<int>(0x30000+0x5600,-1);put<int>(0xA8B238,1);
  toggleNativeTarget=mutationType=mutationTarget=mutationWeapon=0;nativeStatus=1;std::memset(weaponCache,0,sizeof weaponCache);w={};w.match=++match;w.frame=100;put<int>(0xA8ED84,100);
  auto primary=weapon(),secondary=weapon(5000,true,true),elite=weapon(3000,true,true);
  auto primaryWH=get<uint32_t>(primary+0xAC),secondaryWH=get<uint32_t>(secondary+0xAC);
@@ -173,7 +173,7 @@ int main(){
    for(int n=0;n<6;++n)check(batched->actors[n].combatFirst==-1,"incomplete source must not publish empty coverage");
   }else equal(*legacy,*batched);
   check(after.source<=6&&after.target<=12,"raw Actor capture repeated within one batch");
-  if(variant==0){if(!(before.source==72&&before.target==144&&after.source==6&&after.target==12))std::cerr<<"sample-counts before="<<before.source<<"/"<<before.target<<" after="<<after.source<<"/"<<after.target<<"\n";check(before.source==72&&before.target==144&&after.source==6&&after.target==12,"source/target sample counts including reverse-weapon facts");}
+  if(variant==0){if(!(before.source==72&&before.target==144&&after.source==6&&after.target==12))std::cerr<<"sample-counts before="<<before.source<<"/"<<before.target<<" after="<<after.source<<"/"<<after.target<<" mapHits="<<mapHits<<" rosterHits="<<cellRosterHits<<"\n";check(before.source==72&&before.target==144&&after.source==6&&after.target==12,"source/target sample counts including reverse-weapon facts");}
   // A second publication must reacquire changed fields, including during the
   // same logic frame. No object sample is retained across collector calls.
   put<int>(targets[0]+0xA4,8000);*legacy=*input;*batched=*input;
