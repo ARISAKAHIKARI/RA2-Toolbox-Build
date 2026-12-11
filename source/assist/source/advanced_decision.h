@@ -25,7 +25,10 @@
    const bool inNativeArea=(probe.flags&InNativeArea)!=0||(source==targetselection::Source::AreaGuard&&t->id==a.target);
    const bool inRoute=(probe.flags&InAcquisitionRange)!=0;
    if(!targetselection::admitted(source,true,targetselection::Threat::Accepted,ready,inNativeArea,inRoute))continue;
-   if(task.global&&!unitmodes::automaticTargetAllowed(task.stance,ready,t->id==a.target))continue;
+   // Ordinary stationary AreaGuard may replace an automatically selected
+   // in-range target using the area scan. Its native pursuit stays intact.
+   if(task.global&&task.stance==unitmodes::AreaGuardStance){if(!ready)continue;}
+   else if(task.global&&!unitmodes::automaticTargetAllowed(task.stance,ready,t->id==a.target))continue;
    if(t->id==task.target){currentReady=ready;currentReposition=(probe.flags&NeedsReposition)!=0;}
    if(t->id==task.skipTarget&&w.frame<task.skipUntil)continue;
    const targetselection::CandidateRank rank{ready,
@@ -70,6 +73,25 @@
   // Manual commands still cancel the task through the existing revision.
   if(task.global&&spawnLauncher(a)&&currentReady&&a.target==task.target&&a.mission==1&&!moving){task.progress.combat(a.x,a.y,w.frame);return;}
   task.urgent=false;task.scanned=true;task.scannedAt=w.tick;
+  if(task.global&&(task.stance==unitmodes::GuardStance||task.stance==unitmodes::AreaGuardStance)){
+   const int passiveMission=unitmodes::releaseMission(task.stance);
+   // No duplicate Attack if the native automatic target is already the
+   // winner. Ownership admission has already rejected manual targets.
+   if(best&&bestReady&&a.target==best->id&&(a.mission==passiveMission||a.mission==1)){
+    task.target=best->id;task.stopped=false;task.progress.combat(a.x,a.y,w.frame);return;
+   }
+   if(best&&bestReady){
+    if(!moving&&a.queued==-1&&w.frame-task.sent>=2)add(out,{a.id,task.token,best->id,0,1,0,CombatOrder});
+    return;
+   }
+   // An area-selected native pursuit is not ours to cancel. Only restore
+   // AreaGuard after our accepted attack; never issue a replacement Move.
+   const bool area=task.stance==unitmodes::AreaGuardStance;
+   if(a.queued==-1&&w.frame-task.sent>=2&&(!area||task.attacking)&&
+      (a.mission!=passiveMission||a.target)&&(task.attacking||a.mission==1))
+    add(out,{a.id,task.token,0,0,passiveMission,0,CombatOrder});
+   return;
+  }
   if(task.global&&!best){
    // Independent Attack stance has no movement anchor. It waits for the
    // next target rather than returning to a cell from an older manual order.
