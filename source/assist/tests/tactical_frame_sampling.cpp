@@ -887,7 +887,11 @@ static void testReverse(){
  std::puts("PASS reverse-dodge object/Cell candidates, pure crusher facts and failed-input retention");
 }
 static void testMissile(){
- reset();uint32_t type=makeType(),airType=makeType(),p=object(type,2,20),q=object(airType,0,40,0x30000,1300,1000);makeWeapon(type);set<bool>(airType+0xD68,true);set<int>(q+0xA4,200);sh->missileScope=0;vectorAt(0xA8EC78,0x800000,{p,q});seal();int sc=0,tc=0,mc=0;
+ reset();uint32_t type=makeType(),airType=makeType(),p=object(type,2,20),q=object(airType,0,40,0x30000,1300,1000);makeWeapon(type);set<bool>(airType+0xD68,true);set<int>(q+0xA4,200);sh->missileScope=0;vectorAt(0xA8EC78,0x800000,{p,q});
+ const int targetCellX=1200/256,targetCellY=1000/256,targetCellIndex=targetCellY*512+targetCellX;
+ const uint32_t targetCell=0x510000+uint32_t(targetCellIndex)*4;
+ set<uint32_t>(0x400000+uint32_t(targetCellIndex)*4,targetCell);set<uint32_t>(targetCell+0xE4,q);
+ seal();int sc=0,tc=0,mc=0;
  check(collectMissileInput(lastHouse,snap.frame,clockNow,sc,tc,mc)&&missileInput.count==1&&missileInput.targetCount==1&&missileInput.edges[0][0].damage==40,"missile raw capture");check(!nativeCalls&&liveReads==0,"raw missile collector escaped sample");const auto expected=missileInput.edges[0][0];
  missileManual[0]={20,p,snap.frame-20};missileManualCount=1;
  check(collectMissileInput(lastHouse,snap.frame,clockNow,sc,tc,mc)&&missileManualCount==1,"pure missile capture consumed a manual record");
