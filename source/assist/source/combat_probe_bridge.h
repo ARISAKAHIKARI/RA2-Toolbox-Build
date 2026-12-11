@@ -113,7 +113,7 @@ static bool retailAreaGuardPoint(uint32_t p,RetailPoint&point){
   point.known=true;return true;
  }
  int16_t cx=0,cy=0;
- if(!read(archive+0x08,&cx,2)||!read(archive+0x0A,&cy,2))return false;
+ if(!read(archive+0x24,&cx,2)||!read(archive+0x26,&cy,2))return false;
  const uint32_t cell=readMapCell(cx,cy);if(cell!=archive)return false;
  int8_t level=0;uint8_t slope=0;uint32_t flags=0;
  if(!read(cell+0x11B,&level,1)||!read(cell+0x11C,&slope,1)||
