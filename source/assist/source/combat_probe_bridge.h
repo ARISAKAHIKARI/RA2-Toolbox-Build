@@ -133,8 +133,8 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   if(rawOnly&&planner::spawnLauncher(a)&&unitStanceMode(p)==unitmodes::AttackStance)continue;
   auto& task=nativeOrders[order];
   const bool idleThrottle=localRuntime&&idleOrdinaryAcquisition(a,task);
-  auto source=task.stance==unitmodes::GuardStance?targetselection::Source::Guard:
-   task.stance==unitmodes::AreaGuardStance?targetselection::Source::AreaGuard:targetselection::Source::Attack;
+  const auto source=targetselection::sourceForIntent(task.global,
+   task.stance==unitmodes::GuardStance,task.stance==unitmodes::AreaGuardStance);
   const targetselection::ScanIdentity key{w.match,a.id,p,task.token,source,0};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
   if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
