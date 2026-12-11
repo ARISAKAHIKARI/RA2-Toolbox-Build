@@ -580,12 +580,16 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   // A released magnetic victim can become eligible on the very next frame.
   // Preserve that rotation cadence; only ordinary idle scans use empty delay.
   const bool idleThrottle=localRuntime&&!moving&&!magnetic&&idleOrdinaryAcquisition(a,task);
+  const bool activeThrottle=localRuntime&&!moving&&!magnetic&&!idleThrottle;
+  const uint32_t period=1000u/uint32_t(std::clamp(int(sh->advancedScanHz),10,60));
   const int source=moving?RetailProbeOpportunityMove:retailProbeSourceForIntent(task.global,task.stance,!magnetic||task.enhancedAcquisition);
   const uint32_t selectionOptions=uint32_t(sh->advancedPriority);
   const auto priority=targetselection::priorityFor(static_cast<targetselection::Source>(source),selectionOptions);
   const uint32_t scanPriority=uint32_t(priority)|(selectionOptions&targetselection::CommonScanOptions);
   const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),scanPriority};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
+  if(localRuntime&&!activeThrottle)task.activeScan={};
+  if(activeThrottle&&!task.activeScan.due(key,uint32_t(w.frame),w.tick,period,a.target,a.mission,a.queued))continue;
   if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount>=planner::MaxCombatProbes)break;
   ++sources;const int first=w.combatCount;bool faulted=false;int acceptedCount=0;
@@ -669,10 +673,12 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    w.combatCount=first;
    if(moving&&movingProbeTrace&&(a.flags&planner::Selected))movingProbeTrace(p,movingacquisition::ScanUnknown,1,0);
    if(idleThrottle)task.emptyScan.record(key,uint32_t(w.frame),false,delays);
+   if(activeThrottle)task.activeScan.record(key,uint32_t(w.frame),w.tick,period,a.target,a.mission,a.queued,false);
    continue;
   }
   a.combatFirst=first;a.combatCount=w.combatCount-first;
   if(moving&&movingScanned)movingScanned[index]=true;
+  if(activeThrottle)task.activeScan.record(key,uint32_t(w.frame),w.tick,period,a.target,a.mission,a.queued,true);
   if(idleThrottle){
    if(a.combatCount)task.emptyScan={};
    else{
