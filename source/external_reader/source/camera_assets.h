@@ -210,7 +210,7 @@ external::assets::EffectiveINI<ResourceRead> artINI,rulesINI;uint64_t iniRevisio
  void resolveLiveCameo(um::Type&t,bool forecast=false){
   const auto now=GetTickCount64();cameoCatalog.beginPresentation(now);
   const auto image=t.ptr>=0x10000?external::assets::text(resourceRead,t.ptr+0x1F8,25):std::string{};
-  auto file=cameoCatalog.resolveLive(files.revision()^resourceRead.generation()^(now/5000),t.id,image,t.cameo,forecast);
+  auto file=cameoCatalog.resolveLive(files.revision()^resourceRead.generation()^(uint64_t(rawRevision_)*0xD6E8FEB86659FD93ull),t.id,image,t.cameo,forecast);
   memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
  }
  void vpl(bool force=false){
