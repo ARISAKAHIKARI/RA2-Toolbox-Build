@@ -60,11 +60,13 @@ inline int nativeStance(int mission,int queued){
  inline bool automaticTargetAllowed(int stance,bool inWeaponRange,bool nativeAreaTarget){
   if(stance==AttackStance)return true;
   if(stance==GuardStance)return inWeaponRange;
-  if(stance==AreaGuardStance)return inWeaponRange&&nativeAreaTarget;
+  // Area Guard may pursue, but only the target already selected by the
+  // native Area Guard mission belongs to its bounded defensive area.
+  if(stance==AreaGuardStance)return nativeAreaTarget;
   return false;
  }
  inline bool automaticPursuitAllowed(int stance,bool nativeAreaTarget){
-  (void)nativeAreaTarget;return stance==AttackStance;
+  return stance==AttackStance||(stance==AreaGuardStance&&nativeAreaTarget);
  }
  inline int releaseMission(int stance){return stance==AreaGuardStance?11:5;}
 
