@@ -60,13 +60,13 @@ inline int nativeStance(int mission,int queued){
  inline bool automaticTargetAllowed(int stance,bool inWeaponRange,bool nativeAreaTarget){
   if(stance==AttackStance)return true;
   if(stance==GuardStance)return inWeaponRange;
-  // Area Guard may pursue, but only the target already selected by the
-  // native Area Guard mission belongs to its bounded defensive area.
-  if(stance==AreaGuardStance)return nativeAreaTarget;
+  // Area Guard fires only at its native area-selected target while in range.
+  // Its native mission, not the toolbox planner, owns pursuit.
+  if(stance==AreaGuardStance)return inWeaponRange&&nativeAreaTarget;
   return false;
  }
  inline bool automaticPursuitAllowed(int stance,bool nativeAreaTarget){
-  return stance==AttackStance||(stance==AreaGuardStance&&nativeAreaTarget);
+  (void)nativeAreaTarget;return stance==AttackStance;
  }
  inline int releaseMission(int stance){return stance==AreaGuardStance?11:5;}
 
