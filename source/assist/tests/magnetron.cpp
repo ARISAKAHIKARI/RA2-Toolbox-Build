@@ -98,7 +98,9 @@ int main(){
   m.mission=1;++aw.frame;auto result=step();
   assert(result.size()==1&&result[0].mission==11&&!result[0].target&&!result[0].pursuit);
   area.accepted(result[0],aw.frame);
-  v.x=5500;m.mission=11;++aw.frame;result=step();
+  v.x=5500;m.mission=11;
+  for(int n=0;n<11;++n){++aw.frame;assert(step().empty());} // accepted Area Guard restoration grace
+  ++aw.frame;result=step();
   assert(result.size()==1&&result[0].mission==1&&result[0].target==v.id);
   area.accepted(result[0],aw.frame);m.mission=1;m.target=v.id;++aw.frame;assert(step().empty());
   m.liftTarget=v.id;m.liftHeight=0;v.flags|=Manipulated;++aw.frame;assert(step().empty());
