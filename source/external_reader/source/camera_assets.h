@@ -205,6 +205,14 @@ external::assets::EffectiveINI<ResourceRead> artINI,rulesINI;uint64_t iniRevisio
   auto file=cameoCatalog.resolvePinned([&](const char*n){return files.pin(n);},files.revision(),files.revision()^(now/5000),t.id,image,t.cameo,forecast);
   memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
  }
+ // Called only from a worker with a matching published world. Do not
+ // manufacture a live override from a file fallback.
+ void resolveLiveCameo(um::Type&t,bool forecast=false){
+  const auto now=GetTickCount64();cameoCatalog.beginPresentation(now);
+  const auto image=t.ptr>=0x10000?external::assets::text(resourceRead,t.ptr+0x1F8,25):std::string{};
+  auto file=cameoCatalog.resolveLive(files.revision()^resourceRead.generation()^(now/5000),t.id,image,t.cameo,forecast);
+  memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
+ }
  void vpl(bool force=false){
   auto revision=files.revision();if(voxelRevision!=revision){voxelRevision=revision;voxelLight={};voxelChecked=voxelNative=false;}
   if(!voxelRelight_&&voxelLight.ready())return; // freeze the verified table; no live table recapture
