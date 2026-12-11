@@ -139,7 +139,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  }else gates.set(Check::HumanBuilding,Gate::Pass);
  gates.set(Check::BridgeLayer,Gate::Pass);
  const auto eligible=eligibility(gates);
- if(eligible!=::assist::targetselection::Threat::Accepted){evaluation=Evaluation{eligible,0};return true;}
+ if(eligible!=::assist::targetselection::retail::Threat::Accepted){evaluation=Evaluation{eligible,0};return true;}
  if(tf.strength<=0)return false;
  ScoreFacts facts{};facts.complete=true;facts.standardCombatModifiers=true;
  facts.sourceWeapon=true;facts.sourceVerses=probe.effectiveness;
@@ -176,7 +176,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  if(sf.vhpScan<0||sf.vhpScan>2)return false;
  facts.estimatedHealth=get<int>(q+0x70);facts.strength=tf.strength;
  evaluation=evaluate(gates,sf.coefficients,facts);
- return evaluation.threat!=::assist::targetselection::Threat::Unknown;
+ return evaluation.threat!=::assist::targetselection::retail::Threat::Unknown;
 }
 static bool rawASWUnit(uint32_t p){
  if(kind(p)!=2)return false;const uint32_t t=typeOf(p,2);char id[24]{};
@@ -228,7 +228,7 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
   if(!retailThreatEvaluation(p,q,actor,victim,source,result,detected,evaluation,batch,targetIndex)){
    result.flags=4;return result;
   }
-  if(evaluation.threat==::assist::targetselection::Threat::Rejected)return {};
+  if(evaluation.threat==::assist::targetselection::retail::Threat::Rejected)return {};
   if(evaluation.threat!=::assist::targetselection::Threat::Accepted){result.flags=4;return result;}
   result.retailScore=evaluation.score;result.flags|=planner::RetailCandidate;
  }
@@ -304,9 +304,8 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   if(rawOnly&&planner::spawnLauncher(a)&&unitStanceMode(p)==unitmodes::AttackStance)continue;
   auto& task=nativeOrders[order];
   const bool idleThrottle=localRuntime&&idleOrdinaryAcquisition(a,task);
-  const int source=retailProbeSourceForIntent(task.global,
-   task.stance==unitmodes::GuardStance,task.stance==unitmodes::AreaGuardStance);
-  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,source,0};
+  const int source=retailProbeSourceForIntent(task.global,task.stance);
+  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,static_cast<targetselection::Source>(source),int(sh->advancedPriority)};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
   if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount+enemies>planner::MaxCombatProbes)break;
