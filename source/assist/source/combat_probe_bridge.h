@@ -548,7 +548,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   const int source=retailProbeSourceForIntent(task.global,task.stance,!magnetic||task.enhancedAcquisition);
   const uint32_t selectionOptions=uint32_t(sh->advancedPriority);
   const auto priority=targetselection::priorityFor(static_cast<targetselection::Source>(source),selectionOptions);
-  const uint32_t scanPriority=uint32_t(priority)|(selectionOptions&targetselection::RemoveUnattackedTargetBPenaltyFlag);
+  const uint32_t scanPriority=uint32_t(priority)|(selectionOptions&targetselection::CommonScanOptions);
   const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),scanPriority};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
   if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
@@ -572,7 +572,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   // Guard observes its current native target instead of choosing another.
   spec.flat=magnetic&&source==RetailProbeAreaGuard;
   spec.air=!magnetic&&hasAA;spec.airOnly=spec.air&&!hasGround;
-  spec.disableEarlyStop=false;
+  spec.disableEarlyStop=targetselection::disableEarlyStop(selectionOptions);
   spec.x=scanPoint.x/256;spec.y=scanPoint.y/256;spec.bound=scanRange.bound;
   spec.flatCount=spec.flat?1u:0u;
   spec.airCount=spec.air?unsigned(airCount):0u;
