@@ -50,6 +50,10 @@ int main(){
   assert(displayNativeStance(mission,-1,{})==Mixed);
  }
  assert(displayNativeStance(5,-1,dog)==GuardStance);
+ assert(displayNativeStance(5,2,dog)==GuardStance);
+ assert(displayNativeStance(11,2,rhino)==AreaGuardStance);
+ assert(displayNativeStance(23,2,rhino)==HarmlessStance);
+ assert(displayNativeStance(5,6,dog)==Mixed);
  assert(displayNativeStance(11,-1,rhino)==AreaGuardStance);
  assert(displayNativeStance(23,-1,rhino)==HarmlessStance);
  assert(displayNativeStance(2,11,rhino)==AreaGuardStance);
