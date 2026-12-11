@@ -185,12 +185,14 @@ static bool explicitASWSource(uint32_t p,const planner::Actor&a){
  const int mode=unitASWOverrides.mode({p,get<uint32_t>(p+0x10)},lastHouse,match);
  return unitmodes::gatedSpecial(mode,sh->longRangeASW!=0,true)==1;
 }
-static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false){
+static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false,bool requireRetailThreat=false){
  planner::CombatProbe result{};result.target=get<uint32_t>(q+0x10);
  uint32_t weapon=0;int slot=0,close=0,airborne=0;
  const bool spawnStance=planner::spawnLauncher(actor)&&unitStanceMode(p)==unitmodes::AttackStance;
  const bool cloaked=(victim.flags&planner::Cloaked)||get<int>(q+0x220)!=0;
- const bool detected=cloaked&&!rawOnly&&explicitASWSource(p,actor)&&detectedNavalTarget(q,lastHouse);
+ const bool sensorDetected=cloaked&&detectedByHouseSensor(q,lastHouse);
+ const bool detectedASW=cloaked&&!rawOnly&&explicitASWSource(p,actor)&&detectedNavalTarget(q,lastHouse);
+ const bool detected=sensorDetected||detectedASW;
  if(cloaked&&!detected)return result;
  // Native selector owns naval targeting (including DEST primary/secondary).
  // Never substitute the approximate raw selector for a launcher's stance.
@@ -201,17 +203,31 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  if(status<0){result.flags=4;return result;}if(!status)return result;
  planner::Actor source=actor,target=victim;
  source.flags|=planner::FixedWeapon;source.weapons[0]=rawWeaponInfo(weapon,true);
- if(detected){char id[24]{};if(!readLiveWorld(weapon+0x24,id,23)||strcmp(id,"ASWLauncher")||!planner::unlimitedSpawnRange(source.weapons[0]))return result;target.flags&=~planner::Cloaked;}
+ if(detectedASW){char id[24]{};if(!readLiveWorld(weapon+0x24,id,23)||strcmp(id,"ASWLauncher")||!planner::unlimitedSpawnRange(source.weapons[0]))return result;}
+ if(detected)target.flags&=~planner::Cloaked;
  if(airborne)target.flags|=planner::Airborne;else target.flags&=~planner::Airborne;
  if(!planner::compatibleTarget(source,target,false))return result;
  result.slot=slot;result.effectiveness=source.weapons[0].effectiveness[target.armor];
- if(close||(spawnStance&&planner::unlimitedSpawnRange(source.weapons[0]))){result.flags=planner::InWeaponRange|planner::InAcquisitionRange|(detected?planner::DetectedASWTarget:0);return result;}
- int64_t dx=int64_t(get<int>(p+0x9C))-get<int>(q+0x9C),dy=int64_t(get<int>(p+0xA0))-get<int>(q+0xA0);
- if(dx>=-1048576&&dx<=1048576&&dy>=-1048576&&dy<=1048576){
-  const auto&weapon=source.weapons[0];int64_t dz=(source.flags&planner::Airborne)?0:int64_t(source.z)-target.z;
-  int64_t distance=dx*dx+dy*dy;if(std::abs(dz)<=1048576&&weapon.minimum>0&&distance+dz*dz<int64_t(weapon.minimum)*weapon.minimum)
-   result.flags=planner::InAcquisitionRange|planner::NeedsReposition;
-  else if(padding>0&&planner::canTarget(source,target,distance,false,padding))result.flags=planner::InAcquisitionRange;
+ if(detectedASW)result.flags|=planner::DetectedASWTarget;
+ if(close||(spawnStance&&planner::unlimitedSpawnRange(source.weapons[0])))result.flags|=planner::InWeaponRange|planner::InAcquisitionRange;
+ else{
+  int64_t dx=int64_t(get<int>(p+0x9C))-get<int>(q+0x9C),dy=int64_t(get<int>(p+0xA0))-get<int>(q+0xA0);
+  if(dx>=-1048576&&dx<=1048576&&dy>=-1048576&&dy<=1048576){
+   const auto&selected=source.weapons[0];int64_t dz=(source.flags&planner::Airborne)?0:int64_t(source.z)-target.z;
+   int64_t distance=dx*dx+dy*dy;
+   if(std::abs(dz)<=1048576&&selected.minimum>0&&distance+dz*dz<int64_t(selected.minimum)*selected.minimum)
+    result.flags|=planner::InAcquisitionRange|planner::NeedsReposition;
+   else if(padding>0&&planner::canTarget(source,target,distance,false,padding))result.flags|=planner::InAcquisitionRange;
+  }
+ }
+ if(requireRetailThreat){
+  targetselection::retail::Evaluation evaluation{};
+  if(!retailThreatEvaluation(p,q,actor,victim,source,result,detected,evaluation,batch,targetIndex)){
+   result.flags=4;return result;
+  }
+  if(evaluation.threat==targetselection::retail::Threat::Rejected)return {};
+  if(evaluation.threat!=targetselection::retail::Threat::Accepted){result.flags=4;return result;}
+  result.retailScore=evaluation.score;result.flags|=planner::RetailCandidate;
  }
  return result;
 }
