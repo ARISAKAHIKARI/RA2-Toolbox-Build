@@ -76,7 +76,8 @@ enum RetailProbeSource {
  RetailProbeAreaGuard=int(targetselection::Source::AreaGuard),
  RetailProbeAttack=int(targetselection::Source::Attack),
  RetailProbeNativeMove=int(targetselection::Source::NativeAttackMove),
- RetailProbeAdvancedMove=int(targetselection::Source::AdvancedAttackMove)
+ RetailProbeAdvancedMove=int(targetselection::Source::AdvancedAttackMove),
+ RetailProbeOpportunityMove=int(targetselection::Source::OpportunityMove)
 };
 struct RetailPoint {int32_t x=0,y=0,z=0;bool known=false;};
 struct RetailScanRange {int32_t hardLeptons=0;int bound=0;bool hard=false,known=false;};
@@ -132,7 +133,8 @@ static RetailScanRange retailScanRange(uint32_t p,const planner::Actor&a,int sou
  if(!type||!read(type+0x5B8,&guard,4))return out;
  const int32_t weaponRange=std::max(a.weapons[0].range,a.weapons[1].range);
  const int32_t airBonus=a.airRangeBonus;int64_t bound=0;
- if(source==RetailProbeAttack||source==RetailProbeGuard){
+ if(source==RetailProbeOpportunityMove){bound=int64_t(weaponRange/256)+std::max(0,airBonus)/256+1;}
+ else if(source==RetailProbeAttack||source==RetailProbeGuard){
   if(guard!=0){out.hard=true;out.hardLeptons=guard;bound=guard/256;}
   else bound=int64_t(weaponRange/256)+airBonus/256+1;
  }else if(source==RetailProbeAreaGuard){
@@ -338,6 +340,14 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  if(status<0){result.flags=4;return result;}if(!status)return result;
  planner::Actor source=actor,target=victim;
  source.flags|=planner::FixedWeapon;source.weapons[0]=rawWeaponInfo(weapon,true);
+ if(sourceMode==RetailProbeOpportunityMove){
+  uint8_t mobile=0,fireParticles=0,sparkParticles=0;
+  if(!read(weapon+0x141,&mobile,1)||!read(weapon+0x129,&fireParticles,1)||!read(weapon+0x12A,&sparkParticles,1)){result.flags=4;return result;}
+  // The first ordinary-move implementation is for conventional vehicle
+  // weapons. Do not acquire beams, spawned craft, temporal or particle fire.
+  if(!mobile||fireParticles||sparkParticles||
+    (source.weapons[0].flags&(planner::SpawnerWeapon|planner::TemporalWeapon|planner::MagneticWeapon|planner::LocomotorWeapon)))return result;
+ }
  if(detectedASW){char id[24]{};if(!readLiveWorld(weapon+0x24,id,23)||strcmp(id,"ASWLauncher")||!planner::unlimitedSpawnRange(source.weapons[0]))return result;}
  if(detected)target.flags&=~planner::Cloaked;
  if(airborne)target.flags|=planner::Airborne;else target.flags&=~planner::Airborne;
@@ -404,7 +414,7 @@ static RetailAcquisitionContext retailAcquisitionContext(uint32_t p,const planne
 static planner::CombatProbe restrictRetailAcquisition(int source,planner::CombatProbe probe){
  if((probe.flags&4)||!(probe.flags&planner::RetailCandidate))return probe;
  if(source==RetailProbeAttack)probe.flags|=planner::InAcquisitionRange;
- if(source==RetailProbeGuard){
+ if(source==RetailProbeGuard||source==RetailProbeOpportunityMove){
   if(!(probe.flags&planner::InWeaponRange))return {};
   probe.flags|=planner::InNativeArea|planner::InAcquisitionRange;
  }
@@ -509,7 +519,9 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   c.attackFrames=uint32_t(c.retail.normal); // local Attack default, not native Hunt
   return c;
  }
- static void collectCombatProbes(planner::World&w,bool rawOnly=false){
+ static void collectCombatProbes(planner::World&w,bool rawOnly=false,
+ bool (*movingDue)(const planner::Actor&)=nullptr,bool*movingScanned=nullptr){
+ if(movingScanned)std::fill_n(movingScanned,w.count,false);
  static uint32_t probeMatch=0;static int cursor=0;if(probeMatch!=w.match){probeMatch=w.match;cursor=0;}
  // Scratch storage avoids a large game-thread stack allocation. Validity is
  // reset for every publication; no object sample survives into a later batch.
@@ -538,14 +550,15 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
  for(;visited<w.count&&sources<128;++visited){int index=(cursor+visited)%w.count;auto&a=w.actors[index];
   if(!(a.flags&planner::Own)||a.flags&(planner::Disabled|planner::Transported|planner::Limbo|planner::OffMap|planner::Manipulated))continue;
   uint32_t p=worldByID(a.id);int order=p&&p==a.sourcePointer?orderIndex(p):-1;
-  if(order<0||(nativeOrders[order].mode!=planner::OrdinaryMove&&nativeOrders[order].mode!=planner::MagnetronMove)||nativeOrders[order].panelSuspended||burstOwns(a.id)||dodgeOwns(a.id))continue;
+  const bool moving=!rawOnly&&movingDue&&movingDue(a);
+  if((!moving&&(order<0||(nativeOrders[order].mode!=planner::OrdinaryMove&&nativeOrders[order].mode!=planner::MagnetronMove)||nativeOrders[order].panelSuspended))||burstOwns(a.id)||dodgeOwns(a.id))continue;
   if(rawOnly&&planner::spawnLauncher(a)&&unitStanceMode(p)==unitmodes::AttackStance)continue;
-  auto& task=nativeOrders[order];
-  const bool magnetic=task.mode==planner::MagnetronMove;
+  NativeOrder movingTask{};auto& task=moving?movingTask:nativeOrders[order];
+  const bool magnetic=!moving&&task.mode==planner::MagnetronMove;
   // A released magnetic victim can become eligible on the very next frame.
   // Preserve that rotation cadence; only ordinary idle scans use empty delay.
-  const bool idleThrottle=localRuntime&&!magnetic&&idleOrdinaryAcquisition(a,task);
-  const int source=retailProbeSourceForIntent(task.global,task.stance,!magnetic||task.enhancedAcquisition);
+  const bool idleThrottle=localRuntime&&!moving&&!magnetic&&idleOrdinaryAcquisition(a,task);
+  const int source=moving?RetailProbeOpportunityMove:retailProbeSourceForIntent(task.global,task.stance,!magnetic||task.enhancedAcquisition);
   const uint32_t selectionOptions=uint32_t(sh->advancedPriority);
   const auto priority=targetselection::priorityFor(static_cast<targetselection::Source>(source),selectionOptions);
   const uint32_t scanPriority=uint32_t(priority)|(selectionOptions&targetselection::CommonScanOptions);
@@ -632,6 +645,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   }
   if(faulted){w.combatCount=first;if(idleThrottle)task.emptyScan.record(key,uint32_t(w.frame),false,delays);continue;}
   a.combatFirst=first;a.combatCount=w.combatCount-first;
+  if(moving&&movingScanned)movingScanned[index]=true;
   if(idleThrottle){
    if(a.combatCount)task.emptyScan={};
    else{
