@@ -551,7 +551,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   return c;
  }
  static void collectCombatProbes(planner::World&w,bool rawOnly=false,
- bool (*movingDue)(const planner::Actor&)=nullptr,bool*movingScanned=nullptr){
+ bool (*movingDue)(const planner::Actor&)=nullptr,bool*movingScanned=nullptr,bool publicationCadence=false){
  if(movingScanned)std::fill_n(movingScanned,w.count,false);
  static uint32_t probeMatch=0;static int cursor=0;if(probeMatch!=w.match){probeMatch=w.match;cursor=0;}
  // Scratch storage avoids a large game-thread stack allocation. Validity is
@@ -574,7 +574,11 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
  }
  CombatProbeBatch batch{targetSamples};
  int visited=0,queries=0,sources=0;
- const bool localRuntime=runtimeDirectActions&&!sampleReadDepth&&sh->computeApplied==compute::All&&!sh->plannerTracking;
+ // A direct authoritative capture has one cadence regardless of whether
+ // Runtime or Host consumes the publication. Never commit scan state from
+ // a speculative sealed-graph read that might later fail transactionally.
+ const bool localRuntime=runtimeDirectActions&&!sampleReadDepth&&
+  (publicationCadence||(sh->computeApplied==compute::All&&!sh->plannerTracking));
  targetselection::CadenceConfig delays{};bool delaysRead=false;
  // Finish one native-ordered scan atomically per source. These stances use
  // the native air prepass and cell rings; AdvancedMove adds acquisition padding.
