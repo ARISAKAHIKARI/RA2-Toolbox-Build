@@ -26,7 +26,7 @@ public:
   loaded_=rulesReady&&artReady;
  }
  std::string resolve(const std::string&id,const std::string&nativeImage,const std::string&nativeCameo,
-                     bool elite=false,bool forecast=false)const{
+                     bool elite=false,bool forecast=false,bool diskFallback=true)const{
   auto current=name(nativeCameo);
   if(!forecast){
    if(current=="NONE"||current=="<NONE>")return {};
@@ -34,7 +34,7 @@ public:
   }
   auto get=[&](bool rules,const std::string&s,const std::string&k,bool*present=nullptr){
    std::string out;bool found=(live_&&live_(rules,s,k,out));
-   if(!found||(forecast&&out.empty())){
+   if(diskFallback&&(!found||(forecast&&out.empty()))){
     std::string disk;
     if((rules?rules_:art_).find(s,k,disk)){out=std::move(disk);found=true;}
    }
@@ -81,14 +81,19 @@ public:
   catalog_.updatePinned(pin,revision);
   return resolveCurrent(generation,id,image,cameo,forecast);
  }
+ // Positive live override only: an absent/unpublished key must not masquerade
+ // as a new live image by falling back to the already decoded disk baseline.
+ std::string resolveLive(uint64_t generation,const std::string&id,const std::string&image,const std::string&cameo,bool forecast=false){
+  return resolveCurrent(generation,id,image,cameo,forecast,false);
+ }
 private:
- std::string resolveCurrent(uint64_t generation,const std::string&id,const std::string&image,const std::string&cameo,bool forecast){
+ std::string resolveCurrent(uint64_t generation,const std::string&id,const std::string&image,const std::string&cameo,bool forecast,bool diskFallback=true){
   catalog_.live([this,generation](bool rules,const std::string&s,const std::string&k,std::string&out){
    uint32_t object=LiveINI::ArtObject;
    if(rules&&!read_(LiveINI::RulesPointer,&object,4))return false;
    return (rules?rules_:art_).get(read_,object,generation,s,k,out);
   });
-  return catalog_.resolve(id,image,cameo,false,forecast);
+  return catalog_.resolve(id,image,cameo,false,forecast,diskFallback);
  }
 };
 }}
