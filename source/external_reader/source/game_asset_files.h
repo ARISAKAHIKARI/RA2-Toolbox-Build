@@ -44,9 +44,11 @@ public:
  }
 };
 inline SourceObservationBank& sourceObservations(){static SourceObservationBank bank;return bank;}
+// Disk-only precedence must never be published as a verified live observation.
+inline SourceObservationBank& diskSourceObservations(){static SourceObservationBank bank;return bank;}
 class Files {
  std::wstring root;DirectoryBank::Pin directory;uint32_t last=0,epoch=0,process=0,interval_=5000;uint64_t fingerprint=0,metadataFingerprint=0,connection_=0;
- bool pending_=false,complete_=false,attempted_=false;
+ bool pending_=false,complete_=false,attempted_=false,diskOnly_=false;
  template<class R>static auto connection(R&r,int)->decltype(uint64_t(r.generation())){return uint64_t(r.generation());}
  template<class R>static uint64_t connection(R&,long){return 0;}
  template<class R,class F>static auto readIndexName(R&r,F,uint32_t p,size_t limit,std::string&out,int)->decltype(r.cstring(p,limit,out)){return r.cstring(p,limit,out);}
@@ -69,11 +71,11 @@ class Files {
   LARGE_INTEGER pos;pos.QuadPart=offset;DWORD got=0;bool ok=SetFilePointerEx(f,pos,nullptr,FILE_BEGIN)&&ReadFile(f,out,DWORD(n),&got,nullptr)&&got==n;CloseHandle(f);return ok;
  }
 public:
- void clear(){root.clear();directory.reset();last=epoch=process=0;fingerprint=metadataFingerprint=connection_=0;pending_=complete_=attempted_=false;interval_=5000;}
- template<class Reader>void update(Reader&r,uint32_t pid,uint32_t match){
+ void clear(){root.clear();directory.reset();last=epoch=process=0;fingerprint=metadataFingerprint=connection_=0;pending_=complete_=attempted_=diskOnly_=false;interval_=5000;}
+ template<class Reader>void update(Reader&r,uint32_t pid,uint32_t match,bool diskOnly=false){
   const uint32_t now=GetTickCount();const auto generation=connection(r,0);
-  if(pid==process&&match==epoch&&connection_==generation&&attempted_&&uint32_t(now-last)<interval_)return;
-  if(pid!=process||match!=epoch||connection_!=generation)clear();process=pid;epoch=match;connection_=generation;
+  if(pid==process&&match==epoch&&connection_==generation&&diskOnly_==diskOnly&&attempted_&&uint32_t(now-last)<interval_)return;
+  if(pid!=process||match!=epoch||connection_!=generation||diskOnly_!=diskOnly)clear();process=pid;epoch=match;connection_=generation;diskOnly_=diskOnly;
   attempted_=true;last=now;
   wchar_t path[32768]{};DWORD n=32768;
   if(!r.imagePath(path,&n)){pending_=true;interval_=250;return;}
@@ -95,10 +97,13 @@ public:
     const bool ok=Files::readIndexName(*reader,exact,p,limit,out,0);*complete=*complete&&ok;return ok;
    }
   };
-  auto decoded=indices(ObservedRead{&r,&observedAll});
+  std::vector<LiveIndex> decoded;
+  if(!diskOnly)decoded=indices(ObservedRead{&r,&observedAll});
   // Re-scan metadata, but do not repeat RSA/Blowfish and index reads every five
   // seconds while the installation and game's decoded directory are unchanged.
   uint64_t next=14695981039346656037ull;auto fold=[&](const void*p,size_t n){const auto*b=static_cast<const uint8_t*>(p);for(size_t i=0;i<n;++i){next^=b[i];next*=1099511628211ull;}};
+  // Distinct fingerprint domain: a disk baseline is not a live index.
+  if(diskOnly){const char domain[]="disk-only-cameo";fold(domain,sizeof domain);}
   std::vector<Slice> files;for(const auto&s:stamps){fold(s.slice.file.c_str(),s.slice.file.size()+1);fold(&s.slice.size,sizeof s.slice.size);fold(&s.time,sizeof s.time);files.push_back(s.slice);}
   for(const auto&i:decoded){fold(i.name.c_str(),i.name.size()+1);uint32_t count=uint32_t(i.entries.size());fold(&count,sizeof count);fold(i.entries.data(),i.entries.size()*sizeof(Entry));}
   // Loose INI/CSF files outrank archived resources, but their metadata
@@ -121,7 +126,7 @@ public:
   });
   return {result.directory,next,metadata,now,observedAll&&result.complete,result.pending};
   };
-  const auto result=sourceObservations().acquire({root,pid,match,generation},now,observe);
+  const auto result=(diskOnly?diskSourceObservations():sourceObservations()).acquire({root,pid,match,generation},now,observe);
   pending_=result.pending||!result.complete;
   if(!result.complete&&complete_&&directory){
    // Retain the last verified same-identity index and revision until a
