@@ -71,30 +71,107 @@ static bool detectedByHouseSensor(uint32_t q,uint32_t house){
  const uint32_t cell=readMapCell(x,y);int16_t count=0;
  return cell&&read(cell+0x7C+2*idx,&count,sizeof count)&&count>0;
 }
-// Retail Evaluate_Candidate's LandTargeting=2 floor gate. It applies only
-// to marked, low-flying candidates; a flat cell is fully decidable from the
-// live Cell Level/LandType and the object's bridge layer. Slopes remain
-// UNKNOWN until their native slope-height interpolation is ported.
+enum RetailProbeSource { RetailProbeGuard=2,RetailProbeAreaGuard=3,RetailProbeAttack=4,RetailProbeAdvancedMove=6 };
+struct RetailPoint {int32_t x=0,y=0,z=0;bool known=false;};
+struct RetailScanRange {int32_t hardLeptons=0;int bound=0;bool hard=false,known=false;};
+
+// Object::GetHeight's marked-object path. Cell Level contributes 104 leptons;
+// a bridge object is four levels above its underlying cell. Unknown slopes
+// remain UNKNOWN rather than being flattened into a guessed ground height.
+static bool retailObjectHeight(uint32_t q,int32_t&height,bool&marked,uint32_t&cellOut){
+ uint8_t markedByte=0,onBridge=0;int32_t x=0,y=0,z=0;
+ if(!read(q+0x74,&markedByte,1))return false;
+ marked=markedByte!=0;cellOut=0;height=0;
+ if(!marked)return true;
+ if(!read(q+0x8C,&onBridge,1)||!read(q+0x9C,&x,4)||
+    !read(q+0xA0,&y,4)||!read(q+0xA4,&z,4))return false;
+ const uint32_t cell=readMapCell(x/256,y/256);if(!cell)return false;
+ int8_t level=0;uint8_t slope=0;
+ if(!read(cell+0x11B,&level,1)||!read(cell+0x11C,&slope,1)||slope!=0)return false;
+ height=z-int32_t(level)*104-(onBridge?416:0);cellOut=cell;return true;
+}
 static targetselection::retail::Gate retailLandTargetGate(uint32_t q,int landTargeting){
- if(landTargeting!=2)return targetselection::retail::Gate::Pass;
- bool marked=false,onBridge=false;int32_t x=0,y=0,z=0;
- if(!read(q+0x74,&marked,1)||!read(q+0x8C,&onBridge,1)||
-    !read(q+0x9C,&x,4)||!read(q+0xA0,&y,4)||!read(q+0xA4,&z,4))
-  return targetselection::retail::Gate::Unknown;
- if(!marked)return targetselection::retail::Gate::Pass;
- const uint32_t cell=readMapCell(x/256,y/256);if(!cell)return targetselection::retail::Gate::Unknown;
- int8_t level=0;uint8_t slope=0,land=0;
+ using targetselection::retail::Gate;
+ if(landTargeting!=2)return Gate::Pass;
+ int32_t height=0;bool marked=false;uint32_t cell=0;
+ if(!retailObjectHeight(q,height,marked,cell))return Gate::Unknown;
+ if(!marked||height>=208)return Gate::Pass;
+ uint8_t land=0;if(!cell||!read(cell+0xEC,&land,1))return Gate::Unknown;
+ return land==2?Gate::Pass:Gate::Fail;
+}
+// AreaGuard's ArchiveTarget (+0x218) is either a live techno or a Map.Cell.
+// A null archive target falls back to the scanner's own coordinates.
+static bool retailAreaGuardPoint(uint32_t p,RetailPoint&point){
+ uint32_t archive=0;if(!read(p+0x218,&archive,4))return false;
+ if(!archive){
+  if(!read(p+0x9C,&point.x,4)||!read(p+0xA0,&point.y,4)||!read(p+0xA4,&point.z,4))return false;
+  point.known=true;return true;
+ }
+ if(worldObjects.contains(archive)&&kind(archive)>=0){
+  if(!read(archive+0x9C,&point.x,4)||!read(archive+0xA0,&point.y,4)||
+     !read(archive+0xA4,&point.z,4))return false;
+  point.known=true;return true;
+ }
+ int16_t cx=0,cy=0;
+ if(!read(archive+0x08,&cx,2)||!read(archive+0x0A,&cy,2))return false;
+ const uint32_t cell=readMapCell(cx,cy);if(cell!=archive)return false;
+ int8_t level=0;uint8_t slope=0;uint32_t flags=0;
  if(!read(cell+0x11B,&level,1)||!read(cell+0x11C,&slope,1)||
-    !read(cell+0xEC,&land,1))return targetselection::retail::Gate::Unknown;
- if(slope!=0)return targetselection::retail::Gate::Unknown;
- const int32_t ground=int32_t(level)*104;
- const int32_t height=z-ground-(onBridge?416:0);
- if(height>=208)return targetselection::retail::Gate::Pass;
- return land==2?targetselection::retail::Gate::Pass:targetselection::retail::Gate::Fail;
+    !read(cell+0x140,&flags,4)||slope!=0)return false;
+ point.x=int32_t(cx)*256+128;point.y=int32_t(cy)*256+128;
+ point.z=int32_t(level)*104+((flags&0x100)?416:0);point.known=true;return true;
+}
+static RetailScanRange retailScanRange(uint32_t p,const planner::Actor&a,int source,int padding){
+ RetailScanRange out{};uint32_t type=typeOf(p,kind(p));int32_t guard=0;
+ if(!type||!read(type+0x5B8,&guard,4))return out;
+ const int32_t weaponRange=std::max(a.weapons[0].range,a.weapons[1].range);
+ const int32_t airBonus=a.airRangeBonus;int64_t bound=0;
+ if(source==RetailProbeAttack||source==RetailProbeGuard){
+  if(guard!=0){out.hard=true;out.hardLeptons=guard;bound=guard/256;}
+  else bound=int64_t(weaponRange/256)+airBonus/256+1;
+ }else if(source==RetailProbeAreaGuard){
+  int64_t range=int64_t(guard!=0?guard:weaponRange)*2;
+  if(range<0)range=0;if(range>4096)range=4096;
+  if(range>0){out.hard=true;out.hardLeptons=int32_t(range);bound=range/256;}
+  else bound=int64_t(weaponRange/256)+airBonus/256+1;
+ }else if(source==RetailProbeAdvancedMove){
+  bound=(std::max<int64_t>(a.range,0)+std::max(padding,0)+256+255)/256;
+ }else return out;
+ if(bound<0)bound=0;if(bound>512)bound=512;
+ out.bound=int(bound);out.known=true;return out;
+}
+static targetselection::retail::Gate retailScanRangeGate(uint32_t p,uint32_t q,
+ const planner::Actor&victim,const planner::CombatProbe&probe,int source,
+ const RetailScanRange&range){
+ using targetselection::retail::Gate;
+ if(!range.known)return Gate::Unknown;
+ if(source==RetailProbeAdvancedMove)
+  return targetselection::retail::booleanGate(true,(probe.flags&planner::InAcquisitionRange)!=0);
+ if(!range.hard)
+  return targetselection::retail::booleanGate(true,(probe.flags&planner::InWeaponRange)!=0);
+ if(range.hardLeptons<0)return Gate::Fail;
+ int32_t sx=0,sy=0,sz=0,tx=0,ty=0,tz=0;
+ if(!read(p+0x9C,&sx,4)||!read(p+0xA0,&sy,4)||!read(p+0xA4,&sz,4)||
+    !read(q+0x9C,&tx,4)||!read(q+0xA0,&ty,4)||!read(q+0xA4,&tz,4))return Gate::Unknown;
+ bool high=false;
+ if(victim.flags&planner::Airborne){
+  int32_t height=0;bool marked=false;uint32_t cell=0;
+  if(!retailObjectHeight(q,height,marked,cell))return Gate::Unknown;
+  high=marked&&height>=208;
+ }
+ const int64_t dx=int64_t(sx)-tx,dy=int64_t(sy)-ty,dz=int64_t(sz)-tz;
+ if(std::abs(dx)>1048576||std::abs(dy)>1048576||std::abs(dz)>1048576)return Gate::Unknown;
+ const int64_t squared=dx*dx+dy*dy+(high?0:dz*dz);
+ const double distance=std::sqrt(double(squared));
+ if(!std::isfinite(distance)||distance>double(INT32_MAX))return Gate::Unknown;
+ if(int32_t(distance)>range.hardLeptons)return Gate::Fail;
+ if(source==RetailProbeGuard&&!(probe.flags&planner::InWeaponRange))return Gate::Fail;
+ return Gate::Pass;
 }
 static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& actor,
  const planner::Actor& victim,const planner::Actor& source,const planner::CombatProbe& probe,
- bool cloakDetected,targetselection::retail::Evaluation& evaluation,
+ bool cloakDetected,targetselection::retail::Evaluation& evaluation,int sourceMode,
+ const RetailScanRange&scanRange,const RetailPoint&scanPoint,
  CombatProbeBatch*batch=nullptr,int targetIndex=-1){
  using namespace targetselection::retail;
  evaluation=Evaluation{};
@@ -133,7 +210,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  gates.set(Check::MovementZone,Gate::Pass); // ring topology is supplied by the ordered cell adapter
  gates.set(Check::Enemy,booleanGate(true,(victim.flags&planner::Enemy)!=0));
  gates.set(Check::HarvesterTruce,Gate::Pass);
- gates.set(Check::ScanRange,Gate::Pass); // topology/radius is applied by the source-specific scanner
+ gates.set(Check::ScanRange,retailScanRangeGate(p,q,victim,probe,sourceMode,scanRange));
  const int gameMode=get<int>(0xA8B238);
  if(gameMode==0&&tk!=0){
   uint8_t owned=0,discovered=0;
@@ -187,16 +264,19 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
   uint32_t rules=0;if(!read(0x8871E0,&rules,4)||rules<0x10000||!read(rules+0x1090,&facts.enemyHouseBonus,8))return false;
  }
  facts.healthRatio=double(hp)/double(tf.strength);
- const int64_t dx=int64_t(get<int>(p+0x9C))-get<int>(q+0x9C);
- const int64_t dy=int64_t(get<int>(p+0xA0))-get<int>(q+0xA0);
- const int64_t dz=int64_t(get<int>(p+0xA4))-get<int>(q+0xA4);
+ const int32_t referenceX=sourceMode==RetailProbeAreaGuard?scanPoint.x:get<int>(p+0x9C);
+  const int32_t referenceY=sourceMode==RetailProbeAreaGuard?scanPoint.y:get<int>(p+0xA0);
+  const int32_t referenceZ=sourceMode==RetailProbeAreaGuard?scanPoint.z:get<int>(p+0xA4);
+  const int64_t dx=int64_t(referenceX)-get<int>(q+0x9C);
+  const int64_t dy=int64_t(referenceY)-get<int>(q+0xA0);
+  const int64_t dz=int64_t(referenceZ)-get<int>(q+0xA4);
  if(std::abs(dx)>1048576||std::abs(dy)>1048576||std::abs(dz)>1048576)return false;
  const double distance=std::sqrt(double(dx*dx+dy*dy+dz*dz));
  if(!std::isfinite(distance)||distance>double(INT32_MAX))return false;
  facts.distanceLeptons=int32_t(distance);
  facts.weaponRangeLeptons=source.weapons[0].range;
  facts.guardRangeLeptons=sf.guardRange;
- facts.reference=Reference::Object;
+ facts.reference=sourceMode==RetailProbeAreaGuard?Reference::ExplicitCoordinate:Reference::Object;
  facts.vhp=sf.vhpScan==0?Vhp::None:sf.vhpScan==1?Vhp::Normal:sf.vhpScan==2?Vhp::Strong:Vhp::None;
  if(sf.vhpScan<0||sf.vhpScan>2)return false;
  facts.estimatedHealth=get<int>(q+0x70);facts.strength=tf.strength;
@@ -213,7 +293,7 @@ static bool explicitASWSource(uint32_t p,const planner::Actor&a){
  const int mode=unitASWOverrides.mode({p,get<uint32_t>(p+0x10)},lastHouse,match);
  return unitmodes::gatedSpecial(mode,sh->longRangeASW!=0,true)==1;
 }
-static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false,bool requireRetailThreat=false){
+static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner::Actor& actor,const planner::Actor& victim,int padding,CombatProbeBatch*batch=nullptr,int targetIndex=-1,bool rawOnly=false,bool requireRetailThreat=false,int sourceMode=RetailProbeAttack,const RetailScanRange*scanRange=nullptr,const RetailPoint*scanPoint=nullptr){
  planner::CombatProbe result{};result.target=get<uint32_t>(q+0x10);
  uint32_t weapon=0;int slot=0,close=0,airborne=0;
  const bool spawnStance=planner::spawnLauncher(actor)&&unitStanceMode(p)==unitmodes::AttackStance;
@@ -250,7 +330,7 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  }
  if(requireRetailThreat){
   targetselection::retail::Evaluation evaluation{};
-  if(!retailThreatEvaluation(p,q,actor,victim,source,result,detected,evaluation,batch,targetIndex)){
+  if(!scanRange||!scanPoint||!retailThreatEvaluation(p,q,actor,victim,source,result,detected,evaluation,sourceMode,*scanRange,*scanPoint,batch,targetIndex)){
    result.flags=4;return result;
   }
   if(evaluation.threat==::assist::targetselection::retail::Threat::Rejected)return {};
@@ -259,7 +339,6 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  }
  return result;
 }
-enum RetailProbeSource { RetailProbeGuard=2,RetailProbeAreaGuard=3,RetailProbeAttack=4,RetailProbeAdvancedMove=6 };
 static int retailProbeSourceForIntent(bool global,int stance){
  if(!global)return RetailProbeAdvancedMove;
  if(stance==unitmodes::AreaGuardStance)return RetailProbeAreaGuard;
