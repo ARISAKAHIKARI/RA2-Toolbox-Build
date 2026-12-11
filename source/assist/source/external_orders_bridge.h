@@ -582,7 +582,10 @@ static int admitPlannerOrder(const planner::Order&o,uint32_t house,uint32_t sour
  }
  // Native Harvest click uses (10,nullptr,clickedCell,nullptr), not Move's
  // nearest-accessible override. Preserve that exact target packing.
- const bool nearest=o.purpose!=planner::OreHarvestOrder&&o.destinationTag==11&&(!sh||sh->megaQueueMode==0);
+ const int areaIndex=orderIndex(worldByID(o.unit));
+ const bool exactAreaReturn=o.mission==2&&!o.pursuit&&areaIndex>=0&&nativeOrders[areaIndex].area.cell&&
+   nativeOrders[areaIndex].area.managed&&o.destination==nativeOrders[areaIndex].area.cell;
+ const bool nearest=!exactAreaReturn&&o.purpose!=planner::OreHarvestOrder&&o.destinationTag==11&&(!sh||sh->megaQueueMode==0);
  if(!submitProvenMission(house,o.unit,o.mission,o.target,o.destination,o.destinationTag,
     o.purpose==3?taskarbiter::Owner::Magnetron:
       (o.purpose==1||o.purpose==planner::DefenseOrder)?taskarbiter::Owner::Combat:taskarbiter::Owner::Ore,
