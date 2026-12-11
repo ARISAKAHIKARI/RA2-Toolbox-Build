@@ -1940,7 +1940,7 @@ static unitmodes::PanelState captureUnitPanelState(DWORD now){
   if(!own(p,lastHouse)||!live(p)||!state.selection.add({p,m.id}))return {};
   if(kind(p)==1||kind(p)==2){
    const int saved=unitStanceOverrides.mode({p,m.id},lastHouse,match);
-   const int stance=unitmodes::stanceAllowed(saved,(sh->flags&AdvancedInput)!=0)?saved:unitmodes::nativeStance(get<int>(p+0xAC),get<int>(p+0xB4));
+   const int stance=unitmodes::stanceAllowed(saved,(sh->flags&AdvancedInput)!=0)?saved:panelDisplayedNativeStance(p);
    state.commonStance=unitmodes::mergeMode(state.commonStance,stance,state.stanceCount++);
   }
   if(rawDolphinUnit(p)){const int saved=unitDolphinOverrides.mode({p,m.id},lastHouse,match);state.commonDolphin=unitmodes::mergeMode(state.commonDolphin,unitmodes::gatedDolphin(saved,sh->dolphinPierce!=0),state.dolphinCount++);}
