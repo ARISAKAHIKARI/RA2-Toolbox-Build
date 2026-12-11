@@ -35,6 +35,27 @@ int main(){
  assert(!idleMagnetronMissions(0,0)&&!idleMagnetronMissions(6,6));
  assert(nativeStance(5,1)==GuardStance&&nativeStance(11,1)==AreaGuardStance);
  assert(nativeStance(5,2)==Mixed&&nativeStance(0,-1)==Mixed);
+ // Native mission wins when observed, then use type defaults only during
+ // ordinary transient combat/movement. Never equate no passive acquisition
+ // with Harmless; this is display policy, not execution authority.
+ const NativeStanceDefaults dog{true,true,true,false,true};
+ const NativeStanceDefaults magnet{true,false,false,true,true};
+ const NativeStanceDefaults rhino{true,false,true,true,true};
+ const NativeStanceDefaults ifv{true,false,true,false,true};
+ for(int mission:{0,1,2,13,29}){
+  assert(displayNativeStance(mission,-1,dog)==AreaGuardStance);
+  assert(displayNativeStance(mission,-1,magnet)==GuardStance);
+  assert(displayNativeStance(mission,-1,rhino)==GuardStance);
+  assert(displayNativeStance(mission,-1,ifv)==GuardStance);
+  assert(displayNativeStance(mission,-1,{})==Mixed);
+ }
+ assert(displayNativeStance(5,-1,dog)==GuardStance);
+ assert(displayNativeStance(11,-1,rhino)==AreaGuardStance);
+ assert(displayNativeStance(23,-1,rhino)==HarmlessStance);
+ assert(displayNativeStance(2,11,rhino)==AreaGuardStance);
+ assert(displayNativeStance(7,-1,dog)==Mixed);
+ assert(displayNativeStance(2,6,dog)==Mixed);
+ assert(displayNativeStance(2,7,dog)==Mixed);
  assert(magneticStanceAcquisition(5,-1,false,false));
  assert(magneticStanceAcquisition(5,1,false,false));
  assert(magneticStanceAcquisition(1,5,false,false));
