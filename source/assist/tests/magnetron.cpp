@@ -82,9 +82,9 @@ int main(){
   v.x=10000;++gw.frame;result=step();
   assert(result.size()==1&&result[0].mission==5&&!result[0].target&&!result[0].pursuit);
  }
- // Area Guard never invents a target or an unrestricted Attack/Move. Its
- // current native target defines the area boundary; after a lift it restores
- // native Area Guard (11), not ordinary Guard (5).
+ // Area Guard follows only its native target. A native Attack that is
+ // already outside weapon range is restored to Area Guard; an in-range native
+ // target may fire, and a completed magnetic shot restores mission 11.
  {
   auto areaData=std::make_unique<World>();auto&aw=*areaData;Planner area;
   aw.match=4;aw.frame=1;aw.count=2;aw.intentCount=1;
@@ -95,9 +95,14 @@ int main(){
   auto step=[&]{return area.step(aw,MagnetronInput,200,300,90);};
   assert(step().empty()&&area.hasJobs());
   m.mission=2;++aw.frame;assert(step().empty()); // native Area Guard owns the approach
-  m.mission=1;++aw.frame;assert(step().empty()); // native Area Guard owns the shot
+  m.mission=1;++aw.frame;auto result=step();
+  assert(result.size()==1&&result[0].mission==11&&!result[0].target&&!result[0].pursuit);
+  area.accepted(result[0],aw.frame);
+  v.x=5500;m.mission=11;++aw.frame;result=step();
+  assert(result.size()==1&&result[0].mission==1&&result[0].target==v.id);
+  area.accepted(result[0],aw.frame);m.mission=1;m.target=v.id;++aw.frame;assert(step().empty());
   m.liftTarget=v.id;m.liftHeight=0;v.flags|=Manipulated;++aw.frame;assert(step().empty());
-  m.liftHeight=1;++aw.frame;auto result=step();
+  m.liftHeight=1;++aw.frame;result=step();
   assert(result.size()==1&&result[0].mission==11&&!result[0].target&&!result[0].pursuit);
   area.accepted(result[0],aw.frame);++aw.frame;assert(step().empty());
  }
