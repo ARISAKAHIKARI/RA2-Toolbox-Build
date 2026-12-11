@@ -1045,7 +1045,8 @@ static bool registerHeldMagnetron(uint32_t p,uint32_t house,int stance){
  advancedObjects.add(p,o.id,uint32_t(nativeCount));
  magnetronTrace(p,0x60,uint32_t(nativeCount));return true;
 }
-static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool explicitStance=false){
+static bool enrollGlobalMagnetron(uint32_t p,uint32_t house,bool pureInfinite=false,bool freshManualBeam=false,bool explicitStance=false){
+ (void)freshManualBeam;if(!pureInfinite&&!explicitStance)return false;
  if(!p||!own(p,house)||!live(p)||!effectiveGlobalMagnetron(p)||!rawMagnetron(p)||stickyOwns(p)||formationOwns(get<uint32_t>(p+0x10))||orderIndex(p)>=0)return false;
  const bool paused=globalMagnetronPauseIndex.contains(p);
  if(paused){magnetronTrace(p,0x61);return false;}
@@ -1074,7 +1075,9 @@ static void serviceGlobalMagnetron(uint32_t p,uint32_t house){
  if(!p||!own(p,house)||!live(p)||!rawMagnetron(p))return;
  if(orderIndex(p)>=0){magnetronTrace(p,0x66);return;}
  if(!effectiveGlobalMagnetron(p)){magnetronTrace(p,0x67);return;}
- if(!enrollGlobalMagnetron(p,house,false))nativeMagnetronRotation(p,house);
+ const int mode=unitMagnetronMode(p);
+ const bool pure=mode==unitmodes::Infinite||(mode==unitmodes::Mixed&&sh->magnetronGlobal&&!sh->magnetronDrop);
+ if(!enrollGlobalMagnetron(p,house,pure,false))nativeMagnetronRotation(p,house);
 }
 static void clearPanelMagnetronPause(uint32_t p){
  if(!globalMagnetronPauseIndex.contains(p))return;
@@ -1196,7 +1199,9 @@ static void panelStanceTick(uint32_t house,int frame){
   // not wait for a second global scan or a transient target-free Guard.
   // Keep the original Area Guard mission on explicit stance transitions.
   if(magnetic&&existing<0&&(!e.force||mission==desired||queued==desired)){
-   if(enrollGlobalMagnetron(p,house,true)){e.force=e.waiting=false;continue;}
+   const int mode=unitMagnetronMode(p);
+   const bool pure=mode==unitmodes::Infinite||(mode==unitmodes::Mixed&&sh->magnetronGlobal&&!sh->magnetronDrop);
+   if(enrollGlobalMagnetron(p,house,pure,false,true)){e.force=e.waiting=false;continue;}
   }
   if(e.waiting){
    if(mission==desired||queued==desired)e.waiting=false;
