@@ -41,5 +41,17 @@ int main(){
  assert(orders.size()==1&&orders[0].target==20);
  p.reset();w.combat[0].flags=RetailCandidate|InAcquisitionRange;
  orders=step();assert(orders.size()==1&&orders[0].target==21);
+ // The production single-winner scanner may replace an automatic target
+ // even while the old one is still alive, on the configured cadence.
+ p.reset();w.intents[0].global=IntentGlobal|intentStanceFlags(unitmodes::AttackStance);
+ a.target=0;a.mission=5;a.queued=-1;a.combatCount=w.combatCount=1;
+ w.combat[0]={20,RetailCandidate|InAcquisitionRange|InWeaponRange,0,1.f,100};
+ orders=step();assert(orders.size()==1&&orders[0].target==20);p.accepted(orders[0],w.frame);
+ a.target=20;a.mission=1;
+ ++w.frame;w.tick+=10;assert(p.step(w,AdvancedInput,200,300,90,10,0,4).empty());
+ w.combat[0]={21,RetailCandidate|InAcquisitionRange|InWeaponRange,0,1.f,200};
+ ++w.frame;w.tick+=10;assert(p.step(w,AdvancedInput,200,300,90,10,0,4).empty());
+ orders=step();assert(orders.size()==1&&orders[0].target==21);p.accepted(orders[0],w.frame);
+ ++a.manualVersion;assert(step().empty()&&!p.hasJobs());
  std::puts("PASS planner: single-winner native commitment, manual revision, incomplete capture, native ranking and custom in-range priority");
 }
