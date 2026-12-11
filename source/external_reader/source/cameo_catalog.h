@@ -81,6 +81,18 @@ public:
   catalog_.updatePinned(pin,revision);
   return resolveCurrent(generation,id,image,cameo,forecast);
  }
+ // Resolve only positively published names, without falling back to disk
+ // metadata. Keep the provisional disk layer independently reusable.
+ std::string resolvePublished(uint64_t generation,const std::string&id,
+  const std::string&image,const std::string&cameo){
+  CameoCatalog live;
+  live.live([this,generation](bool rules,const std::string&s,const std::string&k,std::string&out){
+   uint32_t object=LiveINI::ArtObject;
+   if(rules&&!read_(LiveINI::RulesPointer,&object,4))return false;
+   return (rules?rules_:art_).get(read_,object,generation,s,k,out);
+  });
+  return live.resolve(id,image,cameo,false,false);
+ }
 private:
  std::string resolveCurrent(uint64_t generation,const std::string&id,const std::string&image,const std::string&cameo,bool forecast){
   catalog_.live([this,generation](bool rules,const std::string&s,const std::string&k,std::string&out){
