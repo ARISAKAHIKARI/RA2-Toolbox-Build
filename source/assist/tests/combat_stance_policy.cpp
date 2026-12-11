@@ -37,6 +37,7 @@ int main(){
  assert(magneticStanceAcquisition(5,-1,false,false));
  assert(magneticStanceAcquisition(5,1,false,false));
  assert(magneticStanceAcquisition(1,5,false,false));
+ assert(magneticStanceAcquisition(2,11,false,false));
  assert(magneticStanceAcquisition(11,11,false,false));
  assert(!magneticStanceAcquisition(1,-1,false,false));
  assert(magneticStanceAcquisition(1,-1,true,false));
