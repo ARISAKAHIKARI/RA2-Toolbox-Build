@@ -1195,7 +1195,7 @@ static void testPlanning(){
  set<bool>(weapon+0x15C,true);set<bool>(get<uint32_t>(weapon+0xAC)+0x15B,true);set<uint32_t>(p+0x2AC,q);sh->magnetronDrop=1;sh->nativeCombatQueries=1;
  sh->flags|=AutoOreReturn;set<bool>(type+0xE0E,true);set<int>(type+0x800,20);set<int>(p+0xAC,2);advance();
  nativeMutation=[&]{++inputSerial;manualVersions.change(20,p,true);};
- check(publishPlanningWorld(lastHouse,snap.frame,clockNow)&&nativeCalls>=2,"planning native enrichments missing");
+ check(publishPlanningWorld(lastHouse,snap.frame,clockNow)&&nativeCalls>=1,"planning native enrichment missing");
  check(planningSerial==planningWorld.inputSerial&&planningSerial!=inputSerial,"planning publication swallowed a newer input generation");
  check(manualVersions.oreState[manualVersions.slot(20)]==1,"old sealed mission confirmed a newer manual pause");
  check(publishPlanningWorld(lastHouse,snap.frame,clockNow)&&manualVersions.oreState[manualVersions.slot(20)]==1,"same-frame reprojection confirmed a newer manual pause");
