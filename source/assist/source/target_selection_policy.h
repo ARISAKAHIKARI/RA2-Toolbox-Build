@@ -5,9 +5,16 @@ namespace assist::targetselection {
 constexpr uint32_t RemoveUnattackedTargetBPenaltyFlag=0x80000000u;
 constexpr uint32_t DisableEarlyStopFlag=0x40000000u;
 constexpr uint32_t CommonScanOptions=RemoveUnattackedTargetBPenaltyFlag|DisableEarlyStopFlag;
+constexpr uint32_t MovingAcquisitionFlag=0x20000000u,ExpandMovingAcquisitionFlag=0x10000000u;
+constexpr uint32_t AcquisitionOptions=CommonScanOptions|MovingAcquisitionFlag|ExpandMovingAcquisitionFlag;
+constexpr bool movingAcquisitionEnabled(uint32_t options){return (options&MovingAcquisitionFlag)!=0;}
+constexpr bool expandedMovingAcquisitionEnabled(uint32_t options){
+ return movingAcquisitionEnabled(options)&&(options&ExpandMovingAcquisitionFlag)!=0;
+}
 constexpr bool disableEarlyStop(uint32_t options){return (options&DisableEarlyStopFlag)!=0;}
-constexpr uint32_t packScanOptions(uint32_t priority,bool removeB,bool fullScan){
- return (priority&~CommonScanOptions)|(removeB?RemoveUnattackedTargetBPenaltyFlag:0u)|(fullScan?DisableEarlyStopFlag:0u);
+constexpr uint32_t packScanOptions(uint32_t priority,bool removeB,bool fullScan,bool moving=false,bool expand=false){
+ return (priority&~AcquisitionOptions)|(removeB?RemoveUnattackedTargetBPenaltyFlag:0u)|(fullScan?DisableEarlyStopFlag:0u)|
+  (moving?MovingAcquisitionFlag:0u)|(moving&&expand?ExpandMovingAcquisitionFlag:0u);
 }
 // Saved child preference is not effective unless its independent master is on.
 struct MovingAcquisitionOptions {
@@ -23,7 +30,7 @@ constexpr bool removeUnattackedTargetBPenalty(uint32_t options){
 }
 // This policy is a contract for the native acquisition adapter. It does not
 // infer threat from cost, armament, or ThreatPosed, and does not call the game.
-enum class Source:uint8_t { ManualObject,ManualGround,Guard,AreaGuard,Attack,NativeAttackMove,AdvancedAttackMove };
+enum class Source:uint8_t { ManualObject,ManualGround,Guard,AreaGuard,Attack,NativeAttackMove,AdvancedAttackMove,OpportunityMove };
 // Runtime intent provenance is the authority for ranking mode. A direct
 // enhanced Move/Attack task is AdvancedAttackMove; only persistent panel
 // stances may resolve to Attack/Guard/AreaGuard. Never infer this from the
@@ -41,7 +48,7 @@ enum class Ranking:uint8_t { ExplicitTarget,Native,Custom };
 // Native is a separate explicit selection, not a custom numeric score.
 enum class PriorityId:uint32_t { Value=0,Effectiveness=1,Native=2 };
 constexpr PriorityId priorityFor(Source source,uint32_t requested){
- requested&=~CommonScanOptions;
+ requested&=~AcquisitionOptions;
  const auto ranking=source==Source::AdvancedAttackMove;
  if(!ranking)return PriorityId::Native;
  switch(requested){
@@ -57,7 +64,7 @@ struct Policy {Ranking ranking;Range range;bool threatRequired;bool mayPursue;};
 constexpr Policy policy(Source source){
  switch(source){
  case Source::ManualObject:case Source::ManualGround:return {Ranking::ExplicitTarget,Range::Explicit,false,true};
- case Source::Guard:return {Ranking::Native,Range::Weapon,true,false};
+ case Source::OpportunityMove:case Source::Guard:return {Ranking::Native,Range::Weapon,true,false};
  case Source::AreaGuard:return {Ranking::Native,Range::NativeArea,true,false};
  case Source::Attack:return {Ranking::Native,Range::Search,true,true};
  case Source::NativeAttackMove:return {Ranking::Native,Range::Route,true,true};
