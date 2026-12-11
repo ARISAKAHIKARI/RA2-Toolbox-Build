@@ -1,0 +1,30 @@
+name: Reservation Cameo file baseline
+on:
+  push:
+    branches: [work/7af03f1-cameo-disk-baseline]
+    paths:
+      - 'source/**'
+      - '.github/workflows/cameo-disk-baseline.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cameo-disk-baseline-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  cameo-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify file-only metadata, pixel fallback and incremental upgrades
+        run: |
+          set -euo pipefail
+          for fixture in cameo_catalog unit_monitor_mix_archive unit_info_panel_mix_cameos; do
+            g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
+            "/tmp/$fixture"
+          done
+          python source/assist/tests/construction_paint_test.py
+  matched-update:
+    needs: cameo-regression
+    uses: ./.github/workflows/p0-closeout-update.yml
