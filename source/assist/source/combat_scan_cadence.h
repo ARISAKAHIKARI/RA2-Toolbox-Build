@@ -77,4 +77,16 @@ struct ScanCadence {
   if(!delay)delay=1;
  }
 };
+struct ActiveScanCadence {
+ ScanIdentity key{};uint32_t frame=0,tick=0,target=0,period=0;
+ int mission=-1,queued=-1;bool attempted=false,complete=false;
+ constexpr bool due(const ScanIdentity& id,uint32_t f,uint32_t now,uint32_t ms,uint32_t t,int m,int q)const{
+  if(!attempted||!sameScan(key,id))return true;
+  if(frame==f)return false;
+  return !complete||period!=ms||target!=t||mission!=m||queued!=q||uint32_t(now-tick)>=ms;
+ }
+ constexpr void record(const ScanIdentity&id,uint32_t f,uint32_t now,uint32_t ms,uint32_t t,int m,int q,bool ok){
+  key=id;frame=f;tick=now;period=ms;target=t;mission=m;queued=q;attempted=true;complete=ok;
+ }
+};
 }
