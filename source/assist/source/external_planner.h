@@ -346,9 +346,9 @@ public:
     // release the beam even while its rearm timer is running or suspended.
     // Native execution still owns ROF; this never edits a weapon or timer.
     if(!magnetcycle::mayRotate(a->liftTarget,a->liftHeight)||task.pendingShot){task.progress.combat(a->x,a->y,world.frame);continue;}
-    // Area Guard's native mission is the authority for its bounded area.
-    // Observe only its current native target; never replace it with a global
-    // scan or a toolbox Move/Attack that would turn it into unrestricted Hunt.
+    // AreaGuard scans the original native area for the same ranked winner
+    // as other automatic stances. Keep the native approach/release lane;
+    // a fresh in-range winner may replace a positively automatic target.
     if(task.global&&task.stance==unitmodes::AreaGuardStance){
      if(task.stopped&&(a->liftTarget||a->target||a->mission==1)&&world.frame-task.sent<12){task.progress.combat(a->x,a->y,world.frame);continue;}
      if(a->liftTarget){
@@ -357,6 +357,25 @@ public:
       continue;
      }
      const bool nativeAttack=a->mission==1||a->queued==1;
+     if(!coverage){task.progress.combat(a->x,a->y,world.frame);continue;}
+     const Actor* areaWinner=nullptr;int32_t areaScore=0;bool winnerReady=false;
+     for(int n=0;n<a->combatCount;++n){
+      const auto&probe=world.combat[a->combatFirst+n];const Actor*t=actor(probe.target);++targetChecks;
+      if(!magneticProof(probe)||!(probe.flags&InNativeArea)||!t||!positionValid(*t)||t->kind!=2||
+         !(t->flags&Enemy)||t->flags&(Airborne|Manipulated|Organic|Protected|Transported|Limbo|OffMap)||
+         ((t->flags&Cloaked)&&!(probe.flags&DetectedASWTarget)))continue;
+      if(targetselection::retailReplaceWinner(probe.retailScore,areaScore)){
+       areaWinner=t;areaScore=probe.retailScore;winnerReady=(probe.flags&InWeaponRange)!=0;
+      }
+     }
+     // Never cancel an event still queued or a native approach. No new Move
+     // is issued here, and the mechanical gate above preserves an active lift.
+     if(areaWinner&&winnerReady&&areaWinner->id!=a->target&&a->queued==-1&&a->mission!=2&&
+        !a->destination&&!a->destinationCell&&
+        (!task.stopped||world.frame-task.sent>=12)&&sent<MaxOrders&&world.frame>task.sent){
+      if(add(combat,{a->id,task.token,areaWinner->id,0,1,0,purpose}))++sent;
+      task.progress.combat(a->x,a->y,world.frame);continue;
+     }
      const Actor*nativeTarget=actor(a->target);
      if(a->target&&!nativeTarget){task.progress.combat(a->x,a->y,world.frame);continue;} // An unpublished target page is not proof the native target disappeared.
      const auto*proof=nativeTarget?magneticProbeFor(world,*a,nativeTarget->id):nullptr;
