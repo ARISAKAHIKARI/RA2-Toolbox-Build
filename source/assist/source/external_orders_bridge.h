@@ -459,14 +459,13 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
   if((o.purpose!=planner::CombatOrder&&o.purpose!=planner::MagnetronOrder)||o.mission!=2||o.target||o.destinationTag!=11)return false;
   if(globalIndex>=0&&nativeOrders[globalIndex].global){
    const int stance=nativeOrders[globalIndex].stance;
-   if(stance==unitmodes::GuardStance)return false;
-   if(stance==unitmodes::AreaGuardStance&&get<uint32_t>(unit+0x2B4)!=worldByID(o.pursuit))return false;
+   const bool nativeAreaTarget=get<uint32_t>(unit+0x2B4)==worldByID(o.pursuit);
+   if(!unitmodes::automaticPursuitAllowed(stance,nativeAreaTarget))return false;
   }
   uint32_t target=worldByID(o.pursuit);if(!target||!nativeEnemy(target,house))return false;
   planner::Actor source{},victim{};rawCombatInfo(unit,typeOf(unit,kind(unit)),kind(unit),source,true);rawCombatInfo(target,typeOf(target,kind(target)),kind(target),victim,false);
   int padding=int(std::min(uint32_t(sh->advancedRangeCells),30u))*256;
   if(mag){
-   if(globalIndex>=0&&nativeOrders[globalIndex].global&&nativeOrders[globalIndex].stance!=unitmodes::AttackStance)return false;
    int64_t dx=int64_t(get<int>(unit+0x9C))-get<int>(target+0x9C),dy=int64_t(get<int>(unit+0xA0))-get<int>(target+0xA0);
    if(!planner::magneticAcquisition(source,victim,dx*dx+dy*dy,padding)||planner::canTarget(source,victim,dx*dx+dy*dy,true))return false;
   }else{auto probe=probeCombatPair(unit,target,source,victim,padding);
