@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 namespace assist::targetselection {
+// Packed in Shared.advancedPriority bit 31; lower bits remain the stable ranking ID.
 constexpr uint32_t RemoveUnattackedTargetBPenaltyFlag=0x80000000u;
 constexpr bool removeUnattackedTargetBPenalty(uint32_t options){
  return (options&RemoveUnattackedTargetBPenaltyFlag)!=0;
