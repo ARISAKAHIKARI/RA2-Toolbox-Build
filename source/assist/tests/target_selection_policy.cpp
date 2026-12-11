@@ -48,6 +48,19 @@ int main(){
  assert(priorityFor(Source::Attack,RemoveUnattackedTargetBPenaltyFlag|1u)==PriorityId::Native);
  assert(removeUnattackedTargetBPenalty(RemoveUnattackedTargetBPenaltyFlag));
  assert(!removeUnattackedTargetBPenalty(0));
+ for(unsigned bits=0;bits<4;++bits){
+  const auto options=packScanOptions(1,(bits&1)!=0,(bits&2)!=0);
+  assert(removeUnattackedTargetBPenalty(options)==bool(bits&1));
+  assert(disableEarlyStop(options)==bool(bits&2));
+  assert(priorityFor(Source::AdvancedAttackMove,options)==PriorityId::Effectiveness);
+  assert(priorityFor(Source::Guard,options)==PriorityId::Native);
+  MovingAcquisitionOptions move{bool(bits&1),bool(bits&2)};
+  assert(move.effectiveExpansion()==(bits==3));
+  assert(move.permits(true,false)==bool(bits&1));
+  assert(move.permits(false,false)==(bits==3));
+  assert(!move.permits(true,true)&&!move.permits(false,true));
+ }
+
  assert(!canRank(Source::AdvancedAttackMove,false,Threat::Accepted,PriorityId::Native));
  assert(!canRank(Source::AdvancedAttackMove,false,Threat::Unknown,PriorityId::Value));
  assert(!canRank(Source::AdvancedAttackMove,false,Threat::Rejected,PriorityId::Effectiveness));
