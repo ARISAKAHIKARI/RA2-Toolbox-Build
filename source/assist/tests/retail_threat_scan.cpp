@@ -66,7 +66,7 @@ int main(){
  ScanSpec spec;spec.x=spec.y=10;spec.bound=12;spec.air=true;spec.airCount=1;
  auto evidence=[](uint32_t id){
   CandidateEvidence c;c.complete=c.legal=c.inWeaponRange=c.inNativeArea=c.inRoute=true;
-  c.threat={Threat::Accepted,id==3?500:100};
+  c.threat={retail::Threat::Accepted,id==3?500:100};
   c.rank={true,id==2?1000.0:100.0,id==3?10.0:1.0,false,100,id};return c;
  };
  auto roster=[](unsigned i){return Offer{true,i+1};};
@@ -76,11 +76,11 @@ int main(){
  assert(value.complete&&value.winner==2&&value.priority==PriorityId::Value);
  auto efficiency=selectAutomatic(Source::AdvancedAttackMove,1,spec,3,air,none,cell,roster,evidence);
  assert(efficiency.complete&&efficiency.winner==3);
- auto rejected=[&](uint32_t id){auto c=evidence(id);if(id==2)c.threat={Threat::Rejected,0};return c;};
+ auto rejected=[&](uint32_t id){auto c=evidence(id);if(id==2)c.threat={retail::Threat::Rejected,0};return c;};
  assert(selectAutomatic(Source::AdvancedAttackMove,0,spec,3,air,none,cell,roster,rejected).winner!=2);
  auto missing=[&](uint32_t id){auto c=evidence(id);if(id==2)c.complete=false;return c;};
  assert(!selectAutomatic(Source::AdvancedAttackMove,0,spec,3,air,none,cell,roster,missing).complete);
- assert(canApplySelection(value,Ownership::NativeAutomatic,1,true,Threat::Accepted,false));
+ assert(canApplySelection(value,Ownership::NativeAutomatic,1,true,assist::targetselection::Threat::Accepted,false));
  assert(!canApplySelection(value,Ownership::Manual,1,true,Threat::Accepted,false));
- assert(!canApplySelection(value,Ownership::NativeAutomatic,1,true,Threat::Unknown,false));
+ assert(!canApplySelection(value,Ownership::NativeAutomatic,1,true,assist::targetselection::Threat::Unknown,false));
 }
