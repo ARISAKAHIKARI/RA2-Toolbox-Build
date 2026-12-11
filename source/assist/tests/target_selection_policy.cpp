@@ -49,6 +49,17 @@ int main(){
  assert(removeUnattackedTargetBPenalty(RemoveUnattackedTargetBPenaltyFlag));
  assert(!removeUnattackedTargetBPenalty(0));
  for(unsigned bits=0;bits<4;++bits){
+  const auto opts=packScanOptions(1,true,true,bool(bits&1),bool(bits&2));
+  assert(movingAcquisitionEnabled(opts)==bool(bits&1));
+  assert(expandedMovingAcquisitionEnabled(opts)==(bits==3));
+  assert(priorityFor(Source::OpportunityMove,opts)==PriorityId::Native);
+  assert(priorityFor(Source::AdvancedAttackMove,opts)==PriorityId::Effectiveness);
+  assert(!policy(Source::OpportunityMove).mayPursue);
+  assert(!admitted(Source::OpportunityMove,true,Threat::Accepted,false,true,true));
+  assert(admitted(Source::OpportunityMove,true,Threat::Accepted,true,false,false));
+ }
+
+ for(unsigned bits=0;bits<4;++bits){
   const auto options=packScanOptions(1,(bits&1)!=0,(bits&2)!=0);
   assert(removeUnattackedTargetBPenalty(options)==bool(bits&1));
   assert(disableEarlyStop(options)==bool(bits&2));
