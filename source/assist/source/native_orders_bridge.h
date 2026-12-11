@@ -117,7 +117,7 @@ static void pruneMagnetronPauses(int frame){
    // Do not turn a long manual Attack/Move into automatic acquisition
    // merely because the original input grace period elapsed. Unknown reads retain it.
    if(!read(p.pointer+0xAC,&mission,4)||!read(p.pointer+0xB4,&queued,4)||!read(p.pointer+0x5C4,&retained,4)||!read(p.pointer+0x2AC,&victim,4)||!read(p.pointer+0x2B4,&target,4))expired=false;
-   else expired=!unitmodes::combinedManualStillActive(mission,queued,retained,victim!=0,target!=0);
+   else expired=!unitmodes::manualAcquisitionStillActive(mission,queued,retained,victim!=0,target!=0);
   }
   if(expired||!worldObjects.contains(p.pointer)||(known&&uid!=p.id))
    globalMagnetronPauses[i]=globalMagnetronPauses[--globalMagnetronPauseCount];
