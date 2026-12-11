@@ -36,8 +36,8 @@ struct Policy {Ranking ranking;Range range;bool threatRequired;bool mayPursue;};
 constexpr Policy policy(Source source){
  switch(source){
  case Source::ManualObject:case Source::ManualGround:return {Ranking::ExplicitTarget,Range::Explicit,false,true};
- case Source::Guard:return {Ranking::Native,Range::NativeArea,true,true};
- case Source::AreaGuard:return {Ranking::Native,Range::NativeArea,true,true};
+ case Source::Guard:return {Ranking::Native,Range::Weapon,true,false};
+ case Source::AreaGuard:return {Ranking::Native,Range::NativeArea,true,false};
  case Source::Attack:return {Ranking::Native,Range::Search,true,true};
  case Source::NativeAttackMove:return {Ranking::Native,Range::Route,true,true};
  case Source::AdvancedAttackMove:return {Ranking::Custom,Range::Route,true,true};
