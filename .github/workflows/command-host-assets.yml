@@ -4,6 +4,7 @@ on:
     branches:
       - work/0a9b714-command-host-assets
       - work/767c83f-render-dependency-fix
+      - work/9368e70-guard-idle-fix
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,6 +33,7 @@ jobs:
           python source/assist/tests/construction_paint_test.py
           python source/assist/tests/game_assets_host_test.py
           python source/assist/tests/display_capture_runtime_wiring.py
+          python source/tests/random_process_discovery.py --cxx g++ --out /tmp/ra2-checks/discovery
   matched-update:
     needs: focused
     uses: ./.github/workflows/p0-closeout-update.yml
