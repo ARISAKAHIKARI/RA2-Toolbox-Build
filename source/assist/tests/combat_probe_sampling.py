@@ -161,7 +161,34 @@ static void equal(const planner::World&a,const planner::World&b){
  check(std::memcmp(a.combat,b.combat,size_t(a.combatCount)*sizeof(a.combat[0]))==0,"probe flags, selected slot or effectiveness differs");
  for(int n=0;n<a.count;++n)check(std::memcmp(&a.actors[n],&b.actors[n],sizeof(a.actors[n]))==0,"published Actor/probe coverage differs");
 }
+static void landTargetGateTests(){
+ memory.assign(memory.size(),0);nextAddress=0x20000;mapCells.clear();
+ const uint32_t q=alloc(),cell=alloc();
+ put<bool>(q+0x74,true);put<bool>(q+0x8C,false);
+ put<int>(q+0x9C,32*256+128);put<int>(q+0xA0,32*256+128);put<int>(q+0xA4,0);
+ put<int8_t>(cell+0x11B,0);put<uint8_t>(cell+0x11C,0);put<uint8_t>(cell+0xEC,0);
+ mapCells[32*512+32]=cell;
+ check(retailLandTargetGate(q,0)==targetselection::retail::Gate::Pass,"LandTargeting other than 2 is inapplicable");
+ check(retailLandTargetGate(q,2)==targetselection::retail::Gate::Fail,"LandTargeting=2 rejects low-flying candidate on clear land");
+ put<uint8_t>(cell+0xEC,2);
+ check(retailLandTargetGate(q,2)==targetselection::retail::Gate::Pass,"LandTargeting=2 admits low-flying candidate on water");
+ put<uint8_t>(cell+0xEC,6);
+ check(retailLandTargetGate(q,2)==targetselection::retail::Gate::Fail,"Beach is land, not water");
+ put<uint8_t>(cell+0xEC,0);put<uint8_t>(cell+0x11C,1);
+ check(retailLandTargetGate(q,2)==targetselection::retail::Gate::Unknown,"unsupported slope never defaults to pass");
+ put<uint8_t>(cell+0x11C,0);put<bool>(q+0x74,false);
+ check(retailLandTargetGate(q,2)==targetselection::retail::Gate::Pass,"unmarked target is not low-flying");
+ put<bool>(q+0x74,true);put<int>(q+0xA4,208);
+ check(retailLandTargetGate(q,2)==targetselection::retail::Gate::Pass,"high-flying target bypasses floor gate");
+ put<int>(q+0xA4,0);put<bool>(q+0x8C,true);put<uint8_t>(cell+0xEC,2);
+ check(retailLandTargetGate(q,2)==targetselection::retail::Gate::Pass,"bridge deck height is subtracted before floor test");
+ put<uint8_t>(cell+0xEC,0);
+ check(retailLandTargetGate(q,2)==targetselection::retail::Gate::Fail,"low target on bridge still uses underlying land type");
+ mapCells.clear();
+ check(retailLandTargetGate(q,2)==targetselection::retail::Gate::Unknown,"missing candidate cell remains unknown");
+}
 int main(){
+ landTargetGateTests();std::puts("PASS LandTargeting=2 floor/water/bridge/slope tri-state gate");
  auto input=std::make_unique<planner::World>(),legacy=std::make_unique<planner::World>(),batched=std::make_unique<planner::World>();
  static WeaponCacheEntry cacheBefore[1024];
  for(int variant=0;variant<=16;++variant){
