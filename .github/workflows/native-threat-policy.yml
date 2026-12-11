@@ -1,4 +1,5 @@
 name: Native threat policy contract
+# Includes B-term switch, accelerated idle acquisition and UI control regressions.
 on:
   push:
     branches:
