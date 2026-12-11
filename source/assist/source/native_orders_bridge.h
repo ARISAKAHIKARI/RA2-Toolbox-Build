@@ -1147,6 +1147,17 @@ static unsigned panelAttackBlock(const NativeOrder&o,uint32_t house){
  if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4))return block|32;
  if(e->manualWait&&DWORD(sampleClock(sh)-e->manualAt)<500)block|=16;
  if(!unitmodes::panelAttackMayExecute(mission,queued,e->manualWait,o.panelStarted))block|=32;
+ // A current target is not itself evidence of a manual or automatic order.
+ // Native Assign_Target clears +50C; passive acquisition marks it again.
+ // A matching accepted toolbox attack is separate proof. A missing or
+ // unclassified active target is protected, not adopted merely on timeout.
+ uint32_t currentTarget=0;
+ if(!read(p+0x2B4,&currentTarget,4))return block|64;
+ if(currentTarget){
+  const bool toolOwned=o.attacking&&o.target&&worldByID(o.target)==currentTarget;
+  uint8_t passive=0;
+  if(!toolOwned&&(!read(p+0x50C,&passive,1)||passive!=1))block|=64;
+ }
  return block;
 }
 static uint32_t panelAttackIntentFlags(NativeOrder&o,uint32_t house){
