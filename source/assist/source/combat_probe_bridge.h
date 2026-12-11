@@ -263,8 +263,10 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  uint8_t disguisedByte=0;
  if(!read(q+0x513,&disguisedByte,1))return false;
  const bool disguised=disguisedByte!=0;
- const bool blink=get<int>(q+0x1EC)>0||get<int>(q+0x1F4)>0;
- gates.set(Check::Disguise,booleanGate(true,!disguised||sf.detectDisguise||blink));
+ // The overwhelmingly common undisguised candidate needs no timer reads.
+ const bool blink=disguised&&!sf.detectDisguise&&
+  (get<int>(q+0x1EC)>0||get<int>(q+0x1F4)>0);
+ gates.set(Check::Disguise,disguiseGate(disguised,sf.detectDisguise,blink));
  gates.set(Check::Mask,Gate::Pass);
  if(gameMode==0&&tk==3&&!(sk==1&&sf.engineer)){
   int occupants=0;if(!read(q+0x110,&occupants,4)||occupants<0)return false;
