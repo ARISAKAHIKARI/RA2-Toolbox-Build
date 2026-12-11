@@ -24,6 +24,11 @@ int main(){
  assert(!c.due(id,101+c.delay-1,Ownership::NativeAutomatic));
  assert(c.due(id,101+c.delay,Ownership::NativeAutomatic));
  assert(c.due(id,102,Ownership::ToolAutomatic,true));
+ c.record(id,102,false,config);
+ assert(!c.due(id,102,Ownership::ToolAutomatic,true));
+ assert(c.due(id,103,Ownership::ToolAutomatic));
+ c.record(id,103,true,config);
+ assert(!c.due(id,104,Ownership::ToolAutomatic));
  assert(!c.due(id,200,Ownership::Manual,true));
  assert(!c.due(id,200,Ownership::Unknown,true));
  assert(!c.due(id,200,Ownership::OtherTask,true));
