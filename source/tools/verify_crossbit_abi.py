@@ -345,7 +345,7 @@ def main():
     if differences:
         print(json.dumps(differences, indent=2))
         raise SystemExit('FAIL: Windows x86/x64 shared-memory layouts differ')
-    # Pin the v132 wire layout as well as comparing both real Windows targets.
+    # Pin the v133 wire layout as well as comparing both real Windows targets.
     # Every listed Shared field follows World: v131 grew it by 131072 bytes.
     if baseline_differences:
         print(json.dumps(baseline_differences, indent=2))
