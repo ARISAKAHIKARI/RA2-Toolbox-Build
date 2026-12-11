@@ -59,7 +59,7 @@ static int selectedTypeIndex(){return 0;}
 static WORD typeBinding(const char*){return 0;}
 static struct{void clear(){}}typeTap;
 static AdditionalSettings extra;
-static int advancedScanHz=10,advancedTargetPriority=0,shiftClickMode=0,shiftClickGap=0;static bool shiftClickEnabled=false,removeUnattackedTargetBPenalty=true,disableTargetEarlyStop=true;
+static int advancedScanHz=10,advancedTargetPriority=0,shiftClickMode=0,shiftClickGap=0;static bool shiftClickEnabled=false,removeUnattackedTargetBPenalty=true,disableTargetEarlyStop=true,movingAcquisition=false,expandMovingAcquisitionUnits=false;
 namespace airway{static unsigned resets=0;static void reset(){++resets;}}
 static struct{unsigned clears=0;void clear(){++clears;}}pointerMatches;
 static struct{void clear(){}}infantryEntryResult;
@@ -414,6 +414,11 @@ int main(){
  fields[819]=1;assert(autoSettingChanged(819,BN_CLICKED)&&removeUnattackedTargetBPenalty);
  fields[820]=0;assert(autoSettingChanged(820,BN_CLICKED)&&!disableTargetEarlyStop&&removeUnattackedTargetBPenalty);
  fields[820]=1;assert(autoSettingChanged(820,BN_CLICKED)&&disableTargetEarlyStop);
+ fields[822]=1;assert(autoSettingChanged(822,BN_CLICKED)&&!expandMovingAcquisitionUnits);
+ fields[821]=1;assert(autoSettingChanged(821,BN_CLICKED)&&movingAcquisition);
+ fields[822]=1;assert(autoSettingChanged(822,BN_CLICKED)&&expandMovingAcquisitionUnits);
+ fields[821]=0;assert(autoSettingChanged(821,BN_CLICKED)&&!movingAcquisition&&expandMovingAcquisitionUnits);
+ fields[821]=1;assert(autoSettingChanged(821,BN_CLICKED)&&movingAcquisition&&expandMovingAcquisitionUnits);
  fields[812]=5;assert(autoSettingChanged(812,CBN_SELCHANGE)&&extra.c4Mouse==6);
  // Transient empty selections must retain runtime settings and never queue a
  // write that would overwrite the preceding valid choice.
