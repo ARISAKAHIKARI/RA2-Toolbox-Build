@@ -34,14 +34,18 @@ struct CadenceConfig {
  TargetingDelays retail{};
  uint32_t attackFrames=27,advancedFrames=6; // local defaults, not retail Hunt
 };
+constexpr uint32_t fasterThanNative(uint32_t nativeFrames){
+ const uint32_t local=nativeFrames/4u;
+ return local?local:1u;
+}
 constexpr uint32_t delayFor(uint8_t source,const CadenceConfig& config){
  switch(source){
  case 2:case 5:
-  return config.retail.normal>=0?uint32_t(config.retail.normal):27u;
+  return fasterThanNative(config.retail.normal>=0?uint32_t(config.retail.normal):27u);
  case 3:
-  return config.retail.area>=0?uint32_t(config.retail.area):36u;
- case 4:return config.attackFrames;
- case 6:return config.advancedFrames;
+  return fasterThanNative(config.retail.area>=0?uint32_t(config.retail.area):36u);
+ case 4:return fasterThanNative(config.attackFrames?config.attackFrames:27u);
+ case 6:return config.advancedFrames?config.advancedFrames:1u;
  default:return 0;
  }
 }
@@ -68,7 +72,8 @@ struct ScanCadence {
   if(!complete){retry=true;return;}
   retry=false;completed=true;last=frame;++serial;
   const uint32_t base=delayFor(id.source,config);
-  delay=base>0x7ffffffdu?0x7fffffffu:base+scanJitter(id.id,id.match,serial);
+  const uint32_t jitter=base>=3?scanJitter(id.id,id.match,serial):0u;
+  delay=base>0x7fffffffu-jitter?0x7fffffffu:base+jitter;
   if(!delay)delay=1;
  }
 };
