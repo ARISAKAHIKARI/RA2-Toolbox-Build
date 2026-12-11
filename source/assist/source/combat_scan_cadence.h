@@ -49,9 +49,9 @@ constexpr uint32_t delayFor(uint8_t source,const CadenceConfig& config){
  default:return 0;
  }
 }
-struct ScanIdentity {uint32_t match=0,id=0,pointer=0,revision=0;uint8_t source=2;uint32_t priority=0,anchor=0;};
+struct ScanIdentity {uint32_t match=0,id=0,pointer=0,revision=0;uint8_t source=2;uint32_t priority=0,anchor=0,probePolicy=0;};
 constexpr bool sameScan(const ScanIdentity&a,const ScanIdentity&b){
- return a.match==b.match&&a.id==b.id&&a.pointer==b.pointer&&a.revision==b.revision&&a.source==b.source&&a.priority==b.priority&&a.anchor==b.anchor;
+ return a.match==b.match&&a.id==b.id&&a.pointer==b.pointer&&a.revision==b.revision&&a.source==b.source&&a.priority==b.priority&&a.anchor==b.anchor&&a.probePolicy==b.probePolicy;
 }
 struct ScanCadence {
  ScanIdentity key{};uint32_t last=0,delay=0,serial=0,lastAttempt=0;
