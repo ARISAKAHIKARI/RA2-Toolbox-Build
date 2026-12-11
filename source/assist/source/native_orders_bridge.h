@@ -52,13 +52,14 @@ static bool heldPureDrop(uint32_t p){
  return !read(p+0x2AC,&victim,sizeof victim)||victim!=0;
 }
 static bool effectiveGlobalOrder(const NativeOrder&o){
+ const int current=unitStanceMode(o.p);
+ if(o.panelAttack&&current!=unitmodes::AttackStance)return false;
  if(!o.panelAttack&&unitMagnetronMode(o.p)==unitmodes::Combined&&globalMagnetronPauseIndex.contains(o.p))return false;
  if(o.mode==planner::MagnetronMove){
-  const int explicitStance=unitStanceMode(o.p);
   return effectiveGlobalMagnetron(o.p)&&unitmodes::automaticAcquisitionStance(o.stance)&&
-         (explicitStance==unitmodes::Mixed||explicitStance==o.stance);
+         (current==unitmodes::Mixed||current==o.stance);
  }
- return unitStanceMode(o.p)==unitmodes::AttackStance&&!(rawMagnetron(o.p)&&effectiveGlobalMagnetron(o.p));
+ return current==unitmodes::AttackStance&&!(rawMagnetron(o.p)&&effectiveGlobalMagnetron(o.p));
 }
 static int orderIndex(uint32_t p);
 // Read-only retail Foot fields: YRpp FootClass.h and Vera20k
