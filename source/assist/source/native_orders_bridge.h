@@ -7,7 +7,7 @@
 static unloadadmission::Queue queuedUnload;
 // All simulation commands go through EventClass constructors and the game's
 // outgoing queue. This file NEVER writes a unit's mission, target, or locomotor.
-struct NativeOrder {uint32_t p,id,cell,nearest,token,mode;int gx,gy;nativeorders::Progress progress;uint32_t target;int sentFrame;bool attacking,stopped,global,panelAttack,panelStarted,panelSuspended;int stance=unitmodes::Mixed;targetselection::ScanCadence emptyScan{};bool enhancedAcquisition=false;uint32_t manualFirstPointer=0,manualFirstID=0;int manualFirstFrame=-1;targetselection::ActiveScanCadence activeScan{};bool implicitStance=false;uint32_t implicitAt=0;};
+struct NativeOrder {uint32_t p,id,cell,nearest,token,mode;int gx,gy;nativeorders::Progress progress;uint32_t target;int sentFrame;bool attacking,stopped,global,panelAttack,panelStarted,panelSuspended;int stance=unitmodes::Mixed;targetselection::ScanCadence emptyScan{};bool enhancedAcquisition=false;uint32_t manualFirstPointer=0,manualFirstID=0;int manualFirstFrame=-1;targetselection::ActiveScanCadence activeScan{};bool implicitStance=false;uint32_t implicitAt=0;nativeorders::AreaAnchor area{};};
 // YRpp WarheadTypeClass::IvanBomb is +0x157 (MindControl +0x155).
 static bool unloadIvanBomb(uint32_t p,uint32_t type);
 struct UnloadPassenger : unloadcompute::State {
@@ -60,7 +60,8 @@ static bool effectiveGlobalOrder(const NativeOrder&o){
   int mission=-1,queued=-1;
   if(read(o.p+0xAC,&mission,4)&&read(o.p+0xB4,&queued,4)){
    const int native=unitmodes::nativeStance(mission,queued);
-   if(native!=unitmodes::Mixed&&native!=o.stance)return false;
+   if(native!=unitmodes::Mixed&&native!=o.stance&&
+      !(o.stance==unitmodes::AreaGuardStance&&o.area.managed&&native==unitmodes::GuardStance))return false;
   }
   return true;
  }
@@ -1094,6 +1095,18 @@ static unsigned heldMagnetronAttackBlock(const NativeOrder&o,uint32_t house){
  if(o.manualFirstID||globalMagnetronPauseIndex.contains(o.p)||globalMagnetronPauseOverflow>=0)return 16;
  if(nativeMagnetronPendingFor(o.p))return 1;
  uint32_t current=0;if(!read(o.p+0x2B4,&current,4))return 64;
+ if(o.stance==unitmodes::AreaGuardStance&&o.area.cell){
+  int mission=-1,queued=-1;uint32_t destination=0;uint8_t passive=0;
+  if(!read(o.p+0xAC,&mission,4)||!read(o.p+0xB4,&queued,4)||!read(o.p+0x5A4,&destination,4))return 32;
+  if(nativeRetainedAttackMove(o.p)||nativePlannedPath(o.p)||stickyOwns(o.p)||formationOwns(o.id))return 8;
+  if(destination||mission==2||queued==2){
+   const bool attack=o.area.managed&&o.attacking&&current&&worldByID(o.target)==current;
+   const bool native=current&&(!destination||destination==current)&&read(o.p+0x50C,&passive,1)&&passive==1;
+   const bool returning=o.area.managed&&o.area.returning&&(!destination||
+      destination==readMapCell(int(o.area.cell%1000),int(o.area.cell/1000)));
+   if(!attack&&!native&&!returning)return 32;
+  }
+ }
  if(!current)return 0;
  if(o.attacking&&o.target&&worldByID(o.target)==current)return 0;
  uint8_t passive=0;
@@ -1225,14 +1238,24 @@ static unsigned panelAttackBlock(const NativeOrder&o,uint32_t house){
     (o.implicitStance&&!o.panelStarted&&DWORD(sampleClock(sh)-o.implicitAt)<500))block|=16;
  if(o.implicitStance){
   const int native=unitmodes::nativeStance(mission,queued);
-  if(native!=unitmodes::Mixed&&native!=o.stance)block|=32;
+  if(native!=unitmodes::Mixed&&native!=o.stance&&
+     !(o.stance==unitmodes::AreaGuardStance&&o.area.managed&&native==unitmodes::GuardStance))block|=32;
  }
- if(!unitmodes::panelAttackMayExecute(mission,queued,manualWait,o.panelStarted&&o.stance==unitmodes::AttackStance))block|=32;
- // For stationary AreaGuard, do not interrupt a native pursuit or change
- // the native return anchor through an unverified replacement Move.
- if(o.stance==unitmodes::AreaGuardStance){uint32_t destination=0;
-  if(!read(p+0x5A4,&destination,4)||destination)block|=32;
+ bool areaMotion=false;
+ if(o.stance==unitmodes::AreaGuardStance){
+  uint32_t destination=0,target=0;uint8_t passive=0;
+  if(!read(p+0x5A4,&destination,4)||!read(p+0x2B4,&target,4))block|=32;
+  else if(destination||mission==2||queued==2){
+   const bool ownAttack=o.area.managed&&o.attacking&&target&&worldByID(o.target)==target;
+   const bool nativeAttack=o.area.cell&&target&&(!destination||destination==target)&&
+      read(p+0x50C,&passive,1)&&passive==1;
+   const bool ownReturn=o.area.managed&&o.area.returning&&
+      (!destination||destination==readMapCell(int(o.area.cell%1000),int(o.area.cell/1000)));
+   areaMotion=o.area.cell&&(ownAttack||nativeAttack||ownReturn);
+   if(!areaMotion)block|=32;
+  }
  }
+ if(!unitmodes::panelAttackMayExecute(mission,queued,manualWait,areaMotion||(o.panelStarted&&o.stance==unitmodes::AttackStance)))block|=32;
  // A current target is not itself evidence of a manual or automatic order.
  // Native Assign_Target clears +50C; passive acquisition marks it again.
  // A matching accepted toolbox attack is separate proof. A missing or
@@ -1254,7 +1277,7 @@ static uint32_t panelAttackIntentFlags(NativeOrder&o,uint32_t house){
    manualMagnetronFirstPending(o);
    o.panelSuspended=heldMagnetronAttackBlock(o,house)!=0;
   }
-  return planner::IntentGlobal|planner::intentStanceFlags(o.stance)|(o.panelSuspended?planner::IntentSuspended:0u);
+  return planner::IntentGlobal|planner::intentStanceFlags(o.stance)|(o.area.cell?planner::IntentAreaAnchor:0u)|(o.area.managed?planner::IntentAreaManaged:0u)|(o.panelSuspended?planner::IntentSuspended:0u);
  }
  const unsigned block=panelAttackBlock(o,house);
  o.panelSuspended=block!=0;
@@ -1264,7 +1287,7 @@ static uint32_t panelAttackIntentFlags(NativeOrder&o,uint32_t house){
  }
  if(o.mode==planner::MagnetronMove&&block&&worldByID(o.id)==o.p&&own(o.p,house))
   magnetronTrace(o.p,0x63,block);
- return planner::IntentGlobal|planner::intentStanceFlags(o.stance)|(block?planner::IntentSuspended:0u);
+ return planner::IntentGlobal|planner::intentStanceFlags(o.stance)|(o.area.cell?planner::IntentAreaAnchor:0u)|(o.area.managed?planner::IntentAreaManaged:0u)|(block?planner::IntentSuspended:0u);
 }
 static void panelStanceTick(uint32_t house,int frame){
  if(!unitStanceOverrides.size()){panelStanceScan.reset();return;}
@@ -1491,7 +1514,23 @@ static void nativeOrdersTick(uint32_t house,int frame){
  // This state stores click intents and validates actor identities in either mode.
  for(int i=0;i<nativeCount;){auto&o=nativeOrders[i];
   const bool valid=persistentCombatIdentity(o.p,o.id,house)&&manualVersions.get(o.id)==o.token;
-  if(!valid)removeOrder(i);else ++i;
+  if(!valid){removeOrder(i);continue;}
+  if(o.global&&o.stance==unitmodes::AreaGuardStance&&kind(o.p)!=3&&runtimeDirectActions&&!sampleReadDepth){
+   int mission=-1,queued=-1;uint32_t target=0,destination=0;int32_t x=0,y=0;
+   if(read(o.p+0xAC,&mission,4)&&read(o.p+0xB4,&queued,4)&&read(o.p+0x2B4,&target,4)&&
+      read(o.p+0x5A4,&destination,4)&&read(o.p+0x9C,&x,4)&&read(o.p+0xA0,&y,4)){
+    if(!o.area.cell&&(mission==11||queued==11)){
+     if(o.area.capture(o.p,mission==11&&!destination&&!target&&(queued==-1||queued==11),
+        [](uint32_t p,void*out,size_t n){return read(p,out,n);},
+        [](int cx,int cy){return readMapCell(cx,cy);},
+        [](uint32_t p){return worldObjects.contains(p)&&kind(p)>=0;}))o.cell=o.area.cell;
+    }
+    if(o.area.managed&&mission==11&&queued==-1&&!target&&!destination&&o.area.arrived(x,y)){
+     o.area.managed=o.area.returning=false;
+    }
+   }
+  }
+  ++i;
  }
  if(nativeCount||snap.advancedUnits){advancedObjects.clear();for(int i=0;i<nativeCount;++i)advancedObjects.add(nativeOrders[i].p,nativeOrders[i].id,uint32_t(i+1));}
  snap.advancedUnits=nativeCount;snap.unloadPending=queuedUnload.count;for(int i=0;i<unloadCount;++i)if(unloadPassengers[i].mode!=1)++snap.unloadPending;
