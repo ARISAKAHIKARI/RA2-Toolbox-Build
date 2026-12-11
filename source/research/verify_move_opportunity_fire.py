@@ -18,7 +18,7 @@ from pathlib import Path
 def words(*values):
     return struct.pack("<" + "I" * len(values), *values)
 
-def run_case(mode, goal, enemy_cell, warmup, follow):
+def run_case(mode, goal, enemy_cell, warmup, follow, previous_cell=None):
     from tools.spatial_oracle.anytown_damage import mission, mtnk_attack as base
     from tools.spatial_oracle.object_flight_height import initialize_object_scalars
 
@@ -44,15 +44,19 @@ def run_case(mode, goal, enemy_cell, warmup, follow):
     houses = m.alloc(8)
     u.mem_write(houses, words(q.house, enemy))
     u.mem_write(0xA8022C, words(houses))
-    target = m.alloc(0x1000)
-    q.phase = "setup"
-    m.invoke(0x7353C0, target, (q.typ, 0))
-    for off in (0x21C, 0x14C):
-        u.mem_write(target + off, words(enemy))
-    target_coord = m.alloc(12)
-    m.invoke(0x486840, q.resident.ptrs[enemy_cell], (target_coord,))
-    q.phase = "target_placement"
-    assert m.invoke(0x737BA0, target, (target_coord, 0x80)) & 255, "Enemy placement failed"
+    def place_enemy(cell):
+        target = m.alloc(0x1000)
+        q.phase = "setup"
+        m.invoke(0x7353C0, target, (q.typ, 0))
+        for off in (0x21C, 0x14C):
+            u.mem_write(target + off, words(enemy))
+        target_coord = m.alloc(12)
+        m.invoke(0x486840, q.resident.ptrs[cell], (target_coord,))
+        q.phase = "target_placement"
+        assert m.invoke(0x737BA0, target, (target_coord, 0x80)) & 255, "Enemy placement failed"
+        return target
+    target = place_enemy(enemy_cell)
+    previous_target = place_enemy(previous_cell) if previous_cell is not None else None
     actor_id, target_id = m.read32(q.src + 0x10), m.read32(target + 0x10)
     goal_ptr = q.resident.ptrs[goal]
     # The shared fixture's shot list can include another unit firing. Observe
@@ -105,22 +109,29 @@ def run_case(mode, goal, enemy_cell, warmup, follow):
 
     initial = snapshot()
     first = send(2, False, True)
+    def valid_start(rows):
+        if len(rows) < 2:
+            return False
+        before = rows[-1]
+        if not (before["position"] != rows[-2]["position"]
+                and before["mission"] == 2 and before["nav"] == goal_ptr
+                and before["mega"] != 29 and not before["force"]):
+            return False
+        if previous_target is None:
+            return not before["target_ptr"]
+        return before["target_ptr"] == previous_target and before["passive"] == 1
     pre = []
     for _ in range(warmup):
         q.tick()
         pre.append(snapshot())
-        # Only test an actual, unretained Move with the original destination
-        # after it has visibly advanced. Do not force the actor into this state.
-        if (len(pre) >= 2 and pre[-1]["position"] != pre[-2]["position"]
-                and pre[-1]["mission"] == 2 and pre[-1]["nav"] == goal_ptr
-                and pre[-1]["mega"] != 29 and not pre[-1]["force"]):
+        # Observe an established Move, and for the replacement experiment
+        # require a genuinely acquired *different* native passive target.
+        if valid_start(pre):
             break
     before = snapshot()
-    established = (len(pre) >= 2 and before["position"] != pre[-2]["position"]
-                   and before["mission"] == 2 and before["nav"] == goal_ptr
-                   and before["mega"] != 29 and not before["force"])
-    if not established or before["target_ptr"] == target:
-        return dict(mode=mode, status="inconclusive", reason="No distinct target during established Move",
+    if not valid_start(pre):
+        return dict(mode=mode, status="inconclusive",
+                    reason="No matching native Move/target provenance during warmup",
                     initial=initial, first_event=first, before=before, pre=pre)
     event_start = len(q.events)
     shot_start = len(source_shots)
@@ -133,16 +144,16 @@ def run_case(mode, goal, enemy_cell, warmup, follow):
     after = []
     for _ in range(follow):
         q.tick()
-        after.append(snapshot())
+        row = snapshot()
+        # Mission.tick records its native Logic frame, then increments Frame
+        # and drains retired objects. Match Fire against the pre-increment
+        # Logic frame, not the later snapshot's clock.
+        row["logic_frame"] = q.frames[-1]["state"]["frame"]
+        after.append(row)
     advanced = any(row["position"] != before["position"] for row in after)
     new_shots = source_shots[shot_start:]
     requested_shots = [shot for shot in new_shots if shot["target"] == target and shot["bullet"]]
-    moving_frames = {row["frame"] for previous, row in zip([immediate] + after, after)
-                     if row["mission"] == 2 and row["nav"] == goal_ptr
-                     and row["target_ptr"] == target
-                     and row["position"] != previous["position"]}
-    moving_requested_shots = [shot for shot in requested_shots
-                              if shot["frame"] in moving_frames]
+    moving_requested_shots = moving_shots(immediate, after, requested_shots, goal_ptr, target)
     result = dict(mode=mode, status="observed", initial=initial, first_event=first,
                   before=before, issued=issued, immediate=immediate, after=after,
                   destination_preserved=immediate["nav"] == goal_ptr,
@@ -162,6 +173,14 @@ def run_case(mode, goal, enemy_cell, warmup, follow):
     result["original_text_unchanged"] = hashlib.sha256(bytes(u.mem_read(0x401000, 0x3E0000))).hexdigest() == q.resident.code_hash
     assert result["original_text_unchanged"]
     return result
+
+def moving_shots(immediate, after, shots, goal_ptr, target):
+    moving_frames = {row["logic_frame"] for previous, row in zip([immediate] + after, after)
+                     if row["mission"] == 2 and row["nav"] == goal_ptr
+                     and row["target_ptr"] == target
+                     and row["position"] != previous["position"]}
+    return [shot for shot in shots if shot["frame"] in moving_frames
+            and shot["target"] == target and shot["bullet"]]
 
 def assess(rows):
     """Never interpret completion of the oracle as acceptance of its hypothesis."""
@@ -212,7 +231,16 @@ def self_test():
     assert outcome(status="inconclusive") == "inconclusive"
     assert outcome(before=dict(before, frame=11)) == "inconclusive"
     assert outcome(original_text_unchanged=False) == "inconclusive"
-    print("PASS opportunity-fire result classifier (synthetic; no native execution)")
+    initial = dict(position=[1, 2, 3])
+    row = dict(position=[2, 2, 3], mission=2, nav=7, target_ptr=9,
+               frame=11, logic_frame=10)
+    fired = dict(frame=10, target=9, bullet=1)
+    assert moving_shots(initial, [row], [fired], 7, 9) == [fired]
+    assert not moving_shots(initial, [row], [dict(fired, frame=11)], 7, 9)
+    assert not moving_shots(initial, [dict(row, position=initial["position"])], [fired], 7, 9)
+    assert not moving_shots(initial, [dict(row, mission=1)], [fired], 7, 9)
+    assert not moving_shots(initial, [row], [dict(fired, target=8)], 7, 9)
+    print("PASS opportunity-fire result classifier and native Logic frame alignment (synthetic; no native execution)")
     return 0
 
 def main():
@@ -223,18 +251,25 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--goal", type=int, nargs=2, default=(87, 53))
     parser.add_argument("--enemy", type=int, nargs=2, default=(87, 52))
+    parser.add_argument("--previous-enemy", type=int, nargs=2,
+                        help="Second enemy; require a genuine passive target on it before replacement")
     parser.add_argument("--warmup", type=int, default=90)
     parser.add_argument("--follow", type=int, default=90)
     args = parser.parse_args()
     sys.path.insert(0, str(args.vera.resolve()))
+    previous_cell = tuple(args.previous_enemy) if args.previous_enemy is not None else None
+    if previous_cell is not None and previous_cell == tuple(args.enemy):
+        parser.error("previous enemy and requested enemy must occupy distinct cells")
     rows = []
     for mode in ("control", "combined_move", "attack_only"):
         try:
-            rows.append(run_case(mode, tuple(args.goal), tuple(args.enemy), args.warmup, args.follow))
+            rows.append(run_case(mode, tuple(args.goal), tuple(args.enemy), args.warmup, args.follow, previous_cell))
         except Exception as exc:
             rows.append(dict(mode=mode, status="error", error=repr(exc)))
     payload = dict(schema="ra2toolbox.opportunity-fire-oracle.v1", fixture="VERA20K MTNK",
-                   goal=args.goal, enemy=args.enemy, cases=rows, assessment=assess(rows))
+                   goal=args.goal, enemy=args.enemy, previous_enemy=args.previous_enemy,
+                   scenario="replace_native_passive" if previous_cell is not None else "first_acquisition",
+                   cases=rows, assessment=assess(rows))
     args.output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     for row in rows:
         print(row["mode"], row["status"], row.get("reason", row.get("error", "")))
