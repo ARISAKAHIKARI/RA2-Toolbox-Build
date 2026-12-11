@@ -125,12 +125,12 @@ static void build(planner::World&w,int ns,int nt,int variant){
  if(variant==4)put<bool>(primaryWH+0x159,true);
  if(variant==5)put<bool>(primaryWH+0x15A,true);
  if(variant==6)put<bool>(primaryWH+0x178,true);
- std::vector<std::pair<int,int>> targetCells;for(int r=9;r<=15&&targetCells.size()<size_t(nt);++r){for(int d=-r;d<=r&&targetCells.size()<size_t(nt);++d){targetCells.push_back({8+d,8-r});if(targetCells.size()<size_t(nt))targetCells.push_back({8+d,8+r});}for(int e=1-r;e<r&&targetCells.size()<size_t(nt);++e){targetCells.push_back({8-r,8+e});if(targetCells.size()<size_t(nt))targetCells.push_back({8+r,8+e});}}
+ std::vector<std::pair<int,int>> targetCells;for(int r=9;r<=15&&targetCells.size()<size_t(nt);++r){for(int d=-r;d<=r&&targetCells.size()<size_t(nt);++d){targetCells.push_back({32+d,32-r});if(targetCells.size()<size_t(nt))targetCells.push_back({32+d,32+r});}for(int e=1-r;e<r&&targetCells.size()<size_t(nt);++e){targetCells.push_back({32-r,32+e});if(targetCells.size()<size_t(nt))targetCells.push_back({32+r,32+e});}}
   for(int n=0;n<ns;++n){
   auto type=alloc();put<bool>(type+0x231,true);put<bool>(type+0x232,false);put<bool>(type+0xD31,false);put<int>(type+0x68,100);put<int>(type+0x394,0);put<int>(type+0x5B8,0);put<int>(type+0x604,0);put<int>(type+0x670,10);put<double>(type+0x2C0,0.0);put<double>(type+0x2C8,1.0);put<double>(type+0x2D0,1.0);put<double>(type+0x2D8,1.0);put<double>(type+0x2E0,1.0);put<double>(type+0x2E8,-10.0);put<bool>(type+0xEC3,false);put<bool>(type+0xEC6,false);put<bool>(type+0xC94,false);put<bool>(type+0x1701,false);put<bool>(type+0xD3A,true);put<bool>(type+0xD38,true);
   put<int>(type+0x68C,256);put<uint32_t>(type+0x898,primary);put<uint32_t>(type+0x898+28,secondary);
   put<uint32_t>(type+0xA94,elite);put<uint32_t>(type+0xA94+28,secondary);
-  const int k=(variant==7)?n%4:2;auto p=object(type,k,100+n,2048+n*32,2048);
+  const int k=(variant==7)?n%4:2;auto p=object(type,k,100+n,8192+n*32,8192);
   if(variant==8){put<bool>(type+0xCD5,true);put<int>(p+0x140,2);put<uint32_t>(type+0x898+4*28,primary);put<uint32_t>(type+0x898+5*28,secondary);}
   if(variant==9){put<int>(type+0x808,1);put<int>(p+0x138,1);}
   if(variant==10)put<float>(p+0x150,2.0f);
