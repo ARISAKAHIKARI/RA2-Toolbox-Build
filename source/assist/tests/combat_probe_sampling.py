@@ -43,6 +43,7 @@ code = r'''
 #include "unit_mode_policy.h"
 #include "combat_scan_cadence.h"
 #include <cassert>
+#include <iostream>
 #include <cstdio>
 #include <cstring>
 #include <memory>
