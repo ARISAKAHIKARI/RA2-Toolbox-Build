@@ -396,10 +396,13 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(globalIndex>=0&&nativeOrders[globalIndex].global){
   const auto&active=nativeOrders[globalIndex];
   if(!effectiveGlobalOrder(active)||panelAttackBlock(active,house)||(o.mission==2&&!o.pursuit))return false;
-  if(mag){
+  if(combat){
    if(!unitmodes::automaticAcquisitionStance(active.stance))return false;
    if(active.stance==unitmodes::GuardStance&&o.mission==2)return false;
-   if(active.stance==unitmodes::AreaGuardStance&&(o.mission==1||o.mission==2))return false;
+   if(active.stance==unitmodes::AreaGuardStance){
+    if(o.target&&get<uint32_t>(unit+0x2B4)!=worldByID(o.target))return false;
+    if(o.pursuit&&get<uint32_t>(unit+0x2B4)!=worldByID(o.pursuit))return false;
+   }
   }
  }
  // Recheck every replacement Attack/Move/Idle, not just the explicit release.
