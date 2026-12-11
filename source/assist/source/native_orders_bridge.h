@@ -1098,8 +1098,11 @@ static bool continueManualInfiniteAttack(uint32_t p,uint32_t target,uint32_t hou
  const int mode=unitMagnetronMode(p);
  if(!(mode==unitmodes::Infinite||(mode==unitmodes::Mixed&&sh->magnetronGlobal&&!sh->magnetronDrop)))return false;
  int mission=-1,queued=-1;if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4))return false;
- int stance=unitStanceMode(p);if(stance==unitmodes::Mixed)stance=unitmodes::nativeStance(mission,queued);
- if(!unitmodes::automaticAcquisitionStance(stance)||!registerHeldMagnetron(p,house,stance))return false;
+ const int stance=unitStanceMode(p);
+ // A manual click is an explicit one-shot command in Guard/Area Guard; it
+ // must not silently become a persistent global acquisition task. Only the
+ // dedicated Attack stance owns that continuation.
+ if(stance!=unitmodes::AttackStance||!registerHeldMagnetron(p,house,stance))return false;
  clearPanelMagnetronPause(p);
  return true;
 }
