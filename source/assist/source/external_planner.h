@@ -301,6 +301,7 @@ public:
     // Observe only its current native target; never replace it with a global
     // scan or a toolbox Move/Attack that would turn it into unrestricted Hunt.
     if(task.global&&task.stance==unitmodes::AreaGuardStance){
+     if(task.stopped&&(a->liftTarget||a->target||a->mission==1)&&world.frame-task.sent<12){task.progress.combat(a->x,a->y,world.frame);continue;}
      if(a->liftTarget){
       if(task.stopped&&world.frame-task.sent>=12)task.stopped=false;
       if(!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose})){++sent;task.stopped=true;}
