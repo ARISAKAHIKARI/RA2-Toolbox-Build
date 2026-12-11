@@ -44,6 +44,7 @@ on:
       - 'source/tools/verify_windows_outputs.py'
       - 'source/tools/verify_crossbit_abi.py'
       - 'source/tools/test_assist_abi_contract.py'
+      - 'source/research/verify_move_opportunity_fire.py'
       - '.github/workflows/native-threat-policy.yml'
   workflow_dispatch:
 permissions:
@@ -53,6 +54,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check offline opportunity-fire evidence classifier
+        run: python source/research/verify_move_opportunity_fire.py --self-test
       - name: Validate source isolation and retail scan reference
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/target_selection_policy.cpp -o /tmp/target_selection_policy
