@@ -54,7 +54,7 @@ using namespace assist;
 static std::vector<unsigned char> memory(0xB00000);
 static uint32_t nextAddress=0x20000,match=1,lastHouse=1;
 static uint64_t reads,sourceSamples,targetSamples,freshWeapons,nativeCalls;
-static struct{uint32_t nativeCombatQueries=0,advancedRangeCells=4,longRangeASW=0,computeApplied=0,plannerTracking=0,advancedPriority=0,veteranPercent=200,elitePercent=300;}shared;
+static struct{uint32_t nativeCombatQueries=0,advancedRangeCells=4,advancedScanHz=10,longRangeASW=0,computeApplied=0,plannerTracking=0,advancedPriority=0,veteranPercent=200,elitePercent=300;}shared;
 static auto*sh=&shared;
 static bool runtimeDirectActions=false;
 static int sampleReadDepth=0;
@@ -78,7 +78,7 @@ static uint32_t worldByID(uint32_t id){
  if(id==toggleNativeTarget)sh->nativeCombatQueries=1;
  return it->second;
 }
-struct NativeOrder{int mode=planner::OrdinaryMove;bool panelSuspended=false,global=true,attacking=false,enhancedAcquisition=false;int stance=unitmodes::AttackStance;uint32_t token=1;targetselection::ScanCadence emptyScan{};};static NativeOrder nativeOrders[128];
+struct NativeOrder{int mode=planner::OrdinaryMove;bool panelSuspended=false,global=true,attacking=false,enhancedAcquisition=false;int stance=unitmodes::AttackStance;uint32_t token=1;targetselection::ScanCadence emptyScan{};targetselection::ActiveScanCadence activeScan{};};static NativeOrder nativeOrders[128];
 static int orderIndex(uint32_t p){for(unsigned n=0;n<sources.size();++n)if(sources[n]==p)return int(n);return -1;}
 static bool burstOwns(uint32_t){return false;}
 static bool dodgeOwns(uint32_t){return false;}
