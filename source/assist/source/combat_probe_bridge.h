@@ -82,7 +82,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  const auto reader=[](uint32_t at,void*out,size_t size){return read(at,out,size);};
  const TypeFacts sf=readTypeFacts(reader,sourceType,sk==1,sk==3,sk==2);
  const TypeFacts tf=readTypeFacts(reader,targetType,tk==1,tk==3,tk==2);
- if(!sf.coefficientsKnown||!sf.guardRangeKnown||!sf.vhpScanKnown||
+ if(!sf.coefficientsKnown||!sf.guardRangeKnown||!sf.vhpScanKnown||!sf.landTargetingKnown||
     !tf.specialKnown||!tf.strengthKnown||!tf.legalKnown||!tf.insignificantKnown||
     !sf.detectDisguiseKnown||(sk==1&&(!sf.engineerKnown||!sf.vehicleThiefKnown))||
     (tk==3&&!tf.invisibleKnown)||(tk==2&&!tf.isTrainKnown))return false;
@@ -94,11 +94,14 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
   target.kind=sample.kind;target.armor=sample.armor;target.x=sample.x;target.y=sample.y;target.z=sample.z;
   target.weapons[0]=sample.weapons[0];target.weapons[1]=sample.weapons[1];
  }else rawCombatInfo(q,targetType,tk,target,true);
- Gates gates{};gates.facts.fill(Gate::Pass);
+ Gates gates{}; // Unobserved native gates remain UNKNOWN; only proven/inapplicable gates are set below.
  applyTypeFacts(gates,tf);
  gates.set(Check::WeaponSelected,booleanGate(true,probe.slot>=0));
  gates.set(Check::FireLegalWithoutRange,Gate::Pass); // probe's raw selector and compatibility gate
  gates.set(Check::PassiveVerses,passiveVerses(true,probe.effectiveness));
+ // LandTargeting=2 has a candidate-height/terrain-water gate. Until the raw
+ // surface-height adapter can prove it, fail closed instead of defaulting it.
+ gates.set(Check::LandTarget,sf.landTargeting==2?Gate::Unknown:Gate::Pass);
  const int hp=get<int>(q+0x6C);const bool alive=live(q)&&hp>0&&get<bool>(q+0x74);
  gates.set(Check::Live,booleanGate(true,alive));
  const bool cloaked=(victim.flags&planner::Cloaked)||get<int>(q+0x220)!=0;
