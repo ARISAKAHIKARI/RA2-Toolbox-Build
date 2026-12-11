@@ -208,7 +208,7 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
  if(airborne)target.flags|=planner::Airborne;else target.flags&=~planner::Airborne;
  if(!planner::compatibleTarget(source,target,false))return result;
  result.slot=slot;result.effectiveness=source.weapons[0].effectiveness[target.armor];
- if(detectedASW)result.flags|=planner::DetectedASWTarget;
+ if(detected)result.flags|=planner::DetectedASWTarget;
  if(close||(spawnStance&&planner::unlimitedSpawnRange(source.weapons[0])))result.flags|=planner::InWeaponRange|planner::InAcquisitionRange;
  else{
   int64_t dx=int64_t(get<int>(p+0x9C))-get<int>(q+0x9C),dy=int64_t(get<int>(p+0xA0))-get<int>(q+0xA0);
