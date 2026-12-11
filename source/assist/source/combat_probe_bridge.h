@@ -1,4 +1,8 @@
 #include "retail_threat_facts.h"
+#include "target_selection_policy.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 // Raw observations are the default. Engine selectors/range calls require the
 // explicit experimental option; both planners consume the resulting values.
 struct CombatProbeTargetSample {
@@ -84,7 +88,7 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  bool sampled=batch&&targetIndex>=0&&batch->targets[targetIndex].epoch==batch->epoch&&
   batch->targets[targetIndex].pointer==q&&batch->targets[targetIndex].type==targetType;
  if(sampled){
-  const auto&sample=batch->targets[targetIndex];target.flags=sample.flags;target.target=sample.target;
+  const auto&sample=batch->targets[targetIndex];target.flags=victim.flags|sample.flags;target.target=sample.target;
   target.kind=sample.kind;target.armor=sample.armor;target.x=sample.x;target.y=sample.y;target.z=sample.z;
   target.weapons[0]=sample.weapons[0];target.weapons[1]=sample.weapons[1];
  }else rawCombatInfo(q,targetType,tk,target,true);
