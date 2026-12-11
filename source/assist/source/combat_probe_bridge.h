@@ -612,9 +612,9 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    hasWeapon|=planner::validWeaponRange(weapon)||planner::unlimitedSpawnRange(weapon);
   }
   targetselection::retail::ScanSpec spec{};
-  // Area Guard's native pursuit remains authoritative. A magnetic Area
-  // Guard observes its current native target instead of choosing another.
-  spec.flat=magnetic&&source==RetailProbeAreaGuard;
+  // All automatic sources, including magnetic AreaGuard, walk the native
+  // rings. Mechanical release and bounded pursuit remain separate.
+  spec.flat=false;
   spec.air=!magnetic&&hasAA;spec.airOnly=spec.air&&!hasGround;
   spec.disableEarlyStop=targetselection::disableEarlyStop(selectionOptions);
   spec.x=scanPoint.x/256;spec.y=scanPoint.y/256;spec.bound=scanRange.bound;
@@ -625,7 +625,6 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    if(i>=unsigned(airCount))return {true,0};return {true,w.actors[airIndices[i]].id};
   };
   auto flat=[&](unsigned i)->targetselection::retail::Offer{
-   if(source==RetailProbeAreaGuard)return {true,a.target};
    if(i>=unsigned(enemies))return {true,0};return {true,w.actors[enemyIndices[i]].id};
   };
   auto cell=[&](int x,int y){return retailCellOffer(x,y,lastHouse);};
