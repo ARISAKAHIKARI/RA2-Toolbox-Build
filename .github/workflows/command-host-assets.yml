@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - work/0a9b714-command-host-assets
+      - work/767c83f-render-dependency-fix
   workflow_dispatch:
 permissions:
   contents: read
