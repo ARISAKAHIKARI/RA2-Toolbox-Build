@@ -37,6 +37,7 @@ raw = raw.replace("static planner::Weapon rawWeaponFresh(uint32_t weapon){", "st
 raw = raw.replace("planner::Actor& a,bool weapons,bool cached=false){", "planner::Actor& a,bool weapons,bool cached=false){if(sourcePointers.count(p))++sourceSamples;else ++targetSamples;")
 code = r'''
 #include "protocol.h"
+#include "target_selection_policy.h"
 #include "combat_query_policy.h"
 #include "unit_mode_policy.h"
 #include "combat_scan_cadence.h"
