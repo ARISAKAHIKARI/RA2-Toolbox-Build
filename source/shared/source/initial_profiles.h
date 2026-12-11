@@ -107,6 +107,7 @@ EjectToggleKey=0
 VeteranPercent=200
 ElitePercent=300
 TargetPriority=0
+RemoveUnattackedTargetBPenalty=1
 TargetScanHz=10
 AdvancedHoldKey=17
 UnloadKey=580
