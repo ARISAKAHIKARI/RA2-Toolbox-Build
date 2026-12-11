@@ -69,7 +69,7 @@ static unitmodes::Overrides unitModeOverrides,unitStanceOverrides,unitASWOverrid
 static bool nativeMagnetronPending();
 static bool enabledPanelMagnetron(){return (sh->magnetronGlobal&&unitModeOverrides.hasMode(unitmodes::Infinite))||(sh->magnetronGlobal&&sh->magnetronDrop&&unitModeOverrides.hasMode(unitmodes::Combined));}
 static uint32_t modeFlags(){return sh->flags|((sh->magnetronGlobal||enabledPanelMagnetron())?uint32_t(MagnetronInput|NativeOrders):0u)|
- ((unitStanceOverrides.size()||nativeMagnetronPending())?uint32_t(NativeOrders):0u);}
+ ((unitStanceOverrides.size()||nativeMagnetronPending()||(sh->flags&AdvancedInput))?uint32_t(NativeOrders):0u);}
 static bool modeDropDemand(){return sh->magnetronDrop!=0;}
 static unitmodes::PanelState captureUnitPanelState(DWORD now);
 static featurediag::Tracker runtimeDiag;
