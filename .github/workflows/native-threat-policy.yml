@@ -11,6 +11,8 @@ on:
       - 'source/assist/source/retail_threat_facts.h'
       - 'source/assist/source/retail_threat_scan.h'
       - 'source/assist/source/combat_retarget_policy.h'
+      - 'source/assist/source/target_selection_engine.h'
+      - 'source/assist/source/native_orders_bridge.h'
       - 'source/assist/tests/retail_threat_scan.cpp'
       - '.github/workflows/native-threat-policy.yml'
   workflow_dispatch:
