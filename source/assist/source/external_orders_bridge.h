@@ -437,8 +437,15 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
   victim.kind=tk;rawCombatInfo(unit,st,sk,source,true);rawCombatInfo(target,tt,tk,victim,false);if(cloaked)victim.flags|=planner::Cloaked;
   int64_t dx=int64_t(get<int>(unit+0x9C))-get<int>(target+0x9C),dy=int64_t(get<int>(unit+0xA0))-get<int>(target+0xA0);
   if(dx< -1048576||dx>1048576||dy< -1048576||dy>1048576)return false;
-  if(combat&&!mag){auto probe=probeCombatPair(unit,target,source,victim,0);if(!(probe.flags&(planner::InWeaponRange|planner::NeedsReposition)))return false;}
-  else if(mag){
+  if(combat&&!mag){
+   auto probe=probeCombatPair(unit,target,source,victim,0);
+   if(!(probe.flags&(planner::InWeaponRange|planner::NeedsReposition)))return false;
+   if(globalIndex>=0&&nativeOrders[globalIndex].global){
+    const int stance=nativeOrders[globalIndex].stance;
+    if(stance==unitmodes::GuardStance&&!(probe.flags&planner::InWeaponRange))return false;
+    if(stance==unitmodes::AreaGuardStance&&get<uint32_t>(unit+0x2B4)!=target)return false;
+   }
+  }else if(mag){
    const int stance=globalIndex>=0&&nativeOrders[globalIndex].global?nativeOrders[globalIndex].stance:unitmodes::Mixed;
    const int64_t distance=dx*dx+dy*dy;
    if(stance==unitmodes::GuardStance?!planner::canTarget(source,victim,distance,true,0):
@@ -447,6 +454,11 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  }
  if(o.pursuit){
   if((o.purpose!=planner::CombatOrder&&o.purpose!=planner::MagnetronOrder)||o.mission!=2||o.target||o.destinationTag!=11)return false;
+  if(globalIndex>=0&&nativeOrders[globalIndex].global){
+   const int stance=nativeOrders[globalIndex].stance;
+   if(stance==unitmodes::GuardStance)return false;
+   if(stance==unitmodes::AreaGuardStance&&get<uint32_t>(unit+0x2B4)!=worldByID(o.pursuit))return false;
+  }
   uint32_t target=worldByID(o.pursuit);if(!target||!nativeEnemy(target,house))return false;
   planner::Actor source{},victim{};rawCombatInfo(unit,typeOf(unit,kind(unit)),kind(unit),source,true);rawCombatInfo(target,typeOf(target,kind(target)),kind(target),victim,false);
   int padding=int(std::min(uint32_t(sh->advancedRangeCells),30u))*256;
