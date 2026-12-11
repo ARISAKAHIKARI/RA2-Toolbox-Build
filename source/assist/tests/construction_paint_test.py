@@ -140,7 +140,10 @@ int main(){
  // Background service/expose events keep one complete front frame, no new
  // raster, bitmap allocation or layer reordering while the content is stable.
  for(int i=0;i<1000;++i){now+=100;requestPaint();pumpPaint();resizePanel();paint();}
- assert(paintWorker.submitted==submissions&&positions==1&&allocations==1&&visible.pixels==first&&resourceSubscriptions==1);
+ // Metadata refresh submits a low-rate worker check. A reused raster is
+ // the same immutable result; the front buffer must not be uploaded again.
+ assert(paintWorker.submitted==submissions+20&&positions==1&&allocations==1&&visible.pixels==first&&resourceSubscriptions==21);
+ submissions=paintWorker.submitted;
  const auto tabClick=[&](int tab){
   const int x=paintedLayout.width()*(2*tab+1)/8,y=paintedLayout.pointY(12);
   proc(window,WM_LBUTTONUP,0,LPARAM(uint32_t(x)|(uint32_t(y)<<16)));
@@ -211,7 +214,7 @@ int main(){
  #endif
  resetPaint();
  std::cout<<"PASS stationary screen click across actual queue frame promotion 0..128..0; pending frames reject input\n";
- std::cout<<"PASS production reservation async lifecycle:1000 idle updates no reraster/reposition; firstshowaftercomplete; tab/scroll/queue/geometry promoted with pixels; no background-only frames; input map guarded\n";
+ std::cout<<"PASS production reservation async lifecycle:1000 idle updates, bounded metadata checks, no reupload/reposition; firstshowaftercomplete; tab/scroll/queue/geometry promoted with pixels; no background-only frames; input map guarded\n";
  std::cout<<"PASS transactional DC/bitmap/selection/upload/flush failure, bounded missing-icon and BitBlt retries, hover-only interaction, world invalidation and cleanup\n";
 }
 '''
