@@ -19,7 +19,7 @@ namespace assist { namespace planner {
 class Planner {
  struct Advanced {
   uint32_t token=0,cell=0,target=0,mode=0,skipTarget=0;int sent=-100000,shotStart=-1,observedStart=-1,skipUntil=0,observedX=0,observedY=0,attackProgress=0,progressX=0,progressY=0,lastFireStamp=-1,moveFailures=0;
-  uint32_t scannedAt=0,pursuit=0,moveCell=0;bool scanned=false;
+  uint32_t scannedAt=0,pursuit=0,moveCell=0;int stance=unitmodes::Mixed;bool scanned=false;
   bool attacking=false,stopped=false,pendingShot=false,retryShot=false,urgent=true,global=false;nativeorders::Progress progress;
  };
  struct OreJob {
@@ -226,7 +226,9 @@ public:
   if(useCombat){
    for(int i=0;i<world.intentCount;++i){const auto&intent=world.intents[i];const Actor* a=actor(intent.id);if(!intent.id||intent.mode>MagnetronMove||intent.cell%1000<=0||intent.cell%1000>=512||intent.cell/1000<=0||intent.cell/1000>=512)continue;bool mag=intent.mode==MagnetronMove;
     const bool global=(intent.global&IntentGlobal)!=0;
+    const int stance=global?intentStance(intent.global):int(unitmodes::Mixed);
     if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(global?2u:1u))))continue;
+    if(mag&&global&&!unitmodes::automaticAcquisitionStance(stance))continue;
     if(a&&(!(a->flags&Own)||a->manualVersion!=intent.token))continue;
     if((intent.global&IntentSuspended)||!a||!positionValid(*a)||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a))){
      // The Runtime intent is still authoritative. Preserve its existing
@@ -240,7 +242,7 @@ public:
      continue;
     }
     active.insert(intent.id);auto&task=advanced_[intent.id];
-    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=global){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=global;task.progress.begin(a->x,a->y,world.frame);}
+    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=global||task.stance!=stance){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=global;task.stance=stance;task.progress.begin(a->x,a->y,world.frame);}
     if(global&&mag)task.progress.hold=true;
     task.observedStart=a->rearmStart;task.observedX=a->x;task.observedY=a->y;
     if(mag&&task.pendingShot){const Actor* t=actor(task.target);
@@ -265,8 +267,9 @@ public:
          a->rearmStart>=0&&a->rearmStart<=world.frame&&cooldown(*a,world.frame)>0)
        task.attackProgress=world.frame;
       const bool targetUnobserved=!t&&sameTarget;
+      const bool guardOutOfRange=task.global&&task.stance==unitmodes::GuardStance&&(!reachable||!inRange);
       const bool stalledRange=reachable&&!inRange&&world.frame-task.attackProgress>=24;
-      if(stalledRange){task.pendingShot=false;}
+      if(guardOutOfRange||stalledRange){task.pendingShot=false;task.retryShot=false;task.urgent=true;}
       else if((!reachable&&!targetUnobserved)||
          magnetcycle::shotStalled(world.frame,task.attackProgress,std::clamp(pathTimeout,45,900))||
          (!sameTarget&&world.frame-task.sent>=12)){
@@ -287,13 +290,24 @@ public:
     task.urgent=false;task.scanned=true;task.scannedAt=world.tick;
     const Actor* current=task.attacking?actor(task.target):nullptr;if(current&&!positionValid(*current))current=nullptr;
     int64_t currentDistance=0;if(current){int64_t dx=int64_t(a->x)-current->x,dy=int64_t(a->y)-current->y;currentDistance=dx*dx+dy*dy;}
-    bool currentValid=current&&(current->flags&Enemy)&&magneticAcquisition(*a,*current,currentDistance,rangePadding);
+    bool currentValid=current&&(current->flags&Enemy)&&(task.global&&task.stance==unitmodes::GuardStance?canTarget(*a,*current,currentDistance,true):magneticAcquisition(*a,*current,currentDistance,rangePadding));
     // Don't continuously reset a shot waiting for its native event/animation.
     // A reload timer is ammo replenishment, not the weapon's rearm timer.
     // Once a shot/lift is observed, the next native Attack must be allowed to
     // release the beam even while its rearm timer is running or suspended.
     // Native execution still owns ROF; this never edits a weapon or timer.
     if(!magnetcycle::mayRotate(a->liftTarget,a->liftHeight)||task.pendingShot){task.progress.combat(a->x,a->y,world.frame);continue;}
+    // Area Guard's native mission is the authority for its bounded area.
+    // Observe only its current native target; never replace it with a global
+    // scan or a toolbox Move/Attack that would turn it into unrestricted Hunt.
+    if(task.global&&task.stance==unitmodes::AreaGuardStance){
+     if(a->liftTarget){if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;continue;}
+     const Actor*nativeTarget=actor(a->target);
+     if(nativeTarget&&positionValid(*nativeTarget)&&(nativeTarget->flags&Enemy)&&compatibleTarget(*a,*nativeTarget,true)){
+      task.target=nativeTarget->id;task.attacking=a->mission==1||a->queued==1;task.stopped=false;
+     }else{task.target=0;task.attacking=false;}
+     task.progress.combat(a->x,a->y,world.frame);continue;
+    }
     // An accepted Idle may be queued several frames ahead of the observation.
     // Do not immediately replace it with the same still-active Attack.
     if(task.stopped&&(a->liftTarget||a->target||a->mission==1)&&world.frame-task.sent<12)continue;
@@ -303,6 +317,7 @@ public:
      int64_t dx=int64_t(a->x)-enemy.x,dy=int64_t(a->y)-enemy.y,distance=dx*dx+dy*dy;
      if(!magneticAcquisition(*a,enemy,distance,rangePadding))return;
      const bool inRange=canTarget(*a,enemy,distance,true);
+     if(task.global&&task.stance==unitmodes::GuardStance&&!inRange)return;
      rangeTarget=true;if(enemy.id==a->liftTarget)return; // Real attachment only, never another queued Attack.
      double value=nativeorders::value(enemy.cost,enemy.veterancy,veteran,elite);
      double rank=!mag&&targetPriority==1?double(a->weapons[weaponIndex(*a,enemy)].effectiveness[enemy.armor]):value;
@@ -320,6 +335,10 @@ public:
      bool continueMove=task.pursuit==best->id&&!task.attacking;
      bool stalled=task.attacking&&task.target==best->id&&world.frame-task.attackProgress>=24;
      if(!bestInRange&&(continueMove||stalled)){
+      if(task.global&&task.stance==unitmodes::GuardStance){
+       if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
+       continue;
+      }
       const auto&weapon=a->weapons[weaponIndex(*a,*best)];bool tooClose=nearestDistance<int64_t(weapon.minimum)*weapon.minimum;
       uint32_t destination=rangeMoveCell(*a,*best,tooClose);bool pending=continueMove&&world.frame-task.sent<12;
       bool moving=continueMove&&a->mission==2&&a->destinationCell==task.moveCell;
@@ -334,6 +353,15 @@ public:
      }
      bool attack=task.retryShot||!task.attacking||task.target!=best->id||((a->target!=best->id||a->mission!=1)&&world.frame-task.sent>=12);
      if(sent<MaxOrders&&world.frame>task.sent&&attack&&add(combat,{a->id,task.token,best->id,0,1,0,purpose}))++sent;
+     continue;
+    }
+    // Guard never chases: if its target leaves weapon range, cancel the old
+    // Attack/Move and restore native Guard. Area Guard is handled above by the
+    // native area-limited target and Attack stance owns unrestricted pursuit.
+    if(task.global&&task.stance==unitmodes::GuardStance&&!best){
+     if(task.attacking||task.pursuit||task.moveCell||a->mission==2||a->queued==2){
+      if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
+     }
      continue;
     }
     // Release a real attachment even during an explicit route. A stationary
