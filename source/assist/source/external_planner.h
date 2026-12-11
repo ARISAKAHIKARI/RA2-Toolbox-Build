@@ -228,7 +228,7 @@ public:
     const bool global=(intent.global&IntentGlobal)!=0;
     const int stance=global?intentStance(intent.global):int(unitmodes::Mixed);
     if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(global?2u:1u))))continue;
-    if(mag&&global&&!unitmodes::automaticAcquisitionStance(stance))continue;
+    if(global&&!unitmodes::automaticAcquisitionStance(stance))continue;
     if(a&&(!(a->flags&Own)||a->manualVersion!=intent.token))continue;
     if((intent.global&IntentSuspended)||!a||!positionValid(*a)||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a))){
      // The Runtime intent is still authoritative. Preserve its existing
