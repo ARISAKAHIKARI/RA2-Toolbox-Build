@@ -172,7 +172,7 @@ int main(){
    for(int n=0;n<6;++n)check(batched->actors[n].combatFirst==-1,"incomplete source must not publish empty coverage");
   }else equal(*legacy,*batched);
   check(after.source<=6&&after.target<=12,"raw Actor capture repeated within one batch");
-  if(variant==0)check(before.source==72&&before.target==144&&after.source==6&&after.target==12,"source/target sample counts including reverse-weapon facts");
+  if(variant==0){if(!(before.source==72&&before.target==144&&after.source==6&&after.target==12))std::cerr<<"sample-counts before="<<before.source<<"/"<<before.target<<" after="<<after.source<<"/"<<after.target<<"\n";check(before.source==72&&before.target==144&&after.source==6&&after.target==12,"source/target sample counts including reverse-weapon facts");}
   // A second publication must reacquire changed fields, including during the
   // same logic frame. No object sample is retained across collector calls.
   put<int>(targets[0]+0xA4,8000);*legacy=*input;*batched=*input;
@@ -183,7 +183,7 @@ int main(){
  build(*input,128,256,0);*legacy=*input;*batched=*input;std::memcpy(cacheBefore,weaponCache,sizeof weaponCache);
  zeroCounts();legacyCollectCombatProbes(*legacy);auto before=counts();std::memcpy(weaponCache,cacheBefore,sizeof weaponCache);
  zeroCounts();collectCombatProbes(*batched);auto after=counts();equal(*legacy,*batched);
- check(before.source==32768&&before.target==65536&&after.source==128&&after.target==256,"full pair-budget sample count");
+ if(!(before.source==32768&&before.target==65536&&after.source==128&&after.target==256))std::cerr<<"full-budget before="<<before.source<<"/"<<before.target<<" after="<<after.source<<"/"<<after.target<<"\n";check(before.source==32768&&before.target==65536&&after.source==128&&after.target==256,"full pair-budget sample count");
  std::printf("PASS 128 sources x 256 targets: Actor captures %llu+%llu -> %llu+%llu; fresh Weapon reads %llu -> %llu; field reads %llu -> %llu\n",
   (unsigned long long)before.source,(unsigned long long)before.target,(unsigned long long)after.source,(unsigned long long)after.target,
   (unsigned long long)before.fresh,(unsigned long long)after.fresh,(unsigned long long)before.read,(unsigned long long)after.read);
