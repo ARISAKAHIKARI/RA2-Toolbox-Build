@@ -1,7 +1,8 @@
 // Raw observations are the default. Engine selectors/range calls require the
 // explicit experimental option; both planners consume the resulting values.
 struct CombatProbeTargetSample {
- uint32_t pointer,type,epoch;int kind,armor,x,y,z;uint32_t flags;
+ uint32_t pointer,type,epoch;int kind,armor,x,y,z;uint32_t flags,target;
+ planner::Weapon weapons[2]{};
 };
 struct CombatProbeBatch {
  CombatProbeTargetSample*targets;uint32_t epoch=1,sourceEpoch=0,sourcePointer=0,sourceType=0;int sourceKind=-1;
@@ -22,12 +23,17 @@ static int sampledCombatWeaponQuery(CombatProbeBatch&batch,int targetIndex,uint3
  }
  auto&sample=batch.targets[targetIndex];
  if(sample.epoch!=batch.epoch||sample.pointer!=q||sample.type!=targetType||sample.kind!=tk){
-  planner::Actor target{};rawCombatInfo(q,targetType,tk,target,false);
-  sample={q,targetType,batch.epoch,target.kind,target.armor,get<int>(q+0x9C),get<int>(q+0xA0),target.z,target.flags};
+  planner::Actor target{};rawCombatInfo(q,targetType,tk,target,true);
+  sample.pointer=q;sample.type=targetType;sample.epoch=batch.epoch;sample.kind=target.kind;
+  sample.armor=target.armor;sample.x=get<int>(q+0x9C);sample.y=get<int>(q+0xA0);sample.z=target.z;
+  sample.flags=target.flags;sample.target=target.target;
+  sample.weapons[0]=target.weapons[0];sample.weapons[1]=target.weapons[1];
  }
- // weaponIndex/choose consume exactly kind, armor, XYZ and Airborne on the
- // target side. Compatibility below still consumes the original world Actor.
- planner::Actor target{};target.kind=sample.kind;target.armor=sample.armor;target.x=sample.x;target.y=sample.y;target.z=sample.z;target.flags=sample.flags;
+ // Cache the target's own raw weapon facts once per source publication; the
+ // retail score needs the reverse weapon-vs-scorer term as well.
+ planner::Actor target{};target.kind=sample.kind;target.armor=sample.armor;
+ target.x=sample.x;target.y=sample.y;target.z=sample.z;target.flags=sample.flags;
+ target.target=sample.target;target.weapons[0]=sample.weapons[0];target.weapons[1]=sample.weapons[1];
  const auto choice=combatquery::choose(batch.source,target);if(choice.index<0)return 0;
  if(choice.slot<0||choice.slot>=18)return 0;
  auto&ptr=batch.weaponPointers[choice.slot];
