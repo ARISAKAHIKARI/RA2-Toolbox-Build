@@ -1277,7 +1277,7 @@ static uint32_t panelAttackIntentFlags(NativeOrder&o,uint32_t house){
    manualMagnetronFirstPending(o);
    o.panelSuspended=heldMagnetronAttackBlock(o,house)!=0;
   }
-  return planner::IntentGlobal|planner::intentStanceFlags(o.stance)|(o.area.cell?planner::IntentAreaAnchor:0u)|(o.area.managed?planner::IntentAreaManaged:0u)|(o.panelSuspended?planner::IntentSuspended:0u);
+  return planner::IntentGlobal|planner::intentStanceFlags(o.stance)|(o.area.cell?planner::IntentAreaAnchor:0u)|(o.area.managed?planner::IntentAreaManaged:0u)|(o.area.returning?planner::IntentAreaReturning:0u)|(o.panelSuspended?planner::IntentSuspended:0u);
  }
  const unsigned block=panelAttackBlock(o,house);
  o.panelSuspended=block!=0;
@@ -1287,7 +1287,7 @@ static uint32_t panelAttackIntentFlags(NativeOrder&o,uint32_t house){
  }
  if(o.mode==planner::MagnetronMove&&block&&worldByID(o.id)==o.p&&own(o.p,house))
   magnetronTrace(o.p,0x63,block);
- return planner::IntentGlobal|planner::intentStanceFlags(o.stance)|(o.area.cell?planner::IntentAreaAnchor:0u)|(o.area.managed?planner::IntentAreaManaged:0u)|(block?planner::IntentSuspended:0u);
+ return planner::IntentGlobal|planner::intentStanceFlags(o.stance)|(o.area.cell?planner::IntentAreaAnchor:0u)|(o.area.managed?planner::IntentAreaManaged:0u)|(o.area.returning?planner::IntentAreaReturning:0u)|(block?planner::IntentSuspended:0u);
 }
 static void panelStanceTick(uint32_t house,int frame){
  if(!unitStanceOverrides.size()){panelStanceScan.reset();return;}
