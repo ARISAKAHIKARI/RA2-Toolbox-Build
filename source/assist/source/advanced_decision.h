@@ -7,7 +7,9 @@
   bool nativeReady=false;
   for(int n=0;n<a.combatCount;++n){const auto&probe=w.combat[a.combatFirst+n];const Actor*t=actor(probe.target);++targetChecks;
    if(!t||!positionValid(*t)||!(t->flags&Enemy)||t->flags&(Protected|Limbo|OffMap|Transported)||((t->flags&Cloaked)&&!(probe.flags&DetectedASWTarget))||!(probe.flags&InAcquisitionRange))continue;
-   bool ready=(probe.flags&InWeaponRange)!=0;if(t->id==task.target){currentReady=ready;currentReposition=(probe.flags&NeedsReposition)!=0;}
+   bool ready=(probe.flags&InWeaponRange)!=0;
+   if(task.global&&!unitmodes::automaticTargetAllowed(task.stance,ready,t->id==a.target))continue;
+   if(t->id==task.target){currentReady=ready;currentReposition=(probe.flags&NeedsReposition)!=0;}
    if(observingNative&&t->id==a.target&&ready)nativeReady=true;
    if(t->id==task.skipTarget&&w.frame<task.skipUntil)continue;
    int64_t dx=int64_t(a.x)-t->x,dy=int64_t(a.y)-t->y,d=dx*dx+dy*dy;
