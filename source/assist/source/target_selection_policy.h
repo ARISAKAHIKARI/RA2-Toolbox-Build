@@ -3,6 +3,7 @@
 namespace assist::targetselection {
 // Packed in Shared.advancedPriority bit 31; lower bits remain the stable ranking ID.
 constexpr uint32_t RemoveUnattackedTargetBPenaltyFlag=0x80000000u;
+// This option changes only the negative B term; it never grants custom ranking to native stances.
 constexpr bool removeUnattackedTargetBPenalty(uint32_t options){
  return (options&RemoveUnattackedTargetBPenaltyFlag)!=0;
 }
