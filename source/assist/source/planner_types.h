@@ -26,7 +26,7 @@ struct Intent {uint32_t id,cell,token,mode;uint32_t global=0;};
 struct WaitingCell {uint32_t cell,occupation;int land;};
 struct Refinery {uint32_t id;int cellX,cellY,dockStyleA,dockStyleB,count;WaitingCell waiting[MaxWaitingCells];};
 enum CombatProbeFlags { InWeaponRange=1, InAcquisitionRange=2, NeedsReposition=8, DetectedASWTarget=16, RetailCandidate=32, InNativeArea=64 };
-struct CombatProbe {uint32_t target,flags;int slot;float effectiveness;int32_t retailScore=0;}
+struct CombatProbe {uint32_t target,flags;int slot;float effectiveness;int32_t retailScore=0;};
 struct World {
  uint32_t match,tick;int frame,count,intentCount,refineryCount;uint32_t inputSerial;
  Actor actors[MaxActors];Intent intents[MaxIntents];Refinery refineries[MaxRefineries];int combatCount=0;CombatProbe combat[MaxCombatProbes];
