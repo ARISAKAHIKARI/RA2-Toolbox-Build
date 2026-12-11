@@ -13,13 +13,13 @@ int main(){
  assert(automaticTargetAllowed(AttackStance,true,false));
  assert(automaticTargetAllowed(GuardStance,true,false));
  assert(!automaticTargetAllowed(GuardStance,false,false));
- assert(automaticTargetAllowed(AreaGuardStance,false,true));
+ assert(!automaticTargetAllowed(AreaGuardStance,false,true));
  assert(automaticTargetAllowed(AreaGuardStance,true,true));
  assert(!automaticTargetAllowed(AreaGuardStance,true,false));
  assert(!automaticTargetAllowed(HarmlessStance,true,true));
  assert(automaticPursuitAllowed(AttackStance,false));
  assert(!automaticPursuitAllowed(GuardStance,false));
- assert(automaticPursuitAllowed(AreaGuardStance,true));
+ assert(!automaticPursuitAllowed(AreaGuardStance,true));
  assert(!automaticPursuitAllowed(AreaGuardStance,false));
  assert(releaseMission(GuardStance)==5&&releaseMission(AreaGuardStance)==11);
  using namespace assist::planner;
