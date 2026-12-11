@@ -193,6 +193,7 @@ static bool autoSettingChanged(int id,int notification){
  if(id==804&&notification==BN_CLICKED){extra.antiTheft=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==803&&notification==BN_CLICKED){extra.nativeAirWaypoints=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;extra.airWaypoints=false;extra.nativeAirNetwork=0;extra.airPathKey=0;airway::reset();pointerMatches.clear();changedSetting();syncAdditional();return true;}
  if(id==802&&select){int priority=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(priority>=0&&priority<=1){advancedTargetPriority=priority;changedSetting();}return true;}
+ if(id==819&&notification==BN_CLICKED){removeUnattackedTargetBPenalty=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==799&&notification==BN_CLICKED){extra.constructionQueue=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==9796&&notification==BN_CLICKED){
   extra.constructionShowNativeUnits=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;
@@ -243,7 +244,7 @@ static bool autoSettingChanged(int id,int notification){
  case 887:numeric=&extra.scrollRefreshHz;lo=30;hi=500;break;
 #endif
  case 881:numeric=&extra.missileScanHz;lo=1;hi=60;break;
- case 787:numeric=&advancedScanHz;lo=1;hi=60;break;
+ case 787:numeric=&advancedScanHz;lo=10;hi=60;break;
  case 312:numeric=&repairMs;lo=500;hi=30000;break;case 444:numeric=&doubleMs;lo=20;hi=5000;break;
  case 471:numeric=&toastMs;lo=500;hi=60000;break;case 701:numeric=&extra.loadRadius;lo=1;hi=512;break;
  case 710:numeric=&extra.defaults.first;hi=512;break;case 711:numeric=&extra.defaults.second;hi=512;break;
