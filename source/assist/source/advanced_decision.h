@@ -47,7 +47,9 @@
   if(currentReady&&a.target==task.target&&!moving){
    if(a.rearmDuration>0&&a.rearmStart!=task.lastFireStamp){task.attackProgress=w.frame;task.lastFireStamp=a.rearmStart;}
    if(a.flags&(BurstFiring|SustainedFire)){task.progress.combat(a.x,a.y,w.frame);return;}
-   if(!task.urgent&&task.scanned&&scanHz>0&&uint32_t(w.tick-task.scannedAt)<uint32_t(1000/std::clamp(scanHz,1,60))){task.progress.combat(a.x,a.y,w.frame);return;}
+   // UI clamps this to 10-60Hz: faster than the retail 27/36-frame default retarget delays.
+   // A passive native target can be replaced between shots; active bursts and queued native attacks stay committed.
+   if(!task.urgent&&task.scanned&&scanHz>0&&uint32_t(w.tick-task.scannedAt)<uint32_t(1000/std::clamp(scanHz,10,60))){task.progress.combat(a.x,a.y,w.frame);return;}
   }
   // Hold a valid in-range launcher target while native dispatch is active.
   // Manual commands still cancel the task through the existing revision.
