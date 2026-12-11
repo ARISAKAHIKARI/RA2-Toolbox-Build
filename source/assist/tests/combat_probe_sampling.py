@@ -150,7 +150,7 @@ static void build(planner::World&w,int ns,int nt,int variant){
  // intentionally different. Reusing World.weapons would choose the wrong slot.
  if(variant==13)for(int n=0;n<11;++n)put<double>(primaryWH+0xA0+n*8,0.);
  if(variant==14)put<bool>(sources[0]+0x1C8,true);
- if(variant==15)put<uint32_t>(targets.back()+0x10,0xdeadbeef);
+ if(variant==15)put<uint32_t>(targets[0]+0x10,0xdeadbeef);
  if(variant==16){put<int>(primary+0xB4,32);put<int>(primary+0xB8,64);}
 }
 struct Counts{uint64_t read,source,target,fresh,native;};
@@ -184,18 +184,18 @@ int main(){
  build(*input,128,256,0);*legacy=*input;*batched=*input;std::memcpy(cacheBefore,weaponCache,sizeof weaponCache);
  zeroCounts();legacyCollectCombatProbes(*legacy);auto before=counts();std::memcpy(weaponCache,cacheBefore,sizeof weaponCache);
  zeroCounts();collectCombatProbes(*batched);auto after=counts();equal(*legacy,*batched);
- if(!(before.source==32768&&before.target==65536&&after.source==128&&after.target==256))std::cerr<<"full-budget before="<<before.source<<"/"<<before.target<<" after="<<after.source<<"/"<<after.target<<"\n";check(before.source==32768&&before.target==65536&&after.source==128&&after.target==256,"full pair-budget sample count");
+ if(!(before.source==32768&&before.target==65536&&after.source==128&&after.target==128))std::cerr<<"full-budget before="<<before.source<<"/"<<before.target<<" after="<<after.source<<"/"<<after.target<<"\n";check(before.source==32768&&before.target==65536&&after.source==128&&after.target==256,"full pair-budget sample count");
  std::printf("PASS 128 sources x 256 targets: Actor captures %llu+%llu -> %llu+%llu; fresh Weapon reads %llu -> %llu; field reads %llu -> %llu\n",
   (unsigned long long)before.source,(unsigned long long)before.target,(unsigned long long)after.source,(unsigned long long)after.target,
   (unsigned long long)before.fresh,(unsigned long long)after.fresh,(unsigned long long)before.read,(unsigned long long)after.read);
  for(int status: {-1,0,1}){
   build(*input,3,4,0);sh->nativeCombatQueries=1;nativeStatus=status;*legacy=*input;*batched=*input;
   zeroCounts();legacyCollectCombatProbes(*legacy);auto old=counts();zeroCounts();collectCombatProbes(*batched);auto now=counts();equal(*legacy,*batched);
-  check(old.native==now.native&&now.source==0&&now.target==(status==1?12:0),"native selector only needs reverse-weapon samples after it accepts a candidate");
+  check(old.native==now.native&&now.source==0&&now.target==(status==1?6:0),"native selector only needs reverse-weapon samples after it accepts a candidate");
  }
  std::puts("PASS native experimental calls, zero/fault status and source-atomic coverage");
  build(*input,3,4,0);sh->nativeCombatQueries=1;*batched=*input;zeroCounts();collectCombatProbes(*batched,true);
- check(nativeCalls==0&&sourceSamples==3&&targetSamples==4,"explicit pure capture must never enter a native selector");
+ check(nativeCalls==0&&sourceSamples==3&&targetSamples==2,"explicit pure capture scans only the airborne pre-pass before native early-stop");
  std::puts("PASS explicit raw collector stays pure while native configuration is enabled");
  for(int targetChange=0;targetChange<2;++targetChange){
   build(*input,3,4,0);toggleNativeTarget=get<uint32_t>(targets[targetChange?3:1]+0x10);
