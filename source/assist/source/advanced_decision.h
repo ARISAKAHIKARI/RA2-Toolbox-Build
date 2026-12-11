@@ -1,4 +1,5 @@
-// Included inside Planner: pure value-only target ranking, same on both sides.
+// Included inside Planner: source-aware ranking over Runtime-published evidence.
+#include "target_selection_policy.h"
  void stepAdvanced(const World&w,const Actor&a,Advanced&task,std::vector<Order>&out,int veteran,int elite,int pathTimeout,int scanHz,int priority){
   if(a.combatFirst<0||a.combatCount<0||a.combatFirst>w.combatCount||a.combatCount>w.combatCount-a.combatFirst)return;
   const auto source=targetselection::sourceForIntent(task.global,
@@ -9,7 +10,7 @@
   const Actor* current=actor(task.target);bool currentReady=false,currentReposition=false;
   for(int n=0;n<a.combatCount;++n){const auto&probe=w.combat[a.combatFirst+n];const Actor*t=actor(probe.target);++targetChecks;
    if(!t||!positionValid(*t)||!(t->flags&Enemy)||t->flags&(Protected|Limbo|OffMap|Transported)||
-      ((t->flags&Cloaked)&&!(probe.flags&DetectedASWTarget))||!(probe.flags&targetselection::retail::Threat::Accepted))continue;
+      ((t->flags&Cloaked)&&!(probe.flags&DetectedASWTarget)))continue;
    if(!(probe.flags&RetailCandidate))continue;
    bool ready=(probe.flags&InWeaponRange)!=0;
    const bool inNativeArea=(probe.flags&InNativeArea)!=0||(source==targetselection::Source::AreaGuard&&t->id==a.target);
@@ -26,7 +27,6 @@
    if(better){
     best=t;bestReady=ready;bestReposition=(probe.flags&NeedsReposition)!=0;score=rank;
    }
-  }
   }
   if(task.global&&best&&!bestReady&&!unitmodes::automaticPursuitAllowed(task.stance,best->id==a.target))return;
   const bool moving=a.mission==2||a.mission==29||a.queued==2||a.queued==29||a.destination||a.destinationCell;
