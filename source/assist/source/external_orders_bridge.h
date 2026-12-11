@@ -399,6 +399,7 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
   if(combat){
    if(!unitmodes::automaticAcquisitionStance(active.stance))return false;
    if(active.stance==unitmodes::GuardStance&&o.mission==2)return false;
+   if(mag&&active.stance==unitmodes::AreaGuardStance&&(o.mission==1||o.mission==2))return false;
    if(active.stance==unitmodes::AreaGuardStance){
     if(o.target&&get<uint32_t>(unit+0x2B4)!=worldByID(o.target))return false;
     if(o.pursuit&&get<uint32_t>(unit+0x2B4)!=worldByID(o.pursuit))return false;
