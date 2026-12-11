@@ -1520,7 +1520,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
    if(read(o.p+0xAC,&mission,4)&&read(o.p+0xB4,&queued,4)&&read(o.p+0x2B4,&target,4)&&
       read(o.p+0x5A4,&destination,4)&&read(o.p+0x9C,&x,4)&&read(o.p+0xA0,&y,4)){
     if(!o.area.cell&&(mission==11||queued==11)){
-     if(o.area.capture(o.p,mission==11&&!destination&&!target&&(queued==-1||queued==11),
+     if(o.area.capture(o.p,mission==11&&!destination&&(queued==-1||queued==11),
         [](uint32_t p,void*out,size_t n){return read(p,out,n);},
         [](int cx,int cy){return readMapCell(cx,cy);},
         [](uint32_t p){return worldObjects.contains(p)&&kind(p)>=0;}))o.cell=o.area.cell;
