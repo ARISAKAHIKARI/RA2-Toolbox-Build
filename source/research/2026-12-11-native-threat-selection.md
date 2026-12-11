@@ -1,4 +1,7 @@
 # Native threat selection migration (2026-12-11)
+
+> **历史研究记录**：以下按开发先后保留，包括已被后续提交替代的早期结论。当前需求与验收见 [需求笔记](../../docs/TARGETING-REQUIREMENTS.md)，当前生产实现与验证边界见 [实现文档](../../docs/TARGETING-IMPLEMENTATION.md)（实现锚点 52c2240，Protocol 133）。以这两份文档为准，不以历史段落的未接入状态作为最新结论。
+
 Base: d327ccc888d626527e605f637ecdd13c77174519. Reference-only findings, not a retail executable probe. Retail executable SHA-256 and side effects not verified in this turn.
 
 User contract: Guard, Area Guard, Attack and native AttackMove use original threat admission and original selection/ranking; only enhanced move-attack uses custom value/effectiveness ranking, still with the original threat gate. Explicit object/ground commands are not autonomous acquisition. Magnetic beam mode does not change acquisition authority. Guard must not chase outside weapon range even if a mod has GuardRange. Area Guard pursuit remains bounded by original area logic.
