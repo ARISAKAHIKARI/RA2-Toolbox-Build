@@ -7,7 +7,7 @@
   const auto priorityId=targetselection::priorityFor(source,uint32_t(priority));
   const bool nativeRanking=priorityId==targetselection::PriorityId::Native;
   const Actor* best=nullptr;bool bestReady=false,bestReposition=false;double score=-1;
-  const Actor* current=actor(task.target);bool currentReady=false,currentReposition=false;
+  bool currentReady=false,currentReposition=false;
   for(int n=0;n<a.combatCount;++n){const auto&probe=w.combat[a.combatFirst+n];const Actor*t=actor(probe.target);++targetChecks;
    if(!t||!positionValid(*t)||!(t->flags&Enemy)||t->flags&(Protected|Limbo|OffMap|Transported)||
       ((t->flags&Cloaked)&&!(probe.flags&DetectedASWTarget)))continue;
