@@ -1322,6 +1322,14 @@ static void testRuntimeEmptyCombatCadence(){
  check(a.combatFirst==0&&o.emptyScan.last==uint32_t(w->frame),"due acquisition failed to rescan");
  a.combatFirst=-1;++o.token;++w->frame;collectCombatProbes(*w,true);
  check(a.combatFirst==0&&o.emptyScan.key.revision==o.token,"new input inherited old scan deadline");
+ // Host-consumed direct publications use the same Runtime-owned clock.
+ sh->computeApplied=0;a.target=30;a.mission=1;a.combatFirst=-1;++w->frame;w->tick+=100;
+ collectCombatProbes(*w,true,nullptr,nullptr,true);
+ check(a.combatFirst==0&&o.activeScan.complete,"direct Host publication missed active scan");
+ a.combatFirst=-1;++w->frame;w->tick+=20;collectCombatProbes(*w,true,nullptr,nullptr,true);
+ check(a.combatFirst==-1,"direct Host publication bypassed active scan cadence");
+ a.combatFirst=-1;++w->frame;w->tick+=80;collectCombatProbes(*w,true,nullptr,nullptr,true);
+ check(a.combatFirst==0,"direct Host publication did not reconsider at deadline");
  runtimeDirectActions=false;
  std::puts("PASS direct Runtime completed-empty combat cadence and active-target bypass");
 }
