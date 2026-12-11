@@ -4,6 +4,7 @@
   if(task.continuation.awaiting()){
    task.urgent=false;if(task.continuation.mission==1)task.progress.combat(a.x,a.y,w.frame);return;
   }
+  if(task.areaAnchor){stepAreaGuard(w,a,task,out,scanHz,pathTimeout,false);return;}
   const auto source=targetselection::sourceForIntent(task.global,
    task.stance==unitmodes::GuardStance,task.stance==unitmodes::AreaGuardStance);
   const auto priorityId=targetselection::priorityFor(source,uint32_t(priority));
