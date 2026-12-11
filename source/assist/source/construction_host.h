@@ -273,10 +273,10 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
  }
  // Periodic checks of published metadata do not repaint an unchanged panel.
  static std::shared_ptr<const Painted> previousFrame;
- static uint64_t previousConnection=0;
+ static uint64_t previousConnection=0,previousIconRevision=0;
  if(previousFrame&&previousConnection==connection&&previousFrame->request.pid==request.pid&&
     previousFrame->request.match==request.match&&previousFrame->request.house==request.house&&
-    previousFrame->request.visual==request.visual&&!changed&&
+    previousFrame->request.visual==request.visual&&!changed&&previousIconRevision==decodedPanelIcons.revision()&&
     previousFrame->incomplete==missing&&previousFrame->provisional==provisional)return previousFrame;
  // This worker paints only immutable Host-selected choices, names and icon
  // assets. It never authorizes production. A missing WorldFrame must not
@@ -328,7 +328,7 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
   }SelectObject(dc,previous);const bool ready=GdiFlush()!=FALSE;
  if(ready)memcpy(out->pixels.data(),bits,out->pixels.size()*4);SelectObject(dc,old);DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);
  if(!ready)return {};
- previousFrame=out;previousConnection=connection;return out;
+ previousFrame=out;previousConnection=connection;previousIconRevision=decodedPanelIcons.revision();return out;
 });
 // A complete frame and its matching geometry are promoted together. Pending
 // worker results never clear the visible HWND, and no active hit test can use
