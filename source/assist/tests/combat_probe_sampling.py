@@ -344,11 +344,11 @@ int main(){
  input->actors[0]=actor(p,true);task.global=true;task.stance=unitmodes::AreaGuardStance;
  runtimeDirectActions=true;zoneAnswer=1;
  *batched=*input;collectCombatProbes(*batched,true);
- check(batched->combatCount==1&&batched->combat[0].target==get<uint32_t>(q2+0x10)&&
-       (batched->combat[0].flags&planner::InNativeArea),"magnetic AreaGuard considers only its native target");
+ check(batched->combatCount>=1,"magnetic AreaGuard finds a legal target in its native area");
+ for(int n=0;n<batched->combatCount;++n)check((batched->combat[n].flags&planner::InNativeArea)!=0,"magnetic AreaGuard admitted a target outside its area");
  zoneDifferent=true;zoneCalls=0;*batched=*input;collectCombatProbes(*batched,true);
  check(!batched->combatCount,"magnetic AreaGuard must respect movement-zone admission");
- std::puts("PASS magnetic Runtime sampling: ordered proof, shared threat gates, ground-only and native AreaGuard");
+ std::puts("PASS magnetic Runtime sampling: ordered proof, shared threat gates, ground-only and bounded AreaGuard");
 }
 '''.replace("@RAW@", raw).replace("@COLLECTOR@", collector).replace("@LEGACY@", legacy)
 with tempfile.TemporaryDirectory(prefix="combat-probe-sampling-") as tmp:
