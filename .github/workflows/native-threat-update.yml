@@ -5,7 +5,14 @@ on:
     branches:
       - work/d327ccc-native-threat-policy
       - work/a07c052-native-b-penalty-control
+      - work/7af03f1-stance-defaults
     paths:
+      - 'source/shared/source/unit_mode_wire.h'
+      - 'source/assist/source/bridge.cpp'
+      - 'source/assist/source/moving_acquisition_bridge.h'
+      - 'source/assist/source/moving_acquisition_state.h'
+      - 'source/assist/tests/moving_acquisition_state.cpp'
+      - 'source/assist/tests/combat_stance_policy.cpp'
       - '.github/workflows/native-threat-update.yml'
       - 'source/assist/source/retail_threat_model.h'
       - 'source/assist/source/target_selection_policy.h'
