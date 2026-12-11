@@ -110,7 +110,7 @@ static UINT SetDIBitsToDevice(HDC to,int,int,int w,int h,int,int,UINT,UINT,const
 prefix+=r'''
 namespace worldframe {constexpr uint32_t Resources=1;}
 static unsigned resourceSubscriptions=0;
-struct Reader{void subscribeDisplay(uint32_t mask){assert(mask==worldframe::Resources);++resourceSubscriptions;}bool readLive(uint32_t address,void*out,size_t n){assert(address==0xA83D4C&&n==4);std::memcpy(out,&house,n);return true;}}externalReader;
+struct Reader{uint32_t publication=0;uint32_t publishedResourceInventory()const{return 0;}uint32_t publishedResourceRevision()const{return publication;}void subscribeDisplay(uint32_t mask){assert(mask==worldframe::Resources);++resourceSubscriptions;}bool readLive(uint32_t address,void*out,size_t n){assert(address==0xA83D4C&&n==4);std::memcpy(out,&house,n);return true;}}externalReader;
 '''
 worker=r'''
 struct FakeWorker{unsigned submitted=0,invalidated=0;std::shared_ptr<const Painted> result;std::shared_ptr<PaintRequest> pending;
@@ -120,7 +120,7 @@ struct FakeWorker{unsigned submitted=0,invalidated=0;std::shared_ptr<const Paint
 }paintWorker;
 '''
 suffix=r'''
-static void complete(uint32_t color=0xff123456,bool incomplete=false){assert(paintWorker.pending);auto p=std::make_shared<Painted>();p->request=*paintWorker.pending;p->pixels.assign(size_t(p->request.width)*p->request.height,color);p->incomplete=incomplete;paintWorker.result=p;}
+static void complete(uint32_t color=0xff123456,bool incomplete=false,bool upgradePending=false){assert(paintWorker.pending);auto p=std::make_shared<Painted>();p->request=*paintWorker.pending;p->pixels.assign(size_t(p->request.width)*p->request.height,color);p->incomplete=incomplete;p->upgradePending=upgradePending;paintWorker.result=p;}
 static void paint(){proc(window,WM_PAINT,0,0);assert(paintStarts==paintEnds);}
 int main(){
  Object visible{1};screen.bitmap=&visible;
@@ -165,6 +165,15 @@ int main(){
  hoverChoice=3;requestPaint();assert(panelInputReady());complete(0xff111222);pumpPaint();paint();assert(visible.pixels[0]==0xff111222);
  // Missing icons retry at a bounded interval; success becomes fully idle.
  hoverChoice=4;requestPaint();complete(0xff111222,true);pumpPaint();unsigned count=paintWorker.submitted;now+=999;requestPaint();assert(paintWorker.submitted==count);++now;requestPaint();assert(paintWorker.submitted==count+1);complete();pumpPaint();now+=2000;requestPaint();assert(paintWorker.submitted==count+1);
+ // A disk icon is a complete visible image, not a missing-image placeholder.
+ // Retry only its upgrade on the slower resource cadence; hits remain live.
+ hoverChoice=5;requestPaint();complete(0xff223344,false,true);pumpPaint();assert(panelInputReady());
+ count=paintWorker.submitted;now+=4999;requestPaint();assert(paintWorker.submitted==count);
+ ++now;requestPaint();assert(paintWorker.submitted==count+1&&panelInputReady());
+ complete(0xff334455);pumpPaint();assert(panelInputReady());
+ // A positively changed publication can refresh stable visible choices.
+ count=paintWorker.submitted;++externalReader.publication;now+=249;requestPaint();assert(paintWorker.submitted==count);
+ ++now;requestPaint();assert(paintWorker.submitted==count+1);complete();pumpPaint();
  // A lost/failing visible BitBlt retries presentation, not asset raster.
  fail=6;paint();unsigned inv=invalidations;now+=249;pumpPaint();assert(invalidations==inv);++now;pumpPaint();assert(invalidations==inv+1);fail=0;paint();
  // Explicit hide/invalidation clears both visual and pending identities.
