@@ -48,7 +48,7 @@
    // Independent Attack stance has no movement anchor. It waits for the
    // next target rather than returning to a cell from an older manual order.
    if(task.pendingShot&&w.frame-task.sent<12)return;
-   if(task.attacking||task.pursuit||(!task.stopped&&(a.target||moving)))add(out,{a.id,task.token,0,0,5,0,CombatOrder});
+   if(task.attacking||task.pursuit||(!task.stopped&&(a.target||moving)))add(out,{a.id,task.token,0,0,unitmodes::releaseMission(task.stance),0,CombatOrder});
    else task.stopped=true;
    return;
   }
