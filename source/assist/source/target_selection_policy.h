@@ -6,6 +6,21 @@ namespace assist::targetselection {
 enum class Source:uint8_t { ManualObject,ManualGround,Guard,AreaGuard,Attack,NativeAttackMove,AdvancedAttackMove };
 enum class Threat:uint8_t { Unknown,Rejected,Accepted };
 enum class Ranking:uint8_t { ExplicitTarget,Native,Custom };
+// Stable IDs, independent of enum ordering and task-source permissions.
+// 0/1 retain the existing advanced targetPriority configuration values.
+// Native is a separate explicit selection, not a custom numeric score.
+enum class PriorityId:uint32_t { Value=0,Effectiveness=1,Native=2 };
+constexpr PriorityId priorityFor(Source source,uint32_t requested){
+ const auto ranking=source==Source::AdvancedAttackMove;
+ if(!ranking)return PriorityId::Native;
+ switch(requested){
+ case uint32_t(PriorityId::Value):return PriorityId::Value;
+ case uint32_t(PriorityId::Effectiveness):return PriorityId::Effectiveness;
+ case uint32_t(PriorityId::Native):return PriorityId::Native;
+ default:return PriorityId::Native; // unknown persisted ID must not grant custom selection
+ }
+}
+constexpr bool customPriority(PriorityId id){return id==PriorityId::Value||id==PriorityId::Effectiveness;}
 enum class Range:uint8_t { Explicit,Weapon,NativeArea,Search,Route };
 struct Policy {Ranking ranking;Range range;bool threatRequired;bool mayPursue;};
 constexpr Policy policy(Source source){
@@ -32,10 +47,42 @@ constexpr bool admitted(Source source,bool legal,Threat threat,bool inWeaponRang
 }
 // A verified native winner is stronger than a replicated numeric score:
 // ties, ring order and early termination are part of native selection.
-constexpr bool canRank(Source source,bool nativeWinner,Threat threat){
+constexpr bool canRank(Source source,bool nativeWinner,Threat threat,PriorityId requested=PriorityId::Value){
  const auto p=policy(source);
  if(p.ranking==Ranking::ExplicitTarget)return true;
  if(threat!=Threat::Accepted)return false;
- return p.ranking==Ranking::Custom||nativeWinner;
+ return (p.ranking==Ranking::Custom&&customPriority(priorityFor(source,uint32_t(requested))))||nativeWinner;
+}
+// A pure comparison contract for existing custom priorities. This is not a
+// native threat score and must only consume already-admitted candidates.
+struct CandidateRank {
+ bool inRange; double value,effectiveness; bool current; int64_t distance; uint32_t id;
+};
+constexpr double primaryScore(PriorityId id,const CandidateRank& c){
+ return id==PriorityId::Effectiveness?c.effectiveness:c.value;
+}
+constexpr bool preferCustom(PriorityId id,const CandidateRank& candidate,const CandidateRank& incumbent){
+ if(!customPriority(id))return false;
+ if(candidate.inRange!=incumbent.inRange)return candidate.inRange;
+ const auto lhs=primaryScore(id,candidate),rhs=primaryScore(id,incumbent);
+ if(lhs>rhs)return true;
+ if(lhs!=rhs)return false;
+ if(candidate.value!=incumbent.value)return candidate.value>incumbent.value;
+ if(candidate.current!=incumbent.current)return candidate.current;
+ if(candidate.distance!=incumbent.distance)return candidate.distance<incumbent.distance;
+ return candidate.id<incumbent.id;
+}
+// Retail ring semantics for deterministic fixtures/reference adapters.
+// Native engine selection remains authoritative in native ranking mode.
+template<class Visit> constexpr void visitRetailRing(int cx,int cy,int ring,Visit visit){
+ if(ring<0)return;
+ for(int d=-ring;d<=ring;++d){visit(cx+d,cy-ring);visit(cx+d,cy+ring);}
+ for(int e=1-ring;e<ring;++e){visit(cx-ring,cy+e);visit(cx+ring,cy+e);}
+}
+constexpr bool retailEarlyStop(int ring,int scanBound,bool hasWinner,bool disabledByRules=false){
+ return !disabledByRules&&hasWinner&&scanBound>0&&(ring==scanBound/4||ring==scanBound/2);
+}
+constexpr bool retailReplaceWinner(int candidate,int incumbent){
+ return candidate>0&&candidate>incumbent;
 }
 }
