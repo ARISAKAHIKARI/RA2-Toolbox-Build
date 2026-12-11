@@ -62,6 +62,13 @@ int main(){
  scoreFacts.targetAttackingSource=true;
  auto attackingUs=evaluate(scoreGates,scoreCoefficients,scoreFacts);
  assert(attackingUs.threat==retail::Threat::Accepted&&attackingUs.score==100200);
+ // A custom positive coefficient is not a penalty. The option must not
+ // erase its positive contribution or modify the attacking-source branch.
+ scoreCoefficients.targetEffectiveness=200;
+ scoreFacts.targetAttackingSource=false;
+ assert(evaluate(scoreGates,scoreCoefficients,scoreFacts).score==100200);
+ scoreFacts.targetAttackingSource=true;
+ assert(evaluate(scoreGates,scoreCoefficients,scoreFacts).score==99800);
  OwnershipFacts o;o.identityKnown=o.revisionKnown=o.hasTarget=true;
  assert(classifyOwnership(o)==Ownership::Unknown);
  o.nativeAutomaticEvidence=true;assert(classifyOwnership(o)==Ownership::NativeAutomatic);
