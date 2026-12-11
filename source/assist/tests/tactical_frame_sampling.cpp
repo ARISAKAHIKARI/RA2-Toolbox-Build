@@ -1028,12 +1028,18 @@ static void testOrdinaryStanceAdmission(){
  check(unitStanceOverrides.set(identity,lastHouse,match,unitmodes::AttackStance),"set ordinary Attack stance");
  auto&stance=*unitStanceOverrides.findMutable(identity,lastHouse,match);
  stance.force=true;
- set<int>(actor+0xAC,5);set<int>(actor+0xB4,1);set<uint32_t>(actor+0x2B4,enemy);
+ set<int>(actor+0xAC,5);set<int>(actor+0xB4,1);set<uint32_t>(actor+0x2B4,enemy);set<uint8_t>(actor+0x50C,1);
  panelStanceTick(lastHouse,snap.frame);
  check(nativeCount==1&&nativeOrders[0].global&&nativeOrders[0].mode==planner::OrdinaryMove&&stanceMissions.empty(),
        "native Guard acquired before ordinary stance admission");
  check(panelAttackIntentFlags(nativeOrders[0],lastHouse)==(planner::IntentGlobal|planner::intentStanceFlags(unitmodes::AttackStance)),
        "the first native Guard target should enter the active planner");
+ set<uint8_t>(actor+0x50C,0);
+ check((panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended)!=0,
+       "an unclassified existing target must not be treated as automatically acquired");
+ nativeOrders[0].attacking=true;nativeOrders[0].target=21;
+ check((panelAttackIntentFlags(nativeOrders[0],lastHouse)&planner::IntentSuspended)==0,
+       "an accepted matching toolbox target retains automatic ownership");
  nativeCount=0;advancedObjects.clear();manualVersions.change(20,actor,false);
  panelStanceTick(lastHouse,snap.frame);
  clockNow+=600;panelStanceTick(lastHouse,snap.frame+1);
