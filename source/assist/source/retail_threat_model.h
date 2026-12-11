@@ -1,10 +1,10 @@
 #pragma once
-#include "target_selection_policy.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 namespace assist::targetselection::retail {
+enum class Threat:uint8_t { Unknown,Rejected,Accepted };
 // Pure reference model for hostile combat acquisition, not a native call.
 // Capture adapters must supply facts from the same world generation.
 // Unknown evidence never becomes an accepted candidate.
