@@ -31,7 +31,7 @@ if args.baseline:
     legacy = function(old, "static planner::CombatProbe probeCombatPair(") + "\n" + function(old, "static void collectCombatProbes(")
     legacy = legacy.replace("probeCombatPair", "legacyProbeCombatPair").replace("collectCombatProbes", "legacyCollectCombatProbes")
 else:
-    legacy = function(probe, "static void collectCombatProbes(").replace("collectCombatProbes", "legacyCollectCombatProbes").replace(",&batch,n,rawOnly,true,source,&scanRange,&scanPoint)", ",nullptr,-1,rawOnly,true,source,&scanRange,&scanPoint)").replace(",&batch,n,rawOnly)", ",nullptr,-1,rawOnly)").replace(",&batch,n)", ",nullptr,-1)")
+    legacy = function(probe, "static void collectCombatProbes(").replace("collectCombatProbes", "legacyCollectCombatProbes").replace(",&batch,n,rawOnly,true,source,&scanRange,&scanPoint)", ",nullptr,-1,rawOnly,true,source,&scanRange,&scanPoint,sourceZone,movementZone)").replace(",&batch,n,rawOnly)", ",nullptr,-1,rawOnly)").replace(",&batch,n)", ",nullptr,-1)")
 raw = (root / "raw_combat.h").read_text()
 raw = raw.replace("static planner::Weapon rawWeaponFresh(uint32_t weapon){", "static planner::Weapon rawWeaponFresh(uint32_t weapon){++freshWeapons;")
 raw = raw.replace("planner::Actor& a,bool weapons,bool cached=false){", "planner::Actor& a,bool weapons,bool cached=false){if(sourcePointers.count(p))++sourceSamples;else ++targetSamples;")
@@ -84,8 +84,8 @@ static bool burstOwns(uint32_t){return false;}
 static bool dodgeOwns(uint32_t){return false;}
 static bool live(uint32_t p){return worldObjects.contains(p);}
 static uint32_t readMapCell(int x,int y){auto i=mapCells.find(y*512+x);if(i==mapCells.end())return 0;++mapHits;return i->second;}
-static bool nativeDependencyReady(uint32_t){return false;}
-template<class T,class... Args>static T call(uint32_t,Args...){assert(false);return {};}
+static int zoneAnswer=1;static bool nativeDependencyReady(uint32_t address){return address==0x56D230;}
+template<class T,class... Args>static T call(uint32_t address,Args...){if(address==0x56D230)return T(zoneAnswer);assert(false);return {};}
 @RAW@
 extern "C" int GuardedObjectAir(unsigned p,int*out){*out=rawObjectAirborne(p,kind(p));return 1;}
 extern "C" int GuardedCombatWeapon(unsigned p,unsigned q,unsigned*w,int*slot,int*close,int*air){
