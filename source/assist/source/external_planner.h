@@ -291,6 +291,7 @@ public:
     const Actor* current=task.attacking?actor(task.target):nullptr;if(current&&!positionValid(*current))current=nullptr;
     int64_t currentDistance=0;if(current){int64_t dx=int64_t(a->x)-current->x,dy=int64_t(a->y)-current->y;currentDistance=dx*dx+dy*dy;}
     bool currentValid=current&&(current->flags&Enemy)&&(task.global&&task.stance==unitmodes::GuardStance?canTarget(*a,*current,currentDistance,true):magneticAcquisition(*a,*current,currentDistance,rangePadding));
+    if(task.global&&task.stance==unitmodes::GuardStance&&task.attacking&&a->target&&!current){task.progress.combat(a->x,a->y,world.frame);continue;}
     // Don't continuously reset a shot waiting for its native event/animation.
     // A reload timer is ammo replenishment, not the weapon's rearm timer.
     // Once a shot/lift is observed, the next native Attack must be allowed to
