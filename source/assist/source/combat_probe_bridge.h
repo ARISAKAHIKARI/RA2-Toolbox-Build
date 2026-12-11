@@ -229,7 +229,7 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
    result.flags=4;return result;
   }
   if(evaluation.threat==::assist::targetselection::retail::Threat::Rejected)return {};
-  if(evaluation.threat!=::assist::targetselection::Threat::Accepted){result.flags=4;return result;}
+  if(evaluation.threat!=::assist::targetselection::retail::Threat::Accepted){result.flags=4;return result;}
   result.retailScore=evaluation.score;result.flags|=planner::RetailCandidate;
  }
  return result;
