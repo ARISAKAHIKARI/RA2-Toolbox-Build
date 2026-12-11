@@ -15,6 +15,8 @@ on:
       - 'source/assist/source/combat_scan_cadence.h'
       - 'source/assist/tests/combat_scan_cadence.cpp'
       - 'source/assist/source/native_orders_bridge.h'
+      - 'source/assist/tests/tactical_frame_sampling.cpp'
+      - 'source/assist/tests/tactical_frame_sampling.py'
       - 'source/assist/tests/retail_threat_scan.cpp'
       - '.github/workflows/native-threat-policy.yml'
   workflow_dispatch:
@@ -35,3 +37,4 @@ jobs:
           /tmp/retail_threat_scan
           g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/combat_scan_cadence.cpp -o /tmp/combat_scan_cadence
           /tmp/combat_scan_cadence
+          python source/assist/tests/tactical_frame_sampling.py --out /tmp/tactical-threat
