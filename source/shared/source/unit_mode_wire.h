@@ -39,6 +39,23 @@ inline bool validStance(int stance){return stance>=AttackStance&&stance<=Harmles
 inline bool stanceAllowed(int stance,bool attack){return validStance(stance)&&(stance!=AttackStance||attack);}
 inline int stanceMission(int stance){return stance==AreaGuardStance?11:stance==HarmlessStance?23:5;}
 inline int nativeStance(int mission,int queued){const int m=queued>=0?queued:mission;return m==5?int(GuardStance):m==11?int(AreaGuardStance):m==23?int(HarmlessStance):int(Mixed);}
+ // One acquisition contract for every automatic target selector. Attack is
+ // the only unrestricted search mode; Guard is strictly weapon-range bound;
+ // Area Guard trusts the native mission's own area-limited target selection.
+ inline bool automaticAcquisitionStance(int stance){
+  return stance==AttackStance||stance==GuardStance||stance==AreaGuardStance;
+ }
+ inline bool automaticTargetAllowed(int stance,bool inWeaponRange,bool nativeAreaTarget){
+  if(stance==AttackStance)return true;
+  if(stance==GuardStance)return inWeaponRange;
+  if(stance==AreaGuardStance)return nativeAreaTarget;
+  return false;
+ }
+ inline bool automaticPursuitAllowed(int stance,bool nativeAreaTarget){
+  return stance==AttackStance||(stance==AreaGuardStance&&nativeAreaTarget);
+ }
+ inline int releaseMission(int stance){return stance==AreaGuardStance?11:5;}
+
 inline int mergeMode(int current,int next,int count){return !count?next:current==next?current:Mixed;}
 struct PanelState {
  uint32_t match=0,tick=0,receipt=0;
