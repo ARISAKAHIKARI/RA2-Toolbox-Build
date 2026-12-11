@@ -34,7 +34,7 @@ else:
     legacy = function(probe, "static void collectCombatProbes(").replace("collectCombatProbes", "legacyCollectCombatProbes").replace(",&batch,n,rawOnly)", ")").replace(",&batch,n)", ")")
 raw = (root / "raw_combat.h").read_text()
 raw = raw.replace("static planner::Weapon rawWeaponFresh(uint32_t weapon){", "static planner::Weapon rawWeaponFresh(uint32_t weapon){++freshWeapons;")
-raw = raw.replace("planner::Actor& a,bool weapons,bool cached=false){", "planner::Actor& a,bool weapons,bool cached=false){if(weapons)++sourceSamples;else ++targetSamples;")
+raw = raw.replace("planner::Actor& a,bool weapons,bool cached=false){", "planner::Actor& a,bool weapons,bool cached=false){if(a.flags&planner::Own)++sourceSamples;else ++targetSamples;")
 code = r'''
 #include "protocol.h"
 #include "combat_query_policy.h"
@@ -73,7 +73,7 @@ static uint32_t worldByID(uint32_t id){
  if(id==toggleNativeTarget)sh->nativeCombatQueries=1;
  return it->second;
 }
-static struct{int mode;bool panelSuspended;}nativeOrders[128];
+static struct{int mode=planner::OrdinaryMove;bool panelSuspended=false;bool global=true;int stance=unitmodes::AttackStance;}nativeOrders[128];
 static int orderIndex(uint32_t p){for(unsigned n=0;n<sources.size();++n)if(sources[n]==p)return int(n);return -1;}
 static bool burstOwns(uint32_t){return false;}
 static bool dodgeOwns(uint32_t){return false;}
@@ -103,7 +103,7 @@ static uint32_t weapon(int range=4096,bool air=false,bool ground=true){
 static uint32_t object(uint32_t type,int k,uint32_t id,int x,int y){
  auto p=alloc();const uint32_t vt[]={0x7E22A4,0x7EB058,0x7F5C70,0x7E3EBC};put<uint32_t>(p,vt[k]);
  put<uint32_t>(p+0x10,id);put<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4),type);
- put<int>(p+0x9C,x);put<int>(p+0xA0,y);put<int>(p+0xA4,0);put<int>(p+0x2FC,10);
+ put<int>(p+0x9C,x);put<int>(p+0xA0,y);put<int>(p+0xA4,0);put<int>(p+0x2FC,10);put<int>(p+0x6C,100);put<int>(p+0x70,100);put<bool>(p+0x74,true);put<bool>(p+0x90,true);put<bool>(p+0x3D5,true);put<int>(p+0xAC,0);put<int>(p+0x110,0);put<bool>(p+0x513,false);
  objects[id]=p;return p;
 }
 static planner::Actor actor(uint32_t p,bool source){
@@ -111,7 +111,7 @@ static planner::Actor actor(uint32_t p,bool source){
  a.sourcePointer=p;a.flags=source?planner::Own:planner::Enemy;rawCombatInfo(p,a.type,kind(p),a,source,true);return a;
 }
 static void build(planner::World&w,int ns,int nt,int variant){
- memory.assign(memory.size(),0);nextAddress=0x20000;objects.clear();sources.clear();targets.clear();sh->nativeCombatQueries=0;
+ memory.assign(memory.size(),0);nextAddress=0x20000;objects.clear();sources.clear();targets.clear();sh->nativeCombatQueries=0;put<int>(0xA8B238,1);
  toggleNativeTarget=mutationType=mutationTarget=mutationWeapon=0;nativeStatus=1;std::memset(weaponCache,0,sizeof weaponCache);w={};w.match=++match;w.frame=100;put<int>(0xA8ED84,100);
  auto primary=weapon(),secondary=weapon(5000,true,true),elite=weapon(3000,true,true);
  auto primaryWH=get<uint32_t>(primary+0xAC),secondaryWH=get<uint32_t>(secondary+0xAC);
@@ -122,7 +122,7 @@ static void build(planner::World&w,int ns,int nt,int variant){
  if(variant==5)put<bool>(primaryWH+0x15A,true);
  if(variant==6)put<bool>(primaryWH+0x178,true);
  for(int n=0;n<ns;++n){
-  auto type=alloc();put<bool>(type+0x231,true);put<bool>(type+0xD3A,true);put<bool>(type+0xD38,true);
+  auto type=alloc();put<bool>(type+0x231,true);put<bool>(type+0x232,false);put<bool>(type+0xD31,false);put<int>(type+0x68,100);put<int>(type+0x394,0);put<int>(type+0x5B8,0);put<int>(type+0x604,0);put<int>(type+0x670,10);put<double>(type+0x2C0,0.0);put<double>(type+0x2C8,1.0);put<double>(type+0x2D0,1.0);put<double>(type+0x2D8,1.0);put<double>(type+0x2E0,1.0);put<double>(type+0x2E8,-10.0);put<bool>(type+0xEC3,false);put<bool>(type+0xEC6,false);put<bool>(type+0xC94,false);put<bool>(type+0x1701,false);put<bool>(type+0xD3A,true);put<bool>(type+0xD38,true);
   put<int>(type+0x68C,256);put<uint32_t>(type+0x898,primary);put<uint32_t>(type+0x898+28,secondary);
   put<uint32_t>(type+0xA94,elite);put<uint32_t>(type+0xA94+28,secondary);
   const int k=(variant==7)?n%4:2;auto p=object(type,k,100+n,2048+n*32,2048);
@@ -134,7 +134,7 @@ static void build(planner::World&w,int ns,int nt,int variant){
   sources.push_back(p);w.actors[w.count++]=actor(p,true);
  }
  for(int n=0;n<nt;++n){
-  auto type=alloc();put<bool>(type+0x231,true);put<bool>(type+0xD3A,n%3!=0);put<bool>(type+0xD38,n%3!=1);put<int>(type+0x9C,n%11);
+  auto type=alloc();put<bool>(type+0x231,true);put<bool>(type+0x232,false);put<bool>(type+0xD31,false);put<int>(type+0x68,100);put<int>(type+0x394,0);put<int>(type+0x5B8,0);put<int>(type+0x604,0);put<int>(type+0x670,10);put<double>(type+0x2C0,0.0);put<double>(type+0x2C8,1.0);put<double>(type+0x2D0,1.0);put<double>(type+0x2D8,1.0);put<double>(type+0x2E0,1.0);put<double>(type+0x2E8,-10.0);put<bool>(type+0xC94,false);put<bool>(type+0x1701,false);put<bool>(type+0xD3A,n%3!=0);put<bool>(type+0xD38,n%3!=1);put<int>(type+0x9C,n%11);
   put<bool>(type+0xD35,n%4==0);put<bool>(type+0xD36,n%4==1);put<bool>(type+0xD97,n%5==0);
   auto p=object(type,n%4,1000+n,2060+(n%8)*700,2048+(n%3)*100);put<int>(p+0xA4,(n%3)*128);
   if(n%4==2)put<bool>(p+0x134,true);
