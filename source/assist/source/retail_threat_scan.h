@@ -1,7 +1,15 @@
 #pragma once
-#include "target_selection_policy.h"
 #include "retail_threat_model.h"
 namespace assist::targetselection::retail {
+template<class Visit> constexpr void visitRetailRing(int cx,int cy,int ring,Visit visit){
+ if(ring<0)return;
+ for(int d=-ring;d<=ring;++d){visit(cx+d,cy-ring);visit(cx+d,cy+ring);}
+ for(int e=1-ring;e<ring;++e){visit(cx-ring,cy+e);visit(cx+ring,cy+e);}
+}
+constexpr bool retailEarlyStop(int ring,int scanBound,bool hasWinner,bool disabledByRules=false){
+ return !disabledByRules&&hasWinner&&scanBound>0&&(ring==scanBound/4||ring==scanBound/2);
+}
+constexpr bool retailReplaceWinner(int candidate,int incumbent){return candidate>0&&candidate>incumbent;}
 // Capture adapter supplies native-order air/flat rosters and the single
 // offered occupant of each cell, not an unordered actor list.
 struct Offer {bool known=false;uint32_t id=0;};
