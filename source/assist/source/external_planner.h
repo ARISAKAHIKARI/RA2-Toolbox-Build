@@ -330,6 +330,9 @@ public:
       bestInRange=inRange;bestStalled=stalled;best=&enemy;score=rank;bestValue=value;nearestDistance=distance;
      }
     });
+    if(task.global&&task.stance==unitmodes::GuardStance&&best&&bestInRange&&a->target==best->id&&(a->mission==1||a->queued==1)){
+     task.attacking=true;task.target=best->id;task.pendingShot=false;task.stopped=false;task.progress.combat(a->x,a->y,world.frame);continue;
+    }
     if(best){task.progress.combat(a->x,a->y,world.frame);
      // Let normal Attack pursue first; a turret target is not movement.
      bool continueMove=task.pursuit==best->id&&!task.attacking;
@@ -359,7 +362,7 @@ public:
     // Attack/Move and restore native Guard. Area Guard is handled above by the
     // native area-limited target and Attack stance owns unrestricted pursuit.
     if(task.global&&task.stance==unitmodes::GuardStance&&!best){
-     if(!task.stopped&&(task.attacking||task.pursuit||task.moveCell||a->mission==2||a->queued==2)){
+     if(!task.stopped&&(task.attacking||task.pursuit||task.moveCell||a->mission==2||a->queued==2||a->liftTarget)){
       if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
      }
      continue;
