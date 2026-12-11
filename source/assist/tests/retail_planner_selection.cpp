@@ -53,5 +53,20 @@ int main(){
  ++w.frame;w.tick+=10;assert(p.step(w,AdvancedInput,200,300,90,10,0,4).empty());
  orders=step();assert(orders.size()==1&&orders[0].target==21);p.accepted(orders[0],w.frame);
  ++a.manualVersion;assert(step().empty()&&!p.hasJobs());
+ // Stationary native-ranked stances share the same winner replacement.
+ for(int stance:{unitmodes::GuardStance,unitmodes::AreaGuardStance}){
+  p.reset();a.manualVersion=0;a.target=20;a.mission=unitmodes::releaseMission(stance);a.queued=-1;
+  a.combatFirst=0;a.combatCount=w.combatCount=1;
+  w.intents[0].global=IntentGlobal|intentStanceFlags(stance);
+  const uint32_t flags=RetailCandidate|InAcquisitionRange|InNativeArea|InWeaponRange;
+  w.combat[0]={20,flags,0,1.f,100};
+  assert(step().empty()); // no duplicate event for native winner
+  w.combat[0]={21,flags,0,1.f,200};
+  orders=step();assert(orders.size()==1&&orders[0].mission==1&&orders[0].target==21);p.accepted(orders[0],w.frame);
+  a.target=21;a.mission=1;assert(step().empty());
+  a.combatFirst=-1;assert(step().empty()); // incomplete scan
+  a.combatFirst=0;w.combat[0].flags=flags&~uint32_t(InWeaponRange);
+  orders=step();assert(orders.size()==1&&orders[0].mission==unitmodes::releaseMission(stance));
+ }
  std::puts("PASS planner: single-winner native commitment, manual revision, incomplete capture, native ranking and custom in-range priority");
 }
