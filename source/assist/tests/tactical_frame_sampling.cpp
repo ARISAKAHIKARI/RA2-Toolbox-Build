@@ -1310,6 +1310,12 @@ static void testRuntimeEmptyCombatCadence(){
  // A live task transition cancels throttling rather than pausing a shot.
  a.target=30;a.mission=1;collectCombatProbes(*w,true);
  check(a.combatFirst==0&&!o.emptyScan.initialized,"active attack was throttled");
+ sh->advancedScanHz=10;w->tick=1000;++w->frame;a.combatFirst=-1;collectCombatProbes(*w,true);
+ check(a.combatFirst==0&&o.activeScan.complete,"active scan failed after frequency change");
+ a.combatFirst=-1;w->tick+=20;++w->frame;collectCombatProbes(*w,true);
+ check(a.combatFirst==-1,"active attack rescanned before the configured deadline");
+ a.combatFirst=-1;w->tick+=80;++w->frame;collectCombatProbes(*w,true);
+ check(a.combatFirst==0,"active target was not reconsidered at its deadline");
  a.target=0;a.mission=5;a.combatFirst=-1;++w->frame;collectCombatProbes(*w,true);
  check(a.combatFirst==0&&o.emptyScan.completed,"lost target did not re-enter acquisition immediately");
  a.combatFirst=-1;w->frame+=int(o.emptyScan.delay);collectCombatProbes(*w,true);
