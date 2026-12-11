@@ -267,7 +267,7 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
  // Build installation-only metadata before attempting any live override.
  paintDiskFiles.update(paintReader,request.pid,0,true);
  paintDiskCatalog.updatePinned([&](const char*n){return paintDiskFiles.pin(n);},paintDiskFiles.revision());
- paintAssets.identity(request.pid,request.match,false);
+ if(source)paintAssets.identity(request.pid,request.match,false);
  decodedPanelIcons.identity(paintReader.generation(),request.match);
  const uint64_t liveRevision=source?
   (paintAssets.files.revision()^(uint64_t(paintReader.publishedResourceRevision())<<32)^
