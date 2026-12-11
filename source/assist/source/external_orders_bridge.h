@@ -100,11 +100,13 @@ static void observeNativeOreIntent(uint32_t p,uint32_t target,uint32_t cell,uint
  if(mining)manualVersions.resumeOre(id);
  else{manualVersions.expectOreMission(id,target?1:2);manualVersions.observeOre(id,get<int>(p+0xAC),get<int>(p+0xB4));}
 }
-static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNativeRead=true){
+static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNativeRead=true,
+ bool (*movingEligible)(uint32_t,uint32_t,int,uint32_t)=nullptr,
+ bool (*movingDue)(const planner::Actor&)=nullptr,bool*movingScanned=nullptr){
  auto&w=planningCapture;
  struct DropCandidate {uint32_t pointer,victim;int actor;};
  static DropCandidate dropCandidates[planner::MaxActors],liftCandidates[planner::MaxActors];int dropCount=0,liftCount=0;
- bool queryCombat=false;static bool oreParticipant[planner::MaxActors];
+ bool queryCombat=false,movingCapture=false;static bool oreParticipant[planner::MaxActors];
  uint32_t nextMode=0;
  static uint32_t lastMode;static bool lastNativeEnrichment=false,lastHostPublication=true;
  bool nativeEnrichment=false;
@@ -117,7 +119,8 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  // Keep immutable observation provenance only for the legacy graph lane.
  const auto collect=[&](const worldframe::Key&source,bool native)->bool{
  if(planningWorld.match==match&&source.frame<planningWorld.frame)return false;
- bool advanced=(modeFlags()&(AdvancedInput|MagnetronInput))&&nativeCount>0;
+ movingCapture=native&&allowNativeRead&&movingEligible&&movingDue&&movingScanned;
+ bool advanced=((modeFlags()&(AdvancedInput|MagnetronInput))&&nativeCount>0)||movingCapture;
  bool ore=((sh->flags|sh->plannerTracking|sh->runtimeTracking)&AutoOreReturn)!=0;
  bool minerDefense=sh->minerDefenseEnabled||minerDefensePending();
  const bool defenseRequested=(sh->flags&AntiTheft)!=0;
@@ -167,7 +170,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  static long configSeen=-1;bool configChanged=configSeen!=oreConfigRevision;if(configChanged){planningFrame=-1;configSeen=oreConfigRevision;}
  static long defenseConfigSeen=-1;if(minerDefense&&defenseConfigSeen!=featureConfigRevision){planningFrame=-1;defenseConfigSeen=featureConfigRevision;}
  if(!advanced&&!ore&&!minerDefense&&!defense&&!drop&&!sh->plannerTracking&&!sh->runtimeTracking&&!planningWorld.count&&!planningWorld.intentCount)return false;
- uint32_t mode=(advanced?(modeFlags()&(AdvancedInput|MagnetronInput)):0)|(ore?AutoOreReturn:0)|(defense?AntiTheft:0)|(drop?1u<<31:0)|(minerDefense?1u<<29:0);
+ uint32_t mode=(advanced?(modeFlags()&(AdvancedInput|MagnetronInput)):0)|(ore?AutoOreReturn:0)|(defense?AntiTheft:0)|(drop?1u<<31:0)|(minerDefense?1u<<29:0)|(movingCapture?1u<<28:0);
  nativeEnrichment=allowNativeRead&&(drop||advanced);
  if(planningFrame==source.frame&&planningSerial==inputSerial&&lastMode==mode&&lastNativeEnrichment==nativeEnrichment&&lastHostPublication==hostPublication)return false;
  // Validate a roster only when the collector will actually consume it.
@@ -253,7 +256,8 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   const int ordinal=native?nativeActors[pass][i].ordinal:-1;
   const auto* actor=nativeRosterBasic(directory,ordinal,BasicType);
   const uint32_t type=actor?actor->type:typeOf(p,k);if(!type)continue;
-  bool tracked=advanced&&ownActor&&orderIndex(p)>=0;
+  const bool movingSource=movingCapture&&ownActor&&movingEligible(p,type,k,house);
+  bool tracked=advanced&&ownActor&&(orderIndex(p)>=0||movingSource);
   bool dropSource=drop&&ownActor&&effectiveMagnetronDrop(p)&&rawMagnetron(p,featuretypes::MagnetronDrop);
   bool harvester=ore&&ownActor&&k==2&&oreMiner(type);
   bool defenseMiner=minerDefense&&ownActor&&k==2&&minerDefenseMiner(type);
@@ -339,7 +343,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  for(int n=0;n<dropCount;++n){const auto&candidate=dropCandidates[n];auto&a=w.actors[candidate.actor];
   if(worldByID(a.id)==candidate.pointer&&rawMagnetronDrop(candidate.pointer,candidate.victim,house))a.flags|=planner::DropHazard;
  }
- if(queryCombat)collectCombatProbes(w);
+ if(queryCombat)collectCombatProbes(w,false,movingCapture?movingDue:nullptr,movingCapture?movingScanned:nullptr);
  // Permission observation is advanced only by observePausedOre/input hooks
  // with live missions. A new input can share this frame with older raw bytes.
  for(int n=0;n<w.count;++n)if(oreParticipant[n]&&manualVersions.orePaused(w.actors[n].id))w.actors[n].flags|=planner::OrePaused;
