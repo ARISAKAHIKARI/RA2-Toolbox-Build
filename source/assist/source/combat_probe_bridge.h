@@ -406,7 +406,11 @@ static RetailAcquisitionContext retailAcquisitionContext(uint32_t p,const planne
  RetailAcquisitionContext c{};
  c.range=retailScanRange(p,a,source,padding);
  if(!c.range.known)return c;
- if(source==RetailProbeAreaGuard){if(!retailAreaGuardPoint(p,c.point))return c;}
+ if(source==RetailProbeAreaGuard){
+  const int index=orderIndex(p);
+  if(index>=0&&nativeOrders[index].area.cell){const auto&anchor=nativeOrders[index].area;c.point={anchor.x,anchor.y,anchor.z,true};}
+  else if(!retailAreaGuardPoint(p,c.point))return c;
+ }
  else{
   if(!read(p+0x9C,&c.point.x,4)||!read(p+0xA0,&c.point.y,4)||!read(p+0xA4,&c.point.z,4))return c;
   c.point.known=true;
