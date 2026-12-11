@@ -17,7 +17,7 @@ int main(){
  mem[0x50C]=4;assert(!readNativeScanFacts(read,base).passiveMarkKnown);
  auto missing=readNativeScanFacts([](uint32_t,void*,size_t){return false;},base);
  assert(!missing.timerKnown&&!missing.passiveMarkKnown&&!nativeTimerDue(missing,1000));
- CadenceConfig config;ScanIdentity id{1,42,base,5,Source::Guard,0};
+ CadenceConfig config;ScanIdentity id{1,42,base,5,uint8_t(2),0};
  ScanCadence c;assert(c.due(id,100,Ownership::Idle));
  c.record(id,100,false,config);assert(!c.due(id,100,Ownership::Idle)&&c.due(id,101,Ownership::Idle));
  c.record(id,101,true,config);assert(c.delay>=27&&c.delay<=29);
@@ -33,10 +33,10 @@ int main(){
  assert(!c.due(id,200,Ownership::Unknown,true));
  assert(!c.due(id,200,Ownership::OtherTask,true));
  auto newer=id;++newer.revision;assert(c.due(newer,102,Ownership::Idle));
- newer.source=Source::AreaGuard;c.record(newer,102,true,config);assert(c.delay>=36&&c.delay<=38);
+ newer.source=uint8_t(3);c.record(newer,102,true,config);assert(c.delay>=36&&c.delay<=38);
  config.retail.area=12;c.record(newer,103,true,config);assert(c.delay>=12&&c.delay<=14);
- newer.source=Source::AdvancedAttackMove;config.advancedFrames=9;c.record(newer,104,true,config);assert(c.delay>=9&&c.delay<=11);
- newer.source=Source::ManualObject;assert(!c.due(newer,200,Ownership::Idle));
+ newer.source=uint8_t(6);config.advancedFrames=9;c.record(newer,104,true,config);assert(c.delay>=9&&c.delay<=11);
+ newer.source=uint8_t(0);assert(!c.due(newer,200,Ownership::Idle));
  bool seen[3]{};for(unsigned i=1;i<100;++i)seen[scanJitter(i,1,1)]=true;
  assert(seen[0]&&seen[1]&&seen[2]);
 }
