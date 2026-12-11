@@ -49,7 +49,7 @@ int main(){
  auto outside=expensive;outside.inRange=false;
  assert(preferCustom(PriorityId::Value,cheap,outside));
  auto same=cheap;same.current=true;
- assert(preferCustom(PriorityId::Value,same,cheap));
+ assert(!preferCustom(PriorityId::Value,same,cheap)); // equal custom score keeps first native scan candidate
  std::vector<std::pair<int,int>> cells;
  visitRetailRing(0,0,2,[&](int x,int y){cells.emplace_back(x,y);});
  const std::vector<std::pair<int,int>> expected={{-2,-2},{-2,2},{-1,-2},{-1,2},{0,-2},{0,2},{1,-2},{1,2},{2,-2},{2,2},{-2,-1},{2,-1},{-2,0},{2,0},{-2,1},{2,1}};
