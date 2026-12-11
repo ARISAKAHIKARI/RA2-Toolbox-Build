@@ -307,6 +307,7 @@ public:
      }
      const bool nativeAttack=a->mission==1||a->queued==1;
      const Actor*nativeTarget=actor(a->target);
+     if(a->target&&!nativeTarget){task.progress.combat(a->x,a->y,world.frame);continue;} // An unpublished target page is not proof the native target disappeared.
      if(!nativeTarget||!positionValid(*nativeTarget)||!(nativeTarget->flags&Enemy)||!compatibleTarget(*a,*nativeTarget,true)){
       if((task.attacking||nativeAttack)&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
       else{task.target=0;task.attacking=false;}
