@@ -38,7 +38,18 @@ enum Stance : int32_t { AttackStance=0,GuardStance=1,AreaGuardStance=2,HarmlessS
 inline bool validStance(int stance){return stance>=AttackStance&&stance<=HarmlessStance;}
 inline bool stanceAllowed(int stance,bool attack){return validStance(stance)&&(stance!=AttackStance||attack);}
 inline int stanceMission(int stance){return stance==AreaGuardStance?11:stance==HarmlessStance?23:5;}
-inline int nativeStance(int mission,int queued){const int m=queued>=0?queued:mission;return m==5?int(GuardStance):m==11?int(AreaGuardStance):m==23?int(HarmlessStance):int(Mixed);}
+inline int nativeStance(int mission,int queued){
+ // Preserve a native Guard/Area Guard while its own target transitions into
+ // Attack. Manual commands are separately protected by the pause/token gate.
+ if(queued==5)return int(GuardStance);
+ if(queued==11)return int(AreaGuardStance);
+ if(queued==23)return int(HarmlessStance);
+ if(queued==0||queued==2||queued==6||queued==13||queued==29)return int(Mixed);
+ if(mission==5)return int(GuardStance);
+ if(mission==11)return int(AreaGuardStance);
+ if(mission==23)return int(HarmlessStance);
+ return int(Mixed);
+}
  // One acquisition contract for every automatic target selector. Attack is
  // the only unrestricted search mode; Guard is strictly weapon-range bound;
  // Area Guard trusts the native mission's own area-limited target selection.
