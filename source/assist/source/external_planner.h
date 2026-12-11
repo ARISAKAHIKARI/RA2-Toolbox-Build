@@ -328,6 +328,10 @@ public:
      }
      if(nativeAttack){task.attacking=true;task.stopped=false;task.progress.combat(a->x,a->y,world.frame);continue;}
      if(a->mission==2||a->queued==2){task.attacking=false;task.stopped=false;task.progress.combat(a->x,a->y,world.frame);continue;}
+     // Avoid replacing a just-restored Area Guard mission before the native
+     // mission has had a short chance to reacquire/approach its target.
+     if(task.stopped&&world.frame-task.sent<12){task.progress.combat(a->x,a->y,world.frame);continue;}
+     task.stopped=false;
      // Only the native Area Guard target, and only inside weapon range, may
      // be converted into an Attack event. Movement remains native.
      if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,nativeTarget->id,0,1,0,purpose}))++sent;
