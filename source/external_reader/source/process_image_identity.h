@@ -27,7 +27,7 @@ inline bool processMatches(DWORD pid){
  const DWORD now=GetTickCount();
  static std::mutex mutex;static std::unordered_map<DWORD,Cached> cache;
  {std::lock_guard<std::mutex> guard(mutex);auto i=cache.find(pid);
-  if(i!=cache.end()&&i->second.creation==creation&&i->second.path==path&&DWORD(now-i->second.tick)<3000)return i->second.matched;}
+  if(i!=cache.end()&&i->second.creation==creation&&i->second.path==path&&DWORD(now-i->second.tick)<(i->second.matched?60000u:15000u))return i->second.matched;}
  // Slow EXE reads must not hold up another module's cached discovery result.
  bool matched=fileMatches(path);
  {std::lock_guard<std::mutex> guard(mutex);auto i=cache.find(pid);
