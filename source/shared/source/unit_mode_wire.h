@@ -62,7 +62,12 @@ constexpr bool nativeDefaultFallbackMission(int mission){
 inline int displayNativeStance(int mission,int queued,const NativeStanceDefaults& type){
  const int observed=nativeStance(mission,queued);
  if(observed!=Mixed)return observed;
- if(!type.known||!nativeDefaultFallbackMission(mission)||!nativeDefaultFallbackMission(queued))return Mixed;
+ // A queued ordinary movement/attack is a transition, not a new stance.
+ // Keep a positively observed current stance for the display only.
+ if(!nativeDefaultFallbackMission(queued))return Mixed;
+ const int current=nativeStance(mission,-1);
+ if(current!=Mixed)return current;
+ if(!type.known||!nativeDefaultFallbackMission(mission))return Mixed;
  return type.defaultToGuardArea?AreaGuardStance:GuardStance;
 }
  // One acquisition contract for every automatic target selector. Attack is
