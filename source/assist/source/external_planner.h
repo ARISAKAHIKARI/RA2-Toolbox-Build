@@ -305,9 +305,10 @@ public:
       if(!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
       continue;
      }
+     const bool nativeAttack=a->mission==1||a->queued==1;
      const Actor*nativeTarget=actor(a->target);
      if(!nativeTarget||!positionValid(*nativeTarget)||!(nativeTarget->flags&Enemy)||!compatibleTarget(*a,*nativeTarget,true)){
-      if(task.attacking&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
+      if((task.attacking||nativeAttack)&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
       else{task.target=0;task.attacking=false;}
       task.progress.combat(a->x,a->y,world.frame);continue;
      }
@@ -317,11 +318,11 @@ public:
      if(!inRange){
       // Native Area Guard owns the approach. If our prior in-range Attack
       // became a pursuit, restore Area Guard rather than chase past its area.
-      if(task.attacking&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
+      if((task.attacking||nativeAttack)&&!task.stopped&&sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,11,0,purpose}))++sent;
       else task.attacking=false;
       task.progress.combat(a->x,a->y,world.frame);continue;
      }
-     if(a->mission==1||a->queued==1){task.attacking=true;task.stopped=false;task.progress.combat(a->x,a->y,world.frame);continue;}
+     if(nativeAttack){task.attacking=true;task.stopped=false;task.progress.combat(a->x,a->y,world.frame);continue;}
      if(a->mission==2||a->queued==2){task.attacking=false;task.stopped=false;task.progress.combat(a->x,a->y,world.frame);continue;}
      // Only the native Area Guard target, and only inside weapon range, may
      // be converted into an Attack event. Movement remains native.
