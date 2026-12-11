@@ -47,6 +47,18 @@
   const bool pendingBest=(bestReady||bestReposition)&&best->id==task.target;
   const bool pendingNative=task.global&&currentReady&&a.target==task.target&&a.queued==1&&!moving;
   if(task.pendingShot&&(pendingBest||pendingNative)&&w.frame-task.sent<12){task.progress.combat(a.x,a.y,w.frame);return;}
+  // The scan publication can contain only the new winner. A still-live
+  // automatic target need not appear in that publication. Respect the
+  // configured periodic re-selection cadence independently of currentReady,
+  // but do not delay urgent receipt recovery or replacement of a lost target.
+  const Actor* incumbent=actor(a.target);
+  const bool stableAutomatic=a.target&&a.target==task.target&&a.mission==1&&a.queued==-1&&
+   incumbent&&positionValid(*incumbent)&&(incumbent->flags&Enemy)&&
+   !(incumbent->flags&(Protected|Limbo|OffMap|Transported|Cloaked));
+  if(best&&best->id!=a.target&&stableAutomatic&&!task.urgent&&!task.continuation.renew()&&
+     task.scanned&&scanHz>0&&uint32_t(w.tick-task.scannedAt)<uint32_t(1000/std::clamp(scanHz,10,60))){
+   task.progress.combat(a.x,a.y,w.frame);return;
+  }
   if(currentReady&&a.target==task.target&&!moving){
    if(a.rearmDuration>0&&a.rearmStart!=task.lastFireStamp){task.attackProgress=w.frame;task.lastFireStamp=a.rearmStart;}
    if(a.flags&(BurstFiring|SustainedFire)){task.progress.combat(a.x,a.y,w.frame);return;}
