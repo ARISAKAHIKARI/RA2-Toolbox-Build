@@ -267,7 +267,7 @@ public:
          a->rearmStart>=0&&a->rearmStart<=world.frame&&cooldown(*a,world.frame)>0)
        task.attackProgress=world.frame;
       const bool targetUnobserved=!t&&sameTarget;
-      const bool guardOutOfRange=task.global&&task.stance==unitmodes::GuardStance&&(!reachable||!inRange);
+      const bool guardOutOfRange=task.global&&task.stance==unitmodes::GuardStance&&t&&(!reachable||!inRange);
       const bool stalledRange=reachable&&!inRange&&world.frame-task.attackProgress>=24;
       if(guardOutOfRange||stalledRange){task.pendingShot=false;task.retryShot=false;task.urgent=true;}
       else if((!reachable&&!targetUnobserved)||
