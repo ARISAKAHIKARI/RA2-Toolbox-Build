@@ -21,11 +21,11 @@ Selection selectAutomatic(Source source,uint32_t requested,const retail::ScanSpe
  Selection out;out.priority=priorityFor(source,requested);
  if(!policy(source).threatRequired)return out;
  auto checked=[&](uint32_t id,const CandidateEvidence& c)->retail::Evaluation{
-  if(c.complete&&!c.legal)return {Threat::Rejected,0};
-  if(c.threat.threat==Threat::Rejected)return c.threat;
-  if(!c.complete||c.threat.threat==Threat::Unknown||c.rank.id!=id)return {};
-  if(!admitted(source,c.legal,c.threat.threat,c.inWeaponRange,c.inNativeArea,c.inRoute))
-   return {Threat::Rejected,0};
+  if(c.complete&&!c.legal)return {retail::Threat::Rejected,0};
+  if(c.threat.threat==retail::Threat::Rejected)return c.threat;
+  if(!c.complete||c.threat.threat==retail::Threat::Unknown||c.rank.id!=id)return {};
+  if(!admitted(source,c.legal,Threat::Accepted,c.inWeaponRange,c.inNativeArea,c.inRoute))
+   return {retail::Threat::Rejected,0};
   return c.threat;
  };
  if(!customPriority(out.priority)){
@@ -43,8 +43,8 @@ Selection selectAutomatic(Source source,uint32_t requested,const retail::ScanSpe
   if(!offer.id)continue;
   ++out.evaluated;
   auto c=evidence(offer.id);auto e=checked(offer.id,c);
-  if(e.threat==Threat::Rejected)continue;
-  if(e.threat==Threat::Unknown||!std::isfinite(c.rank.value)||!std::isfinite(c.rank.effectiveness)){
+  if(e.threat==retail::Threat::Rejected)continue;
+  if(e.threat==retail::Threat::Unknown||!std::isfinite(c.rank.value)||!std::isfinite(c.rank.effectiveness)){
    out.complete=false;continue;
   }
   // In-range is derived from the common gate, not from strategy input.
