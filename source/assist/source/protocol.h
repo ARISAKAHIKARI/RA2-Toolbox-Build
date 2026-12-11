@@ -34,7 +34,7 @@
 #include "native_placement_policy.h"
 #include "../../shared/source/hardware_performance.h"
 namespace assist {
-constexpr uint32_t Magic=0x41533130, Version=132; // Explicit enhanced-move provenance and magnetic threat proof
+constexpr uint32_t Magic=0x41533130, Version=133; // Independent ordinary-move acquisition options
 // Both binaries derive the namespace from the protocol version. Do not maintain
 // a separate literal in the host: a valid ABI with a different name never connects.
 struct MappingPrefixValue {
@@ -180,7 +180,7 @@ struct Shared {
  // Requested mask is host-owned; Runtime latches it only at a new match.
  // This prevents pending state/receipts from being executed by two planners.
  volatile uint32_t computeRequested=compute::Fixed,computeApplied=compute::Fixed;
- uint32_t advancedScanHz=10,advancedPriority=0; // low bits: priority ID; bit 31: remove non-retaliating-target B penalty; bit 30: disable early ring termination.
+ uint32_t advancedScanHz=10,advancedPriority=0; // low bits: priority ID; bit 31: remove non-retaliating-target B penalty; bit 30: disable early ring termination; bits 29/28: ordinary-move master/effective expansion.
  volatile uint32_t runtimeTracking=0,runtimePlannerMicros=0;
  // Runtime produces raw immutable tasks; host publishes pure results and the
  // computed serial last. Neither field is a command/event receipt.
