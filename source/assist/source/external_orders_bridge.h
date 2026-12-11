@@ -415,15 +415,19 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(o.purpose==planner::MagnetronDropOrder)return effectiveMagnetronDrop(unit)&&o.mission==13&&!o.target&&!o.destination&&!o.destinationTag&&!o.pursuit&&o.refinery&&rawMagnetronDrop(unit,worldByID(o.refinery),house);
  bool defense=o.purpose==planner::DefenseOrder,combat=o.purpose==1||o.purpose==3,mag=o.purpose==3;
  int globalIndex=orderIndex(unit);
+ const bool anchoredArea=globalIndex>=0&&nativeOrders[globalIndex].global&&
+   nativeOrders[globalIndex].stance==unitmodes::AreaGuardStance&&nativeOrders[globalIndex].area.cell;
+ const bool areaReturn=anchoredArea&&combat&&o.mission==2&&!o.target&&!o.pursuit&&o.destinationTag==11&&
+   nativeOrders[globalIndex].area.managed&&o.destination==nativeOrders[globalIndex].area.cell;
  if(globalIndex>=0&&nativeOrders[globalIndex].global){
   const auto&active=nativeOrders[globalIndex];
   const int currentStance=unitStanceMode(unit);
   if(currentStance!=unitmodes::Mixed&&currentStance!=active.stance)return false;
-  if(!effectiveGlobalOrder(active)||panelAttackBlock(active,house)||(o.mission==2&&!o.pursuit))return false;
+  if(!effectiveGlobalOrder(active)||panelAttackBlock(active,house)||(o.mission==2&&!o.pursuit&&!areaReturn))return false;
   if(combat){
    if(!unitmodes::automaticAcquisitionStance(active.stance))return false;
    if(active.stance==unitmodes::GuardStance&&o.mission==2)return false;
-   if(active.stance==unitmodes::AreaGuardStance&&mag){
+   if(active.stance==unitmodes::AreaGuardStance&&mag&&!anchoredArea){
     // The current target is not the only legal in-area winner. Recheck the
     // live retail proof below; preserve native pursuit and queued orders.
     if(o.pursuit)return false;
@@ -474,6 +478,9 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(o.mission!=1&&o.mission!=2&&o.mission!=5&&o.mission!=7&&o.mission!=11)return false;
  if((o.mission==5||o.mission==11)&&(!combat||o.target||o.destination||o.destinationTag||o.pursuit))return false;
  if(o.mission==11&&(globalIndex<0||!nativeOrders[globalIndex].global||nativeOrders[globalIndex].stance!=unitmodes::AreaGuardStance))return false;
+ if(anchoredArea&&o.mission==11&&!(mag&&get<uint32_t>(unit+0x2AC))){
+  int32_t x=0,y=0;if(!read(unit+0x9C,&x,4)||!read(unit+0xA0,&y,4)||!nativeOrders[globalIndex].area.arrived(x,y))return false;
+ }
  if(o.mission==1&&!o.target)return false;
  if(o.target){uint32_t target=worldByID(o.target);if((!combat&&!defense)||o.mission!=1||!target||!nativeEnemy(target,house)||get<int>(target+0x6C)<=0||!get<bool>(target+0x74)||get<bool>(target+0x81)||!get<bool>(target+0x90)||get<uint32_t>(target+0x11C))return false;
   const bool cloaked=get<int>(target+0x220)!=0;if(cloaked&&!combat)return false;
@@ -485,7 +492,10 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
    const auto source=retailProbeSourceForIntent(task.global,task.stance,!mag||task.enhancedAcquisition);
    const auto probe=liveRetailAcquisitionProbe(unit,target,house,source,false,mag);
    if(!(probe.flags&planner::RetailCandidate))return false;
-   if(mag){
+   if(anchoredArea){
+    if((probe.flags&(planner::InNativeArea|planner::InAcquisitionRange))!=(planner::InNativeArea|planner::InAcquisitionRange))return false;
+    if(mag&&!(probe.flags&planner::MagneticCandidate))return false;
+   }else if(mag){
     if(!(probe.flags&planner::MagneticCandidate)||!(probe.flags&planner::InAcquisitionRange))return false;
     if(task.global&&(task.stance==unitmodes::GuardStance||task.stance==unitmodes::AreaGuardStance)&&
        !(probe.flags&planner::InWeaponRange))return false;
@@ -578,7 +588,10 @@ static int admitPlannerOrder(const planner::Order&o,uint32_t house,uint32_t sour
       (o.purpose==1||o.purpose==planner::DefenseOrder)?taskarbiter::Owner::Combat:taskarbiter::Owner::Ore,
     proof,nullptr,nearest?o.destination:0,nearest?11:0))return -1;
  consumePlanning(0);minerDefenseRememberOre(o,house);
- if(o.purpose==1||o.purpose==3){int index=orderIndex(worldByID(o.unit));if(index>=0){auto&r=nativeOrders[index];r.stopped=o.mission==5||o.mission==11;r.attacking=o.mission==1;r.target=o.target;r.sentFrame=get<int>(0xA8ED84);}}
+ if(o.purpose==1||o.purpose==3){int index=orderIndex(worldByID(o.unit));if(index>=0){auto&r=nativeOrders[index];r.stopped=o.mission==5||o.mission==11;r.attacking=o.mission==1;r.target=o.target;r.sentFrame=get<int>(0xA8ED84);
+   if(r.global&&r.stance==unitmodes::AreaGuardStance&&r.area.cell){
+    r.area.managed=true;r.area.returning=o.mission==2&&o.destination==r.area.cell;
+   }}}
  return 1;
 }
 // Legacy local Harvest orders retain their own episode identity and deadline.
