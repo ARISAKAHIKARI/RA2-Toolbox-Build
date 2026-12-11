@@ -66,7 +66,7 @@ def production():
     add(function(dodge, "static void finishDodge("))
     add(function(dodge, "static int dodgeSourceKnowledge("))
     add(function(dodge, "static void updateDodgeJobs("))
-    add('#include "target_selection_policy.h"\n#include "combat_scan_cadence.h"\n#include "combat_query_bridge.h"\n#include "combat_probe_bridge.h"')
+    add('#include "native_orders.h"\n#include "target_selection_policy.h"\n#include "combat_scan_cadence.h"\n#include "combat_query_bridge.h"\n#include "combat_probe_bridge.h"')
     coop = source["cooperative_bridge.h"]
     add(function(coop, "struct CooperativeFrameRead") + ";")
     add(function(coop, "static bool collectCooperativeInput("))
