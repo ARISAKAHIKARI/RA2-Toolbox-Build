@@ -2183,6 +2183,7 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
   uint32_t sceneDemand=0;
   if(watch||radar||(enabled&&(renderUpgradeEnabled||external::presentation::settings().get().profile.revealUnits!=0)))sceneDemand|=worldframe::Visual|worldframe::HostVisualPassengers;
   if(watch)sceneDemand|=worldframe::HostVisualCombat;
+  if(enabled&&extra.enemySpecialOnly&&extra.enemySpecialMode==1)sceneDemand|=worldframe::Visual|worldframe::Resources|worldframe::HostVisualCombat;
   if(enabled&&extra.formationEnabled&&formationDisplayRequested())sceneDemand|=worldframe::Resources|worldframe::Visual;
   // A retained visible panel must renew artwork demand even if the next
   // tactical import or viewport gate temporarily prevents paint from running.
