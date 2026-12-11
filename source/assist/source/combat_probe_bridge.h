@@ -366,7 +366,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
   auto& task=nativeOrders[order];
   const bool idleThrottle=localRuntime&&idleOrdinaryAcquisition(a,task);
   const int source=retailProbeSourceForIntent(task.global,task.stance);
-  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,static_cast<targetselection::Source>(source),int(sh->advancedPriority)};
+  const targetselection::ScanIdentity key{w.match,a.id,p,task.token,uint8_t(source),uint32_t(sh->advancedPriority)};
   if(localRuntime&&!idleThrottle)task.emptyScan={};
   if(idleThrottle&&!task.emptyScan.due(key,uint32_t(w.frame),targetselection::Ownership::Idle))continue;
   if(queries+enemies>planner::MaxCombatProbes||w.combatCount>=planner::MaxCombatProbes)break;
@@ -424,16 +424,20 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    if(source==RetailProbeAdvancedMove&&!(probe.flags&planner::InAcquisitionRange))
     return {targetselection::retail::Threat::Rejected,0};
    probeByActor[n]=probe;probeStamp[n]=probeGeneration;
-   const auto priority=targetselection::priorityFor(static_cast<targetselection::Source>(source),sh->advancedPriority);
-   if(source==RetailProbeAdvancedMove&&targetselection::customPriority(priority)){
-    targetselection::CandidateRank candidate{};candidate.id=id;
-    candidate.value=nativeorders::value(t.cost,t.veterancy,int(sh->veteranPercent),int(sh->elitePercent));
-    candidate.effectiveness=probe.effectiveness;
-    const double value=targetselection::primaryScore(priority,candidate);
-    const double scale=priority==targetselection::PriorityId::Value?100.0:1000000.0;
-    if(!std::isfinite(value)||value<0||value*scale>double(INT32_MAX))
+   // Only AdvancedAttackMove may use the configured custom priority.
+   // All persistent panel stances keep the original retail threat score.
+   if(source==RetailProbeAdvancedMove&&sh->advancedPriority==0){
+    const double value=nativeorders::value(t.cost,t.veterancy,int(sh->veteranPercent),int(sh->elitePercent));
+    const double scaled=value*100.0;
+    if(!std::isfinite(scaled)||scaled<0||scaled>double(INT32_MAX))
      return {targetselection::retail::Threat::Unknown,0};
-    return {targetselection::retail::Threat::Accepted,int32_t(std::llround(value*scale))};
+    return {targetselection::retail::Threat::Accepted,int32_t(std::llround(scaled))};
+   }
+   if(source==RetailProbeAdvancedMove&&sh->advancedPriority==1){
+    const double scaled=double(probe.effectiveness)*1000000.0;
+    if(!std::isfinite(scaled)||scaled<0||scaled>double(INT32_MAX))
+     return {targetselection::retail::Threat::Unknown,0};
+    return {targetselection::retail::Threat::Accepted,int32_t(std::llround(scaled))};
    }
    return {targetselection::retail::Threat::Accepted,probe.retailScore};
   };
