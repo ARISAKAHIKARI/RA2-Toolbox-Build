@@ -110,8 +110,8 @@ int main(){
   assert(result.size()==1&&result[0].mission==11&&!result[0].target&&!result[0].pursuit);
   area.accepted(result[0],aw.frame);++aw.frame;assert(step().empty());
  }
- // Area Guard cannot select an enemy that the native Area Guard mission has
- // not selected, even when that enemy is close enough to fire upon.
+ // Area Guard may select a different proven in-area winner without waiting
+ // for the native mission to select it. No target-only special case.
  {
   auto areaData=std::make_unique<World>();auto&aw=*areaData;Planner area;
   aw.match=5;aw.frame=1;aw.count=2;aw.intentCount=1;
@@ -119,7 +119,8 @@ int main(){
   m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
   auto&v=aw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
   aw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::AreaGuardStance)};
-  assert(magneticfixture::step(area,aw,MagnetronInput,200,300,90).empty());
+  auto first=magneticfixture::step(area,aw,MagnetronInput,200,300,90);
+  assert(first.size()==1&&first[0].mission==1&&first[0].target==21);
  }
  // An unset/Sleep mission is not an implicit acquisition stance. Infinite
  // absorb must not turn it into Attack, Guard, or Area Guard.
