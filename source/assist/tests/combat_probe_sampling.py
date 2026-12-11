@@ -173,7 +173,7 @@ int main(){
    for(int n=0;n<6;++n)check(batched->actors[n].combatFirst==-1,"incomplete source must not publish empty coverage");
   }else equal(*legacy,*batched);
   check(after.source<=6&&after.target<=12,"raw Actor capture repeated within one batch");
-  if(variant==0){if(!(before.source==72&&before.target==144&&after.source==6&&after.target==12))std::cerr<<"sample-counts before="<<before.source<<"/"<<before.target<<" after="<<after.source<<"/"<<after.target<<" mapHits="<<mapHits<<" rosterHits="<<cellRosterHits<<"\n";check(before.source==72&&before.target==144&&after.source==6&&after.target==12,"source/target sample counts including reverse-weapon facts");}
+  if(variant==0){if(!(before.source==36&&before.target==72&&after.source==6&&after.target==6))std::cerr<<"sample-counts before="<<before.source<<"/"<<before.target<<" after="<<after.source<<"/"<<after.target<<" mapHits="<<mapHits<<" rosterHits="<<cellRosterHits<<"\n";check(before.source==72&&before.target==144&&after.source==6&&after.target==12,"source/target sample counts for the actual retail scan candidates");}
   // A second publication must reacquire changed fields, including during the
   // same logic frame. No object sample is retained across collector calls.
   put<int>(targets[0]+0xA4,8000);*legacy=*input;*batched=*input;
