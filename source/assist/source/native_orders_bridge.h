@@ -112,10 +112,10 @@ static void pruneMagnetronPauses(int frame){
   bool expired=frame<p.frame||frame-p.frame>=90;
   uint32_t uid=0;
   const bool known=worldObjects.contains(p.pointer)&&read(p.pointer+0x10,&uid,sizeof uid);
-  if(expired&&frame>=p.frame&&known&&uid==p.id&&unitMagnetronMode(p.pointer)==unitmodes::Combined){
+  if(expired&&frame>=p.frame&&known&&uid==p.id){
    int mission=-1,queued=-1,retained=-1;uint32_t victim=0,target=0;
-   // Do not turn a long manual attack into infinite rotation merely because
-   // the original input grace period elapsed. Unknown observations retain it.
+   // Do not turn a long manual Attack/Move into automatic acquisition
+   // merely because the original input grace period elapsed. Unknown reads retain it.
    if(!read(p.pointer+0xAC,&mission,4)||!read(p.pointer+0xB4,&queued,4)||!read(p.pointer+0x5C4,&retained,4)||!read(p.pointer+0x2AC,&victim,4)||!read(p.pointer+0x2B4,&target,4))expired=false;
    else expired=!unitmodes::combinedManualStillActive(mission,queued,retained,victim!=0,target!=0);
   }
