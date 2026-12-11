@@ -34,7 +34,7 @@ inline bool nativeAutomaticSource(int mission,int queued,int retained,bool activ
  if(retained==29||mission==29||mission==1)return false;
  return (mission==5||mission==11)&&(queued==-1||queued==mission);
 }
-inline bool combinedManualStillActive(int mission,int queued,int retained,bool attached,bool target){
+inline bool manualAcquisitionStillActive(int mission,int queued,int retained,bool attached,bool target){
  // A target pointer can remain after Guard resumes. Only a mission or
  // an attachment keeps the manual episode after the input grace period.
  return mission==1||queued==1||mission==29||queued==29||retained==29||attached||
