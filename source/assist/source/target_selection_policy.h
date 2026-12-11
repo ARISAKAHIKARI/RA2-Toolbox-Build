@@ -1,6 +1,10 @@
 #pragma once
 #include <stdint.h>
 namespace assist::targetselection {
+constexpr uint32_t RemoveUnattackedTargetBPenaltyFlag=0x80000000u;
+constexpr bool removeUnattackedTargetBPenalty(uint32_t options){
+ return (options&RemoveUnattackedTargetBPenaltyFlag)!=0;
+}
 // This policy is a contract for the native acquisition adapter. It does not
 // infer threat from cost, armament, or ThreatPosed, and does not call the game.
 enum class Source:uint8_t { ManualObject,ManualGround,Guard,AreaGuard,Attack,NativeAttackMove,AdvancedAttackMove };
@@ -21,6 +25,7 @@ enum class Ranking:uint8_t { ExplicitTarget,Native,Custom };
 // Native is a separate explicit selection, not a custom numeric score.
 enum class PriorityId:uint32_t { Value=0,Effectiveness=1,Native=2 };
 constexpr PriorityId priorityFor(Source source,uint32_t requested){
+ requested&=~RemoveUnattackedTargetBPenaltyFlag;
  const auto ranking=source==Source::AdvancedAttackMove;
  if(!ranking)return PriorityId::Native;
  switch(requested){
