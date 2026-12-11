@@ -155,7 +155,7 @@ struct NativeOrder {
  uint32_t id=0,cell=0,token=0,mode=0;bool global=false;uint32_t p=0;
  uint32_t nearest=0,target=0;int gx=0,gy=0;nativeorders::Progress progress;bool attacking=false;
  bool panelAttack=false,panelStarted=false,panelSuspended=false;int stance=unitmodes::Mixed;targetselection::ScanCadence emptyScan{};
- bool enhancedAcquisition=false;uint32_t manualFirstPointer=0,manualFirstID=0;int manualFirstFrame=-1;
+ bool enhancedAcquisition=false;uint32_t manualFirstPointer=0,manualFirstID=0;int manualFirstFrame=-1;targetselection::ActiveScanCadence activeScan{};
 };
 static NativeOrder nativeOrders[128];static int nativeCount=0;
 static ObjectIndex advancedObjects,globalMagnetronPauseIndex;
