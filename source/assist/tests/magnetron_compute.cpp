@@ -8,7 +8,7 @@ int main(){
  auto data=std::make_unique<World>();auto&w=*data;w.match=1;w.frame=1;w.count=6;w.intentCount=2;
  for(int n=0;n<3;++n){auto&a=w.actors[n];a.id=10+n;a.kind=2;a.flags=Own;a.x=a.y=5000;a.range=2048;a.rearmStart=0;
   a.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};}
- w.intents[0]={10,30030,0,MagnetronMove,0};w.intents[1]={11,30030,0,MagnetronMove,1};
+ w.actors[1].mission=5;w.intents[0]={10,30030,0,MagnetronMove,0};w.intents[1]={11,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::GuardStance)};
  w.actors[2].liftTarget=21;w.actors[2].flags|=DropHazard;
  for(int n=3;n<6;++n){auto&a=w.actors[n];a.id=18+n;a.kind=2;a.flags=Enemy;a.x=5500;a.y=5050;a.cost=200;}
  w.actors[3].flags|=Manipulated;
