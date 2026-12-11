@@ -1,5 +1,4 @@
 // Included inside Planner: source-aware ranking over Runtime-published evidence.
-#include "target_selection_policy.h"
  void stepAdvanced(const World&w,const Actor&a,Advanced&task,std::vector<Order>&out,int veteran,int elite,int pathTimeout,int scanHz,int priority){
   if(a.combatFirst<0||a.combatCount<0||a.combatFirst>w.combatCount||a.combatCount>w.combatCount-a.combatFirst)return;
   const auto source=targetselection::sourceForIntent(task.global,
