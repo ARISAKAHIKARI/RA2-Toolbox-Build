@@ -105,6 +105,19 @@ int main(){
  auto ordered=[&](uint32_t id){auto c=evidence(id);c.rank.value=id==2?0.0000001:0.0;return c;};
  auto orderedValue=selectOrderedAutomatic(Source::AdvancedAttackMove,0,spec,air,none,cell,ordered);
  assert(orderedValue.complete&&orderedValue.earlyStop&&orderedValue.winner==2);
+ // The production caller derives the scan termination flag from packed common options.
+ for(unsigned bits=0;bits<4;++bits){
+  const auto opts=packScanOptions(1,(bits&1)!=0,(bits&2)!=0);
+  auto configured=spec;configured.disableEarlyStop=disableEarlyStop(opts);
+  auto pick=selectOrderedAutomatic(Source::Guard,opts,configured,air,none,cell,evidence);
+  assert(pick.complete&&pick.priority==PriorityId::Native);
+  assert(pick.earlyStop==!bool(bits&2));
+  assert(pick.winner==((bits&2)?3u:1u));
+  auto adv=selectOrderedAutomatic(Source::AdvancedAttackMove,opts,configured,air,none,cell,evidence);
+  assert(adv.complete&&adv.priority==PriorityId::Effectiveness);
+  assert(adv.winner==((bits&2)?3u:1u));
+ }
+
  auto zero=[&](uint32_t id){auto c=evidence(id);c.rank.value=0;return c;};
  assert(selectOrderedAutomatic(Source::AdvancedAttackMove,0,spec,air,none,cell,zero).winner==1);
  auto rangeFirst=[&](uint32_t id){auto c=evidence(id);c.inWeaponRange=id==2;c.rank.value=id==1?1e12:1.;return c;};
