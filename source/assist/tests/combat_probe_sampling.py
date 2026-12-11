@@ -193,6 +193,26 @@ static void landTargetGateTests(){
 }
 int main(){
  landTargetGateTests();std::puts("PASS LandTargeting=2 floor/water/bridge/slope tri-state gate");
+ // Moving actor is already four cells east of the original area center.
+ // The hard radius must use the same ArchiveTarget coordinate as ring walk
+ // and threat scoring, not silently translate the area with the actor.
+ {
+  using targetselection::retail::Gate;
+  const uint32_t p=alloc(),q=alloc();
+  const RetailPoint anchor{8192,8192,0,true};
+  const RetailScanRange radius{1024,4,true,true};
+  put<int>(p+0x9C,8192+1024);put<int>(p+0xA0,8192);put<int>(p+0xA4,0);
+  put<int>(q+0x9C,8192+1536);put<int>(q+0xA0,8192);put<int>(q+0xA4,0);
+  planner::Actor victim{};planner::CombatProbe proof{};
+  check(retailScanRangeGate(p,q,victim,proof,RetailProbeAreaGuard,radius,anchor)==Gate::Fail,
+        "moving AreaGuard expanded beyond its anchor");
+  put<int>(q+0x9C,8192-768);
+  check(retailScanRangeGate(p,q,victim,proof,RetailProbeAreaGuard,radius,anchor)==Gate::Pass,
+        "moving AreaGuard discarded a target inside the original area");
+  check(retailScanRangeGate(p,q,victim,proof,RetailProbeAreaGuard,radius,RetailPoint{})==Gate::Unknown,
+        "missing AreaGuard anchor became a valid radius");
+  std::puts("PASS AreaGuard hard radius uses original anchor");
+ }
  auto input=std::make_unique<planner::World>(),legacy=std::make_unique<planner::World>(),batched=std::make_unique<planner::World>();
  static WeaponCacheEntry cacheBefore[1024];
  for(int variant=0;variant<=16;++variant){
