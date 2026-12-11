@@ -62,3 +62,5 @@ Portable tests include real Runtime sampling and final command admission over co
 - 自动索敌判决频率下限为 10Hz，默认 10Hz；高于原版默认 NormalTargetingDelay=27、GuardAreaTargetingDelay=36 的重新索敌周期。原版被动索敌标记 `+0x50C=1` 是当前目标允许接管的来源证据。
 - 被动目标进入本方评分后，按当前完整扫描结果选择目标并发送新的原生攻击事件。BurstFiring、SustainedFire 和待处理的原生 Attack 命令期间保持当前攻击承诺；射击承诺结束后继续按本方频率复判。手动命令仍由 manual revision 优先。
 - UI/INI：`NativeOrders.RemoveUnattackedTargetBPenalty`；默认 1。索敌频率 `TargetScanHz` 的有效范围调整为 10–60。
+
+- 空目标的 `emptyScan` 节流同步加速：普通/攻击/警戒/原生移动攻击使用对应原版 normal delay 的 1/4，区域警戒使用 area delay 的 1/4；基础间隔至少 1 帧，基础间隔达到 3 帧时才叠加 0–2 帧稳定抖动。默认规则下分别为普通 6–8 帧、区域警戒 9–11 帧，明显快于原版 27/36 帧。
