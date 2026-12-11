@@ -1095,7 +1095,6 @@ static bool continueManualInfiniteAttack(uint32_t p,uint32_t target,uint32_t hou
  planner::Actor source{},victim{};rawCombatInfo(p,sourceType,2,source,true,true);rawCombatInfo(target,targetType,2,victim,false);
  if(!planner::compatibleTarget(source,victim,true,true))return false;
  if(!effectiveGlobalMagnetron(p))return false;
- int mission=-1,queued=-1;if(!read(p+0xAC,&mission,4)||!read(p+0xB4,&queued,4))return false;
  const int stance=unitStanceMode(p);
  // A manual click is an explicit one-shot command in Guard/Area Guard; it
  // must not silently become a persistent global acquisition task. Only the
