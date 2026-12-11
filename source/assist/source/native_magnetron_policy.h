@@ -2,8 +2,9 @@
 #include <stdint.h>
 namespace unitmodes {
 inline bool passiveMagnetronMission(int mission){
- // None, Sleep, Guard, Sticky, Area Guard and Stop.
- return mission==-1||mission==0||mission==5||mission==6||mission==11||mission==13;
+ // Automatic acquisition is authorized only by the two native defensive
+ // stances. Sleep/None/Sticky/Stop are not implicit search permissions.
+ return mission==5||mission==11;
 }
 inline bool idleMagnetronMissions(int mission,int queued){
  return passiveMagnetronMission(mission)&&passiveMagnetronMission(queued);
