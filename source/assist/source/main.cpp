@@ -241,7 +241,7 @@ static const char* iniKeys[]={"Repair","Combat","EmptyTransports","Damaged","Idl
 struct Binding{std::string id;WORD key;};static std::vector<Binding> swBindings;
 static HWND typeList,typeKey,typeCS,csCheck,csKeyEdit,csStatus,tapEdit,typeIdEdit;
 static std::vector<Binding> typeBindings;static std::set<std::string> csUnits;
-static HWND advancedKeyEdit,unloadKeyEdit,nativeStatus,ejectCheck,ejectKeyEdit;static WORD advancedKey,unloadKey,ejectKey;static bool ejectMode,removeUnattackedTargetBPenalty=true;static int advancedScanHz=10,advancedTargetPriority=0,advancedRangeCells=2;static int pathTimeout=90,veteranPercent=200,elitePercent=300;
+static HWND advancedKeyEdit,unloadKeyEdit,nativeStatus,ejectCheck,ejectKeyEdit;static WORD advancedKey,unloadKey,ejectKey;static bool ejectMode,removeUnattackedTargetBPenalty=true,disableTargetEarlyStop=true;static int advancedScanHz=10,advancedTargetPriority=0,advancedRangeCells=2;static int pathTimeout=90,veteranPercent=200,elitePercent=300;
 static WORD csKey,csHoldKey;static bool csMode,csHoldEnabled,oreMode,buildAnywhereMode;static int doubleMs=350,toastMs=6000;
 static HWND oreCheck,oreStatus,anywhereCheck,toastEdit,csHoldCheck,csHoldEdit,detailCheck;
 static bool showDetails=false;
@@ -1293,7 +1293,7 @@ static bool save(){++settingsRevision;saveWriteOK=true;for(int i=0;i<12;++i)writ
  saveWriteOK=(WritePrivateProfileStringW(L"OreTypes",L"Refineries",oreRefineries.c_str(),path(L"Assist.ini").c_str())!=FALSE)&&saveWriteOK;
  write(L"TypeSelection",L"DoublePressMs",doubleMs);write(L"AutoCS",L"Enabled",csMode);write(L"AutoCS",L"ToggleKey",csKey);
  write(L"NativeOrders",L"EjectAssist",ejectMode);write(L"NativeOrders",L"EjectToggleKey",ejectKey);write(L"NativeOrders",L"VeteranPercent",veteranPercent);write(L"NativeOrders",L"ElitePercent",elitePercent);
- write(L"NativeOrders",L"TargetRangeExtraCells",advancedRangeCells);write(L"NativeOrders",L"TargetPriority",advancedTargetPriority);write(L"NativeOrders",L"RemoveUnattackedTargetBPenalty",removeUnattackedTargetBPenalty);write(L"NativeOrders",L"TargetScanHz",advancedScanHz);write(L"NativeOrders",L"AdvancedHoldKey",advancedKey);write(L"NativeOrders",L"UnloadKey",unloadKey);write(L"NativeOrders",L"PathTimeoutFrames",pathTimeout);
+ write(L"NativeOrders",L"TargetRangeExtraCells",advancedRangeCells);write(L"NativeOrders",L"TargetPriority",advancedTargetPriority);write(L"NativeOrders",L"RemoveUnattackedTargetBPenalty",removeUnattackedTargetBPenalty);write(L"NativeOrders",L"DisableTargetEarlyStop",disableTargetEarlyStop);write(L"NativeOrders",L"TargetScanHz",advancedScanHz);write(L"NativeOrders",L"AdvancedHoldKey",advancedKey);write(L"NativeOrders",L"UnloadKey",unloadKey);write(L"NativeOrders",L"PathTimeoutFrames",pathTimeout);
  write(L"Hooks",L"Advanced",hookAdvanced);write(L"Hooks",L"SmartUnload",hookSmartUnload);
  write(L"Hooks",L"Eject",hookEject);write(L"Hooks",L"AutoCS",hookAutoCS);
  write(L"Display",L"CrateResults",0);
@@ -1652,7 +1652,7 @@ static void serviceCalculationTasks(){
 }
 static planner::Parameters plannerParameters(){
  planner::Parameters p;p.flags=compute::plannerFlags(shared->flags,shared->computeApplied,false);p.modes=compute::magnetronIntents(shared->computeApplied,false);
- p.veteran=veteranPercent;p.elite=elitePercent;p.timeout=pathTimeout;p.hz=advancedScanHz;p.priority=int(uint32_t(advancedTargetPriority)|(removeUnattackedTargetBPenalty?targetselection::RemoveUnattackedTargetBPenaltyFlag:0u));p.range=advancedRangeCells;
+ p.veteran=veteranPercent;p.elite=elitePercent;p.timeout=pathTimeout;p.hz=advancedScanHz;p.priority=int(targetselection::packScanOptions(uint32_t(advancedTargetPriority),removeUnattackedTargetBPenalty,disableTargetEarlyStop));p.range=advancedRangeCells;
  p.drop=extra.magnetronDrop&&!compute::inside(shared->computeApplied,compute::MagnetronDrop);p.observeDrop=extra.magnetronDrop&&!compute::inside(shared->computeApplied,compute::MagnetronDrop);return p;
 }
 static void plannerStatistics(){
@@ -4495,7 +4495,7 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){SetProcessDPIAware();
  ejectMode=value(L"NativeOrders",L"EjectAssist",0)!=0;hookEject=ejectMode;ejectKey=WORD(value(L"NativeOrders",L"EjectToggleKey",MAKEWORD('J',HOTKEYF_CONTROL|HOTKEYF_ALT)));veteranPercent=std::clamp(value(L"NativeOrders",L"VeteranPercent",200),100,10000);elitePercent=std::clamp(value(L"NativeOrders",L"ElitePercent",300),veteranPercent,10000);
  shiftSidebarWidth=std::clamp(value(L"Click",L"SidebarWidth",GetPrivateProfileIntW(L"Click",L"SidebarWidth",160,path(L"settings.ini").c_str())),32,600);shiftSidebarTop=std::clamp(value(L"Click",L"SidebarTop",GetPrivateProfileIntW(L"Click",L"SidebarTop",200,path(L"settings.ini").c_str())),0,2000);
  shiftClickEnabled=value(L"Click",L"Enabled",GetPrivateProfileIntW(L"Click",L"Enabled",0,path(L"settings.ini").c_str()))!=0;shiftClickMode=std::clamp(value(L"Click",L"Mode",GetPrivateProfileIntW(L"Click",L"Mode",0,path(L"settings.ini").c_str())),0,2);shiftClickGap=std::clamp(value(L"Click",L"IntervalMs",GetPrivateProfileIntW(L"Click",L"IntervalMs",0,path(L"settings.ini").c_str())),0,250);
- advancedRangeCells=std::clamp(value(L"NativeOrders",L"TargetRangeExtraCells",2),0,30);advancedTargetPriority=std::clamp(value(L"NativeOrders",L"TargetPriority",0),0,1);removeUnattackedTargetBPenalty=value(L"NativeOrders",L"RemoveUnattackedTargetBPenalty",1)!=0;advancedScanHz=std::clamp(value(L"NativeOrders",L"TargetScanHz",10),10,60);advancedKey=WORD(value(L"NativeOrders",L"AdvancedHoldKey",MAKEWORD('G',HOTKEYF_ALT)));unloadKey=WORD(value(L"NativeOrders",L"UnloadKey",MAKEWORD('U',HOTKEYF_CONTROL|HOTKEYF_ALT)));pathTimeout=std::clamp(value(L"NativeOrders",L"PathTimeoutFrames",90),30,900);
+ advancedRangeCells=std::clamp(value(L"NativeOrders",L"TargetRangeExtraCells",2),0,30);advancedTargetPriority=std::clamp(value(L"NativeOrders",L"TargetPriority",0),0,1);removeUnattackedTargetBPenalty=value(L"NativeOrders",L"RemoveUnattackedTargetBPenalty",1)!=0;disableTargetEarlyStop=value(L"NativeOrders",L"DisableTargetEarlyStop",1)!=0;advancedScanHz=std::clamp(value(L"NativeOrders",L"TargetScanHz",10),10,60);advancedKey=WORD(value(L"NativeOrders",L"AdvancedHoldKey",MAKEWORD('G',HOTKEYF_ALT)));unloadKey=WORD(value(L"NativeOrders",L"UnloadKey",MAKEWORD('U',HOTKEYF_CONTROL|HOTKEYF_ALT)));pathTimeout=std::clamp(value(L"NativeOrders",L"PathTimeoutFrames",90),30,900);
  doubleMs=std::clamp(value(L"TypeSelection",L"DoublePressMs",350),20,5000);csMode=featureavailability::AutoCS&&value(L"AutoCS",L"Enabled",0)!=0&&hookAutoCS;csKey=WORD(value(L"AutoCS",L"ToggleKey",MAKEWORD('A',HOTKEYF_CONTROL|HOTKEYF_ALT)));
  toastMs=std::clamp(value(L"Display",L"ToastMs",6000),500,60000);showDetails=value(L"Display",L"DetailedStatus",0)!=0;
  magnetronMode=value(L"Modes",L"MagnetronMove",0)!=0;magnetronKey=WORD(value(L"NativeOrders",L"MagnetronHoldKey",MAKEWORD('M',HOTKEYF_ALT)));
