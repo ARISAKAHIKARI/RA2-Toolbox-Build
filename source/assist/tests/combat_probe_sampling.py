@@ -31,7 +31,7 @@ if args.baseline:
     legacy = function(old, "static planner::CombatProbe probeCombatPair(") + "\n" + function(old, "static void collectCombatProbes(")
     legacy = legacy.replace("probeCombatPair", "legacyProbeCombatPair").replace("collectCombatProbes", "legacyCollectCombatProbes")
 else:
-    legacy = function(probe, "static void collectCombatProbes(").replace("collectCombatProbes", "legacyCollectCombatProbes").replace(",&batch,n,rawOnly,true)", ",nullptr,-1,rawOnly,true)").replace(",&batch,n,rawOnly)", ",nullptr,-1,rawOnly)").replace(",&batch,n)", ",nullptr,-1)")
+    legacy = function(probe, "static void collectCombatProbes(").replace("collectCombatProbes", "legacyCollectCombatProbes").replace(",&batch,n,rawOnly,true,source,&scanRange,&scanPoint)", ",nullptr,-1,rawOnly,true,source,&scanRange,&scanPoint)").replace(",&batch,n,rawOnly)", ",nullptr,-1,rawOnly)").replace(",&batch,n)", ",nullptr,-1)")
 raw = (root / "raw_combat.h").read_text()
 raw = raw.replace("static planner::Weapon rawWeaponFresh(uint32_t weapon){", "static planner::Weapon rawWeaponFresh(uint32_t weapon){++freshWeapons;")
 raw = raw.replace("planner::Actor& a,bool weapons,bool cached=false){", "planner::Actor& a,bool weapons,bool cached=false){if(sourcePointers.count(p))++sourceSamples;else ++targetSamples;")
