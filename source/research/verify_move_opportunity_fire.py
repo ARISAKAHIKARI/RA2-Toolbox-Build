@@ -137,12 +137,12 @@ def run_case(mode, goal, enemy_cell, warmup, follow):
     advanced = any(row["position"] != before["position"] for row in after)
     new_shots = source_shots[shot_start:]
     requested_shots = [shot for shot in new_shots if shot["target"] == target and shot["bullet"]]
-    moving_requested_shots = [
-        shot for shot in requested_shots
-        if any(row["frame"] == shot["frame"] and row["mission"] == 2
-               and row["nav"] == goal_ptr and row["position"] != before["position"]
-               for row in after)
-    ]
+    moving_frames = {row["frame"] for previous, row in zip([immediate] + after, after)
+                     if row["mission"] == 2 and row["nav"] == goal_ptr
+                     and row["target_ptr"] == target
+                     and row["position"] != previous["position"]}
+    moving_requested_shots = [shot for shot in requested_shots
+                              if shot["frame"] in moving_frames]
     result = dict(mode=mode, status="observed", initial=initial, first_event=first,
                   before=before, issued=issued, immediate=immediate, after=after,
                   destination_preserved=immediate["nav"] == goal_ptr,
