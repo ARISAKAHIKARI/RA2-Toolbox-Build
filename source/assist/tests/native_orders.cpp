@@ -12,7 +12,9 @@ int main(){
  Progress p;p.begin(0,0,100);p.update(0,0,101,2,5000,5000,90);assert(!p.hold);
  for(int f=102;f<1000;++f)p.combat(0,0,f);p.update(0,0,1000,2,5000,5000,90);assert(!p.hold);
  p.update(0,0,1089,2,5000,5000,90);assert(p.hold);
- p={};p.begin(0,0,0);p.update(32,0,1,2,5000,5000,90);p.update(32,0,12,5,5000,5000,90);assert(p.hold);
+ p={};p.begin(0,0,0);p.update(32,0,1,2,5000,5000,90);p.update(32,0,12,5,5000,5000,90);assert(!p.hold);
+ p.update(32,0,90,5,5000,5000,90);assert(!p.hold);
+ p.update(32,0,91,5,5000,5000,90);assert(p.hold);
  p={};p.begin(0,0,0);p.update(5000,5000,2,2,5000,5000,90);assert(p.hold);
  p.combat(5000,5000,100);p.begin(5000,5000,101);assert(p.hold);
 }

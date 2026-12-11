@@ -1349,8 +1349,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
  const bool typesReady=refreshFeatureTypes();
  for(int i=0;i<nativeCount;){
   const auto&o=nativeOrders[i];
-  const bool identity=o.global?persistentCombatIdentity(o.p,o.id,house):
-    worldObjects.contains(o.p)&&get<uint32_t>(o.p+0x10)==o.id;
+  const bool identity=persistentCombatIdentity(o.p,o.id,house)&&manualVersions.get(o.id)==o.token;
   bool retire=!identity||!((o.global?modeFlags():sh->flags)&(o.mode==planner::MagnetronMove?MagnetronInput:AdvancedInput));
   // A seqlock writer can be in progress when the bounded worker runs.
   // Never turn a failed refresh into a permanent task cancellation.
@@ -1410,8 +1409,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
  // Advanced decisions use the selected shared Planner backend.
  // This state stores click intents and validates actor identities in either mode.
  for(int i=0;i<nativeCount;){auto&o=nativeOrders[i];
-  const bool valid=o.global?persistentCombatIdentity(o.p,o.id,house):
-    worldObjects.contains(o.p)&&own(o.p,house)&&get<uint32_t>(o.p+0x10)==o.id;
+  const bool valid=persistentCombatIdentity(o.p,o.id,house)&&manualVersions.get(o.id)==o.token;
   if(!valid)removeOrder(i);else ++i;
  }
  if(nativeCount||snap.advancedUnits){advancedObjects.clear();for(int i=0;i<nativeCount;++i)advancedObjects.add(nativeOrders[i].p,nativeOrders[i].id,uint32_t(i+1));}

@@ -48,3 +48,11 @@ flowchart LR
 - 产品路径 fixture：combat_probe_sampling、combat_live_admission、tactical_frame_sampling、display_capture_runtime_wiring、world_frame_display_split、world_frame_core_test、construction_paint_test、game_assets_host_test；单位统计 catalogue_recovery、cameo_palette、owned_counter、round_transition。
 - CI：配套 x64 Host / x86 Runtime & Broker、跨位数 ABI、WebView2 loader、PE/PDB、匹配 Update 版本身份。
 - 上述 fixture/CI 只证明实现及边界契约，不是实机游戏/联机、CPU/GPU 帧率、平台兼容或全部图标恢复的实测证据。实机复测重点：同目标/改变目标/按 S/普通移动目的格维持、IFV 扩展开关、临时未可造单位图标、多个使用场景的素材逐步加载、Host 补采日志与渲染流畅度。
+
+## 5. 移动攻击持续接管补充（用户追加）
+
+- ordinary Move 在 raw/native 武器查询两档均接上自身已到期来源；已跟踪的 Move 在 Queued=2 阶段只观察目标、不发新事件。目标已见又丢：按相同路线、同一手动版本和正常索敌周期复选；从未观测到目标：按队列等待窗口退避重试。
+- 普通高级移动攻击/磁电移动攻击的 Planner 共同跟踪已提交目标/目的格与实际 Mission/QueuedMission，而非只看上次发送成功。有效命令不重复；已观察生效又丢失的任务下一次完整、合格扫描恢复。真实运动进度、抵达原目标格、配置的无进展超时才决定路线完成；同路段重发不重置停滞计时。
+- 保留磁电附着/抬升/ROF 机制、手动新指令/其他任务所有权、射击承诺及原生 Z/retained AttackMove 等未接管路线。漏采和无法解析的非空 native target/destination 均不得视作空；源对象暂缺时保留两种已登记显式意图。
+- IFV 等扩展开关仅扩展缺乏 OpportunityFire 的、其他准入合格的普通车辆；MobileFire、CanPassiveAcquire、Turret、选定武器 FireWhileMoving 等实际能力门禁不改写。选中单位的 Runtime 日志新增 moving-acquisition 阶段，以分离能力门禁、命令未观测、目标丢失和持续持有状态。不能仅凭队列成功判定真实射击。
+- 参考、证据限制和测试路径详见 [移动攻击回执与续跑](../source/research/2026-12-11-moving-attack-continuation.md)。

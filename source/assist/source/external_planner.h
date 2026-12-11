@@ -22,6 +22,8 @@ class Planner {
   uint32_t token=0,cell=0,target=0,mode=0,skipTarget=0;int sent=-100000,shotStart=-1,observedStart=-1,skipUntil=0,observedX=0,observedY=0,attackProgress=0,progressX=0,progressY=0,lastFireStamp=-1,moveFailures=0;
   uint32_t scannedAt=0,pursuit=0,moveCell=0;int stance=unitmodes::Mixed;bool scanned=false;
   bool attacking=false,stopped=false,pendingShot=false,retryShot=false,urgent=true,global=false,enhancedAcquisition=false;nativeorders::Progress progress;
+  nativeorders::Continuation continuation{};
+  uint32_t pointer=0,type=0;
  };
  struct OreJob {
   uint32_t id,refinery,token,waitCell=0;int stage=ore::Waiting,sent=-100000,x=0,y=0,progressFrame=0,repaths=0,dockAttempts=0;
@@ -132,13 +134,16 @@ public:
  uint32_t trackingFlags()const{uint32_t f=ore_.empty()?0:AutoOreReturn;for(const auto&i:advanced_)f|=i.second.mode==MagnetronMove?MagnetronInput:AdvancedInput;return f;}
  void reset(){drops_.clear();dropEnabled_=dropObserved_=false;magnetronModes_=3;defenseSent_.clear();defenseCursor_=0;advanced_.clear();actors_.clear();enemies_.clear();refineries_.clear();trucks_.clear();areas_.clear();ore_.clear();oreTurns_.clear();oreIDs_.clear();waitingCells_.clear();match_=inputSerial_=0;frame_=-1;cursor_=0;queued=docking=issued=yielded=0;oreDelivered=oreUnverified=magnetShots=magnetUnverified=0;oreBypasses=oreYieldAttempts=oreTurnTimeouts=0;}
  void accepted(const Order& order,int frame){
-  if(order.purpose==MagnetronDropOrder){drops_[order.unit]={order.refinery,order.token,frame};auto it=advanced_.find(order.unit);if(it!=advanced_.end()){auto&t=it->second;t.pendingShot=t.retryShot=t.attacking=false;t.target=0;t.sent=frame;}return;}
+  if(order.purpose==MagnetronDropOrder){drops_[order.unit]={order.refinery,order.token,frame};auto it=advanced_.find(order.unit);if(it!=advanced_.end()){auto&t=it->second;t.pendingShot=t.retryShot=t.attacking=false;t.target=0;t.sent=frame;t.continuation={};}return;}
   if(order.purpose==1||order.purpose==3){auto it=advanced_.find(order.unit);if(it==advanced_.end()||it->second.token!=order.token)return;auto&task=it->second;
+   const bool sameLeg=order.mission==2&&task.continuation.mission==2&&
+    task.moveCell==order.destination&&task.pursuit==order.pursuit;
+   task.continuation.submitted(order.mission,order.target,order.destination,frame);
    task.sent=frame;task.attacking=order.mission==1;task.target=order.target;task.stopped=order.mission==5||order.mission==11;
    task.pendingShot=order.mission==1;task.retryShot=false;task.shotStart=task.observedStart;task.urgent=false;
    if(order.mission==1){task.attackProgress=frame;task.progressX=task.observedX;task.progressY=task.observedY;task.lastFireStamp=task.observedStart;}
    task.pursuit=order.pursuit;task.moveCell=order.destination;
-   if(order.mission==2){task.progress.begin(task.observedX,task.observedY,frame);task.moveFailures=0;}
+   if(order.mission==2&&!sameLeg){task.progress.begin(task.observedX,task.observedY,frame);task.moveFailures=0;}
   }else for(size_t i=0;i<ore_.size();++i)if(ore_[i].id==order.unit&&ore_[i].token==order.token){
    // An acknowledgement computed before defense began cannot advance its
    // frozen queue entry. Runtime admission also rejects stale ore commands.
@@ -244,21 +249,40 @@ public:
     if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(global?2u:1u))))continue;
     if(global&&!unitmodes::automaticAcquisitionStance(stance))continue;
     if(a&&(!(a->flags&Own)||a->manualVersion!=intent.token))continue;
-    if((intent.global&IntentSuspended)||!a||!positionValid(*a)||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a))){
+    if((intent.global&IntentSuspended)||!a||a->combatFirst==UnknownCommandObservation||!positionValid(*a)||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a))){
      // The Runtime intent is still authoritative. Preserve its existing
      // calculation state, but never generate an order from missing data.
      // Removal of the intent, a new token or changed mode still retires it.
      auto previous=advanced_.find(intent.id);
-     if(global&&previous!=advanced_.end()){
+     if(previous!=advanced_.end()){
       const auto&t=previous->second;
-      if(t.token==intent.token&&t.cell==intent.cell&&t.mode==intent.mode&&t.global)suspended.insert(intent.id);
+      if(t.token==intent.token&&t.cell==intent.cell&&t.mode==intent.mode&&t.global==global&&
+         t.stance==stance&&t.enhancedAcquisition==enhanced)suspended.insert(intent.id);
      }
      continue;
     }
     active.insert(intent.id);auto&task=advanced_[intent.id];
-    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=global||task.stance!=stance||task.enhancedAcquisition!=enhanced){task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=global;task.stance=stance;task.enhancedAcquisition=enhanced;task.progress.begin(a->x,a->y,world.frame);}
+    if(task.token!=intent.token||task.cell!=intent.cell||task.mode!=intent.mode||task.global!=global||task.stance!=stance||task.enhancedAcquisition!=enhanced||
+       (task.pointer&&task.pointer!=a->sourcePointer)||(task.type&&task.type!=a->type)){
+     task={};task.token=intent.token;task.cell=intent.cell;task.mode=intent.mode;task.global=global;task.stance=stance;task.enhancedAcquisition=enhanced;task.moveCell=global?0:intent.cell;task.progress.begin(a->x,a->y,world.frame);
+    }
+    task.pointer=a->sourcePointer;task.type=a->type;
     if(global&&mag)task.progress.hold=true;
     task.observedStart=a->rearmStart;task.observedX=a->x;task.observedY=a->y;
+    const bool renewed=task.continuation.observe(world.frame,a->mission,a->queued,a->target,a->destinationCell);
+    if(renewed){
+     task.urgent=true;
+     if(!mag){task.pendingShot=false;task.retryShot=false;}
+     else if(!a->liftTarget&&task.pendingShot){
+      // Loss after a positive native receipt is an interruption, not a
+      // failed magnetic shot. Keep normal mechanical timeout accounting.
+      if(!task.continuation.seen)++magnetUnverified;
+      task.pendingShot=false;task.retryShot=!task.continuation.seen;
+     }
+    }
+    // A matching Attack is received even if a native approach destination
+    // remains. Magnetic shot/attachment completion is still independent.
+    if(!mag&&task.continuation.held())task.pendingShot=false;
     if(mag&&task.pendingShot){const Actor* t=actor(task.target);
      const auto attachment=magnetcycle::attachment(task.target,a->liftTarget,t&&(t->flags&Manipulated));
      if(attachment==magnetcycle::Attachment::Own){
@@ -268,8 +292,8 @@ public:
       // The independent mayRotate gate below still blocks every release/attack until height is positive.
      }else if(attachment==magnetcycle::Attachment::Unavailable){
       // Another controller is not our shot. Rotate before altitude changes.
-      task.pendingShot=false;task.urgent=true;
-     }else{
+      task.pendingShot=false;task.urgent=true;task.continuation={};
+     }else if(!task.continuation.awaiting()){
       attackMadeProgress(*a,task,world.frame);
       int64_t tx=t?int64_t(a->x)-t->x:0,ty=t?int64_t(a->y)-t->y:0;
       const auto*proof=magneticProbeFor(world,*a,task.target);
@@ -306,6 +330,9 @@ public:
    for(int i:work){const auto&intent=world.intents[i];auto it=advanced_.find(intent.id);const Actor* a=actor(intent.id);
     if(!a||it==advanced_.end()||!active.count(intent.id)||dropping.count(intent.id))continue;auto&task=it->second;bool mag=task.mode==MagnetronMove;int purpose=mag?3:1;
     if(!mag){stepAdvanced(world,*a,task,combat,veteran,elite,pathTimeout,scanHz,targetPriority);continue;}
+    if(task.continuation.awaiting()&&!a->liftTarget){
+     task.urgent=false;if(task.continuation.mission==1)task.progress.combat(a->x,a->y,world.frame);continue;
+    }
     task.urgent=false;task.scanned=true;task.scannedAt=world.tick;
     const Actor* current=task.attacking?actor(task.target):nullptr;if(current&&!positionValid(*current))current=nullptr;
     if(task.global&&task.stance==unitmodes::GuardStance&&task.attacking&&a->target&&!current){task.progress.combat(a->x,a->y,world.frame);continue;}
@@ -414,7 +441,7 @@ public:
        if(sent<MaxOrders&&world.frame>task.sent&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
        continue;
       }
-      uint32_t destination=rangeMoveCell(*a,*best,bestTooClose);bool pending=continueMove&&world.frame-task.sent<12;
+      uint32_t destination=rangeMoveCell(*a,*best,bestTooClose);bool pending=continueMove&&!task.continuation.renew()&&world.frame-task.sent<12;
       bool moving=continueMove&&a->mission==2&&a->destinationCell==task.moveCell;
       int64_t dx=int64_t(a->x)-(int(task.moveCell%1000)*256+128),dy=int64_t(a->y)-(int(task.moveCell/1000)*256+128);
       bool arrived=dx*dx+dy*dy<=128*128;
@@ -425,7 +452,7 @@ public:
       if(sent<MaxOrders&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
       continue;
      }
-     bool attack=task.retryShot||!task.attacking||task.target!=best->id||((a->target!=best->id||a->mission!=1)&&world.frame-task.sent>=12);
+     bool attack=task.retryShot||!task.attacking||task.target!=best->id||((a->target!=best->id||a->mission!=1)&&(task.continuation.renew()||world.frame-task.sent>=12));
      if(sent<MaxOrders&&world.frame>task.sent&&attack&&add(combat,{a->id,task.token,best->id,0,1,0,purpose}))++sent;
      continue;
     }
@@ -452,9 +479,19 @@ public:
     if(rangeTarget){task.progress.combat(a->x,a->y,world.frame);continue;}
     // Sticky (6) permanently blocks Unit::ReadyToNextMission. Ordinary
     // Guard stays interruptible by both native clicks and future automation.
-    if(task.attacking){if(sent<MaxOrders&&add(combat,{a->id,task.token,0,task.progress.hold?0:task.cell,task.progress.hold?5:2,task.progress.hold?0:11,purpose}))++sent;continue;}
+    const bool returning=task.attacking||task.moveCell!=task.cell||task.pursuit;
+    if(returning){task.progress={};task.progress.begin(a->x,a->y,world.frame);}
     task.progress.update(a->x,a->y,world.frame,a->mission,int(task.cell%1000)*256+128,int(task.cell/1000)*256+128,std::clamp(pathTimeout,30,900));
-    if(task.progress.hold&&!task.stopped&&sent<MaxOrders&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
+    if(task.progress.hold){
+     if(!task.stopped&&sent<MaxOrders&&add(combat,{a->id,task.token,0,0,5,0,purpose}))++sent;
+     continue;
+    }
+    // The original Move or our restored Move may be overwritten even with
+    // no enemy remaining. Continue toward the explicit anchor, not Guard.
+    const bool routeObserved=a->mission==2&&a->destinationCell==task.cell;
+    const bool pending=!returning&&!task.continuation.renew()&&world.frame-task.sent<12;
+    if(!routeObserved&&!pending&&a->queued==-1&&sent<MaxOrders&&
+       add(combat,{a->id,task.token,0,task.cell,2,11,purpose}))++sent;
    }
   }
   for(auto i=advanced_.begin();i!=advanced_.end();)if(!active.count(i->first)&&!suspended.count(i->first))i=advanced_.erase(i);else ++i;

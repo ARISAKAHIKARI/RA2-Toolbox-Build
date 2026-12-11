@@ -1,6 +1,9 @@
 // Included inside Planner: source-aware ranking over Runtime-published evidence.
  void stepAdvanced(const World&w,const Actor&a,Advanced&task,std::vector<Order>&out,int veteran,int elite,int pathTimeout,int scanHz,int priority){
   if(a.combatFirst<0||a.combatCount<0||a.combatFirst>w.combatCount||a.combatCount>w.combatCount-a.combatFirst)return;
+  if(task.continuation.awaiting()){
+   task.urgent=false;if(task.continuation.mission==1)task.progress.combat(a.x,a.y,w.frame);return;
+  }
   const auto source=targetselection::sourceForIntent(task.global,
    task.stance==unitmodes::GuardStance,task.stance==unitmodes::AreaGuardStance);
   const auto priorityId=targetselection::priorityFor(source,uint32_t(priority));
@@ -67,14 +70,14 @@
   bool minimumStalled=bestReposition&&task.attacking&&task.target==best->id&&w.frame-task.attackProgress>=24;
   bool minimumMove=bestReposition&&!task.attacking&&task.pursuit==best->id;
   if((minimumStalled||minimumMove)&&best){
-   uint32_t destination=rangeMoveCell(a,*best,true);bool pending=minimumMove&&w.frame-task.sent<12;
+   uint32_t destination=rangeMoveCell(a,*best,true);bool pending=minimumMove&&!task.continuation.renew()&&w.frame-task.sent<12;
    bool movingTo=a.mission==2&&a.destinationCell==task.moveCell;int64_t dx=int64_t(a.x)-(int(task.moveCell%1000)*256+128),dy=int64_t(a.y)-(int(task.moveCell/1000)*256+128);
    if(destination&&!pending&&(!movingTo||dx*dx+dy*dy<=128*128))add(out,{a.id,task.token,0,destination,2,11,CombatOrder,0,best->id});
    return;
   }
   if(bestReady||bestReposition){
    task.progress.combat(a.x,a.y,w.frame);
-   bool attack=!task.attacking||task.target!=best->id||a.target!=best->id||a.mission!=1||(moving&&!bestReposition);
+   bool attack=!task.attacking||task.target!=best->id||a.target!=best->id||a.mission!=1;
    if(attack&&w.frame-task.sent>=2)add(out,{a.id,task.token,best->id,0,1,0,CombatOrder});
    return;
   }
@@ -87,9 +90,9 @@
   if(best){int x=best->x/256,y=best->y/256;if(x>0&&x<512&&y>0&&y<512){destination=uint32_t(y*1000+x);pursuit=best->id;}}
   // Hold belongs to one goal; a completed waypoint must not pin a new pursuit.
   if(task.attacking||task.moveCell!=destination||task.pursuit!=pursuit){task.pendingShot=false;task.progress={};task.progress.begin(a.x,a.y,w.frame);}
-  else task.progress.update(a.x,a.y,w.frame,a.mission,int(destination%1000)*256+128,int(destination/1000)*256+128,std::clamp(pathTimeout,30,900));
+  task.progress.update(a.x,a.y,w.frame,a.mission,int(destination%1000)*256+128,int(destination/1000)*256+128,std::clamp(pathTimeout,30,900));
   if(task.progress.hold){if(!task.stopped)add(out,{a.id,task.token,0,0,5,0,CombatOrder});return;}
-  bool pending=task.moveCell==destination&&task.pursuit==pursuit&&w.frame-task.sent<12&&!task.attacking;
+  bool pending=task.moveCell==destination&&task.pursuit==pursuit&&!task.continuation.renew()&&w.frame-task.sent<12&&!task.attacking;
   bool observed=a.mission==2&&a.destinationCell==destination;
-  if(!pending&&!observed&&w.frame-task.sent>=(pursuit&&moving?12:2))add(out,{a.id,task.token,0,destination,2,11,CombatOrder,0,pursuit});
+  if(!pending&&!observed&&a.queued==-1&&w.frame-task.sent>=(pursuit&&moving&&!task.continuation.renew()?12:2))add(out,{a.id,task.token,0,destination,2,11,CombatOrder,0,pursuit});
  }

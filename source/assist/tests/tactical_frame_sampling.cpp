@@ -1290,6 +1290,35 @@ static void testRuntimeEmptyCombatCadence(){
  runtimeDirectActions=false;
  std::puts("PASS direct Runtime completed-empty combat cadence and active-target bypass");
 }
+static void testMovingCaptureWiring(){
+ reset();sh->computeApplied=compute::All;runtimeDirectActions=true;worldFrameCommandWorker.active=false;
+ sh->advancedPriority=targetselection::MovingAcquisitionFlag;
+ const uint32_t type=makeType(),p=object(type,2,20,lastHouse,8192,8192);
+ makeWeapon(type);set<int>(p+0xAC,2);
+ const uint32_t cell=alloc();set<short>(cell+0x24,40);set<short>(cell+0x26,40);
+ set<uint32_t>(0x400000+(40*512+40)*4,cell);set<uint32_t>(p+0x5A4,cell);
+ vectorAt(0xA8EC78,0x800000,{p});
+ static int callbacks=0;
+ const auto eligible=+[](uint32_t,uint32_t,int k,uint32_t){return k==2;};
+ const auto due=+[](const planner::Actor&a){++callbacks;return a.id==20;};
+ static bool scanned[planner::MaxActors]{};
+ for(int nativeBit:{0,1}){
+  sh->nativeCombatQueries=nativeBit;callbacks=0;
+  check(refreshWorldIndex(snap.frame)&&publishPlanningWorld(lastHouse,snap.frame,clockNow,true,eligible,due,scanned),
+        "ordinary move did not publish independently of the selector option");
+  check(callbacks==1&&planningWorld.count==1&&scanned[0]&&planningWorld.actors[0].combatFirst>=0,
+        "ordinary Move's probe callback was missing from raw/native selection lane");
+  ++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);
+ }
+ // A non-null unresolved target is not an observed removal of a target.
+ const uint32_t unknown=alloc();set<uint32_t>(p+0x2B4,unknown);
+ check(refreshWorldIndex(snap.frame)&&publishPlanningWorld(lastHouse,snap.frame,clockNow,true,eligible,due,scanned),
+       "unresolved source publication");
+ check(planningWorld.actors[0].combatFirst==planner::UnknownCommandObservation&&!scanned[0],
+       "non-null unresolved source target became an empty successful scan");
+ runtimeDirectActions=false;
+ std::puts("PASS ordinary Move callbacks with raw/native selector, unresolved source protection");
+}
 static void testDirectCombatDodge(){
  reset();sh->computeApplied=compute::All;sh->flags=AdvancedInput;sh->dodgeEnabled=1;
  const uint32_t type=makeType(),airType=makeType(),p=object(type,2,20),
@@ -1613,5 +1642,5 @@ static void testCommandAdmission(){
  std::puts("PASS command admission releases blocked mailboxes and preserves the original valid selection");
 }
 #ifndef TACTICAL_FRAME_NO_MAIN
-int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testDeployedAutoBoard();testPickupGuardCandidates();testPickupStartRecovery();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testRuntimeEmptyCombatCadence();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();testCommandAdmission();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
+int main(int argc,char**){sh=new Shared{};if(argc>1){testIdentitySampleFailure();return 0;}testCooperative();testDelayedAircraftPlan();testLoad();testPickup();testDeployedAutoBoard();testPickupGuardCandidates();testPickupStartRecovery();testBoardingLedgerUnknown();testDodge();testDodgeLeaseMissing();testReverse();testMissile();testCapturedRosterIndex();testIdleMagnetronAcquisition();testOrdinaryStanceAdmission();testIdentitySampleFailure();testMissionReceiptIncomplete();testLeasesNeedCompleteIdentityNotSecondLiveRead();testUnload();testPlanning();testRepair();testDirectRuntimeRepair();testDodgeThreatIndex();testRuntimeEmptyCombatCadence();testMovingCaptureWiring();testDirectCombatDodge();testNativeRosterObservation();testDirectMissileLoad();testOre();testDirectOre();testDelayedPlanning();testDefenseIndex();testCommandAdmission();check(!sampleReadDepth,"final scope leaked");delete sh;std::puts("PASS all tactical sampling production-path checks (synthetic CPU fixture)");}
 #endif

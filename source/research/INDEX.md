@@ -374,3 +374,5 @@
 | pre.4 原生查询批次、躲弹索引与轻量来源历史 | [查询与历史成本修复](2026-11-14-native-query-and-history-cost.md) | queryEnterAction TargetIndex LoadObservation missile Observation |
 
 - [2026-12-11：原版威胁判定与目标选择迁移](2026-12-11-native-threat-selection.md)：GreatestThreat、CanAutoTargetObject、原版扫描范围与排序；当前为参考资料及策略契约，待零售二进制验证和 Runtime 接线。
+
+- [2026-12-11：移动攻击回执与续跑](2026-12-11-moving-attack-continuation.md)：固定参考门禁、组合 Move 回执、显式移动攻击/磁电恢复、未知状态；未新增原版 exe 验证。

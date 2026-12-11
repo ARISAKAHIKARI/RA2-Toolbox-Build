@@ -193,3 +193,7 @@ State 以 UID 保存对象指针、manual revision、目的地及辅助格、当
 | P2 | 后续排序模式 | 保留稳定优先级 ID；不把 Hunt 混入现有 Attack |
 
 参考实现以 YRpp、VERA20K 为主；[历史研究笔记](../source/research/2026-12-11-native-threat-selection.md) 保留早期方案及其修改过程，旧段落中的“尚未接入”等状态不能覆盖本文件的当前锚点。VERA20K 固定参考版本为 [7e65640](https://github.com/YuriPlanet/vera20k/tree/7e65640246252491271a336d7de8c695c7b21f5c)，主要参考 combat/greatest_threat.rs、threat_range.rs、fire_error.rs、world/techno_ai/target_scan.rs、mission/mega_mission.rs、world/world_commands.rs、mission/retask.rs（均位于 src/sim 下）。引用的复刻源码不是对实际运行中原版 EXE 的验证。
+
+### 移动攻击的持续回执与恢复（0a9b714 后续）
+
+普通 Move 的索敌采集独立于 raw/native 武器选择开关。对已提交的组合 Move 允许观察同一 Queued Move 上的目标但不重复提交。明确观测到目标后又被清除，使用现有扫描和 live admission 恢复。普通高级移动攻击与磁电共用纯 Planner Continuation：匹配目标/目的格，不把任意 Mission 变更等同于玩家取消；漏采保留任务、同帧不重复、原生队列未落定先等待、未观测按有界时窗重试。真正抵达、配置无进展超时和明确手动改令仍有效。原生武器物理开火门禁、新 Hook、未接管的原生路径及特殊功能所有权不变。参见 [详细审计与验收边界](../source/research/2026-12-11-moving-attack-continuation.md)。

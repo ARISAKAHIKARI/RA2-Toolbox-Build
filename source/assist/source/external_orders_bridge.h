@@ -116,7 +116,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  auto&w=planningCapture;
  struct DropCandidate {uint32_t pointer,victim;int actor;};
  static DropCandidate dropCandidates[planner::MaxActors],liftCandidates[planner::MaxActors];int dropCount=0,liftCount=0;
- bool queryCombat=false,movingCapture=false;static bool oreParticipant[planner::MaxActors];
+ bool queryCombat=false,movingCapture=false,haveMovingSources=false;static bool oreParticipant[planner::MaxActors];
  uint32_t nextMode=0;
  static uint32_t lastMode;static bool lastNativeEnrichment=false,lastHostPublication=true;
  bool nativeEnrichment=false;
@@ -129,7 +129,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  // Keep immutable observation provenance only for the legacy graph lane.
  const auto collect=[&](const worldframe::Key&source,bool native)->bool{
  if(planningWorld.match==match&&source.frame<planningWorld.frame)return false;
- movingCapture=native&&allowNativeRead&&movingEligible&&movingDue&&movingScanned;
+ movingCapture=native&&allowNativeRead&&movingEligible&&movingDue&&movingScanned;haveMovingSources=false;
  bool advanced=((modeFlags()&(AdvancedInput|MagnetronInput))&&nativeCount>0)||movingCapture;
  bool ore=((sh->flags|sh->plannerTracking|sh->runtimeTracking)&AutoOreReturn)!=0;
  bool minerDefense=sh->minerDefenseEnabled||minerDefensePending();
@@ -267,6 +267,7 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   const auto* actor=nativeRosterBasic(directory,ordinal,BasicType);
   const uint32_t type=actor?actor->type:typeOf(p,k);if(!type)continue;
   const bool movingSource=movingCapture&&ownActor&&movingEligible(p,type,k,house);
+  haveMovingSources|=movingSource;
   bool tracked=advanced&&ownActor&&(orderIndex(p)>=0||movingSource);
   bool dropSource=drop&&ownActor&&effectiveMagnetronDrop(p)&&rawMagnetron(p,featuretypes::MagnetronDrop);
   bool harvester=ore&&ownActor&&k==2&&oreMiner(type);
@@ -291,10 +292,13 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
   // Same invocation, before native queries: reuse the observed map bit.
   if(!(native?nativeActors[pass][i].onMap:get<bool>(p+0x74))||!(actor?actor->alive:get<bool>(p+0x90)))a.flags|=planner::OffMap;
   if(actor?actor->carrier:get<uint32_t>(p+0x11C))a.flags|=planner::Transported;if(get<int>(p+0x220)!=0)a.flags|=planner::Cloaked;
-  a.target=rawObjectID(actor?actor->target:get<uint32_t>(p+0x2B4));
+  const uint32_t targetPointer=actor?actor->target:get<uint32_t>(p+0x2B4);
+  a.target=rawObjectID(targetPointer);
   const uint32_t destination=actor?actor->destination:(k!=3?get<uint32_t>(p+0x5A4):0);
   a.destination=rawObjectID(destination);
   if(destination>=0x10000&&!a.destination){int x=get<short>(destination+0x24),y=get<short>(destination+0x26);if(readMapCell(x,y)==destination)a.destinationCell=uint32_t(y*1000+x);}
+  if(tracked&&((targetPointer&&!a.target)||(destination&&!a.destination&&!a.destinationCell)))
+   a.combatFirst=planner::UnknownCommandObservation; // not an observed clear
   if(turret)a.flags|=planner::PointDefense;if(threat)a.flags|=planner::Saboteur;
   if(spider)a.flags|=planner::ParasiteThreat;if(minerDefenseOwns(a.id))a.flags|=planner::HarvesterDefending;
   if(advanced||defense||dropSource||spider||spiderSource)rawCombatInfo(p,type,k,a,tracked||turret||dropSource||spiderSource,true);
@@ -328,7 +332,11 @@ static bool publishPlanningWorld(uint32_t house,int frame,DWORD now,bool allowNa
  for(int i=0;i<nativeCount&&w.intentCount<planner::MaxIntents;++i){auto&o=nativeOrders[i];w.intents[w.intentCount++]={o.id,o.cell,o.token,o.mode,panelAttackIntentFlags(o,house)};}
  // Launcher stance requires the original weapon selector even when the
  // general experimental query option is off. Defer the pass beyond capture.
- queryCombat=allowNativeRead&&advanced&&sh->nativeCombatQueries;
+ // Ordinary Move's own selector callback used to be omitted whenever
+ // the shared native-selector bit was false. Keep this lane independent;
+ // the actual per-pair query still honors the native/raw policy.
+ if(movingCapture)std::fill_n(movingScanned,w.count,false);
+ queryCombat=allowNativeRead&&advanced&&(sh->nativeCombatQueries||haveMovingSources);
  if(allowNativeRead&&advanced&&!queryCombat)for(int n=0;n<w.count;++n){const auto&a=w.actors[n];if((a.flags&planner::Own)&&planner::spawnLauncher(a)&&unitStanceMode(a.sourcePointer)==unitmodes::AttackStance){queryCombat=true;break;}}
  if(advanced&&!queryCombat)collectCombatProbes(w,true);
  if((!native&&!sampleReadComplete)||(defenseProven&&(native?sh->featureConfigSeq!=defenseRevision:!antiTheftSourceCurrent(defenseSource,defenseRevision)))){

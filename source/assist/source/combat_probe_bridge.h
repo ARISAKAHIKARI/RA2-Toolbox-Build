@@ -1,5 +1,8 @@
 #include "retail_threat_facts.h"
 #include "target_selection_engine.h"
+#include "moving_acquisition_state.h"
+// Optional Runtime-only selected-unit diagnostic; no new protocol field.
+static void (*movingProbeTrace)(uint32_t,uint8_t,unsigned,uint32_t)=nullptr;
 #include <cstring>
 #include <limits>
 #include <algorithm>
@@ -346,7 +349,13 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
   // The first ordinary-move implementation is for conventional vehicle
   // weapons. Do not acquire beams, spawned craft, temporal or particle fire.
   if(!mobile||fireParticles||sparkParticles||
-    (source.weapons[0].flags&(planner::SpawnerWeapon|planner::TemporalWeapon|planner::MagneticWeapon|planner::LocomotorWeapon)))return result;
+    (source.weapons[0].flags&(planner::SpawnerWeapon|planner::TemporalWeapon|planner::MagneticWeapon|planner::LocomotorWeapon))){
+   if(movingProbeTrace&&(actor.flags&planner::Selected)){
+    const unsigned detail=(mobile?1u:0u)|(fireParticles?2u:0u)|(sparkParticles?4u:0u)|(source.weapons[0].flags<<8);
+    movingProbeTrace(p,movingacquisition::WeaponBlocked,detail,result.target);
+   }
+   return result;
+  }
  }
  if(detectedASW){char id[24]{};if(!readLiveWorld(weapon+0x24,id,23)||strcmp(id,"ASWLauncher")||!planner::unlimitedSpawnRange(source.weapons[0]))return result;}
  if(detected)target.flags&=~planner::Cloaked;
@@ -561,7 +570,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
  // Finish one native-ordered scan atomically per source. These stances use
  // the native air prepass and cell rings; AdvancedMove adds acquisition padding.
  for(;visited<w.count&&sources<128;++visited){int index=(cursor+visited)%w.count;auto&a=w.actors[index];
-  if(!(a.flags&planner::Own)||a.flags&(planner::Disabled|planner::Transported|planner::Limbo|planner::OffMap|planner::Manipulated))continue;
+  if(a.combatFirst==planner::UnknownCommandObservation||!(a.flags&planner::Own)||a.flags&(planner::Disabled|planner::Transported|planner::Limbo|planner::OffMap|planner::Manipulated))continue;
   uint32_t p=worldByID(a.id);int order=p&&p==a.sourcePointer?orderIndex(p):-1;
   const bool moving=!rawOnly&&movingDue&&movingDue(a);
   if((!moving&&(order<0||(nativeOrders[order].mode!=planner::OrdinaryMove&&nativeOrders[order].mode!=planner::MagnetronMove)||nativeOrders[order].panelSuspended))||burstOwns(a.id)||dodgeOwns(a.id))continue;
@@ -656,7 +665,12 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
     else for(int n=0;n<acceptedCount;++n)w.combat[w.combatCount++]=probeByActor[acceptedOrder[n]];
    }else w.combat[w.combatCount++]=probeByActor[winner];
   }
-  if(faulted){w.combatCount=first;if(idleThrottle)task.emptyScan.record(key,uint32_t(w.frame),false,delays);continue;}
+  if(faulted){
+   w.combatCount=first;
+   if(moving&&movingProbeTrace&&(a.flags&planner::Selected))movingProbeTrace(p,movingacquisition::ScanUnknown,1,0);
+   if(idleThrottle)task.emptyScan.record(key,uint32_t(w.frame),false,delays);
+   continue;
+  }
   a.combatFirst=first;a.combatCount=w.combatCount-first;
   if(moving&&movingScanned)movingScanned[index]=true;
   if(idleThrottle){

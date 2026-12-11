@@ -2341,6 +2341,20 @@ static void logCommandReceipts(const Snapshot& s){
     L" mode="+(e.failure?L"vehicle-only":L"paired")+L" stage="+stages[e.flags-uint8_t(loading::PickupTrace::NoCell)]+
     L" cell="+std::to_wstring(e.target)+L" attempt="+std::to_wstring(e.phase)+L" submitError="+std::to_wstring(e.observedAt));continue;
   }
+  if(e.flags>=0x90&&e.flags<=0x9f){
+   static constexpr const wchar_t* stages[]={L"type-block",L"actor-block",L"route-block",L"ownership-block",L"route-established",L"awaiting-target",L"scan-empty",L"live-recheck-blocked",L"winner",L"queue-rejected",L"queued",L"target-observed",L"target-lost",L"unobserved-timeout",L"weapon-block",L"target-held"};
+   std::wstring detail=L" detail="+std::to_wstring(e.observedAt);
+   if(e.flags==0x90&&!(e.observedAt&0x80000000u)){
+    const auto bits=e.observedAt;
+    detail+=L" MobileFire="+std::to_wstring(bool(bits&1))+L" OpportunityFire="+std::to_wstring(bool(bits&2))+
+     L" CanPassiveAcquire="+std::to_wstring(bool(bits&4))+L" Turret="+std::to_wstring(bool(bits&8))+
+     L" expansion="+std::to_wstring(bool(bits&64))+L" harmless="+std::to_wstring(bool(bits&128));
+   }else if(e.flags==0x9e)detail+=L" FireWhileMoving="+std::to_wstring(bool(e.observedAt&1))+
+     L" fireParticles="+std::to_wstring(bool(e.observedAt&2))+L" sparkParticles="+std::to_wstring(bool(e.observedAt&4));
+   critical(L"moving-acquisition frame="+std::to_wstring(e.queuedAt)+L" unit="+std::to_wstring(e.unit)+
+    L" stage="+stages[e.flags-0x90]+L" mission="+std::to_wstring(int(e.phase)-1)+L" queued="+std::to_wstring(int(e.owner)-1)+
+    detail+L" target="+std::to_wstring(e.target));continue;
+  }
   if(e.flags>=0x60&&e.flags<=0x6f){
    const wchar_t* stage=L"unknown";
    switch(e.flags){case 0x60:stage=L"registered";break;case 0x61:stage=L"manual-pause";break;

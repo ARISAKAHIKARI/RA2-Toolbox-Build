@@ -5,7 +5,7 @@
 using namespace assist;using namespace assist::planner;
 int main(){
  auto data=std::make_unique<World>();auto&w=*data;Planner p;w.match=1;w.frame=1;w.count=8;w.intentCount=1;
- auto&a=w.actors[0];a.id=10;a.kind=2;a.flags=Own;a.x=a.y=5000;a.range=2048;a.mission=2;a.rearmStart=-1;
+ auto&a=w.actors[0];a.id=10;a.kind=2;a.flags=Own;a.x=a.y=5000;a.range=2048;a.mission=2;a.queued=-1;a.rearmStart=-1;
  a.weapons[0]={2048,256,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7FF};w.intents[0]={10,30030,0,MagnetronMove};
  for(int i=1;i<8;++i){auto&e=w.actors[i];e.id=20+i;e.kind=2;e.flags=Enemy;e.cost=100*i;e.x=5500;e.y=5100;}
  w.actors[7].flags|=Airborne;w.actors[6].flags|=Manipulated;w.actors[5].kind=3;w.actors[4].flags|=Organic;
@@ -44,25 +44,27 @@ int main(){
  a.liftTarget=0;a.liftHeight=0;w.intents[0].global=0;
  // Native Attack is allowed beyond firing range and inside minimum range.
  for(int offset:{128,2304}){
-  p.reset();w.frame=300;w.count=2;w.intentCount=1;a.manualVersion=0;a.target=0;a.mission=5;a.x=a.y=5000;a.rearmStart=-1;a.rearmDuration=0;
+  p.reset();w.frame=300;w.count=2;w.intentCount=1;a.manualVersion=0;a.target=0;a.mission=5;a.queued=-1;a.x=a.y=5000;a.rearmStart=-1;a.rearmDuration=0;
   auto&e=w.actors[1];e.flags=Enemy;e.x=a.x+offset;e.y=a.y;
   orders=magneticfixture::step(p,w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].mission==1&&orders[0].target==e.id&&!orders[0].destination);p.accepted(orders[0],w.frame);
-  a.target=e.id;a.mission=1;
+  a.target=e.id;a.mission=1;a.queued=-1;
   // Continuous motion past the old 45-frame and configured 90-frame deadlines
   // must not generate replacement orders or count an unobserved shot.
   for(int n=0;n<120;++n){++w.frame;a.x+=20;e.x+=20;assert(magneticfixture::step(p,w,MagnetronInput,200,300,90).empty());}
   assert(!p.magnetUnverified&&!p.magnetShots);
  }
- p.reset();++w.frame;w.actors[1].x=a.x+3000;orders=magneticfixture::step(p,w,MagnetronInput,200,300,90);assert(orders.empty());
+ // No eligible target remains; resume the explicit route instead of idling.
+ p.reset();++w.frame;w.actors[1].x=a.x+3000;orders=magneticfixture::step(p,w,MagnetronInput,200,300,90);
+ assert(orders.size()==1&&orders[0].mission==2&&orders[0].destination==30030&&!orders[0].target);
  // A stationary Attack outside either boundary must leave the wait state.
  // Global mode uses the same pursuit moves, and returns to Attack on entry.
  for(int offset:{128,2304}){p.reset();w.frame=600;w.count=2;w.intentCount=1;w.intents[0].global=IntentGlobal|intentStanceFlags(unitmodes::AttackStance);
-  a.x=a.y=5000;a.target=0;a.mission=5;a.destinationCell=0;a.rearmStart=-1;a.rearmDuration=0;
+  a.x=a.y=5000;a.target=0;a.mission=5;a.queued=-1;a.destinationCell=0;a.rearmStart=-1;a.rearmDuration=0;
   auto&e=w.actors[1];e.x=a.x+offset;e.y=a.y;e.flags=Enemy;
-  orders=magneticfixture::step(p,w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].mission==1);p.accepted(orders[0],w.frame);a.target=e.id;a.mission=1;
+  orders=magneticfixture::step(p,w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].mission==1);p.accepted(orders[0],w.frame);a.target=e.id;a.mission=1;a.queued=-1;
   for(int n=0;n<23;++n){++w.frame;assert(magneticfixture::step(p,w,MagnetronInput,200,300,90).empty());}
   ++w.frame;orders=magneticfixture::step(p,w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].mission==2&&orders[0].pursuit==e.id&&!orders[0].target);
-  if(offset==128)assert(int(orders[0].destination%1000)*256+128<a.x);p.accepted(orders[0],w.frame);a.mission=2;a.destinationCell=orders[0].destination;
+  if(offset==128)assert(int(orders[0].destination%1000)*256+128<a.x);p.accepted(orders[0],w.frame);a.mission=2;a.queued=-1;a.destinationCell=orders[0].destination;
   for(int n=0;n<12;++n){++w.frame;assert(magneticfixture::step(p,w,MagnetronInput,200,300,90).empty());}
   e.x=a.x+1024;++w.frame;orders=magneticfixture::step(p,w,MagnetronInput,200,300,90);assert(orders.size()==1&&orders[0].mission==1&&orders[0].target==e.id);
  }
@@ -71,14 +73,14 @@ int main(){
  {
   auto guardData=std::make_unique<World>();auto&gw=*guardData;Planner guard;
   gw.match=3;gw.frame=1;gw.count=2;gw.intentCount=1;
-  auto&m=gw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=5;m.rearmStart=-1;
+  auto&m=gw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=5;m.queued=-1;m.rearmStart=-1;
   m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
   auto&v=gw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=15000;v.y=5000;
   gw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::GuardStance)};
   auto step=[&]{return magneticfixture::step(guard,gw,MagnetronInput,200,300,90);};
   assert(step().empty()&&guard.hasJobs());
   v.x=5500;++gw.frame;auto result=step();assert(result.size()==1&&result[0].mission==1&&result[0].target==v.id);
-  guard.accepted(result[0],gw.frame);m.target=v.id;m.mission=1;
+  guard.accepted(result[0],gw.frame);m.target=v.id;m.mission=1;m.queued=-1;
   v.x=10000;++gw.frame;result=step();
   assert(result.size()==1&&result[0].mission==5&&!result[0].target&&!result[0].pursuit);
  }
@@ -88,21 +90,21 @@ int main(){
  {
   auto areaData=std::make_unique<World>();auto&aw=*areaData;Planner area;
   aw.match=4;aw.frame=1;aw.count=2;aw.intentCount=1;
-  auto&m=aw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=11;m.rearmStart=-1;
+  auto&m=aw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=11;m.queued=-1;m.rearmStart=-1;
   m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
   auto&v=aw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=15000;v.y=5000;m.target=v.id;
   aw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::AreaGuardStance)};
   auto step=[&]{return magneticfixture::step(area,aw,MagnetronInput,200,300,90);};
   assert(step().empty()&&area.hasJobs());
-  m.mission=2;++aw.frame;assert(step().empty()); // native Area Guard owns the approach
-  m.mission=1;++aw.frame;auto result=step();
+  m.mission=2;m.queued=-1;++aw.frame;assert(step().empty()); // native Area Guard owns the approach
+  m.mission=1;m.queued=-1;++aw.frame;auto result=step();
   assert(result.size()==1&&result[0].mission==11&&!result[0].target&&!result[0].pursuit);
   area.accepted(result[0],aw.frame);
-  v.x=5500;m.mission=11;
+  v.x=5500;m.mission=11;m.queued=-1;
   for(int n=0;n<11;++n){++aw.frame;assert(step().empty());} // accepted Area Guard restoration grace
   ++aw.frame;result=step();
   assert(result.size()==1&&result[0].mission==1&&result[0].target==v.id);
-  area.accepted(result[0],aw.frame);m.mission=1;m.target=v.id;++aw.frame;assert(step().empty());
+  area.accepted(result[0],aw.frame);m.mission=1;m.queued=-1;m.target=v.id;++aw.frame;assert(step().empty());
   m.liftTarget=v.id;m.liftHeight=0;v.flags|=Manipulated;++aw.frame;assert(step().empty());
   m.liftHeight=1;++aw.frame;result=step();
   assert(result.size()==1&&result[0].mission==11&&!result[0].target&&!result[0].pursuit);
@@ -113,7 +115,7 @@ int main(){
  {
   auto areaData=std::make_unique<World>();auto&aw=*areaData;Planner area;
   aw.match=5;aw.frame=1;aw.count=2;aw.intentCount=1;
-  auto&m=aw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=11;
+  auto&m=aw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=11;m.queued=-1;
   m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
   auto&v=aw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
   aw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::AreaGuardStance)};
@@ -124,7 +126,7 @@ int main(){
  {
   auto idleData=std::make_unique<World>();auto&iw=*idleData;Planner idlePlanner;
   iw.match=6;iw.frame=1;iw.count=2;iw.intentCount=1;
-  auto&m=iw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=0;m.rearmStart=-1;
+  auto&m=iw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=0;m.queued=-1;m.rearmStart=-1;
   m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
   auto&v=iw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
   iw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal};
@@ -135,12 +137,12 @@ int main(){
  {
   auto data=std::make_unique<World>();auto&sw=*data;Planner suspended;
   sw.match=7;sw.frame=1;sw.count=2;sw.intentCount=1;
-  auto&m=sw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=2;
+  auto&m=sw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=2;m.queued=-1;
   m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
   auto&v=sw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
   sw.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::AttackStance)|IntentSuspended};
   for(int n=0;n<20;++n){assert(magneticfixture::step(suspended,sw,MagnetronInput,200,300,90).empty());++sw.frame;}
-  m.mission=5;sw.intents[0].global=IntentGlobal|intentStanceFlags(unitmodes::AttackStance);
+  m.mission=5;m.queued=-1;sw.intents[0].global=IntentGlobal|intentStanceFlags(unitmodes::AttackStance);
   auto first=magneticfixture::step(suspended,sw,MagnetronInput,200,300,90);
   assert(first.size()==1&&first[0].mission==1&&first[0].target==21);
   suspended.accepted(first[0],sw.frame);
@@ -152,14 +154,15 @@ int main(){
  for(unsigned global:{0u,1u}){
   auto cycleData=std::make_unique<World>();auto&cw=*cycleData;Planner cycle;
   cw.match=1;cw.frame=1;cw.count=2;cw.intentCount=1;
-  auto&m=cw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=5;m.rearmStart=-1;
+  auto&m=cw.actors[0];m.id=10;m.kind=2;m.flags=Own;m.x=m.y=5000;m.range=2048;m.mission=5;m.queued=-1;m.rearmStart=-1;
   m.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
-  cw.intents[0]={10,30030,0,MagnetronMove,global?(IntentGlobal|intentStanceFlags(unitmodes::GuardStance)):0u};
+  // This rotation fixture is stationary at its explicit route goal.
+  cw.intents[0]={10,19019,0,MagnetronMove,global?(IntentGlobal|intentStanceFlags(unitmodes::GuardStance)):0u};
   auto&v=cw.actors[1];v.id=21;v.kind=2;v.flags=Enemy;v.x=5500;v.y=5000;
   auto next=[&](){return magneticfixture::step(cycle,cw,MagnetronInput,200,300,90);};
   for(int repeat=0;repeat<3;++repeat){
    auto result=next();assert(result.size()==1&&result[0].mission==1&&result[0].target==v.id);
-   cycle.accepted(result[0],cw.frame);m.target=v.id;m.mission=1;
+   cycle.accepted(result[0],cw.frame);m.target=v.id;m.mission=1;m.queued=-1;
    m.liftTarget=v.id;m.liftHeight=0;v.flags=Enemy|Manipulated;
    ++cw.frame;assert(next().empty());
    ++cw.frame;assert(next().empty()); // actual attachment still on the ground
@@ -167,7 +170,7 @@ int main(){
    assert(result.size()==1&&result[0].mission==5&&!result[0].target);
    cycle.accepted(result[0],cw.frame);
    ++cw.frame;assert(next().empty()); // queued Idle is not another shot
-   m.liftTarget=0;m.liftHeight=0;m.target=0;m.mission=5;
+   m.liftTarget=0;m.liftHeight=0;m.target=0;m.mission=5;m.queued=-1;
    v.flags=Enemy|Airborne|Manipulated;++cw.frame;assert(next().empty());
    v.flags=Enemy|Airborne;++cw.frame;assert(next().empty());
    v.flags=Enemy|Manipulated;++cw.frame;assert(next().empty());
@@ -181,7 +184,7 @@ int main(){
   auto data=std::make_unique<World>();auto&frame=*data;Planner rearming;
   frame.match=3;frame.frame=100;frame.count=2;frame.intentCount=1;
   auto&magnet=frame.actors[0];magnet.id=10;magnet.flags=Own;magnet.kind=2;
-  magnet.x=magnet.y=5000;magnet.mission=5;magnet.range=2048;
+  magnet.x=magnet.y=5000;magnet.mission=5;magnet.queued=-1;magnet.range=2048;
   magnet.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};
   frame.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::GuardStance)};
   auto&enemy=frame.actors[1];enemy.id=21;enemy.flags=Enemy;
@@ -189,7 +192,7 @@ int main(){
   auto step=[&]{return magneticfixture::step(rearming,frame,MagnetronInput,200,300,45);};
   auto first=step();assert(first.size()==1&&first[0].target==21);
   rearming.accepted(first[0],frame.frame);
-  magnet.target=21;magnet.mission=1;magnet.rearmStart=80;magnet.rearmDuration=140;
+  magnet.target=21;magnet.mission=1;magnet.queued=-1;magnet.rearmStart=80;magnet.rearmDuration=140;
   frame.count=1;++frame.frame;
   assert(step().empty()&&rearming.magnetUnverified==0);
   frame.count=2;
@@ -205,19 +208,19 @@ int main(){
  for(bool alternate:{false,true}){
   auto data=std::make_unique<World>();auto&frame=*data;Planner stalled;
   frame.match=2;frame.frame=100;frame.count=alternate?3:2;frame.intentCount=1;
-  auto&magnet=frame.actors[0];magnet.id=10;magnet.flags=Own;magnet.kind=2;magnet.x=magnet.y=5000;magnet.mission=5;magnet.range=2048;
+  auto&magnet=frame.actors[0];magnet.id=10;magnet.flags=Own;magnet.kind=2;magnet.x=magnet.y=5000;magnet.mission=5;magnet.queued=-1;magnet.range=2048;
   magnet.weapons[0]={2048,0,GroundWeapon|MagneticWeapon|LocomotorWeapon,0x7ff};frame.intents[0]={10,30030,0,MagnetronMove,IntentGlobal|intentStanceFlags(unitmodes::GuardStance)};
   for(int i=1;i<frame.count;++i){auto&enemy=frame.actors[i];enemy.id=20+i;enemy.flags=Enemy;enemy.kind=2;enemy.x=5500;enemy.y=5000;enemy.cost=1200/i;}
   auto step=[&]{return magneticfixture::step(stalled,frame,MagnetronInput,200,300,90);};
   auto result=step();assert(result.size()==1&&result[0].target==21);stalled.accepted(result[0],frame.frame);
-  magnet.target=21;magnet.mission=1;
+  magnet.target=21;magnet.mission=1;magnet.queued=-1;
   magnet.rearmStart=-1;magnet.rearmDuration=140; // A stopped timer does not extend the retry budget.
   for(int i=0;i<89;++i){++frame.frame;assert(step().empty());}
   ++frame.frame;result=step();assert(result.size()==1&&stalled.magnetUnverified==1&&stalled.magnetShots==0);
   if(alternate){assert(result[0].mission==1&&result[0].target==22);continue;}
   assert(result[0].mission==5&&!result[0].target);stalled.accepted(result[0],frame.frame);
   ++frame.frame;assert(step().empty());
-  ++frame.frame;magnet.target=0;magnet.mission=5;result=step();
+  ++frame.frame;magnet.target=0;magnet.mission=5;magnet.queued=-1;result=step();
   assert(result.size()==1&&result[0].mission==1&&result[0].target==21);
  }
  // Basic armor / AA / AG / minimum range checks use the selected elite profile.
