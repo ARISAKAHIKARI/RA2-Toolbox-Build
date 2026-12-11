@@ -1032,8 +1032,8 @@ static void magnetronTrace(uint32_t p,uint8_t stage,unsigned detail=0,uint32_t t
  auto&entry=snap.recentReceipts[(snap.receiptWrite-1)%RecentReceiptCapacity];entry.flags=stage;
  entry.phase=uint8_t(unitStanceMode(p)+2);entry.owner=uint8_t(unitMagnetronMode(p)+2);
 }
-// A held task is durable across an empty target set and release. Both
-// persistent stances and explicit pure-infinite clicks register here.
+// A held task is durable across an empty target set and release. The stored
+// unit stance remains the sole authority for automatic target acquisition.
 static bool registerHeldMagnetron(uint32_t p,uint32_t house,int stance){
  if(!p||!own(p,house)||!live(p)||!rawMagnetron(p)||!effectiveGlobalMagnetron(p)||stickyOwns(p)||get<bool>(p+0x1C8)||
     get<uint32_t>(p+0x11C)||get<uint32_t>(p+0x2B0)||formationOwns(get<uint32_t>(p+0x10)))return false;
