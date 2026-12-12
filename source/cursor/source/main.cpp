@@ -1059,7 +1059,7 @@ static void draw(){
   return;
  }
  if(manualCursorPause){ShowWindow(overlay,SW_HIDE);return;}
- if(mode==L"hide"&&shared)tooltipFrame.present(shared,presentedPoint,presentation.output,coordinates.domain,coordinates.currentContext,cursorReader);
+ if(mode==L"hide"&&shared)tooltipFrame.present(shared,presentedPoint,presentation.output,coordinates.domain,coordinates.currentContext,cursorReader,gw,gh);
  refreshGameCursor();
  if(GetTickCount()-lastCursorCheck>(systemCursorGuard?100:1000)){lastCursorCheck=GetTickCount();CURSORINFO ci={sizeof(ci)};if(GetCursorInfo(&ci)){int v=(ci.flags&CURSOR_SHOWING)?1:0;if(v!=lastSystemVisible){// When Hook hides the in-game sprite, an independent Windows cursor
    // visibility change must not incorrectly suppress our overlay.

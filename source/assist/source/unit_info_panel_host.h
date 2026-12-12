@@ -9,7 +9,7 @@
 #include <utility>
 #include "../../external_reader/source/unit_info_panel_model.h"
 #include "../../shared/source/overlay_stack.h"
-#include "../../shared/source/overlay_dpi_win.h"
+#include "../../shared/source/overlay_dpi.h"
 #include "unit_info_panel_cameos.h"
 #include "host_cameo_worker.h"
 #include "unit_info_panel_layout.h"
@@ -57,7 +57,7 @@ class Panel {
  external::unitpanel::Model model_{};
  uint64_t signature_=0;DWORD lastGoodAt_=0;uint32_t cameoRevision_=0;
  bool folded_=false;
- int page_=0,focused_=-1,width_=390,height_=40; // logical 96-DPI layout
+ int page_=0,focused_=-1,width_=390,height_=40; // native game-pixel layout
  int pixelW_=390,pixelH_=40;overlaydpi::Scale dpi_{};
  int magnetronMode_=unitmodes::Hidden;void(*magnetronChanged_)(int)=nullptr;
  int aswMode_=unitmodes::Hidden;void(*aswChanged_)(int)=nullptr;
@@ -418,9 +418,9 @@ public:
  void hide(){lastGoodAt_=0;modeReady_=modeInputReady_=false;if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
  void miss(uint32_t match=0){modeInputReady_=false;if((!match||match==model_.match)&&lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
  void destroy(){if(window_){DestroyWindow(window_);window_=nullptr;}paintBuffer_.reset();hostcameo::manager().retire();model_={};signature_=0;}
- void update(const external::unitpanel::Model&model,int x,int bottom,int availableWidth,int availableHeight,overlaydpi::Scale monitorDpi,bool modeInputReady=true,bool modeDisplayReady=true){
+ void update(const external::unitpanel::Model&model,int x,int bottom,int availableWidth,int availableHeight,overlaydpi::Scale canvasScale,bool modeInputReady=true,bool modeDisplayReady=true){
   if(model.selected==0){hide();return;} // confirmed empty, not a transient read miss
-  const int available=monitorDpi.fitWidth(availableWidth);
+  const int available=canvasScale.fitWidth(availableWidth);
   if(model.selected<0||model.groupCount<=0||available<150||availableHeight<=0){miss();return;}
   if(!ensure())return;
   lastGoodAt_=GetTickCount();
@@ -434,10 +434,10 @@ public:
   if(key!=signature_){model_=model;signature_=key;invalidate();}
   const int clamped=external::unitpanel::clampPage(page_,entries(),perPage());
   if(page_!=clamped){page_=clamped;invalidate();}
-  // The same DPI is used for layout, rendering and inverse mouse hit-tests.
-  // The battlefield anchor is a preconverted client/screen point, not a DIP.
+  // The same canvas scale is used for layout, rendering and inverse hit-tests.
+  // The battlefield anchor is already in client/screen pixels.
   const int newWidth=wantedWidth(),newHeight=wantedHeight();
-  const auto dpi=overlaydpi::fitPanel(monitorDpi,newWidth,newHeight,availableWidth,availableHeight);
+  const auto dpi=overlaydpi::fitPanel(canvasScale,newWidth,newHeight,availableWidth,availableHeight);
   const int newPixelW=dpi.width(newWidth),newPixelH=dpi.height(newHeight);
   if(newPixelW>availableWidth||newPixelH>availableHeight){hide();return;}
   if(newWidth!=width_||newHeight!=height_||dpi_!=dpi||pixelW_!=newPixelW||pixelH_!=newPixelH){

@@ -5,7 +5,7 @@
 #include "bridge.h"
 #include "cursor_coordinates_windows.h"
 #include "../../shared/source/overlay_stack.h"
-#include "../../shared/source/overlay_dpi_win.h"
+#include "../../shared/source/overlay_dpi.h"
 #include "../../external_reader/source/native_ui_font.h"
 #include "../../external_reader/source/shared_reader.h"
 
@@ -87,12 +87,12 @@ public:
  static void registerClass(HINSTANCE instance){WNDCLASSW wc{};wc.hInstance=instance;wc.lpfnWndProc=proc;wc.lpszClassName=L"RA2CursorTooltip156";RegisterClassW(&wc);}
  void hide(){if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
  void close(){if(window_){overlaystack::forget(window_);DestroyWindow(window_);window_=nullptr;}text_.clear();width_=height_=maxWidth_=maxHeight_=rasterWidth_=rasterHeight_=0;dpi_={};if(fallbackFont_){DeleteObject(fallbackFont_);fallbackFont_=nullptr;}native_=false;retryAt_=0;font_.reset();pixels_.clear();}
- bool present(const Shared*shared,POINT anchor,const cursorcoordinates::Rect&bounds,cursorcoordinates::Domain domain,HANDLE context,external::ReadSession&reader){
+ bool present(const Shared*shared,POINT anchor,const cursorcoordinates::Rect&bounds,cursorcoordinates::Domain domain,HANDLE context,external::ReadSession&reader,int gameW,int gameH){
   TooltipPacket packet{};POINT actual{};
   if(!bounds.valid()||!readPacket(shared,packet)||!GetPhysicalCursorPos(&actual)||
     actual.x!=packet.x||actual.y!=packet.y)return false;
   if(!ensure(domain,context))return false;
-  const auto dpi=overlaydpi::at(anchor,window_);
+  const auto dpi=overlaydpi::Scale::fromCanvas(gameW,gameH,bounds.width(),bounds.height());
   const int limit=std::min(dpi.fitWidth(bounds.width()),1024),heightLimit=dpi.fitHeight(bounds.height());
   if(limit<9||heightLimit<5)return false;
   const auto now=GetTickCount();
@@ -105,9 +105,8 @@ public:
   }
   if(changed&&!native_){
    HDC dc=GetDC(window_);if(!dc)return false;
-   // DEFAULT_GUI_FONT uses the system DPI. Create the fallback at the
-   // same explicit monitor DPI as the native bitmap rather than scaling
-   // that stock font again on a per-monitor-aware window.
+   // Set the fallback font's pixel height from the same game-to-output
+   // transform as the native bitmap; do not use the monitor DPI.
    LOGFONTW font{};GetObjectW(GetStockObject(DEFAULT_GUI_FONT),sizeof(font),&font);
    font.lfHeight=-std::max(1,dpi.height(13));font.lfWidth=0;
    if(HFONT next=CreateFontIndirectW(&font)){if(fallbackFont_)DeleteObject(fallbackFont_);fallbackFont_=next;}
@@ -127,6 +126,6 @@ struct Frame {
  Overlay&overlay;bool visible=false;
  explicit Frame(Overlay&o):overlay(o){}
  ~Frame(){if(!visible)overlay.hide();}
- void present(const Shared*s,POINT anchor,const cursorcoordinates::Rect&bounds,cursorcoordinates::Domain d,HANDLE c,external::ReadSession&r){visible=overlay.present(s,anchor,bounds,d,c,r);}
+ void present(const Shared*s,POINT anchor,const cursorcoordinates::Rect&bounds,cursorcoordinates::Domain d,HANDLE c,external::ReadSession&r,int gameW,int gameH){visible=overlay.present(s,anchor,bounds,d,c,r,gameW,gameH);}
 };
 }

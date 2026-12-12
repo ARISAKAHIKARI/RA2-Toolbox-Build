@@ -29,5 +29,29 @@ int main(){
  const auto fitted=fitPanel({192,192},260,220,300,250);
  assert(fitted.width(260)<=300&&fitted.height(220)<=250&&fitted.x<192);
  assert(!tooltip({0,0,20,20},10,10,100,40,{96,96}).w);
- std::puts("PASS DPI 100/125/150/175/200/250%: raster metrics, game/client anchor, negative monitor, tooltip clamp and mode hit-testing");
+ // Native canvas scale is independent of system DPI.
+ const auto native=Scale::fromCanvas(2560,1440,2560,1440);
+ const auto up=Scale::fromCanvas(2560,1440,3840,2160);
+ const auto full=Scale::fromCanvas(3840,2160,3840,2160);
+ const auto hd=Scale::fromCanvas(1920,1080,3840,2160);
+ assert(native.width(390)==390&&native.height(40)==40&&native==full);
+ assert(up.width(390)==585&&up.height(40)==60);
+ assert(hd.width(390)==780&&hd.height(40)==80);
+ const auto fraction=Scale::fromCanvas(1920,1080,2560,1440);
+ assert(fraction.width(390)==520&&fraction.height(300)==400);
+ const auto down=Scale::fromCanvas(3840,2160,1280,720);
+ assert(down.width(390)==130&&down.height(300)==100);
+ const auto stretch=Scale::fromCanvas(1920,1080,2880,2160);
+ assert(stretch.width(100)==150&&stretch.height(100)==200);
+ const auto nativeArea=inset(clientBox({0,0,2400,1408},2560,1440,2560,1440),native);
+ const auto upArea=inset(clientBox({0,0,2400,1408},2560,1440,3840,2160),up);
+ assert(nativeArea.bottom==1406&&upArea.bottom==2109);
+ assert(nativeArea.bottom-native.height(40)==1366&&upArea.bottom-up.height(40)==2049);
+ auto nativeTip=tooltip({0,0,2560,1440},100,200,native.width(120),native.height(48),native);
+ auto upTip=tooltip({0,0,3840,2160},150,300,up.width(120),up.height(48),up);
+ assert(nativeTip.x==112&&nativeTip.y==216&&nativeTip.w==120);
+ assert(upTip.x==168&&upTip.y==324&&upTip.w==180);
+ assert(up.hitX(up.width(100))==100&&up.hitY(up.height(100))==100);
+ assert(Scale::fromCanvas(0,0,3840,2160)==native);
+ std::puts("PASS native game canvas scales 1/1.5/2 and fractional/downscaled output, panel bottom anchor, tooltip and inverse hit-testing");
 }

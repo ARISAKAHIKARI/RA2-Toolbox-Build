@@ -11,10 +11,11 @@ Baseline: `eacead6cb11696a3720d46bec29af0868a2436ce` (1.0.53.4).
 - A confirmed hidden UI, disconnected world, transform/geometry change or focus loss revokes the cached image. A brief torn camera observation retains the last verified camera; after 500 ms without new viewport publications the independent HWND hides. No failed read extends that hold.
 - `overlay-camera-fast` records position-only moves, bitmap uploads, clip updates, viewport races and hides separately.
 
-## DPI
+## Game canvas scale (corrected after e1b98d6)
 
-- Native tooltip text raster is built in logical 96-DPI pixels, then scaled to the overlay coordinate domain; fallback font, padding, border and relative cursor offsets use the same DPI. Cursor and screen anchor remain unscaled absolute coordinates. Wrap/clamp in the actual output rectangle.
-- Convert the selected-unit panel's tactical canvas rectangle to actual client pixels first, then apply the destination monitor's DPI to layout, back-buffer and inverse mouse hit tests. Retain the 96-DPI logical design. On constrained viewports fit uniformly rather than clip the mode rows or move outside the battlefield.
+- Native tooltip raster, fallback font, padding, border and relative offsets use output width/game width and output height/game height. Absolute cursor coordinates are not scaled again. Wrap/clamp in the actual output rectangle.
+- Selected-unit panel converts the tactical canvas rectangle to client pixels once, preserving the bottom anchor. Panel dimensions, margins, drawing and inverse hit tests use the same exact canvas ratio, not Windows DPI. On constrained viewports fit uniformly. Desktop settings remain DPI-aware.
+- 2560x1440 on a 2560x1440 output is 1x at every system DPI; 2560x1440 on 3840x2160 is 1.5x. Native 4K is 1x; 1080p stretched to 4K is 2x.
 
 ## Player statistics
 

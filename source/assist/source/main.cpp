@@ -3070,8 +3070,8 @@ static void paint(){
    else panelClip.h=std::max(0,panelClip.h-32);
   }
   const auto clientClip=overlaydpi::clientBox({panelClip.x,panelClip.y,panelClip.x+panelClip.w,panelClip.y+panelClip.h},snap.width,snap.height,r.right,r.bottom);
-  const auto panelDpi=overlaydpi::at({origin.x+clientClip.left,origin.y+clientClip.bottom-1});
-  const auto inset=overlaydpi::inset(clientClip,panelDpi);
+  const auto panelScale=overlaydpi::Scale::fromCanvas(snap.width,snap.height,r.right,r.bottom);
+  const auto inset=overlaydpi::inset(clientClip,panelScale);
   const int screenX=origin.x+inset.left,screenBottom=origin.y+inset.bottom;
   const int available=std::max(0,inset.right-inset.left);
   // Match the full published Runtime selection with this visual selection.
@@ -3116,7 +3116,7 @@ static void paint(){
   // before and after decoding; this does not authorize a retained command.
   if(externalWorldSource)unitpanelhost::panel.refreshCameos(selectionModel,
    externalReader.connectionIdentity(),externalWorldSource,GetTickCount(),[]{externalReader.subscribeDisplay(worldframe::Resources);});
-  unitpanelhost::panel.update(selectionModel,screenX,screenBottom,available,std::max(0,inset.bottom-inset.top),panelDpi,panelStateReady,panelModesVisible);
+  unitpanelhost::panel.update(selectionModel,screenX,screenBottom,available,std::max(0,inset.bottom-inset.top),panelScale,panelStateReady,panelModesVisible);
  }else if(unitPanelEnabled){panelMagnetronReceipt=panelMagnetronMatch=0;
   if(externalWorldSource&&externalWorldSource->tacticalDisplay&&(externalWorldSource->tacticalDisplay->unavailable&external::presentation::Tactical::Panel))unitpanelhost::panel.hide();
   else if(retainedPanel()&&selectionModel.selected==0)unitpanelhost::panel.hide();

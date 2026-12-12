@@ -1,7 +1,7 @@
 name: DPI, fast map overlay and player folding Update
 on:
   push:
-    branches: [work/eacead6-dpi-drag-overlay]
+    branches: [work/eacead6-dpi-drag-overlay, work/e1b98d6-game-canvas-scale]
   workflow_dispatch:
 permissions:
   contents: read
