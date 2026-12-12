@@ -200,6 +200,7 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
   bool cstring(uint32_t at,size_t limit,std::string&out)const{return paintReader.readPublishedString(at,limit,out);}
  } read;
  std::string id=panelIconID(t);bool identityChanged=false;
+ auto typeString=[&](uint32_t at,size_t limit,std::string&out){return read.cstring(at,limit,out);};
  // The queue can outlive the current visible ChoiceView. Recover its pointer
  // from the published type table, never from an unverified local index map.
  if(published&&pointer<0x10000&&t.index>=0&&t.index<4096){
@@ -212,8 +213,8 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
  // slot has rolled out of the current Host snapshot. Recover the ID from the
  // immutable Resources publication instead of silently dropping its icon.
  if(published&&pointer>=0x10000&&pointer<0x80000000u-1780){
-  char publishedID[24]{};
-  const bool verified=read(pointer+0x24,publishedID,23)&&publishedID[0];
+  std::string publishedID;
+  const bool verified=typeString(pointer+0x24,24,publishedID)&&!publishedID.empty();
   if(verified&&external::assets::name(publishedID)!=external::assets::name(id)){
    id=external::assets::name(publishedID);
    std::memset(t.id,0,sizeof t.id);
@@ -242,14 +243,14 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
  auto live=[&](auto&pixels){
   um::Type type{};type.ptr=pointer;type.category=category;
   std::memcpy(type.id,t.id,sizeof type.id);type.id[sizeof type.id-1]=0;
-  char publishedID[24]{};
-  if(!read(pointer+0x24,publishedID,23)||external::assets::name(publishedID)!=external::assets::name(id))return false;
+  std::string publishedID;
+  if(!typeString(pointer+0x24,24,publishedID)||external::assets::name(publishedID)!=external::assets::name(id))return false;
   // A newly allocated future type may publish a name before its SHP is
   // loaded. Resolve that name, then the published Rules/Art chain, then
   // the published SHP reference/bytes. Never ask the game to load a sprite.
-  char native[25]{},image[26]{};
-  if(!read(pointer+1750,native,24))native[0]=0;
-  if(!read(pointer+0x1F8,image,25))image[0]=0;
+  std::string native,image;
+  typeString(pointer+1750,24,native);
+  typeString(pointer+0x1F8,25,image);
   paintAssets.cameoCatalog.beginPresentation(now);
   const uint64_t generation=paintAssets.files.revision()^(uint64_t(now)/5000);
   auto resolve=[&](const std::string&cameo){return paintAssets.cameoCatalog.resolvePublished(generation,id,image,cameo);};
@@ -313,11 +314,12 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
   const uint32_t typePointer=pointer==request.pointers.end()?0:pointer->second;
   auto result=preparePanelIcon(entry.second,typePointer,request.tick,published,liveRevision);
   changed|=result.changed;missing|=!result.pixels;provisional|=result.provisional;
-  if(!result.pixels){const auto id=panelIconID(entry.second);missingTypes+=L" "+std::to_wstring(entry.first)+L":"+std::wstring(id.begin(),id.end())+L"/"+std::to_wstring(typePointer);}
+  if(!result.pixels){const auto id=panelIconID(entry.second);const auto file=paintDiskCatalog.resolve(id,"","",false,true);const auto base=paintBaseCatalog.resolve(id,"","",false,true);
+   missingTypes+=L" "+std::to_wstring(entry.first)+L":"+std::wstring(id.begin(),id.end())+L"/"+std::to_wstring(typePointer)+L"/"+std::wstring(file.begin(),file.end())+L"/"+std::wstring(base.begin(),base.end());}
  }
  static uint32_t loggedMatch=0,loggedAt=0;static std::wstring loggedMissing;
  if(loggedMatch!=request.match||missingTypes!=loggedMissing||(!missingTypes.empty()&&uint32_t(request.tick-loggedAt)>=10000)){
-  if(!missingTypes.empty()||!loggedMissing.empty())critical(L"reservation-cameo-health match="+std::to_wstring(request.match)+L" published="+std::to_wstring(published)+L" diskReady="+std::to_wstring(paintDiskCatalog.ready())+L" baseReady="+std::to_wstring(paintBaseCatalog.ready())+L" missing(index:ID/pointer)="+missingTypes);
+  if(!missingTypes.empty()||!loggedMissing.empty())critical(L"reservation-cameo-health match="+std::to_wstring(request.match)+L" published="+std::to_wstring(published)+L" diskReady="+std::to_wstring(paintDiskCatalog.ready())+L" baseReady="+std::to_wstring(paintBaseCatalog.ready())+L" missing(index:ID/pointer/disk/base)="+missingTypes);
   loggedMatch=request.match;loggedAt=request.tick;loggedMissing=std::move(missingTypes);
  }
  // Periodic checks of published metadata do not repaint an unchanged panel.
