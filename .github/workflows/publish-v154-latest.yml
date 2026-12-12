@@ -1,0 +1,83 @@
+name: Publish 1.0.54 Latest
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-v154-latest.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ra2-toolbox-v154-latest
+  cancel-in-progress: false
+jobs:
+  matched-build:
+    uses: ./.github/workflows/dpi-fast-map-update.yml
+  publish:
+    needs: matched-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: RA2Toolbox-1.0.54-*-P0-x64-Update
+          path: dist/input
+          merge-multiple: true
+      - name: Verify source and assemble Full and Update
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          git merge-base --is-ancestor 3b3a928e31f618af9826d8981f7264d144556cd8 "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p dist/base
+          gh release download v1.0.53.1 --repo "$GITHUB_REPOSITORY" --pattern 'RA2Toolbox-1.0.53.1-x64-Full.zip' --dir dist/base
+          echo '3ad2344aca653250372861cf37da6fa2d5190363bd080a0319291d476e6b0552  dist/base/RA2Toolbox-1.0.53.1-x64-Full.zip' | sha256sum -c -
+          python3 source/tools/package_v154_release.py --input dist/input --base dist/base/RA2Toolbox-1.0.53.1-x64-Full.zip --out dist/release --commit "$GITHUB_SHA"
+          (cd dist/release && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RA2Toolbox-1.0.54-release-packages
+          path: dist/release/
+          if-no-files-found: error
+      - name: Upload draft, verify remote bytes, publish stable Latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v1.0.54
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          previous=$(gh api "/repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          test "$previous" = v1.0.53.1
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Refusing to overwrite existing release $tag"; exit 1
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --latest=false --title 'RA2 Toolbox 1.0.54 · Latest' --notes-file packages/v1.0.54/RELEASE_NOTES.md
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" dist/release/RA2Toolbox-1.0.54-x64-Full.zip dist/release/RA2Toolbox-1.0.54-x64-Update.zip dist/release/SHA256SUMS.txt
+          mkdir -p dist/remote-check
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*' --dir dist/remote-check
+          cmp dist/release/SHA256SUMS.txt dist/remote-check/SHA256SUMS.txt
+          (cd dist/remote-check && sha256sum -c SHA256SUMS.txt)
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$previous"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
+          gh api "/repos/$GITHUB_REPOSITORY/releases/latest" > dist/LATEST_RECEIPT.json
+          python3 - <<'PY'
+          import json
+          j=json.load(open('dist/LATEST_RECEIPT.json',encoding='utf-8'))
+          assert j['tag_name']=='v1.0.54' and not j['draft'] and not j['prerelease']
+          assert {a['name'] for a in j['assets']}=={'RA2Toolbox-1.0.54-x64-Full.zip','RA2Toolbox-1.0.54-x64-Update.zip','SHA256SUMS.txt'}
+          assert all(a['size']>0 for a in j['assets'])
+          print(j['html_url'])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v154-release-receipt
+          path: dist/LATEST_RECEIPT.json

@@ -166,13 +166,17 @@ jobs:
           sys.path.insert(0, 'source/tools')
           from verify_windows_outputs import read_release_version, ASSIST_PROTOCOL, ASSIST_SHARED_BYTES
           version,label=read_release_version()
-          if version!=label: raise SystemExit('Update numeric and display versions differ')
+          if version!=label and version!=label+'.0': raise SystemExit('Update numeric and display versions differ')
+          file_version=version
+          version=label
           from pathlib import Path
           root=Path('p0-build'); dest=Path('dist'); dest.mkdir(exist_ok=True)
           commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
           names=['RA2Toolbox.exe','GameRuntime.dll','GameRuntimeHost32.exe','WebView2Loader.dll','licenses/WebView2/LICENSE.txt','licenses/WebView2/NOTICE.txt']
+          if version=='1.0.54':
+              names+=['BUILD_TARGET.json','BUILD_SOURCE_MANIFEST.json','WINDOWS_BUILD_ARTIFACTS.json','BUILD-VERIFIED-v130.tag']
           files={name:(root/name).read_bytes() for name in names}
-          identity={'version':version,'commit':commit,'target':'x64 host, x86 runtime and broker','assist_protocol':ASSIST_PROTOCOL,'assist_shared_bytes':ASSIST_SHARED_BYTES,'crossbit_abi_verified':True,'focused_regression_passed':True,'windows_output_verification_passed':True,'full_ci_passed':False,'game_tested':False,'files':{n:{'sha256':hashlib.sha256(b).hexdigest(),'bytes':len(b)} for n,b in files.items()}}
+          identity={'version':version,'file_version':file_version,'commit':commit,'target':'x64 host, x86 runtime and broker','assist_protocol':ASSIST_PROTOCOL,'assist_shared_bytes':ASSIST_SHARED_BYTES,'crossbit_abi_verified':True,'focused_regression_passed':True,'windows_output_verification_passed':True,'full_ci_passed':False,'game_tested':False,'files':{n:{'sha256':hashlib.sha256(b).hexdigest(),'bytes':len(b)} for n,b in files.items()}}
           meta=json.dumps(identity,indent=2).encode('utf-8')+b'\n'
           path=dest/f'RA2Toolbox-{version}-{commit[:7]}-x64-Update.zip'
           with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
