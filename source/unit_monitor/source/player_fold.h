@@ -54,6 +54,9 @@ struct State {
 struct Button {Key owner{};Mode mode=Mode::Expanded;uint32_t color=0;int x=0,y=0,w=0,h=0;};
 constexpr int ButtonW=22,ButtonH=18,CompactW=ButtonW+4,HeaderH=46;
 constexpr int InlineW=16,InlineH=14,InlineY=8;
+// Full native 60x48 cameo at 100%; only the shared viewport zoom scales it.
+constexpr float SingleMinW=float(IW+16),SingleW=84.f,DoubleMinW=float(2*(IW+4)+12),DoubleW=144.f;
+static_assert(SingleMinW>=IW+16&&DoubleMinW>=2*(IW+4)+12);
 inline float inlineX(float left,float width){return left+width-5-InlineW;}
 inline float nameWidth(float width){return width-6-5-InlineW-3;}
 // Buttons are separately placed, so a completely collapsed player's only
