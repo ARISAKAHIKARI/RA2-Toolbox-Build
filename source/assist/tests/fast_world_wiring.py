@@ -17,11 +17,23 @@ assert 'else if(reposition&&!upload)' in fast and 'SetWindowRgn' in fast
 assert 'SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE' in fast
 assert 'if(recut||!shown.visible)' in fast and 'if(recut||upload)' not in fast
 assert 'cadence.due(now)' in fast and 'r=active;' in fast
-assert 'epoch_!=epoch' in fast and 'std::chrono::milliseconds(17)' in fast
+assert 'epoch_!=epoch' in fast and 'std::chrono::milliseconds(compositionAllowed?17:33)' in fast
 assert 'worldmap::service(viewportReady?&viewport:nullptr,viewportTransform,r)' in main
 assert main.index('worldmap::service(viewportReady?&viewport:nullptr,viewportTransform,r)')<main.index('if(passive==overlaydisplay::State::Hold)')
 assert 'auto job=makeJob(map,std::move(draw))' in main and 'auto job=makeJob(other,std::move(draw))' in main
 assert 'specialoverlayhost::draw(g,specialDrawing,false)' in main and 'fastworld::covers(drawnCoverage' in main
 assert 'layer.cameraOffset=' in main and 'placeSource(source,context,placed)' in scene
 assert 'worldmap::shutdown();renderupgrade::shutdown()' in main
+# The preferred lane must never move or recut the HWND for camera-only motion.
+retained=(root/'assist/source/fast_world_retained_visual.h').read_text()
+preferred=fast.split('if(compositionAllowed){',1)[1].split('const bool upload=shown.upload',1)[0]
+assert 'UpdateLayeredWindow' not in preferred and 'SetWindowPos(' not in preferred
+assert 'fixedClip.region!=clip.region||fixedClip.hole!=clip.hole' in preferred
+assert 'intersection(r.clip,{0,0,c.width,c.height})' in preferred
+assert 'if(uploadVisual&&!measured' in preferred and 'visual.upload(' in preferred
+assert 'visual.translate(p.image.x,p.image.y)&&visual.commit()' in preferred
+assert 'if(!shown.visible||repair||shown.originX!=origin.x||shown.originY!=origin.y)' in preferred
+assert 'SetOffsetX(float(x))' in retained and 'SetOffsetY(float(y))' in retained
+assert 'WaitForCommitCompletion' not in retained and 'BeginDraw' in retained and 'EndDraw' in retained
+assert 'compositionAllowed=false' in fast and 'WS_EX_LAYERED' in fast
 print('PASS independent cached map path; existing shared viewport only; fixed/scene layers separate; no new wire or RPM')
