@@ -24,6 +24,12 @@ on:
       - 'source/assist/source/native_orders_bridge.h'
       - 'source/assist/source/combat_probe_bridge.h'
       - 'source/assist/source/external_orders_bridge.h'
+      - 'source/assist/source/weapon_policy.h'
+      - 'source/assist/source/unit_task_arbiter.h'
+      - 'source/assist/tests/unit_task_arbiter.cpp'
+      - 'source/assist/tests/planner_defense_delivery.cpp'
+      - 'source/assist/tests/defense_admission.cpp'
+      - 'source/assist/tests/defense_admission.py'
       - 'source/assist/source/planner_types.h'
       - 'source/assist/source/protocol.h'
       - 'source/assist/source/advanced_decision.h'
@@ -83,4 +89,9 @@ jobs:
             "/tmp/$fixture"
           done
           python source/assist/tests/anti_theft_sample_cache.py --after-only --out /tmp/anti-theft-threat
+          for fixture in unit_task_arbiter planner_defense_delivery; do
+            g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
+            "/tmp/$fixture"
+          done
+          python source/assist/tests/defense_admission.py --after-only --out /tmp/defense-admission
           python source/tools/test_assist_abi_contract.py

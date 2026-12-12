@@ -101,10 +101,14 @@ int main(){
  assert(!preferCustom(PriorityId::Value,same,cheap)); // equal custom score keeps first native scan candidate
  auto demoted=expensive;demoted.deprioritized=true;
  for(auto id:{PriorityId::Value,PriorityId::Effectiveness}){
-  assert(preferCustom(id,outside,demoted));
-  assert(!preferCustom(id,demoted,outside));
-  auto another=demoted;another.value+=1000;another.inRange=false;
+  assert(!preferCustom(id,outside,demoted));
+  assert(preferCustom(id,demoted,outside));
+  assert(preferCustom(id,cheap,demoted));
+  assert(!preferCustom(id,demoted,cheap));
+  auto another=demoted;another.value+=1000;
   assert(!preferCustom(id,another,demoted)&&!preferCustom(id,demoted,another));
+  another.inRange=false;
+  assert(preferCustom(id,demoted,another));
  }
  std::vector<std::pair<int,int>> cells;
  visitRetailRing(0,0,2,[&](int x,int y){cells.emplace_back(x,y);});

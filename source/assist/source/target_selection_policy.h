@@ -109,9 +109,9 @@ constexpr double primaryScore(PriorityId id,const CandidateRank& c){
 }
 constexpr bool preferCustom(PriorityId id,const CandidateRank& candidate,const CandidateRank& incumbent){
  if(!customPriority(id))return false;
- if(candidate.deprioritized!=incumbent.deprioritized)return !candidate.deprioritized;
- if(candidate.deprioritized)return false; // equal lowest priority: preserve scan order
  if(candidate.inRange!=incumbent.inRange)return candidate.inRange;
+ if(candidate.deprioritized!=incumbent.deprioritized)return !candidate.deprioritized;
+ if(candidate.deprioritized)return false; // equal lowest priority in the same range class
  // Native Greatest_Threat replaces only on a strictly greater score.
  // The ordered scan therefore owns ties; do not add cost/current/distance/ID
  // tie-breakers that reorder equal candidates.

@@ -22,6 +22,13 @@ int main(){
  set<int>(old+0x6C,0);require(externalOrderValid(order,lastHouse),"dead old threat");set<int>(old+0x6C,100);
  set<bool>(old+0x90,false);require(externalOrderValid(order,lastHouse),"off-map old threat");set<bool>(old+0x90,true);
  set<bool>(old+0x134,true);require(externalOrderValid(order,lastHouse),"old airborne threat incompatible with ground weapon");set<bool>(old+0x134,false);
+ set<int>(old+0x9C,10000);set<int>(tower+0xAC,1);set<uint8_t>(tower+0x50C,0);
+ require(!externalOrderValid(order,lastHouse),"unknown or manual active attack remains protected");
+ set<uint8_t>(tower+0x50C,1);require(externalOrderValid(order,lastHouse),"native automatic attack may yield to defense");
+ set<uint8_t>(tower+0x50C,0);
+ taskarbiter::defenseAttackHistory.record(match,1,tower,0,3,old);
+ require(externalOrderValid(order,lastHouse),"previous defense can replace invalid retained target after receipt");
+ set<int>(tower+0xAC,5);
  set<uint32_t>(tower+0x2B4,0);require(externalOrderValid(order,lastHouse),"no old target");
  set<int>(nearby+0x9C,10000);require(!externalOrderValid(order,lastHouse),"new target still needs current weapon range");set<int>(nearby+0x9C,2000);
  set<bool>(engineerType+0x233,true);require(!externalOrderValid(order,lastHouse),"new protected target rejected");set<bool>(engineerType+0x233,false);

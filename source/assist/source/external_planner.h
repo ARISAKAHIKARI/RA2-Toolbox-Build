@@ -284,7 +284,8 @@ public:
    if(!(a.flags&DropHazard))continue;
    dropping.insert(a.id);if(autoDrop)add(combat,{a.id,a.manualVersion,0,0,13,0,MagnetronDropOrder,a.liftTarget});
   }
-  if(flags&AntiTheft){
+  std::unordered_set<uint32_t> defensePriority;
+   if(flags&AntiTheft){
    for(auto it=defenseSent_.begin();it!=defenseSent_.end();)if(!actor(it->first))it=defenseSent_.erase(it);else ++it;
    for(int n=0;n<world.count;++n){const auto&e=world.actors[n];if(positionValid(e)&&(e.flags&Enemy)&&!(e.flags&(Cloaked|Transported|Limbo|OffMap|Protected)))enemies_.add(n,e);}
    int visited=0,checked=0,sent=0;
@@ -293,11 +294,9 @@ public:
     const Actor* current=actor(a.target);
     // A stale or unreachable target pointer is not an effective defense.
     // Keep a valid shot; otherwise let a nearer, eligible infiltrator replace it.
-    if(current&&positionValid(*current)&&(current->flags&Enemy)&&(current->flags&Saboteur)){
-     const int64_t dx=int64_t(a.x)-current->x,dy=int64_t(a.y)-current->y;
-     if(canTarget(a,*current,dx*dx+dy*dy,false))continue;
-    }
-    auto pending=defenseSent_.find(a.id);if(pending!=defenseSent_.end()&&uint32_t(world.tick-pending->second)<350)continue;
+    if(defenseRetainsTarget(a,current)){defensePriority.insert(a.id);continue;}
+     auto pending=defenseSent_.find(a.id);
+     const bool cooling=pending!=defenseSent_.end()&&uint32_t(world.tick-pending->second)<350;
     // Raw rosters can contain duplicate actors. Candidate deduplication must
     // not depend on starting the delivery cooldown before final selection.
     if(std::any_of(combat.begin(),combat.end(),[&](const Order&o){return o.purpose==DefenseOrder&&o.unit==a.id;}))continue;
@@ -306,7 +305,9 @@ public:
      int64_t dx=int64_t(a.x)-t.x,dy=int64_t(a.y)-t.y,d=dx*dx+dy*dy;if(!canTarget(a,t,d,false))return;
      if(d<bestDistance||(d==bestDistance&&(!best||t.id<best->id))){best=&t;bestDistance=d;}
     });
-    if(best&&add(combat,{a.id,a.manualVersion,best->id,0,1,0,DefenseOrder,0}))++sent;
+    if(best){defensePriority.insert(a.id);
+      if(!cooling&&add(combat,{a.id,a.manualVersion,best->id,0,1,0,DefenseOrder,0}))++sent;
+     }
    }if(world.count)defenseCursor_=(defenseCursor_+visited)%world.count;
   }else defenseSent_.clear();
 
@@ -320,7 +321,7 @@ public:
     if(!(flags&(mag?MagnetronInput:AdvancedInput))||(mag&&!(magnetronModes&(global?2u:1u))))continue;
     if(global&&!unitmodes::automaticAcquisitionStance(stance))continue;
     if(a&&(!(a->flags&Own)||a->manualVersion!=intent.token))continue;
-    if((intent.global&IntentSuspended)||!a||a->combatFirst==UnknownCommandObservation||!positionValid(*a)||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a))){
+    if((intent.global&IntentSuspended)||!a||((flags&AntiTheft)&&(defensePriority.count(intent.id)||defenseRetainsTarget(*a,actor(a->target))))||a->combatFirst==UnknownCommandObservation||!positionValid(*a)||(a->flags&(Disabled|Transported|Limbo|OffMap|Manipulated|HarvesterDefending))||(mag&&!magnetron(*a))){
      // The Runtime intent is still authoritative. Preserve its existing
      // calculation state, but never generate an order from missing data.
      // Removal of the intent, a new token or changed mode still retires it.

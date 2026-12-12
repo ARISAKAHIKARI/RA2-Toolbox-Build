@@ -81,6 +81,22 @@ void lifecycleCase(){
  ++scene.world->match;scene.world->frame=1;scene.world->tick=10;
  check(count(scene.step(),DefenseOrder)==1,"match change cannot inherit defense cooldown");
 }
+void competingCombatCase(){
+ Scene scene(0,0);auto&w=*scene.world;auto&a=w.actors[0];auto&t=w.actors[1];
+ a.sourcePointer=0x10000;a.combatFirst=0;a.combatCount=1;a.mission=5;a.queued=-1;
+ t.sourcePointer=0x12000;
+ auto&other=w.actors[w.count++];other=t;other.id=6001;other.flags=Enemy;other.sourcePointer=0x14000;
+ w.intentCount=1;w.intents[0]={a.id,50050,a.manualVersion,OrdinaryMove,IntentGlobal|intentStanceFlags(unitmodes::AttackStance)};
+ w.combatCount=1;w.combat[0]={other.id,RetailCandidate|InWeaponRange|InAcquisitionRange,0,1.f,100};
+ auto first=scene.step(AntiTheft|AdvancedInput);
+ check(count(first,DefenseOrder)==1&&count(first,CombatOrder)==0,"new defense wins over same-actor normal proposal");
+ a.target=t.id;scene.advance(1,400);auto retained=scene.step(AntiTheft|AdvancedInput);
+ check(count(retained,CombatOrder)==0&&count(retained,DefenseOrder)==0,"valid retained defense suppresses public retarget");
+ t.x+=20*256;scene.advance(1,400);auto released=scene.step(AntiTheft|AdvancedInput);
+ check(count(released,CombatOrder)==1&&count(released,DefenseOrder)==0,"out-of-range infiltrator releases ordinary planning");
+ a.target=t.id;t.x=a.x+256;scene.planner.reset();scene.advance(1,400);
+ check(count(scene.step(AdvancedInput),CombatOrder)==1,"disabled defense does not reserve actor");
+}
 void hostTaskCase(){
  Scene scene(16);Task task;TaskInput input;
  input.generation=4;input.serial=1;input.parameters.flags=AutoOreReturn|AntiTheft;
@@ -97,7 +113,7 @@ void hostTaskCase(){
 }
 int main(){
  omittedCase();returnedCooldownCase(15,20,false);returnedCooldownCase(0,0,false);
- returnedCooldownCase(0,20,true);lifecycleCase();hostTaskCase();
+ returnedCooldownCase(0,20,true);lifecycleCase();competingCombatCase();hostTaskCase();
  std::cout<<(failures?"FAIL: ":"PASS: ")<<checks<<" checks, "<<failures<<" failures; real Planner final-batch defense lifecycle\n";
  return failures?1:0;
 }

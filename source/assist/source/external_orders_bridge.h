@@ -418,6 +418,19 @@ static bool externalOrderValid(const planner::Order&o,uint32_t house){
  if(o.purpose==planner::MagnetronDropOrder)return effectiveMagnetronDrop(unit)&&o.mission==13&&!o.target&&!o.destination&&!o.destinationTag&&!o.pursuit&&o.refinery&&rawMagnetronDrop(unit,worldByID(o.refinery),house);
  bool defense=o.purpose==planner::DefenseOrder,combat=o.purpose==1||o.purpose==3,mag=o.purpose==3;
  int globalIndex=orderIndex(unit);
+ // Retain an effective anti-infiltration shot independently of event receipts.
+ if(combat&&(sh->flags&AntiTheft)&&antiTheftBuilding(unit)&&antiTheftCurrentTargetUsable(unit,house))return false;
+ // Defense can interrupt proven automatic fire, not an unknown active order.
+ if(defense){
+  uint32_t current=0;int mission=-1,queued=-1;
+  if(!read(unit+0x2B4,&current,4)||!read(unit+0xAC,&mission,4)||!read(unit+0xB4,&queued,4))return false;
+  if(current&&(mission==1||queued==1)){
+   uint8_t passive=0;
+   const bool knownTool=(globalIndex>=0&&nativeOrders[globalIndex].token==o.token&&nativeOrders[globalIndex].attacking&&worldByID(nativeOrders[globalIndex].target)==current)||
+    taskarbiter::defenseAttackHistory.owns(match,o.unit,unit,o.token,rawObjectID(current),current);
+   if(!knownTool&&(!read(unit+0x50C,&passive,1)||passive!=1))return false;
+  }
+ }
  const bool anchoredArea=globalIndex>=0&&nativeOrders[globalIndex].global&&
    nativeOrders[globalIndex].stance==unitmodes::AreaGuardStance&&nativeOrders[globalIndex].area.cell;
  const bool areaReturn=anchoredArea&&combat&&o.mission==2&&!o.target&&!o.pursuit&&o.destinationTag==11&&
@@ -591,9 +604,11 @@ static int admitPlannerOrder(const planner::Order&o,uint32_t house,uint32_t sour
  const bool nearest=!exactAreaReturn&&o.purpose!=planner::OreHarvestOrder&&o.destinationTag==11&&(!sh||sh->megaQueueMode==0);
  if(!submitProvenMission(house,o.unit,o.mission,o.target,o.destination,o.destinationTag,
     o.purpose==3?taskarbiter::Owner::Magnetron:
-      (o.purpose==1||o.purpose==planner::DefenseOrder)?taskarbiter::Owner::Combat:taskarbiter::Owner::Ore,
+      o.purpose==planner::DefenseOrder?taskarbiter::Owner::AntiTheftDefense:
+        o.purpose==1?taskarbiter::Owner::Combat:taskarbiter::Owner::Ore,
     proof,nullptr,nearest?o.destination:0,nearest?11:0))return -1;
  consumePlanning(0);minerDefenseRememberOre(o,house);
+ if(o.purpose==planner::DefenseOrder)taskarbiter::defenseAttackHistory.record(match,o.unit,worldByID(o.unit),o.token,o.target,worldByID(o.target));
  if(o.purpose==1||o.purpose==3){int index=orderIndex(worldByID(o.unit));if(index>=0){auto&r=nativeOrders[index];r.stopped=o.mission==5||o.mission==11;r.attacking=o.mission==1;r.target=o.target;r.sentFrame=get<int>(0xA8ED84);
    if(r.global&&r.stance==unitmodes::AreaGuardStance&&r.area.cell){
     r.area.managed=true;r.area.returning=o.mission==2&&o.destination==r.area.cell;

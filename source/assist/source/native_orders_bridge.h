@@ -1266,7 +1266,8 @@ static unsigned panelAttackBlock(const NativeOrder&o,uint32_t house){
  if(!read(p+0x2B4,&currentTarget,4))return block|64;
  if(loadLedger.ownsTask(o.id,p,[](uint32_t id){return manualVersions.get(id);}))block|=8;
  if(currentTarget){
-  const bool toolOwned=o.attacking&&o.target&&worldByID(o.target)==currentTarget;
+  const bool toolOwned=(o.attacking&&o.target&&worldByID(o.target)==currentTarget)||
+    taskarbiter::defenseAttackHistory.owns(match,o.id,p,o.token,rawObjectID(currentTarget),currentTarget);
   uint8_t passive=0;
   if(!toolOwned&&(!read(p+0x50C,&passive,1)||passive!=1))block|=64;
  }
@@ -1467,7 +1468,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
      if(!read(p+0x5A4,&destination,4)||destination||!read(p+0x5C4,&retained,4)||retained==29||nativePlannedPath(p))continue;
     }
     uint32_t target=0;uint8_t passive=0;
-    if(!read(p+0x2B4,&target,4)||(target&&(!read(p+0x50C,&passive,1)||passive!=1)))continue;
+    if(!read(p+0x2B4,&target,4)||(target&&!taskarbiter::defenseAttackHistory.owns(match,id,p,manualVersions.get(id),rawObjectID(target),target)&&(!read(p+0x50C,&passive,1)||passive!=1)))continue;
     const int x=get<int>(p+0x9C)/256,y=get<int>(p+0xA0)/256;
     if(x<=0||x>=512||y<=0||y>=512)continue;
     auto&o=nativeOrders[nativeCount++];o={};o.p=p;o.id=id;o.token=manualVersions.get(id);

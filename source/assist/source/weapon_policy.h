@@ -54,4 +54,13 @@ inline bool canTarget(const Actor&s,const Actor&t,int64_t distance,bool mag,int 
  int64_t range=int64_t(w.range)+((t.flags&Airborne)?s.airRangeBonus:0)+acquisitionPadding;if(range<=0||range>=65536)return false;
  return distance<=int64_t(range)*range&&distance>=int64_t(w.minimum)*w.minimum;
 }
+// Shared snapshot-only anti-infiltration retention proof.
+inline bool defenseRetainsTarget(const Actor& source,const Actor* target){
+ if(!(source.flags&PointDefense)||!(source.flags&Own)||source.kind!=3||
+    !target||target->id!=source.target||target->kind!=1||
+    (target->flags&(Enemy|Saboteur))!=(Enemy|Saboteur))return false;
+ const int64_t dx=int64_t(source.x)-target->x,dy=int64_t(source.y)-target->y;
+ if(std::abs(dx)>1048576||std::abs(dy)>1048576)return false;
+ return canTarget(source,*target,dx*dx+dy*dy,false);
+}
 }}

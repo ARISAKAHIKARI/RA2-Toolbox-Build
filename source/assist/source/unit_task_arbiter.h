@@ -8,7 +8,7 @@
 namespace assist {namespace taskarbiter {
 enum class Owner : uint8_t {
  Generic, AutoLoad, Ore, Unload, Cooperative, Combat, Magnetron,
- Repair, Sell, Production, SuperWeapon, MissileDefense, BurstRefresh, Dodge, Formation, MagnetronDrop, HarvesterDefense, BombBoard, Scatter
+ Repair, Sell, Production, SuperWeapon, MissileDefense, BurstRefresh, Dodge, Formation, MagnetronDrop, HarvesterDefense, BombBoard, Scatter, AntiTheftDefense
 };
 // Synthetic actor identities for player-level events (Production / SuperWeapon)
 // so they can participate in unified gateway validation and same-frame arbitration.
@@ -84,7 +84,7 @@ inline int priority(Owner o){
  case Owner::Sell:return 8;
  case Owner::MagnetronDrop:return 7; // explicit global hazard-release policy
  case Owner::Formation:case Owner::Generic:case Owner::SuperWeapon:case Owner::Production:return 6;
- case Owner::Dodge:case Owner::Unload:case Owner::BombBoard:case Owner::Scatter:return 5;
+ case Owner::Dodge:case Owner::Unload:case Owner::BombBoard:case Owner::Scatter:case Owner::AntiTheftDefense:return 5;
  case Owner::Magnetron:case Owner::HarvesterDefense:return 4;
  case Owner::BurstRefresh:case Owner::Combat:case Owner::MissileDefense:return 4;
  case Owner::Cooperative:return 3;
@@ -190,4 +190,22 @@ template<int Capacity=8192> struct LeaseArbiter {
  }
 };
 
+// Retain provenance of a submitted specialized attack after its short
+// delivery lease ends. It is evidence only when the exact target is observed.
+// Direct-mapped collisions lose evidence conservatively, not identity checks.
+struct DefenseAttackHistory {
+ struct Entry {uint32_t match=0,actor=0,object=0,revision=0,target=0,targetObject=0;};
+ static constexpr unsigned Capacity=2048;
+ Entry entries[Capacity]{};
+ static unsigned slot(uint32_t actor){return (actor^(actor>>11))&(Capacity-1);}
+ void record(uint32_t match,uint32_t actor,uint32_t object,uint32_t revision,uint32_t target,uint32_t targetObject){
+  if(actor&&object&&target&&targetObject)entries[slot(actor)]={match,actor,object,revision,target,targetObject};
+ }
+ bool owns(uint32_t match,uint32_t actor,uint32_t object,uint32_t revision,uint32_t target,uint32_t targetObject)const{
+  if(!actor||!object||!target||!targetObject)return false;
+  const auto&e=entries[slot(actor)];
+  return e.match==match&&e.actor==actor&&e.object==object&&e.revision==revision&&e.target==target&&e.targetObject==targetObject;
+ }
+};
+inline DefenseAttackHistory defenseAttackHistory;
 }} // namespace assist::taskarbiter

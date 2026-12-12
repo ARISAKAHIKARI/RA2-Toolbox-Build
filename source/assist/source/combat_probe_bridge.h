@@ -678,7 +678,11 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
  // the native air prepass and cell rings; AdvancedMove adds acquisition padding.
  for(;visited<w.count&&sources<128;++visited){int index=(cursor+visited)%w.count;auto&a=w.actors[index];
   if(a.combatFirst==planner::UnknownCommandObservation||!(a.flags&planner::Own)||a.flags&(planner::Disabled|planner::Transported|planner::Limbo|planner::OffMap|planner::Manipulated))continue;
-  uint32_t p=worldByID(a.id);int order=p&&p==a.sourcePointer?orderIndex(p):-1;
+  if(a.flags&planner::PointDefense){
+    const int targetIndex=combatActorIndex(a.target);
+    if(planner::defenseRetainsTarget(a,targetIndex>=0?&w.actors[targetIndex]:nullptr))continue;
+   }
+   uint32_t p=worldByID(a.id);int order=p&&p==a.sourcePointer?orderIndex(p):-1;
   const bool moving=!rawOnly&&movingDue&&movingDue(a);
   if((!moving&&(order<0||(nativeOrders[order].mode!=planner::OrdinaryMove&&nativeOrders[order].mode!=planner::MagnetronMove)||nativeOrders[order].panelSuspended))||burstOwns(a.id)||dodgeOwns(a.id))continue;
   if(rawOnly&&planner::spawnLauncher(a)&&unitStanceMode(p)==unitmodes::AttackStance)continue;
