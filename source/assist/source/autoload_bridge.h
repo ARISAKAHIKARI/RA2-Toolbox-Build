@@ -357,10 +357,9 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   if(loadQueryFailed)return -15;
   // A nearby mobile passenger rejected by native Enter cannot benefit from
   // moving its selected carrier. Retain distant and deployment pickup only.
-  // Vehicle-only pickup is deliberately stationary when a passenger is already nearby.
-   // An explicitly selected carrier+passenger pair may still rendezvous after a
-   // transient negative CanEnter result, even inside the two-cell threshold.
-   if(!pending&&!canBoard&&pickup&&loadVehicleOnly&&pickupNearby(p.x,p.y,v.x,v.y)){++snap.loadUnassigned;continue;}
+  // A nearby passenger rejected by native CanEnter does not justify an
+   // unnecessary rendezvous; pickup is only for a genuine approach distance.
+   if(!pending&&!canBoard&&pickup&&pickupNearby(p.x,p.y,v.x,v.y)){++snap.loadUnassigned;continue;}
   if(!pending&&!canBoard&&!waitForBoarding(p,v,pickup)){++snap.loadUnassigned;continue;}
   room[j]-=p.slots;
   // Saved source/target identities come from the frozen LoadInput cohort.
