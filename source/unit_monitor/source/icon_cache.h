@@ -44,7 +44,7 @@ inline uint64_t scope(const std::filesystem::path&exe,bool legacy=false){
   bool ini=ext==L".ini"&&(name==L"rules.ini"||name==L"rulesmd.ini"||name==L"art.ini"||name==L"artmd.ini"||name==L"ares.ini"||name==L"phobos.ini");
   // Engine/tool DLL changes do not change the artwork. In particular, a
   // launcher rebuilding a plugin must not discard all cameos next match.
-  if(ini||ext==L".mix"||ext==L".shp"||ext==L".pal"||(legacy&&(ext==L".dll"||it->path()==exe)))files.push_back(it->path());
+  if(ini||ext==L".mix"||ext==L".shp"||ext==L".pcx"||ext==L".pal"||(legacy&&(ext==L".dll"||it->path()==exe)))files.push_back(it->path());
  }if(ec)return 0;std::sort(files.begin(),files.end());auto full=exe.wstring();uint64_t h=hash(full.data(),full.size()*sizeof(wchar_t));
  for(auto&p:files){auto n=p.lexically_relative(base).wstring();h=hash(n.data(),n.size()*sizeof(wchar_t),h);auto size=std::filesystem::file_size(p,ec);if(ec)return 0;h=hash(&size,sizeof size,h);
   if(size<=8*1024*1024){std::ifstream f(p,std::ios::binary);if(!f)return 0;char b[65536];while(f){f.read(b,sizeof b);h=hash(b,size_t(f.gcount()),h);}if(!f.eof())return 0;}
