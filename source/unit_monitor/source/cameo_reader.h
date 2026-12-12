@@ -1,5 +1,6 @@
 #pragma once
 #include "core.h"
+#include "pcx_cameo.h"
 #include "../../external_reader/source/game_archive.h"
 #include <vector>
 #include <string>
@@ -9,6 +10,21 @@
 namespace um {
 using AssetLoad=bool(*)(const char*,std::vector<uint8_t>&);
 using CameoResolve=void(*)(Type&,uint32_t);
+// Host-only direct-color marker. Keep Type and the native shared wire layout
+// unchanged; persistent SHP records never interpret this opaque token.
+constexpr int DirectColorReady=3;
+inline uint64_t pcxID(const Type&t){uint64_t id=0;if(t.iconReady==DirectColorReady)std::memcpy(&id,t.icon,sizeof id);return id;}
+inline std::shared_ptr<const pcx::Image> pcxImage(const Type&t){const auto id=pcxID(t);return id?pcx::bank().get(id):nullptr;}
+inline bool directColor(const Type&t){return t.iconReady==DirectColorReady;}
+inline bool iconAvailable(const Type&t){return directColor(t)?bool(pcxImage(t)):t.iconReady&&visibleIndices(t.icon);}
+inline bool setPcx(Type&t,uint64_t id){
+ if(!id)return false;std::memset(t.icon,0,sizeof t.icon);std::memcpy(t.icon,&id,sizeof id);t.iconReady=DirectColorReady;t.iconCached=0;return true;
+}
+template<class Pixels>bool cameoArgb(const Type&t,const uint32_t*palette,Pixels&out){
+ if(directColor(t)){auto image=pcxImage(t);if(!image)return false;pcx::resize(*image,out,IW,IH);return true;}
+ if(!t.iconReady||!palette)return false;
+ for(size_t i=0;i<out.size();++i)out[i]=palette[t.icon[i]];return visibleArgb(out);
+}
 inline bool validCameoName(const std::string&raw){
  auto n=external::assets::name(raw);return external::assets::safe(n)&&n!="NONE"&&n!="<NONE>"&&n!="NONE.SHP"&&n!="<NONE>.SHP";
 }
@@ -31,11 +47,12 @@ inline bool validCameoAsset(const std::string&name,const std::vector<uint8_t>&by
  const auto n=external::assets::name(name);
  if(n=="CAMEO.PAL")return bytes.size()==768&&std::all_of(bytes.begin(),bytes.end(),[](uint8_t c){return c<=63;});
  if(!validCameoName(n))return false;
+ if(pcx::filename(n))return pcx::bank().load(bytes)!=0;
  uint8_t pixels[IW*IH];return decodeCameoBytes(bytes,pixels);
 }
 inline std::string firstDecodableCameo(const std::vector<std::string>&names,AssetLoad files){
- if(!files)return {};std::vector<uint8_t> bytes;uint8_t pixels[IW*IH];
- for(const auto&n:names)if(validCameoName(n)&&files(n.c_str(),bytes)&&decodeCameoBytes(bytes,pixels))return n;
+ if(!files)return {};std::vector<uint8_t> bytes;
+ for(const auto&n:names)if(validCameoName(n)&&files(n.c_str(),bytes)&&validCameoAsset(n,bytes))return n;
  return {};
 }
 inline bool readCameoFile(Type&t,AssetLoad files){
@@ -43,7 +60,9 @@ inline bool readCameoFile(Type&t,AssetLoad files){
  std::string name=t.cameo;if(!validCameoName(name))return false;
  if(name.find('.')==name.npos)name+=".shp";
  std::vector<uint8_t> bytes;
- if(!files(name.c_str(),bytes)||!decodeCameoBytes(bytes,t.icon))return false;
+ if(!files(name.c_str(),bytes))return false;
+ if(pcx::filename(name))return setPcx(t,pcx::bank().load(bytes));
+ if(!decodeCameoBytes(bytes,t.icon))return false;
  t.iconReady=1;t.iconCached=0;return true;
 }
 // SHPReference may retain its filename even before GetSHP has decoded it.
@@ -90,7 +109,9 @@ bool readCameoWithMetadata(Read read,ResolveName resolveName,Cache&cache,Type&t,
  auto decodeFile=[&]{
   if(!t.cameo[0])return false;
   if(cache.restore(t,s))return true;
-  if(!readCameoFile(t,files)||!readCameoPalette(read,s,files))return false;
+  if(!readCameoFile(t,files))return false;
+  if(directColor(t))return true;
+  if(!readCameoPalette(read,s,files))return false;
   cache.remember(t,s);
   return true;
  };
@@ -104,7 +125,9 @@ bool readCameoWithMetadata(Read read,ResolveName resolveName,Cache&cache,Type&t,
   if(first!=t.cameo&&decodeFile())return true;
   std::memcpy(t.cameo,first.c_str(),first.size()+1);
  }
- if(!(readCameoReferenceFile(read,t,files)||readCameo(read,[](uint32_t){return 0u;},t,buffer,capacity))||!readCameoPalette(read,s,files))return false;
+ if(!(readCameoReferenceFile(read,t,files)||readCameo(read,[](uint32_t){return 0u;},t,buffer,capacity)))return false;
+ if(directColor(t))return true;
+ if(!readCameoPalette(read,s,files))return false;
  cache.remember(t,s);
  return true;
 }
