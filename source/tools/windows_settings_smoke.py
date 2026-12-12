@@ -160,15 +160,16 @@ def failure_diagnostics(folder,root):
 def scenario(folder):
     p,root,f,d=launch(folder)
     try:
-        checked=[(u.GetDlgCtrlID(h),text(h)) for h in windows(root)
-                 if text(h,True).lower()=='button' and u.GetPropW(h,'RA2.Modern.Checked')]
-        assert not checked,('fresh defaults must have all switches off',checked)
-        for id,expected in {200:1618,209:593,210:599,451:580,9051:32786,9057:67,9058:66}.items():
+        assert ini(folder,'Modes','AutoRepair')==1 and ini(folder,'Modes','RepairMs')==500
+        assert ini(folder,'NativeOrders','MovingAcquisition')==1 and ini(folder,'NativeOrders','DeprioritizeMindControlled')==1
+        assert ini(folder,'Display','AdaptiveFPS')==1 and ini(folder,'Display','MinimapMode')==1
+        assert ini(folder,'Rules','IndependentChildControl')==1 and ini(folder,'Rules','AircraftWaypoints')==1
+        for id,expected in {200:1618,209:593,210:599,451:580,9051:18,9057:66,9058:78}.items():
             h=child(root,id,'RA2Assist010')
             assert h and send(h,0x402)==expected,(id,send(h,0x402) if h else None,expected)
         production=child(root,799,'RA2Assist010');dodge=child(root,885,'RA2Assist010')
         assert production and dodge
-        assert control_text(child(root,831,'RA2Assist010'))=='10' and ini(folder,'Display','MinimapScale')==10,'fresh minimap scale default'
+        assert control_text(child(root,831,'RA2Assist010'))=='200' and ini(folder,'Display','MinimapScale')==200,'fresh minimap scale default'
         for navigation,title,production_shown,dodge_shown in [
                 (202,'战术控制',True,False),(203,'战场信息',False,False),
                 (204,'实验功能',False,True),(202,'战术控制',True,False)]:
@@ -184,12 +185,16 @@ def scenario(folder):
         owners={601:785,602:301,603:300,604:303,605:723,606:892,607:893,611:897,612:898}
         for id,key in keys.items():
             h=child(root,id,'RA2UnitMonitorUI')
+            expected_initial=int(key!='AllTransports')
+            assert check(h)==expected_initial and ini(folder,'Display',key)==expected_initial
+            if expected_initial:click(root,h,0,owner_id=owners[id],persisted=lambda key=key:ini(folder,'Display',key),label=key+' off')
             click(root,h,1,owner_id=owners[id],
                   persisted=lambda key=key:ini(folder,'Display',key),label=key)
             assert ini(folder,'Display',key)==1,(key,'not saved on')
         secondary=[(9162,'Display','MinimapSecondary'),(9163,'Watch','SecondaryEnabled')]
         for id,section,key in secondary:
-            h=child(root,id,'RA2Assist010');assert h and check(h)==0
+            h=child(root,id,'RA2Assist010');initial=int(key=='MinimapSecondary');assert h and check(h)==initial
+            if initial:click(root,h,0,persisted=lambda section=section,key=key:ini(folder,section,key),label=key+' off')
             click(root,h,1,persisted=lambda section=section,key=key:ini(folder,section,key),label=key)
             assert ini(folder,section,key)==1
         secondary_stats=child(root,120,'RA2UnitMonitorUI');assert secondary_stats and check(secondary_stats)==0
@@ -207,9 +212,11 @@ def scenario(folder):
             h=child(root,id,'RA2UnitMonitorUI');assert h and control_text(h)==str(initial),(id,'secondary statistics layout default')
             set_control_text(h,str(adjusted))
             until(lambda key=key,adjusted=adjusted:k.GetPrivateProfileIntW('overlay',key,999,str(folder/'settings.ini'))==adjusted,key+' saved')
-        assert ini(folder,'Display','MinimapZoom')==0 and ini(folder,'Watch','Enabled')==0,'secondary enabled primary overlay'
+        assert ini(folder,'Display','MinimapZoom')==0 and ini(folder,'Watch','Enabled')==1,'secondary changed primary overlay'
         manual=child(root,609,'RA2UnitMonitorUI');adaptive=child(root,613,'RA2UnitMonitorUI')
-        assert manual and adaptive and u.IsWindowEnabled(manual) and check(adaptive)==0
+        assert manual and adaptive and not u.IsWindowEnabled(manual) and check(adaptive)==1
+        click(root,adaptive,0,owner_id=9160,persisted=lambda:ini(folder,'Display','AdaptiveFPS'),label='initial adaptive off')
+        until(lambda:u.IsWindowEnabled(manual),'manual refresh enabled')
         set_control_text(manual,'144')
         until(lambda:ini(folder,'Display','FPS')==144 and information_rate(root)==144,'manual information rate saved and active')
         expected_monitor_hz=native_monitor_hz(root)
@@ -217,7 +224,9 @@ def scenario(folder):
         until(lambda:ini(folder,'Display','AdaptiveFPS')==1 and not u.IsWindowEnabled(manual) and information_rate(root)==expected_monitor_hz,'adaptive information rate matches native monitor')
         assert ini(folder,'Display','FPS')==144 and control_text(manual)=='144','adaptive mode overwrote manual target'
         # Real minimap mode selection persists through the same owner notification.
-        mode=child(root,9065,'RA2Assist010');assert mode and send(mode,0x147)==0
+        mode=child(root,9065,'RA2Assist010');assert mode and send(mode,0x147)==1
+        send(mode,0x14E,0);send(u.GetParent(mode),0x111,9065|(1<<16),mode)
+        until(lambda:ini(folder,'Display','MinimapMode')==0,'diagram minimap mode saved')
         send(mode,0x14E,1);send(u.GetParent(mode),0x111,9065|(1<<16),mode)
         until(lambda:ini(folder,'Display','MinimapMode')==1,'real minimap mode saved')
         for id,key,value in [(9100,'MinimapAlignX',2),(9101,'MinimapAlignY',1)]:
@@ -228,7 +237,9 @@ def scenario(folder):
         set_control_text(scale,'5')
         until(lambda:ini(folder,'Display','MinimapScale')==5,'5 percent minimap saved')
         # Change an unrelated tactical setting: it must not reset these values.
-        h=child(root,702,'RA2Assist010');click(root,h,1,persisted=lambda:ini(folder,'Cooperative','AdvancedEnter'),label='advanced enter')
+        h=child(root,702,'RA2Assist010');assert check(h)==1
+        click(root,h,0,persisted=lambda:ini(folder,'Cooperative','AdvancedEnter'),label='advanced enter off')
+        click(root,h,1,persisted=lambda:ini(folder,'Cooperative','AdvancedEnter'),label='advanced enter')
         assert ini(folder,'Display','Frozen')==ini(folder,'Display','DangerPassengers')==1
         assert ini(folder,'Display','AdaptiveFPS')==1 and ini(folder,'Display','FPS')==144
         close(p,root)
