@@ -28,8 +28,9 @@ int main(){
  auto c=game.capacity(bunkers[0]);assert(c.maximum==1&&c.used==0);
  assert(game.entrySlots(tanks[0],bunkers[0])==1);
  assert(game.entryCompatible(tanks[0],bunkers[0],house));
- cooperative::Request r{};r.serial=r.match=1;r.mode=cooperative::Enter;r.target=20;r.type=bt;r.count=4;r.viewWidth=1920;r.viewHeight=1080;r.cameraX=-320;r.cameraY=2700;
+ cooperative::Request r{};r.serial=r.match=r.pointerRequest=1;r.mode=cooperative::Enter;r.target=20;r.type=bt;r.count=4;r.viewWidth=1920;r.viewHeight=1080;r.cameraX=-320;r.cameraY=2700;
  for(int i=0;i<4;++i)r.sources[i]={uint32_t(10+i),0};
+ assert(cooperative::valid(r));
  m.vec(0xa8ec78,0x110000,all);
  m.put<int>(tanks[4]+0xac,7);m.put(tanks[4]+0x5a4,bunkers[1]); // already inbound
  m.put(tanks[5]+0x2e4,bunkers[2]);m.put(bunkers[2]+0x2e4,tanks[5]); // occupied
