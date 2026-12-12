@@ -12,19 +12,24 @@ public:
  void clear(){rules_.clear();art_.clear();baseRules_.clear();baseArt_.clear();revision_=0;loaded_=false;}
  template<class Load>void update(Load load,uint64_t revision){
   if(loaded_&&revision_==revision)return;clear();revision_=revision;std::vector<uint8_t> bytes;
-  if(load("RULESMD.INI",bytes)||load("RULES.INI",bytes))rules_.parse(bytes);
-  if(load("ARTMD.INI",bytes)||load("ART.INI",bytes))art_.parse(bytes);
+  const bool rulesReady=(load("RULESMD.INI",bytes)||load("RULES.INI",bytes))&&!bytes.empty();
+  if(rulesReady)rules_.parse(bytes);
+  const bool artReady=(load("ARTMD.INI",bytes)||load("ART.INI",bytes))&&!bytes.empty();
+  if(artReady)art_.parse(bytes);
   if(load("RULES.INI",bytes))baseRules_.parse(bytes);
   if(load("ART.INI",bytes))baseArt_.parse(bytes);
-  loaded_=true;
+  loaded_=rulesReady&&artReady;
  }
  template<class Pin>void updatePinned(Pin pin,uint64_t revision){
   if(loaded_&&revision_==revision)return;
   if(revision_!=revision){clear();revision_=revision;}
   auto rules=pin("RULESMD.INI");if(!rules)rules=pin("RULES.INI");
   auto art=pin("ARTMD.INI");if(!art)art=pin("ART.INI");
-  const bool rulesReady=rules_.parsePinned(std::move(rules));
-  const bool artReady=art_.parsePinned(std::move(art));
+  // parsePinned(nullptr) means a successful clear, not a successful load.
+  // A cold or partially published archive lookup must retry on the SAME
+  // revision rather than permanently caching an empty catalogue.
+  const bool rulesReady=rules&&!rules->empty()&&rules_.parsePinned(std::move(rules));
+  const bool artReady=art&&!art->empty()&&art_.parsePinned(std::move(art));
   baseRules_.parsePinned(pin("RULES.INI"));baseArt_.parsePinned(pin("ART.INI"));
   loaded_=rulesReady&&artReady;
  }

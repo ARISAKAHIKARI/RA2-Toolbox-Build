@@ -122,6 +122,22 @@ jobs:
           mkdir -p checks
           bash source/build-zig-x64.sh > checks/build.log 2>&1 || { tail -120 checks/build.log; exit 1; }
           python source/tools/verify_windows_outputs.py --root p0-build --host-arch x64 --webview2 | tee checks/pe.log
+      - name: Build independent real-installation cameo audit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force cameo-audit | Out-Null
+          & $env:ZIG_EXE c++ -target x86_64-windows-gnu -std=c++17 -O2 -static source/tools/performance/cameo_disk_audit.cpp -lshell32 -o cameo-audit/RA2CameoAudit.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Cameo disk audit build failed' }
+          @'
+          Run with no game running: RA2CameoAudit.exe "D:\Games\Yuris Revenge" > cameo-audit.txt
+          The tool only reads installation files. Missing/no mapping may include intentionally iconless types.
+          '@ | Set-Content -LiteralPath cameo-audit/README.txt -Encoding UTF8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cameo-disk-audit-${{ github.sha }}
+          path: cameo-audit/
+          if-no-files-found: error
       - name: Verify matched diagnostic symbols and WPR profile
         shell: pwsh
         run: |

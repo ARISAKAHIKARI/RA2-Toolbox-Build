@@ -39,6 +39,16 @@ int main(){
    return {};
   },1);
   assert(pinned.resolve("E1","","")=="SHARED.SHP");
+  CameoCatalog cold;
+  bool available=false;
+  auto delayed=[&](const char*n)->ArchiveByteBank::Bytes{
+   if(std::string(n)=="RULESMD.INI")return rules;
+   if(available&&std::string(n)=="ARTMD.INI")return source;
+   return {};
+  };
+  cold.updatePinned(delayed,9);assert(!cold.ready()&&cold.presentationCandidates("E1").empty());
+  available=true;cold.updatePinned(delayed,9);
+  assert(cold.ready()&&cold.resolve("E1","","")=="SHARED.SHP");
   first.clear();assert(first.get("GI","CAMEO").empty());
  }
  CameoCatalog c;c.update(load,1);
