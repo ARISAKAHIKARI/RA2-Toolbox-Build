@@ -29,6 +29,7 @@ jobs:
           python source/assist/tests/unit_info_panel_host_contract.py
           python source/assist/tests/construction_paint_test.py
           python source/unit_monitor/tests/player_fold_contract.py
+          python source/assist/tests/default_profile_contract.py
   display-trace-tool:
     runs-on: windows-2022
     steps:
