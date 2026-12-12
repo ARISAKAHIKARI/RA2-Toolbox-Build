@@ -11,5 +11,5 @@ assert 'diskcameos::service().requestPath(std::wstring(imagePath,pathLength))' i
 assert 'paintDiskLibrary->get(id)' in (r/'assist/source/construction_host.h').read_text()
 assert 'library->get(r.id)' in (r/'assist/source/host_cameo_worker.h').read_text()
 assert 'diskLibrary_->get(t.id)' in (r/'unit_monitor/source/sampling_task.h').read_text()
-assert 'baseline.iconReady&&visibleIndices(baseline.icon)' in (r/'unit_monitor/source/sampler.h').read_text()
+assert 'iconAvailable(baseline)' in (r/'unit_monitor/source/sampler.h').read_text()
 print('PASS dynamic install path, shared preload wiring and source isolation; not live MIX coverage')
