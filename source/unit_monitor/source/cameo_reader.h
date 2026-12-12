@@ -27,6 +27,12 @@ inline bool decodeCameoBytes(const std::vector<uint8_t>&bytes,uint8_t*out){
   next.used=++serial;bank[hash]=std::move(next);}
  return true;
 }
+inline bool validCameoAsset(const std::string&name,const std::vector<uint8_t>&bytes){
+ const auto n=external::assets::name(name);
+ if(n=="CAMEO.PAL")return bytes.size()==768&&std::all_of(bytes.begin(),bytes.end(),[](uint8_t c){return c<=63;});
+ if(!validCameoName(n))return false;
+ uint8_t pixels[IW*IH];return decodeCameoBytes(bytes,pixels);
+}
 inline std::string firstDecodableCameo(const std::vector<std::string>&names,AssetLoad files){
  if(!files)return {};std::vector<uint8_t> bytes;uint8_t pixels[IW*IH];
  for(const auto&n:names)if(validCameoName(n)&&files(n.c_str(),bytes)&&decodeCameoBytes(bytes,pixels))return n;

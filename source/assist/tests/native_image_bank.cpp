@@ -48,6 +48,8 @@ int main(){
  assert(imageBudget(grown,false,true,32768*MiB,true,32768*MiB,0)==grown);
  assert(imageBudget(grown,false,true,2048*MiB,true,32768*MiB,64*MiB)==SharedImages);
  assert(imageBudget(ExpandedImages,false,true,32768*MiB,true,32768*MiB,64*MiB)==ExpandedImages);
+ assert(imageBudget(NormalExpandedImages,false,true,32768*MiB,true,32768*MiB,512*MiB)==(Wide?NormalExpandedImages+1024*MiB:SharedImages));
+ assert(imageBudget(NormalExpandedImages,false,true,12288*MiB,true,12288*MiB,512*MiB)==NormalExpandedImages);
  assert(imageBudget(grown,false,true,32768*MiB,false,0,64*MiB)==SharedImages);
  std::cout<<"PASS native pre-scale image identity, 10000 concurrent shared reads, world/profile/palette isolation, bounded eviction and live ownership\n";
 }

@@ -197,6 +197,7 @@ bool resourceDependencyPending(const worldframe::ResourceDependency&d){return pe
 uint64_t voxelLightingRevision()const{return voxelLight.signature();}
 bool voxelLightingAvailable()const{return !voxelRelight_||!presentation_||presentationVplFresh_;}
 bool cameo(const char*name,std::vector<uint8_t>&out){updateFiles();return files.load(name,out);}
+template<class Valid>bool cameoValidated(const char*name,std::vector<uint8_t>&out,Valid valid){updateFiles();return files.loadValidated(name,out,valid);}
 uint32_t word(uint32_t p){uint32_t v=0;read(p,&v,4);return v;}
 std::string text(uint32_t p,unsigned n){return external::assets::text(read,p,n);}
 std::string theater(int field,int size){uint32_t n=presentationTheater_;if(!presentationRevisionKnown_&&(!read(0x822CF8,&n,sizeof n)||n>=6))return {};return text(0x7E1B78+n*112+field,size);}

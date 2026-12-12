@@ -124,6 +124,9 @@ void verify(){
  f.build();f.nativeReads=0;type.iconReady=0;
  assert(um::readCameo(memory,resolve,type,scratch.data(),scratch.size(),load));
  assert(type.icon[0]==7&&f.nativeReads>0);
+ // The disk-only path must recover the same filename from a lower-priority
+ // MIX even when the native sprite has not been loaded at all.
+ assert(f.directory.loadValidated("MODUNIT.SHP",bytes,[&](const auto&file,uint64_t at,void*dst,size_t len){return f.readDisk(file,at,dst,len);},um::validCameoAsset)&&bytes==shp(7));
 
  // A type without any native +0x6F0 pointer still succeeds from MIX.
  f.nativeShape=0;

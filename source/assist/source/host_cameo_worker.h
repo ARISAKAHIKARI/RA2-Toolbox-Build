@@ -36,10 +36,10 @@ class Decoder {
  uint64_t generation_=0;uint32_t match_=0,scenario_=0,cells_=0;
  inline static thread_local Decoder* active_=nullptr;
  static bool files(const char*name,std::vector<uint8_t>&out){
-  return active_&&active_->assets_.cameo(name,out);
+  return active_&&active_->assets_.cameoValidated(name,out,um::validCameoAsset);
  }
  static bool diskFiles(const char*name,std::vector<uint8_t>&out){
-  return active_&&active_->diskFiles_.load(name,out);
+  return active_&&active_->diskFiles_.loadValidated(name,out,um::validCameoAsset);
  }
  bool world(const Request&r){
   const auto token=reader_.worldFrameToken();

@@ -65,8 +65,8 @@ class SamplingTask {
   auto&disk=files_.installation();
   diskCameos_.updatePinned([&](const char*name){return disk.pin(name);},disk.revision());
  }
- static bool load(const char*name,std::vector<uint8_t>&out){auto&c=*current_;return c.files_.load(name,out);}
- static bool loadDisk(const char*name,std::vector<uint8_t>&out){return current_->files_.installation().load(name,out);}
+ static bool load(const char*name,std::vector<uint8_t>&out){auto&c=*current_;return c.files_.loadValidated(name,out,validCameoAsset);}
+ static bool loadDisk(const char*name,std::vector<uint8_t>&out){return current_->files_.installation().loadValidated(name,out,validCameoAsset);}
  static void resolveDisk(Type&t,uint32_t match){
   auto&c=*current_;c.updateFiles(match);
   auto file=firstDecodableCameo(c.diskCameos_.presentationCandidates(t.id,"","",true),loadDisk);

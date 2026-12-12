@@ -180,9 +180,9 @@ static external::ReadSession paintReader;static external::cameraassets::Context<
 static external::assets::Files paintDiskFiles;
 static external::assets::CameoCatalog paintDiskCatalog;
 static um::LayeredCameos decodedPanelIcons;
-static bool loadDiskPanelAsset(const char*n,std::vector<uint8_t>&b){return paintDiskFiles.load(n,b);}
+static bool loadDiskPanelAsset(const char*n,std::vector<uint8_t>&b){return paintDiskFiles.loadValidated(n,b,um::validCameoAsset);}
 static bool loadPublishedPanelAsset(const char*n,std::vector<uint8_t>&b){
- return paintAssets.files.load(n,b)||paintDiskFiles.load(n,b);
+ return paintAssets.files.loadValidated(n,b,um::validCameoAsset)||paintDiskFiles.loadValidated(n,b,um::validCameoAsset);
 }
 static int panelIconCategory(const assist::Type&t){return t.kind==16?0:t.kind==40?1:t.kind==3?2:3;}
 static std::string panelIconID(const assist::Type&t){return std::string(t.id,std::find(t.id,t.id+sizeof t.id,'\0'));}
@@ -316,7 +316,23 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
  }
  static uint32_t loggedMatch=0,loggedAt=0;static std::wstring loggedMissing;
  if(loggedMatch!=request.match||missingTypes!=loggedMissing||(!missingTypes.empty()&&uint32_t(request.tick-loggedAt)>=10000)){
-  if(!missingTypes.empty()||!loggedMissing.empty())critical(L"reservation-cameo-health match="+std::to_wstring(request.match)+L" published="+std::to_wstring(published)+L" diskReady="+std::to_wstring(paintDiskCatalog.ready())+L" missing(index:ID/pointer/candidates)="+missingTypes);
+  if(!missingTypes.empty()||!loggedMissing.empty()){
+   // Stage evidence only on throttled missing reports, never in the paint loop.
+   std::wstring stages;
+   auto pal=paintDiskFiles.pin("CAMEO.PAL");
+   stages+=L" palette="+std::wstring(!pal?L"missing":um::validCameoAsset("CAMEO.PAL",*pal)?L"valid":L"invalid");
+   for(const auto&entry:resolvedTypes){
+    const auto id=panelIconID(entry.second);
+    if(id.empty()||decodedPanelIcons.get(panelIconCategory(entry.second),id))continue;
+    if(stages.size()>2048)break;
+    for(const auto&file:paintDiskCatalog.presentationCandidates(id,"","",true)){
+     auto bytes=paintDiskFiles.pin(file);
+     stages+=L" "+std::wstring(file.begin(),file.end())+L":"+(bytes?std::to_wstring(bytes->size()):L"0")+
+      L"/"+std::wstring(!bytes?L"missing":um::validCameoAsset(file,*bytes)?L"valid":L"decode-failed");
+    }
+   }
+   critical(L"reservation-cameo-health match="+std::to_wstring(request.match)+L" published="+std::to_wstring(published)+L" diskReady="+std::to_wstring(paintDiskCatalog.ready())+L" missing(index:ID/pointer/candidates)="+missingTypes+L" diskStages="+stages);
+  }
   loggedMatch=request.match;loggedAt=request.tick;loggedMissing=std::move(missingTypes);
  }
  // Periodic checks of published metadata do not repaint an unchanged panel.

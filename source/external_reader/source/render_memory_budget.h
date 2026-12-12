@@ -22,15 +22,21 @@ inline bool imagePressure(bool prior,bool ramKnown,uint64_t ramFree,bool commitK
 }
 constexpr size_t PressuredImages=Wide?256*1024*1024:32*1024*1024;
 constexpr size_t ImageGrowthStep=256*MiB;
-constexpr size_t ExpandedImages=Wide?3ull*1024*1024*1024:SharedImages;
+constexpr size_t ExpandedImages=Wide?6ull*1024*1024*1024:SharedImages;
+constexpr size_t NormalExpandedImages=Wide?3ull*1024*1024*1024:SharedImages;
 // Increase the limit only when measured eviction churn and available physical
 // AND committed memory warrant it. Do not allocate to the limit proactively.
 inline size_t imageBudget(size_t prior,bool pressure,bool ramKnown,uint64_t ramFree,bool commitKnown,uint64_t commitFree,uint64_t evictedBytes){
  if(pressure)return PressuredImages;
  if(!Wide||!ramKnown||!commitKnown||ramFree<4096*MiB||commitFree<4096*MiB)return SharedImages;
  size_t budget=prior<SharedImages?SharedImages:prior>ExpandedImages?ExpandedImages:prior;
- if(evictedBytes>=32*MiB&&ramFree>=8192*MiB&&commitFree>=8192*MiB&&budget<ExpandedImages){
-  budget+=ImageGrowthStep;if(budget>ExpandedImages)budget=ExpandedImages;
+ // The 3 GiB ceiling was saturated with >1 GiB/10s of churn on a
+ // machine with tens of GiB free. Grow on demand, not at startup.
+ // Crossing 3 GiB requires abundant physical AND commit headroom.
+ const size_t cap=ramFree>=16384*MiB&&commitFree>=16384*MiB?ExpandedImages:NormalExpandedImages;
+ if(evictedBytes>=32*MiB&&ramFree>=8192*MiB&&commitFree>=8192*MiB&&budget<cap){
+  const size_t step=evictedBytes>=512*MiB?size_t(1024*MiB):ImageGrowthStep;
+  budget+=step;if(budget>cap)budget=cap;
  }
  return budget;
 }

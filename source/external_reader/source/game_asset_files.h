@@ -52,6 +52,9 @@ inline SourceObservationBank& diskSourceObservations(){static SourceObservationB
 class Files {
  std::wstring root;DirectoryBank::Pin directory;uint32_t last=0,epoch=0,process=0,interval_=5000;uint64_t fingerprint=0,metadataFingerprint=0,connection_=0;
  bool pending_=false,complete_=false,attempted_=false,diskOnly_=false;
+ // Positive alternate-copy cache; installation/resource revision scopes it.
+ uint64_t alternateRevision_=0;
+ std::map<std::string,ArchiveByteBank::Bytes> validAlternates_;
  template<class R>static auto connection(R&r,int)->decltype(uint64_t(r.generation())){return uint64_t(r.generation());}
  template<class R>static uint64_t connection(R&,long){return 0;}
  template<class R,class F>static auto readIndexName(R&r,F,uint32_t p,size_t limit,std::string&out,int)->decltype(r.cstring(p,limit,out)){return r.cstring(p,limit,out);}
@@ -74,7 +77,7 @@ class Files {
   LARGE_INTEGER pos;pos.QuadPart=offset;DWORD got=0;bool ok=SetFilePointerEx(f,pos,nullptr,FILE_BEGIN)&&ReadFile(f,out,DWORD(n),&got,nullptr)&&got==n;CloseHandle(f);return ok;
  }
 public:
- void clear(){root.clear();directory.reset();last=epoch=process=0;fingerprint=metadataFingerprint=connection_=0;pending_=complete_=attempted_=diskOnly_=false;interval_=5000;}
+ void clear(){validAlternates_.clear();alternateRevision_=0;root.clear();directory.reset();last=epoch=process=0;fingerprint=metadataFingerprint=connection_=0;pending_=complete_=attempted_=diskOnly_=false;interval_=5000;}
  template<class Reader>void update(Reader&r,uint32_t pid,uint32_t match,bool diskOnly=false,bool requireVerified=false){
   const uint32_t now=GetTickCount();const auto generation=connection(r,0);
   if(pid==process&&match==epoch&&connection_==generation&&diskOnly_==diskOnly&&attempted_&&uint32_t(now-last)<interval_)return;
@@ -190,6 +193,25 @@ public:
   return data;
  }
  bool load(const std::string&nm,SharedBytes&out){auto bytes=pin(nm);if(!bytes)return false;out=SharedBytes(std::move(bytes));return true;}
+ // Validate only consumer-specific resources, never globally redefine MIX
+ // precedence. A verified alternate stays reusable until material revision
+ // changes. Failed refreshes do not poison the primary byte bank.
+ template<class Valid>bool loadValidated(const std::string&nm,std::vector<uint8_t>&out,Valid valid){
+  if(!safe(nm))return false;
+  if(alternateRevision_!=revision()){validAlternates_.clear();alternateRevision_=revision();}
+  const auto key=name(nm);const auto loose=looseStamp(nm);
+  if(!loose.exists){auto hit=validAlternates_.find(key);if(hit!=validAlternates_.end()){out=*hit->second;return true;}}
+  auto primary=pin(nm);
+  if(primary&&valid(nm,*primary)){out=*primary;return true;}
+  if(!directory||pending_)return false;
+  std::vector<uint8_t> bytes;
+  if(!directory->loadValidated(nm,bytes,[&](auto&file,uint64_t at,void*p,size_t n){return read(file,at,p,n);},valid,bool(primary)&&!loose.exists))return false;
+  if(!loose.exists&&looseStamp(nm)==loose){
+   if(validAlternates_.size()>=512)validAlternates_.erase(validAlternates_.begin());
+   validAlternates_[key]=std::make_shared<const std::vector<uint8_t>>(bytes);
+  }
+  out=std::move(bytes);return true;
+ }
  // Legacy callers that require an owned/mutable buffer opt into a copy.
  bool load(const std::string&nm,std::vector<uint8_t>&out){auto bytes=pin(nm);if(!bytes)return false;out=*bytes;return true;}
 };
@@ -209,6 +231,11 @@ public:
  }
  template<class Disk>void updateInstallation(Disk&disk,uint32_t pid,uint32_t match){
   installation_.update(disk,pid,match,true);
+ }
+ template<class Valid>bool loadValidated(const std::string&nm,std::vector<uint8_t>&out,Valid valid){
+  if(published_.verified()&&published_.loadValidated(nm,out,valid))return true;
+  if(installation_.loadValidated(nm,out,valid))return true;
+  return !published_.verified()&&published_.loadValidated(nm,out,valid);
  }
  Files& installation(){return installation_;}
  const Files& installation()const{return installation_;}

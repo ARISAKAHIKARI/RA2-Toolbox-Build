@@ -192,6 +192,19 @@ public:
   std::sort(a.entries.begin(),a.entries.end(),[](auto&a,auto&b){return a.id<b.id;});archives.push_back(std::move(a));return true;
  }
  bool locate(std::string nm,Slice&out)const{for(const auto&a:archives)if(locateIn(a,nm,out))return true;return false;}
+ // Only explicitly validated UI assets use this path. Generic world artwork
+ // keeps native precedence. Invalid higher-priority copies cannot mask a
+ // usable lower-priority cameo with the very same filename.
+ template<class Read,class Valid>bool loadValidated(const std::string&nm,std::vector<uint8_t>&out,Read read,Valid valid,bool skipFirst=false)const{
+  if(!safe(nm))return false;
+  std::set<std::tuple<std::string,uint64_t,uint64_t>> seen;
+  for(const auto&a:archives){Slice s;if(!locateIn(a,nm,s)||!seen.emplace(s.file,s.offset,s.size).second)continue;
+   if(skipFirst){skipFirst=false;continue;}
+   if(!s.size||s.size>8*1024*1024)continue;
+   std::vector<uint8_t> bytes(size_t(s.size),0);
+   if(read(s.file,s.offset,bytes.data(),bytes.size())&&valid(nm,bytes)){out=std::move(bytes);return true;}
+  }return false;
+ }
  template<class Read>void build(std::vector<Slice> files,std::vector<LiveIndex> decoded,Read read){
   clear();archives.reserve(512);live=std::move(decoded);std::sort(files.begin(),files.end(),[](auto&a,auto&b){int x=priority(name(a.file)),y=priority(name(b.file));return x==y?name(a.file)>name(b.file):x>y;});
   using Identity=std::tuple<std::string,uint64_t,uint64_t>;std::set<Identity> mounted;
