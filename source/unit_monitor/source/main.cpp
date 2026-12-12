@@ -211,19 +211,29 @@ static void text(Graphics& g,const std::wstring& s,float x,float y,float size,Co
  FontFamily fam(L"Microsoft YaHei UI");GraphicsPath p;StringFormat format;format.SetFormatFlags(StringFormatFlagsNoWrap);p.AddString(s.c_str(),-1,&fam,bold?FontStyleBold:FontStyleRegular,size,PointF(x,y),&format);
  Pen outline(Color(220,10,15,23),2.5f);outline.SetLineJoin(LineJoinRound);g.DrawPath(&outline,&p);SolidBrush brush(c);g.FillPath(&brush,&p);
 }
-struct CachedIconBitmap {uint64_t hash=0;uint32_t pixels[um::IW*um::IH]{};std::unique_ptr<Bitmap> image;};
+struct CachedIconBitmap {uint64_t hash=0;uint32_t pixels[um::IW*um::IH]{};std::shared_ptr<const um::pcx::Image> direct;std::unique_ptr<Bitmap> image;};
 static std::map<std::string,std::unique_ptr<CachedIconBitmap>> iconImages;
 static void drawIcon(Graphics& g,const um::Type& t,const um::Snapshot& s,float x,float y,float w,float h,uint32_t col){
  static thread_local std::map<std::string,std::unique_ptr<CachedIconBitmap>> iconImages;
- if(t.iconReady&&s.paletteReady){
+ bool painted=false;
+ if(um::directColor(t)){
+  const auto key=um::iconcache::key(t);const auto token=um::pcxID(t);
+  if(iconImages.size()>=um::MaxTypes&&!iconImages.count(key))iconImages.clear();
+  auto&entry=iconImages[key];if(!entry)entry=std::make_unique<CachedIconBitmap>();
+  if(!entry->direct||entry->hash!=token){
+   entry->image.reset();entry->direct=um::pcxImage(t);entry->hash=token;
+   if(entry->direct){const auto&i=*entry->direct;entry->image=std::make_unique<Bitmap>(i.width,i.height,i.width*4,PixelFormat32bppARGB,(BYTE*)i.argb.data());}
+  }
+  if(entry->direct&&entry->image){g.SetInterpolationMode(InterpolationModeNearestNeighbor);g.DrawImage(entry->image.get(),RectF(x,y,w,h),0,0,entry->direct->width,entry->direct->height,UnitPixel);painted=true;}
+ }else if(t.iconReady&&s.paletteReady){
   auto&images=iconImages;
   const auto key=um::iconcache::key(t);uint64_t hash=um::iconcache::hash(s.palette,sizeof s.palette,um::iconcache::hash(t.icon,sizeof t.icon));
   if(images.size()>=um::MaxTypes&&!images.count(key))images.clear();auto&entry=images[key];if(!entry)entry=std::make_unique<CachedIconBitmap>();
-  if(!entry->image||entry->hash!=hash){entry->image.reset();for(int i=0;i<um::IW*um::IH;i++)entry->pixels[i]=s.palette[t.icon[i]]|0xFF000000;
+  if(!entry->image||entry->direct||entry->hash!=hash){entry->image.reset();entry->direct.reset();for(int i=0;i<um::IW*um::IH;i++)entry->pixels[i]=s.palette[t.icon[i]]|0xFF000000;
    entry->image=std::make_unique<Bitmap>(um::IW,um::IH,um::IW*4,PixelFormat32bppARGB,(BYTE*)entry->pixels);entry->hash=hash;}
-  g.SetInterpolationMode(InterpolationModeNearestNeighbor);g.DrawImage(entry->image.get(),RectF(x,y,w,h),0,0,um::IW,um::IH,UnitPixel);
+  g.SetInterpolationMode(InterpolationModeNearestNeighbor);g.DrawImage(entry->image.get(),RectF(x,y,w,h),0,0,um::IW,um::IH,UnitPixel);painted=true;
  }
- else {Pen p(color(col),1.5f);g.DrawRectangle(&p,x+2,y+2,w-4,h-4);std::wstring id;for(char c:t.id){if(!c)break;id+=wchar_t((unsigned char)c);}text(g,id.substr(0,8),x+4,y+h/3,10,Color::White);}
+ if(!painted){Pen p(color(col),1.5f);g.DrawRectangle(&p,x+2,y+2,w-4,h-4);std::wstring id;for(char c:t.id){if(!c)break;id+=wchar_t((unsigned char)c);}text(g,id.substr(0,8),x+4,y+h/3,10,Color::White);}
  Pen border(color(col),1.5f);g.DrawRectangle(&border,x,y,w,h);
 }
 struct RenderRequest {int width,height,gameWidth,gameHeight,leftMargin,topMargin,scalePercent,page;bool showOthers,buildings,demo;uint32_t pid,match,tick;std::shared_ptr<const um::Snapshot> snap;uint64_t serial=0;um::playerfold::State folds{};};
