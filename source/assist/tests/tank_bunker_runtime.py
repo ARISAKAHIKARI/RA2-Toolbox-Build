@@ -52,6 +52,19 @@ for mode in (0,3):
    for u in units:assert any(r.unit==m.r(u+0x10) and r.phase==4 for r in s.data.recentReceipts),('no completed bunker receipt',m.r(u+0x10))
   assert not m.codeWrites
   rows.append({'case':f'{facility}_dispatch_{mode}','status':'PASS'})
+ # A clicked depot already has the actor's native radio reservation.
+ # Keep a real repair mission without another packet, recover Move once.
+ for active,queued,expected_packets in ((9,-1,1),(2,9,1),(2,-1,2)):
+  m,units,buildings=setup(mode,'depot')
+  u,t=units[0],buildings[0]
+  m.w(m.r(t+0xe4),u);m.w(u+0xac,active);m.w(u+0xb4,queued & 0xffffffff)
+  m.w(u+0x5a4,t);m.w(u+0x500,t);m.action_overrides[(u,t)]=31
+  s=submit(m,buildings)
+  assert s.cooperativeAccepted==2 and count(m)==expected_packets,(mode,active,queued,s.cooperativeAccepted,count(m))
+  for n in range(expected_packets):
+   assert packets(m)[111*n+12]==9
+  assert s.cooperativeAck==s.cooperativePlan and not m.codeWrites
+  rows.append({'case':f'depot_own_contact_{active}_{queued}_{mode}','status':'PASS'})
  for condition in ('duplicate_target','occupied_race','native_refusal','two_docks','repair_inbound','contact_not_double_counted','clicked_self_contact','contact_without_destination','contact_but_occupied','contact_but_passenger','filter_revoked'):
   facility='yard' if condition in ('two_docks','repair_inbound','contact_not_double_counted') else 'bunker'
   m,units,buildings=setup(mode,facility,2 if condition in ('two_docks','contact_not_double_counted') else 1)
