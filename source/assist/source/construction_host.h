@@ -371,7 +371,6 @@ static PaintRequest capturePaint(){
   const int slot=typeSlot(index);
   const auto choice=std::find_if(choices.begin(),choices.end(),[&](const Choice&c){return c.index==index;});
   uint32_t pointer=choice!=choices.end()?choice->type:0;
-  if(pointer<0x10000&&slot>=0)pointer=typePointers[slot];
   if(slot>=0)request.types[index]=snap.types[slot];
   else if(pointer>=0x10000){
    assist::Type placeholder{};placeholder.kind=index<65536?7:(index>>16);placeholder.index=index&0xffff;
