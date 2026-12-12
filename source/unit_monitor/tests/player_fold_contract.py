@@ -21,4 +21,8 @@ assert 'renderDirty=secondaryDirty=true' in main
 assert 'fold::inlineX(c.left,c.w)' in main and 'fold::nameWidth(c.w)' in main
 assert 'text(g,name,x,8,11' in main and 'text(g,money,x,24' in main
 assert 'compactButton?fold::ButtonW:fold::InlineW' in main
+assert 'c.iconW=float(um::IW);c.iconH=float(um::IH)' in main
+assert 'c.across=all>1&&maxWidth>=fold::DoubleMinW?2:1' in main
+assert 'view.x*=zoom;view.y*=zoom' in main
+assert 'std::min(44.f,c.tileW-4)' not in main
 print('PASS inline fold control shares player name row and compact mode retains monitor-edge button')
