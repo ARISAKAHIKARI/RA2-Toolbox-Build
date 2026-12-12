@@ -84,7 +84,7 @@ class Cache {
   paletteReady_=true;return true;
  }
  template<class Read,class Resolve>bool readIcon(Read read,Resolve resolve,
-         um::AssetLoad files,uint32_t type,Icon&out,Attempt*attempt=nullptr){
+         um::AssetLoad files,uint32_t type,uint32_t now,Icon&out,Attempt*attempt=nullptr){
   if(type<0x10000||type>=0x80000000)return false;
   um::Type t{};t.ptr=type;
   // Resolve from live Type ID, the current game's Art/Rules overrides and
@@ -93,11 +93,17 @@ class Cache {
   const bool identified=read(type+0x24,t.id,23)&&t.id[0];
   char native[25]{};if(read(type+1750,native,24))std::memcpy(t.cameo,native,sizeof native);
   if(attempt){attempt->id.assign(t.id,std::find(t.id,t.id+sizeof t.id,'\0'));attempt->nativeName.assign(t.cameo,std::find(t.cameo,t.cameo+sizeof t.cameo,'\0'));}
-  bool ok=um::readCameoFile(t,files);
-  if(!ok&&identified){
-   // Resolve Art/Rules independently of an unusable native filename.
-   t.cameo[0]=0;resolve(t);if(attempt)attempt->resolvedName.assign(t.cameo,std::find(t.cameo,t.cameo+sizeof t.cameo,'\0'));ok=um::readCameoFile(t,files);
+  um::Type mapped=t;
+  if(identified){
+   mapped.cameo[0]=0;resolve(mapped);
+   if(attempt)attempt->resolvedName.assign(mapped.cameo,std::find(mapped.cameo,mapped.cameo+sizeof mapped.cameo,'\0'));
   }
+  // Ares PCX overrides the normal native SHP name. Retain the native
+  // precedence for ordinary SHP metadata and the existing fallback chain.
+  bool ok=identified&&um::pcx::filename(mapped.cameo)&&um::readCameoFile(mapped,files);
+  if(ok)t=mapped;
+  else ok=um::readCameoFile(t,files);
+  if(!ok&&identified&&um::readCameoFile(mapped,files)){t=mapped;ok=true;}
   // A lazy SHPReference can name a valid file when the TypeClass name and
   // Rules/Art lookup are empty or wrong, and its decoded pointer is null.
   if(!ok){
@@ -108,8 +114,8 @@ class Cache {
   uint8_t buffer[32+256*1024]{};
   if(!ok&&!um::readCameo(read,[](uint32_t){return uint32_t(0);},
                     t,buffer,sizeof buffer,nullptr))return false;
-  for(size_t i=0;i<out.argb.size();++i)out.argb[i]=palette_[t.icon[i]];
-  out.ready=um::visibleArgb(out.argb);return out.ready;
+  if(!um::directColor(t)&&!palette(read,now,files)){if(attempt)attempt->stage=AttemptStage::Palette;return false;}
+  out.ready=um::cameoArgb(t,palette_.data(),out.argb);return out.ready;
  }
 public:
  void clear(){pid_=match_=0;nextReadAt_=paletteRetryAt_=0;paletteReady_=false;icons_.clear();++revision_;}
@@ -117,10 +123,9 @@ public:
  // Worker-owned decoder entry. No panel model, scheduling or UI mutation.
  template<class Read,class Resolve>bool loadOne(Read read,Resolve resolve,um::AssetLoad files,uint32_t type,uint32_t now,Icon&out,Attempt*attempt=nullptr){
   out={};out.retryAt=now;
-  if(attempt){*attempt={};attempt->stage=AttemptStage::Palette;}
-  if(!palette(read,now,files))return false;
-  if(attempt)attempt->stage=AttemptStage::Image;
-  const bool ok=readIcon(read,resolve,files,type,out,attempt);
+  if(attempt){*attempt={};attempt->stage=AttemptStage::Image;}
+  const bool ok=readIcon(read,resolve,files,type,now,out,attempt);
+  if(!ok&&attempt&&!paletteReady_&&!palette(read,now,files))attempt->stage=AttemptStage::Palette;
   if(ok&&attempt)attempt->stage=AttemptStage::Ready;
   return ok;
  }
@@ -130,13 +135,12 @@ public:
   out={};out.retryAt=now;
   if(id.empty()||id.size()>=24)return false;
   const auto noRead=[](uint32_t,void*,size_t){return false;};
-  if(!palette(noRead,now,files))return false;
   um::Type t{};const auto file=resolve(id);
   if(file.empty()||file.size()>=sizeof t.cameo)return false;
   std::memcpy(t.cameo,file.data(),file.size());
   if(!um::readCameoFile(t,files))return false;
-  for(size_t i=0;i<out.argb.size();++i)out.argb[i]=palette_[t.icon[i]];
-  out.ready=um::visibleArgb(out.argb);out.provisional=out.ready;return out.ready;
+  if(!um::directColor(t)&&!palette(noRead,now,files))return false;
+  out.ready=um::cameoArgb(t,palette_.data(),out.argb);out.provisional=out.ready;return out.ready;
  }
  const Icon* get(uint32_t type)const{
   auto it=icons_.find(type);return it!=icons_.end()&&it->second.ready?&it->second:nullptr;
@@ -151,12 +155,11 @@ public:
    if(type<0x10000)return false;
    auto it=icons_.find(type);
    if(it!=icons_.end()&&(it->second.ready||uint32_t(now-it->second.retryAt)<5000))return false;
-   if(!palette(read,now,files))return false;
    // Eviction changes the rendered icon set even when the next decode
    // fails. Invalidate cached panel pixels at the point of eviction.
    if(icons_.size()>=128){icons_.clear();++revision_;}
    Icon&icon=icons_[type];icon.retryAt=now;
-   bool ok=readIcon(read,resolve,files,type,icon);
+   bool ok=readIcon(read,resolve,files,type,now,icon);
    if(ok)++revision_;
    nextReadAt_=now;return true;
   };
