@@ -9,6 +9,7 @@ namespace um { namespace diskcameos {
 struct Image {
  std::string file;
  std::array<uint8_t,IW*IH> indices{};
+ uint64_t pcxToken=0;
  std::array<uint32_t,IW*IH> argb{};
 };
 struct Library {
@@ -55,7 +56,7 @@ inline std::shared_ptr<const Library> build(const Request&r){
  std::vector<uint8_t> palette;
  const bool paletteReady=disk.loadValidated("CAMEO.PAL",palette,validCameoAsset);
  unsigned reported=0;
- if(paletteReady&&!ids.empty()){
+ if(!ids.empty()){
   std::map<std::string,std::shared_ptr<const Image>> attempted;
   for(const auto&id:ids){
    const auto candidates=catalog.presentationCandidates(id,"","",true);
@@ -65,8 +66,15 @@ inline std::shared_ptr<const Library> build(const Request&r){
     auto hit=attempted.find(file);
     if(hit==attempted.end()){
      std::vector<uint8_t> bytes;auto image=std::make_shared<Image>();image->file=file;
-     bool ok=disk.loadValidated(file,bytes,validCameoAsset)&&decodeCameoBytes(bytes,image->indices.data());
-     if(ok)for(size_t i=0;i<image->indices.size();++i){const unsigned index=image->indices[i];const auto*p=palette.data()+index*3;image->argb[i]=index?0xff000000u|(uint32_t(p[0])*4<<16)|(uint32_t(p[1])*4<<8)|uint32_t(p[2])*4:0;}
+     bool ok=disk.loadValidated(file,bytes,validCameoAsset);
+     if(ok&&pcx::filename(file)){
+      image->pcxToken=pcx::bank().load(bytes);
+      auto original=pcx::bank().get(image->pcxToken);ok=bool(original);
+      if(ok)pcx::resize(*original,image->argb,IW,IH);
+     }else if(ok){
+      ok=paletteReady&&decodeCameoBytes(bytes,image->indices.data());
+      if(ok)for(size_t i=0;i<image->indices.size();++i){const unsigned index=image->indices[i];const auto*p=palette.data()+index*3;image->argb[i]=index?0xff000000u|(uint32_t(p[0])*4<<16)|(uint32_t(p[1])*4<<8)|uint32_t(p[2])*4:0;}
+     }
      hit=attempted.emplace(file,ok?std::shared_ptr<const Image>(image):nullptr).first;
      if((!ok&&reported<24)||file=="NWEPICON.SHP"){
       if(!ok)++reported;
@@ -80,7 +88,7 @@ inline std::shared_ptr<const Library> build(const Request&r){
   }
   result->palette=std::move(palette);
  }
- result->ready=paletteReady&&catalog.ready()&&!ids.empty()&&disk.verified();
+ result->ready=(paletteReady||(result->mapped>0&&!result->missing))&&catalog.ready()&&!ids.empty()&&disk.verified();
  autolog::write(L"disk-cameo-library root="+r.root+L" archives="+std::to_wstring(disk.count())+L" verified="+std::to_wstring(disk.verified())+L" catalog="+std::to_wstring(catalog.ready())+L" palette="+std::to_wstring(paletteReady)+L" paletteLocations="+disk.diagnosticLocations("CAMEO.PAL")+L" ids="+std::to_wstring(ids.size())+L" mapped="+std::to_wstring(result->mapped)+L" readyIcons="+std::to_wstring(result->types.size())+L" missing="+std::to_wstring(result->missing)+L" unmapped="+std::to_wstring(result->unmapped)+L" forbiddenReads="+std::to_wstring(reader.forbidden));
  return result;
 }
