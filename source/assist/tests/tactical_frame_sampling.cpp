@@ -575,9 +575,13 @@ static void testDeployedAutoBoard(){
   set<int>(f.first+0x6C4,sequence);set<uint32_t>(0x7EB058+0x314,DeployMethod);
   vectorAt(0xA8ECB8,0x820000,{f.carrier,f.first});seal();
  };
- // Ordinary load: reserve first, wait through the deploy animation, queue
- // precisely one native toggle, then wait for its completed animation.
- auto f=setupPickup(true);deploy(f,27);
+ // Ordinary (infantry-only selection) load: reserve first, wait through the
+ // deploy animation, queue precisely one native toggle, then wait for it.
+ // An explicitly selected carrier+infantry pair now requests rendezvous.
+ const auto ordinary=[](const PickupFixture&f){
+  vectorAt(0xA8ECB8,0x820000,{f.first});set<bool>(f.other+0x1C8,true);seal();
+ };
+ auto f=setupPickup(true);deploy(f,27);ordinary(f);
  check(autoLoad(lastHouse)==2&&loadLedger.count==1&&loadLedger.records[0].deploymentWait&&undeployOrders.empty()&&boardingOrders.empty(),"deploying passenger must reserve without moving");
  pickupTime();check(undeployOrders.empty()&&boardingOrders.empty(),"Deploy animation is not toggle permission");
  set<int>(f.first+0x6C4,28);undeploySeatReady=false;pickupTime();
@@ -597,9 +601,9 @@ static void testDeployedAutoBoard(){
  check(!loadLedger.count&&undeployOrders.empty()&&boardingOrders.empty(),"no seat means no undeploy");
  // A queued toggle is never blindly retried, even if the native action
  // never completes. Manual revision cancels a retained reservation.
- f=setupPickup(true);deploy(f);check(autoLoad(lastHouse)==2,"deployed timeout setup");pickupTime();
+ f=setupPickup(true);deploy(f);ordinary(f);check(autoLoad(lastHouse)==2,"deployed timeout setup");pickupTime();
  pickupTime(UndeployTimeoutMs);check(!loadLedger.count&&undeployOrders.size()==1&&boardingOrders.empty(),"undeploy timeout releases seat without a second toggle");
- f=setupPickup(true);deploy(f);check(autoLoad(lastHouse)==2,"manual takeover setup");
+ f=setupPickup(true);deploy(f);ordinary(f);check(autoLoad(lastHouse)==2,"manual takeover setup");
  manualVersions.change(20);pickupTime();check(!loadLedger.count&&undeployOrders.empty(),"manual takeover before toggle must cancel");
  // Vehicle-only pickup: unselected deployed guard remains deployed until
  // its carrier arrives. Other unselected infantry are outside the radius.
@@ -611,7 +615,7 @@ static void testDeployedAutoBoard(){
  set<int>(f.first+0x6C4,0);pickupTime();check(boardingOrders==decltype(boardingOrders){{20,10}},"vehicle-only pickup resumes boarding");
  // Mixed selection: native carrier rally first, then allow the passenger
  // to stand up and walk toward the agreed meeting cell.
- f=setupPickup(true);deploy(f);check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==2,"mixed deployed pickup setup");
+ f=setupPickup(true);deploy(f);check(autoLoad(lastHouse)==2,"default mixed deployed pickup setup");
  pickupTime();check(pickupMoves.size()==1&&undeployOrders.empty(),"mixed pickup rally must start before passenger preparation");
  pickupTime();check(undeployOrders.size()==1&&pickupMoves.size()==1,"mixed pickup must undeploy before approach");
  set<int>(f.first+0x6C4,31);pickupTime();check(pickupMoves.size()==1&&boardingOrders.empty(),"mixed approach cannot interrupt undeploy");
@@ -620,17 +624,21 @@ static void testDeployedAutoBoard(){
 }
 static void testPickup(){
  auto ready=setupPickup(true);
- vectorAt(0xA8ECB8,0x820000,{ready.carrier,ready.first});seal();
+ // A nearby, natively enterable selected pair still boards directly and
+ // must get two native legality checks; distant pairs now rendezvous.
+ set<int>(ready.first+0x9C,11*256);vectorAt(0xA8ECB8,0x820000,{ready.carrier,ready.first});seal();
  const auto queries=nativeCalls;
  check(autoLoad(lastHouse)==1&&boardingOrders==decltype(boardingOrders){{20,10}}&&nativeCalls==queries+2,
        "AutoBoard should reuse the planning probe but check legality again at submission");
  ready=setupPickup(true);
- vectorAt(0xA8ECB8,0x820000,{ready.carrier,ready.first});seal();
+ set<int>(ready.first+0x9C,11*256);vectorAt(0xA8ECB8,0x820000,{ready.carrier,ready.first});seal();
  nativeMutation=[=](){set<bool>(ready.carrier+0x1C8,true);};
  check(autoLoad(lastHouse)==1&&boardingOrders.empty()&&!loadLedger.count,
        "a planning probe permitted boarding a newly disabled carrier");
  auto moving=setupPickup(true);
- vectorAt(0xA8ECB8,0x820000,{moving.carrier,moving.first});
+ // No selected carrier: the original infantry-only request must wait for
+ // the native moving carrier, without commanding an unselected vehicle.
+ vectorAt(0xA8ECB8,0x820000,{moving.first});set<bool>(moving.other+0x1C8,true);
  set<int>(moving.carrier+0xAC,2);forbiddenEnter.insert((uint64_t(20)<<32)|10);seal();
  check(autoLoad(lastHouse)==2&&loadLedger.count==1&&boardingOrders.empty()&&pickupMoves.empty(),
        "ordinary AutoBoard should wait for a moving transport without ordering it to move");
@@ -641,13 +649,16 @@ static void testPickup(){
        "the original AutoBoard request should issue Enter once the transport is available");
 
  auto stationary=setupPickup(true);
- vectorAt(0xA8ECB8,0x820000,{stationary.carrier,stationary.first});
+ vectorAt(0xA8ECB8,0x820000,{stationary.first});set<bool>(stationary.other+0x1C8,true);
  const auto boardingPair=(uint64_t(20)<<32)|10;
  forbiddenEnter.insert(boardingPair);seal();
  check(autoLoad(lastHouse)==1&&!loadLedger.count&&boardingOrders.empty()&&pickupMoves.empty(),
        "ordinary AutoBoard should respect stationary carrier rejection");
- check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==2&&loadLedger.count==1&&loadLedger.records[0].meeting,
-       "a distant paired passenger should reserve a rally before native Enter is available");
+ // Selecting the carrier together with that infantry is explicitly a
+ // rendezvous request even when both optional expansion switches are off.
+ vectorAt(0xA8ECB8,0x820000,{stationary.carrier,stationary.first});seal();
+ check(autoLoad(lastHouse)==2&&loadLedger.count==1&&loadLedger.records[0].meeting,
+       "default selected pair should reserve a rally before native Enter is available");
  pickupTime();
  check(pickupMoves.size()==1&&pickupMoves[0].first==10&&boardingOrders.empty(),
        "the stationary carrier should receive a verified rally without queuing Enter");
@@ -659,8 +670,19 @@ static void testPickup(){
  stationary=setupPickup(true);
  vectorAt(0xA8ECB8,0x820000,{stationary.carrier,stationary.first});
  set<int>(stationary.first+0x9C,11*256);forbiddenEnter={boardingPair,(uint64_t(20)<<32)|11};seal();
- check(autoLoad(lastHouse,false,false,AutoBoardPickupSelected)==1&&!loadLedger.count&&pickupMoves.empty()&&boardingOrders.empty(),
-       "a rejected nearby pair does not benefit from an unnecessary rally");
+ check(autoLoad(lastHouse)==2&&loadLedger.count==1&&loadLedger.records[0].pickup&&boardingOrders.empty(),
+       "default selected nearby pair must retain a reservation after transient Enter rejection");
+ pickupTime();check(boardingOrders.empty()&&loadLedger.count==1,"nearby reservation is not permission to Enter");
+ forbiddenEnter.clear();pickupTime();
+ check(boardingOrders==decltype(boardingOrders){{20,10}},"nearby explicitly selected pair retries native Enter");
+ // Vehicle-only selection still must not move a nearby unselected soldier
+ // or its carrier on a negative native Enter.
+ stationary=setupPickup(false);vectorAt(0xA8ECB8,0x820000,{stationary.carrier});
+ set<int>(stationary.first+0x9C,11*256);set<int>(stationary.second+0x9C,120*256);
+ forbiddenEnter={boardingPair};seal();
+ autoLoad(lastHouse,false,false,AutoBoardPickupVehiclesOnly);
+ check(std::none_of(loadLedger.records,loadLedger.records+loadLedger.count,[](const auto&r){return r.id==20;})&&pickupMoves.empty()&&boardingOrders.empty(),
+       "vehicle-only pickup preserves the nearby negative-Enter guard");
 
  auto f=setupPickup(true);
  set<uint32_t>(f.first+0x2B4,f.other);set<uint32_t>(f.second+0x2B4,f.other);
@@ -717,8 +739,8 @@ static void testPickup(){
 
  f=setupPickup(true);
  autoLoad(lastHouse,false,false,AutoBoardPickupVehiclesOnly);
- check(!loadVehicleOnly&&std::none_of(loadLedger.records,loadLedger.records+loadLedger.count,[](const auto&r){return r.pickup;}),
-       "vehicle-only switch leaked into the mixed-selection path");
+ check(!loadVehicleOnly&&loadLedger.count==2&&std::all_of(loadLedger.records,loadLedger.records+loadLedger.count,[](const auto&r){return r.pickup&&!r.stationaryPickup&&r.vehicleID==10&&(r.id==20||r.id==21||r.id==22);}),
+       "vehicle-only switch must not expand mixed selection or convert default paired pickup to stationary pickup");
  std::puts("PASS grouped pickup, ordinary overflow, vehicles-only rendezvous, independent switches, arrival and manual takeover");
 }
 static void testPickupGuardCandidates(){
