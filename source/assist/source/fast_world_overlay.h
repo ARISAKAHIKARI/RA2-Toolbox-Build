@@ -27,7 +27,7 @@ struct Raster {
   uint64_t(rect.w)*rect.h<=16*1024*1024&&pixels->size()==size_t(rect.w)*rect.h&&
   world.sameWorld(c.world)&&sameGeometry(view,c.view)&&width==c.width&&height==c.height&&scale.valid();}
 };
-struct Statistics {uint64_t uploads=0,moves=0,clips=0,misses=0,hides=0;};
+struct Statistics {uint64_t uploads=0,moves=0,clips=0,misses=0,hides=0,coalesced=0,uploadMaxUs=0,clipMaxUs=0,positionMaxUs=0;};
 // One independently scheduled, passive HWND for the native game's world
 // markers. It reads only the runtime's little viewport publication. The
 // asynchronous drawing worker and the unified compositor are not on this
@@ -35,7 +35,15 @@ struct Statistics {uint64_t uploads=0,moves=0,clips=0,misses=0,hides=0;};
 class Host {
  std::mutex mutex_;asyncwork::DeadlineWake wake_;std::thread thread_;
  Config config_;Raster raster_;uint64_t epoch_=0,revision_=0;bool stop_=false;
- std::atomic<uint64_t> uploads_{0},moves_{0},clips_{0},misses_{0},hides_{0};
+ std::atomic<uint64_t> uploads_{0},moves_{0},clips_{0},misses_{0},hides_{0},coalesced_{0},uploadMaxUs_{0},clipMaxUs_{0},positionMaxUs_{0};
+ using Clock=std::chrono::steady_clock;
+ template<class F>static bool measured(std::atomic<uint64_t>&peak,F fn){
+  const auto start=Clock::now();const bool ok=fn();
+  const auto us=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count());
+  auto prior=peak.load(std::memory_order_relaxed);
+  while(prior<us&&!peak.compare_exchange_weak(prior,us,std::memory_order_relaxed)){}
+  return ok;
+ }
  static LRESULT CALLBACK proc(HWND w,UINT m,WPARAM a,LPARAM b){
   if(m==WM_NCHITTEST)return HTTRANSPARENT;if(m==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
   if(m==WM_ERASEBKGND)return 1;return DefWindowProcW(w,m,a,b);
@@ -57,21 +65,26 @@ class Host {
    if(!window){std::unique_lock<std::mutex> lock(mutex_);wake_.wait_until(lock,std::chrono::steady_clock::now()+std::chrono::milliseconds(250),[&]{return stop_;});if(stop_)return;}
   }
   overlaycompositor::DIB dib;std::shared_ptr<const std::vector<uint32_t>> uploaded;
-  Displayed shown;worldframe::CameraObservation camera{};DWORD cameraAt=0;bool cameraValid=false;
+  Displayed shown;Raster active;UploadCadence cadence;worldframe::CameraObservation camera{};DWORD cameraAt=0;bool cameraValid=false;
   uint64_t epoch=~uint64_t(0),seen=~uint64_t(0);bool repair=false;DWORD orderAt=0;
   auto hide=[&]{if(shown.visible){ShowWindow(window,SW_HIDE);shown.visible=false;++hides_;}};
-  auto reset=[&]{hide();uploaded.reset();shown={};camera={};cameraAt=0;cameraValid=false;dib.clear();};
-  using Clock=std::chrono::steady_clock;auto next=Clock::now();
+  auto reset=[&]{hide();uploaded.reset();active={};cadence={};shown={};camera={};cameraAt=0;cameraValid=false;dib.clear();};
+  auto next=Clock::now();
   for(;;){
    Config c;Raster r;uint64_t e;
    {std::unique_lock<std::mutex> lock(mutex_);
-    if(!stop_&&revision_==seen){
-     if(!config_.valid()||!raster_.pixels)wake_.wait(lock,[&]{return stop_||revision_!=seen;});
-     else wake_.wait_until(lock,next,[&]{return stop_||revision_!=seen;});
+    if(!stop_){
+     if(!config_.valid()||!raster_.pixels){
+      if(revision_==seen)wake_.wait(lock,[&]{return stop_||revision_!=seen;});
+     }else if(epoch_==epoch){
+      // New raster publications are coalesced until the presentation deadline.
+      // Only a world/config retirement or shutdown may wake this lane early.
+      wake_.wait_until(lock,next,[&]{return stop_||epoch_!=epoch;});
+     }
     }
     if(stop_)break;seen=revision_;e=epoch_;c=config_;r=raster_;
    }
-   next=Clock::now()+std::chrono::milliseconds(8); // poll only while pixels are active; producer is 60 Hz
+   next=Clock::now()+std::chrono::milliseconds(17); // at most ~59 camera/window updates per second
    if(e!=epoch){reset();epoch=e;}
    MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
     if(msg.message==WM_DISPLAYCHANGE||msg.message==WM_DPICHANGED)repair=true;
@@ -95,6 +108,13 @@ class Host {
     if(fg!=c.world.pid||!IsWindow(c.game)||IsIconic(c.game)||!GetClientRect(c.game,&client)||client.right!=c.width||client.bottom!=c.height||!ClientToScreen(c.game,&origin)){hide();continue;}
     Rect radar{};
     if(c.radarOnly){const auto a=camera.radar;const auto box=overlaydpi::clientBox({a.x,a.y,a.x+a.w,a.y+a.h},c.view.screenW,c.view.screenH,c.width,c.height);radar={box.left,box.top,box.right-box.left,box.bottom-box.top};}
+    // Retain the exact old source origin until a new upload is admitted.
+    // Content can change much faster than the game camera. Never let a
+    // raster producer flood the layered-window compositor or input queue.
+    const bool replacement=!active.matches(c)||active.pixels!=r.pixels;
+    if(!replacement||!active.pixels||repair||cadence.due(now))active=r;
+    else ++coalesced_;
+    r=active;
     const auto p=place(r.rect,r.clip,radar,r.scale,r.sourceX,r.sourceY,camera.view.cameraX,camera.view.cameraY);
     if(!p.visible()){hide();continue;} // retained image may scroll back into the clip
     const bool upload=shown.upload(r.pixels.get())||repair;
@@ -107,14 +127,23 @@ class Host {
      if(!dib.resize(r.rect.w,r.rect.h)){hide();continue;}
      std::memcpy(dib.bits,r.pixels->data(),r.pixels->size()*sizeof(uint32_t));
      SIZE size{r.rect.w,r.rect.h};POINT zero{};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
-     if(!UpdateLayeredWindow(window,nullptr,&destination,&size,dib.dc,&zero,0,&blend,ULW_ALPHA)){repair=true;hide();continue;}
-     uploaded=r.pixels;shown.pixels=uploaded.get();++uploads_;
+     if(!measured(uploadMaxUs_,[&]{return UpdateLayeredWindow(window,nullptr,&destination,&size,dib.dc,&zero,0,&blend,ULW_ALPHA)!=0;})){repair=true;hide();continue;}
+     uploaded=r.pixels;shown.pixels=uploaded.get();cadence.committed(now);++uploads_;
     }
-    if(recut||upload){if(!region(window,p)){repair=true;hide();continue;}++clips_;}
-    if(reposition||upload||repair){
-     if(!overlaystack::place(window,overlaystack::Layer::FastMap,destination.x,destination.y,r.rect.w,r.rect.h,SWP_NOACTIVATE|SWP_SHOWWINDOW)){repair=true;hide();continue;}
-     if(!upload)++moves_;orderAt=now;
-    }else if(!orderAt||DWORD(now-orderAt)>=250){overlaystack::keepAbove(GetForegroundWindow());orderAt=now;}
+    if(recut||!shown.visible){if(!measured(clipMaxUs_,[&]{return region(window,p);})){repair=true;hide();continue;}++clips_;}
+    if(!shown.visible||repair){
+     // Registration/recovery is infrequent. UpdateLayeredWindow has already
+     // placed the bitmap; do not issue a second geometry change for it.
+     if(!measured(positionMaxUs_,[&]{return overlaystack::place(window,overlaystack::Layer::FastMap,destination.x,destination.y,r.rect.w,r.rect.h,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW)!=0;})){repair=true;hide();continue;}
+     orderAt=now;
+    }else if(reposition&&!upload){
+     // Camera-only translation does not touch the overlay registry, other
+     // HWND owners, foreground ordering, bitmap bytes, or window size.
+     if(!measured(positionMaxUs_,[&]{return SetWindowPos(window,nullptr,destination.x,destination.y,0,0,
+       SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING)!=0;})){repair=true;hide();continue;}
+     ++moves_;
+    }
+    if(!orderAt||DWORD(now-orderAt)>=250){overlaystack::keepAbove(GetForegroundWindow());orderAt=now;}
     shown.geometry=p;shown.originX=origin.x;shown.originY=origin.y;shown.visible=true;repair=false;
     bool retired=false;{std::lock_guard<std::mutex> lock(mutex_);retired=epoch_!=e||stop_;}if(retired)hide();
    }catch(...){reset();repair=true;next=Clock::now()+std::chrono::milliseconds(100);}
@@ -133,7 +162,7 @@ public:
   raster_=std::move(r);++revision_;if(!thread_.joinable())thread_=std::thread([this]{run();});wake_.notify_one();
  }
  void hide(){std::lock_guard<std::mutex> lock(mutex_);if(!config_.game&&!raster_.pixels)return;config_={};raster_={};++epoch_;++revision_;wake_.notify_one();}
- Statistics stats()const{return {uploads_.load(),moves_.load(),clips_.load(),misses_.load(),hides_.load()};}
+ Statistics stats()const{return {uploads_.load(),moves_.load(),clips_.load(),misses_.load(),hides_.load(),coalesced_.load(),uploadMaxUs_.load(),clipMaxUs_.load(),positionMaxUs_.load()};}
  void shutdown(){{std::lock_guard<std::mutex> lock(mutex_);stop_=true;config_={};raster_={};++epoch_;++revision_;wake_.notify_one();}if(thread_.joinable())thread_.join();}
 };
 inline Host& host(){static Host h;return h;}

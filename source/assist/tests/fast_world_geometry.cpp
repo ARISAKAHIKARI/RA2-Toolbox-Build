@@ -7,6 +7,9 @@ int main(){
  const Rect bitmap{80,90,120,70},clip{20,30,240,160},radar{150,30,55,65};
  const CameraOffset scale{1.5,1.25};
  auto pixels=std::make_shared<const std::vector<uint32_t>>(size_t(bitmap.w)*bitmap.h,0xffaabbccu);
+ UploadCadence cadence;assert(cadence.due(0));cadence.committed(0);
+ unsigned admissions=1;for(uint32_t ms=1;ms<1000;++ms)if(cadence.due(ms)){++admissions;cadence.committed(ms);}
+ assert(admissions==31);cadence.committed(0xfffffff0u);assert(!cadence.due(0));assert(cadence.due(17));
  Displayed cached;unsigned uploads=0,moves=0,recuts=0;
  // Continuous motion, reversals and exact return all use the ORIGINAL
  // camera origin. No accumulation, new bitmap, or per-unit redraw is owed.

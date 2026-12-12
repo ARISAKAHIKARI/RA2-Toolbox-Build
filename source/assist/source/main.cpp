@@ -176,7 +176,9 @@ static void logCameraDiagnostics(DWORD now){
  critical(L"overlay-camera windowMs="+std::to_wstring(elapsed)+L" observedChanges="+std::to_wstring(d.observed)+L" localRefresh="+std::to_wstring(d.localRefresh)+L" holdDrops="+std::to_wstring(d.holdDrop)+L" hwndDrops="+std::to_wstring(d.hwndDrop)+L" compositorDrops="+std::to_wstring(d.compositorDrop)+L" scope=presentation-checks-not-distinct-frames");
  const auto fast=fastworld::host().stats();static fastworld::Statistics priorFast;
  critical(L"overlay-camera-fast moves="+std::to_wstring(fast.moves-priorFast.moves)+L" bitmapUploads="+std::to_wstring(fast.uploads-priorFast.uploads)+
-  L" clipUpdates="+std::to_wstring(fast.clips-priorFast.clips)+L" viewportRaces="+std::to_wstring(fast.misses-priorFast.misses)+L" hides="+std::to_wstring(fast.hides-priorFast.hides));priorFast=fast;
+  L" clipUpdates="+std::to_wstring(fast.clips-priorFast.clips)+L" viewportRaces="+std::to_wstring(fast.misses-priorFast.misses)+L" hides="+std::to_wstring(fast.hides-priorFast.hides)+
+  L" coalesced="+std::to_wstring(fast.coalesced-priorFast.coalesced)+L" uploadLifetimeMaxUs="+std::to_wstring(fast.uploadMaxUs)+
+  L" clipLifetimeMaxUs="+std::to_wstring(fast.clipMaxUs)+L" positionLifetimeMaxUs="+std::to_wstring(fast.positionMaxUs));priorFast=fast;
  d.start=now;d.observed=d.localRefresh=d.holdDrop=d.hwndDrop=d.compositorDrop=0;
 }
 static overlayui::Recovery overlayRecovery;

@@ -39,6 +39,13 @@ template<class T,class Equal>bool translatedArray(const T*a,const T*b,int count,
 }
 // The compositor retains the actual uploaded image. Changing the camera can
 // change placement and the visible window region, never the upload decision.
+// Independent content cadence: keep the last successfully uploaded source
+// while the camera continues moving at the presentation cadence.
+struct UploadCadence {
+ uint32_t at=0;bool valid=false;
+ bool due(uint32_t now)const{return !valid||uint32_t(now-at)>=33;}
+ void committed(uint32_t now){at=now;valid=true;}
+};
 struct Displayed {
  const void* pixels=nullptr;Placement geometry{};int originX=0,originY=0;bool visible=false;
  bool upload(const void*next)const{return !pixels||pixels!=next;}
