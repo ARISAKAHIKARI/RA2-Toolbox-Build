@@ -1,5 +1,6 @@
 #pragma once
 #include "fast_world_geometry.h"
+#include "fast_world_retained_visual.h"
 #include "../../shared/source/world_frame_transport.h"
 #include "../../shared/source/overlay_compositor.h"
 #include "../../shared/source/overlay_dpi.h"
@@ -65,10 +66,13 @@ class Host {
    if(!window){std::unique_lock<std::mutex> lock(mutex_);wake_.wait_until(lock,std::chrono::steady_clock::now()+std::chrono::milliseconds(250),[&]{return stop_;});if(stop_)return;}
   }
   overlaycompositor::DIB dib;std::shared_ptr<const std::vector<uint32_t>> uploaded;
+  RetainedVisual visual;bool compositionAllowed=true,compositionActive=false;Placement fixedClip{};
   Displayed shown;Raster active;UploadCadence cadence;worldframe::CameraObservation camera{};DWORD cameraAt=0;bool cameraValid=false;
   uint64_t epoch=~uint64_t(0),seen=~uint64_t(0);bool repair=false;DWORD orderAt=0;
   auto hide=[&]{if(shown.visible){ShowWindow(window,SW_HIDE);shown.visible=false;++hides_;}};
-  auto reset=[&]{hide();uploaded.reset();active={};cadence={};shown={};camera={};cameraAt=0;cameraValid=false;dib.clear();};
+  auto reset=[&]{hide();uploaded.reset();active={};cadence={};shown={};camera={};cameraAt=0;cameraValid=false;dib.clear();visual.reset();fixedClip={};};
+  auto fallback=[&]{reset();compositionAllowed=false;compositionActive=false;
+   auto style=GetWindowLongPtrW(window,GWL_EXSTYLE);SetWindowLongPtrW(window,GWL_EXSTYLE,(style&~WS_EX_NOREDIRECTIONBITMAP)|WS_EX_LAYERED);repair=true;};
   auto next=Clock::now();
   for(;;){
    Config c;Raster r;uint64_t e;
@@ -84,7 +88,7 @@ class Host {
     }
     if(stop_)break;seen=revision_;e=epoch_;c=config_;r=raster_;
    }
-   next=Clock::now()+std::chrono::milliseconds(17); // at most ~59 camera/window updates per second
+   next=Clock::now()+std::chrono::milliseconds(compositionAllowed?17:33); // legacy HWND fallback has a lower isolated cadence
    if(e!=epoch){reset();epoch=e;}
    MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
     if(msg.message==WM_DISPLAYCHANGE||msg.message==WM_DPICHANGED)repair=true;
@@ -117,6 +121,41 @@ class Host {
     r=active;
     const auto p=place(r.rect,r.clip,radar,r.scale,r.sourceX,r.sourceY,camera.view.cameraX,camera.view.cameraY);
     if(!p.visible()){hide();continue;} // retained image may scroll back into the clip
+    // Preferred path: fixed client-sized HWND, static client-space region and
+    // retained content. Only the visual offset changes on a camera-only tick.
+    if(compositionAllowed){
+     {std::lock_guard<std::mutex> lock(mutex_);if(stop_||epoch_!=e)continue;}
+     if(!compositionActive){
+      const auto style=GetWindowLongPtrW(window,GWL_EXSTYLE);
+      SetWindowLongPtrW(window,GWL_EXSTYLE,(style&~WS_EX_LAYERED)|WS_EX_NOREDIRECTIONBITMAP);
+      compositionActive=true;
+     }
+     if(!visual.initialize(window)){fallback();continue;}
+     const Rect viewport=overlaycomposition::intersection(r.clip,{0,0,c.width,c.height});
+     const Placement clip{{},viewport,overlaycomposition::intersection(viewport,radar)};
+     if(!clip.visible()||clip.hole==clip.region){hide();continue;}
+     const bool uploadVisual=shown.upload(r.pixels.get())||repair;
+     const bool translateVisual=shown.geometry.image!=p.image||uploadVisual;
+     const bool clipChanged=fixedClip.region!=clip.region||fixedClip.hole!=clip.hole||repair;
+     if(clipChanged){
+      if(!measured(clipMaxUs_,[&]{return region(window,clip);})){fallback();continue;}
+      fixedClip=clip;++clips_;
+     }
+     if(uploadVisual&&!measured(uploadMaxUs_,[&]{return visual.upload(r.rect.w,r.rect.h,r.pixels->data());})){fallback();continue;}
+     if(translateVisual){
+      if(!measured(positionMaxUs_,[&]{return visual.translate(p.image.x,p.image.y)&&visual.commit();})){fallback();continue;}
+      if(!uploadVisual)++moves_;
+     }
+     if(uploadVisual){uploaded=r.pixels;shown.pixels=uploaded.get();cadence.committed(now);++uploads_;}
+     if(!shown.visible||repair||shown.originX!=origin.x||shown.originY!=origin.y){
+      if(!measured(positionMaxUs_,[&]{return overlaystack::place(window,overlaystack::Layer::FastMap,origin.x,origin.y,c.width,c.height,SWP_NOACTIVATE|SWP_SHOWWINDOW)!=0;})){fallback();continue;}
+      orderAt=now;
+     }
+     if(!orderAt||DWORD(now-orderAt)>=250){overlaystack::keepAbovePassive(GetForegroundWindow());orderAt=now;}
+     shown.geometry=p;shown.originX=origin.x;shown.originY=origin.y;shown.visible=true;repair=false;
+     bool retired=false;{std::lock_guard<std::mutex> lock(mutex_);retired=epoch_!=e||stop_;}if(retired)hide();
+     continue;
+    }
     const bool upload=shown.upload(r.pixels.get())||repair;
     const bool recut=shown.recut(p)||repair;
     const bool reposition=shown.move(p,origin.x,origin.y);
@@ -148,7 +187,7 @@ class Host {
     bool retired=false;{std::lock_guard<std::mutex> lock(mutex_);retired=epoch_!=e||stop_;}if(retired)hide();
    }catch(...){reset();repair=true;next=Clock::now()+std::chrono::milliseconds(100);}
   }
-  hide();overlaystack::forget(window);DestroyWindow(window);
+  hide();visual.reset();overlaystack::forget(window);DestroyWindow(window);
  }
 public:
  ~Host(){shutdown();}
