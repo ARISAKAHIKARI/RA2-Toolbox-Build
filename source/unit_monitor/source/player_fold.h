@@ -27,8 +27,22 @@ struct State {
  Mode mode(Key k)const{for(int i=0;i<count;++i)if(entries[i].key==k)return entries[i].mode;return Mode::Expanded;}
  Mode mode(const Player&p)const{return mode(key(p));}
  void reset(){count=0;++session;++revision;}
- bool cycle(Key k,const Snapshot&s,uint64_t expectedSession){
+ bool cycle(Key k,const Snapshot&s,uint64_t expectedSession,bool all=false){
   if(expectedSession!=session||!contains(s,k))return false;
+  if(all){
+   // Use the clicked player's live state, not each column's own next state
+   // or the potentially older button raster. Publish one atomic revision.
+   const Mode target=next(mode(k));
+   const int players=std::clamp(s.playerCount,0,MaxPlayers);
+   count=0;
+   for(int i=0;i<players;++i){
+    const auto owner=key(s.players[i]);
+    bool duplicate=false;
+    for(int j=0;j<count;++j)if(entries[j].key==owner){duplicate=true;break;}
+    if(!duplicate)entries[count++]={owner,target};
+   }
+   ++revision;return true;
+  }
   for(int i=0;i<count;++i)if(entries[i].key==k){entries[i].mode=next(entries[i].mode);++revision;return true;}
   // A newly joined house can reclaim a departed house's slot, never an
   // existing house's choice. Expanded is the default for unseen identities.
