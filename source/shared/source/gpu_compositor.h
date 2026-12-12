@@ -6,7 +6,15 @@
 #include <dcomp.h>
 #include <d3dcompiler.h>
 #include <set>
+#include <chrono>
 namespace gpupresent {
+// Host-only diagnostics; no callbacks or probes in the native game.
+struct DisplayAdmissionCounters {std::atomic<uint64_t> deferred{0},contextBusy{0},presentBusy{0},presented{0},commits{0},presentMaxUs{0},commitMaxUs{0};};
+inline DisplayAdmissionCounters displayAdmission;
+inline void displayPeak(std::atomic<uint64_t>&peak,std::chrono::steady_clock::time_point start){
+ const auto value=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count());
+ auto prior=peak.load(std::memory_order_relaxed);while(prior<value&&!peak.compare_exchange_weak(prior,value,std::memory_order_relaxed)){}
+}
 // Presenters serialize the shared immediate context without blocking a UI thread.
 // CPU-created UI glyphs are immutable source textures, never a CPU-composited
 // full-screen output. Main world sources arrive through shared GPU images.
@@ -18,6 +26,16 @@ class Compositor {
  Com<ID3D11VertexShader> vertex_;Com<ID3D11PixelShader> pixel_;Com<ID3D11Buffer> constants_,holes_;Com<ID3D11ShaderResourceView> holesView_;Com<ID3D11BlendState> blend_;Com<ID3D11RasterizerState> raster_;
  HMODULE compiler_=nullptr,dcomp_=nullptr;HWND window_=nullptr;int width_=0,height_=0;size_t holeCapacity_=0;bool ready_=false;
  std::map<uint64_t,Cached> cache_;std::string reason_;
+ HANDLE frameReady_=nullptr;bool admitted_=false,visualDirty_=true;
+ // A zero-timeout readiness check before any texture uploads or drawing.
+ // Retain a consumed admission if preparation fails before Present.
+ bool admit(){
+  if(!frameReady_||admitted_)return true;
+  const DWORD state=WaitForSingleObject(frameReady_,0);
+  if(state==WAIT_OBJECT_0){admitted_=true;return true;}
+  if(state==WAIT_FAILED){CloseHandle(frameReady_);frameReady_=nullptr;return true;}
+  ++displayAdmission.deferred;return fail("GPU frame not ready");
+ }
  struct Parameters {float rect[4],output[4];uint32_t data[4];float drawRect[4],panel[4],panelView[4];};
  static constexpr const char*Shader=R"HLSL(
 cbuffer Params:register(b0){float4 rect;float4 output;uint4 data;float4 drawRect;float4 panel;float4 panelView;}
@@ -80,7 +98,10 @@ float4 ps(Vertex input):SV_Target{
   if(swap_){if(FAILED(swap_->ResizeBuffers(0,w,h,DXGI_FORMAT_UNKNOWN,DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)))return fail("Composition swap chain resize failed");}
   else{DXGI_SWAP_CHAIN_DESC1 d{};d.Width=w;d.Height=h;d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.SampleDesc.Count=1;d.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;d.BufferCount=2;d.Scaling=DXGI_SCALING_STRETCH;d.SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;d.AlphaMode=DXGI_ALPHA_MODE_PREMULTIPLIED;d.Flags=DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
    if(FAILED(owner_->factory->CreateSwapChainForComposition(owner_->device.get(),&d,nullptr,swap_.put()))||FAILED(visual_->SetContent(swap_.get())))return fail("Composition swap chain creation failed");
-   Com<IDXGISwapChain2> latency;if(SUCCEEDED(swap_->QueryInterface(__uuidof(IDXGISwapChain2),reinterpret_cast<void**>(latency.put()))))latency->SetMaximumFrameLatency(1);
+   Com<IDXGISwapChain2> latency;if(SUCCEEDED(swap_->QueryInterface(__uuidof(IDXGISwapChain2),reinterpret_cast<void**>(latency.put())))){
+    latency->SetMaximumFrameLatency(1);frameReady_=latency->GetFrameLatencyWaitableObject();
+   }
+   admitted_=false;visualDirty_=true;
   }
   Com<ID3D11Texture2D> back;if(FAILED(swap_->GetBuffer(0,__uuidof(ID3D11Texture2D),reinterpret_cast<void**>(back.put())))||FAILED(owner_->device->CreateRenderTargetView(back.get(),nullptr,target_.put())))return fail("Composition back buffer unavailable");width_=w;height_=h;return true;
  }
@@ -112,17 +133,18 @@ float4 ps(Vertex input):SV_Target{
 public:
  ~Compositor(){reset();}
  const std::string&reason()const{return reason_;}
- void reset(){cache_.clear();target_.reset();swap_.reset();visual_.reset();compositionTarget_.reset();composition_.reset();vertex_.reset();pixel_.reset();constants_.reset();holesView_.reset();holes_.reset();blend_.reset();raster_.reset();context_.reset();owner_.reset();window_=nullptr;ready_=false;width_=height_=0;holeCapacity_=0;if(compiler_)FreeLibrary(compiler_);if(dcomp_)FreeLibrary(dcomp_);compiler_=dcomp_=nullptr;}
+ void reset(){if(frameReady_)CloseHandle(frameReady_);frameReady_=nullptr;admitted_=false;visualDirty_=true;cache_.clear();target_.reset();swap_.reset();visual_.reset();compositionTarget_.reset();composition_.reset();vertex_.reset();pixel_.reset();constants_.reset();holesView_.reset();holes_.reset();blend_.reset();raster_.reset();context_.reset();owner_.reset();window_=nullptr;ready_=false;width_=height_=0;holeCapacity_=0;if(compiler_)FreeLibrary(compiler_);if(dcomp_)FreeLibrary(dcomp_);compiler_=dcomp_=nullptr;}
  bool present(HWND window,const overlaycomposition::Context&view,std::vector<overlaycomposition::Surface>layers,int targetWidth=0,int targetHeight=0,uint32_t border=0,const overlaycomposition::Rect*panelView=nullptr,const std::vector<panelglyphs::Draw>*glyphs=nullptr){
   overlaycomposition::order(layers,view);auto world=std::find_if(layers.begin(),layers.end(),[](const auto&s){return bool(s.gpu);});
   std::shared_ptr<Device> owner=world!=layers.end()?std::static_pointer_cast<const SharedImage>(world->gpu->resource)->owner:owner_;
   if(!owner)return fail("GPU presentation device unavailable");
   std::unique_lock<std::mutex>contextLock(owner->presentationMutex,std::try_to_lock);
-  if(!contextLock.owns_lock())return fail("GPU frame not ready");
+  if(!contextLock.owns_lock()){++displayAdmission.contextBusy;return fail("GPU frame not ready");}
   const int physicalW=targetWidth>0?targetWidth:view.width,physicalH=targetHeight>0?targetHeight:view.height;
   if(physicalW<1||physicalH<1||physicalW>8192||physicalH>8192||uint64_t(physicalW)*physicalH>16*1024*1024)return fail("GPU presentation dimensions invalid");
   if(panelView&&(physicalW<3||physicalH<3))return fail("GPU panel dimensions invalid");
   if(!initialize(window,owner)||!resize(physicalW,physicalH))return false;
+  if(!admit())return false;
   SharedReads reads(context_.get());
   for(const auto&s:layers){
    if(s.gpu){const auto image=std::static_pointer_cast<const SharedImage>(s.gpu->resource);
@@ -156,7 +178,20 @@ public:
   }
   ID3D11ShaderResourceView*empty[2]{};context_->PSSetShaderResources(0,2,empty);context_->OMSetRenderTargets(0,nullptr,nullptr);
   if(!reads.finish())return fail("GPU shared frame release failed");
-  const HRESULT result=swap_->Present(0,DXGI_PRESENT_DO_NOT_WAIT);if(result==DXGI_ERROR_WAS_STILL_DRAWING)return fail("GPU frame not ready");if(FAILED(result)||FAILED(composition_->Commit()))return fail("GPU composition present failed");
+  const auto presentStart=std::chrono::steady_clock::now();
+  const HRESULT result=swap_->Present(0,DXGI_PRESENT_DO_NOT_WAIT);
+  displayPeak(displayAdmission.presentMaxUs,presentStart);
+  if(result==DXGI_ERROR_WAS_STILL_DRAWING){++displayAdmission.presentBusy;return fail("GPU frame not ready");}
+  if(FAILED(result))return fail("GPU composition present failed");
+  admitted_=false;++displayAdmission.presented;
+  // Swap-chain presents update existing content independently of the visual
+  // tree. Only creation/rebinding needs a DirectComposition transaction.
+  if(visualDirty_){
+   const auto commitStart=std::chrono::steady_clock::now();const HRESULT committed=composition_->Commit();
+   displayPeak(displayAdmission.commitMaxUs,commitStart);
+   if(FAILED(committed))return fail("GPU composition present failed");
+   visualDirty_=false;++displayAdmission.commits;
+  }
   for(auto i=cache_.begin();i!=cache_.end();)if(!glyphIds.count(i->first)&&std::none_of(layers.begin(),layers.end(),[&](const auto&s){return s.id==i->first;}))i=cache_.erase(i);else ++i;
   reason_.clear();return true;
  }

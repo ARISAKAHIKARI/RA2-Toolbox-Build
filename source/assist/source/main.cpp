@@ -179,6 +179,14 @@ static void logCameraDiagnostics(DWORD now){
   L" clipUpdates="+std::to_wstring(fast.clips-priorFast.clips)+L" viewportRaces="+std::to_wstring(fast.misses-priorFast.misses)+L" hides="+std::to_wstring(fast.hides-priorFast.hides)+
   L" coalesced="+std::to_wstring(fast.coalesced-priorFast.coalesced)+L" uploadLifetimeMaxUs="+std::to_wstring(fast.uploadMaxUs)+
   L" clipLifetimeMaxUs="+std::to_wstring(fast.clipMaxUs)+L" positionLifetimeMaxUs="+std::to_wstring(fast.positionMaxUs));priorFast=fast;
+ const auto&gpu=gpupresent::displayAdmission;
+ static uint64_t prevDeferred=0,prevContextBusy=0,prevPresentBusy=0,prevPresented=0,prevCommits=0;
+ const auto deferred=gpu.deferred.load(),contextBusy=gpu.contextBusy.load(),presentBusy=gpu.presentBusy.load(),presented=gpu.presented.load(),commits=gpu.commits.load();
+ critical(L"host-display-admission windowMs="+std::to_wstring(elapsed)+L" earlyDeferred="+std::to_wstring(deferred-prevDeferred)+
+  L" contextBusy="+std::to_wstring(contextBusy-prevContextBusy)+L" presentBusy="+std::to_wstring(presentBusy-prevPresentBusy)+
+  L" presented="+std::to_wstring(presented-prevPresented)+L" visualCommits="+std::to_wstring(commits-prevCommits)+
+  L" presentMaxUs="+std::to_wstring(gpu.presentMaxUs.load())+L" commitMaxUs="+std::to_wstring(gpu.commitMaxUs.load())+L" scope=host-only");
+ prevDeferred=deferred;prevContextBusy=contextBusy;prevPresentBusy=presentBusy;prevPresented=presented;prevCommits=commits;
  d.start=now;d.observed=d.localRefresh=d.holdDrop=d.hwndDrop=d.compositorDrop=0;
 }
 static overlayui::Recovery overlayRecovery;
