@@ -503,6 +503,9 @@ static bool isDialogMessage(HWND w){
  return lstrcmpW(cls,L"#32770")==0;
 }
 extern "C" void CursorRuntimePost(int code,WPARAM wp,LPARAM lp){
+ // Keep the leaf entry cheap as well, including independent test callers.
+ if(code<0||!s||!lp||s->menuSuspend==2||
+    reinterpret_cast<const CWPRETSTRUCT*>(lp)->message!=WM_SETCURSOR)return;
  __declspec(align(16)) BYTE fx[512];
  __asm {fxsave fx}
  runtimeunwind::run([&]{

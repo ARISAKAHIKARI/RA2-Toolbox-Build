@@ -232,6 +232,13 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK GameRuntimeHook(int code,WPARA
  return CallNextHookEx(nullptr,code,wp,lp);
 }
 extern "C" __declspec(dllexport) LRESULT CALLBACK GameRuntimePostHook(int code,WPARAM wp,LPARAM lp){
+ // The cursor companion consumes ONLY WM_SETCURSOR. Bypass all execution
+ // scopes, FP saves, ownership checks and diagnostics on other sent messages.
+ // In particular, passive overlays can generate window-manager traffic
+ // which must not become injected game-thread work.
+ if(code<0||!lp||!control||!(control->enabled&runtime::Cursor)||
+    reinterpret_cast<const CWPRETSTRUCT*>(lp)->message!=WM_SETCURSOR)
+  return CallNextHookEx(nullptr,code,wp,lp);
  RuntimeFPScope fp;bool dispatchOwned=false;
  runtimeunwind::run([&]{
   if(code>=0&&control&&(control->enabled&runtime::Cursor)&&!InterlockedCompareExchange(&dispatching,1,0)){

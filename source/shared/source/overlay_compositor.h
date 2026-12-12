@@ -177,7 +177,14 @@ class Host {
      SetWindowLongPtrW(window,GWL_EXSTYLE,(GetWindowLongPtrW(window,GWL_EXSTYLE)&~WS_EX_LAYERED)|WS_EX_NOREDIRECTIONBITMAP);
      gpuWindow=true;dib.clear();cpu.reset();cpuPrepared=false;
     }
-    SetWindowPos(window,nullptr,origin.x,origin.y,current.width,current.height,SWP_NOZORDER|SWP_NOACTIVATE);
+    // GPU presents normally reuse the same native window geometry. Do not
+    // issue redundant User32 position messages at the monitor refresh rate.
+    RECT bounds{};
+    if(!GetWindowRect(window,&bounds)||bounds.left!=origin.x||bounds.top!=origin.y||
+       bounds.right-bounds.left!=current.width||bounds.bottom-bounds.top!=current.height){
+     SetWindowPos(window,nullptr,origin.x,origin.y,current.width,current.height,
+      SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING);
+    }
     {
      std::unique_lock<std::mutex>lock(mutex);if(stop||!enabled||context.token!=current.token||context.cameraX!=current.cameraX||context.cameraY!=current.cameraY||rate!=requestedHz)continue;
      // A worker may finish while the output cadence is waiting. Present the
@@ -281,7 +288,7 @@ class Host {
    if(updated&&(!deferred||visible)){
     if(repair||!visible||wasTop!=highest||origin.x!=lastOrigin.x||origin.y!=lastOrigin.y)
      updated=overlaystack::place(window,overlaystack::Layer::RenderUpgrade,origin.x,origin.y,0,0,SWP_NOSIZE|SWP_SHOWWINDOW)!=FALSE;
-    else overlaystack::keepAbove(GetForegroundWindow());
+    else overlaystack::keepAbovePassive(GetForegroundWindow());
     if(updated){visible=true;lastOrigin=origin;wasTop=highest;}
    }
    {std::lock_guard<std::mutex>lock(mutex);error=updated?0:GetLastError();}

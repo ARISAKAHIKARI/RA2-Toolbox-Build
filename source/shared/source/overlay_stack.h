@@ -41,10 +41,14 @@ inline HWND above(HWND window,Layer layer){
 // Check the actual desktop order and restore only the already-visible group.
 inline std::atomic_flag repairing=ATOMIC_FLAG_INIT;
 inline DWORD checkedAt=0;inline HWND checkedForeground=nullptr;inline bool checked=false;
-inline BOOL keepAbove(HWND foreground,bool force=false){
+inline BOOL keepAbove(HWND foreground,bool force=false,bool passive=false){
  if(!foreground||!IsWindow(foreground)||repairing.test_and_set())return TRUE;
  struct Release{~Release(){repairing.clear();}} release;
  HWND root=GetAncestor(foreground,GA_ROOT);if(root)foreground=root;
+ // Passive frame submissions do not owe a desktop Z-order traversal.
+ // All overlay producers share this deadline, not one timer per window.
+ const DWORD now=GetTickCount();
+ if(passive&&!force&&checked&&foreground==checkedForeground&&DWORD(now-checkedAt)<250)return TRUE;
  std::vector<Entry> visible;
  {std::lock_guard<std::mutex> lock(mutex);for(const auto&e:entries)if(own(e.window)&&IsWindowVisible(e.window))visible.push_back(e);}
  if(visible.empty()||std::any_of(visible.begin(),visible.end(),[&](const Entry&e){return e.window==foreground;}))return TRUE;
@@ -54,7 +58,6 @@ inline BOOL keepAbove(HWND foreground,bool force=false){
  // Instead prove that EVERY visible member is still above this foreground.
  // A healthy contiguous group takes one hop per member; only the periodic
  // audit or an obscured/changed group needs the full desktop scan and repair.
- DWORD now=GetTickCount();
  if(!force&&checked&&foreground==checkedForeground&&DWORD(now-checkedAt)<250&&visible.size()<=64){
   const uint64_t complete=visible.size()==64?~uint64_t(0):(uint64_t(1)<<visible.size())-1;uint64_t seen=0;int checkedWindows=0;size_t previous=visible.size();bool ordered=true;
   for(HWND w=GetWindow(foreground,GW_HWNDPREV);w&&checkedWindows++<4096;w=GetWindow(w,GW_HWNDPREV)){
@@ -88,6 +91,7 @@ inline BOOL keepAbove(HWND foreground,bool force=false){
  }
  return TRUE;
 }
+inline BOOL keepAbovePassive(HWND foreground){return keepAbove(foreground,false,true);}
 // Normal placement changes only the requesting owner's geometry. Visibility
 // and foreground eligibility remain the caller's responsibility.
 inline BOOL place(HWND window,Layer layer,int x,int y,int w,int h,UINT flags){
@@ -100,10 +104,10 @@ inline BOOL place(HWND window,Layer layer,int x,int y,int w,int h,UINT flags){
   ((flags&SWP_NOMOVE)||(current.left==x&&current.top==y))&&
   ((flags&SWP_NOSIZE)||(current.right-current.left==w&&current.bottom-current.top==h));
  constexpr UINT ordinary=SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING|SWP_NOCOPYBITS;
- if(!(flags&~ordinary)&&ordered&&geometry&&IsWindowVisible(window))return keepAbove(GetForegroundWindow());
+ if(!(flags&~ordinary)&&ordered&&geometry&&IsWindowVisible(window))return keepAbovePassive(GetForegroundWindow());
  // A successful foreign-owner request means queued, not synchronously applied.
  if(!SetWindowPos(window,anchor,x,y,w,h,ownerFlags(window,(flags&~SWP_NOZORDER)|SWP_NOACTIVATE|SWP_NOOWNERZORDER)))return FALSE;
- return keepAbove(GetForegroundWindow(),!ordered);
+ return keepAbove(GetForegroundWindow(),!ordered,true);
 }
 inline void forget(HWND window){
  std::lock_guard<std::mutex> lock(mutex);

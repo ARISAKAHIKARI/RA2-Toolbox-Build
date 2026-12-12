@@ -143,7 +143,7 @@ class Host {
        SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING)!=0;})){repair=true;hide();continue;}
      ++moves_;
     }
-    if(!orderAt||DWORD(now-orderAt)>=250){overlaystack::keepAbove(GetForegroundWindow());orderAt=now;}
+    if(!orderAt||DWORD(now-orderAt)>=250){overlaystack::keepAbovePassive(GetForegroundWindow());orderAt=now;}
     shown.geometry=p;shown.originX=origin.x;shown.originY=origin.y;shown.visible=true;repair=false;
     bool retired=false;{std::lock_guard<std::mutex> lock(mutex_);retired=epoch_!=e||stop_;}if(retired)hide();
    }catch(...){reset();repair=true;next=Clock::now()+std::chrono::milliseconds(100);}

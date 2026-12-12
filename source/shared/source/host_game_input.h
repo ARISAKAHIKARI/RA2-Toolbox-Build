@@ -466,15 +466,19 @@ inline bool release(gameentry::Client client,Subscription id){
 }
 struct ClickResult {UINT sent=0;DWORD error=0;bool released=false;};
 // Host presentation input also belongs to this manager, including no-injection
-// cursor modes. Never hold the scheduling mutex while waiting for game WndProc.
+// cursor modes. A cosmetic refresh must never synchronously wait for the
+// game WndProc or enter a cross-thread send/wait cycle.
 inline bool refreshCursor(HWND window,DWORD pid){
  DWORD actual=0,foreground=0;
  const DWORD thread=window?GetWindowThreadProcessId(window,&actual):0;
  GetWindowThreadProcessId(GetForegroundWindow(),&foreground);
  if(!thread||!pid||actual!=pid||foreground!=pid)return false;
- DWORD_PTR result=0;
- return SendMessageTimeoutW(window,WM_SETCURSOR,(WPARAM)window,
-  MAKELPARAM(HTCLIENT,WM_MOUSEMOVE),SMTO_ABORTIFHUNG|SMTO_BLOCK|SMTO_ERRORONEXIT,10,&result)!=0;
+ // SendNotifyMessage retains the native WM_SETCURSOR delivery path for
+ // a foreign thread, but returns without waiting for its window procedure.
+ // The focus-recovery caller is already bounded to one attempt per 150ms.
+ if(thread==GetCurrentThreadId())return false;
+ return SendNotifyMessageW(window,WM_SETCURSOR,(WPARAM)window,
+  MAKELPARAM(HTCLIENT,WM_MOUSEMOVE))!=0;
 }
 inline ClickResult clickPair(HWND window,DWORD pid){
  auto& h=host();std::lock_guard<std::recursive_mutex> lock(h.mutex);
