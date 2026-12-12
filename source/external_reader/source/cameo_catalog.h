@@ -56,7 +56,7 @@ public:
    if(depth>=8||seen.size()>=64||!usable(section)||!seen.insert(name(section)).second)return;
    // Ares explicitly supplied PCX wins over a retained native SHP name.
    for(auto&v:values(false,section,elite?"ALTCAMEOPCX":"CAMEOPCX"))addPCX(v);
-   for(auto&v:values(false,section,"CAMEO"))add(v);
+   for(auto&v:values(false,section,"CAMEO")){addPCX(v);add(v);}
    for(auto&v:values(false,section,"IMAGE"))self(self,v,depth+1);
   };
   for(const auto&root:roots)visit(visit,root,0);
