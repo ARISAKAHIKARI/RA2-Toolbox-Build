@@ -15,7 +15,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for fixture in fast_world_geometry overlay_dpi world_presentation overlay_incremental unit_info_panel_layout watch_view cameo_catalog layered_cameo_cache unit_info_panel_mix_cameos unit_monitor_mix_archive native_image_bank; do
+          for fixture in fast_world_geometry overlay_dpi world_presentation overlay_incremental unit_info_panel_layout watch_view cameo_catalog pcx_cameo layered_cameo_cache unit_info_panel_mix_cameos unit_monitor_mix_archive native_image_bank; do
             g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
             "/tmp/$fixture"
           done
