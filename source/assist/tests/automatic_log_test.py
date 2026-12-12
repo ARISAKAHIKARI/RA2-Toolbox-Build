@@ -125,6 +125,11 @@ s=(root/'assist/source/main.cpp').read_text();runtime=(root/'game_runtime/source
 assert 'static void critical(const std::wstring& s){autolog::write(s);diag(s);}' in s
 assert 'autolog::initialize(root);autolog::write(L"host-start' in s
 assert 'autolog::writeDeferred(message);diag(message);' in s and 'autolog::shutdownDeferred();' in s
-assert 'reapBridges();logBridgeHealth();updateDebugEntries();' in s
+# Control-entry work is still unconditional and ordered; individual timing
+# scopes must not make the wiring check depend on adjacent source tokens.
+entry=s[s.index('static void tick(){'):].split('DWORD now=GetTickCount();static DWORD lastControl;',1)[0]
+calls=['reapBridges();','logBridgeHealth();','updateDebugEntries();']
+assert all(entry.count(call)==1 for call in calls)
+assert [entry.index(call) for call in calls]==sorted(entry.index(call) for call in calls)
 assert 'automatic_log.h' not in runtime and 'CreateFileW' not in runtime and 'WriteFile' not in runtime
 print('PASS automatic/debug log rotation, UTF-8, fallback, write failures, concurrent records, deferred nonblocking producer, bounded batching/drain, and feature report timing, sampling and outcome counters')
