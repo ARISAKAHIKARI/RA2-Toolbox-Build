@@ -75,7 +75,8 @@ class SamplingTask {
   auto&c=*current_;
   if(c.diskLibrary_)if(const auto*image=c.diskLibrary_->get(t.id)){
    std::memset(t.cameo,0,sizeof t.cameo);if(image->file.size()<sizeof t.cameo)std::memcpy(t.cameo,image->file.data(),image->file.size());
-   std::memcpy(t.icon,image->indices.data(),sizeof t.icon);t.iconReady=1;t.iconCached=0;return;
+   if(image->pcxToken){if(pcx::bank().get(image->pcxToken)&&setPcx(t,image->pcxToken))return;}
+   else{std::memcpy(t.icon,image->indices.data(),sizeof t.icon);t.iconReady=1;t.iconCached=0;return;}
   }
   c.updateFiles(match);
   auto file=firstDecodableCameo(c.diskCameos_.presentationCandidates(t.id,"","",true),loadDisk);
