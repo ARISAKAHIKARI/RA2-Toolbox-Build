@@ -133,7 +133,7 @@ int main(){
  }
  // A confirmed plain left click carries the down-edge native actors even
  // if the original game clears or changes its selection before release.
- initialize();extra.childControlExperiment=true;
+ initialize();extra.childControl=true;
  capture(7);servicePointer();memory[0xA8ECB8+16]=0;
  capture(6);servicePointer();assert(shared->pointer.intent.operation==pointerinput::FollowNative);
  ack();servicePointer();auto child=shared->pointer.intent;
@@ -171,7 +171,7 @@ int main(){
  ++settingsRevision;servicePointer();
  incoming.commandStatus=activation::Ready;fresh=true;servicePointer();
  assert(shared->pointer.request==request);
- extra.childControlExperiment=false;
+ extra.childControl=false;
 
  // Native planning excludes the companion when the native mode owns the
  // gesture. Switching to event mode routes it through the ordinary mailbox.

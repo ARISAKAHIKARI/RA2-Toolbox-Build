@@ -36,6 +36,11 @@ class SamplingTask {
   return c.sharedWorld_?c.reader_->readPublishedResource(p,out,n):c.reader_->readLive(p,out,n);
  }
  static bool artMemory(uint32_t p,void*out,size_t n){return memory(p,out,n);}
+ static bool artString(uint32_t p,size_t limit,std::string&out){
+  if(!current_)return false;
+  AssetReader reader{*current_->reader_,current_->sharedWorld_};
+  return reader.cstring(p,limit,out);
+ }
  static bool sidebarMemory(uint32_t p,void*out,size_t n){
   auto&c=*current_;if(!c.sharedWorld_)return c.reader_->read(p,out,n);
   const auto token=c.reader_->worldFrameToken();return token&&token->read(p,out,n);
@@ -46,9 +51,7 @@ class SamplingTask {
  struct CameoReader {
   bool operator()(uint32_t p,void*out,size_t n)const{return memory(p,out,n);}
   bool cstring(uint32_t p,size_t limit,std::string&out)const{
-   if(!current_)return false;
-   AssetReader reader{*current_->reader_,current_->sharedWorld_};
-   return reader.cstring(p,limit,out);
+   return artString(p,limit,out);
   }
   uint64_t progress()const{return current_&&current_->sharedWorld_?current_->reader_->publishedResourceProgress():0;}
  };
@@ -99,7 +102,7 @@ public:
   if(reader_->generation()!=request.connection)return {};
   struct Binding {SamplingTask*previous;Binding(SamplingTask*p):previous(current_){current_=p;}~Binding(){current_=previous;}} binding(this);
   if(!sampler_)sampler_=std::make_unique<Sampler<external::SharedReadView,external::NoResolve>>(
-    external::SharedReadView{reader_.get()},external::NoResolve{},cache_,load,resolve,artMemory,sidebarMemory,loadDisk,resolveDisk);
+    external::SharedReadView{reader_.get()},external::NoResolve{},cache_,load,resolve,artMemory,sidebarMemory,loadDisk,resolveDisk,artString);
   if(sharedWorld_){
    reader_->setWorldDemand(worldframe::MonitorStats|worldframe::Resources);
    external::WorldFrameScope world(*reader_,0);

@@ -94,7 +94,7 @@ struct Assets {
 static Assets art;
 static Drawing drawing(const nativeviewhost::Transform&transform,const worldframe::ViewportFrame*viewport){
  Drawing out;
- if(!extra.childControlExperiment||!shared||!enabled){clear();return out;}
+ if(!extra.childControl||!shared||!enabled){clear();return out;}
  const uint32_t epoch=commandMatch();
  if(selectionMatch&&((epoch&&selectionMatch!=epoch)||selectionPid!=pid)){clear();return out;}
  if(!foregroundGame()||snap.chat||!commandFresh(GetTickCount())||!epoch){endDrag();return out;}

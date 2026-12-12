@@ -133,7 +133,7 @@ static bool autoSettingChanged(int id,int notification){
  if(id==9486&&notification==BN_CLICKED){extra.moOptions.commit=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
  if(id==9792&&notification==BN_CLICKED){extra.dolphinPierce=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==9791&&notification==BN_CLICKED){extra.longRangeASW=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();syncAdditional();return true;}
- if(id==9790&&notification==BN_CLICKED){extra.childControlExperiment=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;pointerMatches.clear();changedSetting();return true;}
+ if(id==9790&&notification==BN_CLICKED){extra.childControl=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;pointerMatches.clear();changedSetting();return true;}
  if(id==810&&notification==BN_CLICKED){extra.c4Test=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;pointerMatches.clear();changedSetting();return true;}
  if(id==9180&&select){int mode=int(SendMessageW(GetDlgItem(ui,id),CB_GETCURSEL,0,0));if(mode>=0&&mode<=1){extra.c4Mode=uint32_t(mode);infantryEntryResult.clear();pointerMatches.clear();changedSetting();}return true;}
  if(id>=9181&&id<=9183&&notification==BN_CLICKED){bool on=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;if(id==9181)extra.missileReserve=on;else if(id==9182)extra.lowDamageFilter=on;else extra.lowDamageNetwork=on;changedSetting();syncAdditional();return true;}

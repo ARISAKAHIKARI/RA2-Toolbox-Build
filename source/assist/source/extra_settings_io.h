@@ -129,7 +129,7 @@ static void loadAdditionalSettings(){
 #ifndef RA2_UNIFIED
  extra.scrollRefreshHz=std::clamp(value(L"Experimental",L"ScrollRefreshHz",120),30,500);
 #endif
- extra.childControlExperiment=value(L"Experimental",L"ChildControl",0)!=0;
+ extra.childControl=value(L"Rules",L"IndependentChildControl",value(L"Experimental",L"ChildControl",0))!=0;
  extra.c4Test=featureavailability::InfantryForcedEntry&&value(L"Experimental",L"InfantryC4",0)!=0;
  extra.c4Mode=uint32_t(std::clamp(value(L"Experimental",L"InfantryEntryMode",0),0,1));
  extra.c4Key=value(L"Experimental",L"C4HoldKey",'C'|(4<<8));extra.c4Mouse=std::clamp(value(L"Experimental",L"C4Mouse",1),0,6);if(extra.c4Mouse==5)extra.c4Mouse=1;
@@ -274,7 +274,7 @@ static bool saveAdditionalSettings(){
 #ifndef RA2_UNIFIED
  write(L"Experimental",L"ScrollRefreshHz",extra.scrollRefreshHz);
 #endif
- write(L"Experimental",L"ChildControl",extra.childControlExperiment);
+ write(L"Rules",L"IndependentChildControl",extra.childControl);write(L"Experimental",L"ChildControl",extra.childControl); // preserve downgrade compatibility
  write(L"Experimental",L"InfantryC4",extra.c4Test);write(L"Experimental",L"C4HoldKey",extra.c4Key);write(L"Experimental",L"C4Mouse",extra.c4Mouse);write(L"Experimental",L"InfantryEntryMode",extra.c4Mode);
  write(L"Experimental",L"RenderReveal",extra.renderReveal);write(L"Rules",L"AircraftWaypoints",extra.nativeAirWaypoints);write(L"Experimental",L"NativeAirWaypoints",extra.nativeAirWaypoints);write(L"Aircraft",L"ZWaypoints",0);write(L"Aircraft",L"WaypointMode",extra.nativeAirWaypoints?2:0);write(L"Aircraft",L"WaypointHoldKey",0);write(L"Production",L"ReserveNext",extra.constructionQueue);write(L"Production",L"ReserveShowAvailableUnits",extra.constructionShowNativeUnits);write(L"Production",L"ReminderLines",extra.productionReminderMask);write(L"Display",L"EnemyMarkers",extra.enemyMarkers);write(L"Display",L"OwnMarkers",extra.ownMarkers);write(L"Display",L"EnemySpecialEnabled",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialOnly",extra.enemySpecialOnly);write(L"Display",L"EnemySpecialMode",extra.enemySpecialMode);write(L"Display",L"IdleAircraftIndicator",extra.idleAircraft);
  write(L"Display",L"ParasiteMarker",extra.parasiteMarker);write(L"Display",L"CrateBuffMarkers",extra.crateBuffMarkers);

@@ -217,7 +217,7 @@ int main(){
  put(selectionItems,regular);put(selectionItems+4,plane);
  sh->foreground=1;sh->pointerPolicy.match=match;sh->pointerPolicy.enabled=1;
  sh->pointerPolicy.bindings.enabled=pointerinput::ChildControlEnabled;
- extra.childControlExperiment=true;
+ extra.childControl=true;
  selectNative(2);
 
  // Preview does not need a world roster or the Toolbox selection.

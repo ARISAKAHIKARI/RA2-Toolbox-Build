@@ -3,6 +3,7 @@
 #include "../../external_reader/source/camera_assets.h"
 #include "../../external_reader/source/shared_reader.h"
 #include "../../shared/source/latest_worker.h"
+#include <atomic>
 #include <memory>
 #include <map>
 
@@ -16,7 +17,15 @@ struct Request {
 };
 enum class Outcome:uint8_t { Invalid, WorldMismatch, TypeMismatch, AssetPending, DecodeFailed, Ready, Provisional, Exception };
 struct Completion {uint32_t ticket=0,type=0;unitpanelcameo::Icon icon;Outcome outcome=Outcome::Invalid;uint32_t bind=0,displayRead=0;unitpanelcameo::Attempt attempt;};
-struct Diagnostics {uint64_t requests=0,ready=0,provisional=0,pending=0,decodeFailed=0,worldMismatch=0,invalid=0,exceptions=0,timeouts=0,identityRejected=0,resets=0,scopePending=0,palettePending=0,imagePending=0;uint32_t lastPendingType=0,lastPendingBind=0,lastDisplayRead=0,activeTicket=0,activeAge=0,lastFailureType=0,lastTimeoutType=0;unitpanelcameo::Attempt lastFailureAttempt;unitpanelcameo::Attempt lastAttempt;};
+struct Diagnostics {
+ uint64_t requests=0,ready=0,provisional=0,pending=0,decodeFailed=0,worldMismatch=0,invalid=0,exceptions=0,timeouts=0,identityRejected=0,resets=0,scopePending=0,palettePending=0,imagePending=0;
+ // Distinguish work never dequeued (e.g. old-world cleanup spin) from
+ // work actually blocked inside a decoder. Counts are worker observations,
+ // not admission counts; invalidated jobs can finish without publication.
+ uint64_t workerStarts=0,workerFinishes=0,workerRetirements=0;
+ uint32_t workerTicket=0,lastPendingType=0,lastPendingBind=0,lastDisplayRead=0,activeTicket=0,activeAge=0,lastFailureType=0,lastTimeoutType=0;
+ unitpanelcameo::Attempt lastFailureAttempt,lastAttempt;
+};
 class Decoder {
  ResourceReader reader_;
  external::cameraassets::Context<ResourceReader> assets_{reader_};
@@ -108,7 +117,16 @@ public:
 // request/get with the same identity instead of owning another decoder.
 class Manager {
  Decoder decoder_;
+ // These outlive the worker (including shutdown during destruction).
+ std::atomic<uint64_t> workerStarts_{0},workerFinishes_{0},workerRetirements_{0};
+ std::atomic<uint32_t> workerTicket_{0};
  asyncwork::Latest<Request,Completion> worker_{[this](const Request&r){
+  workerTicket_.store(r.ticket,std::memory_order_relaxed);
+  workerStarts_.fetch_add(1,std::memory_order_relaxed);
+  struct Finished {Manager&self;~Finished(){
+   self.workerFinishes_.fetch_add(1,std::memory_order_relaxed);
+   self.workerTicket_.store(0,std::memory_order_relaxed);
+  }} finished{*this};
   try{return decoder_.load(r);}
   catch(...){auto failed=std::make_shared<Completion>();failed->ticket=r.ticket;failed->type=r.type;failed->icon.retryAt=GetTickCount();failed->outcome=Outcome::Exception;return std::shared_ptr<const Completion>(failed);}
  }};
@@ -119,14 +137,20 @@ class Manager {
  std::shared_ptr<const external::ProcessConnection> connection_;
  void reset(){
   active_=activeType_=0;icons_.clear();ids_.clear();++revision_;++diagnostics_.resets;
-  worker_.retire([this]{decoder_.retire();});
+  worker_.retire([this]{workerRetirements_.fetch_add(1,std::memory_order_relaxed);decoder_.retire();});
  }
 public:
  uint32_t revision()const{return revision_;}
  // Keep the producer's resource lease alive while an already scheduled
  // request waits for its first matching scene publication or decodes it.
  bool inFlightFor(uint32_t match)const{return active_&&match&&match_==match;}
- Diagnostics diagnostics()const{auto result=diagnostics_;result.activeTicket=active_;result.activeAge=active_?uint32_t(GetTickCount()-started_):0;return result;}
+ Diagnostics diagnostics()const{
+  auto result=diagnostics_;result.activeTicket=active_;result.activeAge=active_?uint32_t(GetTickCount()-started_):0;
+  result.workerStarts=workerStarts_.load(std::memory_order_relaxed);
+  result.workerFinishes=workerFinishes_.load(std::memory_order_relaxed);
+  result.workerRetirements=workerRetirements_.load(std::memory_order_relaxed);
+  result.workerTicket=workerTicket_.load(std::memory_order_relaxed);return result;
+ }
  void retire(){reset();connection_.reset();generation_=0;match_=scenario_=cells_=0;}
  void shutdown(){worker_.shutdown();}
  void identity(std::shared_ptr<const external::ProcessConnection> connection,uint32_t match,uint32_t scenario,uint32_t cells){

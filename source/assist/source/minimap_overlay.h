@@ -26,7 +26,7 @@ struct Request {DWORD pid=0;uint32_t match=0;int rate=60;uint32_t reveal=0;int m
 // View-local drawing consumes the common immutable world. The shared scene
 // provider owns all terrain/actor capture, including when the main view is off.
 class Worker {
- std::mutex mutex;std::condition_variable cv;std::thread thread;bool stop=false,paused=false;Request request{};uint64_t generation=0;
+ std::mutex mutex;std::condition_variable cv;std::thread thread;bool stop=false,paused=false,retirePending=false;Request request{};uint64_t generation=0;
  std::shared_ptr<const external::radar::Frame> latest;
  void run(){
   external::ReadSession reader;reader.forbidRemoteReads();external::cameraassets::Context<external::ReadSession> assets(reader);external::radar::SceneRenderer<decltype(assets)> renderer;external::radar::DiagramRenderer diagram;external::radar::SchematicProjection schematic;external::sceneextras::Layers radarLayers;external::materialmotion::Timeline motion;uint64_t active=~uint64_t(0);Request activeRequest{};
@@ -35,10 +35,23 @@ class Worker {
   uint64_t attemptedProgress=0,attemptedFiles=0,duplicateDeferred=0,failureDeferred=0;
   std::chrono::steady_clock::time_point attemptedAt{};bool attemptedOk=false;
   DWORD diagnosticAt=0,missDiagnosticAt=0;pipelineperf::Window timings(L"minimap-worker",{L"total",L"sample",L"snapshot",L"diagram",L"render",L"publish"});
-  for(;;){Request r;uint64_t token;{std::unique_lock<std::mutex> lock(mutex);cv.wait(lock,[&]{return stop||(!paused&&request.pid);});if(stop)return;r=request;token=generation;}
+  auto resetWorld=[&]{
+   reader.close();assets.retire();renderer.reset();diagram.reset();schematic.reset();radarLayers.reset();
+   motion.reset();motionSource.reset();previousScene.reset();attemptedScene.reset();animated={};
+  };
+  for(;;){Request r;uint64_t token;bool retiring;
+   {std::unique_lock<std::mutex> lock(mutex);
+    cv.wait(lock,[&]{return stop||retirePending||(!paused&&request.pid);});
+    if(stop)return;
+    retiring=retirePending;retirePending=false;r=request;token=generation;
+   }
+   // Empty requests used to enter the idle wait without releasing the
+   // prior scene. Consume retirement before even a rapidly queued new game.
+   // This runs on the resource-owning worker, never on the UI lock.
+   if(retiring){resetWorld();activeRequest={};active=~uint64_t(0);critical(L"minimap world retired");continue;}
    const auto iterationStarted=std::chrono::steady_clock::now();
    pipelineperf::Scope total(timings,0,critical);
-   if(token!=active){if(r.pid!=activeRequest.pid||r.match!=activeRequest.match){reader.close();renderer.reset();diagram.reset();schematic.reset();radarLayers.reset();motion.reset();motionSource.reset();animated={};}else {if(r.mode!=activeRequest.mode)renderer.reset();if(r.gpu!=activeRequest.gpu||r.selection.revision!=activeRequest.selection.revision)renderer.reset();}activeRequest=r;active=token;previousScene.reset();attemptedScene.reset();}
+   if(token!=active){if(r.pid!=activeRequest.pid||r.match!=activeRequest.match){if(activeRequest.pid)resetWorld();}else {if(r.mode!=activeRequest.mode)renderer.reset();if(r.gpu!=activeRequest.gpu||r.selection.revision!=activeRequest.selection.revision)renderer.reset();}activeRequest=r;active=token;previousScene.reset();attemptedScene.reset();}
    external::xbrzadapter::gpuPresentation(r.gpu); // this worker owns its GPU state; native assets stay CPU-prepared
    std::shared_ptr<const external::radar::Frame> next,retired,renderedScene;
    if(reader.open(r.pid)){reader.begin();
@@ -133,10 +146,11 @@ public:
    // renderer produces the requested dimensions. Identity/mode changes may not.
    if(r.pid!=request.pid||r.match!=request.match||r.reveal!=request.reveal||r.mode!=request.mode||r.gpu!=request.gpu||r.selection.revision!=request.selection.revision)retired=std::move(latest);
   }
+  if(!r.pid&&request.pid)retirePending=true;
   request=r;paused=false;if(r.pid&&!thread.joinable()){stop=false;thread=std::thread([this]{run();});}cv.notify_one();}
  void pause(){std::lock_guard<std::mutex> lock(mutex);paused=true;cv.notify_one();}
  std::shared_ptr<const external::radar::Frame> get(){std::lock_guard<std::mutex> lock(mutex);return latest;}
- void shutdown(){std::shared_ptr<const external::radar::Frame> retired;{std::lock_guard<std::mutex> lock(mutex);stop=true;request={};retired=std::move(latest);++generation;cv.notify_one();}if(thread.joinable())thread.join();}
+ void shutdown(){std::shared_ptr<const external::radar::Frame> retired;{std::lock_guard<std::mutex> lock(mutex);stop=true;request={};retirePending=false;retired=std::move(latest);++generation;cv.notify_one();}if(thread.joinable())thread.join();}
 };
 static radarpanel::Buffer paintBuffer,secondaryPaintBuffer;
 static radarpanel::Gpu gpuPanel,secondaryGpuPanel;

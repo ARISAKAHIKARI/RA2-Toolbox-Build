@@ -29,6 +29,15 @@ print("PASS icon eviction invalidates rendered panel regardless of replacement d
 # Lease renewal is before all early request returns and independent of backoff.
 assert 'if(needed&&renewResources)renewResources();' in host
 assert host.index('if(needed&&renewResources)renewResources();') < host.index('if(assets.request(model.single.type,now))return;')
-assert 'needed|=assets.needsResources(model.groups[i].type)' in host
-assert 'needed|=assets.needsResources(model.passenger[i].type)' in host
+assert 'needed|=assets.needsResources(model.groups[i].type,now)' in host
+assert 'needed|=assets.needsResources(model.passenger[i].type,now)' in host
 print("PASS pending visible icons renew resource publication lease before request admission")
+# Completion service is owned by the control tick even when draw/selection
+# gates skip refreshCameos. A hidden panel must not keep an active art lease.
+main=(root/"source/main.cpp").read_text(encoding="utf-8")
+tick=main.split("static void tick(){",1)[1]
+assert tick.index("hostcameo::manager().poll(now)")<tick.index("if(!enabled&&!secondaryDisplayRequested())")
+worker=(root/"source/host_cameo_worker.h").read_text(encoding="utf-8")
+for field in ("workerStarts","workerFinishes","workerRetirements","workerTicket"):
+ assert f"d.{field}" in main and f"result.{field}=" in worker
+print("PASS hidden-panel completion and timeout service; worker admission/finish/cleanup evidence")

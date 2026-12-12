@@ -383,6 +383,17 @@ int main(){
  for(int retired:{5,6}){profile[L"ShroudStrategy"]=retired;loadMouse();assert(extra.mapStrategy==0&&!extra.renderReveal&&!extra.experimentalReveal);}
  fields[9096]=1;autoSettingChanged(9096,CBN_SELCHANGE);fields[9097]=1;autoSettingChanged(9097,BN_CLICKED);saveFeatureTypes();saveMouse();extra.placementImplementation=0;extra.techEnhance=false;loadFeatureTypes();loadMouse();assert(extra.placementImplementation==1&&extra.techEnhance);
  fields[808]=0;autoSettingChanged(808,CBN_SELCHANGE);assert(!extra.renderReveal);saveFeatureTypes();saveMouse();loadMouse();assert(!extra.renderReveal);
+ // The promoted rule retains old experimental preferences, and a new
+ // explicit Rules value takes precedence over the legacy entry.
+ profile.erase(L"IndependentChildControl");profile[L"ChildControl"]=1;
+ loadMouse();assert(extra.childControl);
+ profile[L"IndependentChildControl"]=0;loadMouse();assert(!extra.childControl);
+ fields[9790]=BST_CHECKED;autoSavePending=false;
+ assert(autoSettingChanged(9790,BN_CLICKED)&&extra.childControl&&autoSavePending);
+ saveMouse();assert(profile[L"IndependentChildControl"]==1&&profile[L"ChildControl"]==1);
+ extra.childControl=false;loadMouse();assert(extra.childControl);
+ fields[9790]=0;assert(autoSettingChanged(9790,BN_CLICKED)&&!extra.childControl);
+ saveMouse();assert(!profile[L"IndependentChildControl"]&&!profile[L"ChildControl"]);
  const auto routeResets=airway::resets,routeGestureResets=pointerMatches.clears;
  fields[803]=BST_CHECKED;assert(autoSettingChanged(803,BN_CLICKED));
  assert(extra.nativeAirWaypoints&&airway::resets==routeResets+1&&pointerMatches.clears==routeGestureResets+1);
@@ -530,6 +541,16 @@ assert 'write(L"Dodge",L"Logic",extra.dodgeMode)' in (root/'assist/source/extra_
 print("PASS reverse-dodge default, both live choices, invalid selection and persistence key")
 
 tactical=(root/'assist/source/tactical_controls.h').read_text()
+# Both promoted controls, their status/help and the native raw section
+# must land on Rules rather than merely relabeling an Experimental row.
+rules=tactical.split("section=6;rowY=0;",1)[1].split("heading(4,904",1)[0]
+for id in (803,9790):
+ assert tactical.count(f"toggle({id},")==1 and f"toggle({id}," in rules
+assert 'item(L"STATIC",L"飞机路径点：关闭",20,605,866)' in rules
+assert "实验" not in rules and "for(int section:{0,1,2,5,3,6,4})" in main
+settings=(root/'assist/source/extra_settings_io.h').read_text()
+assert 'value(L"Rules",L"IndependentChildControl",value(L"Experimental",L"ChildControl",0))' in settings
+print('PASS promoted operation rules: native rows, status, legacy migration and non-experimental labels')
 assert 'extraControls[AircraftPolicy]=combo(9195)' in tactical
 assert 'L"按数量配额（原模式 1 / 2）",L"范围战车 · 伤害覆盖",L"单目标 120% · 派出后取消选中"' in tactical
 assert 'AircraftAllocationPolicy=0' in (root/'defaults/Assist.ini').read_text()

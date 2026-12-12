@@ -18,4 +18,10 @@ int main(){
  assert(row(4,aircraft,1)==Rules&&row(4,airStatus,1)==Rules);
  const auto* air=suite::consolelayout::feature(803);
  assert(air&&air->page==Rules&&air->primary&&suite::consolelayout::feature(866)==air);
+ const int child[]={9790};
+ assert(row(4,child,1)==Rules);
+ const auto* childRule=suite::consolelayout::feature(9790);
+ assert(childRule&&childRule->page==Rules&&childRule->primary&&childRule->key==9790);
+ assert(row(6,nullptr,0)==Rules); // anonymous explanatory rows with their rule controls
+ assert(row(6,aircraft,1)==Rules&&row(6,airStatus,1)==Rules&&row(6,child,1)==Rules);
 }

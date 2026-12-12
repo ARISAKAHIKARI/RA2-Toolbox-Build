@@ -20,7 +20,10 @@ template<class Input,class Output>class Latest {
  WorkerFailureState failures_;
  void run(){for(;;){std::unique_ptr<Input> input;std::function<void()> cleanup;uint64_t epoch=0;
   {std::unique_lock<std::mutex> lock(mutex_);cv_.wait(lock,[&]{return stop_||pending_||retirement_;});
-   if(retirement_)cleanup=std::move(retirement_);
+   // A moved-from std::function need not be empty (libc++ keeps small
+   // callbacks callable). Consume the one-shot retirement under the lock.
+   // Otherwise the loop can repeat cleanup forever and starve every job.
+   if(retirement_)cleanup.swap(retirement_);
    else{if(stop_)return;input=std::move(pending_);epoch=epoch_;}}
   if(cleanup){try{cleanup();}catch(...){failures_.workFailed();}continue;}
   std::shared_ptr<const Output> result;

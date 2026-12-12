@@ -50,8 +50,38 @@ static bool fixtureAssets(const char*name,std::vector<uint8_t>&out){
  if(!iconAvailable||strcmp(name,iconUpdated?"UPDATED.SHP":"RIGHT.SHP"))return false;
  out.assign(33,0);out[2]=out[4]=out[12]=out[14]=1;out[28]=32;out[32]=iconUpdated?9:7;return true;
 }
+// A published SHPReference exposes the exact filename, not a 64-byte
+// tail. The real Sampler must preserve the string operation to the decoder.
+static constexpr uint32_t Reference=0x240000,ReferenceName=0x250000;
+static constexpr const char* referenceFilename="REFICON.SHP";
+static unsigned referenceStringReads=0,referenceByteReads=0;
+static bool referenceArt(uint32_t p,void*out,size_t n){
+ if(p>=ReferenceName&&p<ReferenceName+64){++referenceByteReads;return false;}
+ return fixtureArt(p,out,n);
+}
+static bool referenceString(uint32_t p,size_t limit,std::string&out){
+ ++referenceStringReads;if(p!=ReferenceName||limit<=std::strlen(referenceFilename))return false;
+ out=referenceFilename;return true;
+}
+static bool referenceFiles(const char*name,std::vector<uint8_t>&out){
+ if(!strcmp(name,"cameo.pal")){out.assign(768,0);return true;}
+ if(strcmp(name,referenceFilename))return false;
+ out.assign(33,0);out[2]=out[4]=out[12]=out[14]=1;out[28]=32;out[32]=9;return true;
+}
 int main(){
  int cases=0;
+ {Fixture f;artFixture=&f.m;referenceStringReads=referenceByteReads=0;
+  f.m.put<uint32_t>(Infantry+1776,Reference);
+  f.m.put<uint16_t>(Reference,65535);
+  f.m.put<uint32_t>(Reference+8,ReferenceName);
+  f.sampler=std::make_unique<um::Sampler<Read,Resolve>>(Read{&f.m},Resolve{},nullptr,referenceFiles,
+   nullptr,referenceArt,nullptr,nullptr,nullptr,referenceString);
+  const auto&s=f.sample();
+  assert(s.status==1&&s.typeCount==1&&s.types[0].iconReady&&s.types[0].icon[0]==9);
+  assert(referenceStringReads==1&&referenceByteReads==0);
+  ++cases;
+ }
+
  {Fixture f;artFixture=&f.m;constexpr uint32_t second=0x220000;
   memcpy(f.m.data.data()+second,f.m.data.data()+Infantry,4096);
   memcpy(f.m.data.data()+second+36,"E2",3);

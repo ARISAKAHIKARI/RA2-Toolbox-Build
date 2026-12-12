@@ -47,6 +47,24 @@ jobs:
             g++ -std=c++17 -O2 -UNDEBUG -pthread "source/assist/tests/$fixture.cpp" -o "checks/$fixture"
             "checks/$fixture" | tee "checks/$fixture.log"
           done
+      - name: Verify Host worker retirement, resource strings and promoted rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          for fixture in worker_retirement_once latest_worker render_async_cadence game_assets layered_cameo_cache child_native_selection; do
+            g++ -std=c++17 -O2 -UNDEBUG -pthread "source/assist/tests/$fixture.cpp" -o "checks/$fixture"
+            timeout 60s "checks/$fixture" | tee "checks/$fixture.log"
+          done
+          for fixture in round_transition catalogue_recovery; do
+            g++ -std=c++17 -O2 -UNDEBUG -pthread "source/unit_monitor/tests/$fixture.cpp" -o "checks/$fixture"
+            timeout 60s "checks/$fixture" | tee "checks/$fixture.log"
+          done
+          g++ -std=c++17 -O2 -UNDEBUG source/suite/tests/semantic_category_contract.cpp -o checks/semantic_category_contract
+          checks/semantic_category_contract | tee checks/semantic_category_contract.log
+          for test in unit_info_panel_host_contract pointer_fanout_host_test air_waypoint_host_test game_assets_host_test minimap_retirement_wiring; do
+            python "source/assist/tests/$test.py" | tee "checks/$test.log"
+          done
+          python source/assist/tests/auto_settings_ui_test.py source --skip-render-gate | tee checks/auto-settings.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -73,6 +91,18 @@ jobs:
           Expand-Archive zig.zip zig
           Add-Content $env:GITHUB_ENV "ZIG_EXE=$((Resolve-Path 'zig/zig-windows-x86_64-0.13.0/zig.exe').Path)"
           python -m pip install Pillow==11.3.0
+      - name: Exercise one-shot retirement using production Windows libc++
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force checks | Out-Null
+          foreach ($fixture in @('worker_retirement_once','latest_worker','render_async_cadence')) {
+            & $env:ZIG_EXE c++ -target x86_64-windows-gnu -std=c++17 -O2 -UNDEBUG -static "source/assist/tests/$fixture.cpp" -o "checks/$fixture.exe"
+            if ($LASTEXITCODE -ne 0) { throw "Zig worker fixture failed: $fixture" }
+            & "./checks/$fixture.exe" | Tee-Object "checks/$fixture-zig.log"
+            if ($LASTEXITCODE -ne 0) { throw "Windows worker lifecycle failed: $fixture" }
+          }
       - name: Verify the exact x86/x64 Assist wire layout before building
         shell: pwsh
         run: |

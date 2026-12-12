@@ -2,7 +2,7 @@
 // Publish only a small coordinate request; no world graph or command mailbox.
 static bool serviceChildCursor(const uint8_t*keys){
  using namespace commandcursor;
- if(!extra.childControlExperiment||!shared||!readonly::commands(shared)||shared->viewZoomBusy||
+ if(!extra.childControl||!shared||!readonly::commands(shared)||shared->viewZoomBusy||
     keys[VK_CONTROL]||keys[VK_MENU]||keys[VK_SHIFT]||keys[VK_LBUTTON]||keys[VK_RBUTTON])return false;
  const auto match=commandMatch();
  worldframe::ViewportFrame viewport{};

@@ -183,6 +183,12 @@ static void draw(Graphics&g,const Drawing&d){
  if(d.awaitingSlots)text+=L" · 等待目标格";
  drawText(g,text,18,44,12,Color(230,220,244,255));
 }
+// Temporary visibility loss keeps the warm same-world preview. Detach
+// must also release the reader, native art/pose caches and old-world pins.
+static void retireSession(){
+ clearPreview();warmFrame.reset();
+ worker.retire([]{engine.reset();reader.close();assets.retire();engine.process=engine.epoch=0;});
+}
 static void shutdown(){worker.shutdown();frame.reset();warmFrame.reset();geometry.reset();}
 }
 static bool formationHotkey(WORD key){

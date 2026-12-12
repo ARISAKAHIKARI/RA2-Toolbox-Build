@@ -23,9 +23,10 @@ inline bool sameAscii(const char* a,const char* b){for(;*a&&*b;a++,b++){char x=*
 
 template<class Read,class Resolve> class Sampler {
  using ArtRead=bool(*)(uint32_t,void*,size_t);
+ using ArtString=bool(*)(uint32_t,size_t,std::string&);
  TypeIndex typeIndex_;
  external::catalogue::Dependencies cataloguePages_;
- Read read; Resolve resolve;AssetLoad files=nullptr;CameoResolve resolveCameo=nullptr;ArtRead art=nullptr,sidebar=nullptr;AssetLoad diskFiles=nullptr;CameoResolve diskResolve=nullptr; IconCache* cache=nullptr; Snapshot state{};external::layout::Result probe_{}; roundstate::Stamp previous{}; bool haveRound=false; int iconCursor=0; uint32_t ticks=0,matchSerial=0,catalogueAt=0,paletteAt=0;bool paletteAttempted=false;uint64_t catalogueHash=0;bool catalogueReady=false; bool prevBuildings=true; uint32_t sidebarAt=0;bool sidebarKnown=false; uint8_t iconBuffer[32+256*1024]{}; int ownedBuffer[4096]{};
+ Read read; Resolve resolve;AssetLoad files=nullptr;CameoResolve resolveCameo=nullptr;ArtRead art=nullptr,sidebar=nullptr;AssetLoad diskFiles=nullptr;CameoResolve diskResolve=nullptr;ArtString artString=nullptr; IconCache* cache=nullptr; Snapshot state{};external::layout::Result probe_{}; roundstate::Stamp previous{}; bool haveRound=false; int iconCursor=0; uint32_t ticks=0,matchSerial=0,catalogueAt=0,paletteAt=0;bool paletteAttempted=false;uint64_t catalogueHash=0;bool catalogueReady=false; bool prevBuildings=true; uint32_t sidebarAt=0;bool sidebarKnown=false; uint8_t iconBuffer[32+256*1024]{}; int ownedBuffer[4096]{};
  const Snapshot& invalidate(uint32_t tick,bool forgetRound=false){
   memset(&state,0,sizeof state);typeIndex_.clear();state.tick=tick;state.match=matchSerial;if(forgetRound)haveRound=false;catalogueReady=false;catalogueHash=0;iconCursor=0;sidebarKnown=false;sidebarAt=0;paletteAttempted=false;return state;
  }
@@ -37,7 +38,18 @@ template<class Read,class Resolve> class Sampler {
   PtrList r;r.n=n;if(n&&!bytes(p,r.data(),n*4)){state.readErrors++;return {};}return r;
  }
  int find(uint32_t p){return typeIndex_.find(p);}
- auto artReader(){return [this](uint32_t at,void*out,size_t n){return art?art(at,out,n):read(at,out,n);};}
+ // Preserve the publication's semantic string reader all the way through
+ // SHPReference filename resolution. Erasing it into a plain byte lambda
+ // causes failed overlapping reads against short immutable extents.
+ struct ResourceReader {
+  Sampler* owner;
+  bool operator()(uint32_t at,void*out,size_t n)const{return owner->art?owner->art(at,out,n):owner->read(at,out,n);}
+  bool cstring(uint32_t at,size_t limit,std::string&out)const{
+   if(owner->artString)return owner->artString(at,limit,out);
+   return external::assets::resourceNameFallback(*this,at,limit,out);
+  }
+ };
+ ResourceReader artReader(){return {this};}
  bool loadIcon(Type&t){
   if(readCameoFile(t,files))return true;
   if(resolveCameo){Type alternate=t;alternate.cameo[0]=0;resolveCameo(alternate,state.match);
@@ -169,8 +181,8 @@ template<class Read,class Resolve> class Sampler {
  }
 public:
  Sampler(Read r,Resolve s,IconCache* c=nullptr,AssetLoad f=nullptr,CameoResolve cr=nullptr,ArtRead ar=nullptr,
-   ArtRead sr=nullptr,AssetLoad df=nullptr,CameoResolve dr=nullptr):
-  read(r),resolve(s),files(f),resolveCameo(cr),art(ar),sidebar(sr),diskFiles(df),diskResolve(dr),cache(c){}
+   ArtRead sr=nullptr,AssetLoad df=nullptr,CameoResolve dr=nullptr,ArtString as=nullptr):
+  read(r),resolve(s),files(f),resolveCameo(cr),art(ar),sidebar(sr),diskFiles(df),diskResolve(dr),artString(as),cache(c){}
  external::layout::Result probe()const{return probe_;}
  void reset(){probe_={};cataloguePages_.clear();invalidate(0,true);}
  const Snapshot& sample(uint32_t tick,bool buildings){

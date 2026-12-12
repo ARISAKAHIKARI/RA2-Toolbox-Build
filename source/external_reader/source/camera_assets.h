@@ -146,7 +146,15 @@ public:
  void clearWorldCaches(){cameoCatalog.clear();presentationRevision_=0;presentationRevisionKnown_=false;presentationPalettes_.clear();presentationArt_.clear();overlayPalettes_.clear();gpuPackets_.clear();voxelGeometry_.clear();gpuPalettes_.clear();gpuVplSnapshot_.reset();gpuVplSignature_=0;terrainPaletteLive_=presentation_=presentationVplFresh_=false;voxelLight={};voxelChecked=voxelNative=false;voxelRevision=~uint64_t(0);}
  // The reader is already closed. Drop per-session bytes without performing
  // any live resource lookup; shared bounded installation caches stay shared.
- void retire(){clearWorldCaches();process_=match_=0;connectionGeneration_=0;files.clear();localVplBytes_.reset();localVpl_={};}
+ void retire(){
+  clearWorldCaches();process_=match_=rawRevision_=inventoryRevision_=0;connectionGeneration_=0;
+  files.clear();localVplBytes_.reset();localVpl_={};
+  // Effective INI indexes and building masks also own old-world resources.
+  // Do not retain them until identity() happens to be called next session.
+  artINI.clear();rulesINI.clear();iniReady=false;iniRevision=~uint64_t(0);
+  buildingMask.reset();buildingMaskBiased=false;maskRevision=~uint64_t(0);
+  proof_={};failure.clear();failedMaterialDependency_={};
+ }
  void identity(uint32_t process,uint32_t match,bool lighting=true){
   const uint32_t raw=rawRevision(reader_,0),inventory=inventoryRevision(reader_,0);
   const auto connection=ResourceRead::generationOf(reader_,0);

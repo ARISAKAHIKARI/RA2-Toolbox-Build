@@ -1758,7 +1758,8 @@ static void syncGameCoreIsolation(){
  }
 }
 static void retireHostCameos();
-static void detach(const wchar_t*reason=L"unspecified"){if(gameCoreIsolation.active()){const bool restored=gameCoreIsolation.reset();critical(L"game-core-isolation detach restore="+std::to_wstring(restored));}retireHostCameos();logResourcePressure(L"detach-begin",true);renderupgrade::retireSession();watchhost::retireSession();overlaycompositor::host().retireSession();clearPassengerDisplay();watchwindows::hide();minimap::clear();hideAircraftButton();resetConstruction();resetAirPath();resetPlacementEvent();hotkeyPending.clear();pointerMatches.clear();
+static void retirePreviewWorkers();
+static void detach(const wchar_t*reason=L"unspecified"){if(gameCoreIsolation.active()){const bool restored=gameCoreIsolation.reset();critical(L"game-core-isolation detach restore="+std::to_wstring(restored));}retireHostCameos();logResourcePressure(L"detach-begin",true);renderupgrade::retireSession();watchhost::retireSession();retirePreviewWorkers();overlaycompositor::host().retireSession();clearPassengerDisplay();watchwindows::hide();minimap::clear();hideAircraftButton();resetConstruction();resetAirPath();resetPlacementEvent();hotkeyPending.clear();pointerMatches.clear();
  resetPlanning();submittedPlan.clear();worldRevision=-1;plannerAck=0;hasSelection=false;selectionAck=0;
  DWORD exitCode=0;bool exitKnown=gameProcess&&GetExitCodeProcess(gameProcess,&exitCode);
  critical(L"detach pid="+std::to_wstring(pid)+L" reason="+reason+L" hostEnabled="+std::to_wstring(enabled)+L" processExitCode="+(exitKnown?hex32(exitCode):L"unavailable")+
@@ -2794,6 +2795,10 @@ static bool update(const worldframe::ViewportFrame*viewport=nullptr){
 }
 #include "sidebar_overlay.h"
 #include "unit_info_panel_host.h"
+static void retirePreviewWorkers(){
+ worldrender::invalidate();formationoverlay::hide();
+ formationhost::retireSession();specialoverlayhost::retireSession();
+}
 static bool visiblePanelCameoDemand(DWORD now){const auto match=commandMatch();return hostcameo::manager().inFlightFor(match)||unitpanelhost::panel.needsCameoResources(now,match);}
 static void retireHostCameos(){hostcameo::manager().retire();}
 static void logHostCameoHealth(DWORD now){
@@ -2811,6 +2816,8 @@ static void logHostCameoHealth(DWORD now){
   L" palettePending="+std::to_wstring(d.palettePending)+L" imagePending="+std::to_wstring(d.imagePending)+
   L" lastPendingType="+std::to_wstring(d.lastPendingType)+L" lastPendingBind="+std::to_wstring(d.lastPendingBind)+
   L" lastDisplayRead="+std::to_wstring(d.lastDisplayRead)+L" activeTicket="+std::to_wstring(d.activeTicket)+L" activeAgeMs="+std::to_wstring(d.activeAge)+
+  L" workerStarts="+std::to_wstring(d.workerStarts)+L" workerFinishes="+std::to_wstring(d.workerFinishes)+
+  L" workerRetirements="+std::to_wstring(d.workerRetirements)+L" workerTicket="+std::to_wstring(d.workerTicket)+
   L" lastPendingStage="+std::to_wstring(uint32_t(d.lastAttempt.stage))+L" lastTypeID="+wide(d.lastAttempt.id.c_str())+
   L" nativeCameo="+wide(d.lastAttempt.nativeName.c_str())+L" resolvedCameo="+wide(d.lastAttempt.resolvedName.c_str())+
   L" lastFailureType="+std::to_wstring(d.lastFailureType)+L" lastFailureStage="+std::to_wstring(uint32_t(d.lastFailureAttempt.stage))+
@@ -3747,6 +3754,10 @@ static void tick(){
  if(lastControl&&DWORD(now-lastControl)<8)return;
  pipelineperf::Scope total(timings,Total,critical);
  lastControl=now;
+ // Worker completions and the 15s watchdog must not depend on a selected
+ // unit, viewport admission or WM_PAINT. Release abandoned resource demand
+ // as soon as an outstanding icon job completes, even with the panel hidden.
+ if(pid)hostcameo::manager().poll(now);
  {
   pipelineperf::Scope phase(timings,Settings);
   pollOverlayVisibility();syncSettingDependencies();syncInformationRate();
@@ -4022,7 +4033,7 @@ static void scrollTo(int position){scrollY=position;layoutPanel();}
 static void finalizeTacticalLayout(){
  std::vector<int> originalPages;for(const auto&c:pageControls)originalPages.push_back(c.page);
  int bottoms[suite::categories::Count];std::fill(std::begin(bottoms),std::end(bottoms),uilayout::BodyTop+12);
- for(int section:{0,1,2,5,3,4}){
+ for(int section:{0,1,2,5,3,6,4}){
   std::vector<size_t> items;for(size_t i=0;i<pageControls.size();++i)if(originalPages[i]==section)items.push_back(i);
   std::stable_sort(items.begin(),items.end(),[](size_t a,size_t b){return pageControls[a].rect.y<pageControls[b].rect.y;});
   for(size_t at=0;at<items.size();){size_t end=at+1;const int top=pageControls[items[at]].rect.y;int bottom=top+pageControls[items[at]].visibleHeight;

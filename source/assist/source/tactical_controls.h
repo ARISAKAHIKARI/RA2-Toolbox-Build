@@ -327,6 +327,15 @@ label(L"自定义垂直对齐",20,260);choices(combo(9101),{L"靠上",L"居中",
 note(L"自定义坐标是布局框左上角，对齐决定地图在框内的位置。左上／左下预设按地图实际尺寸贴边；自动避开原雷达和飞机按钮。左击或拖动可移动主视角。",60);
 detailCheck=toggle(481,L"显示运行耗时",showDetails);next();
 
+// Stable operation rules: keep control, status and anonymous help on Rules.
+section=6;rowY=0;
+label(L"单位操作规则");next();
+toggle(803,L"允许飞机使用路径点",extra.nativeAirWaypoints);next();
+note(L"使用游戏路径点键和原生规划事件，不安装飞机权限或到达补丁，不逐段提交普通移动命令。");
+item(L"STATIC",L"飞机路径点：关闭",20,605,866);next();
+toggle(9790,L"子单位独立控制",extra.childControl);next();
+note(L"开启后普通左键单选、框选、移动或攻击，Shift 追加/切换选择，T 选视野同类、双击 T 选全图同类。右键单击取消选区，右键拖屏不变。联机同步尚待实战验证。",85);
+
 heading(4,904,L"高级与实验性设置",L"各项按实际实现单独标注。全图 CRC 原值镜像属于高危；原生武器／射程查询仍不标高危。详细限制悬停查看。");
 toggle(uilayout::NativePipToggle,L"原生画中画（实验）",extra.nativePip);next();
 label(L"固定区域／跟随选中单位快捷键",20,306);key(uilayout::NativePipShortcut,extra.nativePipKey);next();
@@ -335,9 +344,6 @@ note(L"使用游戏原生画面，在右上角观察另一区域。开启时固�
 item(L"STATIC",L"原生画中画：关闭",20,605,uilayout::NativePipStatus,0,44);next(44);
 toggle(uilayout::OfflineWrenchToggle,L"扩展扳手维修",extra.offlineWrench);next();
 toggle(uilayout::OfflineVehicleSellToggle,L"扩展变卖战车",extra.offlineVehicleSell);next();
-toggle(803,L"允许飞机使用路径点",extra.nativeAirWaypoints);next();
-note(L"使用游戏路径点键和原生规划事件，不安装飞机权限或到达补丁，不逐段提交普通移动命令。");
-item(L"STATIC",L"飞机路径点：关闭",20,605,866);next();
 toggle(9536,L"保持操作权限（解除触发输入锁）",extra.keepInputUnlocked);next();
 note(L"恢复被剧情触发器限制的鼠标和操作状态，并可阻止重复锁定或强制切换视角。重复锁定拦截与视角保护共用一个硬件断点。",60);
 item(L"STATIC",L"保持操作权限：关闭",20,605,9537,0,44);next(44);
@@ -403,8 +409,6 @@ toggle(9791,L"远距离反潜（实验性）",extra.longRangeASW);next();
 note(L"仅攻击模式下的原版驱逐舰：允许对己方传感器已探测的潜水单位使用反潜发射器。关闭时禁止选择远距反潜，已有模式不生效。",65);
 toggle(9792,L"海豚穿刺（实验）",extra.dolphinPierce);next();
 note(L"选中海豚后，在左下角切换模式。自动穿刺瞄准射程内敌人身后的有效格。向前模式在海豚停稳后朝正前方最远的合法格开火。",65);
-toggle(9790,L"子单位独立控制（实验性）",extra.childControlExperiment);next();
-note(L"开启后普通左键单选、框选、移动或攻击，Shift 追加/切换选择，T 选视野同类、双击 T 选全图同类。右键单击取消选区，右键拖屏不变。联机同步尚待实战验证。",85);
 item(L"STATIC",L"硬件断点：总计 4 槽 · 等待主线程检查",20,605,9473,0,44);next(44);
 note(L"硬件断点总计 4 槽：科技全开、精确科技加强、玩家等级比较、控制全部、硬件黑幕显示、单机 FPS 各占 1 槽。实际占用未测定时可保存四槽内预设；启用时复核可用槽，槽位不足则不生效，关闭后释放。",65);
 toggle(9097,L"科技加强",extra.techEnhance);next();

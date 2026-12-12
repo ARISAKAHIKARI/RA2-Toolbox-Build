@@ -54,6 +54,7 @@ inline constexpr Feature Features[]={
  {9545,categories::Rules,L"维修与变卖",L"扩展扳手维修",true,{9545}},
  {9546,categories::Rules,L"维修与变卖",L"扩展变卖战车",true,{9546}},
  {803,categories::Rules,L"单位操作规则",L"允许飞机使用路径点",true,{803,866}},
+ {9790,categories::Rules,L"单位操作规则",L"子单位独立控制",true,{9790}},
  {9189,categories::Rules,L"操控与变卖",L"原生变卖光标",true,{9189,9190}},
  {9473,categories::Rules,L"运行状态",L"硬件断点预算",false,{9473}},
 

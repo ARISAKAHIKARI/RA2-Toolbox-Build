@@ -62,5 +62,11 @@ static void update(const nativeviewhost::Transform&transform){
 struct Drawing {std::shared_ptr<const Frame> frame;int cameraX=0,cameraY=0;previewoverlay::Bounds bounds;};
 static Drawing drawing(){if(!active()||!frame||!frame->composite)return {};auto bounds=previewoverlay::bounds(*frame->composite,frame->projection,frame->transform,snap.cameraX,snap.cameraY);return {frame,snap.cameraX,snap.cameraY,bounds};}
 static void draw(Graphics&g,const Drawing&d){if(d.frame&&d.frame->composite)previewoverlay::draw(g,*d.frame->composite,d.frame->projection,d.frame->transform,d.cameraX,d.cameraY);}
+// No new request is guaranteed after detachment. Retire on the owner
+// thread instead of leaving the scene reader and decoded models pinned.
+static void retireSession(){
+ clear();
+ worker.retire([]{engine.reset();visibility.reset();reader.close();assets.retire();engine.paint.process=engine.paint.epoch=0;});
+}
 static void shutdown(){worker.shutdown();}
 }

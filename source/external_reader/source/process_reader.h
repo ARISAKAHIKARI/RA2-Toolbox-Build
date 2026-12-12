@@ -483,7 +483,12 @@ public:
    const uint32_t p=address+uint32_t(done);char bytes[64]{};
    size_t count=std::min({size_t(64),limit-done,size_t(4096-(p&4095u))});
    if(!diagnosticRead(p,bytes,count,true,where)){
-    count=1;if(!diagnosticRead(p,bytes,1,true,where)){out.clear();return false;}
+    // Do not retry the same oversized block once per character when a
+    // short resource ends at an inaccessible boundary.
+    for(size_t i=0;i<count;++i){
+     if(!diagnosticRead(p+uint32_t(i),bytes+i,1,true,where)){out.clear();return false;}
+     if(!bytes[i]){count=i+1;break;}
+    }
    }
    const auto*last=static_cast<const char*>(std::memchr(bytes,0,count));
    if(last&&displayaudit::diagnosticEpoch()==epoch){

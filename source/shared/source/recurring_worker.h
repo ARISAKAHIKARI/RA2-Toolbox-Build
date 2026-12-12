@@ -31,7 +31,9 @@ template<class Input,class Output>class Recurring {
   {
    std::unique_lock<std::mutex>lock(mutex_);
    for(;;){
-    if(retirement_){cleanup=std::move(retirement_);break;}
+    // Consume exactly once, including for small libc++ function objects.
+    // Moving alone can leave retirement_ callable and spin this worker.
+    if(retirement_){cleanup.swap(retirement_);break;}
     if(stop_)return;
     if(!input_){source={};cv_.wait(lock,[&]{return stop_||input_||retirement_;});continue;}
     auto now=Clock::now();

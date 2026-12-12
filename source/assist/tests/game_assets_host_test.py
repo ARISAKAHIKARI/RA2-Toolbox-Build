@@ -711,6 +711,25 @@ int main(int argc,char**argv){
  word(memory,0xB2FB58,0);disk.erase("VOXELS.VPL");gameassets::context.identity(pid+4,99);
  assert(gameassets::captureProjectile(shot,shotType,9001,art)&&!gameassets::renderActor(art,projectile.pose,image)&&gameassets::failure=="projectile-vpl-unavailable");
  memory[shotType+0x29E]=1;assert(!gameassets::captureProjectile(shot,shotType,9001,art));
+ // Explicit retirement drops the old world even with no next identity()
+ // call, and cannot issue live reads or open another archive during cleanup.
+ {
+  gameassets::Context retired(externalReader);
+  retired.identity(pid+8,102,false);
+  const std::string testIni="[RETIRED]\nIMAGE=OLD\n";
+  const std::vector<uint8_t> bytes(testIni.begin(),testIni.end());
+  retired.artINI.parse(bytes);retired.rulesINI.parse(bytes);
+  assert(retired.artINI.get("RETIRED","IMAGE")=="OLD"&&retired.rulesINI.get("RETIRED","IMAGE")=="OLD");
+  retired.buildingMask=std::make_shared<external::voxel::Image>();
+  std::weak_ptr<const external::voxel::Image> mask=retired.buildingMask;
+  retired.iniReady=true;retired.failure="old-world";
+  int readsBefore=rawReads,filesBefore=fileReads;
+  retired.retire();
+  assert(rawReads==readsBefore&&fileReads==filesBefore);
+  assert(mask.expired()&&!retired.buildingMask&&!retired.iniReady&&retired.files.count()==0&&retired.failure.empty());
+  assert(retired.artINI.get("RETIRED","IMAGE").empty()&&retired.rulesINI.get("RETIRED","IMAGE").empty());
+  std::cout<<"PASS explicit material retirement releases INI and mask owners without reads or a next world\n";
+ }
  std::cout<<"PASS live LightConvert/RGB565 palette in-place changes, stable-content reuse, unavailable-source rejection and retained geometry\n";
  std::cout<<"PASS production projectile SHP -> fixed-1000 plain/ANIM palette -> same-frame shadow, PALETTE.PAL fallback, VXL/HVA capture -> quantized yaw/pitch -> projectile diffuse VPL pixels\n";
 }

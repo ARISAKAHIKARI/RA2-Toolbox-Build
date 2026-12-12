@@ -102,8 +102,14 @@ template<class Read>bool resourceNameFallback(Read read,uint32_t address,size_t 
    if(end){out.append(bytes,size_t(end-bytes));return true;}
    out.append(bytes,count);done+=count;
   }else{
-   char c=0;if(!read(at,&c,1))return false;
-   if(!c)return true;out.push_back(c);++done;
+   // A bounded resource may publish only through its terminator. Once a
+   // wide read fails, finish this block with exact bytes, rather than retry
+   // the same oversized range at every successive character.
+   for(size_t i=0;i<count;++i){
+    char c=0;if(!read(at+uint32_t(i),&c,1))return false;
+    if(!c)return true;out.push_back(c);
+   }
+   done+=count;
   }
  }
  return false;

@@ -48,7 +48,7 @@ static void servicePointer(std::optional<external::display::State>* display=null
     pointerMatches.capture.match!=commandMatch()||pointerMatches.capture.inputSerial!=gameinput::pointerCancelSerial(hook)))pointerMatches.clear();
  // Input suspension cancels only captured gestures, never native selection.
  if(!inputReady){normalChildArmed=childPending=false;}
- if(!extra.childControlExperiment||!enabled||!shared||
+ if(!extra.childControl||!enabled||!shared||
     (childdisplay::selectionPid&&childdisplay::selectionPid!=pid)||
     (childdisplay::selectionMatch&&commandMatch()&&childdisplay::selectionMatch!=commandMatch())){normalChildArmed=childPending=false;childdisplay::clear();}
  if(!inputReady)leftCaptured=false;
@@ -61,7 +61,7 @@ static void servicePointer(std::optional<external::display::State>* display=null
  if(featureFlags&AircraftSpread)allowed|=pointerinput::AirFirst|pointerinput::AirSecond;
  if(featureFlags&DiskPrimary)allowed|=256;
  if(featureFlags&(SellDrained|SellVehicles|SellEnemy))allowed|=512;
- pointerinput::Bindings bindings{advancedKey,magnetronKey,csHoldKey,extra.enterKey,extra.airKey1,extra.airKey2,extra.diskKey,pointerinput::packedSellKeys(extra.sellKey,extra.sellVehicleKey),pointerinput::bindingOptions(allowed|pointerinput::IndependentSellKeys|(extra.childControlExperiment?pointerinput::ChildControlEnabled:0u),extra.attackMoveKey)};
+ pointerinput::Bindings bindings{advancedKey,magnetronKey,csHoldKey,extra.enterKey,extra.airKey1,extra.airKey2,extra.diskKey,pointerinput::packedSellKeys(extra.sellKey,extra.sellVehicleKey),pointerinput::bindingOptions(allowed|pointerinput::IndependentSellKeys|(extra.childControl?pointerinput::ChildControlEnabled:0u),extra.attackMoveKey)};
  InterlockedIncrement(&shared->pointerPolicySeq);shared->pointerPolicy={};shared->pointerPolicy.match=commandMatch();shared->pointerPolicy.enabled=inputReady;shared->pointerPolicy.overrideNative=extra.overrideNative;shared->pointerPolicy.bindings=bindings;memcpy(shared->pointerPolicy.buttons,extra.mouseButtons,sizeof extra.mouseButtons);MemoryBarrier();InterlockedIncrement(&shared->pointerPolicySeq);
  auto&box=shared->pointer;box.cancelSerial=gameinput::pointerCancelSerial(hook);static uint32_t ack=0;
  uint32_t saleEnabled=0;
@@ -92,7 +92,7 @@ static void servicePointer(std::optional<external::display::State>* display=null
   if(pointerinput::childSelectionOperation(box.intent.operation)&&!childOrderReceipt){
    critical(L"child-selection op="+std::to_wstring(box.intent.operation)+L" result="+std::to_wstring(box.result)+L" accepted="+std::to_wstring(box.accepted)+L" prior="+std::to_wstring(childdisplay::selected.size())+L" nativeSources="+std::to_wstring(box.intent.count)+
     L" reject="+childcontrol::inputRejectName(box.result<0?box.sourceTokens[0]:0)+L" x="+std::to_wstring(box.intent.x)+L" y="+std::to_wstring(box.intent.y));
-   if(box.result>0&&enabled&&extra.childControlExperiment&&box.intent.match==commandMatch()){
+   if(box.result>0&&enabled&&extra.childControl&&box.intent.match==commandMatch()){
    childdisplay::clear();
   }}
   if(childOrderReceipt){critical(L"child-order frame="+std::to_wstring(box.intent.frame)+L" result="+std::to_wstring(box.result)+L" accepted="+std::to_wstring(box.accepted)+L" cell="+std::to_wstring(box.resolvedCell)+L" target="+std::to_wstring(box.resolvedTarget)+
@@ -163,7 +163,7 @@ static void servicePointer(std::optional<external::display::State>* display=null
  }
  if(playertest::Available&&shared&&controlmode::proxyOrders(shared->controlAll)&&e.keys[VK_MENU]&&!e.keys[VK_CONTROL]&&(e.operation==7||e.operation==6||e.operation==4)){routes[0]={e.operation==4?pointerinput::PlayerOrder:pointerinput::PlayerSelect,(e.keys[VK_SHIFT]?uint32_t(pointerinput::Shift):0)};routeCount=1;}
  if(e.operation==7){normalChildArmed=false;leftCaptured=false;}
- const bool normalChild=extra.childControlExperiment&&!keyboardOnly&&!e.keys[VK_CONTROL]&&!e.keys[VK_MENU]&&(e.operation==7||e.operation==6||e.operation==4)&&routeCount==1&&routes[0].operation==pointerinput::FollowNative;
+ const bool normalChild=extra.childControl&&!keyboardOnly&&!e.keys[VK_CONTROL]&&!e.keys[VK_MENU]&&(e.operation==7||e.operation==6||e.operation==4)&&routeCount==1&&routes[0].operation==pointerinput::FollowNative;
  if(!routeCount)return;in.operation=routes[0].operation;in.bindings=routes[0].bindings;
  if(in.operation==pointerinput::Sell&&!(in.bindings&pointerinput::Control))return;
  // Plain native clicks also carry mining hand-back, even when Auto CS is off.
