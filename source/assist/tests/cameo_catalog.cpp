@@ -105,8 +105,8 @@ int main(){
   // An unbuildable type may explicitly disable its own cameo while the Art
   // Image alias still points at a shared fallback icon. Disk fallback must
   // resolve and decode it without requiring the unpublished TypeClass.
-  ini["RULESMD.INI"]="[UNBUILDABLE]\\nImage=BlockedArt\\n";
-  ini["ARTMD.INI"]="[BlockedArt]\\nCameo=none\\nImage=FallbackArt\\n[FallbackArt]\\nCameo=fallbackicon\\n";
+  ini["RULESMD.INI"]="[UNBUILDABLE]\nImage=BlockedArt\n";
+  ini["ARTMD.INI"]="[BlockedArt]\nCameo=none\nImage=FallbackArt\n[FallbackArt]\nCameo=fallbackicon\n";
   c.update(load,4);files["FALLBACKICON.SHP"]=shp;
   um::Type unbuildable{};std::strcpy(unbuildable.id,"UNBUILDABLE");std::strcpy(unbuildable.cameo,"NONE");
   const auto resolveUnbuildable=[&](um::Type&t){
