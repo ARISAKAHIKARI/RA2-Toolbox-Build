@@ -53,7 +53,12 @@ static void update(const nativeviewhost::Transform&transform){
  // stationary publication needs no repeated worker job or composite upload.
  // Ready materials alone do not prove composition succeeded. Retry a failed
  // image on the same paused frame; genuinely empty/cull-only results stay idle.
- if(same&&frame&&frame->source==source&&frame->missing==0&&(frame->composite||frame->identities.empty())&&frame->projection.cameraX==snap.cameraX&&frame->projection.cameraY==snap.cameraY)return;
+ // The retained special raster already contains admitted actors within
+ // the renderer's 512px margin. Modest camera-only movement reuses its
+ // pixels; the ordinary scene/source change still refreshes poses/art.
+ if(submittedSource==source&&submittedSettings==selection.revision&&frame&&frame->source==source&&frame->missing==0&&
+    (frame->composite||frame->identities.empty())&&std::abs(int64_t(frame->projection.cameraX)-snap.cameraX)<=96&&
+    std::abs(int64_t(frame->projection.cameraY)-snap.cameraY)<=96)return;
  if(same&&uint32_t(now-submittedAt)<16)return;
  submittedAt=now;submittedSource=source;submittedX=snap.cameraX;submittedY=snap.cameraY;submittedSettings=selection.revision;
  Request request{pid,source->key.match,source,{snap.cameraX,snap.cameraY,transform.active?transform.logical.w:snap.width,transform.active?transform.logical.h:snap.height},
@@ -61,7 +66,7 @@ static void update(const nativeviewhost::Transform&transform){
 }
 struct Drawing {std::shared_ptr<const Frame> frame;int cameraX=0,cameraY=0;previewoverlay::Bounds bounds;};
 static Drawing drawing(){if(!active()||!frame||!frame->composite)return {};auto bounds=previewoverlay::bounds(*frame->composite,frame->projection,frame->transform,snap.cameraX,snap.cameraY);return {frame,snap.cameraX,snap.cameraY,bounds};}
-static void draw(Graphics&g,const Drawing&d){if(d.frame&&d.frame->composite)previewoverlay::draw(g,*d.frame->composite,d.frame->projection,d.frame->transform,d.cameraX,d.cameraY);}
+static void draw(Graphics&g,const Drawing&d,bool clip=true){if(d.frame&&d.frame->composite)previewoverlay::draw(g,*d.frame->composite,d.frame->projection,d.frame->transform,d.cameraX,d.cameraY,clip);}
 // No new request is guaranteed after detachment. Retire on the owner
 // thread instead of leaving the scene reader and decoded models pinned.
 static void retireSession(){

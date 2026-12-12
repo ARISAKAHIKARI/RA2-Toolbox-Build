@@ -1,0 +1,140 @@
+#pragma once
+#include "fast_world_geometry.h"
+#include "../../shared/source/world_frame_transport.h"
+#include "../../shared/source/overlay_compositor.h"
+#include "../../shared/source/overlay_dpi.h"
+#include "../../shared/source/performance_thread_name_win.h"
+#include "../../shared/source/overlay_visibility.h"
+#include "../../shared/source/deadline_wake.h"
+#include <atomic>
+
+namespace fastworld {
+inline bool sameGeometry(const external::mainview::View&a,const external::mainview::View&b){
+ return a.scenario==b.scenario&&a.house==b.house&&a.tactical==b.tactical&&a.screenW==b.screenW&&a.screenH==b.screenH&&
+  a.x==b.x&&a.y==b.y&&a.width==b.width&&a.height==b.height&&a.transform==b.transform;
+}
+struct Config {
+ HWND game=nullptr;worldframe::Key world{};external::mainview::View view{};
+ int width=0,height=0;bool radarOnly=false;
+ std::shared_ptr<worldframe::Client> client;
+ bool valid()const{return game&&world.match&&view.valid()&&width>0&&height>0&&client;}
+ bool same(const Config&b)const{return game==b.game&&world.sameWorld(b.world)&&sameGeometry(view,b.view)&&width==b.width&&height==b.height&&radarOnly==b.radarOnly&&client==b.client;}
+};
+struct Raster {
+ worldframe::Key world{};external::mainview::View view{};int width=0,height=0,sourceX=0,sourceY=0;
+ Rect rect{},clip{};CameraOffset scale{};std::shared_ptr<const std::vector<uint32_t>> pixels;
+ bool matches(const Config&c)const{return pixels&&rect.w>0&&rect.h>0&&rect.w<=8192&&rect.h<=8192&&
+  uint64_t(rect.w)*rect.h<=16*1024*1024&&pixels->size()==size_t(rect.w)*rect.h&&
+  world.sameWorld(c.world)&&sameGeometry(view,c.view)&&width==c.width&&height==c.height&&scale.valid();}
+};
+struct Statistics {uint64_t uploads=0,moves=0,clips=0,misses=0,hides=0;};
+// One independently scheduled, passive HWND for the native game's world
+// markers. It reads only the runtime's little viewport publication. The
+// asynchronous drawing worker and the unified compositor are not on this
+// path; a scroll never imports a world snapshot or rebuilds a bitmap.
+class Host {
+ std::mutex mutex_;asyncwork::DeadlineWake wake_;std::thread thread_;
+ Config config_;Raster raster_;uint64_t epoch_=0,revision_=0;bool stop_=false;
+ std::atomic<uint64_t> uploads_{0},moves_{0},clips_{0},misses_{0},hides_{0};
+ static LRESULT CALLBACK proc(HWND w,UINT m,WPARAM a,LPARAM b){
+  if(m==WM_NCHITTEST)return HTTRANSPARENT;if(m==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
+  if(m==WM_ERASEBKGND)return 1;return DefWindowProcW(w,m,a,b);
+ }
+ static bool region(HWND window,const Placement&p){
+  HRGN r=CreateRectRgn(p.region.x,p.region.y,p.region.x+p.region.w,p.region.y+p.region.h);if(!r)return false;
+  if(p.hole.w>0&&p.hole.h>0){HRGN h=CreateRectRgn(p.hole.x,p.hole.y,p.hole.x+p.hole.w,p.hole.y+p.hole.h);
+   if(!h){DeleteObject(r);return false;}const int combined=CombineRgn(r,r,h,RGN_DIFF);DeleteObject(h);if(combined==ERROR){DeleteObject(r);return false;}}
+  if(!SetWindowRgn(window,r,FALSE)){DeleteObject(r);return false;}return true;
+ }
+ void run(){
+  performancethread::name(L"RA2 Host Fast Map");
+  WNDCLASSW wc{};wc.hInstance=GetModuleHandleW(nullptr);wc.lpfnWndProc=proc;wc.lpszClassName=L"RA2FastWorldOverlay";
+  RegisterClassW(&wc);
+  HWND window=nullptr;
+  while(!window){
+   window=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,
+    wc.lpszClassName,L"",WS_POPUP,0,0,1,1,nullptr,nullptr,wc.hInstance,nullptr);
+   if(!window){std::unique_lock<std::mutex> lock(mutex_);wake_.wait_until(lock,std::chrono::steady_clock::now()+std::chrono::milliseconds(250),[&]{return stop_;});if(stop_)return;}
+  }
+  overlaycompositor::DIB dib;std::shared_ptr<const std::vector<uint32_t>> uploaded;
+  Displayed shown;worldframe::CameraObservation camera{};DWORD cameraAt=0;bool cameraValid=false;
+  uint64_t epoch=~uint64_t(0),seen=~uint64_t(0);bool repair=false;DWORD orderAt=0;
+  auto hide=[&]{if(shown.visible){ShowWindow(window,SW_HIDE);shown.visible=false;++hides_;}};
+  auto reset=[&]{hide();uploaded.reset();shown={};camera={};cameraAt=0;cameraValid=false;dib.clear();};
+  using Clock=std::chrono::steady_clock;auto next=Clock::now();
+  for(;;){
+   Config c;Raster r;uint64_t e;
+   {std::unique_lock<std::mutex> lock(mutex_);
+    if(!stop_&&revision_==seen){
+     if(!config_.valid()||!raster_.pixels)wake_.wait(lock,[&]{return stop_||revision_!=seen;});
+     else wake_.wait_until(lock,next,[&]{return stop_||revision_!=seen;});
+    }
+    if(stop_)break;seen=revision_;e=epoch_;c=config_;r=raster_;
+   }
+   next=Clock::now()+std::chrono::milliseconds(8); // poll only while pixels are active; producer is 60 Hz
+   if(e!=epoch){reset();epoch=e;}
+   MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+    if(msg.message==WM_DISPLAYCHANGE||msg.message==WM_DPICHANGED)repair=true;
+    TranslateMessage(&msg);DispatchMessageW(&msg);
+   }
+   if(!c.valid()||!r.matches(c)){hide();continue;}
+   try{
+    // A confirmed world or UI transition revokes the old raster immediately.
+    // A seqlock/try-lock miss only retains the last camera for a bounded gap.
+    worldframe::CameraObservation observed;const auto state=c.client->tryCamera(c.world,observed);const DWORD now=GetTickCount();
+    if(state==worldframe::CameraRead::Retired){cameraValid=false;hide();continue;}
+    if(state==worldframe::CameraRead::Ready){
+     if(!observed.display.visible()||observed.status!=external::mainview::ReadStatus::Ready||!observed.view.valid()||
+        !sameGeometry(c.view,observed.view)||(c.radarOnly&&!observed.radarReady)){
+      cameraValid=false;hide();continue;
+     }
+     if(!cameraValid||camera.stamp!=observed.stamp){camera=observed;cameraAt=now;cameraValid=true;}
+    }else ++misses_;
+    if(!cameraValid||DWORD(now-cameraAt)>=500||!overlayvisibility::visible()){hide();continue;}
+    DWORD fg=0;GetWindowThreadProcessId(GetForegroundWindow(),&fg);RECT client{};POINT origin{};
+    if(fg!=c.world.pid||!IsWindow(c.game)||IsIconic(c.game)||!GetClientRect(c.game,&client)||client.right!=c.width||client.bottom!=c.height||!ClientToScreen(c.game,&origin)){hide();continue;}
+    Rect radar{};
+    if(c.radarOnly){const auto a=camera.radar;const auto box=overlaydpi::clientBox({a.x,a.y,a.x+a.w,a.y+a.h},c.view.screenW,c.view.screenH,c.width,c.height);radar={box.left,box.top,box.right-box.left,box.bottom-box.top};}
+    const auto p=place(r.rect,r.clip,radar,r.scale,r.sourceX,r.sourceY,camera.view.cameraX,camera.view.cameraY);
+    if(!p.visible()){hide();continue;} // retained image may scroll back into the clip
+    const bool upload=shown.upload(r.pixels.get())||repair;
+    const bool recut=shown.recut(p)||repair;
+    const bool reposition=shown.move(p,origin.x,origin.y);
+    // Never apply an old-world upload/position after a newer configuration.
+    {std::lock_guard<std::mutex> lock(mutex_);if(stop_||epoch_!=e)continue;}
+    POINT destination{origin.x+p.image.x,origin.y+p.image.y};
+    if(upload){
+     if(!dib.resize(r.rect.w,r.rect.h)){hide();continue;}
+     std::memcpy(dib.bits,r.pixels->data(),r.pixels->size()*sizeof(uint32_t));
+     SIZE size{r.rect.w,r.rect.h};POINT zero{};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+     if(!UpdateLayeredWindow(window,nullptr,&destination,&size,dib.dc,&zero,0,&blend,ULW_ALPHA)){repair=true;hide();continue;}
+     uploaded=r.pixels;shown.pixels=uploaded.get();++uploads_;
+    }
+    if(recut||upload){if(!region(window,p)){repair=true;hide();continue;}++clips_;}
+    if(reposition||upload||repair){
+     if(!overlaystack::place(window,overlaystack::Layer::FastMap,destination.x,destination.y,r.rect.w,r.rect.h,SWP_NOACTIVATE|SWP_SHOWWINDOW)){repair=true;hide();continue;}
+     if(!upload)++moves_;orderAt=now;
+    }else if(!orderAt||DWORD(now-orderAt)>=250){overlaystack::keepAbove(GetForegroundWindow());orderAt=now;}
+    shown.geometry=p;shown.originX=origin.x;shown.originY=origin.y;shown.visible=true;repair=false;
+    bool retired=false;{std::lock_guard<std::mutex> lock(mutex_);retired=epoch_!=e||stop_;}if(retired)hide();
+   }catch(...){reset();repair=true;next=Clock::now()+std::chrono::milliseconds(100);}
+  }
+  hide();overlaystack::forget(window);DestroyWindow(window);
+ }
+public:
+ ~Host(){shutdown();}
+ void configure(Config c){
+  std::lock_guard<std::mutex> lock(mutex_);if(stop_||config_.same(c))return;
+  config_=std::move(c);raster_={};++epoch_;++revision_;wake_.notify_one();
+ }
+ void publish(Raster r){
+  std::lock_guard<std::mutex> lock(mutex_);if(stop_||!config_.valid()||!r.matches(config_))return;
+  if(raster_.pixels==r.pixels&&raster_.rect==r.rect&&raster_.clip==r.clip&&raster_.sourceX==r.sourceX&&raster_.sourceY==r.sourceY&&raster_.scale==r.scale)return;
+  raster_=std::move(r);++revision_;if(!thread_.joinable())thread_=std::thread([this]{run();});wake_.notify_one();
+ }
+ void hide(){std::lock_guard<std::mutex> lock(mutex_);if(!config_.game&&!raster_.pixels)return;config_={};raster_={};++epoch_;++revision_;wake_.notify_one();}
+ Statistics stats()const{return {uploads_.load(),moves_.load(),clips_.load(),misses_.load(),hides_.load()};}
+ void shutdown(){{std::lock_guard<std::mutex> lock(mutex_);stop_=true;config_={};raster_={};++epoch_;++revision_;wake_.notify_one();}if(thread_.joinable())thread_.join();}
+};
+inline Host& host(){static Host h;return h;}
+}

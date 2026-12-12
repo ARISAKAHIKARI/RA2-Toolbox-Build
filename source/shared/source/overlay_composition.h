@@ -1,6 +1,8 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <vector>
 #include "gpu_surface.h"
@@ -16,6 +18,23 @@ struct Context {
  int width=0,height=0,cameraX=0,cameraY=0;
  uint64_t projection=0;
 };
+// Only an explicitly world-anchored cached raster may translate. Its clip
+// is in destination/client space, not baked into the translated image.
+struct CameraOffset {
+ double x=0,y=0;
+ bool valid()const{return x>0&&y>0&&std::isfinite(x)&&std::isfinite(y);}
+ bool operator==(const CameraOffset&o)const{return x==o.x&&y==o.y;}
+ bool operator!=(const CameraOffset&o)const{return !(*this==o);}
+};
+inline bool translate(Rect&rect,CameraOffset scale,int sourceX,int sourceY,int cameraX,int cameraY){
+ if(sourceX==cameraX&&sourceY==cameraY)return true;
+ if(!scale.valid())return false;
+ const double x=rect.x+std::round((int64_t(sourceX)-cameraX)*scale.x);
+ const double y=rect.y+std::round((int64_t(sourceY)-cameraY)*scale.y);
+ if(!std::isfinite(x)||!std::isfinite(y)||x<std::numeric_limits<int>::min()||x>std::numeric_limits<int>::max()||
+    y<std::numeric_limits<int>::min()||y>std::numeric_limits<int>::max())return false;
+ rect.x=int(x);rect.y=int(y);return true;
+}
 struct Surface {
  uint64_t id=0;int order=0;Context context{};Rect rect{};
  bool cameraBound=false;uint8_t opacity=255;
@@ -27,6 +46,7 @@ struct Surface {
  // to rect's source pixels, preclipped and single-row; other layers still draw.
  std::shared_ptr<const std::vector<Rect>> cutouts;
  std::shared_ptr<const gpupresent::Frame> gpu;
+ CameraOffset cameraOffset{}; // source-camera tag retained in the compositor node
 };
 // Producers rebuild small masks at the input cadence. Equal spans do not
 // change the image merely because their vector was allocated again.
@@ -46,8 +66,21 @@ inline bool valid(const Surface&s,const Context&c){
   if(r.x<0||r.y<0||r.w<=0||r.h!=1||int64_t(r.x)+r.w>s.rect.w||r.y>=s.rect.h)return false;}
  return true;
 }
+// Keep the original camera tag on a stored raster. Resolve a translated
+// copy against the committed scene camera only at composition time; normal
+// opaque scenes, gestures and input feedback still use strict valid().
+inline bool placeSource(const Surface&source,const Context&context,Surface&out){
+ out=source;
+ if(source.cameraOffset.valid()){
+  if(!source.cameraBound||source.clip.w<=0||source.clip.h<=0||source.gpu||source.cutouts||
+     !translate(out.rect,source.cameraOffset,source.context.cameraX,source.context.cameraY,context.cameraX,context.cameraY))return false;
+  out.context.cameraX=context.cameraX;out.context.cameraY=context.cameraY;out.cameraOffset={};
+ }
+ return valid(out,context);
+}
+inline bool sourceValid(const Surface&s,const Context&context){Surface placed;return placeSource(s,context,placed);}
 // A newer pixel-only publication does not invalidate a completed image.
- // Geometry, mask, visibility and GPU/CPU ownership changes do.
+// Geometry, mask, visibility and GPU/CPU ownership changes do.
 inline bool retainedLayerCompatible(const Surface&old,const Surface&latest,const Context&context){
  return valid(old,context)&&valid(latest,context)&&old.id==latest.id&&old.order==latest.order&&
   old.rect==latest.rect&&old.clip==latest.clip&&old.opacity==latest.opacity&&old.cameraBound==latest.cameraBound&&

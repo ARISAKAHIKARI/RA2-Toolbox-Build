@@ -9,6 +9,7 @@
 #include <utility>
 #include "../../external_reader/source/unit_info_panel_model.h"
 #include "../../shared/source/overlay_stack.h"
+#include "../../shared/source/overlay_dpi_win.h"
 #include "unit_info_panel_cameos.h"
 #include "host_cameo_worker.h"
 #include "unit_info_panel_layout.h"
@@ -56,7 +57,8 @@ class Panel {
  external::unitpanel::Model model_{};
  uint64_t signature_=0;DWORD lastGoodAt_=0;uint32_t cameoRevision_=0;
  bool folded_=false;
- int page_=0,focused_=-1,width_=390,height_=40;
+ int page_=0,focused_=-1,width_=390,height_=40; // logical 96-DPI layout
+ int pixelW_=390,pixelH_=40;overlaydpi::Scale dpi_{};
  int magnetronMode_=unitmodes::Hidden;void(*magnetronChanged_)(int)=nullptr;
  int aswMode_=unitmodes::Hidden;void(*aswChanged_)(int)=nullptr;
  int dolphinMode_=unitmodes::Hidden;void(*dolphinChanged_)(int)=nullptr;
@@ -153,6 +155,7 @@ class Panel {
   g.SetInterpolationMode(InterpolationModeNearestNeighbor);
   g.SetPixelOffsetMode(PixelOffsetModeHalf);
   g.Clear(Color(255,10,12,15));
+  g.ScaleTransform(float(dpi_.sx()),float(dpi_.sy()));
   TextPainter text(g);
   // Compact 60x48 vehicle cameo grid. Passenger icons use a smaller nested
   // 44x36 raster, and are never drawn while the panel is folded.
@@ -309,8 +312,8 @@ class Panel {
             msg==WM_FONTCHANGE||msg==WM_DISPLAYCHANGE||msg==WM_DPICHANGED))self->invalidate();
   if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
   if(msg==WM_ERASEBKGND)return TRUE;
-  if(msg==WM_LBUTTONDOWN){if(self)self->click(short(LOWORD(lp)),short(HIWORD(lp)));return 0;}
-  if(msg==WM_RBUTTONDOWN){if(self)self->click(short(LOWORD(lp)),short(HIWORD(lp)),true);return 0;}
+  if(msg==WM_LBUTTONDOWN){if(self)self->click(self->dpi_.hitX(short(LOWORD(lp))),self->dpi_.hitY(short(HIWORD(lp))));return 0;}
+  if(msg==WM_RBUTTONDOWN){if(self)self->click(self->dpi_.hitX(short(LOWORD(lp))),self->dpi_.hitY(short(HIWORD(lp))),true);return 0;}
   if(msg==WM_MOUSEWHEEL){if(self)self->wheel(GET_WHEEL_DELTA_WPARAM(wp));return 0;}
   if(msg==WM_PAINT){
    PAINTSTRUCT ps{};HDC dc=BeginPaint(w,&ps);
@@ -343,7 +346,7 @@ class Panel {
   wc.lpszClassName=L"RA2ToolboxUnitInfoPanel01";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
   if(!RegisterClassW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
   window_=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,
-   wc.lpszClassName,L"",WS_POPUP,0,0,width_,height_,nullptr,nullptr,wc.hInstance,this);
+   wc.lpszClassName,L"",WS_POPUP,0,0,pixelW_,pixelH_,nullptr,nullptr,wc.hInstance,this);
   if(!window_)return false;
   SetLayeredWindowAttributes(window_,0,242,LWA_ALPHA);
   return true;
@@ -415,12 +418,13 @@ public:
  void hide(){lastGoodAt_=0;modeReady_=modeInputReady_=false;if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
  void miss(uint32_t match=0){modeInputReady_=false;if((!match||match==model_.match)&&lastGoodAt_&&DWORD(GetTickCount()-lastGoodAt_)<550)return;hide();}
  void destroy(){if(window_){DestroyWindow(window_);window_=nullptr;}paintBuffer_.reset();hostcameo::manager().retire();model_={};signature_=0;}
- void update(const external::unitpanel::Model&model,int x,int bottom,int availableWidth,bool modeInputReady=true,bool modeDisplayReady=true){
+ void update(const external::unitpanel::Model&model,int x,int bottom,int availableWidth,int availableHeight,overlaydpi::Scale monitorDpi,bool modeInputReady=true,bool modeDisplayReady=true){
   if(model.selected==0){hide();return;} // confirmed empty, not a transient read miss
-  if(model.selected<0||model.groupCount<=0||availableWidth<150){miss();return;}
+  const int available=monitorDpi.fitWidth(availableWidth);
+  if(model.selected<0||model.groupCount<=0||available<150||availableHeight<=0){miss();return;}
   if(!ensure())return;
   lastGoodAt_=GetTickCount();
-  const bool room=availableWidth>=panelmetrics::ModeRowsWidth;
+  const bool room=available>=panelmetrics::ModeRowsWidth;
   modeInputReady_=modeInputReady;
   if(modeReady_!=modeDisplayReady||room!=modeRoom_){modeReady_=modeDisplayReady;modeRoom_=room;invalidate();}
   const uint64_t key=model.visualSignature();
@@ -430,15 +434,21 @@ public:
   if(key!=signature_){model_=model;signature_=key;invalidate();}
   const int clamped=external::unitpanel::clampPage(page_,entries(),perPage());
   if(page_!=clamped){page_=clamped;invalidate();}
-  int newWidth=std::min(wantedWidth(),availableWidth);
-  int newHeight=wantedHeight();
-  if(newWidth!=width_||newHeight!=height_){width_=newWidth;height_=newHeight;invalidate();}
+  // The same DPI is used for layout, rendering and inverse mouse hit-tests.
+  // The battlefield anchor is a preconverted client/screen point, not a DIP.
+  const int newWidth=wantedWidth(),newHeight=wantedHeight();
+  const auto dpi=overlaydpi::fitPanel(monitorDpi,newWidth,newHeight,availableWidth,availableHeight);
+  const int newPixelW=dpi.width(newWidth),newPixelH=dpi.height(newHeight);
+  if(newPixelW>availableWidth||newPixelH>availableHeight){hide();return;}
+  if(newWidth!=width_||newHeight!=height_||dpi_!=dpi||pixelW_!=newPixelW||pixelH_!=newPixelH){
+   width_=newWidth;height_=newHeight;pixelW_=newPixelW;pixelH_=newPixelH;dpi_=dpi;invalidate();
+  }
   // Preserve game focus and never turn the panel into a gameplay click.
   RECT last{};const bool visible=IsWindowVisible(window_)!=FALSE;
   const bool same=visible&&GetWindowRect(window_,&last)&&last.left==x&&
-    last.top==bottom-height_&&last.right-last.left==width_&&last.bottom-last.top==height_;
+    last.top==bottom-pixelH_&&last.right-last.left==pixelW_&&last.bottom-last.top==pixelH_;
   if(!same)overlaystack::place(window_,overlaystack::Layer::UnitPanel,
-    x,bottom-height_,width_,height_,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    x,bottom-pixelH_,pixelW_,pixelH_,SWP_NOACTIVATE|SWP_SHOWWINDOW);
  }
 };
 inline Panel panel;

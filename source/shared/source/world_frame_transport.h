@@ -48,6 +48,14 @@ struct ViewportFrame {
  uint8_t offlineTools[5]{};uint32_t offlineCursorState[2]{};
 };
 struct ViewportSlot {volatile LONG seq=0;ViewportFrame frame{};};
+// Host-local view of the already published viewport slot. No wire/layout
+// change, no tactical payload import, no game read or demand renewal.
+struct CameraObservation {
+ Key world{};external::mainview::View view{};external::display::State display{};
+ external::mainview::ReadStatus status=external::mainview::ReadStatus::NotAttempted;
+ nativeviewportprojection::Rect radar{};bool radarReady=false;uint64_t stamp=0;
+};
+enum class CameraRead {Pending,Ready,Retired};
 // Independent single-writer diagnostic records; never used for admission.
 enum class DisplayStage:uint32_t {Idle,Boundary,Options,Hidden,ViewportPending,Sampling,Cancelled,World,Budget,Model,Graph,Transport,Ready};
 inline const wchar_t* displayStageName(DisplayStage s){
@@ -464,6 +472,29 @@ public:
    out=frame;return true;
   }
   return false;
+ }
+ // The high-rate presentation thread may only read an existing mapping.
+ // Busy control/import bookkeeping never stalls the cached camera layer.
+ CameraRead tryCamera(const Key&expected,CameraObservation&out){
+  std::unique_lock<std::mutex>lock(mutex_,std::try_to_lock);
+  if(!lock.owns_lock())return CameraRead::Pending;
+  if(!valid(channel_,pid_,owner_)||!connectionMatches(channel_,uint32_t(generation_),uint32_t(generation_>>32)))return CameraRead::Retired;
+  const LONG observedSeq=channel_->observationSeq;if(observedSeq&1)return CameraRead::Pending;
+  MemoryBarrier();const Key observed=channel_->observed;const auto tick=channel_->observedTick;MemoryBarrier();
+  if(observedSeq!=channel_->observationSeq)return CameraRead::Pending;
+  if(!tick||!expected.sameWorld(observed))return CameraRead::Retired;
+  for(unsigned retry=0;retry<2;++retry){
+   const LONG active=channel_->viewportActive;
+   if(active<0||active>=DisplaySlots)return CameraRead::Pending;
+   const auto&slot=channel_->viewportSlots[active];const LONG seq=slot.seq;if(!seq||(seq&1))continue;
+   MemoryBarrier();CameraObservation next;
+   next.world=slot.frame.world;next.view=slot.frame.view;next.display=slot.frame.display;next.status=slot.frame.status;
+   next.radar=slot.frame.radar;next.radarReady=slot.frame.radarReady;MemoryBarrier();
+   if(seq!=slot.seq||active!=channel_->viewportActive)continue;
+   if(!expected.sameWorld(next.world)||!observesViewport(next.world))return CameraRead::Pending;
+   next.stamp=(uint64_t(active+1)<<32)|uint32_t(seq);out=next;return CameraRead::Ready;
+  }
+  return CameraRead::Pending;
  }
  // Import into private storage before exposing a frame to a consumer.
  Token acquireDisplay(uint32_t match,uint32_t demand,DisplayReadState*status=nullptr){

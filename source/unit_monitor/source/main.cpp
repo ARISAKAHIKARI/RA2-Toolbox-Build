@@ -25,6 +25,7 @@
 #include "../../shared/source/viewport_scale.h"
 #include "sampling_task.h"
 #include "presentation_state.h"
+#include "player_fold_buttons.h"
 #include "../../external_reader/source/display_state.h"
 #include "../../external_reader/source/shared_reader.h"
 #include "../../external_reader/source/process_discovery.h"
@@ -49,7 +50,9 @@ static HWND ui,overlay,secondaryOverlay,stats,bStart,bDemo,cBuildings,cOthers,eT
 #if defined(RA2_UNIFIED) && defined(RA2_CONSOLE_WEBVIEW2)
 static bool consoleClosePrepared=false;
 #endif
-static void hidePrimaryStats(){overlaycompositor::host().hide(overlaycompositor::Statistics);if(overlay)ShowWindow(overlay,SW_HIDE);}
+static um::playerfold::State playerFolds;
+static um::playerfold::Buttons primaryFoldButtons,secondaryFoldButtons;
+static void hidePrimaryStats(){primaryFoldButtons.hide();overlaycompositor::host().hide(overlaycompositor::Statistics);if(overlay)ShowWindow(overlay,SW_HIDE);}
 static external::ReadSession reader;static um::IconCache& iconCache=um::sharedIconCache();
 static std::shared_ptr<const um::Snapshot> snap=std::make_shared<const um::Snapshot>();
 static asyncwork::Latest<um::SampleRequest,um::SampleResult> samplingWorker(
@@ -67,6 +70,11 @@ static void statsVisible(bool value){
 #endif
 }
 static bool tabEnabled=true,renderDirty=true,secondaryDirty=true,gameActive=false,secondaryEnabled=false,secondaryActive=false;
+static bool foregroundGame();
+static void foldPlayer(um::playerfold::Key key,uint64_t session,bool secondary){
+ if(!overlayvisibility::visible()||(secondary?!secondaryActive:(!gameActive||(!demo&&!foregroundGame())))||!snap||snap->status!=1)return;
+ if(playerFolds.cycle(key,*snap,session))renderDirty=secondaryDirty=true;
+}
 static secondarydisplay::Monitor secondaryMonitor;
 static void resetSecondary();
 static void resetPrimaryRender();
@@ -168,7 +176,7 @@ static void detach(){
  overlayRecovery.suspend();
  statsVisible(false);resetSecondary();
  ++samplingGeneration;samplingWorker.invalidate();appliedSample.reset();samplingWorker.submit({samplingGeneration,0});reader.close();resetPrimaryRender();
- game=nullptr;pid=0;threadId=0;lastGood=lastSample=0;oldMatch=0;page=0;gameActive=false;tabs.reset();fade.hide();renderDirty=secondaryDirty=true;paintedAlpha=-1;surface.clear();snap=std::make_shared<const um::Snapshot>();hidePrimaryStats();
+ game=nullptr;pid=0;threadId=0;lastGood=lastSample=0;oldMatch=0;page=0;playerFolds.reset();gameActive=false;tabs.reset();fade.hide();renderDirty=secondaryDirty=true;paintedAlpha=-1;surface.clear();snap=std::make_shared<const um::Snapshot>();hidePrimaryStats();
 }
 static bool selectedReaderMatches(const external::targetselection::Policy& choice,const external::ReadSession& reader){
  const auto connection=reader.connectionIdentity();
@@ -218,27 +226,41 @@ static void drawIcon(Graphics& g,const um::Type& t,const um::Snapshot& s,float x
  else {Pen p(color(col),1.5f);g.DrawRectangle(&p,x+2,y+2,w-4,h-4);std::wstring id;for(char c:t.id){if(!c)break;id+=wchar_t((unsigned char)c);}text(g,id.substr(0,8),x+4,y+h/3,10,Color::White);}
  Pen border(color(col),1.5f);g.DrawRectangle(&border,x,y,w,h);
 }
-struct RenderRequest {int width,height,gameWidth,gameHeight,leftMargin,topMargin,scalePercent,page;bool showOthers,buildings,demo;uint32_t pid,match,tick;std::shared_ptr<const um::Snapshot> snap;uint64_t serial=0;};
-struct RenderFrame {RenderRequest request;int width,height;std::vector<uint32_t> pixels;};
+struct RenderRequest {int width,height,gameWidth,gameHeight,leftMargin,topMargin,scalePercent,page;bool showOthers,buildings,demo;uint32_t pid,match,tick;std::shared_ptr<const um::Snapshot> snap;uint64_t serial=0;um::playerfold::State folds{};};
+struct RenderFrame {RenderRequest request;int width,height;std::vector<uint32_t> pixels;std::vector<um::playerfold::Button> buttons;};
 static std::shared_ptr<const RenderFrame> renderPixels(const RenderRequest&r){
  auto snap=r.snap;int width=r.width,height=r.height,gameWidth=r.gameWidth,gameHeight=r.gameHeight,leftMargin=r.leftMargin,topMargin=r.topMargin,scalePercent=r.scalePercent,page=r.page;bool showOthers=r.showOthers,buildings=r.buildings,demo=r.demo;
  if(width<100||height<100||width>16384||height>16384)return {};
  viewport::Scale view;if(!view.set(gameWidth,gameHeight,width,height))return {};
- // Scale content around the existing margin anchor; fit all player columns.
- int players=0;for(int i=0;i<snap->playerCount;++i)if(showOthers||snap->players[i].local)++players;
+ // The same immutable layout determines clipping, painted columns and the
+ // tiny click-owning header windows; no index-based hit tests on old rows.
+ namespace fold=um::playerfold;
+ int players=0,compact=0;for(int i=0;i<snap->playerCount;++i)if(showOthers||snap->players[i].local){++players;if(r.folds.mode(snap->players[i])==fold::Mode::Compact)++compact;}
+ const int expanded=players-compact;
  float anchorX=float(std::clamp(leftMargin,0,std::max(0,gameWidth-100))),anchorY=float(std::clamp(topMargin,0,std::max(0,gameHeight-100)));
- float zoom=std::min(viewport::factor(scalePercent),std::min((gameWidth-anchorX-8)/(std::max(1,players)*80.f+8),(gameHeight-anchorY-8)/124.f));
+ float zoom=std::min(viewport::factor(scalePercent),std::min((gameWidth-anchorX-8)/(std::max(1,expanded)*80.f+compact*fold::CompactW+8),(gameHeight-anchorY-8)/144.f));
  zoom=std::max(.1f,zoom);view.x*=zoom;view.y*=zoom;
- int viewportW=int(gameWidth/zoom),viewportH=int(gameHeight/zoom);
- float top=anchorY/zoom,left=anchorX/zoom;
- const float maxWidth=std::min(112.f,std::max(76.f,(viewportW-left-6.f)/8.f-4.f));
- float croppedW=left+8,croppedH=top+50;
- for(int pi=0;pi<snap->playerCount;++pi){auto& p=snap->players[pi];if(!showOthers&&!p.local)continue;
-  int entries=0;for(int i=0;i<snap->typeCount;++i)entries+=um::showCell(snap->types[i].category,p.cells[i],buildings);
-  int across=entries>1&&maxWidth>=112?2:1;float panelW=across==2?maxWidth:std::min(84.f,maxWidth),rowH=std::min(44.f,(panelW-12)/across-4)*.8f+18;
-  int rows=std::max(1,int((viewportH-top-61)/rowH)),per=rows*across,pages=std::max(1,(entries+per-1)/per),start=(page%pages)*per,shownRows=std::max(1,(std::min(entries,start+per)-start+across-1)/across);
-  croppedW+=panelW+4;croppedH=std::max(croppedH,top+48+shownRows*rowH);
+ const int viewportW=int(gameWidth/zoom),viewportH=int(gameHeight/zoom);
+ const float top=anchorY/zoom,left=anchorX/zoom;
+ const float maxWidth=std::min(112.f,std::max(76.f,(viewportW-left-6.f-compact*fold::CompactW)/std::max(1,expanded)-4.f));
+ struct Column {int player=0;fold::Mode mode=fold::Mode::Expanded;float left=0,w=0,h=0,iconW=0,iconH=0,rowH=0,tileW=0;int across=1,pages=1,current=0,start=0,finish=0;std::vector<int> entries;};
+ std::vector<Column> columns;float cursorX=6.f,croppedH=top+fold::HeaderH+8;
+ for(int pi=0;pi<snap->playerCount;++pi){const auto&p=snap->players[pi];if(!showOthers&&!p.local)continue;
+  Column c;c.player=pi;c.mode=r.folds.mode(p);c.left=cursorX;
+  if(c.mode==fold::Mode::Compact){c.w=fold::CompactW-4;c.h=fold::ButtonH;cursorX+=fold::CompactW;columns.push_back(std::move(c));continue;}
+  // Keep the player's width/button anchor stable through the first fold. A
+  // rapid second click can therefore collapse the same player to the edge.
+  int all=0;for(int i=0;i<snap->typeCount;++i){all+=um::showCell(snap->types[i].category,p.cells[i],buildings);if(fold::show(c.mode,snap->types[i].category,p.cells[i],buildings))c.entries.push_back(i);}
+  std::stable_sort(c.entries.begin(),c.entries.end(),[&](int a,int b){return um::categoryOrder(snap->types[a].category)<um::categoryOrder(snap->types[b].category);});
+  c.across=all>1&&maxWidth>=112?2:1;c.w=c.across==2?maxWidth:std::min(84.f,maxWidth);c.tileW=(c.w-12)/c.across;
+  c.iconW=std::min(44.f,c.tileW-4);c.iconH=c.iconW*.8f;c.rowH=c.iconH+18;
+  const int rows=std::max(1,int((viewportH-top-fold::HeaderH-17)/c.rowH)),per=rows*c.across;
+  c.pages=std::max(1,(int(c.entries.size())+per-1)/per);c.current=page%c.pages;c.start=c.current*per;c.finish=std::min(int(c.entries.size()),c.start+per);
+  const int shownRows=(c.finish-c.start+c.across-1)/c.across;
+  c.h=fold::HeaderH+shownRows*c.rowH+4;cursorX+=c.w+4;croppedH=std::max(croppedH,top+c.h);
+  columns.push_back(std::move(c));
  }
+ const float croppedW=left+cursorX+4;
  width=std::min(viewportW,std::max(1,int(croppedW+2)));height=std::min(viewportH,std::max(1,int(croppedH+2)));
  if(demo){width=viewportW;height=viewportH;}
  width=view.width(width);height=view.height(height);
@@ -246,37 +268,30 @@ static std::shared_ptr<const RenderFrame> renderPixels(const RenderRequest&r){
  auto result=std::make_shared<RenderFrame>();result->request=r;result->width=width;result->height=height;result->pixels.resize(size_t(width)*height);void*bits=result->pixels.data();
  {Bitmap bm(width,height,width*4,PixelFormat32bppPARGB,(BYTE*)bits);Graphics g(&bm);g.SetSmoothingMode(SmoothingModeAntiAlias);g.SetCompositingMode(CompositingModeSourceOver);
  g.ScaleTransform(view.x,view.y);g.TranslateTransform(left-6,top-6);
- float cursorX=6.f;
- for(int pi=0;pi<snap->playerCount;pi++){
-  const auto& p=snap->players[pi];if(!showOthers&&!p.local)continue;
-  std::vector<int> entries;
-  for(int i=0;i<snap->typeCount;i++)if(um::showCell(snap->types[i].category,p.cells[i],buildings))entries.push_back(i);
-  std::stable_sort(entries.begin(),entries.end(),[&](int a,int b){return um::categoryOrder(snap->types[a].category)<um::categoryOrder(snap->types[b].category);});
-  int across=entries.size()>1&&maxWidth>=112?2:1;
-  float panelW=across==2?maxWidth:std::min(84.f,maxWidth),x=cursorX+6,w=panelW-12;
-  cursorX+=panelW+4;
-  float tileW=w/across,iconW=std::min(44.f,tileW-4),iconH=iconW*.8f,rowH=iconH+18;
-  int rows=std::max(1,int((viewportH-top-61)/rowH)),per=rows*across;
-  int pages=std::max(1,(int(entries.size())+per-1)/per),current=page%pages;
-  int start=current*per,finish=std::min(int(entries.size()),start+per);
-  int shownRows=std::max(1,(finish-start+across-1)/across);
-  float panelH=44+shownRows*rowH+4;
-  SolidBrush panel(Color(228,36,39,35));g.FillRectangle(&panel,cursorX-panelW-4,6.f,panelW,panelH);
-  Pen frameEdge(Color(255,130,137,110),1.f),frameInset(Color(255,14,17,14),1.f);g.DrawRectangle(&frameEdge,cursorX-panelW-4,6.f,panelW-1,panelH-1);g.DrawRectangle(&frameInset,cursorX-panelW-3,7.f,panelW-3,panelH-3);
-  uint32_t pc=p.color;Pen rule(Color(180,(pc>>16)&255,(pc>>8)&255,pc&255),2.f);g.DrawLine(&rule,x,9.f,x+w,9.f);
+ for(const auto&c:columns){
+  const auto&p=snap->players[c.player];const uint32_t pc=p.color;
+  const float bx=c.left+(c.mode==fold::Mode::Compact?0.f:4.f),by=8.f;
+  const int buttonX=view.left(left+bx-6),buttonY=view.top(top+by-6);
+  result->buttons.push_back({fold::key(p),c.mode,pc,buttonX,buttonY,std::max(1,view.width(fold::ButtonW)),std::max(1,view.height(fold::ButtonH))});
+  if(c.mode==fold::Mode::Compact)continue; // no name, money, tiles, or panel background
+  const float x=c.left+6,w=c.w-12;
+  SolidBrush panel(Color(228,36,39,35));g.FillRectangle(&panel,c.left,6.f,c.w,c.h);
+  Pen frameEdge(Color(255,130,137,110),1.f),frameInset(Color(255,14,17,14),1.f);g.DrawRectangle(&frameEdge,c.left,6.f,c.w-1,c.h-1);g.DrawRectangle(&frameInset,c.left+1,7.f,c.w-3,c.h-3);
+  Pen rule(Color(180,(pc>>16)&255,(pc>>8)&255,pc&255),2.f);g.DrawLine(&rule,x,27.f,x+w,27.f);
+  if(c.pages>1)text(g,std::to_wstring(c.current+1)+L"/"+std::to_wstring(c.pages),x+w-26,12,9,Color::White);
   std::wstring name=(const wchar_t*)p.name;if(name.empty())name=L"玩家 "+std::to_wstring(p.houseIndex+1);if(p.local)name=L"我·"+name;
-  int maxChars=std::max(3,int((w-(pages>1?28:0))/11));if(int(name.size())>maxChars)name=name.substr(0,maxChars-1)+L"…";
-  text(g,name,x,12,11,color(pc),true);
+  int maxChars=std::max(3,int(w/11));if(int(name.size())>maxChars)name=name.substr(0,maxChars-1)+L"…";
+  text(g,name,x,29,11,color(pc),true);
   const std::wstring money=p.creditsKnown?L"$ "+std::to_wstring(p.credits):L"$ —";
-  text(g,money,x,27,std::min(10.f,w/(float(money.size())*.65f)),Color(255,241,215,131),true);
-  if(pages>1)text(g,std::to_wstring(current+1)+L"/"+std::to_wstring(pages),x+w-26,13,9,Color::White);
-  for(int j=start;j<finish;j++){
-   int ix=entries[j],slot=j-start;const auto& c=p.cells[ix];int category=snap->types[ix].category;
-   float tx=x+(slot%across)*tileW,ty=44+(slot/across)*rowH;
-   drawIcon(g,snap->types[ix],*snap,tx,ty,iconW,iconH,pc);
-   if(category!=3||buildings)text(g,std::to_wstring(um::shownOwned(category,c,buildings)),tx+1,ty+iconH,12,Color::White,true);
-   if(c.queued){float qx=category==3&&!buildings?tx+1:tx+iconW/2; text(g,L"+"+std::to_wstring(c.queued),qx,ty+iconH+1,10,color(pc),true);}
-   if(c.active){Pen base(Color(255,16,22,30),4),progress(color(pc),3);g.DrawLine(&base,tx,ty+iconH-2,tx+iconW,ty+iconH-2);g.DrawLine(&progress,tx,ty+iconH-2,tx+iconW*c.progress/54.f,ty+iconH-2);if(c.paused)text(g,L"Ⅱ",tx+iconW-17,ty+3,12,Color(255,245,208,106),true);}
+  text(g,money,x,44,std::min(10.f,w/(float(money.size())*.65f)),Color(255,241,215,131),true);
+  for(int j=c.start;j<c.finish;++j){
+   const int ix=c.entries[j],slot=j-c.start;const auto&cell=p.cells[ix];const int category=snap->types[ix].category;
+   const float tx=x+(slot%c.across)*c.tileW,ty=fold::HeaderH+(slot/c.across)*c.rowH;
+   drawIcon(g,snap->types[ix],*snap,tx,ty,c.iconW,c.iconH,pc);
+   const bool owned=fold::showOwned(c.mode,category,buildings);
+   if(owned)text(g,std::to_wstring(um::shownOwned(category,cell,buildings)),tx+1,ty+c.iconH,12,Color::White,true);
+   if(cell.queued){const float qx=owned?tx+c.iconW/2:tx+1;text(g,L"+"+std::to_wstring(cell.queued),qx,ty+c.iconH+1,10,color(pc),true);}
+   if(cell.active){Pen base(Color(255,16,22,30),4),progress(color(pc),3);g.DrawLine(&base,tx,ty+c.iconH-2,tx+c.iconW,ty+c.iconH-2);g.DrawLine(&progress,tx,ty+c.iconH-2,tx+c.iconW*cell.progress/54.f,ty+c.iconH-2);if(cell.paused)text(g,L"Ⅱ",tx+c.iconW-17,ty+3,12,Color(255,245,208,106),true);}
   }
  }
  g.ResetTransform();
@@ -286,7 +301,7 @@ static std::shared_ptr<const RenderFrame> renderPixels(const RenderRequest&r){
 }
 static asyncwork::Latest<RenderRequest,RenderFrame> renderWorker(renderPixels);
 static std::shared_ptr<const RenderFrame> renderedFrame;
-static void resetPrimaryRender(){renderWorker.invalidate();renderedFrame.reset();}
+static void resetPrimaryRender(){renderWorker.invalidate();renderedFrame.reset();primaryFoldButtons.hide();}
 static asyncwork::Latest<RenderRequest,RenderFrame> secondaryRenderWorker(renderPixels);
 static std::shared_ptr<const RenderFrame> secondaryRenderedFrame;
 static POINT secondaryOrigin{LONG_MIN,LONG_MIN};static int secondaryWidth=0,secondaryHeight=0;
@@ -331,7 +346,7 @@ static void paintSecondaryDragGrip(UnitSurface&surface){
 static void resetSecondary(){
  secondaryRecovery.suspend();secondaryRenderWorker.invalidate();secondaryRenderedFrame.reset();secondarySurface.clear();
  secondaryActive=false;secondaryDirty=true;secondaryUploaded=false;secondaryLastSubmit=0;secondarySubmitSerial=0;secondaryWidth=secondaryHeight=0;secondaryOrigin={LONG_MIN,LONG_MIN};
- if(secondaryOverlay)ShowWindow(secondaryOverlay,SW_HIDE);
+ secondaryFoldButtons.hide();if(secondaryOverlay)ShowWindow(secondaryOverlay,SW_HIDE);
 }
 static bool updateSecondary(DWORD now,bool battlefield,bool displayFrame){
  // This display has its own user switch. Foreground, primary overlay pause,
@@ -351,10 +366,10 @@ static bool updateSecondary(DWORD now,bool battlefield,bool displayFrame){
  // unchanged image continues to skip rasterization. Identity is independent
  // of the millisecond clock: two distinct requests can share a tick.
  if(secondaryDirty||((!secondaryRenderedFrame||secondaryRenderedFrame->request.serial!=secondarySubmitSerial)&&DWORD(now-secondaryLastSubmit)>=250)){
-  secondaryRenderWorker.submit({width,height,width,height,leftMargin,topMargin,scalePercent,page,showOthers,buildings,demo,pid,oldMatch,now,snap,++secondarySubmitSerial});secondaryDirty=false;secondaryLastSubmit=now;
+  secondaryRenderWorker.submit({width,height,width,height,leftMargin,topMargin,scalePercent,page,showOthers,buildings,demo,pid,oldMatch,now,snap,++secondarySubmitSerial,playerFolds});secondaryDirty=false;secondaryLastSubmit=now;
  }
  auto completed=secondaryRenderWorker.get();if(completed&&completed!=secondaryRenderedFrame){const auto&r=completed->request;
-  if(r.pid==pid&&r.match==oldMatch&&r.width==width&&r.height==height&&r.page==page&&r.scalePercent==scalePercent&&r.leftMargin==leftMargin&&r.topMargin==topMargin&&r.showOthers==showOthers&&r.buildings==buildings&&r.demo==demo&&DWORD(now-r.tick)<1000&&secondarySurface.ensure(completed->width,completed->height)){
+  if(r.pid==pid&&r.match==oldMatch&&r.width==width&&r.height==height&&r.page==page&&r.scalePercent==scalePercent&&r.leftMargin==leftMargin&&r.topMargin==topMargin&&r.showOthers==showOthers&&r.buildings==buildings&&r.demo==demo&&r.folds.session==playerFolds.session&&r.folds.revision==playerFolds.revision&&DWORD(now-r.tick)<1000&&secondarySurface.ensure(completed->width,completed->height)){
    memcpy(secondarySurface.bits,completed->pixels.data(),completed->pixels.size()*4);
    paintSecondaryDragGrip(secondarySurface);
    secondaryRenderedFrame=std::move(completed);secondaryUploaded=false;
@@ -377,17 +392,20 @@ static bool updateSecondary(DWORD now,bool battlefield,bool displayFrame){
   secondaryRecovery.submitted(secondaryUploaded);
   if(secondaryUploaded)overlaystack::place(secondaryOverlay,overlaystack::Layer::Statistics,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
  }
+ if(secondaryUploaded&&secondaryRenderedFrame)secondaryFoldButtons.update(secondaryRenderedFrame->buttons,secondaryRenderedFrame->request.folds.session,origin,target.monitor,255,true,foldPlayer);
+ else secondaryFoldButtons.hide();
  return true;
 }
 static void render(int width,int height,POINT,int gameWidth,int gameHeight){
- renderWorker.submit({width,height,gameWidth,gameHeight,leftMargin,topMargin,scalePercent,page,showOthers,buildings,demo,pid,oldMatch,GetTickCount(),snap});renderDirty=false;
+ renderWorker.submit({width,height,gameWidth,gameHeight,leftMargin,topMargin,scalePercent,page,showOthers,buildings,demo,pid,oldMatch,GetTickCount(),snap,0,playerFolds});renderDirty=false;
 }
 static void present(POINT origin,int alpha,int width,int height,int gameWidth,int gameHeight,bool repair=false){
  auto completed=renderWorker.get();if(completed&&completed!=renderedFrame){const auto&r=completed->request;
-  if(r.pid==pid&&r.match==oldMatch&&r.width==width&&r.height==height&&r.gameWidth==gameWidth&&r.gameHeight==gameHeight&&r.page==page&&r.scalePercent==scalePercent&&r.leftMargin==leftMargin&&r.topMargin==topMargin&&r.showOthers==showOthers&&r.buildings==buildings&&r.demo==demo&&DWORD(GetTickCount()-r.tick)<1000&&surface.ensure(completed->width,completed->height)){memcpy(surface.bits,completed->pixels.data(),completed->pixels.size()*4);renderedFrame=std::move(completed);paintedAlpha=-1;}}
+  if(r.pid==pid&&r.match==oldMatch&&r.width==width&&r.height==height&&r.gameWidth==gameWidth&&r.gameHeight==gameHeight&&r.page==page&&r.scalePercent==scalePercent&&r.leftMargin==leftMargin&&r.topMargin==topMargin&&r.showOthers==showOthers&&r.buildings==buildings&&r.demo==demo&&r.folds.session==playerFolds.session&&r.folds.revision==playerFolds.revision&&DWORD(GetTickCount()-r.tick)<1000&&surface.ensure(completed->width,completed->height)){memcpy(surface.bits,completed->pixels.data(),completed->pixels.size()*4);renderedFrame=std::move(completed);paintedAlpha=-1;}}
 
  if(!surface.dc||alpha<=0){statsVisible(false);hidePrimaryStats();paintedAlpha=0;return;}
  statsVisible(true);
+ const auto showButtons=[&]{if(renderedFrame)primaryFoldButtons.update(renderedFrame->buttons,renderedFrame->request.folds.session,origin,MonitorFromWindow(demo?ui:game,MONITOR_DEFAULTTONEAREST),BYTE(alpha),false,foldPlayer);else primaryFoldButtons.hide();};
  const auto context=!demo?overlaycompositor::host().capture(uintptr_t(game),pid):overlaycompositor::Context{};
  if(context.token){
   static uint64_t priorToken=0;static DWORD changedAt=0;
@@ -396,8 +414,8 @@ static void present(POINT origin,int alpha,int width,int height,int gameWidth,in
   if(renderedFrame&&renderedFrame->request.snap&&int32_t(renderedFrame->request.snap->tick-changedAt)>=0){
    POINT base{};ClientToScreen(game,&base);
    auto pixels=std::shared_ptr<const std::vector<uint32_t>>(renderedFrame,&renderedFrame->pixels);
-   overlaycompositor::host().publish({overlaycompositor::Statistics,20,context,{origin.x-base.x,origin.y-base.y,surface.w,surface.h},false,BYTE(alpha),std::move(pixels)});
-  }else overlaycompositor::host().hide(overlaycompositor::Statistics);
+   overlaycompositor::host().publish({overlaycompositor::Statistics,20,context,{origin.x-base.x,origin.y-base.y,surface.w,surface.h},false,BYTE(alpha),std::move(pixels)});showButtons();
+  }else{primaryFoldButtons.hide();overlaycompositor::host().hide(overlaycompositor::Statistics);}
   if(IsWindowVisible(overlay))ShowWindow(overlay,SW_HIDE);paintedAlpha=-1;return;
  }
  overlaycompositor::host().hide(overlaycompositor::Statistics);
@@ -407,6 +425,7 @@ static void present(POINT origin,int alpha,int width,int height,int gameWidth,in
   overlayRecovery.submitted(uploaded);if(uploaded){paintedAlpha=alpha;paintedOrigin=origin;}
  }
  if(repair||!IsWindowVisible(overlay))overlaystack::place(overlay,overlaystack::Layer::Statistics,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+ if(paintedAlpha>0)showButtons();else primaryFoldButtons.hide();
 }
 
 static void demoData(){
@@ -450,7 +469,7 @@ static void consumeSample(DWORD now){
         // loseFocus below releases a held Tab without changing that choice.
         log((L"单位统计采样代次 "+std::to_wstring(oldMatch)+L"，重建玩家列表与画面").c_str());}
        else lastGood=0;
-       page=0;tabs.loseFocus();fade.hide();paintedAlpha=-1;renderDirty=secondaryDirty=true;surface.clear();resetPrimaryRender();
+       page=0;playerFolds.reset();tabs.loseFocus();fade.hide();paintedAlpha=-1;renderDirty=secondaryDirty=true;surface.clear();resetPrimaryRender();
        statsVisible(false);hidePrimaryStats();resetSecondary();
       }
      }
@@ -715,7 +734,7 @@ static LRESULT CALLBACK proc(HWND w,UINT m,WPARAM a,LPARAM b){
   int id=LOWORD(a);UINT value=id==121?secondaryX:secondaryY;
   syncingSecondaryDragControls=true;SetDlgItemInt(w,id,value,FALSE);syncingSecondaryDragControls=false;
   return 0;
- }if(HIWORD(a)==BN_CLICKED){switch(LOWORD(a)){case 100:enabled=!enabled;if(!enabled&&!secondaryEnabled)detach();else if(enabled)lastSearch=0;break;case 101:demo=!demo;demoStart=GetTickCount();enabled=true;hidden=false;manualVisible=false;++samplingGeneration;samplingWorker.invalidate();appliedSample.reset();resetPrimaryRender();resetSecondary();snap=std::make_shared<const um::Snapshot>();break;case 102:detach();status.clear();lastSearch=0;break;case 103:buildings=SendMessageW(cBuildings,BM_GETCHECK,0,0)==BST_CHECKED;save();break;case 104:showOthers=SendMessageW(cOthers,BM_GETCHECK,0,0)==BST_CHECKED;save();break;case 113:tabEnabled=SendMessageW(cTab,BM_GETCHECK,0,0)!=BST_CHECKED;tabs.reset();hidden=false;manualVisible=false;EnableWindow(tabModeBox,tabEnabled);save();break;case 116:toggleOverlay();break;case 120:secondaryEnabled=SendMessageW(cSecondary,BM_GETCHECK,0,0)==BST_CHECKED;secondaryMonitor.invalidate();resetSecondary();if(!enabled&&!secondaryEnabled)detach();else lastSearch=0;save();break;}renderDirty=secondaryDirty=true;buttonLabel();tick();}return 0;
+ }if(HIWORD(a)==BN_CLICKED){switch(LOWORD(a)){case 100:enabled=!enabled;if(!enabled&&!secondaryEnabled)detach();else if(enabled)lastSearch=0;break;case 101:demo=!demo;playerFolds.reset();demoStart=GetTickCount();enabled=true;hidden=false;manualVisible=false;++samplingGeneration;samplingWorker.invalidate();appliedSample.reset();resetPrimaryRender();resetSecondary();snap=std::make_shared<const um::Snapshot>();break;case 102:detach();status.clear();lastSearch=0;break;case 103:buildings=SendMessageW(cBuildings,BM_GETCHECK,0,0)==BST_CHECKED;save();break;case 104:showOthers=SendMessageW(cOthers,BM_GETCHECK,0,0)==BST_CHECKED;save();break;case 113:tabEnabled=SendMessageW(cTab,BM_GETCHECK,0,0)!=BST_CHECKED;tabs.reset();hidden=false;manualVisible=false;EnableWindow(tabModeBox,tabEnabled);save();break;case 116:toggleOverlay();break;case 120:secondaryEnabled=SendMessageW(cSecondary,BM_GETCHECK,0,0)==BST_CHECKED;secondaryMonitor.invalidate();resetSecondary();if(!enabled&&!secondaryEnabled)detach();else lastSearch=0;save();break;}renderDirty=secondaryDirty=true;buttonLabel();tick();}return 0;
  case WM_HOTKEY:if(a==1){
 #ifdef RA2_UNIFIED
   uint8_t chat=1;if(foregroundGame()&&reader.readFresh(0xA8BC60+25,&chat,1)&&!chat)toggleOverlay();
@@ -761,6 +780,6 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR,int){
 #endif
  buttonLabel();
 
- uimessages::Queue messages;MSG msg;while(messages.get(msg)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}DestroyWindow(overlay);DestroyWindow(secondaryOverlay);iconImages.clear();GdiplusShutdown(token);if(logfile)fclose(logfile);CloseHandle(mutex);return 0;
+ uimessages::Queue messages;MSG msg;while(messages.get(msg)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}primaryFoldButtons.destroy();secondaryFoldButtons.destroy();DestroyWindow(overlay);DestroyWindow(secondaryOverlay);iconImages.clear();GdiplusShutdown(token);if(logfile)fclose(logfile);CloseHandle(mutex);return 0;
 }
 

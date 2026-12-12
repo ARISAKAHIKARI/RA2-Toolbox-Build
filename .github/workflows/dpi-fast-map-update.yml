@@ -1,0 +1,28 @@
+name: DPI, fast map overlay and player folding Update
+on:
+  push:
+    branches: [work/eacead6-dpi-drag-overlay]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  display-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check independent camera cache, DPI and stable player folds
+        shell: bash
+        run: |
+          set -euo pipefail
+          for fixture in fast_world_geometry overlay_dpi world_presentation overlay_incremental unit_info_panel_layout; do
+            g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
+            "/tmp/$fixture"
+          done
+          g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/unit_monitor/tests/player_fold.cpp -o /tmp/player_fold
+          /tmp/player_fold
+          python source/assist/tests/fast_world_wiring.py
+          python source/assist/tests/unit_info_panel_host_contract.py
+          python source/unit_monitor/tests/player_fold_contract.py
+  matched-update:
+    needs: display-regression
+    uses: ./.github/workflows/p0-closeout-update.yml

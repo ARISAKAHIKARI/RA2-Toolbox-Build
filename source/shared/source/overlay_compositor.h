@@ -25,7 +25,11 @@
 namespace overlaycompositor {
 using overlaycomposition::Context;
 using overlaycomposition::Surface;
-constexpr uint64_t World=1,Statistics=2,RenderUpgrade=3;
+constexpr uint64_t World=1,Statistics=2,RenderUpgrade=3,WorldMap=4;
+inline bool snapshotLayer(uint64_t id){return id==World||id==WorldMap||id==RenderUpgrade;}
+inline void appendLayer(std::vector<Surface>&layers,const Surface&source,const Context&context,const overlaycomposition::Rect&exclusion){
+ Surface placed;if(overlaycomposition::placeSource(source,context,placed)){overlaycomposition::excludeMapRect(placed,exclusion);if(overlaycomposition::bounds(placed,context).w>0)layers.push_back(std::move(placed));}
+}
 struct DIB {
  HDC dc=nullptr;HBITMAP bitmap=nullptr;HGDIOBJ old=nullptr;void*bits=nullptr;int w=0,h=0;
  void clear(){if(dc){if(old)SelectObject(dc,old);DeleteDC(dc);}if(bitmap)DeleteObject(bitmap);dc=nullptr;bitmap=nullptr;old=nullptr;bits=nullptr;w=h=0;}
@@ -124,7 +128,7 @@ class Host {
     retire=retirePending;retirePending=false;
     const auto now=GetTickCount64();
     for(auto i=nodes.begin();i!=nodes.end();){
-     const bool snapshot=i->first==World||i->first==RenderUpgrade;
+     const bool snapshot=snapshotLayer(i->first);
      if(!snapshot&&now-i->second.lastSeen>750){i=nodes.erase(i);++revision;}else ++i;
     }
     current=context;version=revision;submission.observe(version);active=enabled;highest=top;hz=rate;
@@ -134,8 +138,7 @@ class Host {
     stage=L"layers";const bool fresh=now-heartbeat<500;
     if(!enabled||retire||!layersValid||layerRevision!=version||layerHeartbeatFresh!=fresh){
      layers.clear();layersValid=enabled;layerRevision=version;layerHeartbeatFresh=fresh;layerExclusion=mapExclusion;
-     if(enabled)for(const auto&n:nodes)if((n.first==World||n.first==RenderUpgrade||fresh)&&
-        overlaycomposition::valid(n.second.surface,current)){layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);}
+     if(enabled)for(const auto&n:nodes)if(snapshotLayer(n.first)||fresh)appendLayer(layers,n.second.surface,current,mapExclusion);
     }
    }
    // Explicit session retirement is distinct from brief focus loss. Process
@@ -180,7 +183,7 @@ class Host {
      // A worker may finish while the output cadence is waiting. Present the
      // newest complete layer set, without holding an older frame one interval.
      if(version!=revision){layers.clear();const bool fresh=GetTickCount64()-heartbeat<500;
-      for(const auto&n:nodes)if((n.first==World||n.first==RenderUpgrade||fresh)&&overlaycomposition::valid(n.second.surface,current)){layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);}
+      for(const auto&n:nodes)if(snapshotLayer(n.first)||fresh)appendLayer(layers,n.second.surface,current,mapExclusion);
       version=revision;submission.observe(version);layerRevision=version;layerHeartbeatFresh=fresh;layerExclusion=mapExclusion;layersValid=true;
       if(std::none_of(layers.begin(),layers.end(),[](const Surface&s){return bool(s.gpu);}))continue;
      }
@@ -199,9 +202,7 @@ class Host {
     if(stop||!enabled||context.token!=current.token||context.cameraX!=current.cameraX||context.cameraY!=current.cameraY||rate!=requestedHz)continue;
     if(version!=revision){
      layers.clear();const bool fresh=GetTickCount64()-heartbeat<500;
-     for(const auto&n:nodes)if((n.first==World||n.first==RenderUpgrade||fresh)&&overlaycomposition::valid(n.second.surface,current)){
-      layers.push_back(n.second.surface);overlaycomposition::excludeMapRect(layers.back(),mapExclusion);
-     }
+     for(const auto&n:nodes)if(snapshotLayer(n.first)||fresh)appendLayer(layers,n.second.surface,current,mapExclusion);
      version=revision;submission.observe(version);layerRevision=version;layerHeartbeatFresh=fresh;layerExclusion=mapExclusion;layersValid=true;
      if(layers.empty()||std::any_of(layers.begin(),layers.end(),[](const Surface&s){return bool(s.gpu);}))continue;
     }
@@ -251,8 +252,8 @@ class Host {
        for(const auto&layer:layers){
         if(!compatible)break;
         const auto n=nodes.find(layer.id);
-        if(n==nodes.end()||(layer.id!=World&&layer.id!=RenderUpgrade&&!fresh)){compatible=false;break;}
-        Surface latest=n->second.surface;overlaycomposition::excludeMapRect(latest,mapExclusion);
+        if(n==nodes.end()||(!snapshotLayer(layer.id)&&!fresh)){compatible=false;break;}
+        Surface latest;if(!overlaycomposition::placeSource(n->second.surface,current,latest)){compatible=false;break;}overlaycomposition::excludeMapRect(latest,mapExclusion);
         compatible=overlaycomposition::retainedLayerCompatible(layer,latest,current);
        }
        if(!compatible){++uploadStatistics_.contextDiscards;continue;}
@@ -321,7 +322,7 @@ private:
    auto next=std::find_if(layers.begin(),layers.end(),[&](const Surface&s){return s.id==id;});
    if(next==layers.end()){changed|=nodes.erase(id)!=0;continue;}
    auto&node=nodes[id];const auto&old=node.surface;
-   changed|=old.pixels!=next->pixels||old.gpu!=next->gpu||old.rect!=next->rect||old.clip!=next->clip||!overlaycomposition::sameCutouts(old.cutouts,next->cutouts)||old.order!=next->order||old.opacity!=next->opacity||old.cameraBound!=next->cameraBound||
+   changed|=old.pixels!=next->pixels||old.gpu!=next->gpu||old.rect!=next->rect||old.clip!=next->clip||!overlaycomposition::sameCutouts(old.cutouts,next->cutouts)||old.order!=next->order||old.opacity!=next->opacity||old.cameraBound!=next->cameraBound||old.cameraOffset!=next->cameraOffset||
     old.context.token!=next->context.token||old.context.cameraX!=next->context.cameraX||old.context.cameraY!=next->context.cameraY;
    node={std::move(*next),now};
   }
@@ -352,12 +353,12 @@ public:
   // Keep accepting current immutable frames while this same HWND retries;
   // otherwise one failed upload makes every producer flash to its old HWND.
   std::lock_guard<std::mutex>lock(mutex);if(!enabled||startupFailed)return false;
-  if(!overlaycomposition::valid(surface,context))return true;
+  if(!overlaycomposition::sourceValid(surface,context))return true;
   auto&i=nodes[surface.id];auto&old=i.surface;
-  bool changed=old.pixels!=surface.pixels||old.gpu!=surface.gpu||old.rect!=surface.rect||old.clip!=surface.clip||!overlaycomposition::sameCutouts(old.cutouts,surface.cutouts)||old.order!=surface.order||old.opacity!=surface.opacity||old.context.token!=surface.context.token||old.context.cameraX!=surface.context.cameraX||old.context.cameraY!=surface.context.cameraY;
+  bool changed=old.pixels!=surface.pixels||old.gpu!=surface.gpu||old.rect!=surface.rect||old.clip!=surface.clip||!overlaycomposition::sameCutouts(old.cutouts,surface.cutouts)||old.order!=surface.order||old.opacity!=surface.opacity||old.cameraBound!=surface.cameraBound||old.cameraOffset!=surface.cameraOffset||old.context.token!=surface.context.token||old.context.cameraX!=surface.context.cameraX||old.context.cameraY!=surface.context.cameraY;
   i={std::move(surface),GetTickCount64()};if(changed){++revision;cv.notify_one();}return true;
  }
- bool touch(uint64_t id,uintptr_t window,uint32_t pid){std::lock_guard<std::mutex>lock(mutex);if(!enabled||startupFailed||context.window!=window||context.pid!=pid)return false;auto i=nodes.find(id);if(i!=nodes.end()&&overlaycomposition::valid(i->second.surface,context)){i->second.lastSeen=GetTickCount64();return true;}return false;}
+ bool touch(uint64_t id,uintptr_t window,uint32_t pid){std::lock_guard<std::mutex>lock(mutex);if(!enabled||startupFailed||context.window!=window||context.pid!=pid)return false;auto i=nodes.find(id);if(i!=nodes.end()&&overlaycomposition::sourceValid(i->second.surface,context)){i->second.lastSeen=GetTickCount64();return true;}return false;}
  void hide(uint64_t id){std::lock_guard<std::mutex>lock(mutex);if(nodes.erase(id)){++revision;cv.notify_one();}}
  void suspend(){std::lock_guard<std::mutex>lock(mutex);if(enabled){enabled=false;nodes.clear();++generation;++revision;cv.notify_one();}}
  // Nonblocking notification; the owning thread releases its surfaces.
