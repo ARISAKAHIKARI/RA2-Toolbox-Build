@@ -13,6 +13,7 @@ static void (*movingProbeTrace)(uint32_t,uint8_t,unsigned,uint32_t)=nullptr;
 struct CombatProbeTargetSample {
  uint32_t pointer,type,epoch;int kind,armor,x,y,z;uint32_t flags,target;
  planner::Weapon weapons[2]{};
+ uint32_t controlEpoch=0,controlPointer=0,controlType=0,controllerHouse=0;
 };
 struct CombatProbeBatch {
  CombatProbeTargetSample*targets;uint32_t epoch=1,sourceEpoch=0,sourcePointer=0,sourceType=0;int sourceKind=-1;
@@ -189,6 +190,25 @@ static targetselection::retail::Gate retailScanRangeGate(uint32_t p,uint32_t q,
  if(int32_t(distance)>range.hardLeptons)return Gate::Fail;
  if(source==RetailProbeGuard&&!(probe.flags&planner::InWeaponRange))return Gate::Fail;
  return Gate::Pass;
+}
+// Cache only target-side control evidence, not attacker-relative hostility or score.
+static bool sampledControllerHouse(uint32_t q,uint32_t type,CombatProbeBatch*batch,int targetIndex,uint32_t&house){
+ house=0;
+ auto*sample=batch&&targetIndex>=0&&targetIndex<planner::MaxActors?&batch->targets[targetIndex]:nullptr;
+ if(sample&&sample->controlEpoch==batch->epoch&&sample->controlPointer==q&&sample->controlType==type){
+  house=sample->controllerHouse;return true;
+ }
+ uint8_t byUnit=0;
+ if(!read(q+0x2C4,&byUnit,1)||byUnit>1)return false;
+ if(byUnit){
+  uint32_t controller=0;
+  if(!read(q+0x2C0,&controller,4))return false;
+  if(controller&&(controller<0x10000||!read(controller+0x21C,&house,4)||house<0x10000))return false;
+ }
+ if(sample){
+  sample->controlPointer=q;sample->controlType=type;sample->controllerHouse=house;sample->controlEpoch=batch->epoch;
+ }
+ return true;
 }
 static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& actor,
  const planner::Actor& victim,const planner::Actor& source,const planner::CombatProbe& probe,
@@ -390,22 +410,17 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  // MindControlledBy (+2C0), MindControlledByAUnit (+2C4): permanent
  // house-only control has no live unit controller. Preserve eligibility.
  if(evaluation.threat==::assist::targetselection::retail::Threat::Accepted&&targetselection::deprioritizeMindControlledEnabled(options)){
-  uint8_t byUnit=0;
-  if(!read(q+0x2C4,&byUnit,1)||byUnit>1)return false;
-  if(byUnit){
-   uint32_t controller=0;
-   if(!read(q+0x2C0,&controller,4))return false;
-   if(controller){
-    uint32_t controllerHouse=0;
-    if(controller<0x10000||sourceHouse<0x10000||targetHouse<0x10000||!read(controller+0x21C,&controllerHouse,4)||controllerHouse<0x10000)return false;
-    bool hostile=controllerHouse==targetHouse&&controllerHouse!=sourceHouse;
-    if(controllerHouse!=sourceHouse&&controllerHouse!=targetHouse){
-     int index=-1;uint32_t allies=0;
-     if(!read(controllerHouse+0x30,&index,4)||index<0||index>=32||!read(sourceHouse+0x5788,&allies,4))return false;
-     hostile=(allies&(uint32_t(1)<<index))==0;
-    }
-    evaluation=mindControlPriority(evaluation,true,hostile);
+  uint32_t controllerHouse=0;
+  if(!sampledControllerHouse(q,targetType,batch,targetIndex,controllerHouse))return false;
+  if(controllerHouse){
+   if(sourceHouse<0x10000||targetHouse<0x10000)return false;
+   bool hostile=controllerHouse==targetHouse&&controllerHouse!=sourceHouse;
+   if(controllerHouse!=sourceHouse&&controllerHouse!=targetHouse){
+    int index=-1;uint32_t allies=0;
+    if(!read(controllerHouse+0x30,&index,4)||index<0||index>=32||!read(sourceHouse+0x5788,&allies,4))return false;
+    hostile=(allies&(uint32_t(1)<<index))==0;
    }
+   evaluation=mindControlPriority(evaluation,true,hostile);
   }
  }
  return evaluation.threat!=::assist::targetselection::retail::Threat::Unknown;
@@ -657,7 +672,7 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
  int airCount=0;
  buildCombatActorMap(w);
  for(int n=0;n<w.count;++n){
-  targetSamples[n].epoch=0;
+  targetSamples[n].epoch=0;targetSamples[n].controlEpoch=0;
   const auto&t=w.actors[n];
   if(!(t.flags&planner::Airborne))continue;
   if(combatCandidate(t)){airIndices[airCount++]=n;continue;}

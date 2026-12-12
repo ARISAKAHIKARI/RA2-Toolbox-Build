@@ -207,9 +207,9 @@ static void threatAdmissionReadTests(){
  proof.flags=planner::InWeaponRange|planner::InAcquisitionRange;
  const RetailScanRange range{0,16,false,true};
  const RetailPoint point{actor.x,actor.y,actor.z,true};
- auto evalFull=[&](){
+ auto evalFull=[&](CombatProbeBatch*batch=nullptr,int index=-1){
   Evaluation e{};
-  if(!retailThreatEvaluation(p,q,actor,victim,selected,proof,false,e,RetailProbeGuard,range,point,-1,-1))return Evaluation{};
+  if(!retailThreatEvaluation(p,q,actor,victim,selected,proof,false,e,RetailProbeGuard,range,point,-1,-1,batch,index))return Evaluation{};
   return e;
  };
  auto eval=[&](){return evalFull().threat;};
@@ -252,7 +252,19 @@ static void threatAdmissionReadTests(){
  blocked(q+0x2C4);check(evalFull().score==original.score&&blockedReads==0,"disabled mind control option adds no checked reads");unblocked();
  sh->advancedPriority=targetselection::DeprioritizeMindControlledFlag;
  auto low=evalFull();check(low.threat==Threat::Accepted&&low.score==1&&low.deprioritized,"hostile unit control ranks at minimum");
- put<uint32_t>(q+0x2C0,p);check(!evalFull().deprioritized,"friendly controller does not demote");
+ CombatProbeTargetSample controlSamples[2]{};
+  CombatProbeBatch controlBatch{controlSamples};
+  check(evalFull(&controlBatch,0).deprioritized,"first batched accepted target samples controller");
+  blocked(q+0x2C4);
+  check(evalFull(&controlBatch,0).deprioritized&&blockedReads==0,"same target reuses checked control evidence");
+  controlBatch.invalidate();
+  check(evalFull(&controlBatch,0).threat==Threat::Unknown&&blockedReads>0,"native callback invalidation cannot reuse old control evidence");
+  unblocked();
+  check(evalFull(&controlBatch,0).deprioritized,"failed observation does not poison cache");
+  put<uint32_t>(q+0x2C0,p);
+  controlBatch.invalidate();
+  check(!evalFull(&controlBatch,0).deprioritized,"new epoch observes friendly controller");
+  check(!evalFull().deprioritized,"friendly controller does not demote");
  put<uint32_t>(q+0x2C0,0);put<uint8_t>(q+0x2C4,0);put<uint32_t>(q+0x2CC,enemyHouse);
  check(evalFull().score==original.score&&!evalFull().deprioritized,"house-only permanent control retains original score");
  blocked(q+0x2C4);check(eval()==Threat::Unknown,"missing enabled control evidence is unknown");unblocked();
