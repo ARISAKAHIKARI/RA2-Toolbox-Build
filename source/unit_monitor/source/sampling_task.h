@@ -91,7 +91,14 @@ class SamplingTask {
   const uint64_t generation=c.files_.revision()^(c.sharedWorld_?
    uint64_t(c.reader_->publishedResourceInventory())*0xD6E8FEB86659FD93ull:now/5000);
   auto file=c.cameos_.resolvePublished(generation,t.id,image,t.cameo);
-  if(file.empty()){auto names=c.diskCameos_.presentationCandidates(t.id,image,"",true);if(!names.empty())file=names.front();}
+  // Ares retains a native SHP name even when the installed Art selects PCX.
+  // Use the independently observed PCX mapping before the ordinary SHP.
+  if(!pcx::filename(file)){
+   auto names=c.diskCameos_.presentationCandidates(t.id,image,"",true);
+   auto direct=std::find_if(names.begin(),names.end(),[](const auto&n){return pcx::filename(n);});
+   if(direct!=names.end())file=*direct;
+   else if(file.empty()&&!names.empty())file=names.front();
+  }
   memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
  }
  void reset(){diskLibrary_.reset();sampler_.reset();files_.clear();cameos_.clear();diskCameos_.clear();reader_.reset();lastWorld_={};sharedWorld_=false;match_=0;filesChecked_=false;}
