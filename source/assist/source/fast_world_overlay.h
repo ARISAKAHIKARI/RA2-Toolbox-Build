@@ -127,7 +127,10 @@ class Host {
      {std::lock_guard<std::mutex> lock(mutex_);if(stop_||epoch_!=e)continue;}
      if(!compositionActive){
       const auto style=GetWindowLongPtrW(window,GWL_EXSTYLE);
-      SetWindowLongPtrW(window,GWL_EXSTYLE,(style&~WS_EX_LAYERED)|WS_EX_NOREDIRECTIONBITMAP);
+      // Keep layered + transparent for cross-process mouse passthrough;
+      // NOREDIRECTIONBITMAP avoids the redundant GDI redirection surface.
+      SetLastError(0);
+      if(!SetWindowLongPtrW(window,GWL_EXSTYLE,style|WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOREDIRECTIONBITMAP)&&GetLastError()){fallback();continue;}
       compositionActive=true;
      }
      if(!visual.initialize(window)){fallback();continue;}
