@@ -59,7 +59,7 @@ static int selectedTypeIndex(){return 0;}
 static WORD typeBinding(const char*){return 0;}
 static struct{void clear(){}}typeTap;
 static AdditionalSettings extra;
-static int advancedScanHz=10,advancedTargetPriority=0,shiftClickMode=0,shiftClickGap=0;static bool shiftClickEnabled=false,removeUnattackedTargetBPenalty=true,disableTargetEarlyStop=true,movingAcquisition=false,expandMovingAcquisitionUnits=false,targetDisguisedUnits=false;
+static int advancedScanHz=10,advancedTargetPriority=0,shiftClickMode=0,shiftClickGap=0;static bool shiftClickEnabled=false,removeUnattackedTargetBPenalty=true,disableTargetEarlyStop=true,movingAcquisition=false,expandMovingAcquisitionUnits=false,targetDisguisedUnits=false,deprioritizeMindControlled=false;
 namespace airway{static unsigned resets=0;static void reset(){++resets;}}
 static struct{unsigned clears=0;void clear(){++clears;}}pointerMatches;
 static struct{void clear(){}}infantryEntryResult;
@@ -139,10 +139,15 @@ main=(root/'assist/source/main.cpp').read_text()
 disguise_load='targetDisguisedUnits=value('+main.split('targetDisguisedUnits=value(',1)[1].split(';',1)[0]+';'
 disguise_save='write(L"NativeOrders",L"LocalScenarioDisguise",'+main.split('write(L"NativeOrders",L"LocalScenarioDisguise",',1)[1].split(';',1)[0]+';'
 prefix+="\nstatic void loadDisguise(){"+disguise_load+"}\nstatic void saveDisguise(){"+disguise_save+"}\n"
+mind_load='deprioritizeMindControlled=value('+main.split('deprioritizeMindControlled=value(',1)[1].split(';',1)[0]+';'
+mind_save='write(L"NativeOrders",L"DeprioritizeMindControlled",'+main.split('write(L"NativeOrders",L"DeprioritizeMindControlled",',1)[1].split(';',1)[0]+';'
+prefix+="\nstatic void loadMindControl(){"+mind_load+"}\nstatic void saveMindControl(){"+mind_save+"}\n"
 controls=(root/'assist/source/tactical_controls.h').read_text()
 assert 'toggle(823,L"自动索敌包含伪装单位",targetDisguisedUnits)' in controls
+assert 'toggle(824,L"敌方临时心控单位威胁值最低",deprioritizeMindControlled)' in controls
 for profile_path in (root/'defaults/Assist.ini',root/'shared/source/initial_profiles.h'):
     assert 'LocalScenarioDisguise=0' in profile_path.read_text()
+    assert 'DeprioritizeMindControlled=0' in profile_path.read_text()
 suffix=r''' 
 int main(){
  assert(minimapScale==10);
@@ -440,6 +445,13 @@ int main(){
   assert(autoSettingChanged(823,BN_CLICKED)&&targetDisguisedUnits==bool(option)&&autoSavePending);
   saveDisguise();targetDisguisedUnits=!option;loadDisguise();
   assert(targetDisguisedUnits==bool(option)&&profile[L"LocalScenarioDisguise"]==option);
+ }
+ profile.erase(L"DeprioritizeMindControlled");loadMindControl();assert(!deprioritizeMindControlled);
+ for(int option:{1,0}){
+  fields[824]=option;autoSavePending=false;
+  assert(autoSettingChanged(824,BN_CLICKED)&&deprioritizeMindControlled==bool(option)&&autoSavePending);
+  saveMindControl();deprioritizeMindControlled=!option;loadMindControl();
+  assert(deprioritizeMindControlled==bool(option)&&profile[L"DeprioritizeMindControlled"]==option);
  }
  fields[822]=1;assert(autoSettingChanged(822,BN_CLICKED)&&!expandMovingAcquisitionUnits);
  fields[821]=1;assert(autoSettingChanged(821,BN_CLICKED)&&movingAcquisition);

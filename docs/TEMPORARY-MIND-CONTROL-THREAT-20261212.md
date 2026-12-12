@@ -1,0 +1,7 @@
+# Temporary hostile mind-control threat preference (2026-12-12)
+
+Base: 6e1c6420988160e29363a9f6a1c6d52f7e91e6cc (documentation-only successor of CI-verified 3deac6f). Default off. Public automatic acquisition settings, NativeOrders.DeprioritizeMindControlled. Uses existing packed priority bit 26 and a spare CombatProbe flag without changing wire sizes.
+
+After normal retail threat admission and score evaluation, the optional checked observation of MindControlledByAUnit and MindControlledBy (existing retail offsets in raw_combat.h) and the controller owner relation demotes an accepted hostile temporary-control target to score 1. A house-only control, including Psychic Dominator permanent control, is not a unit-controlled target. Missing enabled evidence leaves the scan unknown rather than inventing a score. Manual object/ground orders, eligibility, range, scan boundaries, native ring order and early-stop preference remain independent. Both advanced priority modes compare demoted targets below ordinary eligible targets; equal demoted priorities retain first scan order. Magnetic mechanical retries retain their existing separate safety class.
+
+The UI option is saved independently and is disabled in default profiles. Tests cover option packing, minimum accepted score and preservation of rejected/unknown states, custom comparator, UI persistence and checked capture facts. No new native selector, game hook, or write to the game's threat state. Actual retail/Mod and multiplayer behavior requires in-game validation; CI fixtures are not that validation.

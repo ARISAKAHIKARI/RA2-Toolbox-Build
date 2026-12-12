@@ -207,11 +207,12 @@ static void threatAdmissionReadTests(){
  proof.flags=planner::InWeaponRange|planner::InAcquisitionRange;
  const RetailScanRange range{0,16,false,true};
  const RetailPoint point{actor.x,actor.y,actor.z,true};
- auto eval=[&](){
+ auto evalFull=[&](){
   Evaluation e{};
-  if(!retailThreatEvaluation(p,q,actor,victim,selected,proof,false,e,RetailProbeGuard,range,point,-1,-1))return Threat::Unknown;
-  return e.threat;
+  if(!retailThreatEvaluation(p,q,actor,victim,selected,proof,false,e,RetailProbeGuard,range,point,-1,-1))return Evaluation{};
+  return e;
  };
+ auto eval=[&](){return evalFull().threat;};
  auto blocked=[&](uint32_t at){blockedAt=at;blockedReads=0;};
  auto unblocked=[&](){blockedAt=0;};
  sh->advancedPriority=0;put<int>(0xA8B238,3);put<int>(q+0xAC,5);
@@ -243,7 +244,21 @@ static void threatAdmissionReadTests(){
  unblocked();
  put<bool>(tt+0x231,false);
  check(eval()==Threat::Rejected,"explicit option cannot bypass LegalTarget");
- put<bool>(tt+0x231,true);sh->advancedPriority=0;
+ put<bool>(tt+0x231,true);put<bool>(q+0x513,false);sh->advancedPriority=0;
+ const uint32_t controller=targets[0],enemyHouse=alloc();
+ put<int>(enemyHouse+0x30,2);put<uint32_t>(q+0x21C,enemyHouse);put<uint32_t>(controller+0x21C,enemyHouse);
+ const auto original=evalFull();check(original.threat==Threat::Accepted,"baseline score before mind control");
+ put<uint32_t>(q+0x2C0,controller);put<uint8_t>(q+0x2C4,1);
+ blocked(q+0x2C4);check(evalFull().score==original.score&&blockedReads==0,"disabled mind control option adds no checked reads");unblocked();
+ sh->advancedPriority=targetselection::DeprioritizeMindControlledFlag;
+ auto low=evalFull();check(low.threat==Threat::Accepted&&low.score==1&&low.deprioritized,"hostile unit control ranks at minimum");
+ put<uint32_t>(q+0x2C0,p);check(!evalFull().deprioritized,"friendly controller does not demote");
+ put<uint32_t>(q+0x2C0,0);put<uint8_t>(q+0x2C4,0);put<uint32_t>(q+0x2CC,enemyHouse);
+ check(evalFull().score==original.score&&!evalFull().deprioritized,"house-only permanent control retains original score");
+ blocked(q+0x2C4);check(eval()==Threat::Unknown,"missing enabled control evidence is unknown");unblocked();
+ put<uint32_t>(q+0x2C0,controller);put<uint8_t>(q+0x2C4,1);put<bool>(tt+0x231,false);
+ check(eval()==Threat::Rejected,"temporary control cannot bypass admission");
+ put<bool>(tt+0x231,true);put<uint32_t>(q+0x2C0,0);put<uint8_t>(q+0x2C4,0);put<uint32_t>(q+0x2CC,0);sh->advancedPriority=0;
  std::puts("PASS actual retail gate: known rejection before scoring, checked missing facts, independent disguise policy");
 }
 int main(){

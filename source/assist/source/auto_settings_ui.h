@@ -203,6 +203,7 @@ static bool autoSettingChanged(int id,int notification){
   return true;
  }
  if(id==823&&notification==BN_CLICKED){targetDisguisedUnits=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
+ if(id==824&&notification==BN_CLICKED){deprioritizeMindControlled=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==820&&notification==BN_CLICKED){disableTargetEarlyStop=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==819&&notification==BN_CLICKED){removeUnattackedTargetBPenalty=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}
  if(id==799&&notification==BN_CLICKED){extra.constructionQueue=SendMessageW(GetDlgItem(ui,id),BM_GETCHECK,0,0)==BST_CHECKED;changedSetting();return true;}

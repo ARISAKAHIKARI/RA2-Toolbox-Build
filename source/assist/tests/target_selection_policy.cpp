@@ -48,10 +48,11 @@ int main(){
  assert(priorityFor(Source::Attack,RemoveUnattackedTargetBPenaltyFlag|1u)==PriorityId::Native);
  assert(removeUnattackedTargetBPenalty(RemoveUnattackedTargetBPenaltyFlag));
  assert(!removeUnattackedTargetBPenalty(0));
- // All five options retain independent bits and do not affect ranking IDs.
- for(unsigned bits=0;bits<32;++bits){
-  const auto opts=packScanOptions(1,bool(bits&1),bool(bits&2),bool(bits&4),bool(bits&8),bool(bits&16));
+ // All six options retain independent bits and do not affect ranking IDs.
+ for(unsigned bits=0;bits<64;++bits){
+  const auto opts=packScanOptions(1,bool(bits&1),bool(bits&2),bool(bits&4),bool(bits&8),bool(bits&16),bool(bits&32));
   assert(targetDisguisedUnitsEnabled(opts)==bool(bits&16));
+  assert(deprioritizeMindControlledEnabled(opts)==bool(bits&32));
   assert(removeUnattackedTargetBPenalty(opts)==bool(bits&1));
   assert(disableEarlyStop(opts)==bool(bits&2));
   assert(movingAcquisitionEnabled(opts)==bool(bits&4));
@@ -60,6 +61,8 @@ int main(){
   assert(priorityFor(Source::Guard,opts)==PriorityId::Native);
  }
  assert((CommonScanOptions&TargetDisguisedUnitsFlag)!=0);
+ assert((CommonScanOptions&DeprioritizeMindControlledFlag)!=0);
+ assert(!deprioritizeMindControlledEnabled(packScanOptions(DeprioritizeMindControlledFlag|1u,false,false)));
  assert(!targetDisguisedUnitsEnabled(packScanOptions(TargetDisguisedUnitsFlag|1u,false,false)));
  for(unsigned bits=0;bits<4;++bits){
   const auto opts=packScanOptions(1,true,true,bool(bits&1),bool(bits&2));
@@ -96,6 +99,13 @@ int main(){
  assert(preferCustom(PriorityId::Value,cheap,outside));
  auto same=cheap;same.current=true;
  assert(!preferCustom(PriorityId::Value,same,cheap)); // equal custom score keeps first native scan candidate
+ auto demoted=expensive;demoted.deprioritized=true;
+ for(auto id:{PriorityId::Value,PriorityId::Effectiveness}){
+  assert(preferCustom(id,outside,demoted));
+  assert(!preferCustom(id,demoted,outside));
+  auto another=demoted;another.value+=1000;another.inRange=false;
+  assert(!preferCustom(id,another,demoted)&&!preferCustom(id,demoted,another));
+ }
  std::vector<std::pair<int,int>> cells;
  visitRetailRing(0,0,2,[&](int x,int y){cells.emplace_back(x,y);});
  const std::vector<std::pair<int,int>> expected={{-2,-2},{-2,2},{-1,-2},{-1,2},{0,-2},{0,2},{1,-2},{1,2},{2,-2},{2,2},{-2,-1},{2,-1},{-2,0},{2,0},{-2,1},{2,1}};

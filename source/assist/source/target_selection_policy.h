@@ -1,11 +1,12 @@
 #pragma once
 #include <stdint.h>
 namespace assist::targetselection {
-// Packed in Shared.advancedPriority bits 31..27; lower bits remain the stable ranking ID.
+// Packed in Shared.advancedPriority bits 31..26; lower bits remain the stable ranking ID.
 constexpr uint32_t RemoveUnattackedTargetBPenaltyFlag=0x80000000u;
 constexpr uint32_t DisableEarlyStopFlag=0x40000000u;
 constexpr uint32_t TargetDisguisedUnitsFlag=0x08000000u;
-constexpr uint32_t CommonScanOptions=RemoveUnattackedTargetBPenaltyFlag|DisableEarlyStopFlag|TargetDisguisedUnitsFlag;
+constexpr uint32_t DeprioritizeMindControlledFlag=0x04000000u;
+constexpr uint32_t CommonScanOptions=RemoveUnattackedTargetBPenaltyFlag|DisableEarlyStopFlag|TargetDisguisedUnitsFlag|DeprioritizeMindControlledFlag;
 constexpr uint32_t MovingAcquisitionFlag=0x20000000u,ExpandMovingAcquisitionFlag=0x10000000u;
 constexpr uint32_t AcquisitionOptions=CommonScanOptions|MovingAcquisitionFlag|ExpandMovingAcquisitionFlag;
 constexpr bool movingAcquisitionEnabled(uint32_t options){return (options&MovingAcquisitionFlag)!=0;}
@@ -18,9 +19,10 @@ constexpr bool disableEarlyStop(uint32_t options){return (options&DisableEarlySt
 constexpr bool targetDisguisedUnitsEnabled(uint32_t options){
  return (options&TargetDisguisedUnitsFlag)!=0;
 }
-constexpr uint32_t packScanOptions(uint32_t priority,bool removeB,bool fullScan,bool moving=false,bool expand=false,bool includeDisguised=false){
+constexpr bool deprioritizeMindControlledEnabled(uint32_t options){return (options&DeprioritizeMindControlledFlag)!=0;}
+constexpr uint32_t packScanOptions(uint32_t priority,bool removeB,bool fullScan,bool moving=false,bool expand=false,bool includeDisguised=false,bool deprioritizeMindControlled=false){
  return (priority&~AcquisitionOptions)|(removeB?RemoveUnattackedTargetBPenaltyFlag:0u)|(fullScan?DisableEarlyStopFlag:0u)|
-  (moving?MovingAcquisitionFlag:0u)|(moving&&expand?ExpandMovingAcquisitionFlag:0u)|(includeDisguised?TargetDisguisedUnitsFlag:0u);
+  (moving?MovingAcquisitionFlag:0u)|(moving&&expand?ExpandMovingAcquisitionFlag:0u)|(includeDisguised?TargetDisguisedUnitsFlag:0u)|(deprioritizeMindControlled?DeprioritizeMindControlledFlag:0u);
 }
 // Saved child preference is not effective unless its independent master is on.
 struct MovingAcquisitionOptions {
@@ -100,13 +102,15 @@ constexpr bool canRank(Source source,bool nativeWinner,Threat threat,PriorityId 
 // A pure comparison contract for existing custom priorities. This is not a
 // native threat score and must only consume already-admitted candidates.
 struct CandidateRank {
- bool inRange; double value,effectiveness; bool current; int64_t distance; uint32_t id;
+ bool inRange; double value,effectiveness; bool current; int64_t distance; uint32_t id; bool deprioritized=false;
 };
 constexpr double primaryScore(PriorityId id,const CandidateRank& c){
  return id==PriorityId::Effectiveness?c.effectiveness:c.value;
 }
 constexpr bool preferCustom(PriorityId id,const CandidateRank& candidate,const CandidateRank& incumbent){
  if(!customPriority(id))return false;
+ if(candidate.deprioritized!=incumbent.deprioritized)return !candidate.deprioritized;
+ if(candidate.deprioritized)return false; // equal lowest priority: preserve scan order
  if(candidate.inRange!=incumbent.inRange)return candidate.inRange;
  // Native Greatest_Threat replaces only on a strictly greater score.
  // The ordered scan therefore owns ties; do not add cost/current/distance/ID

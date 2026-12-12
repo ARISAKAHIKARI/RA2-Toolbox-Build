@@ -34,7 +34,7 @@
    if(t->id==task.skipTarget&&w.frame<task.skipUntil)continue;
    const targetselection::CandidateRank rank{ready,
     nativeorders::value(t->cost,t->veterancy,veteran,elite),double(probe.effectiveness),
-    t->id==a.target,0,t->id};
+    t->id==a.target,0,t->id,(probe.flags&MindControlDeprioritized)!=0};
    if(!nativeRanking&&!std::isfinite(targetselection::primaryScore(priorityId,rank)))return;
    const bool better=nativeRanking?targetselection::retailReplaceWinner(probe.retailScore,retailScore):
     (!best||targetselection::preferCustom(priorityId,rank,bestRank));

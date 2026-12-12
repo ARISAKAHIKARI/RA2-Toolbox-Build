@@ -19,6 +19,12 @@ int main(){
  f.sourceVerses=1;f.targetVerses=.5;f.targetSpecialThreat=3;f.healthRatio=.5;
  f.distanceLeptons=10*256;f.weaponRangeLeptons=5*256;
  auto v=evaluate(g,c,f);assert(v.threat==Threat::Accepted&&v.score==100065);
+ assert(mindControlPriority(v,true,true).score==MinimumAcceptedScore);
+ assert(mindControlPriority(v,true,true).deprioritized);
+ assert(mindControlPriority(v,false,true).score==v.score);
+ assert(mindControlPriority(v,true,false).score==v.score);
+ assert(mindControlPriority({Threat::Rejected,0},true,true).threat==Threat::Rejected);
+ assert(mindControlPriority({Threat::Unknown,0},true,true).threat==Threat::Unknown);
  f.targetAttackingSource=true;assert(evaluate(g,c,f).score==100115);
  f.currentEnemyHouse=true;f.enemyHouseBonus=30;assert(evaluate(g,c,f).score==100145);
  f.reference=Reference::ExplicitCoordinate;assert(evaluate(g,c,f).score==74645);

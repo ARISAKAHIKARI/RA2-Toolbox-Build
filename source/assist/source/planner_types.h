@@ -27,7 +27,7 @@ struct WaitingCell {uint32_t cell,occupation;int land;};
 struct Refinery {uint32_t id;int cellX,cellY,dockStyleA,dockStyleB,count;WaitingCell waiting[MaxWaitingCells];};
 // Negative coverage also distinguishes an unresolved source token.
 constexpr int UnknownCommandObservation=-2;
-enum CombatProbeFlags { InWeaponRange=1, InAcquisitionRange=2, ProbeUnknown=4, NeedsReposition=8, DetectedASWTarget=16, RetailCandidate=32, InNativeArea=64, MagneticCandidate=128 };
+enum CombatProbeFlags { InWeaponRange=1, InAcquisitionRange=2, ProbeUnknown=4, NeedsReposition=8, DetectedASWTarget=16, RetailCandidate=32, InNativeArea=64, MagneticCandidate=128, MindControlDeprioritized=256 };
 struct CombatProbe {uint32_t target,flags;int slot;float effectiveness;int32_t retailScore=0;};
 struct World {
  uint32_t match,tick;int frame,count,intentCount,refineryCount;uint32_t inputSerial;

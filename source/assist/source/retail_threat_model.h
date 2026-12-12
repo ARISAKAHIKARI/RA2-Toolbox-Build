@@ -76,7 +76,12 @@ struct ScoreFacts {
  // implemented here. The adapter must establish that they are inapplicable.
  bool standardCombatModifiers=false;
 };
-struct Evaluation {Threat threat=Threat::Unknown;int32_t score=0;};
+struct Evaluation {Threat threat=Threat::Unknown;int32_t score=0;bool deprioritized=false;};
+constexpr int32_t MinimumAcceptedScore=1;
+constexpr Evaluation mindControlPriority(Evaluation e,bool enabled,bool temporaryEnemyControl){
+ if(enabled&&temporaryEnemyControl&&e.threat==Threat::Accepted&&e.score>0){e.score=MinimumAcceptedScore;e.deprioritized=true;}
+ return e;
+}
 inline Evaluation evaluate(const Gates& gates,const Coefficients& c,const ScoreFacts& f){
  const auto e=eligibility(gates);
  if(e!=Threat::Accepted)return {e,0};

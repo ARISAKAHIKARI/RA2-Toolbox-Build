@@ -387,6 +387,27 @@ static bool retailThreatEvaluation(uint32_t p,uint32_t q,const planner::Actor& a
  if(facts.vhp!=Vhp::None&&!read(q+0x70,&facts.estimatedHealth,4))return false;
  facts.strength=targetScore.strength;
  evaluation=evaluate(gates,sourceScore.coefficients,facts);
+ // MindControlledBy (+2C0), MindControlledByAUnit (+2C4): permanent
+ // house-only control has no live unit controller. Preserve eligibility.
+ if(evaluation.threat==::assist::targetselection::retail::Threat::Accepted&&targetselection::deprioritizeMindControlledEnabled(options)){
+  uint8_t byUnit=0;
+  if(!read(q+0x2C4,&byUnit,1)||byUnit>1)return false;
+  if(byUnit){
+   uint32_t controller=0;
+   if(!read(q+0x2C0,&controller,4))return false;
+   if(controller){
+    uint32_t controllerHouse=0;
+    if(controller<0x10000||sourceHouse<0x10000||targetHouse<0x10000||!read(controller+0x21C,&controllerHouse,4)||controllerHouse<0x10000)return false;
+    bool hostile=controllerHouse==targetHouse&&controllerHouse!=sourceHouse;
+    if(controllerHouse!=sourceHouse&&controllerHouse!=targetHouse){
+     int index=-1;uint32_t allies=0;
+     if(!read(controllerHouse+0x30,&index,4)||index<0||index>=32||!read(sourceHouse+0x5788,&allies,4))return false;
+     hostile=(allies&(uint32_t(1)<<index))==0;
+    }
+    evaluation=mindControlPriority(evaluation,true,hostile);
+   }
+  }
+ }
  return evaluation.threat!=::assist::targetselection::retail::Threat::Unknown;
 }
 static bool rawASWUnit(uint32_t p){
@@ -456,6 +477,7 @@ static planner::CombatProbe probeCombatPair(uint32_t p,uint32_t q,const planner:
   if(evaluation.threat==::assist::targetselection::retail::Threat::Rejected)return {};
   if(evaluation.threat!=::assist::targetselection::retail::Threat::Accepted){result.flags=4;return result;}
   result.retailScore=evaluation.score;result.flags|=planner::RetailCandidate;
+   if(evaluation.deprioritized)result.flags|=planner::MindControlDeprioritized;
   if(magneticOnly)result.flags|=planner::MagneticCandidate;
  }
  return result;
@@ -735,8 +757,8 @@ static bool combatCandidate(const planner::Actor&a){return (a.flags&planner::Ene
    c.inWeaponRange=(probe.flags&planner::InWeaponRange)!=0;
    c.inNativeArea=(probe.flags&planner::InNativeArea)!=0;
    c.inRoute=(probe.flags&planner::InAcquisitionRange)!=0;
-   c.threat={Threat::Accepted,probe.retailScore};
-   c.rank.id=id;c.rank.inRange=c.inWeaponRange;
+   c.threat={Threat::Accepted,probe.retailScore,(probe.flags&planner::MindControlDeprioritized)!=0};
+   c.rank.id=id;c.rank.inRange=c.inWeaponRange;c.rank.deprioritized=c.threat.deprioritized;
    c.rank.value=nativeorders::value(t.cost,t.veterancy,int(sh->veteranPercent),int(sh->elitePercent));
    c.rank.effectiveness=probe.effectiveness;
    if(magnetic&&targetselection::admitted(static_cast<targetselection::Source>(source),true,

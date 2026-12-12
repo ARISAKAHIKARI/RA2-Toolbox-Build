@@ -524,7 +524,7 @@ public:
      rangeTarget=true;if(enemy->id==a->liftTarget)continue;
      const bool stalled=task.retryShot&&enemy->id==task.target;
      const targetselection::CandidateRank rank{inRange,nativeorders::value(enemy->cost,enemy->veterancy,veteran,elite),
-      double(probe.effectiveness),enemy->id==a->target,0,enemy->id};
+      double(probe.effectiveness),enemy->id==a->target,0,enemy->id,(probe.flags&MindControlDeprioritized)!=0};
      if(targetselection::customPriority(priority)&&!std::isfinite(targetselection::primaryScore(priority,rank)))continue;
      // Stalled-shot exclusion is a mechanical retry, not a targeting
      // strategy. Within each eligible class keep the common comparator and
