@@ -13,6 +13,15 @@ class LiveINI {
  bool boundedPresentation_=false,indexFailed_=false;
  uint64_t presentationNow_=0,retryInterval_=0,failedAt_=0;
  uint64_t indexBuilds_=0,indexFailures_=0,indexFailureReuses_=0;
+ uint64_t rootFailures_=0,tableFailures_=0,sectionFailures_=0,raceFailures_=0,ambiguousSections_=0,fastFailureReuses_=0;
+ // Negative admission is reused only inside one bounded presentation of
+ // the exact pinned world AND resource content revision. Mutable reads and
+ // diagnostic/provenance collection retain the normal checked read path.
+ std::weak_ptr<const void> failedEpoch_,failedIndexEpoch_;
+ uint32_t failedObject_=0;uint64_t failedGeneration_=0,failedStamp_=0;
+ void clearFailedEpoch(){failedEpoch_.reset();failedObject_=0;failedGeneration_=failedStamp_=0;}
+ template<class Read>static auto epochOwner(Read&r,int)->decltype(std::shared_ptr<const void>(r.sealedResourceEpoch())){return r.sealedResourceEpoch();}
+ template<class Read>static std::shared_ptr<const void> epochOwner(Read&,long){return {};}
  std::map<std::string,uint32_t> sections_;
  std::vector<uint32_t> sectionTable_;size_t sectionCursor_=1;uint64_t failedProgress_=0;
  std::map<std::pair<std::string,std::string>,uint64_t> failedValues_;
@@ -61,50 +70,66 @@ class LiveINI {
  }
 public:
  static constexpr uint32_t RulesPointer=0x887048,ArtObject=0x887180;
- struct IndexDiagnostics {uint64_t builds=0,failures=0,failureReuses=0;};
- IndexDiagnostics indexDiagnostics()const{return {indexBuilds_,indexFailures_,indexFailureReuses_};}
- // Opt-in only for a bounded render presentation. Every query still probes
- // the live root/index. By default retry at the next pass; render callers
+ struct IndexDiagnostics {
+  uint64_t builds=0,failures=0,failureReuses=0,rootFailures=0,tableFailures=0,sectionFailures=0,raceFailures=0,ambiguousSections=0,fastFailureReuses=0;
+  IndexDiagnostics operator+(const IndexDiagnostics&o)const{return {builds+o.builds,failures+o.failures,failureReuses+o.failureReuses,rootFailures+o.rootFailures,tableFailures+o.tableFailures,sectionFailures+o.sectionFailures,raceFailures+o.raceFailures,ambiguousSections+o.ambiguousSections,fastFailureReuses+o.fastFailureReuses};}
+ };
+ IndexDiagnostics indexDiagnostics()const{return {indexBuilds_,indexFailures_,indexFailureReuses_,rootFailures_,tableFailures_,sectionFailures_,raceFailures_,ambiguousSections_,fastFailureReuses_};}
+ // Opt-in only for a bounded render presentation. Mutable queries still
+ // probe the live root/index; exact sealed failures may skip that redundant
+ // probe in this pass. By default retry at the next pass; render callers
  // may opt into a bounded cooldown for the same failed index identity.
  // A new root/header/generation or clear() invalidates the failed attempt.
  // Other users retain immediate retry after any failed lookup.
  void beginPresentation(uint64_t now=0,uint64_t retryInterval=0){
-  boundedPresentation_=true;presentationNow_=now;retryInterval_=retryInterval;
+  boundedPresentation_=true;presentationNow_=now;retryInterval_=retryInterval;clearFailedEpoch();
   if(!retryInterval_||now<failedAt_||now-failedAt_>=retryInterval_)indexFailed_=false;
  }
- void clear(){root_=0;generation_=0;rootIndex_={};indexed_=false;indexFailed_=false;failedAt_=0;sections_.clear();sectionTable_.clear();sectionCursor_=1;failedProgress_=0;failedValues_.clear();values_.clear();keyIndexes_.clear();keyProgress_=0;}
+ void clear(){clearFailedEpoch();failedIndexEpoch_.reset();root_=0;generation_=0;rootIndex_={};indexed_=false;indexFailed_=false;failedAt_=0;sections_.clear();sectionTable_.clear();sectionCursor_=1;failedProgress_=0;failedValues_.clear();values_.clear();keyIndexes_.clear();keyProgress_=0;}
  template<class Read>bool get(Read read,uint32_t object,uint64_t generation,const std::string&section,const std::string&key,std::string&out){
   out.clear();if(section.empty()||key.empty()||section.size()>127||key.size()>127)return false;
-  Index header;if(!root(read,object,header)){clear();return false;}
-  if(object!=root_||generation!=generation_||!same(header,rootIndex_)){clear();root_=object;generation_=generation;rootIndex_=header;}
   const uint64_t published=progress(read,0);
+  const auto epoch=boundedPresentation_&&published&&!indexed_?epochOwner(read,0):std::shared_ptr<const void>{};
+  if(epoch&&failedObject_==object&&failedGeneration_==generation&&failedStamp_==published&&failedEpoch_.lock()==epoch){
+   ++fastFailureReuses_;++indexFailureReuses_;return false;
+  }
+  auto rememberFailure=[&]{
+   if(epoch&&progress(read,0)==published&&epochOwner(read,0)==epoch){failedEpoch_=epoch;failedObject_=object;failedGeneration_=generation;failedStamp_=published;}
+  };
+  Index header;if(!root(read,object,header)){clear();++rootFailures_;rememberFailure();return false;}
+  if(object!=root_||generation!=generation_||!same(header,rootIndex_)){clear();root_=object;generation_=generation;rootIndex_=header;}
   if(published!=keyProgress_){keyIndexes_.clear();keyProgress_=published;}
   if(!indexed_){
-   if((published&&failedProgress_==published)||(!published&&boundedPresentation_&&indexFailed_)){++indexFailureReuses_;return false;}
+   if((published&&failedProgress_==published&&(!epoch||failedIndexEpoch_.lock()==epoch))||(!published&&boundedPresentation_&&indexFailed_)){++indexFailureReuses_;rememberFailure();return false;}
    ++indexBuilds_;
-   struct Attempt {bool&failed;uint64_t&failures;uint64_t&failedAt;uint64_t now;bool completed=false;
-    ~Attempt(){if(!completed){failed=true;failedAt=now;++failures;}}
-   } attempt{indexFailed_,indexFailures_,failedAt_,presentationNow_};
+   auto fail=[&](uint64_t&reason){++reason;++indexFailures_;indexFailed_=true;failedAt_=presentationNow_;failedIndexEpoch_=epoch;rememberFailure();return false;};
    // Resume only within a versioned, immutable publication. A failed
    // section does not throw away the preceding thousands of section names.
    failedProgress_=published;
    if(!published||sectionTable_.empty()){sections_.clear();sectionCursor_=1;
-    Index captured;if(!table(read,object+0x28,captured,sectionTable_)||!same(header,captured)){sectionTable_.clear();return false;}
+    Index captured;if(!table(read,object+0x28,captured,sectionTable_)||!same(header,captured)){sectionTable_.clear();return fail(tableFailures_);}
    }
    for(;sectionCursor_<sectionTable_.size();sectionCursor_+=2){
     uint32_t p=sectionTable_[sectionCursor_],np=0;std::string s;
-    if(!range(p,0x40)||!read(p+0xC,&np,4)||!string(read,np,128,s)||s.empty())return false;
-    if(!sections_.emplace(name(s),p).second){sections_.clear();sectionTable_.clear();sectionCursor_=1;return false;}
+    if(!range(p,0x40)||!read(p+0xC,&np,4)||!string(read,np,128,s)||s.empty())return fail(sectionFailures_);
+    // The complete checked directory proves all other section names. A
+    // duplicate is ambiguous ONLY for that name; never first/last wins.
+    auto item=sections_.emplace(name(s),p);
+    if(!item.second&&item.first->second){
+     ++ambiguousSections_;
+     if(!boundedPresentation_&&!published){sections_.clear();sectionTable_.clear();sectionCursor_=1;return fail(sectionFailures_);}
+     item.first->second=0;
+    }
    }
-   if(!unchanged(read,object,header)){sections_.clear();sectionTable_.clear();sectionCursor_=1;return false;}
-   sectionTable_.clear();failedProgress_=0;indexed_=true;attempt.completed=true;
+   if(!unchanged(read,object,header)){sections_.clear();sectionTable_.clear();sectionCursor_=1;return fail(raceFailures_);}
+   sectionTable_.clear();failedProgress_=0;indexed_=true;indexFailed_=false;failedIndexEpoch_.reset();clearFailedEpoch();
   }
   auto query=std::make_pair(name(section),name(key));auto found=values_.find(query);
   if(found!=values_.end()){if(!unchanged(read,object,header))return false;out=found->second.text;return found->second.found;}
   if(published){auto failed=failedValues_.find(query);if(failed!=failedValues_.end()&&failed->second==published){++indexFailureReuses_;return false;}
    if(failedValues_.size()>=8192)failedValues_.clear();failedValues_[query]=published;
   }
-  auto si=sections_.find(query.first);if(si==sections_.end())return false;
+  auto si=sections_.find(query.first);if(si==sections_.end()||!si->second)return false;
   uint32_t sectionPtr=si->second;std::vector<uint32_t> entries;Index captured;
   Value result;
   if(published){

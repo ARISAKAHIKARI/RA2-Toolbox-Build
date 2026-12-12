@@ -112,7 +112,7 @@ public:
  // finishes loading. Bound only failed full-index bootstraps; a changed
  // identity or generation still bypasses the retry delay in LiveINI.
  void beginPresentation(uint64_t now,uint64_t retryMs=250){rules_.beginPresentation(now,retryMs);art_.beginPresentation(now,retryMs);}
- LiveINI::IndexDiagnostics indexDiagnostics()const{const auto r=rules_.indexDiagnostics(),a=art_.indexDiagnostics();return {r.builds+a.builds,r.failures+a.failures,r.failureReuses+a.failureReuses};}
+ LiveINI::IndexDiagnostics indexDiagnostics()const{const auto r=rules_.indexDiagnostics(),a=art_.indexDiagnostics();return r+a;}
  template<class Load>std::string resolve(Load load,uint64_t revision,uint64_t generation,
   const std::string&id,const std::string&image,const std::string&cameo,bool forecast=false){
   catalog_.update(load,revision);

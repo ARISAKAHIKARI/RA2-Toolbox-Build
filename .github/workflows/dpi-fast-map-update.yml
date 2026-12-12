@@ -1,7 +1,7 @@
 name: DPI, fast map overlay and player folding Update
 on:
   push:
-    branches: [work/eacead6-dpi-drag-overlay, work/e1b98d6-game-canvas-scale, work/c6b0f71-reservation-watch-fold, work/909ae6d-positive-cameos, work/fe51f2f-cameo-source-churn, work/dee7f66-fast-map-user32, work/352a2c0-window-isolation, work/d160f35-display-admission, work/bfe96ff-native-display-trace, work/9c763bc-disk-cameo-audit, work/3655c69-disk-cameo-preload, work/acd21e1-fixed-fast-map]
+    branches: [work/eacead6-dpi-drag-overlay, work/e1b98d6-game-canvas-scale, work/c6b0f71-reservation-watch-fold, work/909ae6d-positive-cameos, work/fe51f2f-cameo-source-churn, work/dee7f66-fast-map-user32, work/352a2c0-window-isolation, work/d160f35-display-admission, work/bfe96ff-native-display-trace, work/9c763bc-disk-cameo-audit, work/3655c69-disk-cameo-preload, work/acd21e1-fixed-fast-map, work/e054400-perf-fix-20261213]
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -15,7 +15,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for fixture in fast_world_geometry overlay_dpi world_presentation overlay_incremental unit_info_panel_layout watch_view cameo_catalog pcx_cameo layered_cameo_cache unit_info_panel_mix_cameos unit_monitor_mix_archive native_image_bank; do
+          for fixture in fast_world_geometry overlay_dpi world_presentation overlay_incremental unit_info_panel_layout watch_view cameo_catalog pcx_cameo layered_cameo_cache unit_info_panel_mix_cameos unit_monitor_mix_archive native_image_bank live_ini; do
             g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
             "/tmp/$fixture"
           done
@@ -30,6 +30,20 @@ jobs:
           python source/assist/tests/construction_paint_test.py
           python source/unit_monitor/tests/player_fold_contract.py
           python source/assist/tests/default_profile_contract.py
+      - name: Check stable terrain and native material reuse, GPU allocator and deferred logs
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++17 -O2 -UNDEBUG -c source/third_party/xbrz/xbrz.cpp -o /tmp/ra2-xbrz.o
+          for fixture in atlas_scratch_reuse immutable_atlas_plan shape_material_reuse terrain_sealed_presentation scene_frame_reuse renderer_plan_performance gpu_scene_admission; do
+            g++ -std=c++17 -O2 -UNDEBUG -pthread "source/assist/tests/$fixture.cpp" /tmp/ra2-xbrz.o -ldl -o "/tmp/$fixture"
+            "/tmp/$fixture"
+          done
+          g++ -std=c++17 -O2 -UNDEBUG -DEXPECT_PRESSURE_RECLAIM source/assist/tests/immutable_atlas_pressure.cpp -o /tmp/immutable_atlas_pressure
+          /tmp/immutable_atlas_pressure
+          python source/assist/tests/automatic_log_test.py
+          python source/assist/tests/minimap_retirement_wiring.py
+          python source/assist/tests/host_idle_lifecycle.py
   display-trace-tool:
     runs-on: windows-2022
     steps:

@@ -35,7 +35,7 @@ static void measure(const char*scenario,unsigned count,int failure){
  BeforeLiveINI before;LiveINI after;after.beginPresentation();std::string text;uint64_t oldCalls=0,newCalls=0;double oldMs=0,newMs=0;
  auto run=[&](auto&ini,uint64_t&reads,double&elapsed){calls=0;double begin=now();for(unsigned n=0;n<45;++n){const std::string section=failure?"SECTION0000":"MISSING",key="PALETTE"+std::to_string(n%5);check(!ini.get(Read{},Object,1,section,key,text)&&text.empty());}elapsed=now()-begin;reads=calls;};
  run(before,oldCalls,oldMs);run(after,newCalls,newMs);
- const auto stats=after.indexDiagnostics();check(stats.builds==1&&stats.failures==(failure?1u:0u)&&stats.failureReuses==(failure?44u:0u));
+ const auto stats=after.indexDiagnostics();const bool failed=failure&&failure!=2;check(stats.builds==1&&stats.failures==(failed?1u:0u)&&stats.failureReuses==(failed?44u:0u)&&stats.ambiguousSections==(failure==2?1u:0u));
  if(failure)check(newCalls*40<oldCalls);else check(newCalls==oldCalls);
  std::printf("PASS %s sections=%u lookups=45 ReadProcessMemory=%llu->%llu elapsed_ms=%.6f->%.6f bootstrap=%llu failed=%llu reused=%llu\n",scenario,count,(unsigned long long)oldCalls,(unsigned long long)newCalls,oldMs,newMs,(unsigned long long)stats.builds,(unsigned long long)stats.failures,(unsigned long long)stats.failureReuses);
 }

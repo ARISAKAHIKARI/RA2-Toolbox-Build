@@ -149,14 +149,14 @@ static void hideAircraftButton();static void destroyAircraftButton();
 static void clearPassengerDisplay();
 static void hideSidebarOverlay();
 static bool visiblePanelCameoDemand(DWORD now);
-static void paint();
+static void paint();static void postDisplayFrame();
 static void serviceAirPath();static void resetAirPath();static void airPathResult(int,int,uint32_t,uint32_t);
 static void serviceConstruction();static void hideConstruction();static void resetConstruction();static void destroyConstruction();static void constructionResult(int,int,uint32_t,uint32_t);
 static void resetPlacementEvent();static void updatePlacementEventUI();static void selectPlacementEvent();static void submitPlacementEvent();
 static HWND ui,overlay,statusLabel,swList,techList,techSearch,swHotkey,rateEdit,marginEdit,check[7],keys[12],repairCheck,repairEdit;
 static HFONT font,titleFont;static HBRUSH bgBrush,editBrush;static HWND game;static DWORD pid,gameThread;static HANDLE mapping,gameProcess;static HMODULE module;static gameinput::Subscription hook;static Shared*shared;
 static void hideMapOverlay();
-static void hideFixedOverlay(){overlaycompositor::host().hide(overlaycompositor::World);if(overlay)ShowWindow(overlay,SW_HIDE);}
+static void hideFixedOverlay(){overlaycompositor::host().hide(overlaycompositor::World);if(overlay&&IsWindowVisible(overlay))ShowWindow(overlay,SW_HIDE);}
 static void hideWorldOverlay(){hideMapOverlay();hideFixedOverlay();}
 static uint32_t lastReceiptWrite=0,lastReceiptMatch=0;
 static Snapshot snap{},incoming{};static uint32_t ack,notice,oldMatch,snapshotSeq=~0u;static std::wstring root,statusText,toast;static DWORD toastUntil,lastFind,lastData,lastPulse;static bool toastActive=false;static int fps=visual::DefaultFPS,topMargin=20,repairMs=2000;static bool enabled=true,ready,techEnabled;static std::vector<int> techIndices;static std::wstring lastSearch;
@@ -325,6 +325,8 @@ static void updateConsoleFoldErrors();
 static void setConsoleRuntimeError(HWND control,bool failed){
 #ifdef RA2_CONSOLE_WEBVIEW2
  if(!control)return;
+ const bool prior=GetPropW(control,L"RA2.Console.RuntimeError")!=nullptr;
+ if(prior==failed)return;
  if(failed)SetPropW(control,L"RA2.Console.RuntimeError",reinterpret_cast<HANDLE>(1));
  else RemovePropW(control,L"RA2.Console.RuntimeError");
 #else
@@ -340,7 +342,7 @@ static void setDisplayCaption(HWND control,const wchar_t*text){
  wchar_t current[256]{};
  const int length=GetWindowTextW(control,current,256);
  // A full buffer may be truncated. Never suppress an update in that case.
- if(length>0&&length<255&&lstrcmpW(current,text)==0)return;
+ if(length>=0&&length<255&&lstrcmpW(current,text)==0)return;
  SetWindowTextW(control,text);
 }
 static void setStatus(const std::wstring&s){if(statusText!=s){statusText=s;if(hoverHelp.empty())SetWindowTextW(statusLabel,s.c_str());}}
@@ -1198,7 +1200,7 @@ static void pollOverlayVisibility(){
   overlayvisibility::toggle();
  }
  static uint32_t observedRevision=0;const auto next=overlayvisibility::revision.load();
- if(next!=observedRevision){observedRevision=next;if(shared)shared->nativePipVisible=overlayvisibility::visible()?1u:0u;++paintRevision;paint();}
+ if(next!=observedRevision){observedRevision=next;if(shared)shared->nativePipVisible=overlayvisibility::visible()?1u:0u;++paintRevision;postDisplayFrame();}
 }
 static void wakeGame(){
  if(gameinput::wake(hook))lastPulse=GetTickCount();
@@ -2411,9 +2413,10 @@ static void logCommandReceipts(const Snapshot& s){
      L" expansion="+std::to_wstring(bool(bits&64))+L" harmless="+std::to_wstring(bool(bits&128));
    }else if(e.flags==movingacquisition::WeaponBlocked)detail+=L" FireWhileMoving="+std::to_wstring(bool(e.observedAt&1))+
      L" fireParticles="+std::to_wstring(bool(e.observedAt&2))+L" sparkParticles="+std::to_wstring(bool(e.observedAt&4));
-   critical(L"moving-acquisition frame="+std::to_wstring(e.queuedAt)+L" unit="+std::to_wstring(e.unit)+
+   const auto message=L"moving-acquisition frame="+std::to_wstring(e.queuedAt)+L" unit="+std::to_wstring(e.unit)+
     L" stage="+stages[e.flags-movingacquisition::TypeBlocked]+L" mission="+std::to_wstring(int(e.phase)-1)+L" queued="+std::to_wstring(int(e.owner)-1)+
-    detail+L" target="+std::to_wstring(e.target));continue;
+    detail+L" target="+std::to_wstring(e.target);
+   autolog::writeDeferred(message);diag(message);continue;
   }
   if(e.flags>=0x60&&e.flags<=0x6f){
    const wchar_t* stage=L"unknown";
@@ -2958,14 +2961,17 @@ static void hideEmptyUnitPanel(){
 static void paint(){
  readtrace::EventScope event(externalReader.readFallback,readtrace::Event::Paint);
  readtrace::Scope reads(externalReader.readFallback,readtrace::Site::Hud);
- static pipelineperf::Window timings(L"host-paint",{L"total",L"information",L"world-handoff",L"panels",L"hud"});pipelineperf::Scope total(timings,0,critical);
+ static pipelineperf::Window timings(L"host-paint",{L"total",L"information",L"world-handoff",L"panels",L"hud",L"preflight",L"hidden-cleanup",L"viewport",L"projection-gates"});pipelineperf::Scope total(timings,0,critical);
  ++displayCounters.paints;
+ pipelineperf::Scope preflight(timings,5);
  hideEmptyUnitPanel(); // also during an information HOLD or missing viewport
- if(!overlayvisibility::visible()){formationoverlay::hide();unitpanelhost::panel.hide();renderupgrade::stop();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchhost::suspend();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
+ const bool visible=overlayvisibility::visible();preflight.finish();
+ if(!visible){pipelineperf::Scope hidden(timings,6);formationoverlay::hide();unitpanelhost::panel.hide();renderupgrade::stop();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchhost::suspend();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
+ pipelineperf::Scope viewportTiming(timings,7);
  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::FormationDisplay);formationhost::observe();}
  worldframe::ViewportFrame viewport;
  const bool viewportReady=externalReader.displayViewport(commandMatch(),viewport);
- const auto displayState=viewportReady?viewport.display:external::display::State{};
+ const auto displayState=viewportReady?viewport.display:external::display::State{};viewportTiming.finish();
  {pipelineperf::Scope sample(timings,1);if(enabled||secondaryDisplayRequested())sampleExternal(GetTickCount(),viewportReady?&viewport:nullptr);} // Display cadence is independent of command servicing.
  // Hide a freshly confirmed empty selection before any viewport/HOLD gate.
  if(unitPanelDisplayConfirmedEmpty()){
@@ -2994,6 +3000,7 @@ static void paint(){
  }else if(displayState.readable&&!battlefield){
   minimap::hide();watchhost::suspend();watchwindows::hide();
  }
+ pipelineperf::Scope projectionGates(timings,8);
  nativeviewhost::Transform viewportTransform;
  if(!nativeviewhost::sampleTransform(shared,viewportTransform)||externalSampler.sampledViewport()!=viewportTransform){
   panelMagnetronReceipt=panelMagnetronMatch=0;
@@ -3021,7 +3028,7 @@ static void paint(){
  }
  {static worldpresentation::ContextRevision prior;auto c=overlaycompositor::host().capture(uintptr_t(game),pid);
   if(prior.changed(c.token,c.cameraX,c.cameraY,snap.cameraX,snap.cameraY))++paintRevision;}
- pipelineperf::Scope hud(timings,4);
+ projectionGates.finish();pipelineperf::Scope hud(timings,4);
  if(!enabled||!foregroundGame()||snap.chat){unitpanelhost::panel.hide();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();hideConstruction();clearPassengerDisplay();return;}
  if(!externalSampler.crateDisplayCurrent(GetTickCount()))snap.crateCount=0;
  DWORD now=sampleClock(shared);int labelCount=motion.render(renderNow,labelViews);
@@ -3911,10 +3918,17 @@ static void tick(){
  enum Stage {Total,Entry,Settings,Target,ReadOnly,Sampling,RuntimeSync,Commands,RuntimeCadence,AfterCommands,Display,Panels};
  static pipelineperf::Window timings(L"host-control",{L"total",L"entry",L"settings",L"target",L"read-only",L"world-sample",
   L"runtime-sync",L"command-services",L"runtime-cadence",L"after-commands",L"display-gates",L"panels"});
+ enum DetailStage {DetailTotal,TargetPreference,Reap,BridgeHealth,DebugEntries,CameoPoll,VisibilityInput,Dependencies,RateSync,HideDisplays,ModeStatus,PlayerStatus,Keys,DisabledDetach};
+ static pipelineperf::Window detail(L"host-control-detail",{L"total",L"target-preference",L"reap",L"bridge-health",L"debug-entries",
+  L"cameo-poll",L"visibility-input",L"dependencies",L"rate-sync",L"hide-displays",L"mode-status",L"player-status",L"register-keys",L"disabled-detach"});
+ pipelineperf::Scope detailTotal(detail,DetailTotal,critical);
  readtrace::EventScope event(externalReader.readFallback,readtrace::Event::ControlTick);
  {
   pipelineperf::Scope phase(timings,Entry);
-  serviceGameTargetPreference();reapBridges();logBridgeHealth();updateDebugEntries();
+  {pipelineperf::Scope part(detail,TargetPreference);serviceGameTargetPreference();}
+  {pipelineperf::Scope part(detail,Reap);reapBridges();}
+  {pipelineperf::Scope part(detail,BridgeHealth);logBridgeHealth();}
+  {pipelineperf::Scope part(detail,DebugEntries);updateDebugEntries();}
  }
  DWORD now=GetTickCount();static DWORD lastControl;
  if(lastControl&&DWORD(now-lastControl)<8)return;
@@ -3923,15 +3937,20 @@ static void tick(){
  // Worker completions and the 15s watchdog must not depend on a selected
  // unit, viewport admission or WM_PAINT. Release abandoned resource demand
  // as soon as an outstanding icon job completes, even with the panel hidden.
- if(pid)hostcameo::manager().poll(now);
+ if(pid){pipelineperf::Scope part(detail,CameoPoll);hostcameo::manager().poll(now);}
  {
   pipelineperf::Scope phase(timings,Settings);
-  pollOverlayVisibility();syncSettingDependencies();syncInformationRate();
-  if(!displayFrameRequested()){minimap::hide();watchwindows::hide();watchhost::suspend();}
-  else if(!secondaryDisplayAvailable()){minimap::hideSecondary();watchwindows::hideSecondary();}
-  updateModeStatus(now);updatePlayerTestUI();
-  if(registeredHotkeyMode!=desiredHotkeyMode())registerKeys();
-  if(!enabled&&!secondaryDisplayRequested()){if(pid||shared)detach(L"host-disabled");clockState(false,informationFPS());return;}
+  {pipelineperf::Scope part(detail,VisibilityInput);pollOverlayVisibility();}
+  {pipelineperf::Scope part(detail,Dependencies);syncSettingDependencies();}
+  {pipelineperf::Scope part(detail,RateSync);syncInformationRate();}
+  {pipelineperf::Scope part(detail,HideDisplays);
+   if(!displayFrameRequested()){minimap::hide();watchwindows::hide();watchhost::suspend();}
+   else if(!secondaryDisplayAvailable()){minimap::hideSecondary();watchwindows::hideSecondary();}
+  }
+  {pipelineperf::Scope part(detail,ModeStatus);updateModeStatus(now);}
+  {pipelineperf::Scope part(detail,PlayerStatus);updatePlayerTestUI();}
+  {pipelineperf::Scope part(detail,Keys);if(registeredHotkeyMode!=desiredHotkeyMode())registerKeys();}
+  if(!enabled&&!secondaryDisplayRequested()){pipelineperf::Scope part(detail,DisabledDetach);if(pid||shared)detach(L"host-disabled");clockState(false,informationFPS());return;}
  }
  pipelineperf::Scope targetTiming(timings,Target);
  static DWORD lastCoreLeasePoll=0;
@@ -4636,7 +4655,7 @@ if(id==991){wchar_t query[128]{};GetWindowTextW(featureSearch,query,128);std::ws
  if(!consoleClosePrepared)
 #endif
   save();
- stopClock();KillTimer(w,1);KillTimer(w,2);detach(L"host-destroy");for(int id:registeredKeyIDs)UnregisterHotKey(w,id);registeredKeyIDs.clear();PostQuitMessage(0);return 0;}return DefWindowProcW(w,msg,wp,lp);}
+ stopClock();KillTimer(w,1);KillTimer(w,2);detach(L"host-destroy");autolog::shutdownDeferred();for(int id:registeredKeyIDs)UnregisterHotKey(w,id);registeredKeyIDs.clear();PostQuitMessage(0);return 0;}return DefWindowProcW(w,msg,wp,lp);}
 int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){SetProcessDPIAware();HANDLE single=CreateMutexW(nullptr,FALSE,L"Local\\RA2Assist_v013_Host");if(GetLastError()==ERROR_ALREADY_EXISTS){MessageBoxW(nullptr,L"战术助手已在运行。",L"尤里战术助手",MB_OK);return 0;}
  wchar_t p[2048];GetModuleFileNameW(nullptr,p,2048);root=p;root.resize(root.find_last_of(L"\\/"));autolog::initialize(root);autolog::write(L"host-start criticalLog=automatic rotation=2MiB+2 backups; verbose Debug.Diagnostics is independent");loadAdditionalSettings();
  megaQueueMode=value(L"Orders",L"MegaMissionBackend",0)==1?1u:0u;

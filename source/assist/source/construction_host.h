@@ -46,7 +46,7 @@ static bool observeRuntimeQueue(){
  }
  return true;
 }
-static void hide(){geometryReady=panelObservationReady=false;panelObservedAt=0;badgeTab=-1;resetPaint();if(window)ShowWindow(window,SW_HIDE);}
+static void hide(){geometryReady=panelObservationReady=false;panelObservedAt=0;badgeTab=-1;resetPaint();if(window&&IsWindowVisible(window))ShowWindow(window,SW_HIDE);}
 static void suspendPanelObservation(const wchar_t*reason){
  panelObservationReady=false;
  // An incomplete observation is not a new world. Keep already committed

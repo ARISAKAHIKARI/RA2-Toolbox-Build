@@ -6,6 +6,14 @@ int main(){
  using namespace external::nativeimages;Bank bank(12000);Key one;one.values[0]=7;one.values[1]=9;one.palette[3]=0xffaabbcc;
  auto image=std::make_shared<external::voxel::Image>();image->width=image->height=20;image->pixels.assign(400,0xffaabbcc);image->depth.assign(400,1);
  assert(!bank.get(one));bank.put(one,image);auto held=bank.get(one);assert(held==image);assert(bank.get(one)==held);
+ // Concurrent misses must converge on a single immutable owner, even
+ // when pressure would reject a new key. No second full pixel copy.
+ auto dupe=std::make_shared<const external::voxel::Image>(*image);assert(dupe!=held&&bank.put(one,dupe)==held);
+ Bank cold(12000);std::shared_ptr<const external::voxel::Image> firstOwner,secondOwner;
+ std::thread ca([&]{firstOwner=cold.put(one,image);}),cb([&]{secondOwner=cold.put(one,dupe);});
+ ca.join();cb.join();assert(firstOwner&&firstOwner==secondOwner&&cold.stats().insertions==1);
+ bank.setBudget(0,0);assert(bank.put(one,dupe)==held);bank.setBudget(12000);
+
  // A later viewport owns the identical immutable native result, not a copy
  // of a minimap or a second rasterization. Profile/world/color keys separate.
  for(int field:{0,1,2,10,15,20}){auto changed=one;++changed.values[field];assert(!bank.get(changed));}

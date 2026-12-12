@@ -115,6 +115,11 @@ public:
   template<class R>static auto progressOf(R&r,int)->decltype(r.publishedResourceProgress()){return r.publishedResourceProgress();}
   template<class R>static uint64_t progressOf(R&,long){return 0;}
   uint64_t progress()const{return progressOf(*reader,0);}
+  template<class R>static auto epochOf(R&r,int)->decltype(std::shared_ptr<const void>(r.worldFrameToken())){return r.worldFrameToken();}
+  template<class R>static std::shared_ptr<const void> epochOf(R&,long){return {};}
+  std::shared_ptr<const void> sealedResourceEpoch()const{
+   return proof&&proof->active?std::shared_ptr<const void>{}:progress()?epochOf(*reader,0):std::shared_ptr<const void>{};
+  }
   template<class R>static auto extentOf(R&r,uint32_t p,int)->decltype(r.publishedExtentVersion(p)){return r.publishedExtentVersion(p);}
   template<class R>static uint64_t extentOf(R&,uint32_t,long){return 0;}
   uint64_t extentVersion(uint32_t p)const{return extentOf(*reader,p,0);}
@@ -380,7 +385,7 @@ void buildingPose(uint32_t object,uint32_t type,external::visual::Pose&pose){
 }
 struct OverlayPalette {std::string file;std::array<uint32_t,256> colors{};bool live=false;uint64_t revision=1;};
 std::map<std::pair<uint32_t,bool>,OverlayPalette> overlayPalettes_;
- assets::LiveINI::IndexDiagnostics liveINIDiagnostics()const{auto a=artINI.indexDiagnostics(),r=rulesINI.indexDiagnostics();return {a.builds+r.builds,a.failures+r.failures,a.failureReuses+r.failureReuses};}
+ assets::LiveINI::IndexDiagnostics liveINIDiagnostics()const{auto a=artINI.indexDiagnostics(),r=rulesINI.indexDiagnostics();return a+r;}
  // A failed live INI bootstrap must not rescan the same full index at render FPS.
  // Keep disk fallback and root/generation checks; retry the exact failed identity
  // on a short monotonic interval, independently for ART and RULES.
@@ -441,17 +446,19 @@ bool resourceSprite(uint32_t type,uint32_t pointer,const std::array<uint32_t,256
  if(!name.empty()&&files.load(name,bytes)&&assets::shp(bytes.view(),frame,pal,out))return true;
  if(namedOnly)return false;std::string filename;if(!shapeBytes(type,pointer,bytes,filename,overlay))return false;return assets::shp(bytes.view(),frame,pal,out);
 }
-bool tile(uint32_t type,unsigned sub,const std::array<uint32_t,256>&pal,external::voxel::Image&out){
+bool tileShared(uint32_t type,unsigned sub,const std::array<uint32_t,256>&pal,std::shared_ptr<const external::voxel::Image>&out){
+ out.reset();
  const uint32_t resource=word(type+0xA4);auto filename=text(type+0x2F5,14);
  const auto fileRevision=files.revision(),connection=ResourceRead::generationOf(reader_,0);
  // Disk tiles are immutable within the verified file inventory. A live
  // tile key additionally proves its current directory link and exact
  // published leaf identity; unrelated resource revisions are not inputs.
  const SharedTileKey diskKey{process_,match_,type,resource,sub,fileRevision,connection,0,0,0,0,filename,pal};
- if(process_&&!filename.empty())if(auto cached=sharedTiles_.get(diskKey)){out=*cached;return true;}
- assets::SharedBytes bytes;std::string reason;
- if(!filename.empty()&&files.load(filename,bytes)&&external::assets::tmp(bytes.view(),sub,pal,out,&reason)){
-  if(process_)sharedTiles_.put(diskKey,std::make_shared<const external::voxel::Image>(out));
+ if(process_&&!filename.empty())if(auto cached=sharedTiles_.get(diskKey)){out=std::move(cached);return true;}
+ assets::SharedBytes bytes;std::string reason;external::voxel::Image decoded;
+ if(!filename.empty()&&files.load(filename,bytes)&&external::assets::tmp(bytes.view(),sub,pal,decoded,&reason)){
+  out=std::make_shared<const external::voxel::Image>(std::move(decoded));
+  if(process_)out=sharedTiles_.put(diskKey,out);
   return true;
  }
  uint32_t h[4]{},frame=0;uint64_t version=0;
@@ -459,13 +466,19 @@ bool tile(uint32_t type,unsigned sub,const std::array<uint32_t,256>&pal,external
     resourceRead(resource+16+(sub%(h[0]*h[1]))*4,&frame,4))
   version=resourceRead.extentVersion(frame);
  const SharedTileKey memoryKey{process_,match_,type,resource,sub,fileRevision,connection,version,frame,h[0],h[1],filename,pal};
- if(process_&&version)if(auto cached=sharedTiles_.get(memoryKey)){out=*cached;failure.clear();return true;}
- if(external::terrain::tile(resourceRead,resource,sub,pal,out,&reason)){
+ if(process_&&version)if(auto cached=sharedTiles_.get(memoryKey)){out=std::move(cached);failure.clear();return true;}
+ if(external::terrain::tile(resourceRead,resource,sub,pal,decoded,&reason)){
   failure.clear();
-  if(process_&&version&&resourceRead.extentVersion(frame)==version)sharedTiles_.put(memoryKey,std::make_shared<const external::voxel::Image>(out));
+  out=std::make_shared<const external::voxel::Image>(std::move(decoded));
+  if(process_&&version&&resourceRead.extentVersion(frame)==version)out=sharedTiles_.put(memoryKey,out);
   return true;
  }
  failure="tile-not-found:"+filename+" memory="+reason;return false;
+}
+// Legacy value consumers remain isolated. SceneRenderer uses the shared
+// immutable owner directly, including native depth/attachments/packed data.
+bool tile(uint32_t type,unsigned sub,const std::array<uint32_t,256>&pal,external::voxel::Image&out){
+ std::shared_ptr<const external::voxel::Image> image;if(!tileShared(type,sub,pal,image))return false;out=*image;return true;
 }
 bool shroud(bool fog,int frame,external::voxel::Image&out){
  if(frame<0||frame>46)return false;
@@ -530,6 +543,7 @@ static void bindGeometryIdentity(ActorArt&a){
  else a.geometryIdentity=std::make_shared<const uint8_t>(0);
 }
 static bool liveVoxel(const ActorArt&a){return a.voxel||a.hasGuns();}
+static bool pureShapePose(const ActorArt&a){return !a.voxel&&!a.hasGuns()&&!a.shape.empty();}
  bool gpuVoxel(const ActorArt&art,double angle,double turret,double pitch,bool projectile,int scale,const voxelposture::State*posture,bool shadow,voxel::Image&out,int bodyFrame=0,int turretFrame=0,double gunPitch=0,std::array<float,2>recoil={}){
   if(!shadow)gpuVplSnapshot();
   const bool indexed=!shadow&&gpuVplSnapshot_&&voxelGeometry_.indexed(art.geometry(),art.geometryIdentity);
@@ -840,11 +854,12 @@ bool renderSharedActor(const ActorArt&art,const external::visual::Pose&pose,std:
  // or live-pointer art retains the existing identity-sensitive cache key.
  const bool capturedSprite=!art.voxel&&!art.hasGuns()&&!art.shape.empty()&&art.kind>=5&&art.kind!=voxelanims::Kind;
  const bool instanceKey=art.kind>=5&&art.kind!=voxelanims::Kind&&!capturedSprite;
+ const auto materialPose=visual::materialPoseKey(pose,pureShapePose(art));
  nativeimages::Key key;if(cacheable){key.palette=art.colors;key.values={process_,match_,files.revision(),instanceKey?art.object:0,instanceKey?art.id:0,art.type,art.owner,art.parent,art.parentId,art.sourceSignature.a,art.sourceSignature.b,(art.voxel||art.hasGuns())?voxelLight.signature():0,
-  uint32_t(pose.body)|(uint64_t(pose.turret)<<8)|(uint64_t(uint32_t(pose.frame))<<16),uint32_t(pose.variant),uint32_t(pose.buildingFlags),uint32_t(pose.doorFrame),uint32_t(pose.turretFrame),uint32_t(pose.bodyFine),uint32_t(pose.turretFine),external::visual::postureSignature(pose),(art.voxel||art.hasGuns())?uint32_t(presentationRasterScale()):1,(art.voxel||art.hasGuns())?uint64_t(gpuPresentation_):0,uint64_t(art.pointer),uint32_t(pose.hvaBody)|(uint64_t(uint32_t(pose.hvaTurret))<<32)};
+  uint32_t(materialPose.body)|(uint64_t(materialPose.turret)<<8)|(uint64_t(uint32_t(pose.frame))<<16),uint32_t(pose.variant),uint32_t(pose.buildingFlags),uint32_t(pose.doorFrame),uint32_t(pose.turretFrame),uint32_t(materialPose.bodyFine),uint32_t(materialPose.turretFine),materialPose.posture,(art.voxel||art.hasGuns())?uint32_t(presentationRasterScale()):1,(art.voxel||art.hasGuns())?uint64_t(gpuPresentation_):0,uint64_t(art.pointer),uint32_t(materialPose.hvaBody)|(uint64_t(uint32_t(materialPose.hvaTurret))<<32)};
   if(auto image=nativeimages::bank().get(key)){out=std::move(image);return true;}
  }
- external::voxel::Image image;if(!renderActor(art,pose,image))return false;external::camera::opaque(image);out=std::make_shared<const external::voxel::Image>(std::move(image));if(cacheable)nativeimages::bank().put(std::move(key),out);return true;
+ external::voxel::Image image;if(!renderActor(art,pose,image))return false;external::camera::opaque(image);out=std::make_shared<const external::voxel::Image>(std::move(image));if(cacheable)out=nativeimages::bank().put(std::move(key),out);return true;
 }
 bool renderPreviewActor(const ActorArt&art,const external::visual::Pose&pose,std::shared_ptr<const external::voxel::Image>&out){
  if(art.voxel)return renderSharedActor(art,pose,out);

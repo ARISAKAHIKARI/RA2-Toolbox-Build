@@ -133,7 +133,7 @@ class Panel {
  }
 public:
  Panel()=default;Panel(const Panel&)=delete;Panel&operator=(const Panel&)=delete;~Panel(){destroy();}
- void hide(){inputReady_=shown_=buttonDown_=false;pressed_=hover_=-1;drag_=false;if(window_&&GetCapture()==window_)ReleaseCapture();if(window_)ShowWindow(window_,SW_HIDE);}
+ void hide(){inputReady_=shown_=buttonDown_=false;pressed_=hover_=-1;drag_=false;if(window_&&GetCapture()==window_)ReleaseCapture();if(window_&&IsWindowVisible(window_))ShowWindow(window_,SW_HIDE);}
  void destroy(){hide();if(window_){overlaystack::forget(window_);DestroyWindow(window_);window_=nullptr;}buffer_.clear();icons_.clear();entries_.clear();sampled_=0;}
  // physicalMapRight is the physical viewport A right edge in game screen
  // pixels (before scaling to the HWND client), not the enlarged zoom-out R.

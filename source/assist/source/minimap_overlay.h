@@ -34,7 +34,7 @@ class Worker {
   external::radar::Frame animated;
   uint64_t attemptedProgress=0,attemptedFiles=0,duplicateDeferred=0,failureDeferred=0;
   std::chrono::steady_clock::time_point attemptedAt{};bool attemptedOk=false;
-  DWORD diagnosticAt=0,missDiagnosticAt=0;pipelineperf::Window timings(L"minimap-worker",{L"total",L"sample",L"snapshot",L"diagram",L"render",L"publish"});
+  DWORD diagnosticAt=0,missDiagnosticAt=0;pipelineperf::Window timings(L"minimap-worker",{L"total",L"sample",L"snapshot",L"diagram",L"render",L"publish",L"terrain",L"palettes",L"decode",L"voxel",L"objects",L"resolve",L"effects",L"gpu-prepare",L"gpu-wait",L"gpu-readback"});
   auto resetWorld=[&]{
    reader.close();assets.retire();renderer.reset();diagram.reset();schematic.reset();radarLayers.reset();
    motion.reset();motionSource.reset();previousScene.reset();attemptedScene.reset();animated={};
@@ -98,12 +98,22 @@ class Worker {
        renderer.outputSized(true);
        pipelineperf::Scope renderTime(timings,4);const auto renderStarted=std::chrono::steady_clock::now();const auto renderReadsAt=reader.reads,renderPagesAt=reader.prefetchedPages;
        auto scene=renderer.render(animated,r.width,r.height,external::SharedReadView{&reader},assets,{},unsigned(profile.scale),profile.detail!=0,true,profile.precision!=0,true);
+       const auto&stageStats=renderer.stageStats();
+       if(stageStats.terrainMs>0)timings.add(6,stageStats.terrainMs);
+       if(stageStats.palettesMs>0)timings.add(7,stageStats.palettesMs);
+       if(stageStats.decodeMs>0)timings.add(8,stageStats.decodeMs);
+       if(stageStats.voxelMs>0)timings.add(9,stageStats.voxelMs);
+       if(stageStats.objectsMs>0)timings.add(10,stageStats.objectsMs);
+       if(stageStats.resolveMs>0)timings.add(11,stageStats.resolveMs);
+       if(stageStats.effectsMs>0)timings.add(12,stageStats.effectsMs);
+       if(stageStats.gpuResolved){timings.add(13,stageStats.gpuPrepareMs);timings.add(14,stageStats.gpuWaitMs);timings.add(15,stageStats.gpuReadbackMs);}
        const DWORD diagnosticNow=GetTickCount();if(!diagnosticAt||DWORD(diagnosticNow-diagnosticAt)>=5000){diagnosticAt=diagnosticNow;const auto&s=renderer.stageStats();const auto n=renderer.nativeStats();wchar_t line[768];
         swprintf(line,768,L"minimap render ok=%d gpu=%d reused=%d diagram-reused=%d raster=%dx%d ground=%dx%d pages=%llu resident=%llu actors=%llu ms terrain=%.2f palette=%.2f decode=%.2f voxel=%.2f objects=%.2f resolve=%.2f effects=%.2f total=%.2f",bool(scene),external::xbrzadapter::gpuUsed(),s.reused,reusedDiagram,r.width,r.height,n.width,n.height,(unsigned long long)n.pages,(unsigned long long)n.resident,(unsigned long long)s.actors,s.terrainMs,s.palettesMs,s.decodeMs,s.voxelMs,s.objectsMs,s.resolveMs,s.effectsMs,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-renderStarted).count());critical(line);
         wchar_t io[256];swprintf(io,256,L"minimap reads shared=%d sample-rpm=%u sample-prefetched-pages=%u render-rpm=%u render-prefetched-pages=%u",bool(shared),sampleReads,samplePages,reader.reads-renderReadsAt,reader.prefetchedPages-renderPagesAt);critical(io);
         wchar_t visibility[256];swprintf(visibility,256,L"minimap visibility sampled=%d ms=%.2f rpm=%llu pages=%llu cells=%llu cpu-terrain-reused=%d",s.visibilityAttempted,s.visibilityMs,(unsigned long long)s.visibilityCalls,(unsigned long long)s.visibilityPages,(unsigned long long)s.visibilityCells,s.cpuTerrainReused);critical(visibility);
         wchar_t work[1024];swprintf(work,1024,L"minimap preparation rpm-known=%d terrain=%llu [setup=%llu scan=%llu mask=%llu extras=%llu] palettes=%llu decode=%llu voxel=%llu objects=%llu resolve=%llu effects=%llu light-cells=%llu light-reuses=%llu sealed-light-cells=%llu geometry-checks=%llu probe-copies=%llu prepared-slots=%llu art-wanted=%llu art-scanned=%llu invalidation-keys=%llu invalidation-visits=%llu",s.readCountsKnown,(unsigned long long)s.terrainReads,(unsigned long long)s.setupReads,(unsigned long long)s.terrainScanReads,(unsigned long long)s.maskReads,(unsigned long long)s.extraReads,(unsigned long long)s.paletteReads,(unsigned long long)s.decodeReads,(unsigned long long)s.voxelReads,(unsigned long long)s.objectReads,(unsigned long long)s.resolveReads,(unsigned long long)s.effectReads,(unsigned long long)s.terrainLightCells,(unsigned long long)s.terrainLightReuses,(unsigned long long)s.terrainSealedCells,(unsigned long long)s.terrainGeometryChecks,(unsigned long long)s.terrainProbeCopies,(unsigned long long)s.terrainPreparedSlots,(unsigned long long)s.artWanted,(unsigned long long)s.artScanned,(unsigned long long)s.invalidationKeys,(unsigned long long)s.invalidationVisits);critical(work);
-        const auto ini=assets.liveINIDiagnostics();wchar_t bindings[384];swprintf(bindings,384,L"minimap bindings palettes=%llu shared-palette-hits=%llu ini-cumulative builds=%llu failures=%llu failed-build-reuses=%llu",(unsigned long long)assets.paletteSamples(),(unsigned long long)assets.paletteSampleHits(),(unsigned long long)ini.builds,(unsigned long long)ini.failures,(unsigned long long)ini.failureReuses);critical(bindings);
+        wchar_t resolve[512];swprintf(resolve,512,L"minimap resolve-detail final-gpu=%d direct=%d reused=%d prepare-ms=%.2f wait-ms=%.2f readback-ms=%.2f uploaded-bytes=%llu dispatches=%llu readbacks=%llu bin-refs=%llu terrain-page-checks=%llu terrain-page-reuses=%llu terrain-cell-skips=%llu",s.gpuResolved,bool(scene&&scene->gpu),s.reused,s.gpuPrepareMs,s.gpuWaitMs,s.gpuReadbackMs,(unsigned long long)s.gpuUploadBytes,(unsigned long long)s.gpuDispatches,(unsigned long long)s.gpuReadbacks,(unsigned long long)s.gpuBinRefs,(unsigned long long)s.terrainPageChecks,(unsigned long long)s.terrainPageReuses,(unsigned long long)s.terrainCellSkips);critical(resolve);
+        const auto ini=assets.liveINIDiagnostics();wchar_t bindings[768];swprintf(bindings,768,L"minimap bindings palettes=%llu shared-palette-hits=%llu ini-cumulative builds=%llu failures=%llu failed-build-reuses=%llu root-failures=%llu table-failures=%llu section-failures=%llu race-failures=%llu ambiguous-sections=%llu sealed-failure-reuses=%llu",(unsigned long long)assets.paletteSamples(),(unsigned long long)assets.paletteSampleHits(),(unsigned long long)ini.builds,(unsigned long long)ini.failures,(unsigned long long)ini.failureReuses,(unsigned long long)ini.rootFailures,(unsigned long long)ini.tableFailures,(unsigned long long)ini.sectionFailures,(unsigned long long)ini.raceFailures,(unsigned long long)ini.ambiguousSections,(unsigned long long)ini.fastFailureReuses);critical(bindings);
         wchar_t cache[256];swprintf(cache,256,L"minimap vxl-geometry-cache cumulative builds=%llu hits=%llu face-checks=%llu evictions=%llu charged-bytes=%llu",(unsigned long long)assets.voxelGeometryBuilds(),(unsigned long long)assets.voxelGeometryHits(),(unsigned long long)assets.voxelGeometryFaceChecks(),(unsigned long long)assets.voxelGeometryEvictions(),(unsigned long long)assets.voxelGeometryCacheBytes());critical(cache);
         if(!scene||s.failure!=external::radar::RenderFailure::None){std::wstring reason;for(unsigned char c:s.assetFailure){if(reason.size()==420)break;reason.push_back(c>=32&&c<127?wchar_t(c):L'_');}
          wchar_t failed[1280];swprintf(failed,1280,L"minimap render-failure reason=%hs object=%08X type=%08X id=%u kind=%d candidates=%llu rasterScale=%d vpl=%d lightChanged=%d gunPose=%d posture=%d shadow=%d hva=%d/%d faces=%llu/%llu pixels=%llu old=%llu new=%llu limit=%llu geometry=%llu/%llu decodeAttempts=%u detail=%ls",
@@ -147,8 +157,11 @@ public:
    if(r.pid!=request.pid||r.match!=request.match||r.reveal!=request.reveal||r.mode!=request.mode||r.gpu!=request.gpu||r.selection.revision!=request.selection.revision)retired=std::move(latest);
   }
   if(!r.pid&&request.pid)retirePending=true;
-  request=r;paused=false;if(r.pid&&!thread.joinable()){stop=false;thread=std::thread([this]{run();});}cv.notify_one();}
- void pause(){std::lock_guard<std::mutex> lock(mutex);paused=true;cv.notify_one();}
+  // The 170Hz UI may repeatedly set the SAME request. Waking the worker
+  // cannot advance a publication/rate deadline in that case.
+  const bool wake=changed||paused||retirePending||r.rate!=request.rate;
+  request=r;paused=false;if(r.pid&&!thread.joinable()){stop=false;thread=std::thread([this]{run();});}if(wake)cv.notify_one();}
+ void pause(){std::lock_guard<std::mutex> lock(mutex);if(paused)return;paused=true;cv.notify_one();}
  std::shared_ptr<const external::radar::Frame> get(){std::lock_guard<std::mutex> lock(mutex);return latest;}
  void shutdown(){std::shared_ptr<const external::radar::Frame> retired;{std::lock_guard<std::mutex> lock(mutex);stop=true;request={};retirePending=false;retired=std::move(latest);++generation;cv.notify_one();}if(thread.joinable())thread.join();}
 };
@@ -220,8 +233,8 @@ static void moveSecondaryEdit(){
  }
 }
 static void cancelDrag(){dragging=false;dragMatch=0;dragWindow=nullptr;auto captured=GetCapture();if((window&&captured==window)||(secondaryWindow&&captured==secondaryWindow))ReleaseCapture();}
-static void hidePrimary(){if(dragWindow==window)cancelDrag();recovery.suspend();primaryPaintGate.invalidate();if(window)ShowWindow(window,SW_HIDE);}
-static void hideSecondary(){if(secondaryEdit!=SecondaryEdit::None)finishSecondaryEdit();if(dragWindow==secondaryWindow)cancelDrag();secondaryRecovery.suspend();secondaryPaintGate.invalidate();if(secondaryWindow)ShowWindow(secondaryWindow,SW_HIDE);}
+static void hidePrimary(){if(dragWindow&&dragWindow==window)cancelDrag();recovery.suspend();primaryPaintGate.invalidate();if(window&&IsWindowVisible(window))ShowWindow(window,SW_HIDE);}
+static void hideSecondary(){if(secondaryEdit!=SecondaryEdit::None)finishSecondaryEdit();if(dragWindow&&dragWindow==secondaryWindow)cancelDrag();secondaryRecovery.suspend();secondaryPaintGate.invalidate();if(secondaryWindow&&IsWindowVisible(secondaryWindow))ShowWindow(secondaryWindow,SW_HIDE);}
 static void hide(){hidePrimary();hideSecondary();worker.pause();frame.reset();}
 static void invalidateDisplays(){secondaryMonitor.invalidate();primaryPaintGate.invalidate();secondaryPaintGate.invalidate();}
 static void navigate(HWND w,LPARAM lp){

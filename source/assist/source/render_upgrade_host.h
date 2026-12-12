@@ -247,11 +247,11 @@ static asyncwork::Recurring<Request,Frame> worker([](const Request&r)->std::shar
  lastFrameCompleteMs=completedMs;hasFrameCompleteTime=true;progress=2;timings.add(3,out->renderMs);return out;
 },notifyReady);
 #include "render_feedback_host.h"
-static void suspendScene(){patchMasks.clear();groupLease.reset();if(active){active=false;++generation;worker.invalidate();samplingWorker.invalidate();}feedback::hide();imageToken=0;overlaycompositor::host().hide(overlaycompositor::RenderUpgrade);}
+static void suspendScene(){if(!active&&!feedback::live&&!imageToken&&patchMasks.empty()&&!groupLease.frame())return;patchMasks.clear();groupLease.reset();if(active){active=false;++generation;worker.invalidate();samplingWorker.invalidate();}feedback::hide();imageToken=0;overlaycompositor::host().hide(overlaycompositor::RenderUpgrade);}
 static void suspend(){viewLease.reset();suspendScene();sidebarhud::stop();}
 static void stop(){suspend();overlaycompositor::host().suspend();}
 static void retireSession(){
- stop();
+ stop();sidebarhud::retireSession();
  samplingWorker.retire([]{sampleLast.reset();sampleReader.close();});
  worker.retire([]{worldPipeline.reset();renderer.reset();preparationMotion.reset();reader.close();assets.retire();process=epoch=0;hasFrameCompleteTime=false;});
 }

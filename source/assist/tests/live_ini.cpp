@@ -75,7 +75,8 @@ int main(){
  // Sealed publications share the section key directory across different
  // lookups. Incomplete directories are never presented as negative keys.
  struct PublishedRead {
-  Memory* memory;uint64_t* stamp;uint32_t* blocked;unsigned* keyReads;
+  Memory* memory;uint64_t* stamp;uint32_t* blocked;unsigned* keyReads;std::shared_ptr<const void>*owner=nullptr;
+  std::shared_ptr<const void> sealedResourceEpoch()const{return owner?*owner:nullptr;}
   uint64_t progress()const{return *stamp;}
   bool operator()(uint32_t p,void*out,size_t n)const{
    if(p==0x1500C||p==0x1510C)++*keyReads;
@@ -96,5 +97,38 @@ int main(){
  assert(!indexed.get(sealed,0x12000,1,"GI","Palette",out)&&keyReads==2);
  ++stamp;blocked=0;
  assert(indexed.get(sealed,0x12000,1,"GI","Palette",out)&&out=="second"&&keyReads==4);
+ // Duplicate names only poison the ambiguous section, not thousands of
+ // unique names. The queried duplicate must never choose first/last entry.
+ m.ini(0x12000,"GI","Cameo","unique");m.index(0x12028,0x14000,3);
+ m.put(0x1400C,0x17000);m.put(0x1700C,0x17500);m.text(0x17500,"Other");
+ m.put(0x14014,0x17100);m.put(0x1710C,0x17600);m.text(0x17600,"oThEr");
+ m.index(0x1702C,0x1B000,1);m.put(0x1B004,0x17200);m.put(0x1720C,0x17580);m.put(0x17210,0x17680);m.text(0x17580,"Cameo");m.text(0x17680,"ambiguous-first");
+ m.index(0x1712C,0x1C000,1);m.put(0x1C004,0x17300);m.put(0x1730C,0x17580);m.put(0x17310,0x17780);m.text(0x17780,"ambiguous-second");
+ LiveINI duplicates;duplicates.beginPresentation(100,250);
+ assert(duplicates.get(read,0x12000,2,"GI","Cameo",out)&&out=="unique");
+ assert(!duplicates.get(read,0x12000,2,"OTHER","Cameo",out)&&out.empty());
+ auto dd=duplicates.indexDiagnostics();assert(dd.builds==1&&dd.failures==0&&dd.ambiguousSections==1);
+ // Same sealed token + same resource content: one real failure, then
+ // thousands of lookups can reuse it without rereading the root header.
+ std::shared_ptr<const void> owner=std::make_shared<const int>(1);
+ sealed.owner=&owner;LiveINI failed;failed.beginPresentation(100,250);++stamp;
+ blocked=0x1710C;assert(!failed.get(sealed,0x12000,2,"GI","Cameo",out));
+ const auto failedReads=m.reads;
+ for(int i=0;i<10000;++i)assert(!failed.get(sealed,0x12000,2,"GI","Cameo",out));
+ auto fd=failed.indexDiagnostics();assert(m.reads==failedReads&&fd.sectionFailures==1&&fd.fastFailureReuses==10000);
+ // The same artwork stamp can be paired with a NEW world token. Retry
+ // the outstanding section if that publication now supplies it.
+ owner=std::make_shared<const int>(2);blocked=0;
+ assert(failed.get(sealed,0x12000,2,"GI","Cameo",out)&&out=="unique");
+ assert(failed.indexDiagnostics().builds==2);
+ // Invalid root failure is similarly bounded, but new resource stamp,
+ // generation or presentation must allow a genuine recheck.
+ LiveINI rootFailure;rootFailure.beginPresentation(100,250);
+ blocked=0x12000;assert(!rootFailure.get(sealed,0x12000,2,"GI","Cameo",out));
+ auto failedRootReads=m.reads;
+ for(int i=0;i<1000;++i)assert(!rootFailure.get(sealed,0x12000,2,"GI","Cameo",out));
+ assert(m.reads==failedRootReads&&rootFailure.indexDiagnostics().rootFailures==1);
+ ++stamp;blocked=0;assert(rootFailure.get(sealed,0x12000,2,"GI","Cameo",out));
+ std::cout<<"PASS 10000 sealed index failure lookups and 1000 root failure lookups without repeated reads; new owner/stamp recovers, duplicate isolation\n";
  std::cout<<"PASS live INI case lookup, bounded reads, invalid pointers/counts, concurrent index changes, empty values, cache generations and native/live/file precedence\n";
 }

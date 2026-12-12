@@ -3,6 +3,10 @@
 #include <string>
 #include <mutex>
 #include <cstdio>
+#include <condition_variable>
+#include <chrono>
+#include <thread>
+#include <vector>
 #include "release_version.h"
 
 // Host-only, bounded critical diagnostics. Never included by GameRuntime.
@@ -40,19 +44,77 @@ inline bool append(const std::wstring& path,const std::string& data,LONGLONG lim
  DWORD written=0;bool ok=WriteFile(f,data.data(),DWORD(data.size()),&written,nullptr)&&written==data.size();
  CloseHandle(f);return ok;
 }
-inline bool write(const std::wstring& message){
- ErrorGuard error;auto&s=state();std::lock_guard<std::mutex> lock(s.mutex);
+// Stamp at the producer, not at the writer: deferred records retain the
+// real observation time and thread ID. Critical callers still write directly.
+inline bool format(const std::wstring&message,std::string&bytes){
  SYSTEMTIME time{};GetLocalTime(&time);wchar_t prefix[160];
  swprintf(prefix,160,L"%04u-%02u-%02u %02u:%02u:%02u.%03u v%ls host=%lu tid=%lu ",
   time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute,time.wSecond,time.wMilliseconds,
   RA2_RELEASE_VERSION_W,GetCurrentProcessId(),GetCurrentThreadId());
  std::wstring line=prefix;line+=message.substr(0,4096);line+=L"\r\n";
  int size=WideCharToMultiByte(CP_UTF8,0,line.data(),int(line.size()),nullptr,0,nullptr,nullptr);
- if(size<=0)return false;std::string bytes(size,'\0');
- if(!WideCharToMultiByte(CP_UTF8,0,line.data(),int(line.size()),&bytes[0],size,nullptr,nullptr))return false;
+ if(size<=0)return false;bytes.resize(size);
+ return WideCharToMultiByte(CP_UTF8,0,line.data(),int(line.size()),bytes.data(),size,nullptr,nullptr)!=0;
+}
+inline bool writeBytes(const std::string&bytes){
+ auto&s=state();std::lock_guard<std::mutex>lock(s.mutex);
  const auto& selected=s.active.empty()?s.preferred:s.active;
  if(append(selected,bytes)){s.active=selected;return true;}
  if(selected!=s.fallback&&append(s.fallback,bytes)){s.active=s.fallback;return true;}
  return false;
 }
+inline bool write(const std::wstring&message){
+ ErrorGuard error;std::string bytes;return format(message,bytes)&&writeBytes(bytes);
+}
+// The high-volume observation path must not contend on the file mutex or
+// execute CreateFile/GetFileSize/WriteFile on the Host/UI tick. The writer
+// batches complete records, keeps the same rotation/fallback rules and
+// drains on normal shutdown. Critical fault/connection records stay sync.
+class Deferred {
+ static constexpr size_t MaxQueued=512,MaxBytes=512*1024,BatchBytes=64*1024;
+ std::mutex mutex_;std::condition_variable wake_;std::thread thread_;bool stopping_=false;
+ std::vector<std::string>pending_;size_t pendingBytes_=0;uint64_t dropped_=0;
+ void run(){
+  std::vector<std::string>batch;std::string bytes;uint64_t lost=0;
+  for(;;){
+   uint64_t dropped=0;
+   {std::unique_lock<std::mutex>lock(mutex_);
+    wake_.wait(lock,[&]{return stopping_||!pending_.empty();});
+    if(pending_.empty()&&stopping_)return;
+    // Bound batching latency. A full queue or shutdown wakes immediately.
+    wake_.wait_for(lock,std::chrono::milliseconds(40),[&]{return stopping_||pendingBytes_>=BatchBytes;});
+    batch.swap(pending_);pendingBytes_=0;dropped=dropped_;dropped_=0;
+   }
+   try{
+    if(dropped||lost){std::string note;if(format(L"deferred-log-loss queue="+std::to_wstring(dropped)+L" write="+std::to_wstring(lost),note)&&writeBytes(note))lost=0;else lost+=dropped;}
+    bytes.clear();size_t records=0;
+    auto flush=[&]{if(bytes.empty())return;if(!writeBytes(bytes))lost+=records;bytes.clear();records=0;};
+    for(const auto&line:batch){if(bytes.size()+line.size()>BatchBytes)flush();bytes+=line;++records;}flush();
+   }catch(...){lost+=batch.size();}
+   batch.clear(); // release record owners, keep vector/string capacity
+  }
+ }
+public:
+ Deferred()=default;Deferred(const Deferred&)=delete;Deferred&operator=(const Deferred&)=delete;
+ ~Deferred(){shutdown();}
+ bool submit(std::string bytes){
+  std::lock_guard<std::mutex>lock(mutex_);
+  if(stopping_)return false;
+  if(pending_.size()>=MaxQueued||bytes.size()>MaxBytes-pendingBytes_){++dropped_;return false;}
+  try{
+   if(!thread_.joinable())thread_=std::thread([this]{run();});
+   pending_.push_back(std::move(bytes));pendingBytes_+=pending_.back().size();
+  }catch(...){++dropped_;return false;}
+  wake_.notify_one();return true;
+ }
+ void shutdown(){
+  {std::lock_guard<std::mutex>lock(mutex_);stopping_=true;wake_.notify_one();}
+  if(thread_.joinable())thread_.join();
+ }
+};
+inline Deferred&deferred(){(void)state();static Deferred queue;return queue;}
+inline bool writeDeferred(const std::wstring&message){
+ ErrorGuard error;try{std::string bytes;return format(message,bytes)&&deferred().submit(std::move(bytes));}catch(...){return false;}
+}
+inline void shutdownDeferred(){deferred().shutdown();}
 }

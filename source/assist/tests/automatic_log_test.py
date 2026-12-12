@@ -31,6 +31,7 @@ body=r'''
 #include <thread>
 static thread_local DWORD error=77;static bool denyPreferred=false,denyAll=false,denyRotate=false,failWrite=false;
 static std::map<std::wstring,std::string> files;
+static std::atomic<bool> blockWrites{false},writerEntered{false};static std::atomic<unsigned> writeCalls{0};
 static LONGLONG perf=0;
 void QueryPerformanceCounter(LARGE_INTEGER*t){t->QuadPart=++perf;}
 void QueryPerformanceFrequency(LARGE_INTEGER*t){t->QuadPart=1000000;}
@@ -43,7 +44,7 @@ bool GetFileSizeEx(HANDLE h,LARGE_INTEGER*n){n->QuadPart=files[*(std::wstring*)h
 bool CloseHandle(HANDLE h){delete (std::wstring*)h;error=999;return true;}
 DWORD GetFileAttributesW(const wchar_t*p){return files.count(p)?128:INVALID_FILE_ATTRIBUTES;}
 bool MoveFileExW(const wchar_t*a,const wchar_t*b,DWORD){if(denyRotate)return false;assert(files.count(a));files[b]=files[a];files.erase(a);return true;}
-bool WriteFile(HANDLE h,const void*p,DWORD n,DWORD*w,void*){if(failWrite){*w=0;return false;}files[*(std::wstring*)h].append((const char*)p,n);*w=n;return true;}
+bool WriteFile(HANDLE h,const void*p,DWORD n,DWORD*w,void*){++writeCalls;if(blockWrites){writerEntered=true;while(blockWrites)std::this_thread::yield();}if(failWrite){*w=0;return false;}files[*(std::wstring*)h].append((const char*)p,n);*w=n;return true;}
 void GetLocalTime(SYSTEMTIME*t){*t={2026,10,5,16,18,30,12,345};}DWORD GetCurrentProcessId(){return 456;}DWORD GetCurrentThreadId(){return 789;}
 int WideCharToMultiByte(unsigned,DWORD,const wchar_t*p,int n,char*out,int cap,void*,void*){std::wstring_convert<std::codecvt_utf8<wchar_t>> c;auto s=c.to_bytes(p,p+n);if(out){assert(cap>=int(s.size()));memcpy(out,s.data(),s.size());}return s.size();}
 static void featureWindows(){
@@ -97,6 +98,22 @@ int main(){
  assert(autolog::append(debug,"first",8));
  assert(autolog::append(debug,"second",8));
  assert(files[debug]=="second"&&files[debug+L".1"]=="first");
+ // Exercise real production deferred writer: a blocked file sink must not
+ // block the producer. Full records retain the original stamp/tid, and
+ // normal drain writes them in batches rather than 1 open/write per event.
+ files[fallback].clear();error=77;writeCalls=0;blockWrites=true;writerEntered=false;
+ assert(autolog::writeDeferred(L"first deferred"));assert(error==77);
+ auto until=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+ while(!writerEntered){assert(std::chrono::steady_clock::now()<until);std::this_thread::yield();}
+ for(int i=0;i<512;++i)assert(autolog::writeDeferred(L"moving-acquisition frame="+std::to_wstring(i)));
+ assert(!autolog::writeDeferred(L"overflow")&&error==77);
+ blockWrites=false;autolog::shutdownDeferred();
+ assert(files[fallback].find("first deferred")!=std::string::npos&&files[fallback].find("frame=511")!=std::string::npos);
+ assert(files[fallback].find("deferred-log-loss queue=1")!=std::string::npos);
+ assert(files[fallback].find("overflow")==std::string::npos&&writeCalls<10);
+ lines=0;for(char c:files[fallback])if(c=='\n')++lines;assert(lines==514);
+ assert(error==77);
+
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
@@ -107,6 +124,7 @@ with tempfile.TemporaryDirectory() as tmp:
 s=(root/'assist/source/main.cpp').read_text();runtime=(root/'game_runtime/source/runtime.cpp').read_text()
 assert 'static void critical(const std::wstring& s){autolog::write(s);diag(s);}' in s
 assert 'autolog::initialize(root);autolog::write(L"host-start' in s
+assert 'autolog::writeDeferred(message);diag(message);' in s and 'autolog::shutdownDeferred();' in s
 assert 'reapBridges();logBridgeHealth();updateDebugEntries();' in s
 assert 'automatic_log.h' not in runtime and 'CreateFileW' not in runtime and 'WriteFile' not in runtime
-print('PASS automatic/debug log rotation, UTF-8, fallback, write failures, concurrent records, and feature report timing, sampling and outcome counters')
+print('PASS automatic/debug log rotation, UTF-8, fallback, write failures, concurrent records, deferred nonblocking producer, bounded batching/drain, and feature report timing, sampling and outcome counters')

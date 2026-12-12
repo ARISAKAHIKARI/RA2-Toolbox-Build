@@ -46,13 +46,20 @@ template<class Assets>class SceneRenderer {
  bool outputSized_=false;
  std::shared_ptr<const worldscene::Snapshot> preparedWorld_;
  std::array<std::array<std::shared_ptr<const voxel::Image>,47>,2> worldShroud_{};
- struct Cached {std::shared_ptr<voxel::Image> image=std::make_shared<voxel::Image>();bool ready=false;uint32_t retry=0;};
+ struct Cached {std::shared_ptr<const voxel::Image> image;bool ready=false;uint32_t retry=0;};
  struct SpriteCached {std::shared_ptr<const voxel::Image> image=std::make_shared<voxel::Image>();bool ready=false;uint32_t retry=0;};
  using ArtKey=std::tuple<uint32_t,uint32_t,int,int,uint32_t,uint32_t>;
  using ImageKey=std::tuple<uint32_t,uint32_t,int,int,int,int,int,int,int,int,int,uint32_t,uint32_t,uint64_t,int,int,int>;
  using ObjectKey=std::pair<uint32_t,uint32_t>;
  static ArtKey artKey(const Marker&m){return {m.type,m.owner,m.kind,(m.kind==5||m.kind==7)?0:m.pose.variant,m.kind>=5?m.object:0,m.kind>=5?m.id:0};}
- static ImageKey imageKey(const Marker&m){return {m.type,m.owner,m.kind,m.pose.body,m.pose.turret,m.pose.frame,m.pose.variant,m.pose.buildingFlags,m.pose.doorFrame,m.pose.bodyFine,m.pose.turretFine,m.kind>=5?m.object:0,m.kind>=5?m.id:0,visual::postureSignature(m.pose),m.pose.turretFrame,m.pose.hvaBody,m.pose.hvaTurret};}
+ template<class A>static auto pureShapePose(const typename A::ActorArt&a,int)->decltype(bool(A::pureShapePose(a))){return A::pureShapePose(a);}
+ template<class A>static bool pureShapePose(const typename A::ActorArt&,long){return false;}
+ ImageKey imageKey(const Marker&m)const{
+  // Do not infer pure SHP from the sampled unit flag: disk VXL and building
+  // guns can disagree with it. Canonicalize only verified captured art.
+  const auto art=art_.find(artKey(m));const auto pose=visual::materialPoseKey(m.pose,art!=art_.end()&&pureShapePose<Assets>(art->second,0));
+  return {m.type,m.owner,m.kind,pose.body,pose.turret,m.pose.frame,m.pose.variant,m.pose.buildingFlags,m.pose.doorFrame,pose.bodyFine,pose.turretFine,m.kind>=5?m.object:0,m.kind>=5?m.id:0,pose.posture,m.pose.turretFrame,pose.hvaBody,pose.hvaTurret};
+ }
  static ArtKey artKey(const ImageKey&k){return {std::get<0>(k),std::get<1>(k),std::get<2>(k),(std::get<2>(k)==5||std::get<2>(k)==7)?0:std::get<6>(k),std::get<11>(k),std::get<12>(k)};}
  template<class A>static auto voxelArt(const A&a,int)->decltype(bool(a.voxel)){return a.voxel;}
  template<class A>static bool voxelArt(const A&,long){return false;}
@@ -79,6 +86,8 @@ template<class Assets>class SceneRenderer {
  template<class A>static bool refreshPalette(A&,typename A::ActorArt&,bool&changed,long){changed=false;return true;}
  template<class A>static auto refreshOverlay(A&a,uint32_t t,uint32_t p,int f,bool terrain,bool&changed,int)->decltype(a.refreshOverlayPalette(t,p,f,terrain,changed),bool()){return a.refreshOverlayPalette(t,p,f,terrain,changed);}
  template<class A>static bool refreshOverlay(A&,uint32_t,uint32_t,int,bool,bool&changed,long){changed=false;return true;}
+ template<class A>static auto sharedTile(A&a,uint32_t type,unsigned sub,const std::array<uint32_t,256>&palette,std::shared_ptr<const voxel::Image>&out,int)->decltype(a.tileShared(type,sub,palette,out),bool()){return a.tileShared(type,sub,palette,out);}
+ template<class A>static bool sharedTile(A&a,uint32_t type,unsigned sub,const std::array<uint32_t,256>&palette,std::shared_ptr<const voxel::Image>&out,long){voxel::Image image;if(!a.tile(type,sub,palette,image))return false;out=std::make_shared<const voxel::Image>(std::move(image));return true;}
  template<class A>static auto sharedActor(A&a,const typename A::ActorArt&art,const visual::Pose&pose,std::shared_ptr<const voxel::Image>&out,int)->decltype(a.renderSharedActor(art,pose,out),bool()){return a.renderSharedActor(art,pose,out);}
  template<class A>static bool sharedActor(A&a,const typename A::ActorArt&art,const visual::Pose&pose,std::shared_ptr<const voxel::Image>&out,long){voxel::Image image;if(!a.renderActor(art,pose,image))return false;camera::opaque(image);out=std::make_shared<const voxel::Image>(std::move(image));return true;}
  template<class A>static auto captureActor(A&a,const Marker&m,typename A::ActorArt&art,int)->decltype(a.captureActor(m.object,m.type,m.id,art,&m.pose,m.disguised?m.kind:-1,m.owner),bool()){return a.captureActor(m.object,m.type,m.id,art,&m.pose,m.disguised?m.kind:-1,m.owner);}
@@ -117,10 +126,12 @@ template<class Assets>class SceneRenderer {
  colorprecision::Mode precision_=colorprecision::Mode::NativeSteps;
  lighting::State buildingLight_;uint64_t voxelLightRevision_=0;bool voxelLightKnown_=false;
  struct DecodeStats {unsigned attempts=0,hits=0;double milliseconds=0,budget=0;} decodeStats_;
- struct StageStats {double terrainMs=0,materialsMs=0,palettesMs=0,decodeMs=0,voxelMs=0,objectsMs=0,resolveMs=0,effectsMs=0;size_t overlayScanCells=0,actors=0,terrainLightCells=0,terrainGeometryChecks=0,terrainProbeCopies=0,terrainPreparedSlots=0,terrainLightReuses=0,terrainSealedCells=0;bool reused=false;
+ struct StageStats {double terrainMs=0,materialsMs=0,palettesMs=0,decodeMs=0,voxelMs=0,objectsMs=0,resolveMs=0,effectsMs=0;size_t overlayScanCells=0,actors=0,terrainLightCells=0,terrainGeometryChecks=0,terrainProbeCopies=0,terrainPreparedSlots=0,terrainLightReuses=0,terrainSealedCells=0,terrainPageChecks=0,terrainPageReuses=0,terrainCellSkips=0;bool reused=false;
   bool readCountsKnown=false;uint64_t terrainReads=0,paletteReads=0,decodeReads=0,voxelReads=0,objectReads=0,resolveReads=0,effectReads=0;
   uint64_t setupReads=0,terrainScanReads=0,maskReads=0,extraReads=0;size_t artWanted=0,artScanned=0,invalidationKeys=0,invalidationVisits=0;
   double visibilityMs=0;size_t visibilityCalls=0,visibilityPages=0,visibilityCells=0;bool visibilityAttempted=false,cpuTerrainReused=false;
+  bool gpuResolved=false;double gpuPrepareMs=0,gpuWaitMs=0,gpuReadbackMs=0;
+  uint64_t gpuUploadBytes=0,gpuDispatches=0,gpuReadbacks=0,gpuBinRefs=0;
   RenderFailure failure=RenderFailure::None;uint32_t failureObject=0,failureType=0,failureID=0;int failureKind=-1,rasterScale=0,hvaBody=0,hvaTurret=0;
   bool voxelLightAvailable=false,voxelLightChanged=false,gunPoseValid=false,postureAvailable=false,shadowAvailable=false;
   size_t candidates=0,liveFaces=0,posePixels=0,replacementPixels=0,newPixels=0,geometryBytes=0;std::string assetFailure;
@@ -150,9 +161,15 @@ template<class Assets>class SceneRenderer {
  std::map<ObjectKey,ImageKey> displayed_;size_t actorCursor_=0,transientCursor_=0;repairvisuals::Assets repairAssets_;
  std::shared_ptr<const Terrain> building_,complete_,blocked_;bool dynamicFailure_=false,materialsReady_=false;
  std::weak_ptr<const worldframe::Snapshot> verifiedTerrainSource_;SceneRegion verifiedTerrainRegion_{};
+ // A completed whole-map lighting proof can span observations which borrow
+ // the SAME immutable cell pages. Converter color rows are revalidated on
+ // every NEW token before skipping the per-cell signature scan.
+ bool terrainProofReady_=false;
+ std::vector<uint32_t> terrainProofPages_;std::vector<uint64_t> terrainProofBits_,terrainProofSharedBits_;
+ std::vector<std::pair<uint32_t,lighting::State>> terrainProofShades_;
  SceneRegion visibleCellRegion_{};double visibleCellHaloX_=0,visibleCellHaloY_=0;
  std::vector<size_t> visibleCellPositions_;
- struct Paint {lighting::State light;uint64_t signature=0;};
+ struct Paint {lighting::State light;uint64_t signature=0;uint32_t sealedPage=0;};
  std::vector<Paint> evaluatedPaint_;std::vector<uint32_t> evaluatedStamp_;uint32_t evaluationEpoch_=0;
  asyncwork::FramePool<Scene> outputPool_;
  camera::FrameReuse<Scene> gpuFrameReuse_;
@@ -196,7 +213,7 @@ template<class Assets>class SceneRenderer {
    if(!x.sourceColor&&n<a.colors.size()&&a.colors[n]!=b.colors[n])return false;
   }return true;
  }
- void clearBackground(){verifiedTerrainSource_.reset();nativePageMasks_.reset();gpuFrameReuse_.reset();nativePresentation_={};objectCanvas_.clear();++motionTerrainRevision_;building_.reset();complete_.reset();blocked_.reset();dynamicFailure_=false;pending_={};background_={};baseScene_.reset();maskedBaseScene_.reset();gpuBaseTiles_.reset();cpuBaseFallback_={};maskSource_.reset();mask_={};gpuMaskPlan_.reset();cpuMaskPlan_.reset();maskPixels_.reset();liveMaskValid_=false;cells_.clear();baseCells_.clear();cellReadPlan_.clear();prepared_.clear();painted_.clear();cursor_=baseCursor_=0;probing_=probeChanged_=pendingIncomplete_=backgroundIncomplete_=false;backgroundRetry_=0;}
+ void clearBackground(){verifiedTerrainSource_.reset();terrainProofReady_=false;terrainProofPages_.clear();terrainProofShades_.clear();nativePageMasks_.reset();gpuFrameReuse_.reset();nativePresentation_={};objectCanvas_.clear();++motionTerrainRevision_;building_.reset();complete_.reset();blocked_.reset();dynamicFailure_=false;pending_={};background_={};baseScene_.reset();maskedBaseScene_.reset();gpuBaseTiles_.reset();cpuBaseFallback_={};maskSource_.reset();mask_={};gpuMaskPlan_.reset();cpuMaskPlan_.reset();maskPixels_.reset();liveMaskValid_=false;cells_.clear();baseCells_.clear();cellReadPlan_.clear();prepared_.clear();painted_.clear();cursor_=baseCursor_=0;probing_=probeChanged_=pendingIncomplete_=backgroundIncomplete_=false;backgroundRetry_=0;}
 
 public:
  explicit SceneRenderer(size_t pages=camera::NativeCanvas::MaximumPages):nativeBudget_(pages==camera::NativeCanvas::MaximumPages?camera::NativeCanvas::sharedBudget():std::make_shared<camera::NativeCanvas::Budget>()){if(pages!=camera::NativeCanvas::MaximumPages)nativeBudget_->maximum=std::clamp<size_t>(pages,1,camera::NativeCanvas::MaximumPages);}
@@ -291,10 +308,52 @@ public:
   // above still invalidate the background before this decision.
   const auto terrainSource=lighting::sealedSource(read,0);
   const bool exactTerrainSource=terrainSource&&terrainSource==frame.sourceFrame;
-  const bool reuseTerrain=exactTerrainSource&&verifiedTerrainSource_.lock()==terrainSource&&
-   !building_&&!backgroundIncomplete_&&complete_==frame.terrain&&backgroundLight_==scene&&sameRegion(region,verifiedTerrainRegion_);
+  const auto priorTerrainSource=verifiedTerrainSource_.lock();
+  // Terrain sampler gives every completed publication a new owner, even
+  // when all static material inputs agree. Check the actual ground identity
+  // once and reuse that result in the ordinary bank admission below.
+  bool sourceCompared=false,sameGround=false;
+  auto sameGroundSource=[&]{
+   if(!sourceCompared){sourceCompared=true;sameGround=complete_&&(complete_==frame.terrain||sameSource(*complete_,*frame.terrain,region.active));}
+   return sameGround;
+  };
+  const bool reusableTerrain=exactTerrainSource&&priorTerrainSource&&
+   !building_&&!backgroundIncomplete_&&backgroundLight_==scene&&sameRegion(region,verifiedTerrainRegion_)&&sameGroundSource();
+  bool reuseTerrain=reusableTerrain&&priorTerrainSource==terrainSource;
+  bool partialTerrainProof=false;
+  std::unordered_map<uint32_t,lighting::State> proofShading;
+  if(reusableTerrain&&!reuseTerrain&&!region.active&&terrainProofReady_&&
+     worldframe::displayGraphSource(terrainSource->key)&&terrainSource->key.sameWorld(priorTerrainSource->key)){
+   // Validate converter RGB rows independently; their bytes can change
+   // even if all Cell pages are borrowed from the preceding publication.
+   bool sameShading=true;lighting::TintCache tints;
+   for(const auto&entry:terrainProofShades_){auto current=scene;tints.shade(read,entry.first,current);
+    if(!current.sameShading(entry.second)){sameShading=false;break;}
+    proofShading.emplace(entry.first,std::move(current));
+   }
+   if(sameShading&&lighting::sealedSource(read,0)==terrainSource){
+    terrainProofSharedBits_.assign(terrainProofBits_.size(),0);
+    size_t shared=0;
+    for(uint32_t address:terrainProofPages_){++stageStats_.terrainPageChecks;
+     const auto*page=terrainSource->find(address);
+     if(page&&page==priorTerrainSource->find(address)){
+      const auto slot=address/worldframe::PageSize;
+      terrainProofSharedBits_[slot/64]|=uint64_t(1)<<(slot%64);++shared;
+     }
+    }
+    stageStats_.terrainPageReuses=shared;
+    if(shared==terrainProofPages_.size())reuseTerrain=true;
+    else partialTerrainProof=shared!=0;
+   }
+   if(!partialTerrainProof&&!reuseTerrain)proofShading.clear();
+  }
+  if(reuseTerrain){
+   // Ground ownership is not the dynamic shroud/overlay observation.
+   // Retain the pixels but advance the current Terrain and proof token.
+   complete_=frame.terrain;verifiedTerrainSource_=terrainSource;
+  }
   if(!reuseTerrain){
-  verifiedTerrainSource_.reset();
+  verifiedTerrainSource_.reset();terrainProofReady_=false;
   // A pending bank cannot combine lighting from two different global states.
   if(building_&&buildingLight_!=scene){building_.reset();pending_={};prepared_.clear();cursor_=baseCursor_=0;}
 
@@ -302,7 +361,7 @@ public:
    pending_.retainGround(outputSized_);
    if(coverageLocal_)pending_.restrictPaint(int(coverage_.left),int(coverage_.top),int(coverage_.right),int(coverage_.bottom));return true;};
   if(!building_){
-   building_=frame.terrain;buildingLight_=scene;bankSameSource_=complete_&&(complete_==building_||sameSource(*complete_,*building_,region.active));cursor_=baseCursor_=0;prepared_.clear();probeChanged_=pendingIncomplete_=false;
+   building_=frame.terrain;buildingLight_=scene;bankSameSource_=sameGroundSource();cursor_=baseCursor_=0;prepared_.clear();probeChanged_=pendingIncomplete_=false;
    if(!bankSameSource_){cells_.clear();baseCells_.clear();cellReadPlan_.clear();visibleCellRegion_={};visibleCellPositions_.clear();
    for(size_t n=0;n<building_->colors.size();++n)if(building_->colors[n]||building_->art[n].sourceColor){
     int x=int(n%512),y=int(n/512);mapbounds::TileOrigin origin;
@@ -323,7 +382,7 @@ public:
    // actually needs it; preserve partial scratch across presentations.
    if(!probing_){prepared_.resize(cells_.size());stageStats_.terrainPreparedSlots+=prepared_.size();if(!resetPending())return {};}
   }
-  size_t staticPixels=0;for(const auto&i:tiles_)staticPixels+=camera::pixels(*i.second.image);
+  size_t staticPixels=0;for(const auto&i:tiles_)if(i.second.image)staticPixels+=camera::pixels(*i.second.image);
   const Terrain*evaluatedTerrain=building_.get();
   if(!region.active&&!exactTerrainSource){
    // Stable whole-map verification visits every Cell. A partial first build
@@ -337,7 +396,7 @@ public:
   evaluatedPaint_.resize(evaluatedTerrain->art.size());evaluatedStamp_.resize(evaluatedTerrain->art.size());
   if(!++evaluationEpoch_){std::fill(evaluatedStamp_.begin(),evaluatedStamp_.end(),0);++evaluationEpoch_;}
   lighting::TintCache terrainTints;
-  std::unordered_map<uint32_t,lighting::State> converterShading;
+  std::unordered_map<uint32_t,lighting::State> converterShading=std::move(proofShading);
   uint32_t lastConverter=0;const lighting::State*lastShading=nullptr;
   auto shading=[&](uint32_t converter)->const lighting::State&{
    if(!lastShading||lastConverter!=converter){
@@ -352,7 +411,9 @@ public:
    if(!fresh&&stamp==evaluationEpoch_)return cached;
    const auto&cell=evaluatedTerrain->art[index];
    lighting::CellLightFields fields;
+   cached.sealedPage=0;
    if(!fresh&&exactTerrainSource&&lighting::sealedCell(read,cell.cell,fields,0)){
+    cached.sealedPage=(cell.cell+lighting::CellLightFields::ConverterOffset)&~(worldframe::PageSize-1);
     ++stageStats_.terrainSealedCells;
     const bool valid=fields.valid();
     const auto&material=valid?shading(fields.converter):scene;
@@ -378,7 +439,26 @@ public:
   auto verifyVisible=[&](bool fresh=false){
    if(!evaluatedTerrain||painted_.size()!=cells_.size())return false;
    if(!region.active){
-    for(size_t n=0;n<cells_.size();++n)if(prepare(cells_[n],fresh).signature!=painted_[n])return false;
+    terrainProofReady_=false;
+    bool candidate=exactTerrainSource&&!fresh&&worldframe::displayGraphSource(terrainSource->key);
+    if(candidate){terrainProofPages_.clear();terrainProofShades_.clear();terrainProofBits_.assign(0x80000000u/worldframe::PageSize/64,0);}
+    for(size_t n=0;n<cells_.size();++n){
+     const size_t index=cells_[n];auto&cached=evaluatedPaint_[index];
+     // The preceding proof evaluated this same cell and light. A shared
+     // immutable page plus freshly verified converter rows is exactly the
+     // same input; changed pages still go through prepare().
+     const size_t page=cached.sealedPage/worldframe::PageSize;
+     const bool shared=partialTerrainProof&&!fresh&&cached.sealedPage&&evaluatedStamp_[index]&&
+      page/64<terrainProofSharedBits_.size()&&
+      (terrainProofSharedBits_[page/64]&(uint64_t(1)<<(page%64)))&&cached.signature==painted_[n];
+     if(shared){evaluatedStamp_[index]=evaluationEpoch_;++stageStats_.terrainCellSkips;}
+     const auto&paint=shared?cached:prepare(index,fresh);if(paint.signature!=painted_[n])return false;
+     if(candidate){if(!paint.sealedPage){candidate=false;continue;}
+      const auto page=paint.sealedPage/worldframe::PageSize;auto&word=terrainProofBits_[page/64];const uint64_t bit=uint64_t(1)<<(page%64);
+      if(!(word&bit)){word|=bit;terrainProofPages_.push_back(paint.sealedPage);}
+     }
+    }
+    if(candidate){for(const auto&entry:converterShading)terrainProofShades_.push_back(entry);terrainProofReady_=true;}
     return true;
    }
    double haloX=30,haloY=30;
@@ -409,6 +489,7 @@ public:
    return true;
   };
   bool visibleVerified=building_&&bankSameSource_&&verifyVisible();
+  partialTerrainProof=false;
   if(region.active&&bankSameSource_&&!visibleVerified)probeChanged_=true;
   bool committed=false;
   // Whole-map verification above already evaluated every cell. Do not stall
@@ -449,7 +530,7 @@ public:
     auto&paint=prepared_[position];if(!probeChanged_)paint=prepare(index);
     if(cell.type&&(!coverageLocal_||coverage_.tile(origin.x,origin.y))){
      auto&tile=tiles_[{cell.type,cell.sub}];
-     if(!tile.ready&&paletteReady&&loads<64&&(!tile.retry||int32_t(frame.tick-tile.retry)>=0)){++loads;tile.ready=assets.tile(cell.type,cell.sub,palette,*tile.image);if(tile.ready){auto n=camera::pixels(*tile.image);if(staticPixels+n<=64*1024*1024)staticPixels+=n;else{tile.ready=false;tile.image=std::make_shared<voxel::Image>();}}tile.retry=frame.tick+2000;}
+     if(!tile.ready&&paletteReady&&loads<64&&(!tile.retry||int32_t(frame.tick-tile.retry)>=0)){++loads;tile.ready=sharedTile(assets,cell.type,cell.sub,palette,tile.image,0)&&bool(tile.image);if(tile.ready){auto n=camera::pixels(*tile.image);if(staticPixels+n<=64*1024*1024)staticPixels+=n;else{tile.ready=false;tile.image.reset();}}tile.retry=frame.tick+2000;}
      if(!tile.ready&&paletteReady&&loads>=64&&!tile.retry)break;
      pending_.terrainSource(index,tile.ready?tile.image:nullptr,px,py,base,paint.light,int(cell.level));
      if(tile.ready){camera::Material material;material.nativeZ=true;material.nativeZAdjust=-15*int(cell.level);pending_.blit(*tile.image,px,py,1,1,base,paint.light,0,0,material);}
@@ -643,13 +724,22 @@ public:
   for(const auto&m:markers)if(m.pose.frameFrom>=0){auto prior=m;prior.pose.frame=m.pose.frameFrom;prior.pose.frameFrom=-1;decodeMarkers.push_back(prior);}
   auto decode=[&](const Marker&m,bool transition){if(unavailablePalettes.count(artKey(m)))return;auto existing=art_.find(artKey(m));if(liveVoxels&&existing!=art_.end()&&voxelArt(existing->second,0))return;
    if(existing==art_.end()){auto missing=failedArt_.find(artKey(m));if(missing!=failedArt_.end()){if(dependencyPending(assets,missing->second.dependency,0))return;failedArt_.erase(missing);}}
-   auto&cached=sprites_[imageKey(m)];
-   if(cached.ready&&!cached.image->incomplete){++decodeStats_.hits;return;}if(cached.retry&&int32_t(frame.tick-cached.retry)<0)return;
-   ++work;++decodeStats_.attempts;voxel::Image image;std::shared_ptr<const voxel::Image>sharedImage;bool ready=false;auto source=art_.find(artKey(m));
+   const auto initialKey=imageKey(m);auto initial=sprites_.find(initialKey);
+   if(initial!=sprites_.end()){const auto&cached=initial->second;if(cached.ready&&!cached.image->incomplete){++decodeStats_.hits;return;}if(cached.retry&&int32_t(frame.tick-cached.retry)<0)return;}
+   ++work;++decodeStats_.attempts;voxel::Image image;std::shared_ptr<const voxel::Image>sharedImage;bool ready=false;auto source=existing;
    if(m.kind==4)ready=assets.overlay(m.type,game.template get<uint32_t>(m.type+0xA4),m.pose.frame,image,true);
    else{if(source==art_.end()){typename Assets::ActorArt art;beginArtProof(assets,0);const bool captured=m.kind==8?voxelanims::captureArt(assets,m.object,m.type,m.id,art):m.kind==7?particles::captureArt(assets,m.object,m.type,m.id,art):m.kind==6?projectiles::captureArt(assets,m.object,m.type,m.id,art):m.kind==5?assets.captureAnimation(m.object,m.type,m.id,m.parent,m.parentId,art):captureActor(assets,m,art,0);endArtProof(assets,art,captured,0);if(captured&&artBytes+Assets::cost(art)<=rendermemory::Geometry){artBytes+=Assets::cost(art);source=art_.emplace(artKey(m),std::move(art)).first;}
      else if(publicationResources&&m.kind<4){const auto dep=failedDependency(assets,0);if(dep.sequence&&dependencyPending(assets,dep,0))failedArt_[artKey(m)]={dep,assetFailure(assets,0)};}}
-    if(source!=art_.end()&&!(liveVoxels&&voxelArt(source->second,0)))ready=sharedActor(assets,source->second,m.pose,sharedImage,0);}
+   }
+   // A first successful art capture can prove this pose is pure SHP. Retire
+   // any incomplete conservative entry and use the SAME canonical key for
+   // both decoding and subsequent draw/feedback lookup. Do not charge one
+   // immutable image repeatedly for fine angles that never affect its pixels.
+   const auto key=imageKey(m);
+   if(key!=initialKey&&initial!=sprites_.end()){pixels-=camera::pixels(*initial->second.image);sprites_.erase(initial);}
+   auto&cached=sprites_[key];
+   if(cached.ready&&!cached.image->incomplete){++decodeStats_.hits;return;}if(cached.retry&&int32_t(frame.tick-cached.retry)<0)return;
+   if(m.kind!=4&&source!=art_.end()&&!(liveVoxels&&voxelArt(source->second,0)))ready=sharedActor(assets,source->second,m.pose,sharedImage,0);
    size_t previous=camera::pixels(*cached.image),next=sharedImage?camera::pixels(*sharedImage):camera::pixels(image);
    if(ready&&pixels-previous+next<=rendermemory::PosePixels){if(!sharedImage){camera::opaque(image);sharedImage=std::make_shared<const voxel::Image>(std::move(image));}pixels=pixels-previous+next;cached.image=std::move(sharedImage);cached.ready=true;}
    // Ordinary VXL art is mandatory for a new scene. Once a transient resource
@@ -865,7 +955,16 @@ public:
    nativePresentation_.background=detailKey_;nativePresentation_.objects=objectCanvas_.revision();nativePresentation_.gpu=areaGpuMode;nativePresentation_.used=areaUsed;
    nativePresentation_.mask=areaUsed&&masked?gpuMaskPlan_:nullptr;nativePresentation_.fog=areaUsed&&masked?maskPixels_:nullptr;
   }
-  stageStats_.cpuTerrainReused=detail&&detailed_.cpuTerrainReused();stage(stageStats_.resolveMs,stageStats_.resolveReads);
+  stageStats_.cpuTerrainReused=detail&&detailed_.cpuTerrainReused();
+  // gpuUsed() also covers preparatory terrain resolves. Attribute the final
+  // FrameResolve timing only when THIS scene's output actually used it.
+  if(detail&&detailed_.gpuCompleted()){
+   const auto&backend=xbrzadapter::gpuState().resolve;
+   if(backend){const auto&d=backend->diagnostics();stageStats_.gpuResolved=true;stageStats_.gpuPrepareMs=d.prepareMilliseconds;
+    stageStats_.gpuWaitMs=d.waitMilliseconds;stageStats_.gpuReadbackMs=d.readbackMilliseconds;
+    stageStats_.gpuUploadBytes=d.uploadedBytes;stageStats_.gpuDispatches=d.dispatches;stageStats_.gpuReadbacks=d.readbacks;stageStats_.gpuBinRefs=backend->sceneBinCost().references;}
+  }
+  stage(stageStats_.resolveMs,stageStats_.resolveReads);
   const bool gpuEffectsDone=effectPlanReady&&((gpuMode_&&detailed_.gpuCompleted())||(areaUsed&&areaEffects));out->boltsRendered=gpuEffectsDone&&features_.lasers&&frame.effects&&frame.effects->boltsValid;
   if(!out->gpu&&masked&&gpuMaskPlan_&&cpuMaskPlan_!=gpuMaskPlan_&&(!areaUsed||!fallbacks.empty()||worldEffects)){
    // CPU replay and missing-art dots need a native mask; a successful whole

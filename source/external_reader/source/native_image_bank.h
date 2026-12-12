@@ -62,18 +62,20 @@ template<class KeyType>class BasicBank {
 public:
  explicit BasicBank(size_t budget=rendermemory::SharedImages):budget_(budget){}
  std::shared_ptr<const voxel::Image>get(const KeyType&key){std::lock_guard<std::mutex>lock(mutex_);auto at=entries_.find(key);if(at==entries_.end()){++misses_;return {};}touch(at->second);++hits_;return at->second.image;}
- void put(KeyType key,std::shared_ptr<const voxel::Image>image){
-  if(!image||image->incomplete)return;size_t cost=bytes(*image)+sizeof(Entry)+sizeof(KeyType)+7*sizeof(void*);
+ std::shared_ptr<const voxel::Image>put(KeyType key,std::shared_ptr<const voxel::Image>image){
+  if(!image||image->incomplete)return image;size_t cost=bytes(*image)+sizeof(Entry)+sizeof(KeyType)+7*sizeof(void*);
   std::vector<std::shared_ptr<const voxel::Image>> retired;
   std::lock_guard<std::mutex>lock(mutex_);
-  if(cost>budget_||bytes_>budget_){++rejected_;return;}
-  if(entries_.count(key))return;
+  // Two render workers can miss and finish the same immutable material
+  // concurrently. Return the existing canonical owner to both workers.
+  if(auto existing=entries_.find(key);existing!=entries_.end())return existing->second.image;
+  if(cost>budget_||bytes_>budget_){++rejected_;return image;}
   // A one-time insert cannot displace protected material while eligible
   // probationary entries remain. Admit new material into probation only.
   while(!entries_.empty()&&cost>budget_-bytes_)retire(retired,false);
   auto inserted=entries_.emplace(std::move(key),Entry{std::move(image),cost,{},false}).first;
   try{probation_.push_back(&inserted->first);}catch(...){entries_.erase(inserted);throw;}
-  inserted->second.recent=std::prev(probation_.end());bytes_+=cost;++insertions_;
+  inserted->second.recent=std::prev(probation_.end());bytes_+=cost;++insertions_;return inserted->second.image;
  }
  size_t limit(){std::lock_guard<std::mutex>lock(mutex_);return budget_;}
  size_t setBudget(size_t budget,size_t maxEntries=128,size_t maxBytes=32*1024*1024){
