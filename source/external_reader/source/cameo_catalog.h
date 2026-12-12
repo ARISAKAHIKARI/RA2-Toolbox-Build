@@ -5,7 +5,7 @@
 namespace external { namespace assets {
 class CameoCatalog {
  ArtINI rules_,art_,baseRules_,baseArt_;std::function<bool(bool,const std::string&,const std::string&,std::string&)> live_;uint64_t revision_=0;bool loaded_=false;
- static bool usable(const std::string&s){auto n=name(s);return !n.empty()&&n!="NONE"&&n!="<NONE>"&&n!="NONE.SHP"&&n!="<NONE>.SHP"&&safe(n);}
+ static bool usable(const std::string&s){auto n=name(s);return !n.empty()&&n!="NONE"&&n!="<NONE>"&&n!="NONE.SHP"&&n!="<NONE>.SHP"&&n!="NONE.PCX"&&n!="<NONE>.PCX"&&safe(n);}
 public:
  bool ready()const{return loaded_;}
  void live(std::function<bool(bool,const std::string&,const std::string&,std::string&)> read){live_=std::move(read);}
@@ -35,9 +35,10 @@ public:
  }
  // UI presentation is deliberately positive-only. A missing/None field is
  // not a tombstone: keep searching independent roots and the base INI.
- std::vector<std::string> presentationCandidates(const std::string&id,const std::string&nativeImage="",const std::string&nativeCameo="",bool forecast=false)const{
-  std::vector<std::string> out,roots;std::set<std::string> seen,files;
+ std::vector<std::string> presentationCandidates(const std::string&id,const std::string&nativeImage="",const std::string&nativeCameo="",bool forecast=false,bool elite=false)const{
+  std::vector<std::string> out,roots,preferred;std::set<std::string> seen,files,pcxFiles;
   auto add=[&](const std::string&v){if(!usable(v))return;auto n=name(v);if(n.find('.')==n.npos)n+=".SHP";if(files.insert(n).second)out.push_back(std::move(n));};
+  auto addPCX=[&](const std::string&v){if(!usable(v))return;auto n=name(v);if(n.size()<4||n.substr(n.size()-4)!=".PCX")return;if(pcxFiles.insert(n).second)preferred.push_back(std::move(n));};
   auto values=[&](bool rules,const std::string&section,const std::string&key){
    std::vector<std::string> result;std::string v;
    if(live_&&live_(rules,section,key,v)&&usable(v))result.push_back(v);
@@ -53,15 +54,21 @@ public:
   // Follow each independent Image alias with a bounded, cycle-safe search.
   auto visit=[&](auto&&self,const std::string&section,int depth)->void{
    if(depth>=8||seen.size()>=64||!usable(section)||!seen.insert(name(section)).second)return;
+   // Ares explicitly supplied PCX wins over a retained native SHP name.
+   for(auto&v:values(false,section,elite?"ALTCAMEOPCX":"CAMEOPCX"))addPCX(v);
    for(auto&v:values(false,section,"CAMEO"))add(v);
    for(auto&v:values(false,section,"IMAGE"))self(self,v,depth+1);
   };
   for(const auto&root:roots)visit(visit,root,0);
   if(forecast)add(nativeCameo);
-  return out;
+  if(preferred.empty())return out;
+  for(auto&file:out)if(pcxFiles.insert(file).second)preferred.push_back(std::move(file));
+  return preferred;
  }
  std::string resolve(const std::string&id,const std::string&nativeImage,const std::string&nativeCameo,
                      bool elite=false,bool forecast=false)const{
+  const auto candidates=presentationCandidates(id,nativeImage,nativeCameo,forecast,elite);
+  if(!candidates.empty()&&candidates.front().size()>=4&&candidates.front().substr(candidates.front().size()-4)==".PCX")return candidates.front();
   auto current=name(nativeCameo);
   if(!forecast){
    if(current=="NONE"||current=="<NONE>")return {};
