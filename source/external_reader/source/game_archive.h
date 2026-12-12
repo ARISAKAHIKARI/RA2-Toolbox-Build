@@ -37,8 +37,11 @@ public:
   std::shared_ptr<std::mutex> flight;
   {
    std::lock_guard<std::mutex>lock(mutex_);
-   if(++flightSweep_%256==0)for(auto i=flights_.begin();i!=flights_.end();)
-    if(i->second.expired())i=flights_.erase(i);else ++i;
+   if(++flightSweep_%256==0){
+    for(auto i=flights_.begin();i!=flights_.end();){
+     if(i->second.expired())i=flights_.erase(i);else ++i;
+    }
+   }
    auto&weak=flights_[key];flight=weak.lock();
    if(!flight){flight=std::make_shared<std::mutex>();weak=flight;}
   }
