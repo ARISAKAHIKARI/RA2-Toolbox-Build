@@ -238,11 +238,11 @@ static std::shared_ptr<const RenderFrame> renderPixels(const RenderRequest&r){
  int players=0,compact=0;for(int i=0;i<snap->playerCount;++i)if(showOthers||snap->players[i].local){++players;if(r.folds.mode(snap->players[i])==fold::Mode::Compact)++compact;}
  const int expanded=players-compact;
  float anchorX=float(std::clamp(leftMargin,0,std::max(0,gameWidth-100))),anchorY=float(std::clamp(topMargin,0,std::max(0,gameHeight-100)));
- float zoom=std::min(viewport::factor(scalePercent),std::min((gameWidth-anchorX-8)/(std::max(1,expanded)*80.f+compact*fold::CompactW+8),(gameHeight-anchorY-8)/144.f));
+ float zoom=std::min(viewport::factor(scalePercent),std::min((gameWidth-anchorX)/(std::max(1,expanded)*(fold::SingleMinW+4.f)+compact*fold::CompactW+12),(gameHeight-anchorY-8)/144.f));
  zoom=std::max(.1f,zoom);view.x*=zoom;view.y*=zoom;
  const int viewportW=int(gameWidth/zoom),viewportH=int(gameHeight/zoom);
  const float top=anchorY/zoom,left=anchorX/zoom;
- const float maxWidth=std::min(112.f,std::max(76.f,(viewportW-left-6.f-compact*fold::CompactW)/std::max(1,expanded)-4.f));
+ const float maxWidth=std::min(fold::DoubleW,std::max(fold::SingleMinW,(viewportW-left-10.f-compact*fold::CompactW)/std::max(1,expanded)-4.f));
  struct Column {int player=0;fold::Mode mode=fold::Mode::Expanded;float left=0,w=0,h=0,iconW=0,iconH=0,rowH=0,tileW=0;int across=1,pages=1,current=0,start=0,finish=0;std::vector<int> entries;};
  std::vector<Column> columns;float cursorX=6.f,croppedH=top+fold::HeaderH+8;
  for(int pi=0;pi<snap->playerCount;++pi){const auto&p=snap->players[pi];if(!showOthers&&!p.local)continue;
@@ -252,8 +252,8 @@ static std::shared_ptr<const RenderFrame> renderPixels(const RenderRequest&r){
   // rapid second click can therefore collapse the same player to the edge.
   int all=0;for(int i=0;i<snap->typeCount;++i){all+=um::showCell(snap->types[i].category,p.cells[i],buildings);if(fold::show(c.mode,snap->types[i].category,p.cells[i],buildings))c.entries.push_back(i);}
   std::stable_sort(c.entries.begin(),c.entries.end(),[&](int a,int b){return um::categoryOrder(snap->types[a].category)<um::categoryOrder(snap->types[b].category);});
-  c.across=all>1&&maxWidth>=112?2:1;c.w=c.across==2?maxWidth:std::min(84.f,maxWidth);c.tileW=(c.w-12)/c.across;
-  c.iconW=std::min(44.f,c.tileW-4);c.iconH=c.iconW*.8f;c.rowH=c.iconH+18;
+  c.across=all>1&&maxWidth>=fold::DoubleMinW?2:1;c.w=c.across==2?maxWidth:std::min(fold::SingleW,maxWidth);c.tileW=(c.w-12)/c.across;
+  c.iconW=float(um::IW);c.iconH=float(um::IH);c.rowH=c.iconH+18;
   const int rows=std::max(1,int((viewportH-top-fold::HeaderH-17)/c.rowH)),per=rows*c.across;
   c.pages=std::max(1,(int(c.entries.size())+per-1)/per);c.current=page%c.pages;c.start=c.current*per;c.finish=std::min(int(c.entries.size()),c.start+per);
   const int shownRows=(c.finish-c.start+c.across-1)/c.across;
