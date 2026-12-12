@@ -256,11 +256,17 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
   paintAssets.cameoCatalog.beginPresentation(now);
   const uint64_t generation=paintAssets.files.revision()^(uint64_t(now)/5000);
   bool ok=false;
-  for(const auto&name:paintAssets.cameoCatalog.publishedCandidates(generation,id,image,native))
-   if(decodePanelFile(name,type,loadPublishedPanelAsset)){ok=true;break;}
-  // Installation candidates are independent of live placeholder metadata.
-  if(!ok)for(const auto&name:paintDiskCatalog.presentationCandidates(id,image,"",false))
-   if(decodePanelFile(name,type,loadPublishedPanelAsset)){ok=true;break;}
+  const auto liveNames=paintAssets.cameoCatalog.publishedCandidates(generation,id,image,native);
+  const auto diskNames=paintDiskCatalog.presentationCandidates(id,image,"",false);
+  // A verified PCX override is independent of whether the native SHP has
+  // already loaded. Try published PCX, then installed PCX, then SHP.
+  for(bool direct:{true,false}){
+   for(const auto*names:{&liveNames,&diskNames}){
+    for(const auto&name:*names)if(um::pcx::filename(name)==direct&&decodePanelFile(name,type,loadPublishedPanelAsset)){ok=true;break;}
+    if(ok)break;
+   }
+   if(ok)break;
+  }
   static thread_local uint8_t buffer[32+256*1024];
   if(!ok)ok=um::readCameoReferenceFile(read,type,loadPublishedPanelAsset)||
    um::readCameo(read,[](uint32_t){return 0u;},type,buffer,sizeof buffer);
