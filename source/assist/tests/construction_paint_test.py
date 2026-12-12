@@ -100,6 +100,7 @@ static DWORD GetTickCount(){return now;}static uint32_t commandMatch(){return ma
 static bool displayReady(){return eligible;}static bool constructionDisplayFresh(){return eligible;}
 static int typeSlot(int index){return index>=0&&index<snap.typeCount?index:-1;}
 static uint32_t typePointer(int index){return 0x600000+uint32_t(index)*0x1000;}
+static uint32_t typePointers[512]{};
 static void GetObjectW(HFONT,int bytes,void*out){std::memset(out,0,size_t(bytes));}
 static HDC GetDC(HWND){return fail==7?nullptr:&screen;}static void ReleaseDC(HWND,HDC){}
 static bool GdiFlush(){return fail!=5;}
