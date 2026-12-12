@@ -71,9 +71,9 @@ static void statsVisible(bool value){
 }
 static bool tabEnabled=true,renderDirty=true,secondaryDirty=true,gameActive=false,secondaryEnabled=false,secondaryActive=false;
 static bool foregroundGame();
-static void foldPlayer(um::playerfold::Key key,uint64_t session,bool secondary){
+static void foldPlayer(um::playerfold::Key key,uint64_t session,bool secondary,bool all){
  if(!overlayvisibility::visible()||(secondary?!secondaryActive:(!gameActive||(!demo&&!foregroundGame())))||!snap||snap->status!=1)return;
- if(playerFolds.cycle(key,*snap,session))renderDirty=secondaryDirty=true;
+ if(playerFolds.cycle(key,*snap,session,all))renderDirty=secondaryDirty=true;
 }
 static secondarydisplay::Monitor secondaryMonitor;
 static void resetSecondary();
