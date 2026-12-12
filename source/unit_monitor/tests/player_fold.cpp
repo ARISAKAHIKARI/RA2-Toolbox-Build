@@ -24,5 +24,20 @@ int main(){
  assert(state.mode(s->players[0])==Mode::Compact&&state.mode(s->players[1])==Mode::Expanded);
  assert(state.cycle(k,*s,session)&&state.mode(k)==Mode::Expanded);
  state.cycle(other,*s,session);state.reset();assert(state.mode(other)==Mode::Expanded&&!state.cycle(other,*s,session));
+ // Group cycling uses the clicked house's current mode, not individual next modes.
+ s->playerCount=3;s->players[2].ptr=400;s->players[2].houseIndex=7;
+ const auto third=key(s->players[2]);session=state.session;
+ assert(state.cycle(other,*s,session));
+ assert(state.cycle(third,*s,session)&&state.cycle(third,*s,session));
+ assert(state.mode(k)==Mode::Expanded&&state.mode(other)==Mode::Production&&state.mode(third)==Mode::Compact);
+ const auto revision=state.revision;
+ assert(state.cycle(k,*s,session,true)&&state.revision==revision+1);
+ for(int i=0;i<3;++i)assert(state.mode(s->players[i])==Mode::Production);
+ assert(state.cycle(other,*s,session,true));
+ for(int i=0;i<3;++i)assert(state.mode(s->players[i])==Mode::Compact);
+ assert(state.cycle(third,*s,session,true));
+ for(int i=0;i<3;++i)assert(state.mode(s->players[i])==Mode::Expanded);
+ assert(!state.cycle(Key{999,99},*s,session,true)&&!state.cycle(k,*s,session-1,true));
+ assert(state.cycle(k,*s,session)&&state.mode(k)==Mode::Production&&state.mode(other)==Mode::Expanded);
  std::puts("PASS independent three-state player folds, production-only filter, compact top anchor, reorder and stale-session rejection");
 }
