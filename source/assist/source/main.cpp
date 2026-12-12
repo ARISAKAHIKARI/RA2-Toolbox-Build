@@ -5,6 +5,7 @@
 #include "../../shared/source/overlay_stack.h"
 #include "../../shared/source/overlay_compositor.h"
 #include "fast_world_overlay.h"
+#include "../../unit_monitor/source/disk_cameo_library.h"
 #include "../../shared/source/release_version.h"
 #include "../../shared/source/overlay_visibility.h"
 #include "shroud_policy.h"
@@ -2032,7 +2033,10 @@ static bool attach(const external::discovery::Scan&scan,DWORD scanMs,uint64_t ex
  {readtrace::Scope readSite(externalReader.readFallback,readtrace::Site::BridgeDiagnostics);
   critical(gamebuild::describe([](uint32_t at,void*out,size_t n){return externalReader.readFresh(at,out,n);}));}
  wchar_t imagePath[32768]{};DWORD pathLength=32768;
- if(externalReader.imagePath(imagePath,&pathLength))critical(std::wstring(L"game-image path=")+imagePath);
+ if(externalReader.imagePath(imagePath,&pathLength)){
+  critical(std::wstring(L"game-image path=")+imagePath);
+  um::diskcameos::service().requestPath(std::wstring(imagePath,pathLength));
+ }
  logLoadedGameModules();
  gameProcess=OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
  if(!gameProcess)gameProcess=OpenProcess(SYNCHRONIZE,FALSE,pid); // Liveness still works when exit-code query access is denied.

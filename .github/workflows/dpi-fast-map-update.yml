@@ -1,7 +1,7 @@
 name: DPI, fast map overlay and player folding Update
 on:
   push:
-    branches: [work/eacead6-dpi-drag-overlay, work/e1b98d6-game-canvas-scale, work/c6b0f71-reservation-watch-fold, work/909ae6d-positive-cameos, work/fe51f2f-cameo-source-churn, work/dee7f66-fast-map-user32, work/352a2c0-window-isolation, work/d160f35-display-admission, work/bfe96ff-native-display-trace, work/9c763bc-disk-cameo-audit]
+    branches: [work/eacead6-dpi-drag-overlay, work/e1b98d6-game-canvas-scale, work/c6b0f71-reservation-watch-fold, work/909ae6d-positive-cameos, work/fe51f2f-cameo-source-churn, work/dee7f66-fast-map-user32, work/352a2c0-window-isolation, work/d160f35-display-admission, work/bfe96ff-native-display-trace, work/9c763bc-disk-cameo-audit, work/3655c69-disk-cameo-preload]
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,6 +24,7 @@ jobs:
           python source/assist/tests/window_input_isolation.py
           python source/assist/tests/gpu_display_admission.py
           python source/assist/tests/display_trace_contract.py
+          python source/assist/tests/disk_cameo_preload_contract.py
           python source/assist/tests/unit_info_panel_host_contract.py
           python source/assist/tests/construction_paint_test.py
           python source/unit_monitor/tests/player_fold_contract.py

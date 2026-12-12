@@ -1,5 +1,6 @@
 #pragma once
 #include "unit_info_panel_cameos.h"
+#include "../../unit_monitor/source/disk_cameo_library.h"
 #include "../../external_reader/source/camera_assets.h"
 #include "../../external_reader/source/shared_reader.h"
 #include "../../shared/source/latest_worker.h"
@@ -59,11 +60,17 @@ public:
   // Decode an installation baseline before binding the scene resource
   // publication. It uses only the ID from the verified tactical selection.
   struct Bind {Decoder*&slot;Bind(Decoder*&s,Decoder*p):slot(s){slot=p;}~Bind(){slot=nullptr;}} bind(active_,this);
-  diskFiles_.update(reader_,r.connection->pid,r.match,true);
-  diskCatalog_.updatePinned([&](const char*n){return diskFiles_.pin(n);},diskFiles_.revision());
-  diskDecoder_.clear();
-  diskDecoder_.loadDiskOne([&](const std::string&id){return um::firstDecodableCameo(diskCatalog_.presentationCandidates(id,"","",true),&diskFiles);},
-   &diskFiles,r.id,GetTickCount(),result->icon);
+  const auto library=um::diskcameos::service().request(reader_);
+  if(library)if(const auto*image=library->get(r.id)){
+   result->icon.argb=image->argb;result->icon.ready=true;result->icon.provisional=true;
+  }
+  if(!result->icon.ready){
+   diskFiles_.update(reader_,r.connection->pid,r.match,true);
+   diskCatalog_.updatePinned([&](const char*n){return diskFiles_.pin(n);},diskFiles_.revision());
+   diskDecoder_.clear();
+   diskDecoder_.loadDiskOne([&](const std::string&id){return um::firstDecodableCameo(diskCatalog_.presentationCandidates(id,"","",true),&diskFiles);},
+    &diskFiles,r.id,GetTickCount(),result->icon);
+  }
   auto pending=[&]{
    result->outcome=result->icon.ready?Outcome::Provisional:Outcome::AssetPending;
    unitpanelcameo::finishAttempt(result->icon,GetTickCount(),true,true);

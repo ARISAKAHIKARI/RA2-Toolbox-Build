@@ -1,5 +1,6 @@
 #pragma once
 #include "sampler.h"
+#include "disk_cameo_library.h"
 #include "../../external_reader/source/shared_reader.h"
 #include "../../external_reader/source/monitor_world_source.h"
 #include "../../external_reader/source/game_asset_files.h"
@@ -17,6 +18,7 @@ struct SampleResult {
 // Owned exclusively by the sampling worker. Callbacks are synchronous and
 // scoped to this task; neither the UI reader nor its page cache is shared.
 class SamplingTask {
+ std::shared_ptr<const diskcameos::Library> diskLibrary_;
  std::unique_ptr<external::ReadSession> reader_;external::assets::LayeredFiles files_;external::assets::CameoCatalog diskCameos_;
  uint64_t generation_=0,connection_=0;uint32_t pid_=0,match_=0,filesCheckedAt_=0;bool filesChecked_=false;IconCache* cache_;
  worldframe::Key lastWorld_{};
@@ -65,10 +67,17 @@ class SamplingTask {
   auto&disk=files_.installation();
   diskCameos_.updatePinned([&](const char*name){return disk.pin(name);},disk.revision());
  }
- static bool load(const char*name,std::vector<uint8_t>&out){auto&c=*current_;return c.files_.loadValidated(name,out,validCameoAsset);}
+ static bool load(const char*name,std::vector<uint8_t>&out){auto&c=*current_;if(c.files_.loadValidated(name,out,validCameoAsset))return true;
+  if(c.diskLibrary_&&external::assets::name(name)=="CAMEO.PAL"&&!c.diskLibrary_->palette.empty()){out=c.diskLibrary_->palette;return true;}return false;
+ }
  static bool loadDisk(const char*name,std::vector<uint8_t>&out){return current_->files_.installation().loadValidated(name,out,validCameoAsset);}
  static void resolveDisk(Type&t,uint32_t match){
-  auto&c=*current_;c.updateFiles(match);
+  auto&c=*current_;
+  if(c.diskLibrary_)if(const auto*image=c.diskLibrary_->get(t.id)){
+   std::memset(t.cameo,0,sizeof t.cameo);if(image->file.size()<sizeof t.cameo)std::memcpy(t.cameo,image->file.data(),image->file.size());
+   std::memcpy(t.icon,image->indices.data(),sizeof t.icon);t.iconReady=1;t.iconCached=0;return;
+  }
+  c.updateFiles(match);
   auto file=firstDecodableCameo(c.diskCameos_.presentationCandidates(t.id,"","",true),loadDisk);
   std::memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)std::memcpy(t.cameo,file.data(),file.size());
  }
@@ -84,7 +93,7 @@ class SamplingTask {
   if(file.empty()){auto names=c.diskCameos_.presentationCandidates(t.id,image,"",true);if(!names.empty())file=names.front();}
   memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
  }
- void reset(){sampler_.reset();files_.clear();cameos_.clear();diskCameos_.clear();reader_.reset();lastWorld_={};sharedWorld_=false;match_=0;filesChecked_=false;}
+ void reset(){diskLibrary_.reset();sampler_.reset();files_.clear();cameos_.clear();diskCameos_.clear();reader_.reset();lastWorld_={};sharedWorld_=false;match_=0;filesChecked_=false;}
 public:
  explicit SamplingTask(IconCache*cache):cache_(cache){}
  std::shared_ptr<const SampleResult> run(const SampleRequest&request){
@@ -100,6 +109,7 @@ public:
   }
   if(!reader_->open(pid_)){result->openError=reader_->lastOpenError;result->snapshot=std::make_shared<const Snapshot>();return result;}
   if(reader_->generation()!=request.connection)return {};
+  diskLibrary_=diskcameos::service().request(*reader_);
   struct Binding {SamplingTask*previous;Binding(SamplingTask*p):previous(current_){current_=p;}~Binding(){current_=previous;}} binding(this);
   if(!sampler_)sampler_=std::make_unique<Sampler<external::SharedReadView,external::NoResolve>>(
     external::SharedReadView{reader_.get()},external::NoResolve{},cache_,load,resolve,artMemory,sidebarMemory,loadDisk,resolveDisk,artString);

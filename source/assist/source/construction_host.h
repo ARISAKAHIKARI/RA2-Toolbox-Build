@@ -179,6 +179,7 @@ static std::vector<construction::NativeBadge> nativeBadges(){
 static external::ReadSession paintReader;static external::cameraassets::Context<external::ReadSession> paintAssets(paintReader);
 static external::assets::Files paintDiskFiles;
 static external::assets::CameoCatalog paintDiskCatalog;
+static std::shared_ptr<const um::diskcameos::Library> paintDiskLibrary;
 static um::LayeredCameos decodedPanelIcons;
 static bool loadDiskPanelAsset(const char*n,std::vector<uint8_t>&b){return paintDiskFiles.loadValidated(n,b,um::validCameoAsset);}
 static bool loadPublishedPanelAsset(const char*n,std::vector<uint8_t>&b){
@@ -231,6 +232,7 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
  const int category=panelIconCategory(t);
  const auto noRead=[](uint32_t,void*,size_t){return false;};
  auto disk=[&](auto&pixels){
+  if(paintDiskLibrary)if(const auto*image=paintDiskLibrary->get(id)){pixels=image->argb;return true;}
   um::Type type{};static thread_local um::Snapshot palette{};
   palette.paletteReady=0;
   const auto candidates=paintDiskCatalog.presentationCandidates(id,"","",true);
@@ -266,7 +268,7 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
   for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
   return true;
  };
- auto result=decodedPanelIcons.prepare(category,pointer,id,now,paintDiskFiles.revision(),liveRevision,published,disk,live);
+ auto result=decodedPanelIcons.prepare(category,pointer,id,now,paintDiskFiles.revision()^(paintDiskLibrary?paintDiskLibrary->serial*0x9e3779b97f4a7c15ull:0),liveRevision,published,disk,live);
  result.changed=result.changed||identityChanged;
  return result;
 }
@@ -296,6 +298,7 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
  // First layer is disk-only: no WorldFrame or published archive list gate.
  const uint64_t connection=paintReader.generation();
  decodedPanelIcons.identity(connection,request.match);
+ paintDiskLibrary=um::diskcameos::service().request(paintReader);
  paintDiskFiles.update(paintReader,request.pid,request.match,true);
  paintDiskCatalog.updatePinned([](const char*n){return paintDiskFiles.pin(n);},paintDiskFiles.revision());
  // The shared catalogue also retains base Rules/Art candidates.

@@ -192,6 +192,11 @@ public:
   std::sort(a.entries.begin(),a.entries.end(),[](auto&a,auto&b){return a.id<b.id;});archives.push_back(std::move(a));return true;
  }
  bool locate(std::string nm,Slice&out)const{for(const auto&a:archives)if(locateIn(a,nm,out))return true;return false;}
+ std::vector<std::pair<std::string,Slice>> locations(const std::string&nm)const{
+  std::vector<std::pair<std::string,Slice>> out;std::set<std::tuple<std::string,uint64_t,uint64_t>> seen;
+  for(const auto&a:archives){Slice s;if(locateIn(a,nm,s)&&seen.emplace(s.file,s.offset,s.size).second)out.emplace_back(a.name,s);}
+  return out;
+ }
  // Only explicitly validated UI assets use this path. Generic world artwork
  // keeps native precedence. Invalid higher-priority copies cannot mask a
  // usable lower-priority cameo with the very same filename.

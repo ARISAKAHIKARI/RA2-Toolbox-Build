@@ -149,6 +149,16 @@ public:
   fingerprint=result.complete?result.fingerprint:0;
   last=result.observed;interval_=result.complete?5000:1000;
  }
+ std::wstring diagnosticLocations(const std::string&nm)const{
+  if(!safe(nm))return L"unsafe";
+  std::wstring result;const auto loose=looseStamp(nm);
+  if(loose.exists)result=L"loose:"+std::wstring(nm.begin(),nm.end())+L"@0+"+std::to_wstring(loose.size);
+  if(directory)for(const auto&hit:directory->locations(nm)){
+   if(result.size()>700)break;if(!result.empty())result+=L",";
+   result+=std::wstring(hit.second.file.begin(),hit.second.file.end())+L"/"+std::wstring(hit.first.begin(),hit.first.end())+L"@"+std::to_wstring(hit.second.offset)+L"+"+std::to_wstring(hit.second.size);
+  }
+  return result.empty()?L"not-indexed":result;
+ }
  size_t count()const{return directory?directory->count():0;}
  bool verified()const{return complete_;}
  DirectoryBank::Pin directoryPin()const{return directory;}

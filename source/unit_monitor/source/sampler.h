@@ -57,8 +57,8 @@ template<class Read,class Resolve> class Sampler {
   if(readCameo(artReader(),resolve,t,iconBuffer,sizeof iconBuffer,files))return true;
   // Live name may be unusable while the installation still has a valid
   // Rule/Image/Art mapping. It is not necessary to erase the retained icon.
-  if(diskResolve&&diskFiles){Type baseline=t;baseline.cameo[0]=0;diskResolve(baseline,state.match);
-   if(readCameoFile(baseline,diskFiles)){t=baseline;return true;}}
+  if(diskResolve&&diskFiles){Type baseline=t;baseline.cameo[0]=0;baseline.iconReady=0;diskResolve(baseline,state.match);
+   if((baseline.iconReady&&visibleIndices(baseline.icon))||readCameoFile(baseline,diskFiles)){t=baseline;return true;}}
   return false;
  }
  void palette(uint32_t tick){
