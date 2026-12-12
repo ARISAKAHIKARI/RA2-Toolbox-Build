@@ -13,3 +13,8 @@ assert 'primaryFoldButtons.hide();overlaycompositor::host().hide' in main
 assert 'secondaryFoldButtons.hide();if(secondaryOverlay)' in main
 assert 'primaryFoldButtons.destroy();secondaryFoldButtons.destroy()' in main
 print('PASS fold-button geometry belongs to rendered frame; isolated click windows, monitor edge and lifecycle')
+
+assert 'fold::inlineX(c.left,c.w)' in main and 'fold::nameWidth(c.w)' in main
+assert 'text(g,name,x,8,11' in main and 'text(g,money,x,24' in main
+assert 'compactButton?fold::ButtonW:fold::InlineW' in main
+print('PASS inline fold control shares player name row and compact mode retains monitor-edge button')

@@ -36,7 +36,7 @@ template<class Read> Target manual(Read read){
  for(auto p:g.vec(0xA8ECB8)){Target t{p,g.template get<uint32_t>(p+0x10)};if(valid(g,t))return t;}return {};
 }
 template<class Read> bool chooseDanger(Read source,Target prior,Target&focus,const Target*excluded=nullptr,size_t excludedCount=0){
- focus={};Target own;bool complete=true,candidateComplete=true;
+ focus={};bool complete=true,candidateComplete=true;
  auto read=[&](uint32_t p,void*out,size_t n){const bool ok=source(p,out,n);complete&=ok;candidateComplete&=ok;return ok;};
  GameView<decltype(read)> g(read);
  const uint32_t house=g.template get<uint32_t>(0xA83D4C);
@@ -48,21 +48,19 @@ template<class Read> bool chooseDanger(Read source,Target prior,Target&focus,con
   if((expectedID&&target.id!=expectedID)||!valid(g,target))return false;
   for(size_t i=0;i<excludedCount;++i)if(target==excluded[i])return false;
   const uint32_t owner=g.template get<uint32_t>(p+0x21C);
-  if(owner<0x10000||(owner!=house&&(g.neutral(owner)||g.allied(owner,house))))return false;
+  if(owner<0x10000||owner==house||g.neutral(owner)||g.allied(owner,house))return false;
   bool dangerous=false;
   if(!passengers::containsDanger(g,p,dangerous)){complete=false;return false;}
   if(!dangerous||!candidateComplete)return false;
-  if(owner!=house){focus=target;return true;}
-  if(!own)own=target;
-  return false;
+  focus=target;return true;
  };
  // A positively verified enemy does not become invalid because another
  // unrelated carrier could not be read. A negative result still requires
- // the complete roster, and own targets remain lower priority.
+ // the complete roster. Own, allied and neutral carriers are never fallback targets.
  if(prior&&consider(prior.pointer,prior.id))return true;
  std::vector<uint32_t> objects;if(!g.vecChecked(0xA8EC78,objects))return false;
  for(uint32_t p:objects)if(consider(p,0))return true;
- if(complete)focus=own;return complete;
+ return complete;
 }
 template<class Read> Target choose(Read read,Target pinned,Target prior,bool automatic){
  GameView<Read> g(read);if(pinned)return valid(g,pinned)?pinned:Target{};if(!automatic)return {};

@@ -270,20 +270,25 @@ static std::shared_ptr<const RenderFrame> renderPixels(const RenderRequest&r){
  g.ScaleTransform(view.x,view.y);g.TranslateTransform(left-6,top-6);
  for(const auto&c:columns){
   const auto&p=snap->players[c.player];const uint32_t pc=p.color;
-  const float bx=c.left+(c.mode==fold::Mode::Compact?0.f:4.f),by=8.f;
+  const bool compactButton=c.mode==fold::Mode::Compact;
+  const float bx=compactButton?c.left:fold::inlineX(c.left,c.w),by=fold::InlineY;
   const int buttonX=view.left(left+bx-6),buttonY=view.top(top+by-6);
-  result->buttons.push_back({fold::key(p),c.mode,pc,buttonX,buttonY,std::max(1,view.width(fold::ButtonW)),std::max(1,view.height(fold::ButtonH))});
+  result->buttons.push_back({fold::key(p),c.mode,pc,buttonX,buttonY,std::max(1,view.width(compactButton?fold::ButtonW:fold::InlineW)),std::max(1,view.height(compactButton?fold::ButtonH:fold::InlineH))});
   if(c.mode==fold::Mode::Compact)continue; // no name, money, tiles, or panel background
   const float x=c.left+6,w=c.w-12;
   SolidBrush panel(Color(228,36,39,35));g.FillRectangle(&panel,c.left,6.f,c.w,c.h);
   Pen frameEdge(Color(255,130,137,110),1.f),frameInset(Color(255,14,17,14),1.f);g.DrawRectangle(&frameEdge,c.left,6.f,c.w-1,c.h-1);g.DrawRectangle(&frameInset,c.left+1,7.f,c.w-3,c.h-3);
-  Pen rule(Color(180,(pc>>16)&255,(pc>>8)&255,pc&255),2.f);g.DrawLine(&rule,x,27.f,x+w,27.f);
-  if(c.pages>1)text(g,std::to_wstring(c.current+1)+L"/"+std::to_wstring(c.pages),x+w-26,12,9,Color::White);
+  Pen rule(Color(180,(pc>>16)&255,(pc>>8)&255,pc&255),1.f);g.DrawLine(&rule,x,41.f,x+w,41.f);
   std::wstring name=(const wchar_t*)p.name;if(name.empty())name=L"玩家 "+std::to_wstring(p.houseIndex+1);if(p.local)name=L"我·"+name;
-  int maxChars=std::max(3,int(w/11));if(int(name.size())>maxChars)name=name.substr(0,maxChars-1)+L"…";
-  text(g,name,x,29,11,color(pc),true);
+  const float nameRoom=fold::nameWidth(c.w);
+  int maxChars=std::max(2,int(nameRoom/11));if(int(name.size())>maxChars)name=name.substr(0,maxChars-1)+L"…";
+  auto nameClip=g.Save();g.SetClip(RectF(x,7.f,nameRoom,16.f),CombineModeIntersect);
+  text(g,name,x,8,11,color(pc),true);g.Restore(nameClip);
   const std::wstring money=p.creditsKnown?L"$ "+std::to_wstring(p.credits):L"$ —";
-  text(g,money,x,44,std::min(10.f,w/(float(money.size())*.65f)),Color(255,241,215,131),true);
+  const float moneyRoom=c.pages>1?std::max(15.f,w-30.f):w;
+  auto moneyClip=g.Save();g.SetClip(RectF(x,23.f,moneyRoom,17.f),CombineModeIntersect);
+  text(g,money,x,24,std::min(10.f,moneyRoom/(float(money.size())*.65f)),Color(255,241,215,131),true);g.Restore(moneyClip);
+  if(c.pages>1)text(g,std::to_wstring(c.current+1)+L"/"+std::to_wstring(c.pages),x+w-27,24,9,Color::White);
   for(int j=c.start;j<c.finish;++j){
    const int ix=c.entries[j],slot=j-c.start;const auto&cell=p.cells[ix];const int category=snap->types[ix].category;
    const float tx=x+(slot%c.across)*c.tileW,ty=fold::HeaderH+(slot/c.across)*c.rowH;

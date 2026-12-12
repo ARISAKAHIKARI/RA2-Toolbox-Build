@@ -38,7 +38,10 @@ struct State {
  }
 };
 struct Button {Key owner{};Mode mode=Mode::Expanded;uint32_t color=0;int x=0,y=0,w=0,h=0;};
-constexpr int ButtonW=22,ButtonH=18,CompactW=ButtonW+4,HeaderH=64;
+constexpr int ButtonW=22,ButtonH=18,CompactW=ButtonW+4,HeaderH=46;
+constexpr int InlineW=16,InlineH=14,InlineY=8;
+inline float inlineX(float left,float width){return left+width-5-InlineW;}
+inline float nameWidth(float width){return width-6-5-InlineW-3;}
 // Buttons are separately placed, so a completely collapsed player's only
 // remaining pixels can live at the monitor's top instead of the panel margin.
 inline int buttonTop(const Button&b,int panelTop,int monitorTop){return b.mode==Mode::Compact?monitorTop:panelTop+b.y;}

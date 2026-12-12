@@ -178,7 +178,7 @@ static std::vector<construction::NativeBadge> nativeBadges(){
 }
 static external::ReadSession paintReader;static external::cameraassets::Context<external::ReadSession> paintAssets(paintReader);
 static external::assets::Files paintDiskFiles;
-static external::assets::CameoCatalog paintDiskCatalog;
+static external::assets::CameoCatalog paintDiskCatalog,paintBaseCatalog;
 static um::LayeredCameos decodedPanelIcons;
 static bool loadDiskPanelAsset(const char*n,std::vector<uint8_t>&b){return paintDiskFiles.load(n,b);}
 static bool loadPublishedPanelAsset(const char*n,std::vector<uint8_t>&b){
@@ -195,15 +195,27 @@ static bool decodePanelFile(const std::string&name,um::Type&t,um::AssetLoad load
 struct PaintRequest {uint32_t pid,match,tick,house,parent,parentId;int activeTab,scroll,hoverChoice,hoverQueue,width,height;construction::Layout layout;construction::Book book;std::vector<Choice> choices;std::map<int,assist::Type> types;std::map<int,uint32_t> pointers;LOGFONTW font{};std::vector<uint8_t> visual,input;};
 struct Painted {PaintRequest request;std::vector<uint32_t> pixels;bool incomplete=false,provisional=false;};
 static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointer,uint32_t now,bool published,uint64_t liveRevision){
- auto read=[](uint32_t at,void*out,size_t size){return paintReader.readPublishedResource(at,out,size);};
+ struct PublishedRead {
+  bool operator()(uint32_t at,void*out,size_t size)const{return paintReader.readPublishedResource(at,out,size);}
+  bool cstring(uint32_t at,size_t limit,std::string&out)const{return paintReader.readPublishedString(at,limit,out);}
+ } read;
  std::string id=panelIconID(t);bool identityChanged=false;
+ // The queue can outlive the current visible ChoiceView. Recover its pointer
+ // from the published type table, never from an unverified local index map.
+ if(published&&pointer<0x10000&&t.index>=0&&t.index<4096){
+  const uint32_t table=t.kind==3?0xA8B218:t.kind==16?0xA8E348:t.kind==40?0xA83CE0:t.kind==7?0xA83C68:0;
+  uint32_t items=0;int count=0;
+  if(table&&read(table+4,&items,4)&&read(table+16,&count,4)&&items>=0x10000&&items<0x80000000u-16384&&count>t.index&&count<=4096)
+   read(items+uint32_t(t.index)*4,&pointer,4);
+ }
  // A queued/future ChoiceView pointer is authoritative even if its catalogue
  // slot has rolled out of the current Host snapshot. Recover the ID from the
  // immutable Resources publication instead of silently dropping its icon.
- if(id.empty()&&published&&pointer>=0x10000){
+ if(published&&pointer>=0x10000&&pointer<0x80000000u-1780){
   char publishedID[24]{};
-  if(read(pointer+0x24,publishedID,23))id=external::assets::name(publishedID);
-  if(!id.empty()){
+  const bool verified=read(pointer+0x24,publishedID,23)&&publishedID[0];
+  if(verified&&external::assets::name(publishedID)!=external::assets::name(id)){
+   id=external::assets::name(publishedID);
    std::memset(t.id,0,sizeof t.id);
    std::memcpy(t.id,id.data(),std::min(id.size(),sizeof t.id-1));
    identityChanged=true;
@@ -221,8 +233,9 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
   um::Type type{};static thread_local um::Snapshot palette{};
   palette.paletteReady=0;
   const auto name=paintDiskCatalog.resolve(id,"","",false,true);
-  if(!decodePanelFile(name,type,loadDiskPanelAsset)||
-     !um::readCameoPalette(noRead,palette,loadDiskPanelAsset))return false;
+  bool ok=decodePanelFile(name,type,loadDiskPanelAsset);
+  if(!ok){const auto base=paintBaseCatalog.resolve(id,"","",false,true);if(base!=name)ok=decodePanelFile(base,type,loadDiskPanelAsset);}
+  if(!ok||!um::readCameoPalette(noRead,palette,loadDiskPanelAsset))return false;
   for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
   return true;
  };
@@ -242,6 +255,10 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
   auto resolve=[&](const std::string&cameo){return paintAssets.cameoCatalog.resolvePublished(generation,id,image,cameo);};
   bool ok=decodePanelFile(resolve(native),type,loadPublishedPanelAsset);
   if(!ok)ok=decodePanelFile(resolve(""),type,loadPublishedPanelAsset);
+  // A published Image can be authoritative before the Art index is ready.
+  // Try its installation mapping independently of the live INI and SHP.
+  if(!ok)ok=decodePanelFile(paintDiskCatalog.resolve(id,image,"",false,false),type,loadPublishedPanelAsset);
+  if(!ok)ok=decodePanelFile(paintBaseCatalog.resolve(id,image,"",false,false),type,loadPublishedPanelAsset);
   static thread_local uint8_t buffer[32+256*1024];
   if(!ok)ok=um::readCameoReferenceFile(read,type,loadPublishedPanelAsset)||
    um::readCameo(read,[](uint32_t){return 0u;},type,buffer,sizeof buffer);
@@ -282,17 +299,26 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
  decodedPanelIcons.identity(connection,request.match);
  paintDiskFiles.update(paintReader,request.pid,request.match,true);
  paintDiskCatalog.updatePinned([](const char*n){return paintDiskFiles.pin(n);},paintDiskFiles.revision());
+ // A partial expansion Art/Rules file must not hide the original base file.
+ paintBaseCatalog.updatePinned([](const char*n){return paintDiskFiles.pin(std::string(n).find("RULES")==0?"RULES.INI":"ART.INI");},paintDiskFiles.revision());
  const bool published=bool(source)&&bool(paintReader.worldFrameToken());
  if(published)paintAssets.identity(request.pid,request.match,false);
  const uint64_t liveRevision=published?(paintAssets.files.revision()^
   (uint64_t(paintReader.publishedResourceInventory())<<32)^paintReader.publishedResourceRevision()):0;
  auto resolvedTypes=request.types;
  bool changed=false,missing=false,provisional=false;
+ std::wstring missingTypes;
  for(auto&entry:resolvedTypes){
   const auto pointer=request.pointers.find(entry.first);
   const uint32_t typePointer=pointer==request.pointers.end()?0:pointer->second;
   auto result=preparePanelIcon(entry.second,typePointer,request.tick,published,liveRevision);
   changed|=result.changed;missing|=!result.pixels;provisional|=result.provisional;
+  if(!result.pixels){const auto id=panelIconID(entry.second);missingTypes+=L" "+std::to_wstring(entry.first)+L":"+std::wstring(id.begin(),id.end())+L"/"+std::to_wstring(typePointer);}
+ }
+ static uint32_t loggedMatch=0,loggedAt=0;static std::wstring loggedMissing;
+ if(loggedMatch!=request.match||missingTypes!=loggedMissing||(!missingTypes.empty()&&uint32_t(request.tick-loggedAt)>=10000)){
+  if(!missingTypes.empty()||!loggedMissing.empty())critical(L"reservation-cameo-health match="+std::to_wstring(request.match)+L" published="+std::to_wstring(published)+L" diskReady="+std::to_wstring(paintDiskCatalog.ready())+L" baseReady="+std::to_wstring(paintBaseCatalog.ready())+L" missing(index:ID/pointer)="+missingTypes);
+  loggedMatch=request.match;loggedAt=request.tick;loggedMissing=std::move(missingTypes);
  }
  // Periodic checks of published metadata do not repaint an unchanged panel.
  static std::shared_ptr<const Painted> previousFrame;
@@ -372,7 +398,7 @@ static PaintRequest capturePaint(){
   const auto choice=std::find_if(choices.begin(),choices.end(),[&](const Choice&c){return c.index==index;});
   uint32_t pointer=choice!=choices.end()?choice->type:0;
   if(slot>=0)request.types[index]=snap.types[slot];
-  else if(pointer>=0x10000){
+  else {
    assist::Type placeholder{};placeholder.kind=index<65536?7:(index>>16);placeholder.index=index&0xffff;
    request.types[index]=placeholder;
   }

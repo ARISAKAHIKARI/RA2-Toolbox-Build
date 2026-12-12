@@ -14,7 +14,8 @@ int main(){
  uint32_t a=obj(carrierType,false,10,20,30),b=obj(carrierType,false,11,25,35),cargo=obj(engineerType,true,12,20,30),far=obj(carrierType,false,13,26,30),hidden=obj(carrierType,false,14,20,31);
  write(a+0x114,1);write(a+0x118,cargo);write(cargo+0x11C,a);write(hidden+0x220,1);vec(0xA8EC78,{a,b,cargo,far,hidden});vec(0xA8ECB8,{b});
  watch::Target ta{a,10},tb{b,11};assert(watch::choose(read,{}, {},true)==ta);assert(watch::choose(read,tb,ta,true)==tb);assert(!watch::choose(read,{},ta,false));
- write(a+0x21C,local);assert(watch::choose(read,{}, {},true)==ta);
+ write(a+0x21C,local);assert(!watch::choose(read,{}, {},true));
+ assert(watch::choose(read,ta,{},true)==ta); // manual pin is unrestricted
  const uint32_t secondCargo=obj(engineerType,true,15,25,35);
  write(b+0x114,1);write(b+0x118,secondCargo);write(secondCargo+0x11C,b);
  assert(watch::choose(read,{},ta,true)==tb);
@@ -24,11 +25,13 @@ int main(){
  assert(watch::chooseDanger(read,{},focus)&&focus==tb);
  write(cargo+0x30,0u);
  // A manually tracked carrier is excluded from the free automatic slot.
- assert(watch::chooseDanger(read,{},focus,&tb,1)&&focus==ta);
+ assert(watch::chooseDanger(read,{},focus,&tb,1)&&!focus);
+ write(a+0x21C,enemy);
  auto failedCarrier=[&](uint32_t p,void*out,size_t n){if(p==a+0x114)return false;return read(p,out,n);};
  assert(watch::chooseDanger(failedCarrier,{},focus)&&focus==tb);
  assert(!watch::chooseDanger(failedCarrier,{},focus,&tb,1));
- write(local+0x5788,2u);assert(watch::choose(read,{},tb,true)==ta);write(local+0x5788,0u);
+ write(a+0x21C,local);write(local+0x5788,2u);assert(!watch::choose(read,{},tb,true));write(local+0x5788,0u);
+ write(b+0x21C,local);assert(!watch::choose(read,{},tb,true));write(b+0x21C,enemy);
  write(b+0x114,0);write(b+0x118,0u);write(a+0x21C,enemy);
  assert(watch::manual(read)==tb);write(a+0x431,uint8_t(1));assert(watch::manual(read)==ta);write(a+0x431,uint8_t(0));
  uint32_t cells=alloc(512*512*4);write(radar::Map+0x13C,cells);write(radar::Map+0x140,512*512);

@@ -16,6 +16,8 @@ int main(){
  assert(!show(state.mode(k),1,queued,true));
  Button button{k,Mode::Compact,0,20,40,22,18};assert(buttonTop(button,50,-1080)==-1080);
  button.mode=Mode::Production;assert(buttonTop(button,50,-1080)==90);
+ assert(HeaderH==46&&InlineY+InlineH<24);
+ for(float width:{76.f,84.f,112.f}){assert(6+nameWidth(width)+3==inlineX(0,width));assert(inlineX(0,width)+InlineW==width-5);}
  // First player retires; the two remaining columns move left but retain
  // their own fold state (the second house does not inherit another's mode).
  s->players[0]=s->players[1];s->players[1]=s->players[2];s->playerCount=2;

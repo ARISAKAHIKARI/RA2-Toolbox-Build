@@ -93,8 +93,8 @@ public:
      automatic=next;automaticSource_=source;
     }else{
      timings.failure=Timings::DangerIncomplete;
-     if(!manual)return false;
      automatic={};automaticSource_.reset();
+     if(!manual)return empty();
     }
    }
   }else{automatic={};automaticSource_.reset();}
