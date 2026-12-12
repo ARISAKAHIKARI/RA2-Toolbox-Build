@@ -26,7 +26,7 @@ template<class Pixels>bool cameoArgb(const Type&t,const uint32_t*palette,Pixels&
  for(size_t i=0;i<out.size();++i)out[i]=palette[t.icon[i]];return visibleArgb(out);
 }
 inline bool validCameoName(const std::string&raw){
- auto n=external::assets::name(raw);return external::assets::safe(n)&&n!="NONE"&&n!="<NONE>"&&n!="NONE.SHP"&&n!="<NONE>.SHP";
+ auto n=external::assets::name(raw);return external::assets::safe(n)&&n!="NONE"&&n!="<NONE>"&&n!="NONE.SHP"&&n!="<NONE>.SHP"&&n!="NONE.PCX"&&n!="<NONE>.PCX";
 }
 // Shared by all Host consumers: content-addressed decoded indices. Exact
 // byte comparison guards hash collisions and needs no process/type pointer.
