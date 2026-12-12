@@ -134,7 +134,7 @@ class Host {
     if(!shown.visible||repair){
      // Registration/recovery is infrequent. UpdateLayeredWindow has already
      // placed the bitmap; do not issue a second geometry change for it.
-     if(!measured(positionMaxUs_,[&]{return overlaystack::place(window,overlaystack::Layer::FastMap,destination.x,destination.y,r.rect.w,r.rect.h,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW)!=0;})){repair=true;hide();continue;}
+     if(!measured(positionMaxUs_,[&]{return overlaystack::place(window,overlaystack::Layer::FastMap,destination.x,destination.y,r.rect.w,r.rect.h,SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW|(upload?SWP_NOMOVE:0))!=0;})){repair=true;hide();continue;}
      orderAt=now;
     }else if(reposition&&!upload){
      // Camera-only translation does not touch the overlay registry, other
