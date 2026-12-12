@@ -10,6 +10,7 @@
 #include "tech_enhancement.h"
 #include "unit_mode_policy.h"
 #include "feature_diagnostics.h"
+#include "runtime_spikes_win.h"
 #include "command_intent.h"
 #include "command_sampling.h"
 #include "runtime_allocation.h"
@@ -72,6 +73,42 @@ static uint32_t modeFlags(){return sh->flags|((sh->magnetronGlobal||enabledPanel
  ((unitStanceOverrides.size()||nativeMagnetronPending()||(sh->flags&AdvancedInput))?uint32_t(NativeOrders):0u);}
 static bool modeDropDemand(){return sh->magnetronDrop!=0;}
 static unitmodes::PanelState captureUnitPanelState(DWORD now);
+// Always-on timing is coarse and independent of the optional detailed log.
+static runtimespike::Timings<runtimespike::StageCount> runtimeSpikeTimings;
+static runtimespike::Windows runtimeSpikeWindows;
+static LARGE_INTEGER runtimeSpikeFrequency{};
+static runtimespike::Wire*runtimeSpikeWire;
+static HANDLE runtimeSpikeMapping;
+static uint32_t runtimeSpikeOwner,runtimeSpikePID;
+static DWORD runtimeSpikeAttempt;
+static bool runtimeSpikeTried;
+static void closeRuntimeSpikes(){
+ if(runtimeSpikeWire)UnmapViewOfFile(runtimeSpikeWire);
+ if(runtimeSpikeMapping)CloseHandle(runtimeSpikeMapping);
+ runtimeSpikeWire=nullptr;runtimeSpikeMapping=nullptr;
+ runtimeSpikeOwner=runtimeSpikePID=runtimeSpikeAttempt=0;runtimeSpikeTried=false;
+ runtimeSpikeWindows.reset();
+}
+static void publishRuntimeSpike(const runtimespike::Window&window){
+ if(!sh)return;
+ // Lazy transport: a session with no slow dispatch needs no extra mapping.
+ const DWORD now=GetTickCount();
+ if(!runtimeSpikeWire&&(!runtimeSpikeTried||DWORD(now-runtimeSpikeAttempt)>=1000)){
+  runtimeSpikeAttempt=now;runtimeSpikeTried=true;
+  wchar_t name[64];runtimespike::mapName(name,runtimeSpikePID,runtimeSpikeOwner);
+  runtimeSpikeMapping=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(runtimespike::Wire),name);
+  if(runtimeSpikeMapping)runtimeSpikeWire=static_cast<runtimespike::Wire*>(MapViewOfFile(runtimeSpikeMapping,FILE_MAP_WRITE,0,0,sizeof(runtimespike::Wire)));
+  if(!runtimeSpikeWire&&runtimeSpikeMapping){CloseHandle(runtimeSpikeMapping);runtimeSpikeMapping=nullptr;}
+  if(runtimeSpikeWire){
+   InterlockedExchange(&runtimeSpikeWire->seq,1);runtimeSpikeWire->report={};
+   MemoryBarrier();InterlockedExchange(&runtimeSpikeWire->seq,2);
+  }
+ }
+ if(!runtimeSpikeWire)return;
+ InterlockedIncrement(&runtimeSpikeWire->seq);
+ runtimeSpikeWire->report.slots[window.serial%runtimespike::ReportSlots]=window;
+ MemoryBarrier();InterlockedIncrement(&runtimeSpikeWire->seq);
+}
 static featurediag::Tracker runtimeDiag;
 static featurediag::Wire* runtimeDiagWire;
 static HANDLE runtimeDiagMapping;
@@ -106,6 +143,7 @@ static void publishFeatureDiagnostics(bool force=false){
 }
 static featurediag::Effects runtimeEffects(){return {snap.queueSent,snap.queuedEvents,snap.commandRejected,snap.observedEvents};}
 template<class Fn> static decltype(auto) featureMeasure(featurediag::Stage stage,Fn&& fn){
+ runtimespike::ClockScope timing(runtimeSpikeTimings,stage);
  return runtimeDiag.run(stage,fn,runtimeEffects);
 }
 #define FEATURE_MEASURE(stage, expression) featureMeasure(featurediag::stage,[&](){return (expression);})
@@ -660,7 +698,7 @@ static void disconnect(){
  // In particular, raw direct patches have no disabled callback to fall back
  // through. Do not acknowledge stop/unmap IPC while any feature still owns one.
  if(!featureRestorationComplete()||!worldFramePublication.stop()||!worldFrameShadow.stop()||!worldFrameCommandWorker.stop()||!stopReservationPresentation())return;
- closeFeatureDiagnostics();
+ closeFeatureDiagnostics();closeRuntimeSpikes();
  if(sh&&sh->magic==Magic&&sh->version==Version&&sh->pid==GetCurrentProcessId()&&sh->stop){MemoryBarrier();sh->stop=2;}
  InterlockedExchange(&hostWorkPending,0);if(controllerProcess)CloseHandle(controllerProcess);controllerProcess=nullptr;controllerPID=controllerCheckAt=0;restoreFrameDriver();InterlockedExchange(&messageGameThread,0);sessionTracker.update(false,0,-1,-1);hookWorld.reset();commandDormant=worldCleanupPending=false;readOnlyState={};commandComputeEpoch=0;if(sh)UnmapViewOfFile(sh);sh=nullptr;if(mapping)CloseHandle(mapping);mapping=nullptr;lastHouse=pendingAck=0;pendingAckReady=false;
  // The pinned DLL outlives a Host connection. Only completed retirement and
@@ -2073,6 +2111,7 @@ static void finishCommand(uint32_t request,int result,int count){
 static void command(uint32_t house,DWORD now,commandsampling::Sample sample=commandsampling::Sample::Exact){
  const uint32_t req=sh->request;
  if(req==sh->ack||(pendingAckReady&&req==pendingAck))return;
+ runtimespike::ClockScope timing(runtimeSpikeTimings,runtimespike::ManualCommand);
  MemoryBarrier();
  const int c=sh->command,arg=sh->arg;
  commandsampling::SelectionMember members[commandsampling::SelectionReceipt::Capacity];
@@ -3070,11 +3109,27 @@ static void dispatchFromTrigger(dispatchrouter::Trigger trigger,DWORD now,const 
    // Producers and event gateway do not know which provider woke this tick.
    // The shared request/ack serials and unit arbiter prevent redispatching an
    // already accepted user request when ownership changes between callbacks.
-   inputEdgeWork=gestureWantsColdAdmission(message);
+   runtimespike::Context spike{};
+   if(sh&&sh->request!=sh->ack){spike.request=sh->request;spike.command=uint32_t(sh->command);}
+   if(!runtimeSpikeFrequency.QuadPart)QueryPerformanceFrequency(&runtimeSpikeFrequency);
+   runtimeSpikeTimings.begin();
+   LARGE_INTEGER spikeBegin{},spikeEnd{};QueryPerformanceCounter(&spikeBegin);
+   inputEdgeWork=gestureWantsColdAdmission(message);spike.inputEdge=inputEdgeWork?1u:0u;
    GuardedAssistTick(); // tick owns normal admission and cleanup-only faults
    // Install / remove experimental hooks only from the original message path.
    if(trigger==dispatchrouter::Trigger::Message)maintainScheduler();
-  },[&]{inputEdgeWork=previousInputEdgeWork;faultContext=previousFaultContext;InterlockedExchange(&schedulerBusy,0);});
+   QueryPerformanceCounter(&spikeEnd);
+   if(sh&&runtimeSpikeFrequency.QuadPart>0&&spikeEnd.QuadPart>=spikeBegin.QuadPart){
+    if(runtimeSpikeOwner!=sh->owner||runtimeSpikePID!=sh->pid){
+     closeRuntimeSpikes();runtimeSpikeOwner=sh->owner;runtimeSpikePID=sh->pid;
+    }
+    spike.match=match;spike.frame=snap.frame;spike.tick=GetTickCount();
+    spike.indexedUnits=indexedFrame==snap.frame?indexedCount:-1;spike.nativeTasks=uint32_t(nativeCount);
+    const auto qpf=uint64_t(runtimeSpikeFrequency.QuadPart);
+    const auto us=runtimespike::micros(uint64_t(spikeEnd.QuadPart-spikeBegin.QuadPart),qpf);
+    runtimeSpikeWindows.record(spike,us,qpf,runtimeSpikeTimings,publishRuntimeSpike);
+   }
+  },[&]{runtimeSpikeTimings.finish();inputEdgeWork=previousInputEdgeWork;faultContext=previousFaultContext;InterlockedExchange(&schedulerBusy,0);});
  });
 }
 extern "C" unsigned BeginAssistCapture(){

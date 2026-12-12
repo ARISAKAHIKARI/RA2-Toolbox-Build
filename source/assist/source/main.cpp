@@ -41,6 +41,7 @@
 #include "target_selection_policy.h"
 #include "moving_acquisition_state.h"
 #include "feature_diagnostics.h"
+#include "runtime_spikes_win.h"
 #include "private_outlist.h"
 #include "../../shared/source/debug_entry_policy.h"
 #include "../../shared/source/native_sell_policy.h"
@@ -372,7 +373,38 @@ static void logFeatureReport(const wchar_t* domain,const featurediag::Report& re
  }
  diag(lines);
 }
+static void runtimeSpikeDiagnostic(DWORD now){
+ static DWORD lastAt=0;
+ static uint32_t owner=0,pid=0,seen[runtimespike::ReportSlots]{};
+ if(!shared){owner=pid=0;return;}
+ if(owner!=shared->owner||pid!=shared->pid){
+  owner=shared->owner;pid=shared->pid;lastAt=0;for(auto&serial:seen)serial=0;
+ }
+ if(DWORD(now-lastAt)<500)return;lastAt=now;
+ wchar_t name[64];runtimespike::mapName(name,pid,owner);
+ HANDLE mapping=OpenFileMappingW(FILE_MAP_READ,FALSE,name);if(!mapping)return;
+ const auto*wire=static_cast<const runtimespike::Wire*>(MapViewOfFile(mapping,FILE_MAP_READ,0,0,sizeof(runtimespike::Wire)));
+ runtimespike::Report report;const bool valid=wire&&runtimespike::readReport(wire,report);
+ if(wire)UnmapViewOfFile(wire);CloseHandle(mapping);if(!valid)return;
+ for(unsigned i=0;i<runtimespike::ReportSlots;++i){
+  const auto&w=report.slots[i];
+  // Close a stopped/paused dispatch window too, even when there is no more
+  // work to roll it forward. Each retained window is logged exactly once.
+  if(!w.serial||!w.slow4||w.serial==seen[i]||
+     (!w.sealed&&DWORD(now-w.started)<runtimespike::WindowMs+500))continue;
+  seen[i]=w.serial;const auto&p=w.peak;const auto&c=p.context;
+  std::wstring line=L"runtime-spike match="+std::to_wstring(c.match)+L" frame="+std::to_wstring(c.frame)+
+   L" peakTick="+std::to_wstring(c.tick)+L" windowMs="+std::to_wstring(DWORD(w.observed-w.started))+
+   L" callbacks="+std::to_wstring(w.calls)+L" over4ms="+std::to_wstring(w.slow4)+L" over8ms="+std::to_wstring(w.slow8)+
+   L" over16ms="+std::to_wstring(w.slow16)+L" peakUs="+std::to_wstring(p.totalUs)+L" unattributedUs="+std::to_wstring(p.unattributedUs)+
+   L" interrupted="+std::to_wstring(p.interrupted)+L" request="+std::to_wstring(c.request)+L" command="+std::to_wstring(c.command)+
+   L" inputEdge="+std::to_wstring(c.inputEdge)+L" indexedUnits="+std::to_wstring(c.indexedUnits)+L" nativeTasks="+std::to_wstring(c.nativeTasks);
+  for(const auto&stage:p.top)if(stage.us)line+=std::wstring(L" ")+runtimespike::stageName(stage.stage)+L"Us="+std::to_wstring(stage.us);
+  critical(line);
+ }
+}
 static void featureDiagnostic(DWORD now){
+ runtimeSpikeDiagnostic(now);
  static DWORD lastAt=0,lastSourceTick=0;static uint32_t lastOwner=0,lastPid=0,lastMatch=0,lastSerial=0;
  if(!diagEnabled){hostFeatureDiag.stop();lastOwner=lastPid=lastMatch=lastSerial=lastSourceTick=0;return;}
  if(hostFeatureDiag.due(now)){featurediag::Report report;hostFeatureDiag.take(now,report);logFeatureReport(L"host",report);}

@@ -30,15 +30,23 @@ static void runtimePendingAttackTick(uint32_t house,int frame,DWORD now){
  if(lastMatch==match&&(lastFrame==frame||DWORD(now-lastAt)<16))return;
  lastMatch=match;lastFrame=frame;lastAt=now;
  unsigned attempted=0;size_t pending=0;
- // One reusable UID set tracks unresolved predecessors, avoiding a
- // quadratic prefix scan when a large batch waits on the exact lane.
- static std::unordered_set<uint32_t> unresolved;
- unresolved.clear();
+ // Track unresolved predecessors: do not jump over an earlier pending
+ // proposal for the same UID while the strict index is unavailable.
+ // At most MaxOrders frozen proposals. Use fixed scratch rather than
+ // allocating/freeing a hash node for every deferred proposal on each wake.
+ loading::UniqueKeys<planner::MaxOrders> unresolved;
  const auto defer=[&](const planner::Order&o){
   unresolved.insert(o.unit);runtimePlanOrders[pending++]=o;
  };
- for(const auto&o:runtimePlanOrders){
-  if(attempted>=4||!individualAttackCandidate(o)||!planningRoom(0)||!outgoingRoom()||unresolved.count(o.unit)){
+ for(size_t n=0;n<runtimePlanOrders.size();++n){
+  const auto&o=runtimePlanOrders[n];
+  // The four-attempt quota is exhausted for this pass. Preserve the suffix
+  // in order without checking or hashing proposals that cannot be attempted.
+  if(attempted>=4){
+   for(;n<runtimePlanOrders.size();++n)runtimePlanOrders[pending++]=runtimePlanOrders[n];
+   break;
+  }
+  if(!individualAttackCandidate(o)||!planningRoom(0)||!outgoingRoom()||unresolved.contains(o.unit)){
    defer(o);continue;
   }
   const int index=o.purpose==planner::MagnetronOrder?orderIndex(o.unitPointer):-1;

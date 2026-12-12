@@ -222,16 +222,24 @@ struct ObjectIndex {
  static constexpr unsigned Size=32768;
  uint32_t pointers[Size]{},ids[Size]{},objects[Size]{},pointerEpoch[Size]{},idEpoch[Size]{},epoch=1;
  static unsigned hash(uint32_t value){return (value*2654435761u)&(Size-1);}
+ // UIDs are commonly consecutive; retain their cheap, permutation hash.
+ // Aligned/pool pointers have many fixed low bits, so masking an odd
+ // multiple clusters their homes. Fold the high address bits before masking.
+ static unsigned pointerHash(uint32_t pointer){
+  uint32_t value=pointer>>4;
+  value^=value>>16;value*=0x7feb352du;value^=value>>15;
+  value*=0x846ca68bu;value^=value>>16;return value&(Size-1);
+ }
  void clear(){if(++epoch==0){for(unsigned i=0;i<Size;++i)pointerEpoch[i]=idEpoch[i]=0;epoch=1;}}
  void add(uint32_t pointer,uint32_t id,uint32_t value=0){
   if(!pointer)return;
-  unsigned slot=hash(pointer>>4);
+  unsigned slot=pointerHash(pointer);
   for(unsigned n=0;n<Size;++n,slot=(slot+1)&(Size-1))if(pointerEpoch[slot]!=epoch||pointers[slot]==pointer){pointers[slot]=pointer;pointerEpoch[slot]=epoch;break;}
   if(!id)return;slot=hash(id);
   for(unsigned n=0;n<Size;++n,slot=(slot+1)&(Size-1))if(idEpoch[slot]!=epoch||ids[slot]==id){ids[slot]=id;objects[slot]=value?value:pointer;idEpoch[slot]=epoch;break;}
  }
  bool contains(uint32_t pointer)const{
-  if(!pointer)return false;unsigned slot=hash(pointer>>4);
+  if(!pointer)return false;unsigned slot=pointerHash(pointer);
   for(unsigned n=0;n<Size;++n,slot=(slot+1)&(Size-1)){if(pointerEpoch[slot]!=epoch)return false;if(pointers[slot]==pointer)return true;}return false;
  }
  uint32_t byId(uint32_t id)const{

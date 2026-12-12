@@ -280,12 +280,26 @@ static void nativeMagnetronRotation(uint32_t p,uint32_t house,bool unclassifiedH
  // lease: it would block the next magnetic Attack for up to 45 frames.
  submitMagnetronIdle(house,id,false);
 }
-static void clearNativeOrders(bool retireHooks){nativebeam::clear();unitModeOverrides.clear();unitStanceOverrides.clear();unitASWOverrides.clear();unitDolphinOverrides.clear();panelMagnetronScan.reset();panelStanceScan.reset();queuedUnload.clear();globalMagnetronPauseCount=0;globalMagnetronPauseOverflow=-1;globalMagnetronPauseIndex.clear();nativeCount=nativeCursor=unloadCount=unloadCursor=recentPassengerCount=frozenUnloadCount=0;nativeFrame=-1;lastUnloadHistoryTick=0;advancedObjects.clear();snap.advancedUnits=snap.unloadPending=0;if(retireHooks)restoreNativeHooks();resetUnloadCalculation();}
+static bool advancedIndexDirty=false;
+static void clearNativeOrders(bool retireHooks){nativebeam::clear();unitModeOverrides.clear();unitStanceOverrides.clear();unitASWOverrides.clear();unitDolphinOverrides.clear();panelMagnetronScan.reset();panelStanceScan.reset();queuedUnload.clear();globalMagnetronPauseCount=0;globalMagnetronPauseOverflow=-1;globalMagnetronPauseIndex.clear();nativeCount=nativeCursor=unloadCount=unloadCursor=recentPassengerCount=frozenUnloadCount=0;nativeFrame=-1;lastUnloadHistoryTick=0;advancedObjects.clear();advancedIndexDirty=false;snap.advancedUnits=snap.unloadPending=0;if(retireHooks)restoreNativeHooks();resetUnloadCalculation();}
 static bool nativeMember(uint32_t p){return worldObjects.contains(p);}
 static bool nativeReady(){return simulationReady()&&sh->foreground&&!get<bool>(0xA8BC60+25);}
 
 static int orderIndex(uint32_t p){uint32_t slot=advancedObjects.byId(get<uint32_t>(p+0x10));if(!slot||slot>uint32_t(nativeCount))return -1;int i=int(slot-1);return nativeOrders[i].p==p&&nativeOrders[i].id==get<uint32_t>(p+0x10)?i:-1;}
-static void removeOrder(int i){nativeOrders[i]=nativeOrders[--nativeCount];if(i<nativeCount)advancedObjects.add(nativeOrders[i].p,nativeOrders[i].id,uint32_t(i+1));}
+// All additions and swap moves already update their index slot. Removed
+// keys remain negative after orderIndex's pointer/UID check, but must be
+// reclaimed before the next discovery pass to avoid accumulating old keys.
+static void removeOrder(int i){
+ nativeOrders[i]=nativeOrders[--nativeCount];
+ if(i<nativeCount)advancedObjects.add(nativeOrders[i].p,nativeOrders[i].id,uint32_t(i+1));
+ advancedIndexDirty=true;
+}
+static void refreshAdvancedIndex(){
+ if(!advancedIndexDirty)return;
+ advancedObjects.clear();
+ for(int i=0;i<nativeCount;++i)advancedObjects.add(nativeOrders[i].p,nativeOrders[i].id,uint32_t(i+1));
+ advancedIndexDirty=false;
+}
 static void finishUnloadFollowup(const UnloadPassenger&r,int frame){
  (void)frame; // Receipt cancellation is state-driven, not frame-age-driven.
  if(!r.followTicket)return;
@@ -1406,7 +1420,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
  if(unitStanceOverrides.size()&&(!lastStancePrune||DWORD(stanceNow-lastStancePrune)>=250)){
   lastStancePrune=stanceNow;unitStanceOverrides.prune([&](const unitmodes::Entry&e){return e.match==match&&e.house==house&&persistentCombatIdentity(e.unit.pointer,e.unit.id,house);});
  }
- if(!(modeFlags()&NativeOrders)&&!unloadCount&&!queuedUnload.count){if(nativeCount)advancedObjects.clear();nativeCount=0;snap.advancedUnits=snap.unloadPending=0;return;}
+ if(!(modeFlags()&NativeOrders)&&!unloadCount&&!queuedUnload.count){if(nativeCount||advancedIndexDirty)advancedObjects.clear();advancedIndexDirty=false;nativeCount=0;snap.advancedUnits=snap.unloadPending=0;return;}
  // Input interception is for advanced click / CS capture ONLY.  An input
  // hook error must not cancel an independently observed disembark/ejection:
  // those workers issue vanilla EventClass orders and need no code patch.
@@ -1435,7 +1449,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
       (typesReady&&featureConfigRevision==sh->featureConfigSeq&&worldByID(o.id)==o.p&&own(o.p,house)&&!effectiveGlobalOrder(o))))removeOrder(i);
   else ++i;
  }
- advancedObjects.clear();for(int i=0;i<nativeCount;++i)advancedObjects.add(nativeOrders[i].p,nativeOrders[i].id,uint32_t(i+1));
+ refreshAdvancedIndex();
  nativeMagnetronResumeTick(house);
  panelStanceTick(house,frame);
  // Discover default native Guard/AreaGuard without fabricating UI overrides.
@@ -1535,7 +1549,7 @@ static void nativeOrdersTick(uint32_t house,int frame){
   }
   ++i;
  }
- if(nativeCount||snap.advancedUnits){advancedObjects.clear();for(int i=0;i<nativeCount;++i)advancedObjects.add(nativeOrders[i].p,nativeOrders[i].id,uint32_t(i+1));}
+ refreshAdvancedIndex();
  snap.advancedUnits=nativeCount;snap.unloadPending=queuedUnload.count;for(int i=0;i<unloadCount;++i)if(unloadPassengers[i].mode!=1)++snap.unloadPending;
 }
 

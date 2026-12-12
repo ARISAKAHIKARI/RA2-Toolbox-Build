@@ -1,0 +1,24 @@
+name: Runtime dispatch spike diagnostics and hotpath Update
+on:
+  push:
+    branches: [work/7e3eb01-runtime-spike-fixes]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime-spike-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check fixed-width spike windows and Runtime hotpaths
+        shell: bash
+        run: |
+          set -euo pipefail
+          for fixture in runtime_spikes object_index; do
+            g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
+            "/tmp/$fixture"
+          done
+          python source/assist/tests/runtime_spike_hotpath.py
+  matched-update:
+    needs: runtime-spike-regression
+    uses: ./.github/workflows/p0-closeout-update.yml
