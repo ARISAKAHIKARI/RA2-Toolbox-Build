@@ -2,6 +2,7 @@
 // input suppression, code patches, or alternate event receiver.
 static offlinetools::Tickets offlineToolTickets;
 static bool offlineToolVehicleCell(uint32_t p){
+ if(!vehicleSellOutsideBunker(p))return false;
  int x=0,y=0;if(!readLiveWorld(p+0x9C,&x,4)||!readLiveWorld(p+0xA0,&y,4))return false;
  uint32_t c=readMapCell(x/256,y/256),q=0;if(!c||!readLiveWorld(c+0xE4,&q,4))return false;
  for(unsigned n=0;q>=0x10000&&n<256;++n){uint32_t vt=0,next=0;if(!readLiveWorld(q,&vt,4))return false;
