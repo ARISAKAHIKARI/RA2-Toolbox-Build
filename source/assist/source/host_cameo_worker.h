@@ -106,7 +106,16 @@ public:
   assets_.cameoCatalog.beginPresentation(now);
   decoder_.loadOne(read,[&](um::Type&t){
    char image[26]{};read(t.ptr+0x1F8,image,25);
-   const auto file=um::firstDecodableCameo(assets_.cameoCatalog.publishedCandidates(assets_.files.revision()^(now/5000),t.id,image,t.cameo),&files);
+   const auto candidates=assets_.cameoCatalog.publishedCandidates(assets_.files.revision()^(now/5000),t.id,image,t.cameo);
+   auto file=um::firstDecodableCameo(candidates,&files);
+   if(!um::pcx::filename(file)&&library)if(const auto*baseline=library->get(t.id)){
+    if(um::pcx::filename(baseline->file)&&um::firstDecodableCameo({baseline->file},&files)==baseline->file)file=baseline->file;
+   }
+   if(!um::pcx::filename(file)){
+    auto diskNames=diskCatalog_.presentationCandidates(t.id,image,"",true);
+    diskNames.erase(std::remove_if(diskNames.begin(),diskNames.end(),[](const auto&n){return !um::pcx::filename(n);}),diskNames.end());
+    auto direct=um::firstDecodableCameo(diskNames,&files);if(!direct.empty())file=std::move(direct);
+   }
    std::memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)std::memcpy(t.cameo,file.data(),file.size());
   },&files,r.type,GetTickCount(),live,&result->attempt);
   if(live.ready){live.published=true;result->icon=std::move(live);}
