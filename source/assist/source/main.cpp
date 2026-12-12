@@ -2815,7 +2815,9 @@ static void logHostCameoHealth(DWORD now){
   L" resets="+std::to_wstring(d.resets)+L" scopePending="+std::to_wstring(d.scopePending)+
   L" palettePending="+std::to_wstring(d.palettePending)+L" imagePending="+std::to_wstring(d.imagePending)+
   L" lastPendingType="+std::to_wstring(d.lastPendingType)+L" lastPendingBind="+std::to_wstring(d.lastPendingBind)+
-  L" lastDisplayRead="+std::to_wstring(d.lastDisplayRead)+L" activeTicket="+std::to_wstring(d.activeTicket)+L" activeAgeMs="+std::to_wstring(d.activeAge)+
+  L" lastDisplayRead="+std::to_wstring(d.lastDisplayRead)+L" lastFilesPending="+std::to_wstring(d.lastFilesPending)+
+  L" lastResourceMissing="+std::to_wstring(d.lastResourceMissing)+L" lastDiskFallback="+std::to_wstring(d.lastDiskFallback)+
+  L" lastLiveReady="+std::to_wstring(d.lastLiveReady)+L" activeTicket="+std::to_wstring(d.activeTicket)+L" activeAgeMs="+std::to_wstring(d.activeAge)+
   L" workerStarts="+std::to_wstring(d.workerStarts)+L" workerFinishes="+std::to_wstring(d.workerFinishes)+
   L" workerRetirements="+std::to_wstring(d.workerRetirements)+L" workerTicket="+std::to_wstring(d.workerTicket)+
   L" lastPendingStage="+std::to_wstring(uint32_t(d.lastAttempt.stage))+L" lastTypeID="+wide(d.lastAttempt.id.c_str())+

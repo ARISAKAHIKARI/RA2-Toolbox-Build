@@ -90,9 +90,9 @@ template<class Read,class Resolve> class Sampler {
    PtrList v;v.n=count;if(count&&!required(items,v.data(),size_t(count)*4))return false;
    for(size_t ix=0;ix<v.size();ix++){
     uint32_t p=v[ix];if(p<0x10000)return unavailable(items+uint32_t(ix)*4);
-    char cameo[25]={};Type pending{};int level=0;uint32_t owners=0;uint8_t insignificant=0,spawned=0;
+    char cameo[25]={};Type pending{};int level=0;uint32_t owners=0;uint8_t insignificant=0;
     if(!required(p+36,pending.id,23)||!required(p+1588,&level,4)||
-       !required(p+1740,&owners,4)||!required(p+562,&insignificant,1)||!required(p+3412,&spawned,1))return false;
+       !required(p+1740,&owners,4)||!required(p+562,&insignificant,1))return false;
     if(!pending.id[0])return unavailable(p+36);
     // Cameo bytes are art metadata, not ownership/counter admission.
     // In the integrated path artReader uses only published resource bytes;
@@ -101,15 +101,13 @@ template<class Read,class Resolve> class Sampler {
     pending.ptr=p;pending.category=c;pending.index=int(ix);pending.id[23]=0;memcpy(pending.cameo,cameo,sizeof cameo);if(resolveCameo){
      resolveCameo(pending,state.match);
      // Keep a nonempty original name if resolution is temporarily unavailable.
-     // Explicit None still participates in the existing exclusion below.
+     // Catalogue admission is independent of whether this art metadata resolves.
      if(!pending.cameo[0]&&cameo[0])memcpy(pending.cameo,cameo,sizeof cameo);
     }
-    bool has=pending.cameo[0]&&!sameAscii(pending.cameo,"none")&&!sameAscii(pending.cameo,"<none>");
-    // A missing/unmaterialized name is not proof that this type should be
-    // removed from statistics. Explicit None stays excluded unless Art/Rules
-    // resolved a real name. Counts never depend on successful SHP decoding.
-    const bool unknownName=!pending.cameo[0];
-    if(!buildable(level,owners,insignificant!=0,spawned!=0,has||unknownName))continue;
+    // Catalogue admission follows Runtime's type catalogue, not the current
+    // production sidebar. Cameo availability is art metadata and must never
+    // hide a type that can be counted in play.
+    if(!trackableType(level,owners,insignificant!=0))continue;
     if(state.typeCount==MaxTypes){state.truncated++;continue;}
     if(auto old=priorIndex.find(p);old!=priorIndex.end()){
      const auto&oldType=prior[old->second];

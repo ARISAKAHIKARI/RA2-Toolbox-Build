@@ -11,7 +11,12 @@ struct Player { uint32_t ptr,color; int houseIndex,local,credits,creditsKnown; u
 struct Snapshot { int status,typeCount,playerCount,missingIcons,truncated,readErrors,paletteReady; uint32_t tick; uint32_t palette[256]; Type types[MaxTypes]; Player players[MaxPlayers]; uint32_t match; int frame,chatActive; };
 struct Shared { uint32_t magic,pid,owner; volatile int32_t seq,command; volatile uint32_t heartbeat; volatile int32_t includeBuildings; Snapshot data; };
 inline bool eligible(bool human,bool defeated,bool gameOver,bool loser,bool observer,bool passive) {return human&&!defeated&&!gameOver&&!loser&&!observer&&!passive;}
-inline bool buildable(int tech,uint32_t owners,bool insignificant,bool spawned,bool cameo) {return tech>=0&&tech<=10&&owners&&!insignificant&&!spawned&&cameo;}
+// Statistics admission mirrors Runtime's type catalogue, not the current
+// production sidebar. High-tech and spawned types can still exist in play;
+// cameo availability is art metadata and must not gate their counters.
+inline bool trackableType(int tech,uint32_t owners,bool insignificant) {
+ return tech>=0&&tech<=100&&owners&&!insignificant;
+}
 // Air and navy are grouped with vehicles; buildings stay last.
 inline int categoryOrder(int category){return category==1||category==2?0:category==0?1:2;}
 inline bool showCell(int category,const Cell& cell,bool showBuildings){return cell.queued>0||(cell.owned>0&&(category!=3||showBuildings));}

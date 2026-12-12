@@ -7,6 +7,9 @@ import os, subprocess, tempfile
 root = Path(__file__).resolve().parents[2]
 src = root / 'assist/source'
 host = (src / 'construction_host.h').read_text()
+assert 'else if(pointer>=0x10000)' in host
+assert 'typePointers[slot]' in host
+assert 'read(pointer+0x24,publishedID,23)' in host
 host = '\n'.join(line for line in host.splitlines() if not line.startswith('#include'))
 a = host.index('static external::ReadSession paintReader;')
 b = host.index('static void service()', a)

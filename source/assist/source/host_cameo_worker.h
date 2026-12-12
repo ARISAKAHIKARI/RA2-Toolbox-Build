@@ -16,7 +16,7 @@ struct Request {
  std::string id; // From the current immutable tactical type metadata.
 };
 enum class Outcome:uint8_t { Invalid, WorldMismatch, TypeMismatch, AssetPending, DecodeFailed, Ready, Provisional, Exception };
-struct Completion {uint32_t ticket=0,type=0;unitpanelcameo::Icon icon;Outcome outcome=Outcome::Invalid;uint32_t bind=0,displayRead=0;unitpanelcameo::Attempt attempt;};
+struct Completion {uint32_t ticket=0,type=0;unitpanelcameo::Icon icon;Outcome outcome=Outcome::Invalid;uint32_t bind=0,displayRead=0;bool filesPending=false,resourceMissing=false,diskFallback=false,liveReady=false;unitpanelcameo::Attempt attempt;};
 struct Diagnostics {
  uint64_t requests=0,ready=0,provisional=0,pending=0,decodeFailed=0,worldMismatch=0,invalid=0,exceptions=0,timeouts=0,identityRejected=0,resets=0,scopePending=0,palettePending=0,imagePending=0;
  // Distinguish work never dequeued (e.g. old-world cleanup spin) from
@@ -24,6 +24,7 @@ struct Diagnostics {
  // not admission counts; invalidated jobs can finish without publication.
  uint64_t workerStarts=0,workerFinishes=0,workerRetirements=0;
  uint32_t workerTicket=0,lastPendingType=0,lastPendingBind=0,lastDisplayRead=0,activeTicket=0,activeAge=0,lastFailureType=0,lastTimeoutType=0;
+ uint32_t lastFilesPending=0,lastResourceMissing=0,lastDiskFallback=0,lastLiveReady=0;
  unitpanelcameo::Attempt lastFailureAttempt,lastAttempt;
 };
 class Decoder {
@@ -103,10 +104,15 @@ public:
   },&files,r.type,GetTickCount(),live,&result->attempt);
   if(live.ready){live.published=true;result->icon=std::move(live);}
   const bool sameWorld=world(r);
-  const bool incomplete=assets_.files.pending()||resourceMissing||!result->icon.published;
-  unitpanelcameo::finishAttempt(result->icon,GetTickCount(),sameWorld,incomplete);
+  const bool filesPending=assets_.files.pending();
+  const bool diskFallback=result->icon.ready&&!result->icon.published;
+  const bool incomplete=filesPending||resourceMissing;
+  const bool provisional=incomplete||diskFallback;
+  result->filesPending=filesPending;result->resourceMissing=resourceMissing;
+  result->diskFallback=diskFallback;result->liveReady=live.ready;
+  unitpanelcameo::finishAttempt(result->icon,GetTickCount(),sameWorld,provisional);
   result->outcome=!sameWorld?Outcome::WorldMismatch:result->icon.ready?
-   (incomplete?Outcome::Provisional:Outcome::Ready):(incomplete?Outcome::AssetPending:Outcome::DecodeFailed);
+   (provisional?Outcome::Provisional:Outcome::Ready):(incomplete?Outcome::AssetPending:Outcome::DecodeFailed);
   return result;
  }
  void retire(){assets_.retire();decoder_.clear();diskDecoder_.clear();diskFiles_.clear();diskCatalog_.clear();reader_.close();generation_=0;match_=scenario_=cells_=0;}
@@ -165,6 +171,8 @@ public:
   if(result&&result->ticket==active_){
    active_=activeType_=0;
    if(icons_.size()>=256&&icons_.find(result->type)==icons_.end()){icons_.erase(icons_.begin());++revision_;}
+   diagnostics_.lastFilesPending=result->filesPending;diagnostics_.lastResourceMissing=result->resourceMissing;
+   diagnostics_.lastDiskFallback=result->diskFallback;diagnostics_.lastLiveReady=result->liveReady;
    switch(result->outcome){
     case Outcome::Ready:++diagnostics_.ready;break;
     case Outcome::Provisional:++diagnostics_.provisional;break;

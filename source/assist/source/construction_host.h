@@ -194,10 +194,29 @@ static bool decodePanelFile(const std::string&name,um::Type&t,um::AssetLoad load
 }
 struct PaintRequest {uint32_t pid,match,tick,house,parent,parentId;int activeTab,scroll,hoverChoice,hoverQueue,width,height;construction::Layout layout;construction::Book book;std::vector<Choice> choices;std::map<int,assist::Type> types;std::map<int,uint32_t> pointers;LOGFONTW font{};std::vector<uint8_t> visual,input;};
 struct Painted {PaintRequest request;std::vector<uint32_t> pixels;bool incomplete=false,provisional=false;};
-static um::LayeredCameos::Result preparePanelIcon(const assist::Type&t,uint32_t pointer,uint32_t now,bool published,uint64_t liveRevision){
- const auto id=panelIconID(t);const int category=panelIconCategory(t);
- const auto noRead=[](uint32_t,void*,size_t){return false;};
+static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointer,uint32_t now,bool published,uint64_t liveRevision){
  auto read=[](uint32_t at,void*out,size_t size){return paintReader.readPublishedResource(at,out,size);};
+ std::string id=panelIconID(t);bool identityChanged=false;
+ // A queued/future ChoiceView pointer is authoritative even if its catalogue
+ // slot has rolled out of the current Host snapshot. Recover the ID from the
+ // immutable Resources publication instead of silently dropping its icon.
+ if(id.empty()&&published&&pointer>=0x10000){
+  char publishedID[24]{};
+  if(read(pointer+0x24,publishedID,23))id=external::assets::name(publishedID);
+  if(!id.empty()){
+   std::memset(t.id,0,sizeof t.id);
+   std::memcpy(t.id,id.data(),std::min(id.size(),sizeof t.id-1));
+   identityChanged=true;
+  }
+ }
+ if(id.empty())return {};
+ if(!t.name[0]){
+  const size_t count=std::min(id.size(),sizeof t.name/sizeof t.name[0]-1);
+  for(size_t i=0;i<count;++i)t.name[i]=static_cast<uint16_t>(static_cast<unsigned char>(id[i]));
+  identityChanged|=count!=0;
+ }
+ const int category=panelIconCategory(t);
+ const auto noRead=[](uint32_t,void*,size_t){return false;};
  auto disk=[&](auto&pixels){
   um::Type type{};static thread_local um::Snapshot palette{};
   palette.paletteReady=0;
@@ -231,13 +250,15 @@ static um::LayeredCameos::Result preparePanelIcon(const assist::Type&t,uint32_t 
   for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
   return true;
  };
- return decodedPanelIcons.prepare(category,pointer,id,now,paintDiskFiles.revision(),liveRevision,published,disk,live);
+ auto result=decodedPanelIcons.prepare(category,pointer,id,now,paintDiskFiles.revision(),liveRevision,published,disk,live);
+ result.changed=result.changed||identityChanged;
+ return result;
 }
 struct PanelPainter {
- const PaintRequest&request;construction::Layout layout;bool&incomplete;
+ const PaintRequest&request;const std::map<int,assist::Type>&types;construction::Layout layout;bool&incomplete;
 RECT rect(int x,int y,int r,int bottom){return {layout.x(x),layout.pointY(y),layout.x(r),layout.pointY(bottom)};}
 void paintIcon(HDC dc,int index,int x,int y,bool gray){
- auto found=request.types.find(index);if(found==request.types.end())return;const auto&t=found->second;
+ auto found=types.find(index);if(found==types.end())return;const auto&t=found->second;
  const auto*ready=decodedPanelIcons.get(panelIconCategory(t),panelIconID(t));
  RECT icon=rect(x,y,x+60,y+48);
  if(ready){uint32_t pixels[60*48];for(int i=0;i<60*48;++i){uint32_t color=(*ready)[i];if(gray){unsigned value=(((color>>16)&255)*3+((color>>8)&255)*6+(color&255))/10;color=(value<<16)|(value<<8)|value;}pixels[i]=color&0xFFFFFF;}
@@ -265,9 +286,12 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
  if(published)paintAssets.identity(request.pid,request.match,false);
  const uint64_t liveRevision=published?(paintAssets.files.revision()^
   (uint64_t(paintReader.publishedResourceInventory())<<32)^paintReader.publishedResourceRevision()):0;
+ auto resolvedTypes=request.types;
  bool changed=false,missing=false,provisional=false;
- for(const auto&entry:request.types){
-  auto result=preparePanelIcon(entry.second,request.pointers.at(entry.first),request.tick,published,liveRevision);
+ for(auto&entry:resolvedTypes){
+  const auto pointer=request.pointers.find(entry.first);
+  const uint32_t typePointer=pointer==request.pointers.end()?0:pointer->second;
+  auto result=preparePanelIcon(entry.second,typePointer,request.tick,published,liveRevision);
   changed|=result.changed;missing|=!result.pixels;provisional|=result.provisional;
  }
  // Periodic checks of published metadata do not repaint an unchanged panel.
@@ -281,12 +305,12 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
  // assets. It never authorizes production. A missing WorldFrame must not
  // block painting newly available technology or a changed reservation FIFO.
  int width=request.width,height=request.height;if(width<1||height<1||uint64_t(width)*height>4*1024*1024)return {};
- auto out=std::make_shared<Painted>();out->request=request;out->incomplete=missing;out->provisional=provisional;out->pixels.resize(size_t(width)*height);
+ auto out=std::make_shared<Painted>();out->request=request;out->request.types=resolvedTypes;out->incomplete=missing;out->provisional=provisional;out->pixels.resize(size_t(width)*height);
  BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=width;info.bmiHeader.biHeight=-height;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
  void*bits=nullptr;HDC dc=CreateCompatibleDC(nullptr);HBITMAP bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);if(!dc||!bitmap){if(bitmap)DeleteObject(bitmap);if(dc)DeleteDC(dc);return {};}
  auto old=SelectObject(dc,bitmap);if(!old||old==HGDI_ERROR){DeleteObject(bitmap);DeleteDC(dc);return {};}
  HFONT font=CreateFontIndirectW(&request.font);if(!font){SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);return {};}RECT client{0,0,width,height};auto layout=request.layout;const auto&choices=request.choices;int activeTab=request.activeTab,scroll=request.scroll,hoverChoice=request.hoverChoice,hoverQueue=request.hoverQueue;
- PanelPainter painter{request,layout,out->incomplete};
+ PanelPainter painter{request,resolvedTypes,layout,out->incomplete};
   HBRUSH background=CreateSolidBrush(RGB(35,39,34));FillRect(dc,&client,background);DeleteObject(background);
   painter.panelBox(dc,client,RGB(35,39,34),RGB(128,135,107),8);
   auto previous=SelectObject(dc,font);if(!previous||previous==HGDI_ERROR){SelectObject(dc,old);DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);return {};}SetBkMode(dc,TRANSPARENT);
@@ -316,7 +340,7 @@ static asyncwork::Latest<PaintRequest,Painted> paintWorker([](const PaintRequest
    RECT counter=painter.rect(104,y+28,138,y+46);SetTextColor(dc,b.stage?RGB(229,186,100):RGB(207,216,159));
    std::wstring label=std::to_wstring(b.items.size())+L"/"+std::to_wstring(activeTab>=2?construction::UnitReservationCapacity:construction::Capacity);DrawTextW(dc,label.c_str(),-1,&counter,DT_CENTER|DT_SINGLELINE|DT_VCENTER);
   }else for(int i=0;i<construction::VisibleCapacity;++i){RECT dot=painter.rect(55+i*7,layout.stackBottom()+3,59+i*7,layout.stackBottom()+5);HBRUSH h=CreateSolidBrush(i<int(b.items.size())?RGB(105,196,197):RGB(47,65,82));FillRect(dc,&dot,h);DeleteObject(h);}
-  for(int n=scroll;n<int(choices.size())&&n<scroll+layout.rows*2;++n){const auto&c=choices[n];auto found=request.types.find(c.index);if(found==request.types.end())continue;
+  for(int n=scroll;n<int(choices.size())&&n<scroll+layout.rows*2;++n){const auto&c=choices[n];auto found=resolvedTypes.find(c.index);if(found==resolvedTypes.end())continue;
    const auto&t=found->second;int x=(n-scroll)%2*72+6,y=(n-scroll)/2*66+layout.headerHeight();
    painter.panelBox(dc,painter.rect(x-3,y-1,x+63,y+65),n==hoverChoice?RGB(63,71,51):RGB(38,44,34),n==hoverChoice?RGB(179,193,130):RGB(91,102,76));
    painter.paintIcon(dc,c.index,x,y,c.future);
@@ -343,10 +367,18 @@ static void resetPaint(){
 static PaintRequest capturePaint(){
  PaintRequest request{pid,commandMatch(),GetTickCount(),house,current[activeTab],currentID[activeTab],activeTab,scroll,hoverChoice,hoverQueue,layout.width(),layout.height(),layout,books[activeTab],choices,{},{},{},{},{}};
  GetObjectW(panelFont?panelFont:font,sizeof request.font,&request.font);
- auto add=[&](int index){int slot=typeSlot(index);if(slot>=0){
+ auto add=[&](int index){
+  const int slot=typeSlot(index);
   const auto choice=std::find_if(choices.begin(),choices.end(),[&](const Choice&c){return c.index==index;});
-  request.types[index]=snap.types[slot];request.pointers[index]=choice!=choices.end()?choice->type:0;
- }};
+  uint32_t pointer=choice!=choices.end()?choice->type:0;
+  if(pointer<0x10000&&slot>=0)pointer=typePointers[slot];
+  if(slot>=0)request.types[index]=snap.types[slot];
+  else if(pointer>=0x10000){
+   assist::Type placeholder{};placeholder.kind=absKind(index);placeholder.index=typeIndex(index);
+   request.types[index]=placeholder;
+  }
+  if(request.types.find(index)!=request.types.end())request.pointers[index]=pointer;
+ };
  for(int i=request.book.visibleStart();i<int(request.book.items.size());++i)add(request.book.items[i]);
  for(int n=scroll;n<int(choices.size())&&n<scroll+layout.rows*2;++n)add(choices[n].index);
  auto bytes=[&](const void*at,size_t n){const auto*b=static_cast<const uint8_t*>(at);request.input.insert(request.input.end(),b,b+n);};
