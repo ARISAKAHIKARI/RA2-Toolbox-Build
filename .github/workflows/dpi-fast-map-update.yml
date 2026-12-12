@@ -1,7 +1,7 @@
 name: DPI, fast map overlay and player folding Update
 on:
   push:
-    branches: [work/eacead6-dpi-drag-overlay, work/e1b98d6-game-canvas-scale, work/c6b0f71-reservation-watch-fold]
+    branches: [work/eacead6-dpi-drag-overlay, work/e1b98d6-game-canvas-scale, work/c6b0f71-reservation-watch-fold, work/909ae6d-positive-cameos]
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for fixture in fast_world_geometry overlay_dpi world_presentation overlay_incremental unit_info_panel_layout watch_view cameo_catalog; do
+          for fixture in fast_world_geometry overlay_dpi world_presentation overlay_incremental unit_info_panel_layout watch_view cameo_catalog layered_cameo_cache unit_info_panel_mix_cameos; do
             g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
             "/tmp/$fixture"
           done

@@ -4,16 +4,18 @@
 #include <functional>
 namespace external { namespace assets {
 class CameoCatalog {
- ArtINI rules_,art_;std::function<bool(bool,const std::string&,const std::string&,std::string&)> live_;uint64_t revision_=0;bool loaded_=false;
- static bool usable(const std::string&s){auto n=name(s);return !n.empty()&&n!="NONE"&&n!="<NONE>"&&safe(n);}
+ ArtINI rules_,art_,baseRules_,baseArt_;std::function<bool(bool,const std::string&,const std::string&,std::string&)> live_;uint64_t revision_=0;bool loaded_=false;
+ static bool usable(const std::string&s){auto n=name(s);return !n.empty()&&n!="NONE"&&n!="<NONE>"&&n!="NONE.SHP"&&n!="<NONE>.SHP"&&safe(n);}
 public:
  bool ready()const{return loaded_;}
  void live(std::function<bool(bool,const std::string&,const std::string&,std::string&)> read){live_=std::move(read);}
- void clear(){rules_.clear();art_.clear();revision_=0;loaded_=false;}
+ void clear(){rules_.clear();art_.clear();baseRules_.clear();baseArt_.clear();revision_=0;loaded_=false;}
  template<class Load>void update(Load load,uint64_t revision){
   if(loaded_&&revision_==revision)return;clear();revision_=revision;std::vector<uint8_t> bytes;
   if(load("RULESMD.INI",bytes)||load("RULES.INI",bytes))rules_.parse(bytes);
   if(load("ARTMD.INI",bytes)||load("ART.INI",bytes))art_.parse(bytes);
+  if(load("RULES.INI",bytes))baseRules_.parse(bytes);
+  if(load("ART.INI",bytes))baseArt_.parse(bytes);
   loaded_=true;
  }
  template<class Pin>void updatePinned(Pin pin,uint64_t revision){
@@ -23,7 +25,35 @@ public:
   auto art=pin("ARTMD.INI");if(!art)art=pin("ART.INI");
   const bool rulesReady=rules_.parsePinned(std::move(rules));
   const bool artReady=art_.parsePinned(std::move(art));
+  baseRules_.parsePinned(pin("RULES.INI"));baseArt_.parsePinned(pin("ART.INI"));
   loaded_=rulesReady&&artReady;
+ }
+ // UI presentation is deliberately positive-only. A missing/None field is
+ // not a tombstone: keep searching independent roots and the base INI.
+ std::vector<std::string> presentationCandidates(const std::string&id,const std::string&nativeImage="",const std::string&nativeCameo="",bool forecast=false)const{
+  std::vector<std::string> out,roots;std::set<std::string> seen,files;
+  auto add=[&](const std::string&v){if(!usable(v))return;auto n=name(v);if(n.find('.')==n.npos)n+=".SHP";if(files.insert(n).second)out.push_back(std::move(n));};
+  auto values=[&](bool rules,const std::string&section,const std::string&key){
+   std::vector<std::string> result;std::string v;
+   if(live_&&live_(rules,section,key,v)&&usable(v))result.push_back(v);
+   if((rules?rules_:art_).find(section,key,v)&&usable(v))result.push_back(v);
+   if((rules?baseRules_:baseArt_).find(section,key,v)&&usable(v))result.push_back(v);
+   return result;
+  };
+  if(!forecast)add(nativeCameo);
+  if(!forecast&&usable(nativeImage))roots.push_back(nativeImage);
+  for(auto&v:values(true,id,"IMAGE"))roots.push_back(v);
+  roots.push_back(id);
+  if(forecast&&usable(nativeImage))roots.push_back(nativeImage);
+  // Follow each independent Image alias with a bounded, cycle-safe search.
+  auto visit=[&](auto&&self,const std::string&section,int depth)->void{
+   if(depth>=8||seen.size()>=64||!usable(section)||!seen.insert(name(section)).second)return;
+   for(auto&v:values(false,section,"CAMEO"))add(v);
+   for(auto&v:values(false,section,"IMAGE"))self(self,v,depth+1);
+  };
+  for(const auto&root:roots)visit(visit,root,0);
+  if(forecast)add(nativeCameo);
+  return out;
  }
  std::string resolve(const std::string&id,const std::string&nativeImage,const std::string&nativeCameo,
                      bool elite=false,bool forecast=false)const{
@@ -83,7 +113,7 @@ public:
  }
  // Resolve only positively published names, without falling back to disk
  // metadata. Keep the provisional disk layer independently reusable.
- std::string resolvePublished(uint64_t generation,const std::string&id,
+ std::vector<std::string> publishedCandidates(uint64_t generation,const std::string&id,
   const std::string&image,const std::string&cameo){
   CameoCatalog live;
   live.live([this,generation](bool rules,const std::string&s,const std::string&k,std::string&out){
@@ -91,7 +121,10 @@ public:
    if(rules&&!read_(LiveINI::RulesPointer,&object,4))return false;
    return (rules?rules_:art_).get(read_,object,generation,s,k,out);
   });
-  return live.resolve(id,image,cameo,false,false);
+  return live.presentationCandidates(id,image,cameo);
+ }
+ std::string resolvePublished(uint64_t generation,const std::string&id,const std::string&image,const std::string&cameo){
+  auto candidates=publishedCandidates(generation,id,image,cameo);return candidates.empty()?std::string{}:candidates.front();
  }
 private:
  std::string resolveCurrent(uint64_t generation,const std::string&id,const std::string&image,const std::string&cameo,bool forecast){

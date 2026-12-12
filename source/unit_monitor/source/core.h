@@ -21,6 +21,8 @@ inline bool trackableType(int tech,uint32_t owners,bool insignificant) {
 inline int categoryOrder(int category){return category==1||category==2?0:category==0?1:2;}
 inline bool showCell(int category,const Cell& cell,bool showBuildings){return cell.queued>0||(cell.owned>0&&(category!=3||showBuildings));}
 inline int shownOwned(int category,const Cell& cell,bool showBuildings){return category==3&&!showBuildings?0:cell.owned;}
+inline bool visibleIndices(const uint8_t* pixels){return std::any_of(pixels,pixels+IW*IH,[](uint8_t p){return p!=0;});}
+template<class Pixels>bool visibleArgb(const Pixels&pixels){return std::any_of(pixels.begin(),pixels.end(),[](uint32_t p){return (p>>24)!=0;});}
 // SHP(TS) first-frame decoder: bit 1 selects length-prefixed zero-run RLE.
 // Both flag 2 and flag 3 frames use RLE, including clipped transparent padding.
 inline bool decode(const uint8_t* b,size_t n,uint8_t out[IW*IH]) {
@@ -39,7 +41,9 @@ inline bool decode(const uint8_t* b,size_t n,uint8_t out[IW*IH]) {
   if(!(flags&2)&&x!=w)return false;
   p=end;
  }
- for(int y=0;y<IH;y++)for(int x=0;x<IW;x++)out[y*IW+x]=tmp[(y*ch/IH)*cw+x*cw/IW];
- return true;
+ uint8_t scaled[IW*IH];for(int y=0;y<IH;y++)for(int x=0;x<IW;x++)scaled[y*IW+x]=tmp[(y*ch/IH)*cw+x*cw/IW];
+ // A blank SHP can be a legitimate game placeholder, but never a UI icon.
+ if(!visibleIndices(scaled))return false;
+ std::memcpy(out,scaled,sizeof scaled);return true;
 }
 }

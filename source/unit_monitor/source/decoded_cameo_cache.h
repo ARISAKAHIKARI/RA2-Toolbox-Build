@@ -27,7 +27,7 @@ public:
    if(entries_.size()>=512)entries_.erase(entries_.begin());
    found=entries_.try_emplace(key).first;
   }
-  auto&e=found->second;e.attempt=now;e.ready=load(e.pixels);
+  auto&e=found->second;e.attempt=now;e.ready=load(e.pixels)&&visibleArgb(e.pixels);
   return e.ready?&e.pixels:nullptr;
  }
 };

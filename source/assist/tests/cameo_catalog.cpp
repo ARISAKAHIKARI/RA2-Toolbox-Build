@@ -45,6 +45,8 @@ int main(){
  assert(c.resolve("E1","E1","LIVEOVERRIDE")== "LIVEOVERRIDE.SHP");
  assert(c.resolve("E1","E1","")== "GIICON.SHP");
  assert(c.resolve("E1","","none").empty());
+ assert(c.presentationCandidates("E1","","NONE")==std::vector<std::string>{"GIICON.SHP"});
+ assert(c.presentationCandidates("EMPTY","GI","NONE")==std::vector<std::string>{"GIICON.SHP"});
  assert(c.resolve("E1","NOICON","none",false,true)=="GIICON.SHP");
  assert(c.resolve("E1","NOICON","LIVEOVERRIDE",false,true)=="GIICON.SHP");
  assert(c.resolve("EMPTY","GI","LIVEOVERRIDE",false,true).empty());
@@ -67,6 +69,14 @@ int main(){
  c.update(load,3);
  files["FUTUREICON.SHP"]=shp;
  files["CAMEO.PAL"]=std::vector<uint8_t>(768,12);
+ // Expansion None and missing SHP must not hide a usable base-file icon.
+ ini["RULES.INI"]="[FUTURE]\nImage=BASEART\n";ini["ART.INI"]="[BASEART]\nCameo=FUTUREICON\n";
+ ini["RULESMD.INI"]="[FUTURE]\nImage=MODART\n";ini["ARTMD.INI"]="[MODART]\nCameo=NONE\n[FUTURE]\nCameo=MISSING\n";
+ c.update(load,4);assert(um::firstDecodableCameo(c.presentationCandidates("FUTURE","","NONE",true),loadFile)=="FUTUREICON.SHP");
+ auto blank=shp;blank[34]=0;blank[35]=1;blank[36]=0;blank[37]=2;blank[38]=0;blank[39]=2;
+ files["BLANK.SHP"]=blank;std::fill(std::begin(icon),std::end(icon),42);assert(!um::decode(blank.data(),blank.size(),icon)&&icon[0]==42);
+ assert(um::firstDecodableCameo({"NONE.SHP","BLANK.SHP","FUTUREICON.SHP"},loadFile)=="FUTUREICON.SHP");
+ ini["RULESMD.INI"]="[FUTURE]\nImage=NOART\n";ini["ARTMD.INI"]="[FUTURE]\nCameo=FUTUREICON\n";c.update(load,5);
  unsigned nativeReads=0;
  const auto unavailable=[&](uint32_t,void*,size_t){++nativeReads;return false;};
  const auto resolve=[&](um::Type&t){

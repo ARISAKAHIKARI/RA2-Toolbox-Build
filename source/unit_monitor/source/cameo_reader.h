@@ -3,15 +3,41 @@
 #include "../../external_reader/source/game_archive.h"
 #include <vector>
 #include <string>
+#include <array>
+#include <map>
+#include <mutex>
 namespace um {
 using AssetLoad=bool(*)(const char*,std::vector<uint8_t>&);
 using CameoResolve=void(*)(Type&,uint32_t);
+inline bool validCameoName(const std::string&raw){
+ auto n=external::assets::name(raw);return external::assets::safe(n)&&n!="NONE"&&n!="<NONE>"&&n!="NONE.SHP"&&n!="<NONE>.SHP";
+}
+// Shared by all Host consumers: content-addressed decoded indices. Exact
+// byte comparison guards hash collisions and needs no process/type pointer.
+inline bool decodeCameoBytes(const std::vector<uint8_t>&bytes,uint8_t*out){
+ if(bytes.size()>65536)return decode(bytes.data(),bytes.size(),out);
+ struct Entry {std::vector<uint8_t> bytes;std::array<uint8_t,IW*IH> pixels;uint64_t used=0;};
+ static std::mutex mutex;static std::map<uint64_t,Entry> bank;static uint64_t serial=0;
+ uint64_t hash=14695981039346656037ull;for(auto b:bytes)hash=(hash^b)*1099511628211ull;
+ {std::lock_guard<std::mutex> lock(mutex);auto it=bank.find(hash);if(it!=bank.end()&&it->second.bytes==bytes){it->second.used=++serial;std::memcpy(out,it->second.pixels.data(),IW*IH);return true;}}
+ Entry next;next.bytes=bytes;if(!decode(bytes.data(),bytes.size(),next.pixels.data()))return false;
+ std::memcpy(out,next.pixels.data(),IW*IH);
+ {std::lock_guard<std::mutex> lock(mutex);if(bank.size()>=512&&!bank.count(hash)){
+  auto oldest=std::min_element(bank.begin(),bank.end(),[](const auto&a,const auto&b){return a.second.used<b.second.used;});bank.erase(oldest);}
+  next.used=++serial;bank[hash]=std::move(next);}
+ return true;
+}
+inline std::string firstDecodableCameo(const std::vector<std::string>&names,AssetLoad files){
+ if(!files)return {};std::vector<uint8_t> bytes;uint8_t pixels[IW*IH];
+ for(const auto&n:names)if(validCameoName(n)&&files(n.c_str(),bytes)&&decodeCameoBytes(bytes,pixels))return n;
+ return {};
+}
 inline bool readCameoFile(Type&t,AssetLoad files){
  if(!files||!t.cameo[0])return false;
- std::string name=t.cameo;
+ std::string name=t.cameo;if(!validCameoName(name))return false;
  if(name.find('.')==name.npos)name+=".shp";
  std::vector<uint8_t> bytes;
- if(!files(name.c_str(),bytes)||!decode(bytes.data(),bytes.size(),t.icon))return false;
+ if(!files(name.c_str(),bytes)||!decodeCameoBytes(bytes,t.icon))return false;
  t.iconReady=1;t.iconCached=0;return true;
 }
 // SHPReference may retain its filename even before GetSHP has decoded it.
@@ -25,12 +51,12 @@ template<class Read>bool readCameoReferenceFile(Read read,Type&t,AssetLoad files
  if(!external::assets::resourceName(read,filename,127,name)||!external::assets::safe(name))return false;
  name=external::assets::name(name);
  if(name.find('.')==name.npos)name+=".SHP";
- if(name.size()>=sizeof t.cameo||name.size()<4||name.substr(name.size()-4)!=".SHP")return false;
+ if(!validCameoName(name)||name.size()>=sizeof t.cameo||name.size()<4||name.substr(name.size()-4)!=".SHP")return false;
  if(attemptName)*attemptName=name;
  // Avoid retrying the identical failed file from the preceding lookup.
  if(external::assets::name(t.cameo)==name)return false;
  std::vector<uint8_t> bytes;
- if(!files(name.c_str(),bytes)||!decode(bytes.data(),bytes.size(),t.icon))return false;
+ if(!files(name.c_str(),bytes)||!decodeCameoBytes(bytes,t.icon))return false;
  std::memset(t.cameo,0,sizeof t.cameo);std::memcpy(t.cameo,name.data(),name.size());
  t.iconReady=1;t.iconCached=0;return true;
 }

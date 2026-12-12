@@ -62,7 +62,7 @@ public:
   diskFiles_.update(reader_,r.connection->pid,r.match,true);
   diskCatalog_.updatePinned([&](const char*n){return diskFiles_.pin(n);},diskFiles_.revision());
   diskDecoder_.clear();
-  diskDecoder_.loadDiskOne([&](const std::string&id){return diskCatalog_.resolve(id,"","",false,true);},
+  diskDecoder_.loadDiskOne([&](const std::string&id){return um::firstDecodableCameo(diskCatalog_.presentationCandidates(id,"","",true),&diskFiles);},
    &diskFiles,r.id,GetTickCount(),result->icon);
   auto pending=[&]{
    result->outcome=result->icon.ready?Outcome::Provisional:Outcome::AssetPending;
@@ -99,7 +99,7 @@ public:
   assets_.cameoCatalog.beginPresentation(now);
   decoder_.loadOne(read,[&](um::Type&t){
    char image[26]{};read(t.ptr+0x1F8,image,25);
-   const auto file=assets_.cameoCatalog.resolvePublished(assets_.files.revision()^(now/5000),t.id,image,t.cameo);
+   const auto file=um::firstDecodableCameo(assets_.cameoCatalog.publishedCandidates(assets_.files.revision()^(now/5000),t.id,image,t.cameo),&files);
    std::memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)std::memcpy(t.cameo,file.data(),file.size());
   },&files,r.type,GetTickCount(),live,&result->attempt);
   if(live.ready){live.published=true;result->icon=std::move(live);}

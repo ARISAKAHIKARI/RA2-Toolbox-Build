@@ -80,8 +80,8 @@ template<class Read,class Resolve> class Sampler {
   // Preserve already painted same-type pixels while name/art changes are
   // resolved by the bounded icon worker. No pixels cross a new round.
   const std::vector<Type> prior(state.types,state.types+state.typeCount);
-  std::map<uint32_t,size_t> priorIndex;
-  for(size_t i=0;i<prior.size();++i)priorIndex.emplace(prior[i].ptr,i);
+  std::map<std::pair<int,std::string>,size_t> priorIndex;
+  for(size_t i=0;i<prior.size();++i)priorIndex.emplace(std::make_pair(prior[i].category,external::assets::name(prior[i].id)),i);
   state.typeCount=0;state.truncated=0;iconCursor=0;
   for(int c=0;c<(buildings?4:3);c++){
    uint32_t items=0;int capacity=0,count=0;const uint32_t at=arrays[c];
@@ -102,16 +102,18 @@ template<class Read,class Resolve> class Sampler {
      resolveCameo(pending,state.match);
      // Keep a nonempty original name if resolution is temporarily unavailable.
      // Catalogue admission is independent of whether this art metadata resolves.
-     if(!pending.cameo[0]&&cameo[0])memcpy(pending.cameo,cameo,sizeof cameo);
+     if(!validCameoName(pending.cameo)&&validCameoName(cameo))memcpy(pending.cameo,cameo,sizeof cameo);
     }
     // Catalogue admission follows Runtime's type catalogue, not the current
     // production sidebar. Cameo availability is art metadata and must never
     // hide a type that can be counted in play.
     if(!trackableType(level,owners,insignificant!=0))continue;
     if(state.typeCount==MaxTypes){state.truncated++;continue;}
-    if(auto old=priorIndex.find(p);old!=priorIndex.end()){
+    if(!validCameoName(pending.cameo))pending.cameo[0]=0;
+    if(auto old=priorIndex.find({c,external::assets::name(pending.id)});old!=priorIndex.end()){
      const auto&oldType=prior[old->second];
-     if(oldType.category==c&&sameAscii(oldType.id,pending.id)&&oldType.iconReady){
+     if(oldType.category==c&&sameAscii(oldType.id,pending.id)&&oldType.iconReady&&visibleIndices(oldType.icon)){
+      if(!validCameoName(pending.cameo))std::memcpy(pending.cameo,oldType.cameo,sizeof pending.cameo);
       const bool nameChanged=!sameAscii(oldType.cameo,pending.cameo);
       std::memcpy(pending.icon,oldType.icon,sizeof pending.icon);pending.iconReady=oldType.iconReady;
       // Do not persist old pixels under a newly observed filename. The
@@ -278,7 +280,7 @@ public:
       memset(candidate.cameo,0,sizeof candidate.cameo);
       memcpy(candidate.cameo,original,sizeof original);
       resolveCameo(candidate,state.match);
-      if(candidate.cameo[0]&&!sameAscii(candidate.cameo,"none")&&!sameAscii(candidate.cameo,"<none>")){
+      if(validCameoName(candidate.cameo)){
        if(strcmp(candidate.cameo,t.cameo)){
         candidate.iconReady=0;candidate.iconCached=0;if(cache)cache->restore(candidate,state);
        }

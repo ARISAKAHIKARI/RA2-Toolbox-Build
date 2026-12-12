@@ -69,7 +69,7 @@ class SamplingTask {
  static bool loadDisk(const char*name,std::vector<uint8_t>&out){return current_->files_.installation().load(name,out);}
  static void resolveDisk(Type&t,uint32_t match){
   auto&c=*current_;c.updateFiles(match);
-  auto file=c.diskCameos_.resolve(t.id,"","",false,true);
+  auto file=firstDecodableCameo(c.diskCameos_.presentationCandidates(t.id,"","",true),loadDisk);
   std::memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)std::memcpy(t.cameo,file.data(),file.size());
  }
  static void resolve(Type&t,uint32_t match){
@@ -81,7 +81,7 @@ class SamplingTask {
   const uint64_t generation=c.files_.revision()^(c.sharedWorld_?
    uint64_t(c.reader_->publishedResourceInventory())*0xD6E8FEB86659FD93ull:now/5000);
   auto file=c.cameos_.resolvePublished(generation,t.id,image,t.cameo);
-  if(file.empty())file=c.diskCameos_.resolve(t.id,"","",false,true);
+  if(file.empty()){auto names=c.diskCameos_.presentationCandidates(t.id,image,"",true);if(!names.empty())file=names.front();}
   memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
  }
  void reset(){sampler_.reset();files_.clear();cameos_.clear();diskCameos_.clear();reader_.reset();lastWorld_={};sharedWorld_=false;match_=0;filesChecked_=false;}

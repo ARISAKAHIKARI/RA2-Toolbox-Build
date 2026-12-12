@@ -23,6 +23,9 @@ int main(){
  assert(r.pixels&&r.provisional&&r.changed&&(*r.pixels)[0]==0xff112233);
  r=c.prepare(3,0x20000,"FUTURE",1103,2,4,false,disk,live);
  assert(disks==3&&r.pixels&&r.provisional);
+ auto blank=[](auto&p){p.fill(0);return true;};
+ r=c.prepare(3,0x20000,"FUTURE",1104,3,9,true,blank,blank);
+ assert(r.pixels&&r.provisional&&(*r.pixels)[0]==0xff112233&&!r.changed);
  c.identity(1,8);assert(!c.get(3,"FUTURE"));
  std::puts("PASS disk baseline without native pointer, per-type live upgrade, failed refresh retention, retry and identity isolation");
 }

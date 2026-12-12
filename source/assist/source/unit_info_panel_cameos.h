@@ -37,16 +37,17 @@ inline bool needsAttempt(const Icon&icon,uint32_t now){
 // Keep a previously decoded icon from the same identity during temporary
 // refresh failures. Caller retires all icons on identity changes.
 inline bool adoptAttempt(Icon&current,const Icon&next){
- if(current.ready&&(!next.ready||(current.published&&!next.published))){
+ const bool valid=next.ready&&um::visibleArgb(next.argb);
+ if(current.ready&&(!valid||(current.published&&!next.published))){
   current.retryAt=next.retryAt;current.retryDelay=next.retryDelay;
   // A temporary loss of the resource scope cannot demote previously
   // verified live metadata to an installation guess.
   if(current.published)current.provisional=true;
   return false;
  }
- const bool changed=current.ready!=next.ready||
-  (next.ready&&current.argb!=next.argb);
- current=next;return changed;
+ const bool changed=current.ready!=valid||
+  (valid&&current.argb!=next.argb);
+ current=next;current.ready=valid;if(!valid)current.published=false;return changed;
 }
 class Cache {
  uint32_t pid_=0,match_=0,nextReadAt_=0,paletteRetryAt_=0;
@@ -108,7 +109,7 @@ class Cache {
   if(!ok&&!um::readCameo(read,[](uint32_t){return uint32_t(0);},
                     t,buffer,sizeof buffer,nullptr))return false;
   for(size_t i=0;i<out.argb.size();++i)out.argb[i]=palette_[t.icon[i]];
-  out.ready=true;return true;
+  out.ready=um::visibleArgb(out.argb);return out.ready;
  }
 public:
  void clear(){pid_=match_=0;nextReadAt_=paletteRetryAt_=0;paletteReady_=false;icons_.clear();++revision_;}
@@ -135,7 +136,7 @@ public:
   std::memcpy(t.cameo,file.data(),file.size());
   if(!um::readCameoFile(t,files))return false;
   for(size_t i=0;i<out.argb.size();++i)out.argb[i]=palette_[t.icon[i]];
-  out.ready=true;out.provisional=true;return true;
+  out.ready=um::visibleArgb(out.argb);out.provisional=out.ready;return out.ready;
  }
  const Icon* get(uint32_t type)const{
   auto it=icons_.find(type);return it!=icons_.end()&&it->second.ready?&it->second:nullptr;

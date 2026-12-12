@@ -45,12 +45,12 @@ public:
   if(!e.diskTried||e.diskRevision!=diskRevision||
      ((!e.diskReady||e.diskRefreshFailed)&&uint32_t(now-e.diskAt)>=1000)){
    e.diskTried=true;e.diskAt=now;e.diskRevision=diskRevision;
-   Pixels next{};e.diskRefreshFailed=!disk(next);if(!e.diskRefreshFailed){e.disk=next;e.diskReady=true;}
+   Pixels next{};e.diskRefreshFailed=!disk(next)||!visibleArgb(next);if(!e.diskRefreshFailed){e.disk=next;e.diskReady=true;}
   }
   if(published&&pointer&&(!e.liveTried||e.liveRevision!=liveRevision||
      uint32_t(now-e.liveAt)>=(e.liveReady?5000u:1000u))){
    e.liveTried=true;e.liveAt=now;e.liveRevision=liveRevision;
-   Pixels next{};if(live(next)){e.live=next;e.liveReady=true;}
+   Pixels next{};if(live(next)&&visibleArgb(next)){e.live=next;e.liveReady=true;}
   }
   const auto* after=e.visible();
   const bool changed=had!=bool(after)||(had&&after&&previous!=*after);
