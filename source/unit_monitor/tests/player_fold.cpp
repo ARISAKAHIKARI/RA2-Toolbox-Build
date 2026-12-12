@@ -14,6 +14,8 @@ int main(){
  // A rapid second click on the still-displayed first button is allowed.
  assert(state.cycle(k,*s,session)&&state.mode(k)==Mode::Compact);
  assert(!show(state.mode(k),1,queued,true));
+ assert(IW==60&&IH==48);
+ assert(SingleMinW-12>=IW+4&&DoubleMinW>=2*(IW+4)+12&&DoubleW>=DoubleMinW);
  Button button{k,Mode::Compact,0,20,40,22,18};assert(buttonTop(button,50,-1080)==-1080);
  button.mode=Mode::Production;assert(buttonTop(button,50,-1080)==90);
  assert(HeaderH==46&&InlineY+InlineH<24);
