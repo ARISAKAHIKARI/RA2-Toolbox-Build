@@ -480,7 +480,8 @@ static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t ho
     // Preserve an already accepted repair order for this exact destination.
     // Its own radio slot must not force a second hover-derived order.
     if(repair&&ownContact){
-     const int active=get<int>(p+0xAC,-1),queued=get<int>(p+0xB4,-1);
+     int active=-1,queued=-1;
+     if(!readLiveWorld(p+0xAC,&active,4)||!readLiveWorld(p+0xB4,&queued,4))return -2;
      if(queued==9||(active==9&&queued==-1)){
       entryReservationIndex.eraseActor(entryReservations,entryReservationCount,o.id);
       entryReservationIndex.append(entryReservations,entryReservationCount,EnterReservation{o.id,o.target,o.type,o.token,now,slots});
