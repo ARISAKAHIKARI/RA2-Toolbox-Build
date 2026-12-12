@@ -276,7 +276,7 @@ print("PASS passive reservation assets and actual watch demand are publication-b
 # matching Runtime producer exists. Local assets and sidebar cannot poison stats.
 monitor=(root.parent.parent/"unit_monitor/source/sampling_task.h").read_text()
 assert "if(sharedWorld_)reader_->forbidRemoteReads();" in monitor
-assert "sharedWorld_?c.reader_->readPublishedResource(p,out,n):c.reader_->readLive(p,out,n)" in monitor
+assert "sharedWorld_?c.reader_->readPublishedResource(p,out,n,where):c.reader_->readLive(p,out,n,where)" in monitor
 assert "worldframe::MonitorStats|worldframe::Resources" in monitor
 assert "token&&token->read(p,out,n)" in monitor
 hud=(root/"host_cameo_worker.h").read_text()

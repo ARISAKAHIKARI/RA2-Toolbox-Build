@@ -35,6 +35,29 @@ struct Pose {
 inline uint64_t postureSignature(const Pose&p){auto body=voxelposture::signature(p.posture);auto shadow=p.shadow.known?voxelposture::signature(p.shadow.posture):0;uint64_t hash=shadow?(body*1099511628211ull)^shadow:body;
  auto fold=[&](uint32_t v){hash=(hash^v)*1099511628211ull;};fold(p.rawBarrel);fold(p.recoilActive);fold(p.gunPoseValid);fold(p.buildingGunVisible);fold(uint32_t(p.gunFrame));for(float f:p.recoil){uint32_t bits;std::memcpy(&bits,&f,4);fold(bits);}return hash;}
 inline double fineRadians(int fine,unsigned fallback){return fine>=0?(double(fine)-64)*(2*Pi/256):radians(fallback);}
+// Key the immutable material by the inputs that renderActor actually uses.
+// Do not change the pose used for drawing, round angles, or drop color and
+// source identity. Building SHP+VXL guns keep the complete pose contract.
+inline Pose nativeMaterialPose(Pose pose,int kind,bool voxel,bool guns,bool shadow){
+ if(voxel){
+  pose.frame=0;pose.variant=-1;pose.buildingFlags=0;pose.doorFrame=pose.turretFrame=-1;
+  // HVA body animation overrides the turret frame in renderActor.
+  if(pose.hvaBody)pose.hvaTurret=pose.hvaBody;
+  if(pose.bodyFine>=0)pose.body=0;else pose.bodyFine=-1;
+  if(pose.turretFine>=0)pose.turret=0;else pose.turretFine=-1;
+  // The voxel renderer consumes barrel direction by bucket and actual
+  // recoil displacement, not the native animation counter/active bit.
+  pose.rawBarrel=uint16_t(bucket(pose.rawBarrel)<<11);
+  pose.gunFrame=0;pose.recoilActive=false;pose.buildingGunVisible=true;
+  if(!shadow)pose.shadow={};
+  return pose;
+ }
+ if(guns)return pose;
+ Pose key{};key.frame=pose.frame;key.variant=pose.variant;
+ if(kind==2)key.turretFrame=pose.turretFrame;
+ if(kind==3){key.buildingFlags=pose.buildingFlags;key.doorFrame=pose.doorFrame;}
+ return key;
+}
 // Unit::DrawAsSHP 73CCAE..73CD08: the turret is a separate 32-facing bank
 // in the same SHP, after all eight WalkFrames banks, independent of hull yaw.
 inline int shpTurretFrame(uint16_t rawTurret,int walkFrames){return walkFrames>=0&&walkFrames<=127?walkFrames*8+int((bucket(rawTurret)+4)&31):-1;}

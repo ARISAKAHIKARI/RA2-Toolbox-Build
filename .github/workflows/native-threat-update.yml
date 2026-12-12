@@ -6,11 +6,29 @@ on:
       - work/d327ccc-native-threat-policy
       - work/a07c052-native-b-penalty-control
       - work/110981e-disguise-target-audit
+      - work/02ccdff-log-quality-20261212
     paths:
       - '.github/workflows/native-threat-update.yml'
       - 'source/assist/source/retail_threat_model.h'
       - 'source/assist/source/target_selection_policy.h'
       - 'source/assist/source/autoload.h'
+      - 'source/assist/source/watch_*.h'
+      - 'source/assist/source/shift_click_host.h'
+      - 'source/assist/source/sample_health_log.h'
+      - 'source/external_reader/source/watch_view.h'
+      - 'source/external_reader/source/resource_read.h'
+      - 'source/external_reader/source/native_image_bank.h'
+      - 'source/external_reader/source/visual_pose.h'
+      - 'source/external_reader/source/world_ui_read.h'
+      - 'source/shared/source/world_frame_capture.h'
+      - 'source/assist/tests/watch_view.cpp'
+      - 'source/assist/tests/watch_scene_test.py'
+      - 'source/assist/tests/native_image_bank.cpp'
+      - 'source/assist/tests/visual_pose.cpp'
+      - 'source/assist/tests/world_frame_display_split.cpp'
+      - 'source/assist/tests/sample_health_log.cpp'
+      - 'source/assist/tests/shift_click_host.cpp'
+      - 'source/assist/tests/display_dependency_stack.cpp'
       - 'source/assist/source/autoload_bridge.h'
       - 'source/assist/tests/autoload.cpp'
       - 'source/external_reader/source/cameo_catalog.h'

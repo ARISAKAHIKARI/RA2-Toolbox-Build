@@ -127,6 +127,18 @@ int main(int argc,char**argv){
   external::visual::Pose pose;std::shared_ptr<const external::voxel::Image>a,b,c;assert(gameassets::context.renderSharedActor(art,pose,a));auto before=external::nativeimages::bank().stats();
   assert(other.renderSharedActor(captured,pose,b)&&a==b&&external::nativeimages::bank().stats().hits==before.hits+1);
   auto identical=captured;identical.object+=0x1000;++identical.id;assert(other.renderSharedActor(identical,pose,c)&&c==a);
+  // Fine direction and a native gun animation counter do not change a
+  // preselected SHP frame. Do not allocate a second identical material.
+  pose.body=12;pose.turret=23;pose.bodyFine=25;pose.turretFine=44;pose.gunFrame=3500;pose.rawBarrel=7436;
+  assert(other.renderSharedActor(identical,pose,c)&&c==a);
+  // A fully captured transient sprite has the same material even with
+  // different animation/parent IDs; blend still changes its material.
+  auto effect=captured;effect.kind=5;effect.sourceKnown=false;effect.sourceSignature={};effect.parent=0x21000;effect.parentId=71;
+  external::visual::Pose effectPose;effectPose.variant=1;std::shared_ptr<const external::voxel::Image>firstEffect,secondEffect;
+  assert(other.renderSharedActor(effect,effectPose,firstEffect));
+  effect.parent=0x31000;effect.parentId=72;effect.object+=0x4000;++effect.id;
+  assert(other.renderSharedActor(effect,effectPose,secondEffect)&&firstEffect==secondEffect);
+  effectPose.variant=2;assert(other.renderSharedActor(effect,effectPose,secondEffect)&&firstEffect!=secondEffect);
   pose.frame=1;assert(other.renderSharedActor(captured,pose,c)&&c!=b);pose.frame=0;captured.colors[3]^=1;assert(other.renderSharedActor(captured,pose,c)&&c!=b);
   other.identity(pid,commandMatch()+1);assert(other.renderSharedActor(captured,pose,c)&&c!=b);
   std::cout<<"PASS production main/watch/map contexts share identical unscaled SHP results; pose, palette and world changes cannot reuse them\n";
@@ -663,6 +675,15 @@ int main(int argc,char**argv){
  // Immutable prepared packets survive per-presentation image invalidation.
  // Every native VPL capture still runs before the cache lookup.
  assert(gameassets::captureProjectile(shot,shotType,9001,art)&&art.geometryIdentity);
+ {
+  std::shared_ptr<const external::voxel::Image> first,second;
+  const auto pose=projectile.pose;
+  auto redundant=pose;redundant.frame+=13;redundant.gunFrame+=2024;redundant.recoilActive=!pose.recoilActive;
+  assert(gameassets::context.renderSharedActor(art,pose,first));
+  assert(gameassets::context.renderSharedActor(art,redundant,second)&&first==second);
+  redundant=pose;redundant.bodyFine=-1;redundant.body=(pose.body+1)&31;
+  assert(gameassets::context.renderSharedActor(art,redundant,second)&&first!=second);
+ }
  gameassets::context.presentationGPU(true);gameassets::context.beginPresentation();
  external::voxel::Image cachedGPU;assert(gameassets::renderActor(art,projectile.pose,cachedGPU)&&cachedGPU.gpuRaster);auto firstPacket=cachedGPU.gpuRaster;auto firstBuilds=gameassets::context.gpuPreparedBuilds();
  for(int repeat=0;repeat<40;++repeat){gameassets::context.beginPresentation();assert(gameassets::renderActor(art,projectile.pose,cachedGPU)&&cachedGPU.gpuRaster==firstPacket);}

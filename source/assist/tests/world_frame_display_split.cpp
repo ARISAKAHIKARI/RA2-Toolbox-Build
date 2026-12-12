@@ -225,7 +225,36 @@ static void plannedCameoBindings(){
  const auto*base=capture(worldframe::Base);assert(base&&!base->read(future+0x6F0,&shape,4));
  std::puts("PASS producer captures future type ID/image/cameo/reference and exact palette row only in asset profiles");
 }
-int main(){plannedCameoBindings();
+static void gatherArtworkBinding(){
+ using namespace fixture;
+ using namespace worldframe::artwork;
+ Memory mem;setup(mem);auto k=key();
+ constexpr uint32_t binding=0xB1CF98,wrapper=0xC71000,shape=0xC83000,replacement=0xC95000,name=0xCA7000;
+ mem.put(binding,wrapper);mem.put(wrapper,uint16_t(0xffff));mem.put(wrapper+8,name);
+ mem.put(wrapper+12,shape);mem.put(name,"OREGATH.SHP");
+ for(auto p:{shape,replacement}){
+  mem.put(p,uint16_t(0));mem.put(p+2,uint16_t(1));mem.put(p+4,uint16_t(1));mem.put(p+6,uint16_t(1));
+  mem.put(p+8+4,uint16_t(1));mem.put(p+8+6,uint16_t(1));mem.put(p+8+20,uint32_t(32));mem.put(p+32,uint8_t(7));
+ }
+ worldframe::DisplayCapture producer;
+ const auto capture=[&]{return producer.capture(k,worldframe::Base|worldframe::Visual,Read{&mem},[]{return 104u;},[]{return true;});};
+ const auto has=[&](Kind kind,uint32_t address){
+  const auto&roots=producer.artworkRoots();return std::count_if(roots.begin(),roots.end(),[&](const auto&r){return r.kind==kind&&r.address==address;})==1;
+ };
+ const auto* frame=capture();uint32_t actual=0;
+ assert(frame&&frame->read(binding,&actual,4)&&actual==wrapper);
+ assert(frame->read(wrapper+12,&actual,4)&&actual==shape&&has(Shape,shape)&&has(Name,name));
+ // The raw leaf is published by the artwork worker, not embedded in every
+ // dynamic graph. A rebind at the same frame must discover the new root.
+ assert(!frame->readable(shape,8));
+ mem.put(wrapper+12,replacement);
+ frame=capture();assert(frame&&frame->read(wrapper+12,&actual,4)&&actual==replacement&&has(Shape,replacement)&&!has(Shape,shape));
+ mem.put(binding,shape);
+ frame=capture();assert(frame&&has(Shape,shape)&&!has(Shape,replacement));
+ mem.put(binding,0u);frame=capture();assert(frame&&!has(Shape,shape)&&!has(Shape,replacement));
+ std::puts("PASS OREGATH producer dependency for direct/reference/rebound/absent SHP; no Host supplementation");
+}
+int main(){gatherArtworkBinding();plannedCameoBindings();
  rawArtworkOnce();
  sceneGlobalCoverage();
  plannedCrates();

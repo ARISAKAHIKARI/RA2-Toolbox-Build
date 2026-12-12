@@ -37,6 +37,19 @@ int main(){
  assert(pressure.setBudget(unit,1)==unit&&pressure.stats().entries==1);
  assert(pressure.stats().trimmed==2&&pressure.stats().trimmedBytes==2*unit&&pressure.stats().evictions==0);
  pressure.setBudget(unit*4);pressure.put(k3,tiny);assert(pressure.get(k3)==tiny);
+ // A rendered frame already owning an evicted image must be able to
+ // share it with the next viewport. No strong cache ownership, no second
+ // eviction, no identity changes, and weak entries expire or stay bounded.
+ Bank weakBank(unit,2);
+ auto live=std::make_shared<external::voxel::Image>(*tiny);
+ auto*original=live.get();weakBank.put(k1,live);weakBank.put(k2,tiny);
+ auto stats=weakBank.stats();assert(stats.resident<=unit&&stats.evictions==1&&stats.weakEntries==1&&stats.liveRetiredBytes==unit);
+ assert(weakBank.get(k1).get()==original&&weakBank.stats().weakHits==1&&weakBank.stats().evictions==1);
+ live.reset();assert(!weakBank.get(k1)&&weakBank.stats().weakEntries==0);
+ auto pinned=std::make_shared<external::voxel::Image>(*tiny);weakBank.put(k3,pinned);
+ for(unsigned i=400;i<425;++i){Key key;key.values[0]=i;weakBank.put(key,tiny);assert(weakBank.stats().weakEntries<=2&&weakBank.stats().resident<=unit);}
+ // Weak index is an optimization, never a substitute for key equality.
+ Key different=k3;different.palette[3]=123;assert(!weakBank.get(different));
  using namespace external::rendermemory;
  assert(imagePressure(false,true,4096*MiB,true,500*MiB));
  assert(imagePressure(true,true,4096*MiB,true,1500*MiB));

@@ -25,15 +25,15 @@ class SamplingTask {
   external::ReadSession& reader;bool published;
   bool imagePath(wchar_t*p,DWORD*n){return reader.imagePath(p,n);}
   uint64_t generation()const{return reader.generation()^(published?uint64_t(reader.publishedResourceInventory())*0xD6E8FEB86659FD93ull:0); }
-  bool readFresh(uint32_t p,void*out,size_t n){return published?reader.readPublishedResource(p,out,n):reader.readLive(p,out,n);}
-  bool cstring(uint32_t p,size_t limit,std::string&out){
-   return published?reader.readPublishedString(p,limit,out):external::assets::resourceNameFallback([&](uint32_t at,void*dest,size_t n){return readFresh(at,dest,n);},p,limit,out);
+  bool readFresh(uint32_t p,void*out,size_t n,external::readfallback::Location where=external::readfallback::Location::current()){return published?reader.readPublishedResource(p,out,n,where):reader.readLive(p,out,n,where);}
+  bool cstring(uint32_t p,size_t limit,std::string&out,external::readfallback::Location where=external::readfallback::Location::current()){
+   return published?reader.readPublishedString(p,limit,out,where):external::assets::resourceNameFallback([&](uint32_t at,void*dest,size_t n){return readFresh(at,dest,n,where);},p,limit,out);
   }
  };
  inline static thread_local SamplingTask* current_=nullptr;
- static bool memory(uint32_t p,void*out,size_t n){
+ static bool memory(uint32_t p,void*out,size_t n,external::readfallback::Location where=external::readfallback::Location::current()){
   if(!current_)return false;auto&c=*current_;
-  return c.sharedWorld_?c.reader_->readPublishedResource(p,out,n):c.reader_->readLive(p,out,n);
+  return c.sharedWorld_?c.reader_->readPublishedResource(p,out,n,where):c.reader_->readLive(p,out,n,where);
  }
  static bool artMemory(uint32_t p,void*out,size_t n){return memory(p,out,n);}
  static bool artString(uint32_t p,size_t limit,std::string&out){
@@ -49,9 +49,11 @@ class SamplingTask {
  // A plain function pointer loses both capabilities and falls back to
  // overlapping 64-byte reads when a published string is shorter.
  struct CameoReader {
-  bool operator()(uint32_t p,void*out,size_t n)const{return memory(p,out,n);}
-  bool cstring(uint32_t p,size_t limit,std::string&out)const{
-   return artString(p,limit,out);
+  bool operator()(uint32_t p,void*out,size_t n,external::readfallback::Location where=external::readfallback::Location::current())const{return memory(p,out,n,where);}
+  bool cstring(uint32_t p,size_t limit,std::string&out,external::readfallback::Location where=external::readfallback::Location::current())const{
+   if(!current_)return false;
+   AssetReader reader{*current_->reader_,current_->sharedWorld_};
+   return reader.cstring(p,limit,out,where);
   }
   uint64_t progress()const{return current_&&current_->sharedWorld_?current_->reader_->publishedResourceProgress():0;}
  };

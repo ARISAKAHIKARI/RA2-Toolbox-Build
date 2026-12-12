@@ -49,7 +49,7 @@ int main(){
  assert(camera.sharedSource&&camera.sourceTick==source->tick&&camera.views[0].scene&&camera.views[0].scene->pixels.size()==640*512);
  assert(camera.views[0].frame.focus.pointer==object&&backend.requestedGPU&&!backend.voxelLight&&!backend.spriteLight&&backend.detail==1&&backend.precision==1&&backend.resolutions>0);
  // A manual camera temporarily takes the slot. Once the pin is gone,
- // an engineer in the local Flak Track must produce an automatic viewport.
+ // an engineer in the local Flak Track must NOT produce an automatic viewport.
  camera.tracks[0]={};camera.danger=true;camera.autoSuppressed=false;
  put(0xA8EC7C,0x190000u);put(0xA8EC80,1);put(0xA8EC88,1);put(0x190000,object);
  assert(camera.update(clockValue)&&!camera.views[0].shown&&!camera.timings.prepared);
@@ -57,6 +57,10 @@ int main(){
  put(object+0x114,1);put(object+0x118,engineer);
  put(engineer,0x7EB058u);put(engineer+0x6C,100);put(engineer+0x11C,object);put(engineer+0x6C0,engineerType);
  put(engineerType+0xEC3,uint8_t(1));
+ assert(camera.update(clockValue)&&!camera.views[0].shown&&!camera.automatic);
+ constexpr uint32_t enemyHouse=0x1A0000;put(enemyHouse+0x30,1);put(object+0x21C,enemyHouse);
+ data.markers[0].owner=enemyHouse;source=std::make_shared<const external::radar::Frame>(data);
+ external::radar::sceneBank().publish(pid,1,true,source);
  for(int i=0;i<80&&!camera.views[0].scene;++i)assert(camera.update(clockValue));
  assert(camera.views[0].shown&&camera.views[0].frame.focus.pointer==object&&camera.views[0].frame.dangerous&&camera.views[0].scene);
  const auto followed=camera.views[0].scene;
@@ -67,9 +71,17 @@ int main(){
  assert(camera.update(clockValue+99)&&camera.sourceTick==source->tick);assert(!camera.update(clockValue+501));
  // A different house/match cannot reuse the cached source or its image.
  put(0xA83D4C,0x198000u);assert(!camera.update(clockValue));put(0xA83D4C,0x180000u);
+ // Ownership is positively known to be local even while another enemy
+ // cargo record is absent. Retire the old automatic view immediately.
+ constexpr uint32_t other=0x1B0000;
+ put(other,0x7F5C70u);put(other+0x10,3u);put(other+0x6C,100);put(other+0x74,uint8_t(1));put(other+0x90,uint8_t(1));
+ put(other+0x21C,enemyHouse);put(0xA8EC80,2);put(0xA8EC88,2);put(0x190004,other);
+ put(object+0x21C,0x180000u);blockedAddress=other+0x114;
+ assert(camera.update(clockValue)&&!camera.views[0].shown&&!camera.automatic&&camera.timings.automaticRetired);
+ blockedAddress=0;
  put(object+0x114,0);put(object+0x118,0u);
  assert(camera.update(clockValue)&&!camera.views[0].shown&&!camera.timings.prepared);camera.reset();assert(!camera.views[0].scene);
- std::cout<<"PASS shared watch scene, engineer carrier acquisition, missing cargo-page retention, removal without scene preparation, source age, world separation and GPU/lighting/detail propagation\n";
+ std::cout<<"PASS shared watch scene, enemy-only carrier acquisition, own/unknown-owner retirement, missing enemy cargo-page retention, removal without scene preparation, source age, world separation and GPU/lighting/detail propagation\n";
 }
 '''
 with tempfile.TemporaryDirectory(dir=root/'assist/tests') as folder:

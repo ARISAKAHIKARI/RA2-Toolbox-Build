@@ -76,7 +76,10 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
   const auto misses=renderReader.drainDisplayMisses();if(!misses.empty())critical(L"display-miss-detail consumer=watch format=address/bytes/count/status/requirement"+misses);
   beginWindow(finished);
  }
- if(!updated)return {};
+ // An automatic-target retirement is a control/lifetime result, not a
+ // completed raster. Publish the removed slot even if drawing another
+ // camera failed, so the UI cannot retain a no-longer-hostile target.
+ if(!updated&&!t.automaticRetired)return {};
  auto result=std::make_shared<Result>();result->pid=r.pid;result->match=r.match;result->control=r.control;result->tick=r.tick;result->suppressed=renderer.autoSuppressed;std::copy(std::begin(renderer.tracks),std::end(renderer.tracks),result->tracks.begin());
  for(int i=0;i<3;++i){auto&v=renderer.views[i];auto&out=result->views[i];out.shown=v.shown;out.box=v.box;out.frame.focus=v.frame.focus;out.frame.bounds=v.frame.bounds;out.frame.center=v.frame.center;out.frame.cameraX=v.frame.cameraX;out.frame.cameraY=v.frame.cameraY;out.frame.dangerous=v.frame.dangerous;
   if(v.shown&&v.scene){
@@ -86,7 +89,11 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
   }
   out.shown=out.shown&&(bool(out.gpu)||bool(out.pixels));
  }
- for(const auto&v:result->views)if(v.shown&&(!viewport.bounds.valid()||v.frame.bounds!=viewport.bounds))return {};
+ for(auto&v:result->views)if(v.shown&&(!viewport.bounds.valid()||v.frame.bounds!=viewport.bounds)){
+  if(!t.automaticRetired)return {};
+  // Keep the lifetime result even if the remaining raster is stale.
+  v={};
+ }
  return result;
 });
 static void arrange(){bool visible[3]{};external::watch::Box boxes[3]{};shown=false;for(int i=0;i<3;++i)shown|=visible[i]=views[i].shown;external::watch::arrange(visible,snap.width,snap.height,boxes);for(int i=0;i<3;++i)views[i].box=boxes[i];}

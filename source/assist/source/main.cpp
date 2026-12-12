@@ -684,6 +684,7 @@ static void logSamplingHealth(DWORD now){
   L" sampleFrame="+std::to_wstring(input.sampleFrame)+
   L" frameLag="+std::to_wstring(summary.lastFrameLag)+
   L" maxFrameLag="+std::to_wstring(summary.maxFrameLag)+
+  L" sampleAheadFrames="+std::to_wstring(summary.sampleAheadFrames)+
   L" publishObservedAgoMs="+std::to_wstring(summary.lastPublicationObservedAgoMs)+
   L" lastPages="+std::to_wstring(summary.lastPages)+
   L" lastReads="+std::to_wstring(summary.lastReads)+
@@ -890,7 +891,10 @@ static void logSamplingHealth(DWORD now){
    L" imageBankRejected="+std::to_wstring(imageStats.rejected)+
    L" imageBankProtectedBytes="+std::to_wstring(imageStats.protectedBytes)+L" imageBankProtectedEntries="+std::to_wstring(imageStats.protectedEntries)+
    L" imageBankPromotions="+std::to_wstring(imageStats.promotions)+L" imageBankDemotions="+std::to_wstring(imageStats.demotions)+
-   L" imageBankProtectedHits="+std::to_wstring(imageStats.protectedHits)+L" imageBankProbationHits="+std::to_wstring(imageStats.probationHits));
+   L" imageBankProtectedHits="+std::to_wstring(imageStats.protectedHits)+L" imageBankProbationHits="+std::to_wstring(imageStats.probationHits)+
+   L" imageBankWeakEntries="+std::to_wstring(imageStats.weakEntries)+
+   L" imageBankWeakHits="+std::to_wstring(imageStats.weakHits)+
+   L" imageBankLiveRetiredBytes="+std::to_wstring(imageStats.liveRetiredBytes));
  }
 // Sample the game thread from Host only, on the existing bridge-health cadence.
 // CPU time includes original game + Runtime, not just the instrumented callbacks.

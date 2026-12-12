@@ -1,4 +1,5 @@
 #include "../../external_reader/source/display_dependency_audit.h"
+#include "../../external_reader/source/resource_read.h"
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -10,6 +11,19 @@ static bool probe(StackTrace&t)noexcept{
  t.pcs[0]=0x140001234ull;t.pcs[1]=0x140005678ull;return true;
 }
 int main(){
+ // The leaf location must reach the publication reader, including when
+ // the wrapper is used through a generic resource view.
+ {
+  using Location=external::readfallback::Location;
+  struct Read {Location*seen;bool resource(uint32_t,void*,size_t,Location where){*seen=where;return false;}};
+  Location seen{};uint32_t value=0;
+  auto read=external::resourceread::view(Read{&seen});
+  const unsigned line=__LINE__+1;
+  assert(!read(0x10000,&value,4));
+  if(Location::current().file){assert(seen.file&&seen.line==line&&std::string(seen.file).find("display_dependency_stack.cpp")!=std::string::npos);}
+  auto fallback=external::resourceread::view([](uint32_t,void*,size_t){return true;});
+  assert(fallback(0x10000,&value,4));
+ }
  std::vector<std::wstring> lines;
  auto drain=[&]{lines.clear();collector().drain([&](const std::wstring&line){lines.push_back(line);});};
  Session first,second;first.consumer(L"scene");second.consumer(L"scene");

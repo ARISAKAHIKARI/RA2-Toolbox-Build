@@ -16,7 +16,7 @@ struct Summary {
  uint32_t periodMs=0,logicFrames=0,publications=0,failures=0;
  uint32_t lastPages=0,lastReads=0,lastBytes=0;
  int32_t lastFrameLag=-1,maxFrameLag=-1;
- uint32_t lastPublicationObservedAgoMs=0;
+ uint32_t sampleAheadFrames=0,lastPublicationObservedAgoMs=0;
  uint32_t controlPeakUs=0,scanPeakUs=0,worldPeakUs=0;
  uint32_t controlOver16msSamples=0,scanOver16msSamples=0,observations=0;
  bool sampleEverSeen=false,starved=false;
@@ -29,13 +29,16 @@ class Monitor {
  int32_t maxLag_=-1;
  bool active_=false,publicationSeen_=false;
  static int32_t lag(const Input&i){
-  if(i.controlFrame<0||i.sampleFrame<0||i.sampleFrame>i.controlFrame)return -1;
-  return i.controlFrame-i.sampleFrame;
+  if(i.controlFrame<0||i.sampleFrame<0)return -1;
+  // The control snapshot and sampling seqlock are independent. A newer
+  // sample is not a missing sample (observed 1-2 frames ahead in the log).
+  return std::max(0,i.controlFrame-i.sampleFrame);
  }
- void begin(const Input&i){
+ void begin(const Input&i,bool resetPublication=true){
   ++windowRevision_;
-  first_=last_=i;active_=true;publicationSeen_=i.sampleFrame>=0&&i.serial!=0;
-  publicationSeenAt_=i.tick;controlPeak_=scanPeak_=worldPeak_=0;
+  first_=last_=i;active_=true;
+  if(resetPublication){publicationSeen_=i.sampleFrame>=0&&i.serial!=0;publicationSeenAt_=i.tick;}
+  controlPeak_=scanPeak_=worldPeak_=0;
   overBudget_=scanOverBudget_=observations_=0;maxLag_=-1;
  }
 public:
@@ -66,14 +69,18 @@ public:
   out.failures=i.failures-first_.failures;
   out.lastPages=i.pages;out.lastReads=i.reads;out.lastBytes=i.bytes;
   out.lastFrameLag=currentLag;out.maxFrameLag=maxLag_;
+  if(i.controlFrame>=0&&i.sampleFrame>i.controlFrame)out.sampleAheadFrames=uint32_t(i.sampleFrame-i.controlFrame);
   out.lastPublicationObservedAgoMs=publicationSeen_?uint32_t(i.tick-publicationSeenAt_):out.periodMs;
   out.controlPeakUs=controlPeak_;out.scanPeakUs=scanPeak_;out.worldPeakUs=worldPeak_;
   out.controlOver16msSamples=overBudget_;out.scanOver16msSamples=scanOverBudget_;out.observations=observations_;
   out.sampleEverSeen=publicationSeen_;
-  // State is for diagnosis only; no command eligibility decisions use it.
+  // A paused/ended observation remains valid. Stagnant age alone is not a
+  // missing publication when the sample already covers the control frame.
+  // Keep genuine missing/large lag or a stale lag in a progressing game.
+  // This is diagnostic only; command eligibility is unchanged.
   out.starved=!publicationSeen_||currentLag<0||currentLag>4||
-              out.lastPublicationObservedAgoMs>250;
-  begin(i);
+              (out.logicFrames&&currentLag>0&&out.lastPublicationObservedAgoMs>250);
+  begin(i,false);
   return true;
  }
 };

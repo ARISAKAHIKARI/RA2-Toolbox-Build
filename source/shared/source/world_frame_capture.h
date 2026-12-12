@@ -733,7 +733,11 @@ public:
     sceneSchemeVector(0xB054D0);
     for(uint32_t at:{0x87F6BCu,0x87F6C0u,0x87F6C4u,0x87F6C8u})sceneConverter(value<uint32_t>(at));
     if(vector(0xA8E318,4096,list))for(uint32_t p:list){auxiliary(p,0x400);shapeType(p);}
-    for(uint32_t at:{0x89E760u,0x89E794u,0x89E790u,0x89DDBCu,0x89DDC8u,0xAC147Cu,0x89C474u,0x89C478u})shapeReference(value<uint32_t>(at));
+    // A mining harvester's additional OREGATH shape is independent of
+    // its TypeClass SHP. Capture its current binding even before harvesting;
+    // the shape reference is optional, not a mandatory scene admission gate.
+    block(0xB1CF98,4); // nativeeffects::GatherShape
+    for(uint32_t at:{0x89E760u,0x89E794u,0x89E790u,0x89DDBCu,0x89DDC8u,0xAC147Cu,0x89C474u,0x89C478u,0xB1CF98u})shapeReference(value<uint32_t>(at));
 
    }
    for(uint32_t table:{0xA8E988u,0xA8E9A8u,0xA83DC8u,0xA80208u,0x8B4190u,0xABC878u,0xB04A60u,0xA8EC38u,0xAC1678u,0x88A0F0u,0xABCB78u,0x887388u,0x8B3D10u,0xB04DA8u,0x8A0E88u}){

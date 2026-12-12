@@ -14,9 +14,9 @@ template<class Reader>struct WorldRead {
  template<class R>static auto nullable(R&r,uint32_t p,void*out,size_t n,int)->decltype(r.readOptional(p,out,n)){return r.readOptional(p,out,n);}
  template<class R>static bool nullable(R&r,uint32_t p,void*out,size_t n,long){return r.read(p,out,n);}
  bool optional(uint32_t p,void*out,size_t n)const{return nullable(*reader,p,out,n,0);}
- template<class R>static auto art(R&r,uint32_t p,void*out,size_t n,int)->decltype(r.readPublishedResource(p,out,n)){return r.readPublishedResource(p,out,n);}
- template<class R>static bool art(R&r,uint32_t p,void*out,size_t n,long){return r.read(p,out,n);}
- bool resource(uint32_t p,void*out,size_t n)const{return art(*reader,p,out,n,0);}
+ bool resource(uint32_t p,void*out,size_t n,resourceread::Location where=resourceread::Location::current())const{
+  return resourceread::published(*reader,p,out,n,where,0);
+ }
 };
 // Explicit UI fields over immutable world bytes. This is not a read-failure
 // fallback: only selection, hover and local presentation controls can use the
@@ -80,7 +80,7 @@ public:
   for(const auto&entry:checks_->bytes){after.resize(entry.first.second);if(!live_(entry.first.first,after.data(),after.size())||after!=entry.second)return false;}return true;
  }
  bool optional(uint32_t p,void*out,size_t n)const{return optionalread::bytes(world_,p,out,n);}
- bool resource(uint32_t p,void*out,size_t n)const{return resourceread::view(world_)(p,out,n);}
+ bool resource(uint32_t p,void*out,size_t n,resourceread::Location where=resourceread::Location::current())const{return resourceread::view(world_)(p,out,n,where);}
  bool local(uint32_t p,void*out,size_t n)const{return live_(p,out,n);}
 };
 }}

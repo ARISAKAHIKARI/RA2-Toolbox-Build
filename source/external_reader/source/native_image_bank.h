@@ -31,7 +31,31 @@ template<class KeyType>class BasicBank {
  using Recency=std::list<const KeyType*>;
  struct Entry {std::shared_ptr<const voxel::Image>image;size_t bytes;typename Recency::iterator recent;bool protectedEntry=false;};
  std::mutex mutex_;std::map<KeyType,Entry>entries_;Recency probation_,protected_;
+ // Eviction of an image still held by a current scene does not free that
+ // image. Retain a bounded NON-owning index so another view can reuse the
+ // exact material without decoding/allocating the same pixels again.
+ struct WeakEntry {std::weak_ptr<const voxel::Image> image;typename Recency::iterator recent;};
+ std::map<KeyType,WeakEntry> weak_;Recency weakRecent_;
+ const size_t weakLimit_;
+ uint64_t weakHits_=0,liveRetiredBytes_=0;
  size_t bytes_=0,protectedBytes_=0,budget_;
+ void eraseWeak(typename std::map<KeyType,WeakEntry>::iterator it){weakRecent_.erase(it->second.recent);weak_.erase(it);}
+ void rememberWeak(const KeyType&key,const std::shared_ptr<const voxel::Image>&image,size_t cost)noexcept{
+  if(image.use_count()<=1)return;
+  liveRetiredBytes_+=cost;
+  if(!weakLimit_)return;
+  // The index is only an optimization. Allocation pressure must not veto
+  // actual eviction, nor cause a strong reference to survive here.
+  try{
+   if(auto existing=weak_.find(key);existing!=weak_.end()){
+    existing->second.image=image;weakRecent_.splice(weakRecent_.end(),weakRecent_,existing->second.recent);return;
+   }
+   while(weak_.size()>=weakLimit_)eraseWeak(weak_.find(*weakRecent_.front()));
+   auto entry=weak_.emplace(key,WeakEntry{image,{}}).first;
+   try{weakRecent_.push_back(&entry->first);}catch(...){weak_.erase(entry);return;}
+   entry->second.recent=std::prev(weakRecent_.end());
+  }catch(...){}
+ }
  uint64_t hits_=0,misses_=0,insertions_=0,evictions_=0,evictedBytes_=0,trimmed_=0,trimmedBytes_=0,rejected_=0,promotions_=0,demotions_=0,protectedHits_=0,probationHits_=0;
  size_t protectedLimit()const{return budget_-budget_/4;}
  void demote(){
@@ -53,6 +77,7 @@ template<class KeyType>class BasicBank {
  size_t retire(std::vector<std::shared_ptr<const voxel::Image>>&retired,bool pressure){
   auto&queue=probation_.empty()?protected_:probation_;if(queue.empty())return 0;
   auto old=entries_.find(*queue.front());auto&e=old->second;const size_t cost=e.bytes;
+  rememberWeak(old->first,e.image,cost);
   retired.push_back(std::move(e.image));
   if(e.protectedEntry)protectedBytes_-=cost;
   bytes_-=cost;queue.pop_front();entries_.erase(old);
@@ -60,14 +85,29 @@ template<class KeyType>class BasicBank {
   return cost;
  }
 public:
- explicit BasicBank(size_t budget=rendermemory::SharedImages):budget_(budget){}
- std::shared_ptr<const voxel::Image>get(const KeyType&key){std::lock_guard<std::mutex>lock(mutex_);auto at=entries_.find(key);if(at==entries_.end()){++misses_;return {};}touch(at->second);++hits_;return at->second.image;}
+ explicit BasicBank(size_t budget=rendermemory::SharedImages,size_t weakLimit=0):weakLimit_(weakLimit),budget_(budget){}
+ std::shared_ptr<const voxel::Image>get(const KeyType&key){
+  std::lock_guard<std::mutex>lock(mutex_);auto at=entries_.find(key);
+  if(at!=entries_.end()){touch(at->second);++hits_;return at->second.image;}
+  if(auto old=weak_.find(key);old!=weak_.end()){
+   if(auto live=old->second.image.lock()){
+    weakRecent_.splice(weakRecent_.end(),weakRecent_,old->second.recent);
+    ++weakHits_;++hits_;return live; // no new strong bank entry or eviction
+   }
+   eraseWeak(old);
+  }
+  ++misses_;return {};
+ }
  void put(KeyType key,std::shared_ptr<const voxel::Image>image){
   if(!image||image->incomplete)return;size_t cost=bytes(*image)+sizeof(Entry)+sizeof(KeyType)+7*sizeof(void*);
   std::vector<std::shared_ptr<const voxel::Image>> retired;
   std::lock_guard<std::mutex>lock(mutex_);
   if(cost>budget_||bytes_>budget_){++rejected_;return;}
   if(entries_.count(key))return;
+  if(auto old=weak_.find(key);old!=weak_.end()){
+   if(!old->second.image.expired())return;
+   eraseWeak(old);
+  }
   // A one-time insert cannot displace protected material while eligible
   // probationary entries remain. Admit new material into probation only.
   while(!entries_.empty()&&cost>budget_-bytes_)retire(retired,false);
@@ -85,11 +125,13 @@ public:
    demote();
   }return removed;
  }
- struct Stats{size_t resident,entries;uint64_t hits,misses,insertions,evictions,evictedBytes,trimmed,trimmedBytes,rejected;size_t protectedBytes,protectedEntries;uint64_t promotions,demotions,protectedHits,probationHits;};
- Stats stats(){std::lock_guard<std::mutex>lock(mutex_);return {bytes_,entries_.size(),hits_,misses_,insertions_,evictions_,evictedBytes_,trimmed_,trimmedBytes_,rejected_,protectedBytes_,protected_.size(),promotions_,demotions_,protectedHits_,probationHits_};}
+ struct Stats{size_t resident,entries;uint64_t hits,misses,insertions,evictions,evictedBytes,trimmed,trimmedBytes,rejected;size_t protectedBytes,protectedEntries;uint64_t promotions,demotions,protectedHits,probationHits;size_t weakEntries;uint64_t weakHits,liveRetiredBytes;};
+ Stats stats(){std::lock_guard<std::mutex>lock(mutex_);return {bytes_,entries_.size(),hits_,misses_,insertions_,evictions_,evictedBytes_,trimmed_,trimmedBytes_,rejected_,protectedBytes_,protected_.size(),promotions_,demotions_,protectedHits_,probationHits_,weak_.size(),weakHits_,liveRetiredBytes_};}
 };
 using Bank=BasicBank<Key>;
-inline Bank&bank(){static Bank value;return value;}
+// Large per-pose world materials benefit most; shared tile banks retain
+// their previous policy. The non-owning index cannot increase pixel memory.
+inline Bank&bank(){static Bank value(rendermemory::SharedImages,4096);return value;}
 inline std::atomic<bool> pressureActive{false};
 inline size_t formationBudget(){return pressureActive.load(std::memory_order_relaxed)?rendermemory::PressuredFormationImages:rendermemory::FormationImages;}
 }}

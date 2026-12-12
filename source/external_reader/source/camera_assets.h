@@ -99,14 +99,15 @@ public:
  // converter palettes continue through Read and the pinned world payload.
  struct ResourceRead {
   Reader*reader;ArtProof*proof=nullptr;
-  template<class R>static auto bytes(R&r,uint32_t p,void*out,size_t n,int)->decltype(r.readPublishedResource(p,out,n)){return r.readPublishedResource(p,out,n);}
-  template<class R>static bool bytes(R&r,uint32_t p,void*out,size_t n,long){return r.readFresh(p,out,n);}
-  bool operator()(uint32_t p,void*out,size_t n)const{const bool ok=bytes(*reader,p,out,n,0);Context::record(proof,*reader,p,out,n,ok,true);return ok;}
-  bool readFresh(uint32_t p,void*out,size_t n)const{return operator()(p,out,n);}
+  template<class R>static auto bytes(R&r,uint32_t p,void*out,size_t n,readfallback::Location where,int)->decltype(r.readPublishedResource(p,out,n,where)){return r.readPublishedResource(p,out,n,where);}
+  template<class R>static auto bytes(R&r,uint32_t p,void*out,size_t n,readfallback::Location,long)->decltype(r.readPublishedResource(p,out,n)){return r.readPublishedResource(p,out,n);}
+  template<class R>static bool bytes(R&r,uint32_t p,void*out,size_t n,readfallback::Location,...){return r.readFresh(p,out,n);}
+  bool operator()(uint32_t p,void*out,size_t n,readfallback::Location where=readfallback::Location::current())const{const bool ok=bytes(*reader,p,out,n,where,0);Context::record(proof,*reader,p,out,n,ok,true);return ok;}
+  bool readFresh(uint32_t p,void*out,size_t n,readfallback::Location where=readfallback::Location::current())const{return operator()(p,out,n,where);}
   template<class R>static auto stringOf(R&r,uint32_t p,size_t limit,std::string&out,readfallback::Location where,int)
    ->decltype(r.readPublishedString(p,limit,out,where)){return r.readPublishedString(p,limit,out,where);}
-  template<class R>static bool stringOf(R&r,uint32_t p,size_t limit,std::string&out,readfallback::Location,long){
-   return assets::resourceNameFallback([&](uint32_t at,void*dest,size_t n){return bytes(r,at,dest,n,0);},p,limit,out);
+  template<class R>static bool stringOf(R&r,uint32_t p,size_t limit,std::string&out,readfallback::Location where,long){
+   return assets::resourceNameFallback([&](uint32_t at,void*dest,size_t n){return bytes(r,at,dest,n,where,0);},p,limit,out);
   }
   bool cstring(uint32_t p,size_t limit,std::string&out,readfallback::Location where=readfallback::Location::current())const{const bool ok=stringOf(*reader,p,limit,out,where,0);Context::record(proof,*reader,p,out.c_str(),out.size()+1,ok,true);return ok;}
   bool imagePath(wchar_t*out,DWORD*n)const{return reader->imagePath(out,n);}
@@ -839,8 +840,12 @@ bool renderSharedActor(const ActorArt&art,const external::visual::Pose&pose,std:
  // or live-pointer art retains the existing identity-sensitive cache key.
  const bool capturedSprite=!art.voxel&&!art.hasGuns()&&!art.shape.empty()&&art.kind>=5&&art.kind!=voxelanims::Kind;
  const bool instanceKey=art.kind>=5&&art.kind!=voxelanims::Kind&&!capturedSprite;
- nativeimages::Key key;if(cacheable){key.palette=art.colors;key.values={process_,match_,files.revision(),instanceKey?art.object:0,instanceKey?art.id:0,art.type,art.owner,art.parent,art.parentId,art.sourceSignature.a,art.sourceSignature.b,(art.voxel||art.hasGuns())?voxelLight.signature():0,
-  uint32_t(pose.body)|(uint64_t(pose.turret)<<8)|(uint64_t(uint32_t(pose.frame))<<16),uint32_t(pose.variant),uint32_t(pose.buildingFlags),uint32_t(pose.doorFrame),uint32_t(pose.turretFrame),uint32_t(pose.bodyFine),uint32_t(pose.turretFine),external::visual::postureSignature(pose),(art.voxel||art.hasGuns())?uint32_t(presentationRasterScale()):1,(art.voxel||art.hasGuns())?uint64_t(gpuPresentation_):0,uint64_t(art.pointer),uint32_t(pose.hvaBody)|(uint64_t(uint32_t(pose.hvaTurret))<<32)};
+ nativeimages::Key key;if(cacheable){
+  // Pure captured transient SHP pixels already include exact art and
+  // palette identity. Parent object identity cannot change those pixels.
+  const auto materialPose=external::visual::nativeMaterialPose(pose,art.kind,art.voxel,art.hasGuns(),art.shadow);
+  key.palette=art.colors;key.values={process_,match_,files.revision(),instanceKey?art.object:0,instanceKey?art.id:0,art.type,art.owner,capturedSprite?0:art.parent,capturedSprite?0:art.parentId,art.sourceSignature.a,art.sourceSignature.b,(art.voxel||art.hasGuns())?voxelLight.signature():0,
+  uint32_t(materialPose.body)|(uint64_t(materialPose.turret)<<8)|(uint64_t(uint32_t(materialPose.frame))<<16),uint32_t(materialPose.variant),uint32_t(materialPose.buildingFlags),uint32_t(materialPose.doorFrame),uint32_t(materialPose.turretFrame),uint32_t(materialPose.bodyFine),uint32_t(materialPose.turretFine),external::visual::postureSignature(materialPose),(art.voxel||art.hasGuns())?uint32_t(presentationRasterScale()):1,(art.voxel||art.hasGuns())?uint64_t(gpuPresentation_):0,uint64_t(art.pointer),uint32_t(materialPose.hvaBody)|(uint64_t(uint32_t(materialPose.hvaTurret))<<32)};
   if(auto image=nativeimages::bank().get(key)){out=std::move(image);return true;}
  }
  external::voxel::Image image;if(!renderActor(art,pose,image))return false;external::camera::opaque(image);out=std::make_shared<const external::voxel::Image>(std::move(image));if(cacheable)nativeimages::bank().put(std::move(key),out);return true;

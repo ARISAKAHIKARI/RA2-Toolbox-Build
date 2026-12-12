@@ -30,6 +30,21 @@ int main(){
  // Native 0/8/16/24 point NE/SE/SW/NW in world +x/+y coordinates.
  // Check the rendered nose vector, not merely that two pictures differ.
  for(int heading=0;heading<32;++heading){auto body=external::visual::previewBody(heading);double expected=heading*2*external::visual::Pi/32;assert(std::abs(std::cos(external::visual::radians(body))-std::cos(expected))<1e-9);assert(std::abs(std::sin(external::visual::radians(body))-std::sin(expected))<1e-9);}
+ // Exact native-material pose identity, not angular quantization.
+ {
+  using namespace external::visual;
+  Pose a{};a.body=4;a.turret=6;a.bodyFine=28;a.turretFine=45;a.gunFrame=7000;a.rawBarrel=16385;a.hvaBody=2;a.hvaTurret=5;a.frame=18;
+  Pose b=a;b.body=12;b.turret=14;b.gunFrame=9000;b.rawBarrel=16400;b.hvaTurret=8;b.frame=19;b.recoilActive=true;b.buildingGunVisible=false;
+  auto x=nativeMaterialPose(a,2,true,false,true),y=nativeMaterialPose(b,2,true,false,true);
+  assert(x.body==y.body&&x.turret==y.turret&&x.bodyFine==y.bodyFine&&x.turretFine==y.turretFine&&x.frame==y.frame&&x.hvaBody==y.hvaBody&&x.hvaTurret==y.hvaTurret&&postureSignature(x)==postureSignature(y));
+  b.recoil[0]=2;assert(postureSignature(nativeMaterialPose(b,2,true,false,true))!=postureSignature(x));
+  b=a;b.bodyFine++;assert(nativeMaterialPose(b,2,true,false,true).bodyFine!=x.bodyFine);
+  b=a;b.gunPoseValid=false;assert(postureSignature(nativeMaterialPose(b,2,true,false,true))!=postureSignature(x));
+  b=a;b.turretFrame=3;assert(nativeMaterialPose(b,2,false,false,true).turretFrame==3);
+  b=a;b.buildingFlags=7;b.doorFrame=2;auto building=nativeMaterialPose(b,3,false,false,true);
+  assert(building.buildingFlags==7&&building.doorFrame==2);
+  assert(nativeMaterialPose(a,3,false,true,true).gunFrame==a.gunFrame);
+ }
  // Independent FA2 basis: image index 7-i, clockwise Z=(45*i+90),
  // then clockwise X=300 degrees. Compare asymmetric 3D points, all headings.
  for(int body=0;body<32;++body)for(auto point:{external::voxel::Vec{19,3,7},external::voxel::Vec{-4,11,2}}){

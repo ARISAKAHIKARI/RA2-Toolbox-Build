@@ -35,34 +35,45 @@ template<class Read> Target manual(Read read){
  GameView<Read> g(read);for(auto p:g.vec(0xA8EC78))if(g.template get<uint8_t>(p+0x431)){Target t{p,g.template get<uint32_t>(p+0x10)};if(valid(g,t))return t;}
  for(auto p:g.vec(0xA8ECB8)){Target t{p,g.template get<uint32_t>(p+0x10)};if(valid(g,t))return t;}return {};
 }
-template<class Read> bool chooseDanger(Read source,Target prior,Target&focus,const Target*excluded=nullptr,size_t excludedCount=0){
- focus={};Target own;bool complete=true,candidateComplete=true;
+// Automatic cameras admit only verified hostile carriers. Manual pins are
+// independent. On an incomplete scan the caller may retain the old target
+// only if its identity and hostile ownership were positively rechecked,
+// and only its dangerous cargo classification is incomplete.
+template<class Read> bool chooseDanger(Read source,Target prior,Target&focus,const Target*excluded=nullptr,size_t excludedCount=0,bool*retainPrior=nullptr){
+ focus={};if(retainPrior)*retainPrior=false;bool complete=true,candidateComplete=true;
  auto read=[&](uint32_t p,void*out,size_t n){const bool ok=source(p,out,n);complete&=ok;candidateComplete&=ok;return ok;};
  GameView<decltype(read)> g(read);
  const uint32_t house=g.template get<uint32_t>(0xA83D4C);
  if(house<0x10000||!complete)return false;
- auto consider=[&](uint32_t p,uint32_t expectedID){
+ auto consider=[&](uint32_t p,uint32_t expectedID,bool checkingPrior){
   candidateComplete=true;
   const int kind=g.kind(p);if(kind!=0&&kind!=2)return false;
+  // Own vehicles are irrelevant even if their liveness/cargo was not
+  // published. Reject on the current owner before walking those fields.
+  const uint32_t owner=g.template get<uint32_t>(p+0x21C);
+  if(owner<0x10000||owner==house||!candidateComplete)return false;
   const Target target{p,g.template get<uint32_t>(p+0x10)};
   if((expectedID&&target.id!=expectedID)||!valid(g,target))return false;
   for(size_t i=0;i<excludedCount;++i)if(target==excluded[i])return false;
-  const uint32_t owner=g.template get<uint32_t>(p+0x21C);
-  if(owner<0x10000||(owner!=house&&(g.neutral(owner)||g.allied(owner,house))))return false;
+  // Reject neutral and allied units before visiting their cargo.
+  // A failed relationship read cannot establish a hostile owner.
+  if(g.neutral(owner)||g.allied(owner,house)||!candidateComplete)return false;
   bool dangerous=false;
-  if(!passengers::containsDanger(g,p,dangerous)){complete=false;return false;}
-  if(!dangerous||!candidateComplete)return false;
-  if(owner!=house){focus=target;return true;}
-  if(!own)own=target;
-  return false;
+  if(!passengers::containsDanger(g,p,dangerous))complete=candidateComplete=false;
+  if(!candidateComplete){
+   if(checkingPrior&&retainPrior)*retainPrior=true;
+   return false;
+  }
+  if(!dangerous)return false;
+  focus=target;return true;
  };
  // A positively verified enemy does not become invalid because another
  // unrelated carrier could not be read. A negative result still requires
- // the complete roster, and own targets remain lower priority.
- if(prior&&consider(prior.pointer,prior.id))return true;
+ // the complete roster. Never substitute a non-hostile carrier.
+ if(prior&&consider(prior.pointer,prior.id,true))return true;
  std::vector<uint32_t> objects;if(!g.vecChecked(0xA8EC78,objects))return false;
- for(uint32_t p:objects)if(consider(p,0))return true;
- if(complete)focus=own;return complete;
+ for(uint32_t p:objects)if(consider(p,0,false))return true;
+ return complete;
 }
 template<class Read> Target choose(Read read,Target pinned,Target prior,bool automatic){
  GameView<Read> g(read);if(pinned)return valid(g,pinned)?pinned:Target{};if(!automatic)return {};

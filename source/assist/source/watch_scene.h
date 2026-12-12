@@ -42,13 +42,13 @@ public:
  std::array<View,3> views;external::watch::Track tracks[3];external::watch::Target automatic;
  bool autoSuppressed=false,revealMap=false,danger=false;int width=800,height=600;uint32_t process=0,epoch=0,sourceTick=0;
  bool sharedSource=false,gpuAttempted=false,gpuUsed=false;
- struct Timings {double sample=0,prepare=0,total=0;std::array<double,3>draw{};std::array<bool,3>attempted{},reused{};bool prepared=false,sampled=false,prepareComplete=false,sameSource=false,duplicateDeferred=false,failureDeferred=false;std::array<bool,3>drawComplete{};
+ struct Timings {double sample=0,prepare=0,total=0;std::array<double,3>draw{};std::array<bool,3>attempted{},reused{};bool prepared=false,sampled=false,prepareComplete=false,sameSource=false,duplicateDeferred=false,failureDeferred=false,automaticRetired=false;std::array<bool,3>drawComplete{};
   enum Failure {None,FrameUnavailable,SceneUnavailable,SceneStale,TerrainUnavailable,AnchorUnavailable,PrepareFailed,DrawFailed,SourceIncomplete,DangerIncomplete,FailureCount};Failure failure=None;} timings;
  std::array<std::array<int,2>,3> outputSizes{{{{320,256}},{{320,256}},{{320,256}}}};
  Renderer(Reader&r,Assets&a):reader_(r),assets_(a),read_{&r}{}
  void reset(){motion_.reset();motionScratch_={};preparer_.reset();automaticSource_.reset();preparedSource_.reset();sourceFrame_=-1;haveControls_=false;automatic={};autoSuppressed=false;for(auto&t:tracks)t={};for(auto&v:views)v={};for(auto&s:scenes_)s.reset();}
  void features(const external::presentation::Profile&p){if(p!=profile_){preparedSource_.reset();preparer_.reset();for(auto&s:scenes_)s.reset();for(auto&v:views)v.scene.reset();sourceFrame_=-1;profile_=p;}}
- void syncTracks(uint32_t revision,const std::array<external::watch::Track,3>&next,bool suppressed){if(haveControls_&&controls_==revision)return;std::copy(next.begin(),next.end(),tracks);autoSuppressed=suppressed;controls_=revision;haveControls_=true;}
+ void syncTracks(uint32_t revision,const std::array<external::watch::Track,3>&next,bool suppressed){if(haveControls_&&controls_==revision)return;std::copy(next.begin(),next.end(),tracks);autoSuppressed=suppressed;controls_=revision;haveControls_=true;automaticSource_.reset();}
  bool update(uint32_t now){
   timings={};sharedSource=gpuAttempted=gpuUsed=false;auto failed=[&](typename Timings::Failure reason){timings.failure=reason;return false;};const double started=clock();struct Total {double start;Timings&out;~Total(){out.total=watchpresentation::now()-start;if(!out.sampled)out.sample=out.total;}} total{started,timings};
   const auto empty=[&]{for(auto&v:views)v={};sourceTick=now;return true;};
@@ -82,6 +82,7 @@ public:
   bool manual=false;int autoSlot=-1;
   std::array<external::watch::Target,3> excluded{};
   for(int i=0;i<3;++i){auto&t=tracks[i];external::watch::follow(read_,t,proof);manual|=bool(t);excluded[i]=t.target;if(!t&&autoSlot<0)autoSlot=i;}
+  const auto priorAutomatic=automatic;
   if(autoSlot>=0&&danger&&!autoSuppressed){
    const auto source=external::radar::sourceFrame(reader_);
    if(!source||source!=automaticSource_){
@@ -89,15 +90,27 @@ public:
     // Optional reads remain inside this sealed snapshot; failure to classify
     // one carrier does not invalidate the independent manual camera.
     auto optional=[&](uint32_t p,void*out,size_t n){return read_.optional(p,out,n);};
-    if(external::watch::chooseDanger(optional,automatic,next,excluded.data(),excluded.size())){
+    bool retainPrior=false;
+    if(external::watch::chooseDanger(optional,automatic,next,excluded.data(),excluded.size(),&retainPrior)){
      automatic=next;automaticSource_=source;
     }else{
      timings.failure=Timings::DangerIncomplete;
-     if(!manual)return false;
+     // Retain a previous enemy only while its cargo, not its ownership,
+     // is unknown. A captured/allied/dead/unknown-owner target must close
+     // even if an unrelated carrier or roster page is missing.
+     if(retainPrior&&!manual)return false;
      automatic={};automaticSource_.reset();
     }
    }
   }else{automatic={};automaticSource_.reset();}
+  if(priorAutomatic&&!(priorAutomatic==automatic)){
+   // The worker publishes this retirement independently of scene drawing.
+   // Do not accidentally close a new explicit manual pin of the same unit.
+   for(int i=0;i<3;++i)if(views[i].frame.focus==priorAutomatic&&(!tracks[i]||!(tracks[i].target==priorAutomatic))){
+    views[i]={};timings.automaticRetired=true;
+   }
+   preparedSource_.reset();
+  }
   if(!manual&&!automatic)return empty();
   if(!bank){
    bank=external::radar::sharedScene(reader_,process,epoch,revealMap,now,external::radar::SceneConsumer::Watch,true,profile_.particles,profile_.lasers);

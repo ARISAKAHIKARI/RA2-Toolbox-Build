@@ -47,6 +47,15 @@ jobs:
             g++ -std=c++17 -O2 -UNDEBUG -pthread "source/assist/tests/$fixture.cpp" -o "checks/$fixture"
             "checks/$fixture" | tee "checks/$fixture.log"
           done
+      - name: Verify hostile camera, producer dependencies and Host material reuse
+        shell: bash
+        run: |
+          set -euo pipefail
+          for fixture in watch_view visual_pose native_image_bank world_frame_display_split sample_health_log shift_click_host; do
+            g++ -std=c++17 -O1 -UNDEBUG -pthread -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "checks/$fixture"
+            "checks/$fixture" | tee "checks/$fixture.log"
+          done
+          python source/assist/tests/watch_scene_test.py | tee checks/watch-scene.log
       - name: Verify Host worker retirement, resource strings and promoted rules
         shell: bash
         run: |

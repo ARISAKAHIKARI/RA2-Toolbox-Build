@@ -8,17 +8,21 @@ static void shiftClickTick(){
  POINT point{};GetCursorPos(&point);
  if(!initialized){initialized=true;previous=down;return;}
  if(pid!=detectedPID){detectedPID=pid;known=nativeFive=false;shiftBurst.cancel();
+  context=0;visible=false;width=height=0;
   HANDLE modules=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE|TH32CS_SNAPMODULE32,pid);
   if(modules!=INVALID_HANDLE_VALUE){MODULEENTRY32W m{sizeof m};if(Module32FirstW(modules,&m)){known=true;do{std::wstring name=m.szModule;for(auto&c:name)c=towlower(c);if(name.find(L"ares")!=std::wstring::npos)nativeFive=true;}while(Module32NextW(modules,&m));}CloseHandle(modules);}
  }
  bool eligible=enabled&&shiftClickEnabled&&shiftClickMode!=2&&pid&&foregroundGame()&&!(snap.chat)&&
-  (shiftClickMode==1||(known&&!nativeFive));
+  (shiftClickMode==1||(known&&!nativeFive))&&
+  (GetAsyncKeyState(VK_SHIFT)&0x8000)&&!((GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_MENU))&0x8000);
+ // Inactive input is not a display sampling consumer. Check the actual
+ // modifier before touching the game; refresh on the first eligible tick.
+ if(!eligible){context=0;visible=false;}
  if(eligible&&(!context||uint32_t(now-context)>=32)){
-  context=now;visible=external::display::inspect([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);}).visible();
+  context=now;visible=external::display::inspectLive([](uint32_t at,void*p,size_t n){return externalReader.readFresh(at,p,n);}).visible();
   width=height=0;externalReader.readFresh(0x8A00A4,&width,4);externalReader.readFresh(0x8A00A8,&height,4);
  }
- eligible=eligible&&visible&&width>=320&&height>=200&&
-  (GetAsyncKeyState(VK_SHIFT)&0x8000)&&!((GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_MENU))&0x8000);
+ eligible=eligible&&visible&&width>=320&&height>=200;
  RECT client{};POINT p=point;
  if(eligible){eligible=GetClientRect(game,&client)&&client.right>0&&client.bottom>0&&ScreenToClient(game,&p);
   if(eligible){int x=int(int64_t(p.x)*width/client.right),y=int(int64_t(p.y)*height/client.bottom);eligible=x>=width-shiftSidebarWidth&&x<width&&y>=shiftSidebarTop&&y<height;}

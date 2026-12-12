@@ -14,21 +14,34 @@ int main(){
  uint32_t a=obj(carrierType,false,10,20,30),b=obj(carrierType,false,11,25,35),cargo=obj(engineerType,true,12,20,30),far=obj(carrierType,false,13,26,30),hidden=obj(carrierType,false,14,20,31);
  write(a+0x114,1);write(a+0x118,cargo);write(cargo+0x11C,a);write(hidden+0x220,1);vec(0xA8EC78,{a,b,cargo,far,hidden});vec(0xA8ECB8,{b});
  watch::Target ta{a,10},tb{b,11};assert(watch::choose(read,{}, {},true)==ta);assert(watch::choose(read,tb,ta,true)==tb);assert(!watch::choose(read,{},ta,false));
- write(a+0x21C,local);assert(watch::choose(read,{}, {},true)==ta);
+ write(a+0x21C,local);
+ assert(!watch::choose(read,{}, {},true)); // own dangerous cargo is never automatic
+ assert(!watch::choose(read,{},ta,true)); // a previously tracked enemy changed owner
+ assert(watch::choose(read,ta,{},true)==ta); // explicit pin is unaffected
  const uint32_t secondCargo=obj(engineerType,true,15,25,35);
  write(b+0x114,1);write(b+0x118,secondCargo);write(secondCargo+0x11C,b);
  assert(watch::choose(read,{},ta,true)==tb);
- // A torn unrelated carrier must not veto a fully verified enemy.
+ // Own cargo must not be visited, even if its list is torn/unpublished.
  write(cargo+0x30,cargo);
  watch::Target focus;
  assert(watch::chooseDanger(read,{},focus)&&focus==tb);
  write(cargo+0x30,0u);
  // A manually tracked carrier is excluded from the free automatic slot.
- assert(watch::chooseDanger(read,{},focus,&tb,1)&&focus==ta);
- auto failedCarrier=[&](uint32_t p,void*out,size_t n){if(p==a+0x114)return false;return read(p,out,n);};
+ assert(watch::chooseDanger(read,{},focus,&tb,1)&&!focus);
+ auto failedCarrier=[&](uint32_t p,void*out,size_t n){if(p==a+0x114||p==a+0x6C||p==a+0x10)return false;return read(p,out,n);};
  assert(watch::chooseDanger(failedCarrier,{},focus)&&focus==tb);
- assert(!watch::chooseDanger(failedCarrier,{},focus,&tb,1));
- write(local+0x5788,2u);assert(watch::choose(read,{},tb,true)==ta);write(local+0x5788,0u);
+ assert(watch::chooseDanger(failedCarrier,{},focus,&tb,1)&&!focus);
+ // Missing unrelated enemy cargo cannot retain a prior now-owned target.
+ auto failedEnemy=[&](uint32_t p,void*out,size_t n){if(p==b+0x114)return false;return read(p,out,n);};
+ bool retain=true;
+ assert(!watch::chooseDanger(failedEnemy,ta,focus,nullptr,0,&retain)&&!focus&&!retain);
+ assert(!watch::chooseDanger(failedEnemy,tb,focus,nullptr,0,&retain)&&!focus&&retain);
+ auto failedOwner=[&](uint32_t p,void*out,size_t n){if(p==b+0x21C)return false;return read(p,out,n);};
+ assert(!watch::chooseDanger(failedOwner,tb,focus,nullptr,0,&retain)&&!focus&&!retain);
+ // Allies and neutrals also cannot receive the automatic camera.
+ write(local+0x5788,2u);assert(!watch::choose(read,{},tb,true));write(local+0x5788,0u);
+ const uint32_t country=alloc(0x400);write(enemy+0x34,country);write(country+0x1A6,uint8_t(1));
+ assert(!watch::choose(read,{},tb,true));write(country+0x1A6,uint8_t(0));
  write(b+0x114,0);write(b+0x118,0u);write(a+0x21C,enemy);
  assert(watch::manual(read)==tb);write(a+0x431,uint8_t(1));assert(watch::manual(read)==ta);write(a+0x431,uint8_t(0));
  uint32_t cells=alloc(512*512*4);write(radar::Map+0x13C,cells);write(radar::Map+0x140,512*512);
