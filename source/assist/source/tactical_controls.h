@@ -174,6 +174,7 @@ label(L"自动装车分配方式",20,260);extraControls[LoadLogic]=combo(700);ch
 extraControls[LoadRadius]=number(701,L"自动装车范围 / 格",extra.loadRadius,L"1–512");
 toggle(uilayout::BoardingPickup,L"车和步兵双向会合",extra.loadPickupSelected);next();
 toggle(uilayout::BoardingPickupVehiclesOnly,L"只框载具也接人",extra.loadPickupVehiclesOnly);next();
+note(L"车和步兵双向会合：选中双方后，原生暂不允许登车时载具会主动接近。只选载具搜索未选中步兵，还需开启下一项。",64);
 automaticToggle(804,L"防御建筑优先攻击渗透单位",extra.antiTheft);next();
 automaticToggle(885,L"自动躲避空袭与碾压",extra.dodgeEnabled);next();
 label(L"空袭躲避方式",20,260);choices(combo(895),{L"顺向移动 2 格",L"原版散开（Scatter）"},extra.dodgeMode);next();

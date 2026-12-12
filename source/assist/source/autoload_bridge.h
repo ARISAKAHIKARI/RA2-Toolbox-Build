@@ -116,7 +116,7 @@ struct LoadSelectedIdentity {uint32_t pointer,id,token;};
 static LoadSelectedIdentity loadSelection[4096];
 static int loadSelectionCount;
 static uint32_t loadPickupTokens[loading::MaxVehicles];
-static int loadPickupCount;static bool loadDefaultPair=false;
+static int loadPickupCount;
 struct LoadSelectionFact {loading::Infantry unit;uint32_t token=0;bool acceptable=false,candidate=false,waiting=false;loading::PassengerMobility mobility=loading::PassengerMobility::Unknown;};
 static LoadSelectionFact loadSelectionFacts[4096];
 static int loadFactCount;
@@ -347,8 +347,7 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   if(pending&&!manualVersions.trackable(p.id)){++snap.loadUnassigned;continue;}
   // Candidate planning may reserve the original pickup intent. It cannot
   // emit an event here; the bounded live admission in autoLoadTick owns it.
-  const auto vehicleInitial=loadDefaultPair?loadingObservation(v.object):loading::Observation{};
-  const bool pickup=!pickupBusy[j]&&pickupPair(p,v,j)&&(!loadDefaultPair||!loading::moving(vehicleInitial));
+  const bool pickup=!pickupBusy[j]&&pickupPair(p,v,j);
   const auto initial=loadingObservation(p.object);
   if(loadVehicleOnly&&(!pickup||!idleForDeploymentPickup(initial,mobility))){++snap.loadUnassigned;continue;}
   // A deployed passenger is a tentative capacity match, not permission to
@@ -357,9 +356,7 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   if(loadQueryFailed)return -15;
   // A nearby mobile passenger rejected by native Enter cannot benefit from
   // moving its selected carrier. Retain distant and deployment pickup only.
-  // A nearby passenger rejected by native CanEnter does not justify an
-   // unnecessary rendezvous; pickup is only for a genuine approach distance.
-   if(!pending&&!canBoard&&pickup&&pickupNearby(p.x,p.y,v.x,v.y)){++snap.loadUnassigned;continue;}
+  if(!pending&&!canBoard&&pickup&&pickupNearby(p.x,p.y,v.x,v.y)){++snap.loadUnassigned;continue;}
   if(!pending&&!canBoard&&!waitForBoarding(p,v,pickup)){++snap.loadUnassigned;continue;}
   room[j]-=p.slots;
   // Saved source/target identities come from the frozen LoadInput cohort.
@@ -369,7 +366,7 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   cancelUnloadPassenger(p.object);uint32_t ticket=0;
   // A delayed observation can plan and reserve an assignment. The retry
   // service proves up-to-date shared seat capacity before emitting Enter.
-  const bool direct=canBoard&&(!pickup||pickupNearby(p.x,p.y,v.x,v.y)||loadDefaultPair);
+  const bool direct=canBoard&&(!pickup||pickupNearby(p.x,p.y,v.x,v.y));
   const DWORD submittedAt=sampleClock(sh);
   Reservation job{p.object,p.id,v.object,v.id,p.slots,frame};job.lastAttempt=frame;job.attempts=1;
   job.progressAt=submittedAt;job.retryAfterAt=submittedAt+loading::FirstRetryMs;
@@ -525,18 +522,15 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   loadPickupTokens[index]=token;
  };
  if(selectedCarrier)for(int n=0;n<loadSelectionCount&&in.nv<MaxVehicles;++n)addCarrier(selected[n],loadSelection[n].token,{},-1);
-  const int selectedCarrierCount=in.nv;
  bool selectedInfantry=false,onlyVehicles=loadSelectionCount!=0;
- for(int n=0;n<loadSelectionCount;++n){
+ if(loadPickupOptions&&in.nv)for(int n=0;n<loadSelectionCount;++n){
   const int k=selected[n]?kind(selected[n]):-1;
   selectedInfantry|=k==1;onlyVehicles&=k==2;
  }
- const auto pickupPlan=loading::pickupSelectionPlan(selectedCarrierCount,selectedInfantry,onlyVehicles,
-  (loadPickupOptions&AutoBoardPickupSelected)!=0,(loadPickupOptions&AutoBoardPickupVehiclesOnly)!=0);
- loadVehicleOnly=pickupPlan.vehicleOnly;
- loadDefaultPair=selectedCarrierCount>0&&selectedInfantry&&!(loadPickupOptions&AutoBoardPickupSelected)&&!loadVehicleOnly;
- loadPickupCount=pickupPlan.pickupCount;
- if(!in.nv||pickupPlan.includeAllCarriers){
+ loadVehicleOnly=(loadPickupOptions&AutoBoardPickupVehiclesOnly)&&onlyVehicles&&in.nv>0;
+ const bool paired=(loadPickupOptions&AutoBoardPickupSelected)&&selectedInfantry;
+ if(paired||loadVehicleOnly)loadPickupCount=in.nv;
+ if(!in.nv||paired){
   const auto carriers=nativeRosterView(all,NativeRosterGroup::Vehicle);
   for(int n=0;n<rosterCount(carriers,all)&&in.nv<MaxVehicles;++n)
    addCarrier(rosterPointer(carriers,all,n),0,carriers,n);
@@ -631,7 +625,7 @@ static int autoLoad(uint32_t house,bool resume,bool candidateOnly,uint32_t picku
  // actors keep their own original seat reservation and manual version.
  if(!resume){loadFrames.clear();loadTaskSeen=sh->loadComputed;loadCalculationPending=loadCaptureWaiting=false;
   loadPickupOptions=pickup&(AutoBoardPickupSelected|AutoBoardPickupVehiclesOnly);
-  loadPickupCount=0;loadVehicleOnly=false;loadDefaultPair=false;
+  loadPickupCount=0;loadVehicleOnly=false;
   snap.loadUnits=snap.loadVehicles=snap.loadIssued=snap.loadWaiting=snap.loadUnassigned=0;
   if(!captureLoadSelection())return -4;
   // A repeated explicit vehicle-only request may recover an unstarted old
@@ -891,5 +885,5 @@ static void autoLoadTick(uint32_t house,int frame,bool candidateOnly=false,uint3
 
 static void resetLoadCalculation(){
  loadCalculationPending=loadCaptureWaiting=loadVehicleOnly=false;loadPickupOptions=0;
- loadSelectionCount=loadFactCount=loadPickupCount=0;loadDefaultPair=false;
+ loadSelectionCount=loadFactCount=loadPickupCount=0;
 }
