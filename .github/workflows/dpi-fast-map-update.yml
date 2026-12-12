@@ -1,7 +1,7 @@
 name: DPI, fast map overlay and player folding Update
 on:
   push:
-    branches: [work/eacead6-dpi-drag-overlay, work/e1b98d6-game-canvas-scale, work/c6b0f71-reservation-watch-fold, work/909ae6d-positive-cameos, work/fe51f2f-cameo-source-churn, work/dee7f66-fast-map-user32, work/352a2c0-window-isolation, work/d160f35-display-admission]
+    branches: [work/eacead6-dpi-drag-overlay, work/e1b98d6-game-canvas-scale, work/c6b0f71-reservation-watch-fold, work/909ae6d-positive-cameos, work/fe51f2f-cameo-source-churn, work/dee7f66-fast-map-user32, work/352a2c0-window-isolation, work/d160f35-display-admission, work/bfe96ff-native-display-trace]
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,9 +23,35 @@ jobs:
           python source/assist/tests/fast_world_wiring.py
           python source/assist/tests/window_input_isolation.py
           python source/assist/tests/gpu_display_admission.py
+          python source/assist/tests/display_trace_contract.py
           python source/assist/tests/unit_info_panel_host_contract.py
           python source/assist/tests/construction_paint_test.py
           python source/unit_monitor/tests/player_fold_contract.py
+  display-trace-tool:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate recorder PowerShell syntax
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null; $errors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'source/tools/performance/Record-RA2Performance.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw ($errors | Out-String)}
+          $wpr=Get-Command wpr.exe -ErrorAction SilentlyContinue
+          if($wpr){
+            $profile=Join-Path $PWD 'source/tools/performance/RA2Performance.wprp'
+            & $wpr.Source -profiledetails ($profile+'!RA2CPU+GPU+DesktopComposition')
+            if($LASTEXITCODE -ne 0){Write-Warning 'Runner lacks full display profile support; live capture unverified.'}
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RA2-DisplayTrace-${{ github.sha }}
+          path: |
+            source/tools/performance/Record-RA2Performance.ps1
+            source/tools/performance/RA2Performance.wprp
+            source/tools/performance/README.md
+          if-no-files-found: error
   matched-update:
     needs: display-regression
     uses: ./.github/workflows/p0-closeout-update.yml

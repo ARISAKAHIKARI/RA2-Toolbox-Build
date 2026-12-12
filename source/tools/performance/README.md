@@ -33,3 +33,19 @@
 - CI 的独立 `performance-symbols` 产物包含 Host、Runtime、Broker 三个 PDB、`symbol-identity.json`、本采集工具。打包时逐个比较 PE RSDS 和 PDB Info stream 的 GUID/age，同时记录原始 PE/PDB SHA-256。只加载与该次 Update 完全匹配的 PDB；WPA 中将符号路径指向解压目录和微软公共符号服务器。普通 Update 不混入大体积 PDB。
 - `shared-scene-work`、`overlay-upload` 记录场景上下文复用、同源需求延迟、完成合成/复制、丢弃上下文及实际 HWND 提交上限。它们是累计计数，不是屏幕显示 FPS。对照同一对局、相同视图配置和时间窗测量每秒增量。
 - `artwork-producer-slow-job` 标识至少 8ms 的单个原子素材作业，保留 kind/root/duration。它不代表素材坏了。原子大素材及代际投递个别超预算仍要根据这些证据与实际 ETL 评估。
+
+## 原生画面卡顿对照录制（Display 模式）
+
+Display 将 RA2CPU（线程调度/等待栈）、Windows 内置 GPU、DesktopComposition 组合到同一 ETL。录制前校验组合配置，失败不降级为 CPU-only。此模式不注入 Hook，不读取游戏内存，不改变游戏或覆盖层帧率。
+
+建议同一对局、同一画质和相同操作，各录制 15 秒。管理员 PowerShell 中使用实际 PID：
+
+```powershell
+.\Record-RA2Performance.ps1 -HostPid 1234 -GamePid 5678 -Mode Display -Scenario ToolboxOn -Seconds 15 -LeadInSeconds 5
+.\Record-RA2Performance.ps1 -HostPid 1234 -GamePid 5678 -Mode Display -Scenario OverlayHidden -Seconds 15 -LeadInSeconds 5
+.\Record-RA2Performance.ps1 -HostPid 0 -GamePid 5678 -Mode Display -Scenario ToolboxOff -Seconds 15 -LeadInSeconds 5
+```
+
+第二组使用现有覆盖层显隐键；第三组正常退出工具箱且游戏仍运行后录制。脚本不会替你关闭工具箱。HostPid=0 是操作者声明的无 Host 基线，不证明 Runtime DLL 已卸载；Scenario 不是自动实测状态。
+
+WPA/GPUView 对照游戏 PID、Host PID、DWM、GPU 队列、CPU Usage (Precise) 等待栈及 Ready 时间。旧版 DirectDraw 或包装器不一定暴露可配对的 Present 事件，不得以缺事件推断无卡顿。附同时间窗 Runtime.log / DisplayDependencies.log，与 host-display-admission、overlay-camera-fast 关联。短录制仍有额外开销，检查 status.txt 和事件丢失；ETL 包含系统级信息，分享前审阅。
