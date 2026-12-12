@@ -14,6 +14,10 @@ assert 'secondaryFoldButtons.hide();if(secondaryOverlay)' in main
 assert 'primaryFoldButtons.destroy();secondaryFoldButtons.destroy()' in main
 print('PASS fold-button geometry belongs to rendered frame; isolated click windows, monitor edge and lifecycle')
 
+assert '(a&MK_SHIFT)!=0' in buttons
+assert 'playerFolds.cycle(key,*snap,session,all)' in main
+assert 'bool secondary,bool all' in main
+assert 'renderDirty=secondaryDirty=true' in main
 assert 'fold::inlineX(c.left,c.w)' in main and 'fold::nameWidth(c.w)' in main
 assert 'text(g,name,x,8,11' in main and 'text(g,money,x,24' in main
 assert 'compactButton?fold::ButtonW:fold::InlineW' in main
