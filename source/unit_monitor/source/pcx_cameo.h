@@ -67,7 +67,12 @@ public:
   if(cost>Limit)return 0;
   std::lock_guard<std::mutex> lock(mutex_);if(auto id=lookup())return id;
   while(charged_+cost>Limit||entries_.size()>=2048){
-   auto old=std::min_element(entries_.begin(),entries_.end(),[](const auto&a,const auto&b){return a.second.used<b.second.used;});
+   // A bitmap in either monitor's render worker may still own the native
+   // image. Do not hide that allocation from the budget by evicting it.
+   auto old=entries_.end();
+   for(auto it=entries_.begin();it!=entries_.end();++it)
+    if(it->second.image.use_count()==1&&(old==entries_.end()||it->second.used<old->second.used))old=it;
+   if(old==entries_.end())return 0;
    charged_-=old->second.cost;entries_.erase(old);
   }
   const auto id=++serial_;entries_.emplace(id,Entry{bytes,std::move(image),hash,++clock_,cost});charged_+=cost;return id;
