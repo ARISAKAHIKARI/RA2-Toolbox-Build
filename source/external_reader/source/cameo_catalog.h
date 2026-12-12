@@ -52,7 +52,15 @@ public:
   for(auto section:roots)for(int hops=0;hops<8&&usable(section);++hops){
    section=name(section);if(!seen.insert(section).second)break;
    bool present=false;auto file=elite?get(false,section,"ALTCAMEO",&present):std::string{};if(file.empty())file=get(false,section,"CAMEO",&present);
-   if(present&&(!forecast||!file.empty())){if(!usable(file))return {};file=name(file);if(file.find('.')==file.npos)file+=".SHP";return file;}
+   if(present&&(!forecast||!file.empty())){
+    if(usable(file)){file=name(file);if(file.find('.')==file.npos)file+=".SHP";return file;}
+    // Display-only fallback: explicit Art Cameo=NONE may follow its own
+    // Image alias, but must not fall through to an unrelated native image.
+    if(!forecast)return {};
+    section=get(false,section,"IMAGE");
+    if(!usable(section))return {};
+    continue;
+   }
    section=get(false,section,"IMAGE");
   }
   if(!usable(nativeCameo))return {};auto file=name(nativeCameo);if(file.find('.')==file.npos)file+=".SHP";return file;

@@ -8,6 +8,11 @@ on:
       - work/110981e-disguise-target-audit
     paths:
       - 'source/assist/source/target_selection_policy.h'
+      - 'source/assist/source/autoload.h'
+      - 'source/assist/source/autoload_bridge.h'
+      - 'source/assist/tests/autoload.cpp'
+      - 'source/external_reader/source/cameo_catalog.h'
+      - 'source/assist/tests/cameo_catalog.cpp'
       - 'source/assist/tests/target_selection_policy.cpp'
       - 'source/assist/source/retail_threat_model.h'
       - 'source/assist/tests/retail_threat_model.cpp'
@@ -94,4 +99,8 @@ jobs:
             "/tmp/$fixture"
           done
           python source/assist/tests/defense_admission.py --after-only --out /tmp/defense-admission
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/autoload.cpp -o /tmp/autoload
+          /tmp/autoload
+          g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all source/assist/tests/cameo_catalog.cpp -o /tmp/cameo_catalog
+          /tmp/cameo_catalog
           python source/tools/test_assist_abi_contract.py

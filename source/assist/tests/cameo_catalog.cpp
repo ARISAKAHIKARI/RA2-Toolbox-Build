@@ -17,8 +17,8 @@ struct Cache {
  void remember(const um::Type&,const um::Snapshot&){++writes;}
 };
 int main(){
- std::map<std::string,std::string> ini{{"RULESMD.INI","[E1]\nImage=GI\n[LONG]\nImage=LongArt\n[ALIAS]\nImage=Root\n[EMPTY]\nImage=NoIcon\n"},
- {"ARTMD.INI","[GI]\nCameo=giicon\nAltCameo=gielite.shp\n[LongArt]\nCameo=long_mod_specific_infantry_icon.shp\n[Root]\nImage=Final\n[Final]\nCameo=aliasicon.shp\n[NoIcon]\nCameo=none\n[LOOP]\nImage=LOOP\n"}};
+ std::map<std::string,std::string> ini{{"RULESMD.INI","[E1]\nImage=GI\n[LONG]\nImage=LongArt\n[ALIAS]\nImage=Root\n[EMPTY]\nImage=NoIcon\n[UNBUILDABLE]\nImage=BlockedArt\n"},
+ {"ARTMD.INI","[GI]\nCameo=giicon\nAltCameo=gielite.shp\n[LongArt]\nCameo=long_mod_specific_infantry_icon.shp\n[Root]\nImage=Final\n[Final]\nCameo=aliasicon.shp\n[NoIcon]\nCameo=none\n[BlockedArt]\nCameo=none\nImage=FallbackArt\n[FallbackArt]\nCameo=fallbackicon\n[LOOP]\nImage=LOOP\n"}};
  auto load=[&](const char*n,std::vector<uint8_t>&b){auto i=ini.find(n);if(i==ini.end())return false;b.assign(i->second.begin(),i->second.end());return true;};
  // Parse a shared immutable file once across art/Rules and cameo readers.
  {
@@ -48,6 +48,8 @@ int main(){
  assert(c.resolve("E1","NOICON","none",false,true)=="GIICON.SHP");
  assert(c.resolve("E1","NOICON","LIVEOVERRIDE",false,true)=="GIICON.SHP");
  assert(c.resolve("EMPTY","GI","LIVEOVERRIDE",false,true).empty());
+ assert(c.resolve("UNBUILDABLE","","none",false,true)=="FALLBACKICON.SHP");
+ assert(c.resolve("UNBUILDABLE","","none",false,false).empty());
  assert(c.resolve("e1","","",true)=="GIELITE.SHP");
  assert(c.resolve("LONG","","").size()>24);
  assert(c.resolve("ALIAS","","")=="ALIASICON.SHP");
@@ -100,5 +102,18 @@ int main(){
  };
  assert(um::readCameoWithMetadata(unavailable,resolveForecast,cache,future,palette,buffer,sizeof buffer,loadFile));
  assert(cache.writes==4&&!nativeReads&&std::string(future.cameo)=="FUTUREICON.SHP"&&future.icon[0]==2);
+  // An unbuildable type may explicitly disable its own cameo while the Art
+  // Image alias still points at a shared fallback icon. Disk fallback must
+  // resolve and decode it without requiring the unpublished TypeClass.
+  ini["RULESMD.INI"]="[UNBUILDABLE]\\nImage=BlockedArt\\n";
+  ini["ARTMD.INI"]="[BlockedArt]\\nCameo=none\\nImage=FallbackArt\\n[FallbackArt]\\nCameo=fallbackicon\\n";
+  c.update(load,4);files["FALLBACKICON.SHP"]=shp;
+  um::Type unbuildable{};std::strcpy(unbuildable.id,"UNBUILDABLE");std::strcpy(unbuildable.cameo,"NONE");
+  const auto resolveUnbuildable=[&](um::Type&t){
+   const auto file=c.resolve(t.id,"",t.cameo,false,true);
+   std::memcpy(t.cameo,file.c_str(),file.size()+1);
+  };
+  assert(um::readCameoWithMetadata(unavailable,resolveUnbuildable,cache,unbuildable,palette,buffer,sizeof buffer,loadFile));
+  assert(!nativeReads&&cache.writes==5&&std::string(unbuildable.cameo)=="FALLBACKICON.SHP"&&unbuildable.icon[0]==2);
  std::cout<<"PASS Rules Image -> Art Cameo/AltCameo, aliases, explicit none, flag-2 RLE, and forecasts with unavailable native cameo names or pointers\n";
 }

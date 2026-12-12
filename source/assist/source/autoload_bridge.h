@@ -356,7 +356,10 @@ static int submitLoading(uint32_t house,const loading::Infantry*soldiers,int ns,
   if(loadQueryFailed)return -15;
   // A nearby mobile passenger rejected by native Enter cannot benefit from
   // moving its selected carrier. Retain distant and deployment pickup only.
-  if(!pending&&!canBoard&&pickup&&pickupNearby(p.x,p.y,v.x,v.y)){++snap.loadUnassigned;continue;}
+  // Vehicle-only pickup is deliberately stationary when a passenger is already nearby.
+   // An explicitly selected carrier+passenger pair may still rendezvous after a
+   // transient negative CanEnter result, even inside the two-cell threshold.
+   if(!pending&&!canBoard&&pickup&&loadVehicleOnly&&pickupNearby(p.x,p.y,v.x,v.y)){++snap.loadUnassigned;continue;}
   if(!pending&&!canBoard&&!waitForBoarding(p,v,pickup)){++snap.loadUnassigned;continue;}
   room[j]-=p.slots;
   // Saved source/target identities come from the frozen LoadInput cohort.
@@ -522,15 +525,17 @@ static bool collectLoadFacts(uint32_t house,int frame,bool candidateOnly){
   loadPickupTokens[index]=token;
  };
  if(selectedCarrier)for(int n=0;n<loadSelectionCount&&in.nv<MaxVehicles;++n)addCarrier(selected[n],loadSelection[n].token,{},-1);
+  const int selectedCarrierCount=in.nv;
  bool selectedInfantry=false,onlyVehicles=loadSelectionCount!=0;
- if(loadPickupOptions&&in.nv)for(int n=0;n<loadSelectionCount;++n){
+ for(int n=0;n<loadSelectionCount;++n){
   const int k=selected[n]?kind(selected[n]):-1;
   selectedInfantry|=k==1;onlyVehicles&=k==2;
  }
- loadVehicleOnly=(loadPickupOptions&AutoBoardPickupVehiclesOnly)&&onlyVehicles&&in.nv>0;
- const bool paired=(loadPickupOptions&AutoBoardPickupSelected)&&selectedInfantry;
- if(paired||loadVehicleOnly)loadPickupCount=in.nv;
- if(!in.nv||paired){
+ const auto pickupPlan=loading::pickupSelectionPlan(selectedCarrierCount,selectedInfantry,onlyVehicles,
+  (loadPickupOptions&AutoBoardPickupSelected)!=0,(loadPickupOptions&AutoBoardPickupVehiclesOnly)!=0);
+ loadVehicleOnly=pickupPlan.vehicleOnly;
+ loadPickupCount=pickupPlan.pickupCount;
+ if(!in.nv||pickupPlan.includeAllCarriers){
   const auto carriers=nativeRosterView(all,NativeRosterGroup::Vehicle);
   for(int n=0;n<rosterCount(carriers,all)&&in.nv<MaxVehicles;++n)
    addCarrier(rosterPointer(carriers,all,n),0,carriers,n);

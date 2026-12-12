@@ -2,6 +2,20 @@
 #include <cassert>
 #include <limits>
 using namespace assist::loading;
+static void pickupSelectionCases(){
+ auto p=pickupSelectionPlan(1,true,false,false,false);
+ assert(p.pickupCount==1&&!p.includeAllCarriers&&!p.vehicleOnly);
+ p=pickupSelectionPlan(1,true,false,true,false);
+ assert(p.pickupCount==1&&p.includeAllCarriers&&!p.vehicleOnly);
+ p=pickupSelectionPlan(0,true,false,true,false);
+ assert(p.pickupCount==0&&p.includeAllCarriers);
+ p=pickupSelectionPlan(2,false,true,false,true);
+ assert(p.pickupCount==2&&!p.includeAllCarriers&&p.vehicleOnly);
+ p=pickupSelectionPlan(1,false,true,false,false);
+ assert(p.pickupCount==0&&!p.includeAllCarriers&&!p.vehicleOnly);
+ p=pickupSelectionPlan(0,true,false,false,false);
+ assert(p.pickupCount==0&&!p.includeAllCarriers);
+}
 static void pickupAssignment(){
  static Workspace workspace;
  const Infantry people[]={{1,1,20*256,10*256,1,100},{2,2,21*256,10*256,1,100},
@@ -76,6 +90,7 @@ static void testSharedPendingSeats(){
  assert(out[0]==2&&out[1]==4&&out[2]==1024&&queries==3);
 }
 int main(){
+ pickupSelectionCases();
  testSharedPendingSeats();
  vehicleLookupEquivalence();
  pickupAssignment();pickupCoverage();rendezvous();

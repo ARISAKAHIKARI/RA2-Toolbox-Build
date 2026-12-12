@@ -450,6 +450,18 @@ template<class Compatible> int assignRange(const Infantry*p,int ns,Vehicle*v,int
   }
  }return assigned;
 }
+struct PickupSelectionPlan {int pickupCount=0;bool includeAllCarriers=false,vehicleOnly=false;};
+// An explicitly selected carrier+infantry pair is itself a pickup request.
+// Optional switches only expand to unselected carriers or enable vehicle-only pickup.
+inline PickupSelectionPlan pickupSelectionPlan(int selectedCarriers,bool selectedInfantry,bool onlyVehicles,
+ bool selectedPickupOption,bool vehicleOnlyOption){
+ selectedCarriers=std::clamp(selectedCarriers,0,MaxVehicles);
+ PickupSelectionPlan p{};
+ p.includeAllCarriers=selectedPickupOption&&selectedInfantry;
+ p.vehicleOnly=vehicleOnlyOption&&onlyVehicles&&selectedCarriers>0;
+ if(selectedCarriers>0&&(selectedInfantry||p.vehicleOnly))p.pickupCount=selectedCarriers;
+ return p;
+}
 template<class Compatible> int assign(const Infantry*p,int ns,Vehicle*v,int nv,int mode,int radius,
  Composition&composition,Workspace&work,int*out,Compatible compatible,int preferred=0,bool vehicleOnly=false){
  if(ns<0||ns>MaxInfantry||nv<0||nv>MaxVehicles||preferred<0||preferred>nv)return 0;
