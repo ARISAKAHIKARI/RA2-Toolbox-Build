@@ -237,9 +237,10 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
   palette.paletteReady=0;
   const auto candidates=paintDiskCatalog.presentationCandidates(id,"","",true);
   bool ok=false;for(const auto&name:candidates)if(decodePanelFile(name,type,loadDiskPanelAsset)){ok=true;break;}
-  if(!ok||!um::readCameoPalette(noRead,palette,loadDiskPanelAsset))return false;
-  for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
-  return true;
+  if(!ok)return false;
+  if(um::directColor(type))return um::cameoArgb(type,nullptr,pixels);
+  if(!um::readCameoPalette(noRead,palette,loadDiskPanelAsset))return false;
+  return um::cameoArgb(type,palette.palette,pixels);
  };
  auto live=[&](auto&pixels){
   um::Type type{};type.ptr=pointer;type.category=category;
@@ -264,9 +265,10 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
   if(!ok)ok=um::readCameoReferenceFile(read,type,loadPublishedPanelAsset)||
    um::readCameo(read,[](uint32_t){return 0u;},type,buffer,sizeof buffer);
   static thread_local um::Snapshot palette{};palette.paletteReady=0;
-  if(!ok||!um::readCameoPalette(read,palette,loadPublishedPanelAsset))return false;
-  for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
-  return true;
+  if(!ok)return false;
+  if(um::directColor(type))return um::cameoArgb(type,nullptr,pixels);
+  if(!um::readCameoPalette(read,palette,loadPublishedPanelAsset))return false;
+  return um::cameoArgb(type,palette.palette,pixels);
  };
  auto result=decodedPanelIcons.prepare(category,pointer,id,now,paintDiskFiles.revision()^(paintDiskLibrary?paintDiskLibrary->serial*0x9e3779b97f4a7c15ull:0),liveRevision,published,disk,live);
  result.changed=result.changed||identityChanged;
