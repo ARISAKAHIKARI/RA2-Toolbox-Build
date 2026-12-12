@@ -1,7 +1,7 @@
 name: DPI, fast map overlay and player folding Update
 on:
   push:
-    branches: [work/eacead6-dpi-drag-overlay, work/e1b98d6-game-canvas-scale, work/c6b0f71-reservation-watch-fold, work/909ae6d-positive-cameos, work/fe51f2f-cameo-source-churn, work/dee7f66-fast-map-user32, work/352a2c0-window-isolation, work/d160f35-display-admission, work/bfe96ff-native-display-trace, work/9c763bc-disk-cameo-audit, work/3655c69-disk-cameo-preload, work/acd21e1-fixed-fast-map, work/e054400-perf-fix-20261213, work/56960f4-cameo-resource-root]
+    branches: [work/eacead6-dpi-drag-overlay, work/e1b98d6-game-canvas-scale, work/c6b0f71-reservation-watch-fold, work/909ae6d-positive-cameos, work/fe51f2f-cameo-source-churn, work/dee7f66-fast-map-user32, work/352a2c0-window-isolation, work/d160f35-display-admission, work/bfe96ff-native-display-trace, work/9c763bc-disk-cameo-audit, work/3655c69-disk-cameo-preload, work/acd21e1-fixed-fast-map, work/e054400-perf-fix-20261213, work/56960f4-cameo-resource-root, work/0f969b0-vehicle-entry-fix]
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -15,7 +15,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for fixture in fast_world_geometry overlay_dpi world_presentation overlay_incremental unit_info_panel_layout watch_view cameo_catalog pcx_cameo layered_cameo_cache unit_info_panel_mix_cameos unit_monitor_mix_archive native_image_bank live_ini; do
+          for fixture in fast_world_geometry overlay_dpi world_presentation overlay_incremental unit_info_panel_layout watch_view tank_bunker cameo_catalog pcx_cameo layered_cameo_cache unit_info_panel_mix_cameos unit_monitor_mix_archive native_image_bank live_ini; do
             g++ -std=c++17 -O2 -UNDEBUG -fsanitize=undefined -fno-sanitize-recover=all "source/assist/tests/$fixture.cpp" -o "/tmp/$fixture"
             "/tmp/$fixture"
           done
@@ -26,6 +26,7 @@ jobs:
           python source/assist/tests/gpu_display_admission.py
           python source/assist/tests/display_trace_contract.py
           python source/assist/tests/disk_cameo_preload_contract.py
+          python source/assist/tests/vehicle_sell_bunker_contract.py
           python source/assist/tests/unit_info_panel_host_contract.py
           python source/assist/tests/construction_paint_test.py
           python source/unit_monitor/tests/player_fold_contract.py
