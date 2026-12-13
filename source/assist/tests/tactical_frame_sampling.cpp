@@ -306,7 +306,7 @@ static int harvestEvents=0;static planner::Order harvestLast{};
 static int admitPlannerOrder(const planner::Order&o,uint32_t house){assert(!sampleReadDepth);if(!oreHarvestOrderValid(o,house))return -1;++harvestEvents;harvestLast=o;return 1;}
 static void check(bool value,const char*why){if(!value){std::fprintf(stderr,"FAIL %s\n",why);std::exit(1);}}
 static void vectorAt(uint32_t at,uint32_t items,const std::vector<uint32_t>&list){Vec value{0,items,int(list.size()),0,int(list.size()),0};std::memcpy(memory.data()+at,&value,sizeof value);if(!list.empty())std::memcpy(memory.data()+items,list.data(),list.size()*4);}
-static uint32_t makeType(){uint32_t type=alloc();set<bool>(type+0x231,true);set<bool>(type+0xD3A,true);set<bool>(type+0xD38,true);set<int>(type+0x684,-1);set<uint32_t>(type+0x10,type/0x2000);return type;}
+static uint32_t makeType(){uint32_t type=alloc();set<bool>(type+0x230,true);set<bool>(type+0x231,true);set<bool>(type+0x232,false);set<bool>(type+0x233,false);set<int>(type+0xEF0,0);set<bool>(type+0xD3A,true);set<bool>(type+0xD38,true);set<int>(type+0x684,-1);set<uint32_t>(type+0x10,type/0x2000);return type;}
 static uint32_t object(uint32_t type,int k,uint32_t id,uint32_t owner=0x20000,int x=1000,int y=1000){
  const uint32_t tables[]={0x7E22A4,0x7EB058,0x7F5C70,0x7E3EBC};uint32_t p=alloc();set<uint32_t>(p,tables[k]);set<uint32_t>(p+0x10,id);set<uint32_t>(p+(k==3?0x520:k==1?0x6C0:0x6C4),type);
  set<uint32_t>(p+0x21C,owner);set<int>(p+0x6C,100);set<bool>(p+0x74,true);set<bool>(p+0x90,true);set<int>(p+0x9C,x);set<int>(p+0xA0,y);set<int>(p+0xAC,5);set<int>(p+0xB4,-1);set<int>(p+0x2FC,20);set<uint32_t>(tables[k]+0x74,0x600000);worldObjects.add(p,id);return p;
@@ -331,6 +331,7 @@ static void seal(uint32_t omit=0,bool knownFailure=false){
 static void advance(uint32_t omit=0,bool failure=false){++snap.frame;clockNow+=16;set<int>(0xA8ED84,snap.frame);seal(omit,failure);}
 static void reset(){
  check(!sampleReadDepth,"scope leaked between tests");memory.assign(memory.size(),0);::new(static_cast<void*>(sh)) Shared{};std::memset(&snap,0,sizeof snap);
+ for(int i=0;i<21;++i){set<int>(0x8192B8u+uint32_t(i)*4,1);set<int>(0x819310u+uint32_t(i)*4,1);}
  unitStanceOverrides.clear();unitDolphinOverrides.clear();panelStanceScan.reset();stanceMissions.clear();advancedObjects.clear();globalMagnetronPauseIndex.clear();
  nativeRosterDirectory.invalidate();worldFrameCommandWorker.active=true;liveTechnoItemReads=0;
  leaseChecks=0;leaseAllowed=true;worldObjects.unbind();worldObjects.clear();worldFrameCommandRoster.invalidate();worldFrameCandidateRoster.invalidate();worldFrameCandidateAvailable=false;indexedFrame=indexedCount=-1;indexedItems=0;globalVehicleCandidateCount=0;indexedGlobalVehicles=false;indexedVehicleHouse=0;manualVersions.clear();actorLeaseArbiter.clear();loadLedger.clear();nextAddress=0x100000;lastHouse=0x20000;++match;clockNow=1000;snap.status=snap.commandStatus=1;snap.frame=100;snap.session=3;snap.match=match;

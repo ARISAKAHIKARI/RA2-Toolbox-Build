@@ -130,7 +130,7 @@ public:
    bool complete=observedAll;
    target.build(std::move(files),std::move(decoded),[&](auto&nm,uint64_t at,void*out,size_t n){
     const bool ok=read(nm,at,out,n);complete=complete&&ok;return ok;
-   });return complete;
+   },diskOnly);return complete;
   });
   return {result.directory,next,metadata,now,observedAll&&result.complete,result.pending};
   };
@@ -158,6 +158,13 @@ public:
    result+=std::wstring(hit.second.file.begin(),hit.second.file.end())+L"/"+std::wstring(hit.first.begin(),hit.first.end())+L"@"+std::to_wstring(hit.second.offset)+L"+"+std::to_wstring(hit.second.size);
   }
   return result.empty()?L"not-indexed":result;
+ }
+ std::wstring diagnosticArchiveInventory()const{
+  if(!directory)return L"no-directory";std::wstring out;
+  auto append=[&](const std::string&s){if(out.size()<6000){if(!out.empty())out+=L",";out+=std::wstring(s.begin(),s.end());}};
+  for(const auto&n:directory->mountedNames())append(n);
+  for(const auto&n:directory->mountFailures())append("FAILED:"+n);
+  return out;
  }
  size_t count()const{return directory?directory->count():0;}
  bool verified()const{return complete_;}
@@ -201,6 +208,22 @@ public:
   auto data=std::make_shared<std::vector<uint8_t>>();
   if(!source.load(nm,*data,readFile,0)||looseStamp(nm).exists)return {};
   return data;
+ }
+ // Positive UI metadata fallback: enumerate independent archived INI copies.
+ // Do not change normal resource precedence or touch native game memory.
+ std::vector<ArchiveByteBank::Bytes> pinMetadataCopies(const std::string&nm){
+  std::vector<ArchiveByteBank::Bytes> out;
+  if(!safe(nm))return out;
+  if(auto first=pin(nm))out.push_back(first);
+  if(!directory||pending_||!fingerprint)return out;
+  for(const auto&hit:directory->locations(nm)){
+   if(out.size()>=32)break;
+   const auto&s=hit.second;if(!s.size||s.size>8*1024*1024)continue;
+   ArchiveByteBank::Key key{root,fingerprint,"ini-copy:"+name(s.file)+":"+std::to_string(s.offset)+":"+std::to_string(s.size)};
+   auto bytes=archiveBytes().load(key,[&](std::vector<uint8_t>&data){data.resize(size_t(s.size));return read(s.file,s.offset,data.data(),data.size());});
+   if(bytes&&std::none_of(out.begin(),out.end(),[&](const auto&p){return p==bytes||*p==*bytes;}))out.push_back(bytes);
+  }
+  return out;
  }
  bool load(const std::string&nm,SharedBytes&out){auto bytes=pin(nm);if(!bytes)return false;out=SharedBytes(std::move(bytes));return true;}
  // Validate only consumer-specific resources, never globally redefine MIX

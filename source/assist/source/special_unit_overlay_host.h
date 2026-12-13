@@ -17,30 +17,47 @@ static asyncwork::Latest<Request,Frame>worker([](const Request&r)->std::shared_p
  static external::presentation::Profile applied;static bool have=false;if(!have||applied!=r.selection.profile){engine.reset();applied=r.selection.profile;have=true;}
  auto projection=r.projection;projection.zScale=external::projectionZScale(external::SharedReadView{&reader});
  external::xbrzadapter::gpuPresentation(r.selection.profile.gpu);external::presentation::apply(r.selection.profile,assets,projection.width,projection.height,projection.width,projection.height);assets.beginPresentation();
- engine.update(r.targets,projection,scene->key.frame);auto composite=engine.compose(r.selection.profile.precision!=0,unsigned(r.selection.profile.scale));
+ engine.update(r.targets,projection,scene->key.frame,scene->key.house);auto composite=engine.compose(r.selection.profile.precision!=0,unsigned(r.selection.profile.scale));
  if(composite&&!visibility.apply([&](uint32_t p,void*out,size_t n){return reader.readFresh(p,out,n);},assets,projection,r.selection.profile.overlayShroudOpacity,composite))return {};
  if(!scope.complete())return {};
  auto out=std::make_shared<Frame>();out->pid=r.pid;out->match=r.match;out->tick=GetTickCount();out->source=r.source;out->projection=projection;out->identities=engine.identities;out->selection=r.selection;out->transform=r.transform;out->composite=std::move(composite);out->missing=engine.paint.missing;return out;
 });
 static std::shared_ptr<const Frame>frame;
+static specialoverlay::IdentityIndex admitted;static std::weak_ptr<const worldframe::Snapshot> admissionSource;
 static uint32_t lastConfirmed=0,submittedAt=0;static worldframe::Token submittedSource;static int submittedX=0,submittedY=0;static uint64_t submittedSettings=0;
 static bool active(){return specialoverlay::enabled(extra.enemySpecialOnly,extra.enemySpecialMode);}
-static void clear(){if(!submittedSource&&!frame&&!lastConfirmed)return;worker.invalidate();submittedSource.reset();lastConfirmed=0;if(frame){frame.reset();++paintRevision;}}
+static void clear(){if(!submittedSource&&!frame&&!lastConfirmed)return;worker.invalidate();submittedSource.reset();admitted.reset();admissionSource.reset();lastConfirmed=0;if(frame){frame.reset();++paintRevision;}}
+static bool rosterReady(const worldframe::Token&source,const external::enemies::Frame&markers){
+ return active()&&foregroundGame()&&!snap.chat&&externalSourceConfirmed&&source&&externalData&&source->key.pid==pid&&source->key.match==commandMatch()&&
+  source->tacticalDisplay&&(source->tacticalDisplay->options.features&external::presentation::Options::SpecialModels)&&
+  (source->tacticalDisplay->complete&external::presentation::Tactical::Special)&&
+  !(source->tacticalDisplay->retained&external::presentation::Tactical::Special)&&
+  externalSampler.specialEnemyMarkersCurrent()&&markers.match==source->key.match&&markers.house==source->key.house&&
+  markers.frame==externalData->frame&&markers.count>0&&markers.count<=external::enemies::Maximum;
+}
+static void indexRoster(const worldframe::Token&source,const external::enemies::Frame&markers){
+ if(admissionSource.lock()!=source){admitted.build(markers);admissionSource=source;}
+}
+// The independent map HWND can run even while the ordinary Host paint
+// returns early (information HOLD). It must also revoke previously
+// submitted model pixels when a fresh roster no longer admits them.
+static bool confirmed(const std::vector<specialoverlay::Identity>&ids){
+ if(ids.empty())return true;
+ const auto source=externalWorldSource;const auto&markers=externalSampler.specialEnemyMarkers();
+ if(!frame||!lastConfirmed||uint32_t(GetTickCount()-lastConfirmed)>=250||!rosterReady(source,markers)||
+    !frame->source->key.sameWorld(source->key)||frame->selection.revision!=external::presentation::settings().get().revision)return false;
+ indexRoster(source,markers);return admitted.contains(ids);
+}
 static void update(const nativeviewhost::Transform&transform){
- if(!active()||!foregroundGame()||snap.chat){clear();return;}
- if(!externalWorldSource||!externalData){clear();return;}
- const auto now=GetTickCount();const auto source=externalWorldSource;const auto&markers=externalSampler.specialEnemyMarkers();const auto selection=external::presentation::settings().get();
- if(source->key.pid!=pid||source->key.match!=commandMatch()){clear();return;}
+ const auto source=externalWorldSource;const auto&markers=externalSampler.specialEnemyMarkers();
+ if(!rosterReady(source,markers)){clear();return;}
+ const auto now=GetTickCount();const auto selection=external::presentation::settings().get();
  if(frame&&(!frame->source->key.sameWorld(source->key)||frame->transform!=transform||frame->selection.revision!=selection.revision)){clear();}
- // Marker publication can lag the world token. Retain the last same-world
- // image until a complete marker list confirms absence or the hold expires.
- if((source->tacticalDisplay&&(source->tacticalDisplay->retained&external::presentation::Tactical::Special))||!externalSampler.specialEnemyMarkersCurrent()||markers.match!=source->key.match||markers.house!=source->key.house||markers.frame!=externalData->frame)return;
- if(markers.count<=0||markers.count>external::enemies::Maximum){clear();return;}
- lastConfirmed=now;
- if(frame&&!specialoverlay::stillPresent(frame->identities,markers)){frame.reset();++paintRevision;}
+ lastConfirmed=now;indexRoster(source,markers);
+ if(frame&&!admitted.contains(frame->identities)){frame.reset();++paintRevision;}
  auto next=worker.get();
  if(next&&next!=frame&&next->pid==pid&&next->match==source->key.match&&next->source->key.sameWorld(source->key)&&next->source->key.frame<=source->key.frame&&
-    next->transform==transform&&next->selection.revision==selection.revision&&specialoverlay::stillPresent(next->identities,markers)){
+    next->transform==transform&&next->selection.revision==selection.revision&&admitted.contains(next->identities)){
   // A partial decode round must not replace a still-valid complete image
   // with a smaller/empty result. Existing identity/world/age checks continue
   // to remove stale or no-longer-admitted actors and bound the hold.
@@ -65,7 +82,7 @@ static void update(const nativeviewhost::Transform&transform){
   std::vector<external::enemies::Marker>(markers.items,markers.items+std::clamp(markers.count,0,external::enemies::Maximum)),selection,transform};worker.submit(std::move(request));
 }
 struct Drawing {std::shared_ptr<const Frame> frame;int cameraX=0,cameraY=0;previewoverlay::Bounds bounds;};
-static Drawing drawing(){if(!active()||!frame||!frame->composite)return {};auto bounds=previewoverlay::bounds(*frame->composite,frame->projection,frame->transform,snap.cameraX,snap.cameraY);return {frame,snap.cameraX,snap.cameraY,bounds};}
+static Drawing drawing(){if(!active()||!frame||!frame->composite||!lastConfirmed||uint32_t(GetTickCount()-lastConfirmed)>=250)return {};auto bounds=previewoverlay::bounds(*frame->composite,frame->projection,frame->transform,snap.cameraX,snap.cameraY);return {frame,snap.cameraX,snap.cameraY,bounds};}
 static void draw(Graphics&g,const Drawing&d,bool clip=true){if(d.frame&&d.frame->composite)previewoverlay::draw(g,*d.frame->composite,d.frame->projection,d.frame->transform,d.cameraX,d.cameraY,clip);}
 // No new request is guaranteed after detachment. Retire on the owner
 // thread instead of leaving the scene reader and decoded models pinned.

@@ -108,6 +108,53 @@ int main(int argc,char**argv){
  uint64_t lightCells=0,geometry=0,readCalls=0;double terrainMs=0;
  for(int n=0;n<8;++n){auto image=draw();assert(image&&image->pixels==initialPixels&&reader.worldFrameComplete());lightCells+=renderer.stageStats().terrainLightCells;geometry+=renderer.stageStats().terrainGeometryChecks;readCalls+=reader.reads;terrainMs+=renderer.stageStats().terrainMs;}
  std::printf("sealed_whole_map: cells=10000 repeats=8 light_cells_per_draw=%llu geometry_per_draw=%llu read_calls_per_draw=%llu terrain_mean_ms=%.6f hash=%016llx\n",(unsigned long long)(lightCells/8),(unsigned long long)(geometry/8),(unsigned long long)(readCalls/8),terrainMs/8,(unsigned long long)hash(*initial));
+ // The Host transport can borrow complete immutable Cell pages from a
+ // common static base across distinct display observations. Verify the
+ // actual SceneRenderer shortcut, not just a page-address cache.
+ {
+  auto base=memory.seal(100);auto sharedFrame=frame;Reader sharedReader;Read sharedRead{&sharedReader};Assets sharedAssets;Renderer sharedRenderer;sharedRenderer.outputSized(true);
+  auto display=[&](uint32_t serial,const std::vector<worldframe::Page>&patch={}){
+   worldframe::SharedPageMask membership{};size_t count=base->pages.size();auto key=base->key;key.serial=serial;key.frame=int(serial);
+   key.demand=worldframe::DisplayGraphKeyBit|worldframe::ObservationOnlyKeyBit|worldframe::SceneKeyBit|worldframe::Visual;
+   for(size_t n=0;n<count;++n){const auto address=base->pages[n].address;
+    if(std::none_of(patch.begin(),patch.end(),[&](const auto&p){return p.address==address;}))membership[n/64]|=uint64_t(1)<<(n%64);
+   }
+   auto out=std::make_shared<worldframe::Snapshot>();
+   assert(out->importDisplay(key,{},patch.data(),patch.size(),base,membership,count));return worldframe::Token(out);
+  };
+  auto sharedDraw=[&]{sharedReader.begin(sharedFrame.sourceFrame);++sharedFrame.tick;return sharedRenderer.render(sharedFrame,600,300,sharedRead,sharedAssets,{},1,false,true,false,true);};
+  auto sharedSettle=[&]{std::shared_ptr<const radar::Scene>out;for(int i=0;i<24;++i){out=sharedDraw();if(out&&sharedRenderer.materialsReady()){auto again=sharedDraw();assert(again);return again;}}assert(false);return out;};
+  sharedFrame.sourceFrame=display(101);auto first=sharedSettle();auto prior=sharedFrame.sourceFrame;
+  sharedFrame.sourceFrame=display(102);sharedFrame.terrain=std::make_shared<radar::Terrain>(*terrain);auto same=sharedDraw();assert(same&&same->pixels==first->pixels&&sharedReader.worldFrameComplete());
+  auto proof=sharedRenderer.stageStats();
+  assert(proof.terrainPageReuses>0&&proof.terrainPageChecks==proof.terrainPageReuses&&proof.terrainSealedCells==0);
+  std::printf("PASS shared immutable terrain: 10000 cells -> %zu page identity checks; no repeated per-cell lighting computation\n",proof.terrainPageChecks);
+  // New snapshot owns a new Terrain and one replaced Cell page, but its
+  // lighting input is unchanged. Only eight Cells on that page need work.
+  auto irrelevant=*base->find(Cells);irrelevant.bytes[0]^=1;
+  prior=sharedFrame.sourceFrame;sharedFrame.sourceFrame=display(103,{irrelevant});
+  sharedFrame.terrain=std::make_shared<radar::Terrain>(*terrain);
+  auto partiallyShared=sharedDraw();assert(partiallyShared&&partiallyShared->pixels==first->pixels&&sharedReader.worldFrameComplete());
+  const auto partialStats=sharedRenderer.stageStats();
+  assert(partialStats.terrainCellSkips==9992&&partialStats.terrainSealedCells==8&&partialStats.terrainPageReuses+1==partialStats.terrainPageChecks);
+  std::printf("PASS new Terrain owner with one changed page: 10000 cells -> %zu rechecked, %zu skipped, exact pixels\n",partialStats.terrainSealedCells,partialStats.terrainCellSkips);
+  // Palette/converter data is OUTSIDE those identical Cell pages. Change
+  // only the converter's row bytes; the reuse must fail despite unchanged
+  // cells, and the complete rebuilt frame must reflect new native colors.
+  auto row=*base->find(Rows);uint16_t greenWord=0x07e0;
+  for(unsigned n:{0u,2u})std::memcpy(row.bytes.data()+n*512+2,&greenWord,2);
+  prior=sharedFrame.sourceFrame;sharedFrame.sourceFrame=display(104,{row});sharedDraw();
+  assert(sharedRenderer.stageStats().terrainPageReuses==0&&sharedRenderer.stageStats().terrainLightCells>0);
+  auto greenFrame=sharedSettle();assert(greenFrame->pixels!=first->pixels);
+  // Changed Cell page owner must also fall back, not compare raw addresses
+  // or accept an older snapshot's bytes.
+  auto cell=*base->find(Cells);int16_t dark[3]={1000,600,1000};
+  std::memcpy(cell.bytes.data()+0x10A,dark,sizeof dark);
+  prior=sharedFrame.sourceFrame;sharedFrame.sourceFrame=display(105,{row,cell});sharedDraw();
+  assert(sharedRenderer.stageStats().terrainPageReuses>0&&sharedRenderer.stageStats().terrainLightCells>0);
+  auto relit=sharedSettle();assert(relit->pixels!=greenFrame->pixels&&first->pixels==initialPixels);
+  std::puts("PASS changed converter row and replaced Cell page invalidate shared terrain proof; prior published frame unchanged");
+ }
  // Same engine frame and converter/data addresses, but a new sealed source.
  memory.put(Rows+2,uint16_t(0x07e0));memory.put(Rows+2*512+2,uint16_t(0x07e0));frame.sourceFrame=memory.seal(2);reader.begin(frame.sourceFrame);
  lighting::State palette;lighting::converterMetadata(read,Convert,palette);assert(palette.table);

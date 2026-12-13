@@ -4,6 +4,7 @@
 #include "world_frame_display_capture.h"
 #include "world_frame_artwork_win.h"
 #include "world_frame_transport.h"
+#include "viewport_cadence.h"
 #include "../../external_reader/source/tactical_sampler.h"
 #include "../../external_reader/source/sidebar_shapes.h"
 #include "../../external_reader/source/child_overlay_sample.h"
@@ -37,18 +38,37 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   }
  };
  template<class Current>static void sampleViewport(Server&writer,const Key&boundary,const external::presentation::Options&options,
-                                                   ViewportFrame&prior,Current current){
+                                                   ViewportFrame&prior,external::presentation::Options&priorOptions,viewportcadence::ChildSample&children,uint32_t&fullAt,Current current){
   using external::mainview::ReadStatus;
   ViewportFrame frame;frame.world=boundary;
+  const uint32_t now=GetTickCount();
+  const bool fullDue=!fullAt||uint32_t(now-fullAt)>=16||!prior.world.sameWorld(boundary)||
+   !priorOptions.compatible(options)||!priorOptions.children.same(options.children);
   frame.display=external::display::inspectLive(readLocal);
   if(!frame.display.readable)return;
   if(frame.display.visible()){
    if(!(options.features&external::presentation::Options::ViewportReady))return;
    if(!external::mainview::sample(readLocal,frame.view,options.transform,&frame.display,&frame.status)){
     if(frame.status!=ReadStatus::DisplayHidden)return;
-    frame.display.tactical=0;
+    frame.display.tactical=0;children.reset();
    }else{
     if(frame.view.scenario!=boundary.scenario||frame.view.house!=boundary.house||frame.view.frame<boundary.frame)return;
+    // High-rate samples are useful only when native geometry changes.
+    // Keep a regular full heartbeat and immediately publish changed camera
+    // or display identity. Do not republish 500 identical rectangles/sec.
+    if(!fullDue&&prior.display.visible()&&prior.status==ReadStatus::Ready&&
+       external::mainview::sameViewport(prior.view,frame.view))return;
+    // Camera-only publications reuse the last full viewport's ancillary
+    // facts. High-rate movement must not multiply the map/child/cursor
+    // sampling cadence. A geometry change requires a fresh full sample.
+    const bool geometryChanged=prior.status!=ReadStatus::Ready||
+     prior.view.screenW!=frame.view.screenW||prior.view.screenH!=frame.view.screenH||
+     prior.view.x!=frame.view.x||prior.view.y!=frame.view.y||
+     prior.view.width!=frame.view.width||prior.view.height!=frame.view.height;
+    if(!fullDue&&!geometryChanged){
+     const auto view=frame.view;const auto display=frame.display;
+     frame=prior;frame.world=boundary;frame.view=view;frame.display=display;frame.status=ReadStatus::Ready;
+    }else{
     if(options.features&external::presentation::Options::OfflineToolCursor){
      frame.offlineToolsReadable=readLocal(0x880998,frame.offlineTools,sizeof frame.offlineTools);
      if(frame.offlineToolsReadable&&(frame.offlineTools[0]||frame.offlineTools[1]))
@@ -59,24 +79,27 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     frame.radarReady=readLocal(0x7F5BF8,&w,4)&&readLocal(0x886F94,&h,4)&&readLocal(0xA8EB7C,&side,1)&&
      w>=64&&w<=512&&h>=32&&h<=512&&w<=frame.view.screenW&&h+5<=frame.view.screenH;
     if(frame.radarReady)frame.radar={side?frame.view.screenW-w:0,0,w,h+5};
-    if(options.children.count&&
-       !external::childoverlay::sample(readLocal,options.children,frame.view,boundary.match,frame.children)&&
-       prior.world.sameWorld(boundary)&&prior.children.valid(options.children))
-     frame.children=prior.children;
+    // Child positions/line endpoints are world-space observations, not
+    // camera offsets. Keep their established <=60 Hz acquisition while
+    // the independent viewport is published at the display's higher rate.
+    frame.children=children.observe(options.children,now,[&](auto&next){
+     return external::childoverlay::sample(readLocal,options.children,frame.view,boundary.match,next);
+    });
+    }
    }
-  }else frame.status=ReadStatus::DisplayHidden;
+  }else {frame.status=ReadStatus::DisplayHidden;children.reset();}
   if(options.flags&assist::UnsafeTech){
    const auto now=GetTickCount();
    if(prior.world.sameWorld(boundary)&&prior.productionProgress.valid(boundary.match,boundary.house)){
     frame.productionProgress=prior.productionProgress;
    }
-   if(!frame.productionProgress.tick||uint32_t(now-frame.productionProgress.tick)>=150)
+   if(fullDue&&(!frame.productionProgress.tick||uint32_t(now-frame.productionProgress.tick)>=150))
     external::production::sampleProgress(readLocal,boundary.match,boundary.house,now,frame.productionProgress);
   }
   external::presentation::Options verified;
   if(!current()||!writer.displayOptions(verified)||!verified.compatible(options))return;
   if(!verified.children.same(options.children))frame.children={};
-  if(writer.publishViewport(frame))prior=frame;
+  if(writer.publishViewport(frame)){prior=frame;priorOptions=options;if(fullDue)fullAt=now;}
  }
  struct TacticalReads {
   Snapshot*frame=nullptr;
@@ -209,18 +232,36 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
  }
  void publishViewports(){
   Server writer(Server::Role::ViewportPublicationOnly);
-  ViewportFrame prior{};
-  Cadence cadence;
-  DWORD wait=100;
-  while(poll(wait)){
-   const auto now=GetTickCount();const auto owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire);
+  ViewportFrame prior{};external::presentation::Options priorOptions{};viewportcadence::ChildSample children;Key viewportWorld{};uint32_t fullAt=0;
+  // Runtime's small camera publication has its own high-resolution clock.
+  // Do not accelerate the full Scene/Tactical graph, native rendering or
+  // game logic; only this small checked read-only observation.
+  using ViewClock=viewportcadence::Clock;
+  HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,0x2,TIMER_ALL_ACCESS);
+  if(!timer)timer=CreateWaitableTimerW(nullptr,FALSE,nullptr);
+  struct TimerOwner{HANDLE h;~TimerOwner(){if(h)CloseHandle(h);}} timerOwner{timer};
+  auto deadline=ViewClock::now();
+  auto waitForViewport=[&]{
+   if(stopping_.load(std::memory_order_acquire))return false;
+   const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-ViewClock::now()).count();
+   if(ns<=0)return true;
+   LARGE_INTEGER due{};due.QuadPart=-((ns+99)/100);
+   const bool armed=timer&&SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE);
+   HANDLE handles[]{event_,timer};
+   const auto timeout=armed?INFINITE:DWORD((ns+999999)/1000000);
+   return WaitForMultipleObjects(armed?2:1,handles,FALSE,timeout)!=WAIT_FAILED&&!stopping_.load(std::memory_order_acquire);
+  };
+  while(waitForViewport()){
+   const auto started=ViewClock::now();const auto now=GetTickCount();const auto owner=owner_.load(std::memory_order_acquire),epoch=epoch_.load(std::memory_order_acquire);
    Key boundary;external::presentation::Options options;
    if(!owner||!writer.wanted(owner,now)||!writer.displayDemandMask()||
       !writer.observedBoundary(boundary,now)||!writer.displayOptions(options)||!running(owner,epoch)){
-    wait=100;continue;
+    deadline=started+std::chrono::milliseconds(100);continue;
    }
-   sampleViewport(writer,boundary,options,prior,[&]{return running(owner,epoch);});
-   wait=cadence.next(now);
+   if(!viewportWorld.sameWorld(boundary)){children.reset();fullAt=0;viewportWorld=boundary;}
+   sampleViewport(writer,boundary,options,prior,priorOptions,children,fullAt,[&]{return running(owner,epoch);});
+   const int requested=prior.display.visible()?options.viewportRate():60;
+   deadline=viewportcadence::next(started,ViewClock::now(),requested);
   }
  }
  void publishGraphs(){
@@ -307,7 +348,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
       if(!sampler)sampler=std::make_unique<external::TacticalSampler<typename TacticalReads::Read>>(typename TacticalReads::Read{&reads});
       reads.bind(*frame,checked);sampler->worldEpoch(frame->key.match);
       sampler->viewport(options.transform);sampler->displayStopped(options);
-      sampler->unitPanelEnabled(options.features&Options::Panel);
+      sampler->unitPanelEnabled(options.features&Options::Panel);sampler->specialModelMode((options.features&Options::SpecialModels)!=0);
       const auto&state=sampler->sample(frame->key.tick,options.flags,options.features&Options::Enemies,options.status,
        frame->key.serial,false,options.features&Options::Special,options.features&Options::Owned,true,options.features&Options::ReadSuperweapons,options.features&Options::ReadSuperweapons);
       if(reads.complete&&state.status==1&&state.renderStatus==1){

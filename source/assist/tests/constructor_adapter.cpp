@@ -61,9 +61,9 @@ int main(){
  assert(ar.address==0x4C6780&&ar.args==6&&ar.values[2]==0x1E&&ar.values[3]==701&&ar.values[4]==0x34&&ar.values[5]==30020&&ar.values[6]==11);
  archive.tagB=0x34;assert(constructors::admit(archive)==V::InvalidFields);
  archive.tagB=11;archive.b=0;assert(constructors::admit(archive)==V::InvalidFields);
- assert(techenhancement::airportExperiment(3,0)&&techenhancement::airportExperiment(3,5));
- assert(!techenhancement::airportExperiment(1,0)&&!techenhancement::airportExperiment(2,0));
- assert(!techenhancement::airportExperiment(3,3)&&!techenhancement::airportExperiment(3,4)&&!techenhancement::airportExperiment(3,-1));
+ assert(techenhancement::airportMissileEnabled(3)&&techenhancement::airportMissileEnabled(7));
+ assert(!techenhancement::airportMissileEnabled(1)&&!techenhancement::airportMissileEnabled(2));
+ for(unsigned flags=0;flags<8;++flags){assert(techenhancement::airportMissileEnabled(flags)==((flags&3u)==3u));assert(techenhancement::airportRallyEnabled(flags)==bool(flags&4u));}
  assert(techenhancement::airportMissileID("DMISL")&&techenhancement::airportMissileID("CMISL"));
  assert(!techenhancement::airportMissileID("V3ROCKET")&&!techenhancement::airportMissileID("HORNET")&&!techenhancement::airportMissileID("ASW"));
  auto prod=intent::produce(3,0xE,40,12,1);

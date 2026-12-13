@@ -58,7 +58,7 @@ template<class Read,class Resolve> class Sampler {
   // Live name may be unusable while the installation still has a valid
   // Rule/Image/Art mapping. It is not necessary to erase the retained icon.
   if(diskResolve&&diskFiles){Type baseline=t;baseline.cameo[0]=0;baseline.iconReady=0;diskResolve(baseline,state.match);
-   if((baseline.iconReady&&visibleIndices(baseline.icon))||readCameoFile(baseline,diskFiles)){t=baseline;return true;}}
+   if((iconAvailable(baseline))||readCameoFile(baseline,diskFiles)){t=baseline;return true;}}
   return false;
  }
  void palette(uint32_t tick){
@@ -112,7 +112,7 @@ template<class Read,class Resolve> class Sampler {
     if(!validCameoName(pending.cameo))pending.cameo[0]=0;
     if(auto old=priorIndex.find({c,external::assets::name(pending.id)});old!=priorIndex.end()){
      const auto&oldType=prior[old->second];
-     if(oldType.category==c&&sameAscii(oldType.id,pending.id)&&oldType.iconReady&&visibleIndices(oldType.icon)){
+     if(oldType.category==c&&sameAscii(oldType.id,pending.id)&&iconAvailable(oldType)){
       if(!validCameoName(pending.cameo))std::memcpy(pending.cameo,oldType.cameo,sizeof pending.cameo);
       const bool nameChanged=!sameAscii(oldType.cameo,pending.cameo);
       std::memcpy(pending.icon,oldType.icon,sizeof pending.icon);pending.iconReady=oldType.iconReady;
@@ -258,12 +258,13 @@ public:
    int i=(iconCursor+step)%state.typeCount;auto&t=state.types[i];
    bool used=false;for(int j=0;j<state.playerCount;j++)if(state.players[j].cells[i].owned||state.players[j].cells[i].queued)used=true;
    if(used!=(pass==0))continue;
+   if(directColor(t)&&!pcxImage(t)){t.iconReady=0;t.iconRetry=0;t.iconCached=0;}
    if(cache&&!state.paletteReady)cache->restorePalette(t,state);
    if(cache&&t.iconReady==1&&!t.iconCached)t.iconCached=cache->remember(t,state);
    // Retain the decoded icon immediately, but periodically re-resolve
    // names/bytes for visible types. A local baseline can then upgrade to
    // live overrides without a catalogue rebuild or a paint-time read.
-   if(t.iconReady==1&&(!used||int32_t(tick-t.iconRetry)<0))continue;
+   if((t.iconReady==1||directColor(t))&&(!used||int32_t(tick-t.iconRetry)<0))continue;
    if(cache&&(!t.iconReady||(t.iconReady==2&&!state.paletteReady)))cache->restore(t,state);
    bool missing=!t.iconReady;
    if(used&&missing)state.missingIcons++;
@@ -292,7 +293,7 @@ public:
     if(loadIcon(candidate)){
      candidate.iconRetry=tick+5000;t=candidate;--budget;if(used&&missing)state.missingIcons--;
      if(cache)t.iconCached=cache->remember(t,state);
-    }else if(t.iconReady==1)t.iconRetry=tick+1000;
+    }else if(t.iconReady==1||directColor(t))t.iconRetry=tick+1000;
    }
   }
   if(state.typeCount)iconCursor=(iconCursor+4)%state.typeCount;

@@ -6,10 +6,29 @@ int main(){
  using namespace external::nativeimages;Bank bank(12000);Key one;one.values[0]=7;one.values[1]=9;one.palette[3]=0xffaabbcc;
  auto image=std::make_shared<external::voxel::Image>();image->width=image->height=20;image->pixels.assign(400,0xffaabbcc);image->depth.assign(400,1);
  assert(!bank.get(one));bank.put(one,image);auto held=bank.get(one);assert(held==image);assert(bank.get(one)==held);
+ // Concurrent misses must converge on a single immutable owner, even
+ // when pressure would reject a new key. No second full pixel copy.
+ auto dupe=std::make_shared<const external::voxel::Image>(*image);assert(dupe!=held&&bank.put(one,dupe)==held);
+ Bank cold(12000);std::shared_ptr<const external::voxel::Image> firstOwner,secondOwner;
+ std::thread ca([&]{firstOwner=cold.put(one,image);}),cb([&]{secondOwner=cold.put(one,dupe);});
+ ca.join();cb.join();assert(firstOwner&&firstOwner==secondOwner&&cold.stats().insertions==1);
+ bank.setBudget(0,0);assert(bank.put(one,dupe)==held);bank.setBudget(12000);
+
  // A later viewport owns the identical immutable native result, not a copy
  // of a minimap or a second rasterization. Profile/world/color keys separate.
  for(int field:{0,1,2,10,15,20}){auto changed=one;++changed.values[field];assert(!bank.get(changed));}
  auto color=one;++color.palette[3];assert(!bank.get(color));
+ // Identical captured infantry bytes/palette/pose stay identical after a
+ // global archive revision, parent change or native SHP pointer relocation.
+ Key captured;captured.values.fill(9);captured.palette[8]=0xff345678;
+ auto relocated=captured;for(unsigned f:{2,7,8,14,15,16,22})++relocated.values[f];
+ canonicalCapturedShp(captured,1);canonicalCapturedShp(relocated,1);
+ assert(!(captured<relocated)&&!(relocated<captured));
+ auto changedFrame=captured;++changedFrame.values[12];assert(captured<changedFrame||changedFrame<captured);
+ auto changedPalette=captured;++changedPalette.palette[8];assert(captured<changedPalette||changedPalette<captured);
+ Key vehicle;vehicle.values[16]=5;canonicalCapturedShp(vehicle,2);assert(vehicle.values[16]==5);
+ Key building;building.values.fill(7);auto originalBuilding=building;canonicalCapturedShp(building,3);
+ assert(!(building<originalBuilding)&&!(originalBuilding<building));
  std::thread a([&]{for(int i=0;i<5000;++i)assert(bank.get(one)==held);});std::thread b([&]{for(int i=0;i<5000;++i)assert(bank.get(one)==held);});a.join();b.join();
  for(int i=0;i<10;++i){auto key=one;key.values[2]=i+1;bank.put(key,image);assert(bank.stats().resident<=12000);}assert(held->pixels[0]==0xffaabbcc); // eviction never invalidates a live reader
  auto incomplete=std::make_shared<external::voxel::Image>(*image);incomplete->incomplete=true;Key missing;bank.put(missing,incomplete);assert(!bank.get(missing));
@@ -37,6 +56,15 @@ int main(){
  assert(pressure.setBudget(unit,1)==unit&&pressure.stats().entries==1);
  assert(pressure.stats().trimmed==2&&pressure.stats().trimmedBytes==2*unit&&pressure.stats().evictions==0);
  pressure.setBudget(unit*4);pressure.put(k3,tiny);assert(pressure.get(k3)==tiny);
+ // Material attribution must account for exactly the bytes evicted and
+ // leave the aggregate budget and canonical owner semantics unchanged.
+ Bank classified(unit*2);const auto sprite=materialClass(1,false),vox=materialClass(2,true);
+ assert(!classified.get(k1,sprite));classified.put(k1,tiny,sprite);classified.put(k2,tiny,vox);
+ assert(classified.get(k2,vox)==tiny);classified.put(k3,tiny,vox);
+ const auto classes=classified.materialStats();
+ assert(classes[sprite].misses==1&&classes[sprite].insertions==1&&classes[sprite].evictions==1&&classes[sprite].resident==0&&classes[sprite].evictedBytes==unit);
+ assert(classes[vox].hits==1&&classes[vox].insertions==2&&classes[vox].resident==unit*2);
+ assert(classified.stats().resident==classes[sprite].resident+classes[vox].resident);
  using namespace external::rendermemory;
  assert(imagePressure(false,true,4096*MiB,true,500*MiB));
  assert(imagePressure(true,true,4096*MiB,true,1500*MiB));

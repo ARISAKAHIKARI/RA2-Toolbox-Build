@@ -46,7 +46,7 @@ static bool observeRuntimeQueue(){
  }
  return true;
 }
-static void hide(){geometryReady=panelObservationReady=false;panelObservedAt=0;badgeTab=-1;resetPaint();if(window)ShowWindow(window,SW_HIDE);}
+static void hide(){geometryReady=panelObservationReady=false;panelObservedAt=0;badgeTab=-1;resetPaint();if(window&&IsWindowVisible(window))ShowWindow(window,SW_HIDE);}
 static void suspendPanelObservation(const wchar_t*reason){
  panelObservationReady=false;
  // An incomplete observation is not a new world. Keep already committed
@@ -215,7 +215,7 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
  // immutable Resources publication instead of silently dropping its icon.
  if(published&&pointer>=0x10000&&pointer<0x80000000u-1780){
   std::string publishedID;
-  const bool verified=typeString(pointer+0x24,24,publishedID)&&!publishedID.empty();
+  const bool verified=typeString(pointer+0x24,24,publishedID)&&um::validCameoName(publishedID);
   if(verified&&external::assets::name(publishedID)!=external::assets::name(id)){
    id=external::assets::name(publishedID);
    std::memset(t.id,0,sizeof t.id);
@@ -237,9 +237,10 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
   palette.paletteReady=0;
   const auto candidates=paintDiskCatalog.presentationCandidates(id,"","",true);
   bool ok=false;for(const auto&name:candidates)if(decodePanelFile(name,type,loadDiskPanelAsset)){ok=true;break;}
-  if(!ok||!um::readCameoPalette(noRead,palette,loadDiskPanelAsset))return false;
-  for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
-  return true;
+  if(!ok)return false;
+  if(um::directColor(type))return um::cameoArgb(type,nullptr,pixels);
+  if(!um::readCameoPalette(noRead,palette,loadDiskPanelAsset))return false;
+  return um::cameoArgb(type,palette.palette,pixels);
  };
  auto live=[&](auto&pixels){
   um::Type type{};type.ptr=pointer;type.category=category;
@@ -255,18 +256,25 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
   paintAssets.cameoCatalog.beginPresentation(now);
   const uint64_t generation=paintAssets.files.revision()^(uint64_t(now)/5000);
   bool ok=false;
-  for(const auto&name:paintAssets.cameoCatalog.publishedCandidates(generation,id,image,native))
-   if(decodePanelFile(name,type,loadPublishedPanelAsset)){ok=true;break;}
-  // Installation candidates are independent of live placeholder metadata.
-  if(!ok)for(const auto&name:paintDiskCatalog.presentationCandidates(id,image,"",false))
-   if(decodePanelFile(name,type,loadPublishedPanelAsset)){ok=true;break;}
+  const auto liveNames=paintAssets.cameoCatalog.publishedCandidates(generation,id,image,native);
+  const auto diskNames=paintDiskCatalog.presentationCandidates(id,image,"",false);
+  // A verified PCX override is independent of whether the native SHP has
+  // already loaded. Try published PCX, then installed PCX, then SHP.
+  for(bool direct:{true,false}){
+   for(const auto*names:{&liveNames,&diskNames}){
+    for(const auto&name:*names)if(um::pcx::filename(name)==direct&&decodePanelFile(name,type,loadPublishedPanelAsset)){ok=true;break;}
+    if(ok)break;
+   }
+   if(ok)break;
+  }
   static thread_local uint8_t buffer[32+256*1024];
   if(!ok)ok=um::readCameoReferenceFile(read,type,loadPublishedPanelAsset)||
    um::readCameo(read,[](uint32_t){return 0u;},type,buffer,sizeof buffer);
   static thread_local um::Snapshot palette{};palette.paletteReady=0;
-  if(!ok||!um::readCameoPalette(read,palette,loadPublishedPanelAsset))return false;
-  for(size_t i=0;i<pixels.size();++i)pixels[i]=palette.palette[type.icon[i]];
-  return true;
+  if(!ok)return false;
+  if(um::directColor(type))return um::cameoArgb(type,nullptr,pixels);
+  if(!um::readCameoPalette(read,palette,loadPublishedPanelAsset))return false;
+  return um::cameoArgb(type,palette.palette,pixels);
  };
  auto result=decodedPanelIcons.prepare(category,pointer,id,now,paintDiskFiles.revision()^(paintDiskLibrary?paintDiskLibrary->serial*0x9e3779b97f4a7c15ull:0),liveRevision,published,disk,live);
  result.changed=result.changed||identityChanged;

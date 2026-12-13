@@ -56,6 +56,7 @@ class SamplingTask {
    return artString(p,limit,out);
   }
   uint64_t progress()const{return current_&&current_->sharedWorld_?current_->reader_->publishedResourceProgress():0;}
+  std::shared_ptr<const void> sealedResourceEpoch()const{return progress()?current_->reader_->worldFrameToken():nullptr;}
  };
  external::assets::RuntimeCameos<CameoReader> cameos_{CameoReader{}};
  std::unique_ptr<Sampler<external::SharedReadView,external::NoResolve>> sampler_;
@@ -75,7 +76,8 @@ class SamplingTask {
   auto&c=*current_;
   if(c.diskLibrary_)if(const auto*image=c.diskLibrary_->get(t.id)){
    std::memset(t.cameo,0,sizeof t.cameo);if(image->file.size()<sizeof t.cameo)std::memcpy(t.cameo,image->file.data(),image->file.size());
-   std::memcpy(t.icon,image->indices.data(),sizeof t.icon);t.iconReady=1;t.iconCached=0;return;
+   if(image->pcxToken){if(pcx::bank().get(image->pcxToken)&&setPcx(t,image->pcxToken))return;}
+   else{std::memcpy(t.icon,image->indices.data(),sizeof t.icon);t.iconReady=1;t.iconCached=0;return;}
   }
   c.updateFiles(match);
   auto file=firstDecodableCameo(c.diskCameos_.presentationCandidates(t.id,"","",true),loadDisk);
@@ -84,14 +86,21 @@ class SamplingTask {
  static void resolve(Type&t,uint32_t match){
   auto&c=*current_;c.updateFiles(match);
   char image[26]{};memory(t.ptr+0x1F8,image,25);
-  const auto now=GetTickCount64();c.cameos_.beginPresentation(now);
+  const auto now=GetTickCount64();
   // Native metadata, when positively observed, wins; disk baseline can map
   // unmaterialized types even when native cameo is empty or None.
   const uint64_t generation=c.files_.revision()^(c.sharedWorld_?
    uint64_t(c.reader_->publishedResourceInventory())*0xD6E8FEB86659FD93ull:now/5000);
   auto file=c.cameos_.resolvePublished(generation,t.id,image,t.cameo);
-  if(file.empty()){auto names=c.diskCameos_.presentationCandidates(t.id,image,"",true);if(!names.empty())file=names.front();}
-  memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
+  // Ares retains a native SHP name even when the installed Art selects PCX.
+  // Use the independently observed PCX mapping before the ordinary SHP.
+  if(!pcx::filename(file)){
+   auto names=c.diskCameos_.presentationCandidates(t.id,image,"",true);
+   auto direct=std::find_if(names.begin(),names.end(),[](const auto&n){return pcx::filename(n);});
+   if(direct!=names.end())file=*direct;
+   else if(file.empty()&&!names.empty())file=names.front();
+  }
+  if(validCameoName(file)&&file.size()<sizeof t.cameo){memset(t.cameo,0,sizeof t.cameo);memcpy(t.cameo,file.data(),file.size());}
  }
  void reset(){diskLibrary_.reset();sampler_.reset();files_.clear();cameos_.clear();diskCameos_.clear();reader_.reset();lastWorld_={};sharedWorld_=false;match_=0;filesChecked_=false;}
 public:
@@ -122,6 +131,7 @@ public:
    if(changed){sampler_->reset();files_.clear();cameos_.clear();diskCameos_.clear();match_=0;filesChecked_=false;}
    lastWorld_=result->source;
    if(match_)updateFiles(match_);
+   cameos_.beginPresentation(GetTickCount64());
    const auto&snapshot=sampler_->sample(GetTickCount(),true);
    if(world.complete()&&snapshot.status==1)result->snapshot=std::make_shared<const Snapshot>(snapshot);
    else{
@@ -130,7 +140,7 @@ public:
     // changed underneath the monitor and the new statistics are incomplete.
     if(changed)result->snapshot=std::make_shared<const Snapshot>();
    }
-  }else {if(match_)updateFiles(match_);result->snapshot=std::make_shared<const Snapshot>(sampler_->sample(GetTickCount(),true));}
+  }else {if(match_)updateFiles(match_);cameos_.beginPresentation(GetTickCount64());result->snapshot=std::make_shared<const Snapshot>(sampler_->sample(GetTickCount(),true));}
   result->probe=sampler_->probe();result->readError=reader_->lastReadError;return result;
  }
 };

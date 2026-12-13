@@ -32,8 +32,9 @@ jobs:
           sys.path.insert(0, 'source/tools')
           from verify_windows_outputs import read_release_version
           version, label = read_release_version()
-          if version != label:
+          if version != label and version != label + '.0':
               raise SystemExit('Update numeric and display versions differ')
+          version = label
           commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
           name = f'RA2Toolbox-{version}-{commit[:7]}-x64-Update'
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:

@@ -104,7 +104,21 @@ static void finishSingleCooperative(uint32_t p){
  int i=orderIndex(p);if(i>=0)removeOrder(i);
  for(i=0;i<unloadCount;)if(unloadPassengers[i].p==p||unloadPassengers[i].carrier==p){finishUnloadFollowup(unloadPassengers[i],get<int>(0xA8ED84));unloadPassengers[i]=unloadPassengers[--unloadCount];}else ++i;
 }
+// Occupancy is a reciprocal object link, not a cell or radio reservation.
+static bool vehicleSellOutsideBunker(uint32_t p){
+ uint32_t link=0;
+ if(!readLiveWorld(p+0x2E4,&link,4))return false;
+ if(!link)return true;
+ uint32_t vt=0,back=0,type=0;uint8_t bunker=0;
+ if(link<0x10000||!readLiveWorld(link,&vt,4))return false;
+ if(vt!=0x7E3EBC)return true;
+ if(!readLiveWorld(link+0x2E4,&back,4))return false;
+ if(back!=p)return true;
+ if(!readLiveWorld(link+0x520,&type,4)||type<0x10000||!readLiveWorld(type+0x16AB,&bunker,1))return false;
+ return !bunker;
+}
 static bool vehicleSellCell(uint32_t p){
+ if(!vehicleSellOutsideBunker(p))return false;
  uint32_t cell=readMapCell(get<int>(p+0x9C)/256,get<int>(p+0xA0)/256);if(!cell)return false;
  for(uint32_t q=get<uint32_t>(cell+0xE4),n=0;q>=0x10000&&n<256;++n){if(!worldObjects.contains(q))return false;if(kind(q)==3)return true;uint32_t next=get<uint32_t>(q+0x30);if(next==q)return false;q=next;}return false;
 }
@@ -460,12 +474,27 @@ static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t ho
    valid=featureObjectAllowed(featuretypes::EnterSource,p)&&featureObjectAllowed(featuretypes::EnterTarget,t)&&clickView.entryCompatible(p,t,house,&c);
    bool ownContact=c.singleVehicle&&clickView.entryDestination(p)==t&&clickView.radioLinked(t,p);
    valid=valid&&entryReservationCount<cooperative::MaxSources&&loading::capacityFits(c.maximum,c.used,reserved,slots,ownContact);
-   if(valid){int action=call<int>(get<uint32_t>(get<uint32_t>(p)+0x74),p,t,true);bool bunker=kind(t)==3&&get<bool>(o.type+0x16AB);valid=action==3||action==11||(bunker&&(action==1||ownContact));
+   if(valid){
+    const bool bunker=kind(t)==3&&get<bool>(o.type+0x16AB);
+    const bool repair=kind(t)==3&&!bunker&&get<bool>(o.type+0x16A9);
+    // Preserve an already accepted repair order for this exact destination.
+    // Its own radio slot must not force a second hover-derived order.
+    if(repair&&ownContact){
+     int active=-1,queued=-1;
+     if(!readLiveWorld(p+0xAC,&active,4)||!readLiveWorld(p+0xB4,&queued,4))return -2;
+     if(queued==9||(active==9&&queued==-1)){
+      entryReservationIndex.eraseActor(entryReservations,entryReservationCount,o.id);
+      entryReservationIndex.append(entryReservations,entryReservationCount,EnterReservation{o.id,o.target,o.type,o.token,now,slots});
+      consumePlanning(1);return 1;
+     }
+    }
+    int action=call<int>(get<uint32_t>(get<uint32_t>(p)+0x74),p,t,true);
+    valid=action==3||action==11||(bunker&&(action==1||ownContact))||(repair&&ownContact);
     // TankBunker hover returns Action::Move, but that is not the completed
     // boarding mission. Native EnterTankBunker (4E0045..4E0067) sets the
     // building destination, establishes radio and queues Mission::Enter=7.
     // SetDestination in the received Enter event owns that same handshake.
-    if(!bunker&&action==11)mission=9;}
+    if(!bunker&&(action==11||(repair&&ownContact)))mission=9;}
   }else if(valid){valid=airUnit(p)&&nativeEnemy(t,house);if(valid){planner::Actor source{},target{};rawCombatInfo(p,typeOf(p,kind(p)),kind(p),source,true);rawCombatInfo(t,o.type,kind(t),target,false);valid=planner::compatibleTarget(source,target,false);
     if(valid&&cooperative::damageMode(mode)){const auto&r=sh->cooperativeRequest;uint32_t center=worldByID(r.target);
      valid=cooperative::validDamage(o.expectedDamage)&&(mode!=cooperative::AirDamage||cooperative::validRange(r.airRadiusCells,r.airDamagePercent))&&center&&center==r.centerObject&&typeOf(center,kind(center))==r.type;
@@ -497,7 +526,10 @@ static int admitCooperative(const cooperative::Assignment&o,int mode,uint32_t ho
    missionObserver.dismissTicket(match,ticket);
    cooperativeEffects[cooperativeEffectCount++]={o.id,o.target,ticket,match,p,t,beforeTarget,now,frame,mission,beforeRearm,false};
   }
-  if(enter)entryReservationIndex.append(entryReservations,entryReservationCount,EnterReservation{o.id,o.target,o.type,o.token,now,slots});
+  if(enter){
+   entryReservationIndex.eraseActor(entryReservations,entryReservationCount,o.id);
+   entryReservationIndex.append(entryReservations,entryReservationCount,EnterReservation{o.id,o.target,o.type,o.token,now,slots});
+  }
  consumePlanning(1);return 1;
 }
 static std::vector<cooperative::Assignment> runtimeCoopOrders,runtimeCoopAccepted,runtimeCoopProcessed;

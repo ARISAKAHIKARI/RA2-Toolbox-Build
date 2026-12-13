@@ -34,6 +34,15 @@ struct Pose {
 };
 inline uint64_t postureSignature(const Pose&p){auto body=voxelposture::signature(p.posture);auto shadow=p.shadow.known?voxelposture::signature(p.shadow.posture):0;uint64_t hash=shadow?(body*1099511628211ull)^shadow:body;
  auto fold=[&](uint32_t v){hash=(hash^v)*1099511628211ull;};fold(p.rawBarrel);fold(p.recoilActive);fold(p.gunPoseValid);fold(p.buildingGunVisible);fold(uint32_t(p.gunFrame));for(float f:p.recoil){uint32_t bits;std::memcpy(&bits,&f,4);fold(bits);}return hash;}
+// These are the pose fields consumed by the material (not its world-space
+// placement) cache. A verified pure SHP uses the selected body/turret frames,
+// building components and animation variant, not fine facing, barrel recoil,
+// HVA counters or voxel posture. Keep exact geometry state for VXL and guns.
+struct MaterialPoseKey {int body=0,turret=0,bodyFine=0,turretFine=0,hvaBody=0,hvaTurret=0;uint64_t posture=0;};
+inline MaterialPoseKey materialPoseKey(const Pose&p,bool pureShape){
+ if(pureShape)return {};
+ return {p.body,p.turret,p.bodyFine,p.turretFine,p.hvaBody,p.hvaTurret,postureSignature(p)};
+}
 inline double fineRadians(int fine,unsigned fallback){return fine>=0?(double(fine)-64)*(2*Pi/256):radians(fallback);}
 // Unit::DrawAsSHP 73CCAE..73CD08: the turret is a separate 32-facing bank
 // in the same SHP, after all eight WalkFrames banks, independent of hull yaw.

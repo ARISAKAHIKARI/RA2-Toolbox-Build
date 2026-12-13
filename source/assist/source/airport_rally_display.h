@@ -2,7 +2,7 @@
 // Draw the immutable Runtime rally model; never probe game memory from paint.
 namespace airportdisplay {
 static void append(std::vector<airway::Line>&lines,const nativeviewhost::Transform&transform){
- if(!shared||!commandMatch()||snap.chat||(shared->techEnhance&3u)!=3u||(snap.session!=0&&snap.session!=5))return;
+ if(!shared||!commandMatch()||snap.chat||!(shared->techEnhance&4u))return;
  namespace nf=external::nativefeedback;
  const auto source=externalWorldSource;
  if(!source||!source->tacticalDisplay)return;

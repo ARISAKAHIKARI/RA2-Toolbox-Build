@@ -53,11 +53,12 @@ int main(){
    if(!files.loadValidated(n,bytes,um::validCameoAsset)){
     auto raw=files.pin(n);std::cout<<id<<" "<<n<<" "<<(raw?"DECODE_FAILED":"FILE_MISSING")<<" bytes="<<(raw?raw->size():0)<<"\n";continue;
    }
-   std::cout<<id<<" "<<n<<" "<<(pal?"OK":"PALETTE_MISSING")<<" bytes="<<bytes.size()<<"\n";
-   found=true;break;
+   const bool direct=um::pcx::filename(n);const bool ready=pal||direct;
+   std::cout<<id<<" "<<n<<" "<<(ready?"OK":"PALETTE_MISSING")<<" bytes="<<bytes.size()<<"\n";
+   if(ready){found=true;break;}
   }
-  if(found&&pal)++ok;else ++missing;
+  if(found)++ok;else ++missing;
  }
  std::cout<<"SUMMARY types="<<ids.size()<<" ok="<<ok<<" missing="<<missing<<" unmapped="<<unmapped<<" forbiddenMemoryAttempts="<<reader.forbiddenReads<<"\n";
- return !catalog.ready()||!pal||missing||ids.empty()?1:0;
+ return !catalog.ready()||missing||ids.empty()?1:0;
 }

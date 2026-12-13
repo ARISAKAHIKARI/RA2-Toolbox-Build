@@ -89,7 +89,7 @@ public:
    return assist::loading::enterDestination(mission,queued,0,destination,destination>=0x10000?0:get<uint32_t>(source+0x2B4));
   }
   uint32_t target=get<uint32_t>(source+0x500);if(target<0x10000)target=get<uint32_t>(source+0x5A4);if(target<0x10000)target=get<uint32_t>(source+0x2B4);
-  if(!entering){if(kind(target)!=3)return 0;uint32_t t=type(target,3);if(!(repairing&&get<uint8_t>(t+0x16A9))&&!(moving&&get<uint8_t>(t+0x16AB)))return 0;}
+  if(!entering){if(kind(target)!=3)return 0;uint32_t t=type(target,3);if(!(repairing&&get<uint8_t>(t+0x16A9))&&!(moving&&(get<uint8_t>(t+0x16AB)||(get<uint8_t>(t+0x16A9)&&radioLinked(target,source)))))return 0;}
   return target;
  }
  bool entered(uint32_t source,uint32_t target)const{

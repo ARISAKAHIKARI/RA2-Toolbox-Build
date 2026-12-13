@@ -71,9 +71,9 @@ static void statsVisible(bool value){
 }
 static bool tabEnabled=true,renderDirty=true,secondaryDirty=true,gameActive=false,secondaryEnabled=false,secondaryActive=false;
 static bool foregroundGame();
-static void foldPlayer(um::playerfold::Key key,uint64_t session,bool secondary){
+static void foldPlayer(um::playerfold::Key key,uint64_t session,bool secondary,bool all){
  if(!overlayvisibility::visible()||(secondary?!secondaryActive:(!gameActive||(!demo&&!foregroundGame())))||!snap||snap->status!=1)return;
- if(playerFolds.cycle(key,*snap,session))renderDirty=secondaryDirty=true;
+ if(playerFolds.cycle(key,*snap,session,all))renderDirty=secondaryDirty=true;
 }
 static secondarydisplay::Monitor secondaryMonitor;
 static void resetSecondary();
@@ -211,19 +211,29 @@ static void text(Graphics& g,const std::wstring& s,float x,float y,float size,Co
  FontFamily fam(L"Microsoft YaHei UI");GraphicsPath p;StringFormat format;format.SetFormatFlags(StringFormatFlagsNoWrap);p.AddString(s.c_str(),-1,&fam,bold?FontStyleBold:FontStyleRegular,size,PointF(x,y),&format);
  Pen outline(Color(220,10,15,23),2.5f);outline.SetLineJoin(LineJoinRound);g.DrawPath(&outline,&p);SolidBrush brush(c);g.FillPath(&brush,&p);
 }
-struct CachedIconBitmap {uint64_t hash=0;uint32_t pixels[um::IW*um::IH]{};std::unique_ptr<Bitmap> image;};
+struct CachedIconBitmap {uint64_t hash=0;uint32_t pixels[um::IW*um::IH]{};std::shared_ptr<const um::pcx::Image> direct;std::unique_ptr<Bitmap> image;};
 static std::map<std::string,std::unique_ptr<CachedIconBitmap>> iconImages;
 static void drawIcon(Graphics& g,const um::Type& t,const um::Snapshot& s,float x,float y,float w,float h,uint32_t col){
  static thread_local std::map<std::string,std::unique_ptr<CachedIconBitmap>> iconImages;
- if(t.iconReady&&s.paletteReady){
+ bool painted=false;
+ if(um::directColor(t)){
+  const auto key=um::iconcache::key(t);const auto token=um::pcxID(t);
+  if(iconImages.size()>=um::MaxTypes&&!iconImages.count(key))iconImages.clear();
+  auto&entry=iconImages[key];if(!entry)entry=std::make_unique<CachedIconBitmap>();
+  if(!entry->direct||entry->hash!=token){
+   entry->image.reset();entry->direct=um::pcxImage(t);entry->hash=token;
+   if(entry->direct){const auto&i=*entry->direct;entry->image=std::make_unique<Bitmap>(i.width,i.height,i.width*4,PixelFormat32bppARGB,(BYTE*)i.argb.data());}
+  }
+  if(entry->direct&&entry->image){g.SetInterpolationMode(InterpolationModeNearestNeighbor);g.DrawImage(entry->image.get(),RectF(x,y,w,h),0,0,entry->direct->width,entry->direct->height,UnitPixel);painted=true;}
+ }else if(t.iconReady&&s.paletteReady){
   auto&images=iconImages;
   const auto key=um::iconcache::key(t);uint64_t hash=um::iconcache::hash(s.palette,sizeof s.palette,um::iconcache::hash(t.icon,sizeof t.icon));
   if(images.size()>=um::MaxTypes&&!images.count(key))images.clear();auto&entry=images[key];if(!entry)entry=std::make_unique<CachedIconBitmap>();
-  if(!entry->image||entry->hash!=hash){entry->image.reset();for(int i=0;i<um::IW*um::IH;i++)entry->pixels[i]=s.palette[t.icon[i]]|0xFF000000;
+  if(!entry->image||entry->direct||entry->hash!=hash){entry->image.reset();entry->direct.reset();for(int i=0;i<um::IW*um::IH;i++)entry->pixels[i]=s.palette[t.icon[i]]|0xFF000000;
    entry->image=std::make_unique<Bitmap>(um::IW,um::IH,um::IW*4,PixelFormat32bppARGB,(BYTE*)entry->pixels);entry->hash=hash;}
-  g.SetInterpolationMode(InterpolationModeNearestNeighbor);g.DrawImage(entry->image.get(),RectF(x,y,w,h),0,0,um::IW,um::IH,UnitPixel);
+  g.SetInterpolationMode(InterpolationModeNearestNeighbor);g.DrawImage(entry->image.get(),RectF(x,y,w,h),0,0,um::IW,um::IH,UnitPixel);painted=true;
  }
- else {Pen p(color(col),1.5f);g.DrawRectangle(&p,x+2,y+2,w-4,h-4);std::wstring id;for(char c:t.id){if(!c)break;id+=wchar_t((unsigned char)c);}text(g,id.substr(0,8),x+4,y+h/3,10,Color::White);}
+ if(!painted){Pen p(color(col),1.5f);g.DrawRectangle(&p,x+2,y+2,w-4,h-4);std::wstring id;for(char c:t.id){if(!c)break;id+=wchar_t((unsigned char)c);}text(g,id.substr(0,8),x+4,y+h/3,10,Color::White);}
  Pen border(color(col),1.5f);g.DrawRectangle(&border,x,y,w,h);
 }
 struct RenderRequest {int width,height,gameWidth,gameHeight,leftMargin,topMargin,scalePercent,page;bool showOthers,buildings,demo;uint32_t pid,match,tick;std::shared_ptr<const um::Snapshot> snap;uint64_t serial=0;um::playerfold::State folds{};};
@@ -238,11 +248,11 @@ static std::shared_ptr<const RenderFrame> renderPixels(const RenderRequest&r){
  int players=0,compact=0;for(int i=0;i<snap->playerCount;++i)if(showOthers||snap->players[i].local){++players;if(r.folds.mode(snap->players[i])==fold::Mode::Compact)++compact;}
  const int expanded=players-compact;
  float anchorX=float(std::clamp(leftMargin,0,std::max(0,gameWidth-100))),anchorY=float(std::clamp(topMargin,0,std::max(0,gameHeight-100)));
- float zoom=std::min(viewport::factor(scalePercent),std::min((gameWidth-anchorX-8)/(std::max(1,expanded)*80.f+compact*fold::CompactW+8),(gameHeight-anchorY-8)/144.f));
+ float zoom=std::min(viewport::factor(scalePercent),std::min((gameWidth-anchorX)/(std::max(1,expanded)*(fold::SingleMinW+4.f)+compact*fold::CompactW+12),(gameHeight-anchorY-8)/144.f));
  zoom=std::max(.1f,zoom);view.x*=zoom;view.y*=zoom;
  const int viewportW=int(gameWidth/zoom),viewportH=int(gameHeight/zoom);
  const float top=anchorY/zoom,left=anchorX/zoom;
- const float maxWidth=std::min(112.f,std::max(76.f,(viewportW-left-6.f-compact*fold::CompactW)/std::max(1,expanded)-4.f));
+ const float maxWidth=std::min(fold::DoubleW,std::max(fold::SingleMinW,(viewportW-left-10.f-compact*fold::CompactW)/std::max(1,expanded)-4.f));
  struct Column {int player=0;fold::Mode mode=fold::Mode::Expanded;float left=0,w=0,h=0,iconW=0,iconH=0,rowH=0,tileW=0;int across=1,pages=1,current=0,start=0,finish=0;std::vector<int> entries;};
  std::vector<Column> columns;float cursorX=6.f,croppedH=top+fold::HeaderH+8;
  for(int pi=0;pi<snap->playerCount;++pi){const auto&p=snap->players[pi];if(!showOthers&&!p.local)continue;
@@ -252,8 +262,8 @@ static std::shared_ptr<const RenderFrame> renderPixels(const RenderRequest&r){
   // rapid second click can therefore collapse the same player to the edge.
   int all=0;for(int i=0;i<snap->typeCount;++i){all+=um::showCell(snap->types[i].category,p.cells[i],buildings);if(fold::show(c.mode,snap->types[i].category,p.cells[i],buildings))c.entries.push_back(i);}
   std::stable_sort(c.entries.begin(),c.entries.end(),[&](int a,int b){return um::categoryOrder(snap->types[a].category)<um::categoryOrder(snap->types[b].category);});
-  c.across=all>1&&maxWidth>=112?2:1;c.w=c.across==2?maxWidth:std::min(84.f,maxWidth);c.tileW=(c.w-12)/c.across;
-  c.iconW=std::min(44.f,c.tileW-4);c.iconH=c.iconW*.8f;c.rowH=c.iconH+18;
+  c.across=all>1&&maxWidth>=fold::DoubleMinW?2:1;c.w=c.across==2?maxWidth:std::min(fold::SingleW,maxWidth);c.tileW=(c.w-12)/c.across;
+  c.iconW=float(um::IW);c.iconH=float(um::IH);c.rowH=c.iconH+18;
   const int rows=std::max(1,int((viewportH-top-fold::HeaderH-17)/c.rowH)),per=rows*c.across;
   c.pages=std::max(1,(int(c.entries.size())+per-1)/per);c.current=page%c.pages;c.start=c.current*per;c.finish=std::min(int(c.entries.size()),c.start+per);
   const int shownRows=(c.finish-c.start+c.across-1)/c.across;

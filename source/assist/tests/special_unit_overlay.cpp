@@ -32,13 +32,18 @@ struct Assets {
 };
 int main(){
  Memory memory;Reader reader;Assets assets;specialoverlay::Renderer<Reader,Assets>render(reader,assets);render.paint.process=7;render.paint.epoch=1;render.paint.decodeBudgetMs=10000;
- constexpr uint32_t a=0x200000,b=0x210000,t=0x300000,spy=0x320000,owner=0x400000;
+ constexpr uint32_t a=0x200000,b=0x210000,t=0x300000,spy=0x320000,owner=0x400000,observer=0x410000,tree=0x340000,cellA=0x700000,cellB=0x710000,cellC=0x720000;
  auto setup=[&](uint32_t p,uint32_t type,int kind,int cloak,int angle){
   memory.put(p,kind==1?0x7EB058u:0x7F5C70u);memory.put(p+0x10,p+1);memory.put(p+0x21C,owner);memory.put(p+(kind==1?0x6C0:0x6C4),type);
   memory.put(p+0x6C,100);memory.put(p+0x74,uint8_t(1));memory.put(p+0x90,uint8_t(1));memory.put(p+0x220,cloak);
   memory.put(p+0x9C,1024);memory.put(p+0xA0,512);memory.put(p+0x388,uint16_t(angle));
  };
  setup(a,t,2,2,16384);setup(b,spy,1,0,32768);memory.put(spy+0xEBE,uint8_t(1));
+ memory.put(0xA83D4C,observer);memory.put(observer+0x30,0);memory.put(owner+0x30,1);memory.put(0xB73550,0x123400u);
+ memory.put(0x87F7E8+0x13C,0x100000u);memory.put(0x87F7E8+0x140,512*512);
+ auto cell=[&](int x,int y,uint32_t at){memory.put(0x100000+(y*512+x)*4,at);memory.put(at+0x24,int16_t(x));memory.put(at+0x26,int16_t(y));};
+ cell(4,2,cellA);cell(8,2,cellB);cell(6,2,cellC);memory.put(t,0x7F6218u);
+ memory.put(0xA8E318+4,0x600100u);memory.put(0xA8E318+8,1);memory.put(0xA8E318+16,1);memory.put(0x600100,tree);memory.put(tree,0x7F5180u);
  // Give the two one-pixel actors distinct screen positions. At equal depth
  // and identical coordinates the compositor correctly rejects the second
  // pixel, so an opaque spy could be hidden by the concealed naval actor.
@@ -67,8 +72,15 @@ int main(){
  memory.put(a+0x6C,100);memory.put(a+0x11C,0x220000u);seal();render.update(targets,projection,tick);assert(render.identities.size()==1);
  memory.put(a+0x11C,0u);memory.put(a+0x10,999u);seal();render.update(targets,projection,tick);assert(render.identities.size()==1);
  memory.put(a+0x10,a+1);memory.put(t+0xC9A,uint8_t(1));seal();render.update(targets,projection,tick);assert(render.identities.size()==1);
- memory.put(t+0xC9A,uint8_t(0));memory.put(a+0x220,0);std::memcpy(memory.bytes.data()+t+0x24,"MGTK",5);seal();render.update(targets,projection,tick);assert(render.identities.size()==2);
- std::puts("PASS current position, death, passenger, recycled identity, permanent Invisible, undisguised Mirage");
+ memory.put(t+0xC9A,uint8_t(0));memory.put(a+0x220,0);std::memcpy(memory.bytes.data()+t+0x24,"MGTK",5);seal();render.update(targets,projection,tick);assert(render.identities.size()==1);
+ // A Mirage's type and active flag alone are insufficient; native tree
+ // appearance admits the overlay, detection/blink and actual tank do not.
+ memory.put(a+0x1D8,uint8_t(1));memory.put(a+0x518,tree);memory.put(a+0x51C,owner);
+ seal();render.update(targets,projection,tick);assert(reader.complete&&render.identities.size()==2);
+ memory.put(cellC+0xAC,uint16_t(1));seal();render.update(targets,projection,tick);assert(render.identities.size()==1);
+ memory.put(cellC+0xAC,uint16_t(0));memory.put(a+0x1EC,int(tick));memory.put(a+0x1F4,100);seal();render.update(targets,projection,tick);assert(render.identities.size()==1);
+ memory.put(a+0x1F4,0);seal();render.update(targets,projection,tick);assert(render.identities.size()==2);
+ std::puts("PASS current position/death/passenger/identity/Invisible; only actual undetected Mirage tree admits model");
  memory.put(a+0x9C,100000);seal();render.update(targets,projection,tick);assert(render.identities.size()==1);memory.put(a+0x9C,1536);
  seal(t&~4095u);render.update(targets,projection,tick);assert(!reader.complete);
  seal();render.update(targets,projection,tick);assert(reader.complete&&render.identities.size()==2);
@@ -79,7 +91,7 @@ int main(){
  // A naval SHP with a stationary native counter must still animate at its
  // configured IdleRate, advancing by simulation frames rather than wall time.
  constexpr uint32_t ship=0x600000;
- memory.put(a+0x674,ship);memory.put(ship,0x7F2D8Cu);memory.put(ship+8,a);
+ memory.put(a+0x1D8,uint8_t(0));memory.put(a+0x674,ship);memory.put(ship,0x7F2D8Cu);memory.put(ship+8,a);
  memory.put(a+0x6C0,-1);memory.put(a+0x220,2);memory.put(a+0x538,0);
  memory.put(t+0xE3C,8);memory.put(t+0xE5C,int8_t(6));memory.put(t+0x298,8);
  render.reset();std::vector<external::enemies::Marker>only{targets[0]};
@@ -96,7 +108,10 @@ int main(){
  assert(assets.poses.back().frame==firstPose+3&&render.paint.visuals.size()==1&&render.identities.size()==1&&render.paint.missing==0);
  assert((render.paint.visuals[0].image->pixels[0]>>24)==128&&render.paint.visuals[0].image!=firstImage);
  render.paint.decodeBudgetMs=10000;
- memory.put(a+0x220,3);memory.put(a+0x224,0);seal();render.update(only,projection,initial+10);assert((render.paint.visuals[0].image->pixels[0]>>24)==255);
+ memory.put(a+0x220,3);memory.put(a+0x224,0);seal();render.update(only,projection,initial+10);assert(render.paint.visuals.empty()&&render.identities.empty()&&!render.compose(false,1));
+ memory.put(a+0x220,2);memory.put(cellC+0x7C,uint16_t(1));seal();render.update(only,projection,initial+10);assert(render.paint.visuals.empty());
+ memory.put(cellC+0x7C,uint16_t(0));seal();render.update(only,projection,initial+10);assert(render.paint.visuals.size()==1);
+ memory.put(b+0x1D8,uint8_t(0));seal();render.update(targets,projection,initial+10);assert(std::none_of(render.identities.begin(),render.identities.end(),[&](auto&i){return i.object==b;}));
  memory.put(a+0x3CA,int16_t(100));seal();auto revision=render.paint.paintRevision;render.update(only,projection,initial+10);
  assert(render.paint.visuals[0].material.clipBottom==100-render.paint.visuals[0].y&&render.paint.paintRevision!=revision);
  memory.put(ship+0x5F,uint8_t(1));memory.put(t+0xE1C,2);memory.put(t+0xE28,64);seal();render.update(only,projection,initial+11);assert(assets.poses.back().sequence==3&&assets.poses.back().frame==firstPose+3);

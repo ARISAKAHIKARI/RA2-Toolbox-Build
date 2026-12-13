@@ -83,6 +83,17 @@ int main(){
  ini["RULES.INI"]="[FUTURE]\nImage=BASEART\n";ini["ART.INI"]="[BASEART]\nCameo=FUTUREICON\n";
  ini["RULESMD.INI"]="[FUTURE]\nImage=MODART\n";ini["ARTMD.INI"]="[MODART]\nCameo=NONE\n[FUTURE]\nCameo=MISSING\n";
  c.update(load,4);assert(um::firstDecodableCameo(c.presentationCandidates("FUTURE","","NONE",true),loadFile)=="FUTUREICON.SHP");
+ // Same-name lower-priority YR INIs: the platform only describes its own
+ // faction. A foreign type must resolve without a native cameo or pointer.
+ {
+  CameoCatalog layered;layered.update(load,40);
+  auto bytes=[](const std::string&v){return std::make_shared<const std::vector<uint8_t>>(v.begin(),v.end());};
+  layered.addPresentationMetadata(true,bytes("[YURI_FORECAST]\nImage=YURI_ART\n"));
+  layered.addPresentationMetadata(false,bytes("[YURI_ART]\nCameo=FUTUREICON\n"));
+  assert(um::firstDecodableCameo(layered.presentationCandidates("YURI_FORECAST","","NONE",true),loadFile)=="FUTUREICON.SHP");
+  layered.update(load,41);
+  assert(layered.presentationCandidates("YURI_FORECAST","","NONE",true).empty());
+ }
  auto blank=shp;blank[34]=0;blank[35]=1;blank[36]=0;blank[37]=2;blank[38]=0;blank[39]=2;
  files["BLANK.SHP"]=blank;std::fill(std::begin(icon),std::end(icon),42);assert(!um::decode(blank.data(),blank.size(),icon)&&icon[0]==42);
  assert(um::firstDecodableCameo({"NONE.SHP","BLANK.SHP","FUTUREICON.SHP"},loadFile)=="FUTUREICON.SHP");

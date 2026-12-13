@@ -11,7 +11,7 @@ namespace um::playerfold {
 // Only these small, host-owned, non-activating HWNDs consume clicks. The
 // shared statistics/compositor bitmap remains completely click-through.
 class Buttons {
- using Click=void(*)(Key,uint64_t,bool);
+ using Click=void(*)(Key,uint64_t,bool,bool);
  struct Slot {
   HWND hwnd=nullptr;Button button{};uint64_t session=0;bool secondary=false,used=false,pressed=false,placed=false;BYTE alpha=0;Click click=nullptr;
   int lastX=0,lastY=0,lastW=0,lastH=0;DWORD placedAt=0;
@@ -25,7 +25,7 @@ class Buttons {
   if(msg==WM_LBUTTONDOWN){if(s&&s->used&&s->alpha>0){s->pressed=true;TRACKMOUSEEVENT track{sizeof track,TME_LEAVE,w,0};TrackMouseEvent(&track);}return 0;}
   if(msg==WM_MOUSELEAVE||msg==WM_CANCELMODE||msg==WM_CAPTURECHANGED){if(s)s->pressed=false;return 0;}
   if(msg==WM_LBUTTONUP){if(s&&s->pressed){s->pressed=false;RECT r{};GetClientRect(w,&r);POINT p{short(LOWORD(b)),short(HIWORD(b))};
-    if(s->used&&s->alpha>0&&PtInRect(&r,p)&&s->click)s->click(s->button.owner,s->session,s->secondary);}return 0;}
+    if(s->used&&s->alpha>0&&PtInRect(&r,p)&&s->click)s->click(s->button.owner,s->session,s->secondary,(a&MK_SHIFT)!=0);}return 0;}
   if(msg==WM_PAINT){PAINTSTRUCT ps{};HDC dc=BeginPaint(w,&ps);RECT r{};GetClientRect(w,&r);
    const auto color=s?s->button.color:0xffb0b0b0u;
    HBRUSH edge=CreateSolidBrush(RGB((color>>16)&255,(color>>8)&255,color&255)),bg=CreateSolidBrush(RGB(28,36,42));

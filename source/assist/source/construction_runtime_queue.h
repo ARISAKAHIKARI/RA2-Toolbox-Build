@@ -73,7 +73,7 @@ static uint32_t presentationTechnology(){
  const bool parameters=full&&techmode::parameters(techImplementation)&&techparameters::desired&&
   !techparameters::failure&&techparameters::policy.enabled&&owner==techparameters::policy.house&&
   techparameters::ready(techparameters::FullGroup);
- const bool exact=sh->techEnhance&&sh->techEnhanceImplementation==1;
+ const bool exact=(sh->techEnhance&1u)&&sh->techEnhanceImplementation==1;
  return uint32_t(legacy)|(uint32_t(parameters)<<1)|(uint32_t(exact)<<2)|
   (uint32_t(sh->techEnhanceCompareLevel!=0)<<3);
 }

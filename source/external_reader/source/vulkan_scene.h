@@ -38,6 +38,24 @@ class FrameResolve : public Resolve {
  gpumotion::History motionHistory_;std::shared_ptr<const gpumotion::Guides> guides_;bool guidesBuffered_=false;
  int guideRejectedWidth_=0,guideRejectedHeight_=0;uint64_t guideAllocationFailures_=0;
  std::vector<Resident> colorResident_,materialResident_;
+ // Frequent scene submissions reuse the large per-draw preparation arrays.
+ // Keep capacity, not old image owners. A nested xBRZ self-check or guide
+ // fallback receives separate scratch while the outer packet is still live.
+ struct FrameScratch {
+  std::vector<Source> colors,materials;
+  std::vector<std::array<size_t,8>> drawSources;
+  std::vector<scenesources::Bounds> bounds;
+  std::vector<size_t> tileSources,effectSources,effectTables;
+  UploadPlan colorPlan,materialPlan;
+  immutableatlas::Scratch atlas;
+  void clear(){colors.clear();materials.clear();drawSources.clear();bounds.clear();tileSources.clear();effectSources.clear();effectTables.clear();colorPlan.clear();materialPlan.clear();}
+ } scratch_;
+ bool scratchBusy_=false;
+ struct ScratchLease {
+  FrameScratch nested;FrameScratch&scratch;bool&busy;const bool primary;
+  ScratchLease(FrameScratch&storage,bool&inUse):scratch(inUse?nested:storage),busy(inUse),primary(!inUse){if(primary)busy=true;scratch.clear();}
+  ~ScratchLease(){scratch.clear();if(primary)busy=false;}
+ };
  VkDescriptorSetLayout sceneDescriptorLayout_=VK_NULL_HANDLE;VkPipelineLayout scenePipelineLayout_=VK_NULL_HANDLE;
  VkDescriptorPool sceneDescriptorPool_=VK_NULL_HANDLE;VkDescriptorSet sceneDescriptors_=VK_NULL_HANDLE;
  VkPipeline scenePipeline_=VK_NULL_HANDLE,scene64Pipeline_=VK_NULL_HANDLE,effectsPipeline_=VK_NULL_HANDLE;
@@ -52,8 +70,8 @@ class FrameResolve : public Resolve {
 #endif
  }
  template<class T>static Source source(const std::shared_ptr<const std::vector<T>>& v){return v?Source{std::shared_ptr<const void>(v,v.get()),v->data(),v->size()*sizeof(T)}:Source{};}
- bool plan(const std::vector<Source>&input,const std::vector<Resident>&resident,UploadPlan&out,VkDeviceSize maximum){
-  return immutableatlas::build(input,resident,out,maximum)||fail("Invalid or oversized immutable GPU scene sources");
+ bool plan(const std::vector<Source>&input,const std::vector<Resident>&resident,UploadPlan&out,VkDeviceSize maximum,immutableatlas::Scratch&scratch){
+  return immutableatlas::buildWithScratch(input,resident,out,maximum,scratch)||fail("Invalid or oversized immutable GPU scene sources");
  }
  bool uploadPlan(const std::vector<Source>&input,const UploadPlan&plan,Buffer&staging,std::vector<VkBufferCopy>&copies,VkDeviceSize maximum){
   if(!plan.bytes)return true;if(!buffer(staging,plan.bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,true,false,maximum))return fatal("GPU scene staging allocation failed");
@@ -119,7 +137,7 @@ public:
   guides_.reset();if(gpuOut)gpuOut->reset();if(abandoned_)return false;
   struct Context {FrameResolve*self;const FrameJob*frame;std::vector<uint32_t>*out;std::vector<uint8_t>*mask;std::shared_ptr<const gpupresent::Frame>*gpu;}context{this,&frame,&out,maskOut,gpuOut};
   RA2GpuFault fault;int result=0;try{result=RA2GuardGpuCall([](void*raw)->int{auto&c=*static_cast<Context*>(raw);bool ok=c.self->renderFrameImpl(*c.frame,*c.out,c.mask,c.gpu);if(!ok){if(!c.self->diagnostics_.available&&!c.self->diagnostics_.reason.empty())c.self->recordFault(c.self->diagnostics_.reason.c_str());c.self->motionHistory_.clear();c.self->faultStage_=8;c.self->cleanupFailure();}return ok?1:0;},&context,&fault);}catch(const std::exception&e){char reason[384]{};std::snprintf(reason,sizeof reason,"GPU C++ exception stage=%u: %.240s",faultStage_,e.what());recordFault(reason);abandon(reason);result=0;}
-  if(result<0){char reason[256]{};std::snprintf(reason,sizeof reason,"GPU host fault code=%08X address=%llX stage=%u; CPU fallback",unsigned(fault.code),static_cast<unsigned long long>(fault.address),faultStage_);recordFault(reason);abandon(reason);}
+  if(result<0){scratch_.clear();scratch_.atlas.active.clear();scratchBusy_=false;char reason[256]{};std::snprintf(reason,sizeof reason,"GPU host fault code=%08X address=%llX stage=%u; CPU fallback",unsigned(fault.code),static_cast<unsigned long long>(fault.address),faultStage_);recordFault(reason);abandon(reason);}
   if(result!=1){motionHistory_.clear();return false;}return true;
  }
 private:
@@ -135,10 +153,11 @@ private:
   if(w<1||h<1||w>8192||h>8192||pixels>MaxPixels||(bool(frame.basePixels)==!frame.baseTiles.empty())||(frame.basePixels&&frame.basePixels->size()!=pixels)||(frame.baseDepth&&frame.baseDepthWidth==0&&frame.baseDepth->size()!=pixels)||(frame.fogAlpha&&frame.fogAlpha->size()!=pixels))return fail("Invalid GPU scene frame");
   if(!frame.collectGuides||w!=guideRejectedWidth_||h!=guideRejectedHeight_)guideRejectedWidth_=guideRejectedHeight_=0;
   gpumotion::Plan guidePlan;
-  std::vector<Source>colors,materials;std::vector<std::array<size_t,8>>drawSources;size_t baseSource=0,baseDepth=0,baseDepthX=0,baseDepthY=0,fog=0;
+  ScratchLease lease(scratch_,scratchBusy_);auto&scratch=lease.scratch;
+  auto&colors=scratch.colors;auto&materials=scratch.materials;auto&drawSources=scratch.drawSources;size_t baseSource=0,baseDepth=0,baseDepthX=0,baseDepthY=0,fog=0;
   if(frame.basePixels){baseSource=colors.size();colors.push_back(source(frame.basePixels));}
   uint64_t coordinateCount=0;if(frame.baseTiles.size()>4096)return fail("GPU scene base tile count exceeded");
-  std::vector<size_t>tileSources;for(const auto&t:frame.baseTiles){
+  auto&tileSources=scratch.tileSources;for(const auto&t:frame.baseTiles){
    if(bool(t.nearestXs)!=bool(t.nearestYs)||(t.nearestXs&&(!t.nearest||t.nearestXs->size()!=size_t(w)||t.nearestYs->size()!=size_t(h))))return fail("Invalid nearest GPU scene axes");
    if(t.reconstructionFactor&&(t.reconstructionFactor<2||t.reconstructionFactor>4))return fail("Invalid GPU xBRZ factor");
    const uint64_t f=t.reconstructionFactor?t.reconstructionFactor:1;
@@ -150,9 +169,9 @@ private:
   if(frame.baseDepth){baseDepth=materials.size();materials.push_back(source(frame.baseDepth));}
   if(frame.maskPlan){if(frame.maskPlan->width!=w||frame.maskPlan->height!=h)return fail("GPU mask dimensions disagree");fog=materials.size();auto owner=std::shared_ptr<const void>(frame.maskPlan,frame.maskPlan.get());materials.push_back({owner,nullptr,frame.maskPlan->outputWords()*4,true,3});}
   else if(frame.fogAlpha){fog=materials.size();materials.push_back(source(frame.fogAlpha));}
-  std::vector<size_t>effectSources,effectTables;
+  auto&effectSources=scratch.effectSources;auto&effectTables=scratch.effectTables;
   if(frame.effects){if(!frame.effects->valid||frame.effects->width!=w||frame.effects->height!=h)return fail("Invalid GPU effects plan");for(const auto&c:frame.effects->commands){effectSources.push_back(c.indices?materials.size():size_t(-1));if(c.indices)materials.push_back(source(c.indices));effectTables.push_back(c.tables?materials.size():size_t(-1));if(c.tables)materials.push_back(source(c.tables));}}
-  std::vector<scenesources::Bounds> bounds;scenesources::Stats admission;
+  auto&bounds=scratch.bounds;scenesources::Stats admission;
   if(const char*error=scenesources::append(frame,colors,materials,drawSources,bounds,admission))return fail(error);
   const bool needs64=admission.needs64,hasDisplacement=admission.displacement;
   bool collectGuides=frame.collectGuides&&!hasDisplacement&&!frame.effects&&!(w==guideRejectedWidth_&&h==guideRejectedHeight_)&&frame.baseDepth&&motionHistory_.prepare(frame,guidePlan);
@@ -163,7 +182,7 @@ private:
   if((needs64||rawTiles)&&!features_.shaderFloat64)return fail("GPU scene sampling requires shaderFloat64; CPU fallback");faultStage_=3;
   if(needs64&&!scene64Pipeline_&&!pipeline(Scene64Shader,sizeof(Scene64Shader),scene64Pipeline_))return false;
   if(rawTiles&&!verifyXbrz())return false;
-  faultStage_=4;UploadPlan colorPlan,materialPlan;if(!plan(colors,colorResident_,colorPlan,AtlasBytes)||!plan(materials,materialResident_,materialPlan,MaterialBytes))return false;
+  faultStage_=4;auto&colorPlan=scratch.colorPlan;auto&materialPlan=scratch.materialPlan;if(!plan(colors,colorResident_,colorPlan,AtlasBytes,scratch.atlas)||!plan(materials,materialResident_,materialPlan,MaterialBytes,scratch.atlas))return false;
   std::vector<gpuxbrz::RawJob>rawJobs;
   for(size_t n=0;n<frame.baseTiles.size();++n){const auto&t=frame.baseTiles[n];if(t.reconstructionFactor&&colorPlan.changed(tileSources[n]))rawJobs.push_back({t.pixels,t.sourceWidth,t.sourceHeight,t.reconstructionFactor,colorPlan.offsets[tileSources[n]]});}
   for(size_t n=0;n<frame.draws.size();++n){const auto&d=frame.draws[n];if(scenesources::active(bounds[n])&&d.reconstructionSource&&colorPlan.changed(drawSources[n][3]))rawJobs.push_back({d.reconstructionSource,d.source.width,d.source.height,d.reconstructionFactor,colorPlan.offsets[drawSources[n][3]]});}
@@ -290,7 +309,7 @@ private:
   }
   }
   diagnostics_.readbackMilliseconds=direct?0:std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-copyStarted).count();
-  colorResident_=std::move(colorPlan.retained);materialResident_=std::move(materialPlan.retained);tiles_.clear();voxels_.commit();xbrz_.commit();if(maskDirty)shroud_.commit();++diagnostics_.frames;diagnostics_.uploads=colorCopies.size()+materialCopies.size()+xbrz_.uploads()+(frame.maskPlan?shroud_.uploads():0);diagnostics_.uploadedBytes=colorPlan.bytes+materialPlan.bytes+voxels_.stats().uploadedBytes+xbrz_.uploadedBytes()+(frame.maskPlan?shroud_.uploadedBytes():0);diagnostics_.dispatches=baseDispatches.size()+sceneDispatches+effectDispatches.size()+voxels_.stats().dispatches+xbrz_.dispatches()+(maskDirty?shroud_.dispatches():0);diagnostics_.xbrzBuilds=xbrz_.builds();diagnostics_.voxelRasters=voxels_.stats().jobs;diagnostics_.readbacks=direct?0:1;diagnostics_.milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();diagnostics_.reason.clear();return true;
+  colorResident_.swap(colorPlan.retained);materialResident_.swap(materialPlan.retained);tiles_.clear();voxels_.commit();xbrz_.commit();if(maskDirty)shroud_.commit();++diagnostics_.frames;diagnostics_.uploads=colorCopies.size()+materialCopies.size()+xbrz_.uploads()+(frame.maskPlan?shroud_.uploads():0);diagnostics_.uploadedBytes=colorPlan.bytes+materialPlan.bytes+voxels_.stats().uploadedBytes+xbrz_.uploadedBytes()+(frame.maskPlan?shroud_.uploadedBytes():0);diagnostics_.dispatches=baseDispatches.size()+sceneDispatches+effectDispatches.size()+voxels_.stats().dispatches+xbrz_.dispatches()+(maskDirty?shroud_.dispatches():0);diagnostics_.xbrzBuilds=xbrz_.builds();diagnostics_.voxelRasters=voxels_.stats().jobs;diagnostics_.readbacks=direct?0:1;diagnostics_.milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();diagnostics_.reason.clear();return true;
  }
 };
 }}

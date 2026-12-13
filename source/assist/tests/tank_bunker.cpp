@@ -28,8 +28,9 @@ int main(){
  auto c=game.capacity(bunkers[0]);assert(c.maximum==1&&c.used==0);
  assert(game.entrySlots(tanks[0],bunkers[0])==1);
  assert(game.entryCompatible(tanks[0],bunkers[0],house));
- cooperative::Request r{};r.serial=r.match=1;r.mode=cooperative::Enter;r.target=20;r.type=bt;r.count=4;r.viewWidth=1920;r.viewHeight=1080;r.cameraX=-320;r.cameraY=2700;
+ cooperative::Request r{};r.serial=r.match=r.pointerRequest=1;r.mode=cooperative::Enter;r.target=20;r.type=bt;r.count=4;r.viewWidth=1920;r.viewHeight=1080;r.cameraX=-320;r.cameraY=2700;
  for(int i=0;i<4;++i)r.sources[i]={uint32_t(10+i),0};
+ assert(cooperative::valid(r));
  m.vec(0xa8ec78,0x110000,all);
  m.put<int>(tanks[4]+0xac,7);m.put(tanks[4]+0x5a4,bunkers[1]); // already inbound
  m.put(tanks[5]+0x2e4,bunkers[2]);m.put(bunkers[2]+0x2e4,tanks[5]); // occupied
@@ -71,6 +72,17 @@ int main(){
  assigned=cooperative::allocate(input);counts.clear();for(auto a:assigned)++counts[a.target];assert(assigned.size()==4&&counts[20]==1);
  m.put<uint32_t>(0x110504,tanks[4]);assert(game.capacity(bunkers[0]).used==2);
  m.put<uint8_t>(bt+0x16a9,0);assert(!game.entryDestination(tanks[4]));
+ // The clicked repair depot can be radio-reserved by this selected tank
+ // even after the native action was replaced with Move. Retain the seat.
+ m.put<uint8_t>(bt+0x16a9,1);m.put<int>(bt+0x1780,1);
+ m.put<int>(bunkers[0]+0xe8,1);m.put<uint32_t>(0x110500,tanks[0]);
+ m.put<int>(tanks[0]+0xac,2);m.put<int>(tanks[0]+0xb4,-1);m.put(tanks[0]+0x5a4,bunkers[0]);
+ assert(game.entryDestination(tanks[0])==bunkers[0]);
+ input=external::cooperativeInput(read,r,[](uint32_t){return cooperative::Quota{};});
+ assigned=cooperative::allocate(input);bool retained=false;
+ for(auto a:assigned){if(a.id==10){assert(a.target==20);retained=true;}else assert(a.target!=20);}
+ assert(retained);
+ m.put<uint32_t>(0x110500,tanks[5]);assert(!game.entryDestination(tanks[0]));
  // Transport sizes still consume their actual weighted slots.
  m.put<int>(tt+0x5e0,5);m.put<double>(tt+0x388,4.);assert(game.entrySlots(tanks[0],tanks[1])==3);
  // Garrisoned infantry still count one occupant each, even with Size=2.

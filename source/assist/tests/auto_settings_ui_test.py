@@ -146,8 +146,8 @@ controls=(root/'assist/source/tactical_controls.h').read_text()
 assert 'toggle(823,L"自动索敌包含伪装单位",targetDisguisedUnits)' in controls
 assert 'toggle(824,L"敌方临时心控单位威胁值最低",deprioritizeMindControlled)' in controls
 for profile_path in (root/'defaults/Assist.ini',root/'shared/source/initial_profiles.h'):
-    assert 'LocalScenarioDisguise=0' in profile_path.read_text()
-    assert 'DeprioritizeMindControlled=0' in profile_path.read_text()
+    assert 'LocalScenarioDisguise=1' in profile_path.read_text()
+    assert 'DeprioritizeMindControlled=1' in profile_path.read_text()
 suffix=r''' 
 int main(){
  assert(minimapScale==10);
@@ -565,9 +565,9 @@ assert 'value(L"Rules",L"IndependentChildControl",value(L"Experimental",L"ChildC
 print('PASS promoted operation rules: native rows, status, legacy migration and non-experimental labels')
 assert 'extraControls[AircraftPolicy]=combo(9195)' in tactical
 assert 'L"按数量配额（原模式 1 / 2）",L"范围战车 · 伤害覆盖",L"单目标 120% · 派出后取消选中"' in tactical
-assert 'AircraftAllocationPolicy=0' in (root/'defaults/Assist.ini').read_text()
-assert 'AircraftAllocationPolicy=0' in (root/'shared/source/initial_profiles.h').read_text()
-print('PASS aircraft allocation strategies: legacy default, all three choices, immediate sync, autosave, invalid-selection isolation and production INI roundtrips')
+assert 'AircraftAllocationPolicy=1' in (root/'defaults/Assist.ini').read_text()
+assert 'AircraftAllocationPolicy=1' in (root/'shared/source/initial_profiles.h').read_text()
+print('PASS aircraft allocation strategies: factory policy 1, legacy missing-key policy 0, all three choices, immediate sync, autosave, invalid-selection isolation and production INI roundtrips')
 
 print('PASS passenger inspection, persistent dangerous cargo and independent magnetron drop: UI toggle, autosave, persisted off/on roundtrips')
 print('PASS modifier preset/custom gestures: DoubleHold survives direct edits and production INI roundtrips; deliberate preset changes repaint fields; Legacy/Hold Air conflicts are rejected')

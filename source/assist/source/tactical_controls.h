@@ -33,7 +33,7 @@ columnHeading(L"操作 / 功能开关",20,306);columnHeading(L"快捷键",345,28
 for(int i:{11,1,2,3,4,5,6,7}){
  button(100+i,labels[i],20,306);keys[i]=key(200+i,hotkeys[i]);next();
 }
-hookChecks[1]=toggle(459,L"智能卸载",hookSmartUnload,20,270);unloadKeyEdit=key(451,unloadKey,305,180);button(453,L"立即卸载",500,125);next();
+hookChecks[1]=toggle(459,L"智能卸载",hookSmartUnload,20,270);unloadKeyEdit=key(451,unloadKey,345,280);next();
 label(L"喝彩与嘲讽快捷键",20,455);button(9604,L"展开设置",500,125);next();
 activeFoldGroup=9604;
 label(L"喝彩",20,306);key(870,socialKeys[0]);next();
@@ -52,7 +52,8 @@ activeFoldGroup=9608;
 typeList=combo(440,20,315,300);SetPropW(typeList,L"RA2.Console.Label",const_cast<wchar_t*>(L"单位类型"));typeKey=key(441,0,345,180);SetPropW(typeKey,L"RA2.Console.Label",const_cast<wchar_t*>(L"选兵快捷键"));button(443,L"解除绑定",537,88);next();
 label(L"手动添加单位 ID",20,180);typeIdEdit=edit(467,L"",210,315);button(449,L"添加",537,88);next();
 tapEdit=number(444,L"选兵双按间隔 / 毫秒",doubleMs,L"20–5000");
-typeCS=toggle(445,L"此单位类型参与自动移动攻击（CS）",false);next();
+// Retain the legacy automatic-CS control for old settings handlers only.
+typeCS=placedControl({-3,{0,0,1,1}},L"BUTTON",L"",445,BS_AUTOCHECKBOX);EnableWindow(typeCS,FALSE);
 activeFoldGroup=0;
 toggle(786,L"快捷键冲突时执行所有匹配功能",extra.allHotkeys);next();
 note(L"同时执行多项功能时，同一单位后收到的命令可能替代前一条命令。",44);
@@ -355,9 +356,11 @@ item(L"STATIC",L"触发视角保护：关闭",20,605,9539,0,44);next(44);
 button(9094,L"Sticky 驻守（实验性／支持联机进入）",20,306);key(9095,extra.stickyKey);next();note(L"所选地面单位进入 Sticky=6；默认 Ctrl+Alt+S，可改组合或双击。联机仅支持同步进入，重复键不重发，退出尚未实现。单机可再次按键或手动下令解除；实际进入后显示金色标记。");
 for(int i=0;i<selectedmode::Count;++i){button(9170+2*i,selectedmode::label(i),20,306);key(9171+2*i,extra.missionModeKeys[i]);next();}
 note(L"前三项为一次原版任务，默认未绑定；驻守是 Guard=5。攻击脚下默认 Ctrl+Alt+F，可改组合键或双击，对选中的己方步兵、战车各自下令；零射程武器按原生判定选择自身或当前格，不修改射程、冷却及弹药。这些命令不解除 Sticky。",84);
-csCheck=toggle(446,L"自动移动攻击（CS，暂不可用）",csMode,20,306);csKeyEdit=key(447,csKey);next();
+// Retired automatic CS: keep hidden HWNDs for legacy configuration handlers.
+csCheck=placedControl({-3,{0,0,1,1}},L"BUTTON",L"",446,BS_AUTOCHECKBOX);EnableWindow(csCheck,FALSE);
+csKeyEdit=placedControl({-3,{0,0,1,1}},HOTKEY_CLASSW,L"",447,0);SendMessageW(csKeyEdit,HKM_SETHOTKEY,csKey,0);EnableWindow(csKeyEdit,FALSE);
 csHoldCheck=toggle(473,L"按键移动攻击（CS）",csHoldEnabled,20,210);csHoldEdit=key(474,csHoldKey,240,258,true);mouse(pointerinput::MouseCS);next();
-note(L"自动 CS 暂不可用，旧设置与开关快捷键不再执行。按键 CS 保留，使用原版移动攻击命令。");
+note(L"按键 CS 使用原版移动攻击命令。");
 toggle(9090,L"高危：视角缩放（实验性）",extra.viewZoomEnabled);next();
 label(L"视角倍率",20,260);choices(combo(9091),{L"全图（MAX）",L"50%",L"66.7%",L"75%",L"80%",L"100%",L"125%",L"150%",L"200%",L"300%",L"400%"},viewzoom::index(extra.viewZoomPercent));next();
 button(9092,L"恢复 100%",20,280);next();
@@ -414,8 +417,10 @@ note(L"选中海豚后，在左下角切换模式。自动穿刺瞄准射程内�
 item(L"STATIC",L"硬件断点：总计 4 槽 · 等待主线程检查",20,605,9473,0,44);next(44);
 note(L"硬件断点总计 4 槽：科技全开、精确科技加强、玩家等级比较、控制全部、硬件黑幕显示、单机 FPS 各占 1 槽。实际占用未测定时可保存四槽内预设；启用时复核可用槽，槽位不足则不生效，关闭后释放。",65);
 toggle(9097,L"科技加强",extra.techEnhance);next();
-toggle(9768,L"实验：机场导弹生产与集结点（单机）",extra.airportMissileExperiment);next();
-note(L"需同时开启科技加强。仅尝试无畏级和雷鸣潜艇导弹的原生生产、机场集结点；保留原生工厂与生产许可，导弹完成后能否发射仍待实机确认。",65);
+toggle(9768,L"实验：机场导弹生产",extra.airportMissileExperiment);next();
+note(L"需同时开启科技加强。尝试无畏级和雷鸣潜艇导弹的原生生产，保留原生工厂与生产许可；导弹完成后的发射行为待实机确认。",65);
+toggle(9769,L"实验：机场集结点",extra.airportRallyExperiment);next();
+note(L"独立于科技加强。选中己方机场后点击有效地面格，使用原生集结点事件。",44);
 label(L"加强实现",20,260);choices(combo(9470),{L"高危：规则数据（旧版）",L"实验性：精确科技等级（不改指令／规则）"},extra.techEnhanceImplementation);next();
 toggle(9472,L"按等级 1 比较玩家科技等级（额外占一槽）",extra.techEnhanceCompareLevel);next();
 item(L"STATIC",L"科技加强参数：关闭",20,605,9471,0,44);next(44);

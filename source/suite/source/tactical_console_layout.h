@@ -20,7 +20,7 @@ inline constexpr Feature Features[]={
  // Each gesture owns its shortcut / mouse choice under the same settings fold.
  {458,categories::Tactical,L"移动、攻击与操作手势",assist::featuretypes::AdvancedAttackTitle,true,{458,450,729,787,818,802}},
  {705,categories::Tactical,L"移动、攻击与操作手势",L"飞机分配攻击",true,{705,706,707,708,709,710,711,712,713,714,715,716,717,718,733,734,751,9195,9794,9795}},
- {459,categories::Entry,L"进驻、装卸与超武目标选择",L"智能卸载",true,{459,451,453}},
+ {459,categories::Entry,L"进驻、装卸与超武目标选择",L"智能卸载",true,{459,451}},
  {477,categories::Tactical,L"移动、攻击与操作手势",L"磁电轮换攻击",true,{477,478,730}},
  {702,categories::Entry,L"移动、攻击与操作手势",L"高级进驻",true,{702,703,704,732}},
  {719,categories::Tactical,L"移动、攻击与操作手势",L"飞碟主武器攻击",true,{719,725,726,735}},
@@ -45,7 +45,7 @@ inline constexpr Feature Features[]={
  {9494,categories::Rules,L"单机速度与暂停",L"单机游戏速度",true,{9494,9495}},
  {9403,categories::Rules,L"单机速度与暂停",L"暂停与逐帧",true,{9403,9454,9455,9406}},
  {420,categories::Rules,L"科技与建造",L"科技全开",true,{420,896,9753,421,422,423,424,425,426,427,428,814,815}},
- {9097,categories::Rules,L"科技与建造",L"科技加强",true,{9097,9470,9472,9471,9098}},
+ {9097,categories::Rules,L"科技与建造",L"科技加强",true,{9097,9768,9470,9472,9471,9098}},
  {476,categories::Rules,L"科技与建造",L"建筑放置",true,{476,9096,9251,9252,807}},
  {808,categories::Rules,L"地图显示与揭示",L"黑幕绘制",true,{808,809}},
  {9492,categories::Rules,L"地图显示与揭示",L"硬件黑幕显示",true,{9492,9493}},
@@ -59,6 +59,7 @@ inline constexpr Feature Features[]={
  {9473,categories::Rules,L"运行状态",L"硬件断点预算",false,{9473}},
 
  {assist::uilayout::NativePipToggle,categories::Experimental,L"视角与界面",L"原生画中画",true,{assist::uilayout::NativePipToggle,assist::uilayout::NativePipShortcut,assist::uilayout::NativePipPin,assist::uilayout::NativePipStatus}},
+ {9769,categories::Experimental,L"单位操作实验",L"机场集结点",true,{9769}},
  {9090,categories::Experimental,L"视角与界面",L"视角缩放",true,{9090,9091,9092,9093,9450,9451,9452}},
  {9463,categories::Experimental,L"视角与界面",L"小图相机边界",true,{9463,9464}},
  {9462,categories::Experimental,L"视角与界面",L"侧栏显示",true,{9462,9404,9453,9407}},

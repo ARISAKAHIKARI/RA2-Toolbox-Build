@@ -48,6 +48,10 @@ public:
  Renderer(Reader&r,Assets&a):reader_(r),assets_(a),read_{&r}{}
  void reset(){motion_.reset();motionScratch_={};preparer_.reset();automaticSource_.reset();preparedSource_.reset();sourceFrame_=-1;haveControls_=false;automatic={};autoSuppressed=false;for(auto&t:tracks)t={};for(auto&v:views)v={};for(auto&s:scenes_)s.reset();}
  void features(const external::presentation::Profile&p){if(p!=profile_){preparedSource_.reset();preparer_.reset();for(auto&s:scenes_)s.reset();for(auto&v:views)v.scene.reset();sourceFrame_=-1;profile_=p;}}
+ worldframe::Token idleProbeSource()const{
+  if(!danger||autoSuppressed||automatic||std::any_of(std::begin(tracks),std::end(tracks),[](const auto&t){return bool(t);}))return {};
+  return automaticSource_;
+ }
  void syncTracks(uint32_t revision,const std::array<external::watch::Track,3>&next,bool suppressed){if(haveControls_&&controls_==revision)return;std::copy(next.begin(),next.end(),tracks);autoSuppressed=suppressed;controls_=revision;haveControls_=true;}
  bool update(uint32_t now){
   timings={};sharedSource=gpuAttempted=gpuUsed=false;auto failed=[&](typename Timings::Failure reason){timings.failure=reason;return false;};const double started=clock();struct Total {double start;Timings&out;~Total(){out.total=watchpresentation::now()-start;if(!out.sampled)out.sample=out.total;}} total{started,timings};

@@ -46,7 +46,7 @@ for group, children in ((9601, ('combo(9195', 'number(710', 'number(718', 'mouse
                         (9605, ('oreStatus=', 'oreMiners', 'oreRefineries')),
                         (9606, ('key(450', 'MouseAdvanced', 'number(787', 'number(818', 'combo(802')),
                         (9607, ('edit(421', '422,', 'button(423', 'button(428', 'button(814', '815,')),
-                        (9608, ('combo(440', 'key(441', 'edit(467', 'number(444', 'toggle(445')),
+                        (9608, ('combo(440', 'key(441', 'edit(467', 'number(444', 'typeCS=placedControl')),
                         (9610, ('featuretypes::Count', '9200+f*2', '9201+f*2')),
                         (9611, ('for(int i:{9,10})', 'swList=combo(410')),
                         (9612, ('combo(9250', '865)')),
@@ -59,7 +59,7 @@ for group, children in ((9601, ('combo(9195', 'number(710', 'number(718', 'mouse
 assert controls.count('toggle(705,') == controls.count('number(710,') == controls.count('toggle(899,') == 1
 assert '磁电全局自动摔落（实验性）' not in controls
 assert 'if(c.foldHidden){openedSettingGroups.insert(c.fold);applySettingsFolds();' in main
-assert block(main, 'static void layoutPanel()').count('!c.foldHidden') == 3
+assert block(main, 'static void layoutPanel(bool repaintNow=true)').count('!c.foldHidden') == 3
 assert 'activeFoldGroup' in block(main, 'static HWND placedControl(')
 assert 'if(HIWORD(wp)==BN_CLICKED&&toggleSettingsFold(id))return 0;' in main
 assert controls.count('number(787,') == controls.count('number(818,') == controls.count('combo(802)') == 1

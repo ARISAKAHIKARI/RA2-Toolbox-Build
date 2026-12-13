@@ -200,13 +200,24 @@ int main(){
  assert(!acquire(failed,again,radar::SceneConsumer::Watch,5200)&&failed.statistics().attempts==1&&!failedBank.get(1,3,1,5200,true));
  auto recovered=token(5,13,5220);Reader complete(recovered);assert(acquire(failed,complete,radar::SceneConsumer::Minimap,5220));
  assert(failed.statistics().attempts==2&&failed.statistics().captures==1&&incomplete.liveReads+again.liveReads+complete.liveReads==0);
- // Known failed patch-signature probes retain the documented default policy;
- // known failed object bytes remain mandatory even though both were observed.
+ // The optional cloak policy signature is now sampled only when actual
+ // native appearance depends on it. A normal visible actor must not
+ // invalidate a sealed scene because an irrelevant signature is absent.
+ radar::SceneBank unusedBank;radar::SharedSceneProvider<Reader>unused(unusedBank);
+ auto unusedProbe=token(6,14,5230,0x703000);Reader unusedReader(unusedProbe);
+ assert(acquire(unused,unusedReader,radar::SceneConsumer::Watch,5230)&&unusedReader.complete&&unusedReader.missing.empty());
+ // Exercise the policy path with a fully cloaked, non-owned, unsensed
+ // actor in a real-window observation. Known failed patch-signature
+ // probes retain the documented default policy; unobserved required
+ // probes and failed object bytes stay incomplete.
+ put(Body+0x220,2);put(0xB73550,1u);
  radar::SceneBank optionalBank;radar::SharedSceneProvider<Reader>optional(optionalBank);auto probeFailed=token(6,14,5240,0,0x703000);Reader optionalReader(probeFailed);
  assert(acquire(optional,optionalReader,radar::SceneConsumer::Watch,5240)&&optionalReader.complete);
  auto bodyFailed=token(7,15,5273,0,Body);Reader requiredReader(bodyFailed);assert(!acquire(optional,requiredReader,radar::SceneConsumer::Watch,5273)&&!requiredReader.complete);
  auto probeMissing=token(8,16,5290,0x703000);Reader missingProbe(probeMissing);assert(!acquire(optional,missingProbe,radar::SceneConsumer::Watch,5290)&&!missingProbe.complete);
- assert(optionalReader.liveReads+requiredReader.liveReads+missingProbe.liveReads==0);
+ assert(missingProbe.missing.count({0x703A09,5})==1);
+ assert(unusedReader.liveReads+optionalReader.liveReads+requiredReader.liveReads+missingProbe.liveReads==0);
+ put(Body+0x220,0);put(0xB73550,0u);
  // Reusing a PID and the same heap addresses does not reuse the old scene
  // after either Runtime incarnation or Host connection identity changes.
  auto restarted=std::make_shared<worldframe::Snapshot>();auto identity=first->key;identity.generationLow=99;identity.connectionLow=42;identity.tick=5300;

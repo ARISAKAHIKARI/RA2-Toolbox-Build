@@ -21,6 +21,7 @@ static nf::Rect selectionBounds;
 static bool live=false,unsafeView=false,unsafeWorld=false;
 static bool nativeLeaseUnsafe=false;
 static void hide(){
+ if(!live)return; // one retirement per previously active feedback generation
  localUI.invalidate();
  overlaycompositor::host().replaceGroup({overlaycompositor::RenderUpgrade,SelectionLayer,CursorLayer,MessageLayer,TimerLayer,StatusLayer,RallyLayer,PlanningHighlightLayer},{});
  oldPrimitives.clear();oldStrokes.clear();selectionPixels.reset();selectionBounds={};nativeCutouts.reset();

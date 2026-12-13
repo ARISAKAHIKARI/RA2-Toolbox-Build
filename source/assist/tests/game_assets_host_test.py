@@ -127,6 +127,10 @@ int main(int argc,char**argv){
   external::visual::Pose pose;std::shared_ptr<const external::voxel::Image>a,b,c;assert(gameassets::context.renderSharedActor(art,pose,a));auto before=external::nativeimages::bank().stats();
   assert(other.renderSharedActor(captured,pose,b)&&a==b&&external::nativeimages::bank().stats().hits==before.hits+1);
   auto identical=captured;identical.object+=0x1000;++identical.id;assert(other.renderSharedActor(identical,pose,c)&&c==a);
+  const auto bankBefore=external::nativeimages::bank().stats();
+  for(unsigned n=1;n<=128;++n){auto sameShape=pose;sameShape.body=uint8_t(n%32);sameShape.bodyFine=int(n);sameShape.turretFine=int(n);sameShape.hvaBody=int(n);sameShape.hvaTurret=int(n+1);sameShape.gunFrame=int(n);sameShape.rawBarrel=uint16_t(n*31);sameShape.recoil[0]=float(n);assert(other.renderSharedActor(captured,sameShape,c)&&c==a);}
+  const auto bankAfter=external::nativeimages::bank().stats();assert(bankAfter.insertions==bankBefore.insertions&&bankAfter.resident==bankBefore.resident&&bankAfter.hits==bankBefore.hits+128);
+
   pose.frame=1;assert(other.renderSharedActor(captured,pose,c)&&c!=b);pose.frame=0;captured.colors[3]^=1;assert(other.renderSharedActor(captured,pose,c)&&c!=b);
   other.identity(pid,commandMatch()+1);assert(other.renderSharedActor(captured,pose,c)&&c!=b);
   std::cout<<"PASS production main/watch/map contexts share identical unscaled SHP results; pose, palette and world changes cannot reuse them\n";
@@ -136,6 +140,14 @@ int main(int argc,char**argv){
  // Walk sequence: two frames per facing, distinct indexed colors at each frame.
  word(memory,p+0x6C4,1);for(int body=0;body<32;body+=4)for(int stage=0;stage<2;++stage){half(memory,p+0x388,uint16_t(body*2048));word(memory,p+0xF8,stage);auto pose=external::visual::pose(game,p,t,1,0);assert(pose.frame==8+dirs[body]*2+stage);assert(gameassets::renderActor(art,pose,image));assert(image.pixels[0]==external::voxel::premultiply(art.colors[3+pose.frame],1,255));}
  std::array<uint32_t,256> colors{};assert(gameassets::palette(true,colors));assert(gameassets::tile(tileType,0,colors,image));assert(std::count_if(image.pixels.begin(),image.pixels.end(),[](auto c){return c!=0;})==900);
+ {
+  gameassets::Context other(externalReader);other.identity(pid,commandMatch());
+  std::shared_ptr<const external::voxel::Image> a,b;
+  assert(gameassets::context.tileShared(tileType,0,colors,a)&&other.tileShared(tileType,0,colors,b));
+  assert(a==b&&a->pixels.data()==b->pixels.data()&&a->pixels==image.pixels);
+  auto copy=image;copy.pixels[0]^=1;assert(a->pixels[0]==image.pixels[0]);
+  std::cout<<"PASS main/watch/map share the same immutable TMP owner, legacy value remains isolated\n";
+ }
  // NewTheater overlay names and resource-specific palettes follow FA2 loading.
  constexpr uint32_t wall=0x60000,ore=0x70000;memcpy(memory.data()+wall+0x24,"NAWALL",7);memcpy(memory.data()+ore+0x24,"ORE",4);
  assert(gameassets::overlay(wall,0,0,image));assert(image.pixels[0]!=0);

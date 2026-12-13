@@ -17,7 +17,7 @@ inline bool runtimeFeatureDemand(uint32_t configured,const AdditionalSettings&ex
  // command-owner preference alone is not an enabled native-control feature.
  return extra.offlineWrench||extra.offlineVehicleSell||extra.keepInputUnlocked||extra.blockTriggerCamera||extra.bombBoardEnabled||extra.minerDefenseEnabled||extra.singlePlayerFPS>0||extra.smallMapClamp||extra.controlRequest()!=controlmode::Off||extra.commandOwnerRequested()||
   extra.networkHouseRequested()||extra.renderReveal||extra.crcMapShadow||
-  extra.nativeSellCursor||extra.nativeMegaGateway||extra.techEnhance||extra.destructSelectedOwner||(extra.missionModeKeys[selectedmode::OwnGround]&255u)||
+  extra.nativeSellCursor||extra.nativeMegaGateway||extra.techEnhance||extra.airportRallyExperiment||extra.destructSelectedOwner||(extra.missionModeKeys[selectedmode::OwnGround]&255u)||
   extra.mapVisibility||extra.superweaponGrant||extra.sidebarEnabled||extra.viewZoomEnabled||extra.lowDamageFilter||extra.formationEnabled||(extra.moFeatures&23u)||extra.dodgeEnabled||
   extra.missileDefense||extra.magnetronGlobal||extra.magnetronDrop;
 }

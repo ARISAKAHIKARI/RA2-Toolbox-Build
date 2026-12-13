@@ -13,10 +13,10 @@ inline constexpr Rule Rules[]={
 };
 constexpr unsigned Count=sizeof Rules/sizeof Rules[0];
 constexpr uint32_t LevelOffset=0x634;
-// bit 0 retains the historical enhancement switch, bit 1 opts into the
-// isolated airport/missile experiment; the latter never enables enhancement alone.
-constexpr uint32_t AirportMissileExperiment=2u;
-constexpr bool airportExperiment(uint32_t flags,int session){return (flags&3u)==3u&&(session==0||session==5);}
+// Wire bits: independent airport rally (bit 2) does not enable technology enhancement.
+constexpr uint32_t AirportMissileExperiment=2u,AirportRallyExperiment=4u;
+constexpr bool airportMissileEnabled(uint32_t flags){return (flags&3u)==3u;}
+constexpr bool airportRallyEnabled(uint32_t flags){return (flags&AirportRallyExperiment)!=0;}
 struct Record {uint32_t pointer=0,items=0;int index=0,original=0;bool owned=false,conflict=false;};
 enum class IdentityState { Current, Retired, Unavailable };
 enum Status { Off=0, Applied=1, Incompatible=-2 };

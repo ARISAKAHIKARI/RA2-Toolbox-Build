@@ -3,6 +3,11 @@
 static HANDLE clockStop,clockChanged,clockThread;
 static volatile LONG clockRate=visual::DefaultFPS,clockActive,clockControlActive,framePending,controlPending;
 static constexpr UINT FrameMessage=WM_APP+1;
+// Queue one paint even for the visibility-off edge, when the periodic
+// clock has just stopped. Do not run a full draw inside a control callback.
+static void postDisplayFrame(){
+ if(ui&&!InterlockedCompareExchange(&framePending,1,0)&&!PostMessageW(ui,FrameMessage,0,0))InterlockedExchange(&framePending,0);
+}
 static constexpr UINT ControlMessage=WM_APP+3;
 static constexpr UINT InputMessage=WM_APP+4;static volatile LONG inputPending,inputClockActive;
 static DWORD WINAPI frameClock(void*){
@@ -29,7 +34,7 @@ static DWORD WINAPI frameClock(void*){
   if(controls&&step.control&&!InterlockedCompareExchange(&controlPending,1,0)&&!PostMessageW(ui,ControlMessage,0,0))InterlockedExchange(&controlPending,0);
    // A slow paint keeps its single pending marker until it FINISHES. This
    // leaves room for controls and prevents a perpetual paint-message backlog.
-  if(step.frame&&!InterlockedCompareExchange(&framePending,1,0)&&!PostMessageW(ui,FrameMessage,0,0))InterlockedExchange(&framePending,0);
+  if(step.frame)postDisplayFrame();
   if(input){
    if(now>=inputDue){inputDue=now+40000;if(!InterlockedCompareExchange(&inputPending,1,0)&&!PostMessageW(ui,InputMessage,0,0))InterlockedExchange(&inputPending,0);}
    step.wait=std::min(step.wait,inputDue>now?inputDue-now:1ull);

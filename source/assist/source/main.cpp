@@ -22,6 +22,7 @@
 #include <gdiplus.h>
 #include <shellapi.h>
 #include <psapi.h>
+#include <wct.h>
 #include <algorithm>
 #include <atomic>
 #include <future>
@@ -149,14 +150,14 @@ static void hideAircraftButton();static void destroyAircraftButton();
 static void clearPassengerDisplay();
 static void hideSidebarOverlay();
 static bool visiblePanelCameoDemand(DWORD now);
-static void paint();
+static void paint();static void postDisplayFrame();
 static void serviceAirPath();static void resetAirPath();static void airPathResult(int,int,uint32_t,uint32_t);
 static void serviceConstruction();static void hideConstruction();static void resetConstruction();static void destroyConstruction();static void constructionResult(int,int,uint32_t,uint32_t);
 static void resetPlacementEvent();static void updatePlacementEventUI();static void selectPlacementEvent();static void submitPlacementEvent();
 static HWND ui,overlay,statusLabel,swList,techList,techSearch,swHotkey,rateEdit,marginEdit,check[7],keys[12],repairCheck,repairEdit;
 static HFONT font,titleFont;static HBRUSH bgBrush,editBrush;static HWND game;static DWORD pid,gameThread;static HANDLE mapping,gameProcess;static HMODULE module;static gameinput::Subscription hook;static Shared*shared;
 static void hideMapOverlay();
-static void hideFixedOverlay(){overlaycompositor::host().hide(overlaycompositor::World);if(overlay)ShowWindow(overlay,SW_HIDE);}
+static void hideFixedOverlay(){overlaycompositor::host().hide(overlaycompositor::World);if(overlay&&IsWindowVisible(overlay))ShowWindow(overlay,SW_HIDE);}
 static void hideWorldOverlay(){hideMapOverlay();hideFixedOverlay();}
 static uint32_t lastReceiptWrite=0,lastReceiptMatch=0;
 static Snapshot snap{},incoming{};static uint32_t ack,notice,oldMatch,snapshotSeq=~0u;static std::wstring root,statusText,toast;static DWORD toastUntil,lastFind,lastData,lastPulse;static bool toastActive=false;static int fps=visual::DefaultFPS,topMargin=20,repairMs=2000;static bool enabled=true,ready,techEnabled;static std::vector<int> techIndices;static std::wstring lastSearch;
@@ -179,7 +180,12 @@ static void logCameraDiagnostics(DWORD now){
  critical(L"overlay-camera-fast moves="+std::to_wstring(fast.moves-priorFast.moves)+L" bitmapUploads="+std::to_wstring(fast.uploads-priorFast.uploads)+
   L" clipUpdates="+std::to_wstring(fast.clips-priorFast.clips)+L" viewportRaces="+std::to_wstring(fast.misses-priorFast.misses)+L" hides="+std::to_wstring(fast.hides-priorFast.hides)+
   L" coalesced="+std::to_wstring(fast.coalesced-priorFast.coalesced)+L" uploadLifetimeMaxUs="+std::to_wstring(fast.uploadMaxUs)+
-  L" clipLifetimeMaxUs="+std::to_wstring(fast.clipMaxUs)+L" positionLifetimeMaxUs="+std::to_wstring(fast.positionMaxUs));priorFast=fast;
+  L" clipLifetimeMaxUs="+std::to_wstring(fast.clipMaxUs)+L" positionLifetimeMaxUs="+std::to_wstring(fast.positionMaxUs)+
+  L" visualCommits="+std::to_wstring(fast.visualCommits-priorFast.visualCommits)+L" hwndMoves="+std::to_wstring(fast.hwndMoves-priorFast.hwndMoves)+
+  L" legacyFallbacks="+std::to_wstring(fast.legacyFallbacks-priorFast.legacyFallbacks)+
+  L" requestedHz="+std::to_wstring(fast.refreshHz)+L" cameraPublications="+std::to_wstring(fast.cameraPublications-priorFast.cameraPublications)+
+  L" cameraChecks="+std::to_wstring(fast.cameraChecks-priorFast.cameraChecks)+L" windowChecks="+std::to_wstring(fast.windowChecks-priorFast.windowChecks)+L" windowMs="+std::to_wstring(elapsed)+
+  L" fallbackStage="+std::to_wstring(fast.fallbackStage));priorFast=fast;
  const auto&gpu=gpupresent::displayAdmission;
  static uint64_t prevDeferred=0,prevContextBusy=0,prevPresentBusy=0,prevPresented=0,prevCommits=0;
  const auto deferred=gpu.deferred.load(),contextBusy=gpu.contextBusy.load(),presentBusy=gpu.presentBusy.load(),presented=gpu.presented.load(),commits=gpu.commits.load();
@@ -323,6 +329,8 @@ static void updateConsoleFoldErrors();
 static void setConsoleRuntimeError(HWND control,bool failed){
 #ifdef RA2_CONSOLE_WEBVIEW2
  if(!control)return;
+ const bool prior=GetPropW(control,L"RA2.Console.RuntimeError")!=nullptr;
+ if(prior==failed)return;
  if(failed)SetPropW(control,L"RA2.Console.RuntimeError",reinterpret_cast<HANDLE>(1));
  else RemovePropW(control,L"RA2.Console.RuntimeError");
 #else
@@ -338,7 +346,7 @@ static void setDisplayCaption(HWND control,const wchar_t*text){
  wchar_t current[256]{};
  const int length=GetWindowTextW(control,current,256);
  // A full buffer may be truncated. Never suppress an update in that case.
- if(length>0&&length<255&&lstrcmpW(current,text)==0)return;
+ if(length>=0&&length<255&&lstrcmpW(current,text)==0)return;
  SetWindowTextW(control,text);
 }
 static void setStatus(const std::wstring&s){if(statusText!=s){statusText=s;if(hoverHelp.empty())SetWindowTextW(statusLabel,s.c_str());}}
@@ -940,7 +948,57 @@ static void logSamplingHealth(DWORD now){
    L" imageBankProtectedBytes="+std::to_wstring(imageStats.protectedBytes)+L" imageBankProtectedEntries="+std::to_wstring(imageStats.protectedEntries)+
    L" imageBankPromotions="+std::to_wstring(imageStats.promotions)+L" imageBankDemotions="+std::to_wstring(imageStats.demotions)+
    L" imageBankProtectedHits="+std::to_wstring(imageStats.protectedHits)+L" imageBankProbationHits="+std::to_wstring(imageStats.probationHits));
+  const auto materials=imageBank.materialStats();
+  static std::array<external::nativeimages::MaterialStats,external::nativeimages::MaterialClasses> previousMaterials{};
+  std::wstring detail=L"image-bank-material format=hits/misses/inserts/evictions/evictedBytes/residentBytes";
+  for(unsigned i=0;i<materials.size();++i){
+   const auto&v=materials[i];const auto&p=previousMaterials[i];
+   if(!v.hits&&!v.misses&&!v.insertions&&!v.evictions&&!v.resident)continue;
+   detail+=L" "+(i==10?std::wstring(L"voxel"):i==0?std::wstring(L"other"):L"kind"+std::to_wstring(i-1))+L"="+
+    std::to_wstring(v.hits-p.hits)+L"/"+std::to_wstring(v.misses-p.misses)+L"/"+std::to_wstring(v.insertions-p.insertions)+L"/"+
+    std::to_wstring(v.evictions-p.evictions)+L"/"+std::to_wstring(v.evictedBytes-p.evictedBytes)+L"/"+std::to_wstring(v.resident);
+  }
+  previousMaterials=materials;autolog::write(detail);
  }
+// Optional OS wait-chain observation on a dedicated Host worker. No
+// debugger, thread suspension or synchronous wait on the game/UI thread.
+// WCT describes currently observed waits, not a full call stack.
+// Windows WCT ABI constants; older MinGW/Zig wct.h omits these macros.
+static constexpr DWORD GameWaitMaxNodes=16;
+static constexpr DWORD GameWaitOutOfProc=0x1;
+struct GameWaitRequest{DWORD pid,tid;uint32_t match;uint64_t birth;};
+struct GameWaitResult{};
+static std::shared_ptr<const GameWaitResult> sampleGameWait(const GameWaitRequest&r){
+ SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+ const HMODULE adv=GetModuleHandleW(L"advapi32.dll");
+ const auto open=adv?reinterpret_cast<decltype(&OpenThreadWaitChainSession)>(GetProcAddress(adv,"OpenThreadWaitChainSession")):nullptr;
+ const auto query=adv?reinterpret_cast<decltype(&GetThreadWaitChain)>(GetProcAddress(adv,"GetThreadWaitChain")):nullptr;
+ const auto close=adv?reinterpret_cast<decltype(&CloseThreadWaitChainSession)>(GetProcAddress(adv,"CloseThreadWaitChainSession")):nullptr;
+ if(!open||!query||!close){autolog::write(L"game-thread-wait unavailable api");return {};}
+ HANDLE t=OpenThread(THREAD_QUERY_INFORMATION|SYNCHRONIZE,FALSE,r.tid);
+ if(!t)return {};
+ FILETIME birth{},exit{},kernel{},user{};
+ const bool identity=GetProcessIdOfThread(t)==r.pid&&GetThreadTimes(t,&birth,&exit,&kernel,&user)&&
+  ((uint64_t(birth.dwHighDateTime)<<32)|birth.dwLowDateTime)==r.birth;
+ if(!identity){CloseHandle(t);return {};}
+ HWCT session=open(0,nullptr);
+ if(!session){const DWORD error=GetLastError();CloseHandle(t);autolog::write(L"game-thread-wait openError="+std::to_wstring(error));return {};}
+ for(unsigned i=0;i<5&&WaitForSingleObject(t,0)==WAIT_TIMEOUT;++i){
+  WAITCHAIN_NODE_INFO nodes[GameWaitMaxNodes]{};DWORD count=GameWaitMaxNodes;BOOL cycle=FALSE;
+  const BOOL ok=query(session,0,GameWaitOutOfProc,r.tid,&count,nodes,&cycle);
+  const DWORD error=ok?0:GetLastError();
+  std::wstring line=L"game-thread-wait pid="+std::to_wstring(r.pid)+L" tid="+std::to_wstring(r.tid)+
+   L" match="+std::to_wstring(r.match)+L" sample="+std::to_wstring(i)+L" ok="+std::to_wstring(ok)+
+   L" error="+std::to_wstring(error)+L" cycle="+std::to_wstring(cycle)+L" format=objectType/status[/pid/tid/waitMs/contextSwitches]";
+  if(ok)for(DWORD n=0;n<count&&n<GameWaitMaxNodes;++n){
+   const auto&node=nodes[n];line+=L" node"+std::to_wstring(n)+L"="+std::to_wstring(unsigned(node.ObjectType))+L"/"+std::to_wstring(unsigned(node.ObjectStatus));
+   if(node.ObjectType==WctThreadType)line+=L"/"+std::to_wstring(node.ThreadObject.ProcessId)+L"/"+std::to_wstring(node.ThreadObject.ThreadId)+
+    L"/"+std::to_wstring(node.ThreadObject.WaitTime)+L"/"+std::to_wstring(node.ThreadObject.ContextSwitches);
+  }
+  autolog::write(line);if(i<4)Sleep(50);
+ }
+ close(session);CloseHandle(t);return std::make_shared<const GameWaitResult>();
+}
 // Sample the game thread from Host only, on the existing bridge-health cadence.
 // CPU time includes original game + Runtime, not just the instrumented callbacks.
 // The remaining wall time is NOT necessarily lock waiting (idle/ready/waiting
@@ -969,6 +1027,14 @@ static void logGameThreadCpu(DWORD now){
     L" cpuUs="+std::to_wstring(userUs+kernelUs)+L" logicFrames="+std::to_wstring(int64_t(current.frame)-prior.frame)+
     L" affinity="+(affinityValid?std::to_wstring(uint64_t(affinity.Mask)):L"unknown")+
     L" scope=whole-game-thread");
+   const int64_t frames=int64_t(current.frame)-prior.frame;
+   static DWORD waitAt=0;
+   // Observe a brief burst only on sustained low logic rate, at most once
+   // per five seconds. Never change the game's timing or synchronization.
+   if(wall>=1000&&frames>=5&&frames*1000<45ll*wall&&(!waitAt||DWORD(now-waitAt)>=5000)){
+    waitAt=now;static asyncwork::Latest<GameWaitRequest,GameWaitResult> worker(sampleGameWait);
+    worker.submit({current.pid,current.tid,current.match,current.birth});
+   }
   }
  }
  prior=current;
@@ -1196,7 +1262,7 @@ static void pollOverlayVisibility(){
   overlayvisibility::toggle();
  }
  static uint32_t observedRevision=0;const auto next=overlayvisibility::revision.load();
- if(next!=observedRevision){observedRevision=next;if(shared)shared->nativePipVisible=overlayvisibility::visible()?1u:0u;++paintRevision;paint();}
+ if(next!=observedRevision){observedRevision=next;if(shared)shared->nativePipVisible=overlayvisibility::visible()?1u:0u;++paintRevision;postDisplayFrame();}
 }
 static void wakeGame(){
  if(gameinput::wake(hook))lastPulse=GetTickCount();
@@ -2237,7 +2303,15 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
   uint32_t sceneDemand=0;
   if(watch||radar||(enabled&&(renderUpgradeEnabled||external::presentation::settings().get().profile.revealUnits!=0)))sceneDemand|=worldframe::Visual|worldframe::HostVisualPassengers;
   if(watch)sceneDemand|=worldframe::HostVisualCombat;
-  if(enabled&&extra.enemySpecialOnly&&extra.enemySpecialMode==1)sceneDemand|=worldframe::Visual|worldframe::Resources|worldframe::HostVisualCombat;
+  if(enabled&&extra.enemySpecialOnly&&extra.enemySpecialMode==1){
+   const auto*model=externalWorldSource?externalWorldSource->tacticalDisplay.get():nullptr;
+   const bool known=model&&externalSourceConfirmed&&model->state.match==commandMatch()&&
+    (model->options.features&Options::SpecialModels)&&(model->complete&external::presentation::Tactical::Special)&&
+    !(model->retained&external::presentation::Tactical::Special);
+   // Retain the old startup/recovery demand on unknown samples. A complete
+   // empty roster needs no independent full scene/art just for this feature.
+   if(!known||model->special.count>0)sceneDemand|=worldframe::Visual|worldframe::Resources|worldframe::HostVisualCombat;
+  }
   if(enabled&&extra.formationEnabled&&formationDisplayRequested())sceneDemand|=worldframe::Resources|worldframe::Visual;
   // A retained visible panel must renew artwork demand even if the next
   // tactical import or viewport gate temporarily prevents paint from running.
@@ -2253,11 +2327,12 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  const auto match=commandMatch();const auto displayFlags=flags();
  Options options{displayFlags,statusOptions(),0,transform};
  if(extra.enemyMarkers)options.features|=Options::Enemies;
- if(extra.enemySpecialOnly)options.features|=Options::Special;
+ if(extra.enemySpecialOnly){options.features|=Options::Special;if(extra.enemySpecialMode==1)options.features|=Options::SpecialModels;}
+ options.viewportRate(informationFPS());
  if(extra.ownMarkers)options.features|=Options::Owned;
  if(unitPanelEnabled)options.features|=Options::Panel;
  if(!match)options.features|=Options::ReadSuperweapons;
- if(shared&&match&&!snap.chat&&(shared->techEnhance&3u)==3u&&(snap.session==0||snap.session==5))options.features|=Options::AirportRally;
+ if(shared&&match&&!snap.chat&&(shared->techEnhance&4u)!=0)options.features|=Options::AirportRally;
  if(enabled&&match&&extra.superweaponPanel)options.features|=Options::SuperweaponPanel;
  if(viewportKnown)options.features|=Options::ViewportReady;
  if(enabled&&shared&&match&&shared->offlineToolMask&&foregroundGame())options.features|=Options::OfflineToolCursor;
@@ -2409,9 +2484,10 @@ static void logCommandReceipts(const Snapshot& s){
      L" expansion="+std::to_wstring(bool(bits&64))+L" harmless="+std::to_wstring(bool(bits&128));
    }else if(e.flags==movingacquisition::WeaponBlocked)detail+=L" FireWhileMoving="+std::to_wstring(bool(e.observedAt&1))+
      L" fireParticles="+std::to_wstring(bool(e.observedAt&2))+L" sparkParticles="+std::to_wstring(bool(e.observedAt&4));
-   critical(L"moving-acquisition frame="+std::to_wstring(e.queuedAt)+L" unit="+std::to_wstring(e.unit)+
+   const auto message=L"moving-acquisition frame="+std::to_wstring(e.queuedAt)+L" unit="+std::to_wstring(e.unit)+
     L" stage="+stages[e.flags-movingacquisition::TypeBlocked]+L" mission="+std::to_wstring(int(e.phase)-1)+L" queued="+std::to_wstring(int(e.owner)-1)+
-    detail+L" target="+std::to_wstring(e.target));continue;
+    detail+L" target="+std::to_wstring(e.target);
+   autolog::writeDeferred(message);diag(message);continue;
   }
   if(e.flags>=0x60&&e.flags<=0x6f){
    const wchar_t* stage=L"unknown";
@@ -2786,10 +2862,11 @@ static asyncwork::Latest<worldrender::Job,worldrender::Frame> worker(worldrender
 static worldpresentation::Submission submission;
 static fastworld::Config current;
 static std::shared_ptr<const worldrender::Frame> handed;static DWORD submittedAt=0;
+static std::vector<specialoverlay::Identity> submittedModels;
 static bool retryDue(DWORD now){const auto complete=worker.get();return submittedAt&&DWORD(now-submittedAt)>=200&&(!complete||complete->tick!=submittedAt);}
 static void clearContent(){
  if(submission.invalidate())worker.invalidate();
- handed.reset();submittedAt=0;fastworld::host().hide();overlaycompositor::host().hide(overlaycompositor::WorldMap);
+ handed.reset();submittedAt=0;submittedModels.clear();fastworld::host().hide();overlaycompositor::host().hide(overlaycompositor::WorldMap);
 }
 static void invalidate(){clearContent();current={};}
 static bool sameSource(){return current.valid()&&externalWorldSource&&current.world.sameWorld(externalWorldSource->key)&&
@@ -2800,10 +2877,11 @@ static void service(const worldframe::ViewportFrame*viewport,const nativeviewhos
   if(viewport->status!=external::mainview::ReadStatus::Ready||!viewport->display.visible()||!viewport->view.valid()||
      viewport->view.transform!=transform||!viewport->world.sameWorld(externalWorldSource->key)){invalidate();return;}
   fastworld::Config next{game,viewport->world,viewport->view,int(client.right),int(client.bottom),shared&&shared->sidebarStatus==3,
-   worldframe::acquireClient(pid,externalReader.generation())};
-  if(!current.same(next)){invalidate();current=std::move(next);}
+   worldframe::acquireClient(pid,externalReader.generation()),informationFPS()};
+  if(!current.same(next)){invalidate();current=std::move(next);}else current.refreshHz=next.refreshHz;
  }else if(!sameSource()||current.view.transform!=transform||current.width!=client.right||current.height!=client.bottom){invalidate();return;}
  if(!sameSource())return;
+ if(!submittedModels.empty()&&!specialoverlayhost::confirmed(submittedModels))clearContent();
  const auto context=overlaycompositor::host().capture(uintptr_t(game),pid);
  // An opaque replacement scene (and its feedback) owns its own committed
  // camera. Keep the map pixels as a separate reprojectable compositor layer
@@ -2956,14 +3034,17 @@ static void hideEmptyUnitPanel(){
 static void paint(){
  readtrace::EventScope event(externalReader.readFallback,readtrace::Event::Paint);
  readtrace::Scope reads(externalReader.readFallback,readtrace::Site::Hud);
- static pipelineperf::Window timings(L"host-paint",{L"total",L"information",L"world-handoff",L"panels",L"hud"});pipelineperf::Scope total(timings,0,critical);
+ static pipelineperf::Window timings(L"host-paint",{L"total",L"information",L"world-handoff",L"panels",L"hud",L"preflight",L"hidden-cleanup",L"viewport",L"projection-gates"});pipelineperf::Scope total(timings,0,critical);
  ++displayCounters.paints;
+ pipelineperf::Scope preflight(timings,5);
  hideEmptyUnitPanel(); // also during an information HOLD or missing viewport
- if(!overlayvisibility::visible()){formationoverlay::hide();unitpanelhost::panel.hide();renderupgrade::stop();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchhost::suspend();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
+ const bool visible=overlayvisibility::visible();preflight.finish();
+ if(!visible){pipelineperf::Scope hidden(timings,6);formationoverlay::hide();unitpanelhost::panel.hide();renderupgrade::stop();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();minimap::hide();watchhost::suspend();watchwindows::hide();hideConstruction();clearPassengerDisplay();return;}
+ pipelineperf::Scope viewportTiming(timings,7);
  {readtrace::Scope probe(externalReader.readFallback,readtrace::Site::FormationDisplay);formationhost::observe();}
  worldframe::ViewportFrame viewport;
  const bool viewportReady=externalReader.displayViewport(commandMatch(),viewport);
- const auto displayState=viewportReady?viewport.display:external::display::State{};
+ const auto displayState=viewportReady?viewport.display:external::display::State{};viewportTiming.finish();
  {pipelineperf::Scope sample(timings,1);if(enabled||secondaryDisplayRequested())sampleExternal(GetTickCount(),viewportReady?&viewport:nullptr);} // Display cadence is independent of command servicing.
  // Hide a freshly confirmed empty selection before any viewport/HOLD gate.
  if(unitPanelDisplayConfirmedEmpty()){
@@ -2992,6 +3073,7 @@ static void paint(){
  }else if(displayState.readable&&!battlefield){
   minimap::hide();watchhost::suspend();watchwindows::hide();
  }
+ pipelineperf::Scope projectionGates(timings,8);
  nativeviewhost::Transform viewportTransform;
  if(!nativeviewhost::sampleTransform(shared,viewportTransform)||externalSampler.sampledViewport()!=viewportTransform){
   panelMagnetronReceipt=panelMagnetronMatch=0;
@@ -3019,7 +3101,7 @@ static void paint(){
  }
  {static worldpresentation::ContextRevision prior;auto c=overlaycompositor::host().capture(uintptr_t(game),pid);
   if(prior.changed(c.token,c.cameraX,c.cameraY,snap.cameraX,snap.cameraY))++paintRevision;}
- pipelineperf::Scope hud(timings,4);
+ projectionGates.finish();pipelineperf::Scope hud(timings,4);
  if(!enabled||!foregroundGame()||snap.chat){unitpanelhost::panel.hide();worldrender::invalidate();hideSidebarOverlay();overlayRecovery.suspend();hideWorldOverlay();hideAircraftButton();hideConstruction();clearPassengerDisplay();return;}
  if(!externalSampler.crateDisplayCurrent(GetTickCount()))snap.crateCount=0;
  DWORD now=sampleClock(shared);int labelCount=motion.render(renderNow,labelViews);
@@ -3197,6 +3279,7 @@ static void paint(){
  static external::enemies::Marker drawnEnemies[external::enemies::Maximum];static visual::LabelView drawnEnemyViews[MaxLabels];static int drawnEnemyCount,drawnEnemyWidth,drawnEnemyHeight;
  static external::status::Marker drawnStatuses[external::status::Maximum];static visual::LabelView drawnStatusViews[MaxLabels];static int drawnStatusCount,drawnStatusWidth,drawnStatusHeight;
  static std::weak_ptr<const specialoverlayhost::Frame> drawnSpecial;
+ static std::vector<specialoverlay::Identity> drawnSpecialIds;
  static childdisplay::Drawing drawnChildren;static formationhost::Drawing drawnFormation;
  static bool drawnSpiderPhase=false;static moordershost::Drawing drawnMo;static placementdrawing::Drawing drawnPlacement;
  static uint32_t drawnIdleTabs=0,drawnShapeRevision=0;static bool drawnTabPhase=false,drawnOtherCameraBound=false;
@@ -3214,6 +3297,13 @@ static void paint(){
   return a.id==b.id&&a.color==b.color&&a.width==b.width&&a.height==b.height&&a.danger==b.danger&&a.lines==b.lines&&
    fastworld::withinTolerance(a.left+px,b.left,.13)&&fastworld::withinTolerance(a.top+py,b.top,.13)&&fastworld::withinTolerance(a.anchor+px,b.anchor,.13);
  };
+ // A cached combined map raster can outlive the special-model worker.
+ // Retire it before reprojecting a now-native-visible actor, not just mark
+ // it dirty for a later asynchronous redraw.
+ if(!drawnSpecialIds.empty()&&(!specialDrawing.frame||(drawnSpecial.lock()!=specialDrawing.frame&&
+    !specialoverlay::containsIdentities(specialDrawing.frame->identities,drawnSpecialIds)))){
+  worldmap::clearContent();drawnSpecialIds.clear();drawnSpecial.reset();drawnCoverage={};
+ }
  const bool covers=fastworld::covers(drawnCoverage,nativeClip,nativeScale,drawn.cameraX,drawn.cameraY,snap.cameraX,snap.cameraY);
  bool mapChanged=sizeChanged||!covers||drawnSpecial.lock()!=specialDrawing.frame||drawnLabelScale!=labelScalePercent||(statusCount&&drawnSpiderPhase!=spiderPhase)||
   drawnPassengers.size()!=passengerBubbles.size()||!fastworld::translatedArray(drawnPassengers.data(),passengerBubbles.data(),int(passengerBubbles.size()),bubbles)||
@@ -3268,7 +3358,7 @@ static void paint(){
    double(view.x)*(viewportTransform.active?double(viewportTransform.physical.w)/viewportTransform.logical.w:1.),
    double(view.y)*(viewportTransform.active?double(viewportTransform.physical.h)/viewportTransform.logical.h:1.)};
   if(worldmap::submit(std::move(job))){
-   drawn.cameraX=snap.cameraX;drawn.cameraY=snap.cameraY;drawnCoverage=drawCoverage;drawnSpecial=specialDrawing.frame;drawnLabelScale=labelScalePercent;
+   drawn.cameraX=snap.cameraX;drawn.cameraY=snap.cameraY;drawnCoverage=drawCoverage;drawnSpecial=specialDrawing.frame;drawnSpecialIds=specialDrawing.frame?specialDrawing.frame->identities:std::vector<specialoverlay::Identity>{};worldmap::submittedModels=drawnSpecialIds;drawnLabelScale=labelScalePercent;
    drawn.threatCount=snap.threatCount;drawn.crateCount=snap.crateCount;memcpy(drawn.threats,snap.threats,sizeof(Threat)*snap.threatCount);memcpy(drawn.crates,snap.crates,sizeof(CrateMark)*snap.crateCount);
    drawnCount=labelCount;memcpy(drawnViews,labelViews,sizeof(visual::LabelView)*labelCount);
    drawnEnemyCount=enemyCount;drawnEnemyWidth=enemyFrame.width;drawnEnemyHeight=enemyFrame.height;memcpy(drawnEnemyViews,enemyViews,sizeof(visual::LabelView)*enemyCount);memcpy(drawnEnemies,enemyFrame.items,sizeof(external::enemies::Marker)*enemyCount);
@@ -3909,10 +3999,17 @@ static void tick(){
  enum Stage {Total,Entry,Settings,Target,ReadOnly,Sampling,RuntimeSync,Commands,RuntimeCadence,AfterCommands,Display,Panels};
  static pipelineperf::Window timings(L"host-control",{L"total",L"entry",L"settings",L"target",L"read-only",L"world-sample",
   L"runtime-sync",L"command-services",L"runtime-cadence",L"after-commands",L"display-gates",L"panels"});
+ enum DetailStage {DetailTotal,TargetPreference,Reap,BridgeHealth,DebugEntries,CameoPoll,VisibilityInput,Dependencies,RateSync,HideDisplays,ModeStatus,PlayerStatus,Keys,DisabledDetach};
+ static pipelineperf::Window detail(L"host-control-detail",{L"total",L"target-preference",L"reap",L"bridge-health",L"debug-entries",
+  L"cameo-poll",L"visibility-input",L"dependencies",L"rate-sync",L"hide-displays",L"mode-status",L"player-status",L"register-keys",L"disabled-detach"});
+ pipelineperf::Scope detailTotal(detail,DetailTotal,critical);
  readtrace::EventScope event(externalReader.readFallback,readtrace::Event::ControlTick);
  {
   pipelineperf::Scope phase(timings,Entry);
-  serviceGameTargetPreference();reapBridges();logBridgeHealth();updateDebugEntries();
+  {pipelineperf::Scope part(detail,TargetPreference);serviceGameTargetPreference();}
+  {pipelineperf::Scope part(detail,Reap);reapBridges();}
+  {pipelineperf::Scope part(detail,BridgeHealth);logBridgeHealth();}
+  {pipelineperf::Scope part(detail,DebugEntries);updateDebugEntries();}
  }
  DWORD now=GetTickCount();static DWORD lastControl;
  if(lastControl&&DWORD(now-lastControl)<8)return;
@@ -3921,15 +4018,20 @@ static void tick(){
  // Worker completions and the 15s watchdog must not depend on a selected
  // unit, viewport admission or WM_PAINT. Release abandoned resource demand
  // as soon as an outstanding icon job completes, even with the panel hidden.
- if(pid)hostcameo::manager().poll(now);
+ if(pid){pipelineperf::Scope part(detail,CameoPoll);hostcameo::manager().poll(now);}
  {
   pipelineperf::Scope phase(timings,Settings);
-  pollOverlayVisibility();syncSettingDependencies();syncInformationRate();
-  if(!displayFrameRequested()){minimap::hide();watchwindows::hide();watchhost::suspend();}
-  else if(!secondaryDisplayAvailable()){minimap::hideSecondary();watchwindows::hideSecondary();}
-  updateModeStatus(now);updatePlayerTestUI();
-  if(registeredHotkeyMode!=desiredHotkeyMode())registerKeys();
-  if(!enabled&&!secondaryDisplayRequested()){if(pid||shared)detach(L"host-disabled");clockState(false,informationFPS());return;}
+  {pipelineperf::Scope part(detail,VisibilityInput);pollOverlayVisibility();}
+  {pipelineperf::Scope part(detail,Dependencies);syncSettingDependencies();}
+  {pipelineperf::Scope part(detail,RateSync);syncInformationRate();}
+  {pipelineperf::Scope part(detail,HideDisplays);
+   if(!displayFrameRequested()){minimap::hide();watchwindows::hide();watchhost::suspend();}
+   else if(!secondaryDisplayAvailable()){minimap::hideSecondary();watchwindows::hideSecondary();}
+  }
+  {pipelineperf::Scope part(detail,ModeStatus);updateModeStatus(now);}
+  {pipelineperf::Scope part(detail,PlayerStatus);updatePlayerTestUI();}
+  {pipelineperf::Scope part(detail,Keys);if(registeredHotkeyMode!=desiredHotkeyMode())registerKeys();}
+  if(!enabled&&!secondaryDisplayRequested()){pipelineperf::Scope part(detail,DisabledDetach);if(pid||shared)detach(L"host-disabled");clockState(false,informationFPS());return;}
  }
  pipelineperf::Scope targetTiming(timings,Target);
  static DWORD lastCoreLeasePoll=0;
@@ -4123,12 +4225,12 @@ static void applySettingsFolds(){
  const auto placed=settingsfold::layout(items,visibleGroups);
  for(size_t n=0;n<pageControls.size();++n){auto&c=pageControls[n];c.rect=c.fullRect;c.rect.y=placed[n].y;c.foldHidden=placed[n].hidden;}
  std::set<int>groups;for(const auto&c:pageControls)if(c.fold)groups.insert(c.fold);
- for(int id:groups)SetDlgItemTextW(ui,id,failedSettingGroups.count(id)?L"错误 · 已展开":openedSettingGroups.count(id)?L"收起设置":L"展开设置");
+ for(int id:groups)setDisplayCaption(GetDlgItem(ui,id),failedSettingGroups.count(id)?L"错误 · 已展开":openedSettingGroups.count(id)?L"收起设置":L"展开设置");
 }
 static int pageBottom(){int bottom=uilayout::BodyTop;for(const auto&c:pageControls)if(c.page==activePage&&!c.foldHidden)bottom=std::max(bottom,c.rect.y+c.visibleHeight);return bottom+6;}
 static unsigned panelDpi=96;static int scrollX=0;static bool arrangingPanel=false;
 static int logical(int n){return MulDiv(n,96,int(panelDpi));}
-static void layoutPanel(){
+static void layoutPanel(bool repaintNow=true){
  if(!ui||arrangingPanel)return;arrangingPanel=true;
 #ifdef RA2_CONSOLE_WEBVIEW2
  // The visible MVVM view owns scrolling, folds and responsive layout. These
@@ -4156,7 +4258,7 @@ static void layoutPanel(){
  if(!batch||!EndDeferWindowPos(batch))for(const auto&c:pageControls){int cid=GetDlgCtrlID(c.hwnd);if(cid>=910&&cid<=915)ShowWindow(c.hwnd,activePage==0?SW_SHOWNA:SW_HIDE);auto r=uilayout::visible(c.rect,c.page,height,width,scrollY);r.x-=scrollX;SetWindowPos(c.hwnd,nullptr,px(r.x),px(r.y),px(r.w),px(r.h),SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS|SWP_NOREDRAW|(c.page<0?0:c.page==activePage&&!c.foldHidden?SWP_SHOWWINDOW:SWP_HIDEWINDOW));}
  int viewport=std::max(1,uilayout::bodyBottom(height)-uilayout::BodyTop);SCROLLINFO si{sizeof si,SIF_RANGE|SIF_PAGE|SIF_POS|SIF_DISABLENOSCROLL};si.nMin=0;si.nMax=maximum+viewport-1;si.nPage=viewport;si.nPos=scrollY;SetScrollInfo(ui,SB_VERT,&si,TRUE);
  si.nMax=uilayout::Width-1;si.nPage=std::max(1,width);si.nPos=scrollX;SetScrollInfo(ui,SB_HORZ,&si,TRUE);
- arrangingPanel=false;RedrawWindow(ui,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+ arrangingPanel=false;RedrawWindow(ui,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|(repaintNow?RDW_UPDATENOW:0));
 }
 static void setConsoleFeedback(HWND control,const std::wstring&text){
  if(!control)return;SetWindowTextW(control,text.c_str());
@@ -4170,7 +4272,7 @@ static void updateConsoleFoldErrors(){
  if(shared&&shared->networkHouseStatus<0)next.insert(9614);
  if(shared&&shared->playerControlStatus<0)next.insert(9612);
  if(snap.techError<0||(shared&&shared->techParameterStatus<0))next.insert(9607);
- if(next==failedSettingGroups)return;failedSettingGroups=std::move(next);applySettingsFolds();layoutPanel();
+ if(next==failedSettingGroups)return;failedSettingGroups=std::move(next);applySettingsFolds();layoutPanel(false);
 }
 static void setConsoleTooltip(HWND control,const std::wstring&text){
  if(!control)return;for(const auto&c:pageControls)if(c.hwnd==control){const auto next=c.help+(text.empty()?L"":L"\n"+text);const auto old=reinterpret_cast<const std::wstring*>(GetPropW(control,L"RA2.Tip.Text"));if(!old||*old!=next)modernui::tip(control,next);return;}
@@ -4279,7 +4381,7 @@ static void prepareConsoleSettingsModel(){
   if(id==423||id==449||id==453)SetPropW(c.hwnd,L"RA2.Console.ActionRole",reinterpret_cast<HANDLE>(1));
   else if(id==108||id==426||id==443||id==814||id==9185)SetPropW(c.hwnd,L"RA2.Console.ActionRole",reinterpret_cast<HANDLE>(2));
   if(id==9185||id==9176)SetPropW(c.hwnd,L"RA2.Console.Immediate",reinterpret_cast<HANDLE>(1));
-  if(foldButton||captionsOnly||id==431||id==905||id==989||id==990||id==991){SetPropW(c.hwnd,L"RA2.Console.Skip",reinterpret_cast<HANDLE>(1));ShowWindow(c.hwnd,SW_HIDE);}
+  if(foldButton||captionsOnly||id==431||id==445||id==446||id==447||id==905||id==989||id==990||id==991){SetPropW(c.hwnd,L"RA2.Console.Skip",reinterpret_cast<HANDLE>(1));ShowWindow(c.hwnd,SW_HIDE);}
  }
  layoutPanel();
 }
@@ -4390,7 +4492,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
 #ifdef RA2_CONSOLE_WEBVIEW2
  SetPropW(statusLabel,L"RA2.Console.Status",reinterpret_cast<HANDLE>(1));SetPropW(statusLabel,L"RA2.Console.StatusText",reinterpret_cast<HANDLE>(&statusText));
 #endif
- control(L"BUTTON",L"重新连接游戏",20,1420,200,28,431,BS_PUSHBUTTON|WS_TABSTOP);control(L"BUTTON",L"使用说明",235,1420,185,28,432,BS_PUSHBUTTON|WS_TABSTOP);control(L"BUTTON",L"退出",435,1420,190,28,433,BS_PUSHBUTTON|WS_TABSTOP);EnableWindow(unloadKeyEdit,TRUE);EnableWindow(GetDlgItem(w,453),TRUE);EnableWindow(hookChecks[1],TRUE);SetWindowTextW(hookChecks[1],L"智能卸载");finalizeTacticalLayout();createDebugEntryControls();applyPanelDpi(panelDpi);ready=true;updateDebugEntries(true);syncSettingDependencies(true);fillTech(true);fillTypeBindings(true);SetTimer(w,1,250,nullptr);SetTimer(w,2,80,nullptr);registerKeys();return 0;}
+ control(L"BUTTON",L"重新连接游戏",20,1420,200,28,431,BS_PUSHBUTTON|WS_TABSTOP);control(L"BUTTON",L"退出",435,1420,190,28,433,BS_PUSHBUTTON|WS_TABSTOP);EnableWindow(unloadKeyEdit,TRUE);EnableWindow(hookChecks[1],TRUE);SetWindowTextW(hookChecks[1],L"智能卸载");finalizeTacticalLayout();createDebugEntryControls();applyPanelDpi(panelDpi);ready=true;updateDebugEntries(true);syncSettingDependencies(true);fillTech(true);fillTypeBindings(true);SetTimer(w,1,250,nullptr);SetTimer(w,2,80,nullptr);registerKeys();return 0;}
  case WM_DISPLAYCHANGE:informationMonitor.invalidate();secondaryDisplayMonitor.invalidate();minimap::invalidateDisplays();watchwindows::invalidateDisplays();syncInformationRate(true);if(enabled||secondaryDisplayRequested())paint();return 0;
  case WM_SIZE:layoutPanel();return 0;
  case WM_DPICHANGED:{applyPanelDpi(HIWORD(wp));if(!(GetWindowLongPtrW(w,GWL_STYLE)&WS_CHILD)&&!GetPropW(w,L"RA2.Suite.Managed")){auto r=(RECT*)lp;SetWindowPos(w,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);}return 0;}
@@ -4586,7 +4688,7 @@ if(id==991){wchar_t query[128]{};GetWindowTextW(featureSearch,query,128);std::ws
   save();registerKeys();diag(L"hook switches flags="+std::to_wstring(flags()));notify(L"功能开关已保存。");}
  else if(id==455){ejectMode=SendMessageW(ejectCheck,BM_GETCHECK,0,0)==BST_CHECKED;hookEject=ejectMode;if(ejectMode){hookEject=true;SendMessageW(hookChecks[2],BM_SETCHECK,BST_CHECKED,0);}save();notify(ejectMode?L"逃生助手已开启：跟踪选中的己方载具，为幸存乘员安排部署或其他后续任务。":L"逃生助手已关闭。");}
  else if(id==457){WORD next=WORD(SendMessageW(ejectKeyEdit,HKM_GETHOTKEY,0,0)),old=ejectKey;ejectKey=0;bool conflict=keyConflict(next,"",false);ejectKey=old;if(conflict){notify(L"快捷键冲突，请换一个组合。");return 0;}ejectKey=next;save();registerKeys();notify(L"幸存乘员开关快捷键已保存。");}
- else if(id==453)send(SmartUnload);
+
  else if(id==454)send(CancelAdvanced);
  else if(id==477){magnetronMode=SendMessageW(magnetronCheck,BM_GETCHECK,0,0)==BST_CHECKED;save();registerKeys();notify(magnetronMode?L"磁电轮换攻击已开启；按配置的增强鼠标键点地面；按住键可留空。":L"磁电轮换攻击已关闭。");}
  else if(id==479){WORD next=WORD(SendMessageW(magnetronKeyEdit,HKM_GETHOTKEY,0,0)),prior=magnetronKey;magnetronKey=0;bool conflict=keyConflict(next,"",false);magnetronKey=prior;if(conflict){notify(L"此按键与已有功能冲突。");return 0;}magnetronKey=next;save();registerKeys();notify(L"磁电轮换攻击按住键已保存。");}
@@ -4602,7 +4704,7 @@ if(id==991){wchar_t query[128]{};GetWindowTextW(featureSearch,query,128);std::ws
    buildAnywhereMode?L"高危：扩展建筑放置范围已开启，可能影响联机同步。":L"扩展建筑放置范围已关闭，等待游戏恢复默认限制。");
   save();}
  else if(id==431){requestGameReconnect();}
- else if(id==432)ShellExecuteW(w,L"open",path(L"README.txt").c_str(),nullptr,root.c_str(),SW_SHOWNORMAL);else if(id==433)PostMessageW(w,WM_CLOSE,0,0);return 0;}
+ else if(id==433)PostMessageW(w,WM_CLOSE,0,0);return 0;}
  case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{HDC dc=(HDC)wp;SetBkMode(dc,OPAQUE);int id=GetDlgCtrlID((HWND)lp);SetTextColor(dc,id>=900&&id<=905?modernui::Accent:id==989?modernui::Text:modernui::Muted);SetBkColor(dc,modernui::Background);return (LRESULT)bgBrush;}
  case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:{HDC dc=(HDC)wp;SetTextColor(dc,modernui::Text);SetBkColor(dc,modernui::Field);return (LRESULT)editBrush;}
  case WM_CLOSE:
@@ -4634,7 +4736,7 @@ if(id==991){wchar_t query[128]{};GetWindowTextW(featureSearch,query,128);std::ws
  if(!consoleClosePrepared)
 #endif
   save();
- stopClock();KillTimer(w,1);KillTimer(w,2);detach(L"host-destroy");for(int id:registeredKeyIDs)UnregisterHotKey(w,id);registeredKeyIDs.clear();PostQuitMessage(0);return 0;}return DefWindowProcW(w,msg,wp,lp);}
+ stopClock();KillTimer(w,1);KillTimer(w,2);detach(L"host-destroy");autolog::shutdownDeferred();for(int id:registeredKeyIDs)UnregisterHotKey(w,id);registeredKeyIDs.clear();PostQuitMessage(0);return 0;}return DefWindowProcW(w,msg,wp,lp);}
 int WINAPI wWinMain(HINSTANCE h,HINSTANCE,LPWSTR,int show){SetProcessDPIAware();HANDLE single=CreateMutexW(nullptr,FALSE,L"Local\\RA2Assist_v013_Host");if(GetLastError()==ERROR_ALREADY_EXISTS){MessageBoxW(nullptr,L"战术助手已在运行。",L"尤里战术助手",MB_OK);return 0;}
  wchar_t p[2048];GetModuleFileNameW(nullptr,p,2048);root=p;root.resize(root.find_last_of(L"\\/"));autolog::initialize(root);autolog::write(L"host-start criticalLog=automatic rotation=2MiB+2 backups; verbose Debug.Diagnostics is independent");loadAdditionalSettings();
  megaQueueMode=value(L"Orders",L"MegaMissionBackend",0)==1?1u:0u;

@@ -19,7 +19,7 @@ static asyncwork::Latest<AircraftPaint,AircraftPixels> aircraftPainter([](const 
   std::wstring text=std::to_wstring(request.idle)+L"/"+std::to_wstring(request.total);r.left=36;r.right-=5;DrawTextW(dc,text.c_str(),-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE);SelectObject(dc,oldFont);GdiFlush();
  memcpy(result->pixels.data(),bits,result->pixels.size()*4);SelectObject(dc,old);DeleteObject(font);DeleteObject(bitmap);DeleteDC(dc);return result;
 });
-static void hideAircraftButton(){aircraftButtonBox={};if(aircraftButton)ShowWindow(aircraftButton,SW_HIDE);}
+static void hideAircraftButton(){aircraftButtonBox={};if(aircraftButton&&IsWindowVisible(aircraftButton))ShowWindow(aircraftButton,SW_HIDE);}
 static void destroyAircraftButton(){aircraftPainter.shutdown();if(aircraftButton)DestroyWindow(aircraftButton);aircraftButton=nullptr;}
 static LRESULT CALLBACK aircraftButtonProc(HWND window,UINT message,WPARAM wp,LPARAM lp){
  if(message==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
