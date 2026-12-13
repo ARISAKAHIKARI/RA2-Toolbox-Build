@@ -52,7 +52,8 @@ activeFoldGroup=9608;
 typeList=combo(440,20,315,300);SetPropW(typeList,L"RA2.Console.Label",const_cast<wchar_t*>(L"单位类型"));typeKey=key(441,0,345,180);SetPropW(typeKey,L"RA2.Console.Label",const_cast<wchar_t*>(L"选兵快捷键"));button(443,L"解除绑定",537,88);next();
 label(L"手动添加单位 ID",20,180);typeIdEdit=edit(467,L"",210,315);button(449,L"添加",537,88);next();
 tapEdit=number(444,L"选兵双按间隔 / 毫秒",doubleMs,L"20–5000");
-typeCS=toggle(445,L"此单位类型参与自动移动攻击（CS）",false);next();
+// Retain the legacy automatic-CS control for old settings handlers only.
+typeCS=placedControl({-3,{0,0,1,1}},L"BUTTON",L"",445,BS_AUTOCHECKBOX);EnableWindow(typeCS,FALSE);
 activeFoldGroup=0;
 toggle(786,L"快捷键冲突时执行所有匹配功能",extra.allHotkeys);next();
 note(L"同时执行多项功能时，同一单位后收到的命令可能替代前一条命令。",44);
@@ -355,9 +356,11 @@ item(L"STATIC",L"触发视角保护：关闭",20,605,9539,0,44);next(44);
 button(9094,L"Sticky 驻守（实验性／支持联机进入）",20,306);key(9095,extra.stickyKey);next();note(L"所选地面单位进入 Sticky=6；默认 Ctrl+Alt+S，可改组合或双击。联机仅支持同步进入，重复键不重发，退出尚未实现。单机可再次按键或手动下令解除；实际进入后显示金色标记。");
 for(int i=0;i<selectedmode::Count;++i){button(9170+2*i,selectedmode::label(i),20,306);key(9171+2*i,extra.missionModeKeys[i]);next();}
 note(L"前三项为一次原版任务，默认未绑定；驻守是 Guard=5。攻击脚下默认 Ctrl+Alt+F，可改组合键或双击，对选中的己方步兵、战车各自下令；零射程武器按原生判定选择自身或当前格，不修改射程、冷却及弹药。这些命令不解除 Sticky。",84);
-csCheck=toggle(446,L"自动移动攻击（CS，暂不可用）",csMode,20,306);csKeyEdit=key(447,csKey);next();
+// Retired automatic CS: keep hidden HWNDs for legacy configuration handlers.
+csCheck=placedControl({-3,{0,0,1,1}},L"BUTTON",L"",446,BS_AUTOCHECKBOX);EnableWindow(csCheck,FALSE);
+csKeyEdit=placedControl({-3,{0,0,1,1}},HOTKEY_CLASSW,L"",447,0);SendMessageW(csKeyEdit,HKM_SETHOTKEY,csKey,0);EnableWindow(csKeyEdit,FALSE);
 csHoldCheck=toggle(473,L"按键移动攻击（CS）",csHoldEnabled,20,210);csHoldEdit=key(474,csHoldKey,240,258,true);mouse(pointerinput::MouseCS);next();
-note(L"自动 CS 暂不可用，旧设置与开关快捷键不再执行。按键 CS 保留，使用原版移动攻击命令。");
+note(L"按键 CS 使用原版移动攻击命令。");
 toggle(9090,L"高危：视角缩放（实验性）",extra.viewZoomEnabled);next();
 label(L"视角倍率",20,260);choices(combo(9091),{L"全图（MAX）",L"50%",L"66.7%",L"75%",L"80%",L"100%",L"125%",L"150%",L"200%",L"300%",L"400%"},viewzoom::index(extra.viewZoomPercent));next();
 button(9092,L"恢复 100%",20,280);next();
