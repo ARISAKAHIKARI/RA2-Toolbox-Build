@@ -62,7 +62,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist/input dist/base dist/release
+          mkdir -p dist/input dist/base
           gh run download "$BUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$UPDATE_ARTIFACT" --dir dist/input
           gh release download v1.0.53.1 --repo "$GITHUB_REPOSITORY" --pattern 'RA2Toolbox-1.0.53.1-x64-Full.zip' --dir dist/base
           test -s dist/input/RA2Toolbox-1.0.54-7f3f179-x64-Update.zip
