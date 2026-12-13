@@ -43,7 +43,8 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([str(exe)],check=True)
 assert 'for(const auto&root:candidateRoots(r.root))' in bank
 assert 'if(catalog.ready()&&paletteReady&&baseIcon&&yrIcon)break' in bank
-assert 'result->ready=!result->types.empty()' in bank
+assert 'result->ready=catalog.ready()&&!ids.empty()&&disk.verified()' in bank
+assert 'result->missing==0' not in bank and 'expectedCoverage' not in bank
 assert 'result->types.emplace(kv.first,kv.second)' in bank
 assert 'diagnosticArchiveInventory()' in bank
 assert 'layer->pinMetadataCopies(n)' in bank and 'local.addPresentationMetadata(rules,bytes)' in bank
