@@ -31,7 +31,7 @@ struct Shared {
 };
 static Shared shared,*sh=&shared;
 struct Snapshot{uint32_t autoRepair=0,repairTotal=0;int frame=0;};static Snapshot snap;
-struct Building{uint32_t pointer,type,id,house;int hp=50,maximum=100;bool repairing=false,repairable=true,allowed=true,alive=true;};
+struct Building{uint32_t pointer,type,id,house;int hp=50,maximum=100;bool repairing=false,repairable=true,allowed=true,alive=true,selectable=true,insignificant=false,immune=false;int foundation=0;bool customFoundationHasCells=true;uint32_t customFoundationData=0xA00000;};
 static std::vector<Building> buildings;
 static uint32_t match=1,lastHouse=0x200000;
 static int currentFrame=0;static bool chat=false,externalInputFrame=false,queueAvailable=true;
@@ -57,10 +57,12 @@ static uint32_t runtimeDemandRevision=1;
 struct Vec{uint32_t vt,items;int capacity;uint32_t flags;int count,step;};
 static uint32_t missingLiveRead=0;
 static bool read(uint32_t at,void*out,size_t n){
- for(const auto&b:buildings)if(at==b.type+0x24||at==b.type+0xA0||at==b.type+0x157A){++typeReads;break;}
+ for(const auto&b:buildings)if(at==b.type+0x24||at==b.type+0x230||at==b.type+0x232||at==b.type+0x233||at==b.type+0xE20||at==b.type+0xEF0||at==b.type+0xA0||at==b.type+0x157A){++typeReads;break;}
  if(!sampleReadDepth){
   if(missingLiveRead&&uint64_t(at)<=missingLiveRead&&uint64_t(at)+n>missingLiveRead)return false;
   auto copy=[&](const auto&value){if(n!=sizeof value)return false;std::memcpy(out,&value,n);return true;};
+  if(at>=0x8192B8u&&at<0x8192B8u+21u*4u)return copy(int(1));
+  if(at>=0x819310u&&at<0x819310u+21u*4u)return copy(int(1));
   for(const auto&b:buildings){
    if(at==b.pointer)return copy(uint32_t(0x7E3EBC));
    if(at==b.pointer+0x10)return copy(b.id);
@@ -73,6 +75,12 @@ static bool read(uint32_t at,void*out,size_t n){
    if(at==b.pointer+0x6E8)return copy(uint8_t(b.repairing));
    if(at==b.type+0xA0)return copy(b.maximum);
    if(at==b.type+0x157A)return copy(uint8_t(b.repairable));
+   if(at==b.type+0x230)return copy(uint8_t(b.selectable));
+   if(at==b.type+0x232)return copy(uint8_t(b.insignificant));
+   if(at==b.type+0x233)return copy(uint8_t(b.immune));
+   if(at==b.type+0xE20)return copy(b.customFoundationData);
+   if(at==b.type+0xEF0)return copy(b.foundation);
+   if(at==b.customFoundationData)return copy(b.customFoundationHasCells?uint32_t(0):uint32_t(0x7FFF7FFFu));
    if(at==b.type+0x24&&n==23){std::memset(out,0,n);std::memcpy(out,b.allowed?"FACTORY":"BLOCKED",8);return true;}
   }
   return false;
@@ -114,11 +122,13 @@ static void prepareSample(){
  auto set=[&](uint32_t at,const auto&value){std::memcpy(bytes.data()+at,&value,sizeof value);};
  Vec list{0,0x100000,int(buildings.size()),0,int(buildings.size()),0};
  set(0xA8EB40,list);set(0xA8EC78,list);set(0xA8ED84,currentFrame);
- for(size_t i=0;i<buildings.size();++i){const auto&b=buildings[i];set(list.items+uint32_t(i)*4,b.pointer);set(b.pointer,uint32_t(0x7E3EBC));set(b.pointer+0x10,b.id);set(b.pointer+0x6C,b.hp);set(b.pointer+0x74,b.alive);set(b.pointer+0x90,b.alive);set(b.pointer+0x81,uint8_t(!b.alive));set(b.pointer+0x21C,b.house);set(b.pointer+0x520,b.type);set(b.pointer+0x6E8,b.repairing);set(b.type+0xA0,b.maximum);set(b.type+0x157A,b.repairable);std::memcpy(bytes.data()+b.type+0x24,b.allowed?"FACTORY":"BLOCKED",8);}
+ for(int i=0;i<21;++i){set(0x8192B8u+uint32_t(i)*4,int(1));set(0x819310u+uint32_t(i)*4,int(1));}
+ for(size_t i=0;i<buildings.size();++i){const auto&b=buildings[i];set(list.items+uint32_t(i)*4,b.pointer);set(b.pointer,uint32_t(0x7E3EBC));set(b.pointer+0x10,b.id);set(b.pointer+0x6C,b.hp);set(b.pointer+0x74,b.alive);set(b.pointer+0x90,b.alive);set(b.pointer+0x81,uint8_t(!b.alive));set(b.pointer+0x21C,b.house);set(b.pointer+0x520,b.type);set(b.pointer+0x6E8,b.repairing);set(b.type+0xA0,b.maximum);set(b.type+0x157A,b.repairable);set(b.type+0x230,uint8_t(b.selectable));set(b.type+0x232,uint8_t(b.insignificant));set(b.type+0x233,uint8_t(b.immune));set(b.type+0xE20,b.customFoundationData);set(b.type+0xEF0,b.foundation);set(b.customFoundationData,b.customFoundationHasCells?uint32_t(0):uint32_t(0x7FFF7FFFu));std::memcpy(bytes.data()+b.type+0x24,b.allowed?"FACTORY":"BLOCKED",8);}
  worldframe::Key key{};key.match=match;key.frame=currentFrame;key.house=lastHouse;worldFrame.reset(key);
  auto acquire=[&](uint32_t at,void*out,size_t n){if(missingSamplePage&&at<missingSamplePage+4096&&uint64_t(at)+n>missingSamplePage)return false;std::memcpy(out,bytes.data()+at,n);return true;};
  worldFrame.prefetch(acquire,0xA8EB40,sizeof list);worldFrame.prefetch(acquire,list.items,buildings.size()*4);
- for(const auto&b:buildings){worldFrame.prefetch(acquire,b.pointer,0x800);worldFrame.prefetch(acquire,b.type,0x1600);}
+ worldFrame.prefetch(acquire,0x8192B8u,21u*4u);worldFrame.prefetch(acquire,0x819310u,21u*4u);
+ for(const auto&b:buildings){worldFrame.prefetch(acquire,b.pointer,0x800);worldFrame.prefetch(acquire,b.type,0x1600);if(b.foundation==0x7F)worldFrame.prefetch(acquire,b.customFoundationData,4);}
  worldFrameReady=worldFrame.seal()&&workerRoster.build(worldFrame,false,workerRosterScratch);
  if(worldFrameReady)indexedFrame=currentFrame;
 }
@@ -164,15 +174,50 @@ int main(int argc,char**argv){regressionOnly=argc>1&&std::string(argv[1])=="--re
   sh->flags=AutoRepair;tick(1100,1);
   expect(sent.size()==1&&autoWas,"first callback after enable executes immediately");
  });
+ run("repair_requires_selectable_nonimmune_real_building",false,[]{
+  setup();buildings[0].selectable=false;tick(1000,1);
+  expect(sent.empty(),"Selectable=no building is never auto-repaired");
+  setup();buildings[0].immune=true;tick(1000,1);
+  expect(sent.empty(),"Immune=yes building is never auto-repaired");
+  setup();buildings[0].insignificant=true;tick(1000,1);
+  expect(sent.empty(),"Insignificant helper building is never auto-repaired");
+ });
+ run("repair_requires_nonempty_foundation",false,[]{
+  setup();buildings[0].foundation=-1;tick(1000,1);
+  expect(sent.empty(),"Foundation=None has no repairable footprint");
+  setup();buildings[0].foundation=21;tick(1000,1);
+  expect(sent.empty(),"unknown foundation index fails closed");
+ });
+ run("ares_custom_foundation_virtual_without_cells_is_rejected",false,[]{
+  setup();buildings[0].foundation=0x7F;buildings[0].customFoundationHasCells=false;tick(1000,1);
+  expect(sent.empty(),"Ares custom foundation with only end marker is a virtual/no-footprint building");
+  setup();buildings[0].foundation=0x7F;buildings[0].customFoundationHasCells=true;tick(1000,1);
+  expect(sent.size()==1,"Ares custom foundation with occupied cells remains eligible");
+ });
+ run("unrepairable_override_does_not_bypass_hard_repair_gates",false,[]{
+  setup();sh->flags=AutoRepair|RepairUnrepairable;buildings[0].repairable=false;tick(1000,1);
+  expect(sent.size()==1,"unrepairable override still admits a selectable physical building");
+  setup();sh->flags=AutoRepair|RepairUnrepairable;buildings[0].immune=true;tick(1000,1);
+  expect(sent.empty(),"unrepairable override cannot bypass Immune=yes");
+  setup();sh->flags=AutoRepair|RepairUnrepairable;buildings[0].foundation=-1;tick(1000,1);
+  expect(sent.empty(),"unrepairable override cannot bypass missing footprint");
+ });
+ run("hard_repair_gates_rechecked_at_live_admission",false,[]{
+  setup(true,true,1);currentFrame=1;prepareSample();
+  expect(collectRepairs(lastHouse,1000)==1,"eligible building enters candidate batch");
+  buildings[0].immune=true;
+  expect(checkedRepairAdmission(repairOrders[0],lastHouse,true)==RepairAdmission::Skip,
+         "live Immune=yes change rejects candidate before native Repair event");
+ });
  run("shared_building_type_metadata_per_collection_only",false,[]{
   setup(true,true,32);
   for(auto&building:buildings)building.type=buildings.front().type;
   auto&filter=featureConfig.filters[featuretypes::RepairBuilding];
   filter.custom=1;filter.count=1;std::memcpy(filter.ids[0],"FACTORY",8);
   currentFrame=1;prepareSample();
-  expect(collectRepairs(lastHouse,1000)==32&&typeReads==3,"type name, policy and strength read once for 32 buildings");
+  expect(collectRepairs(lastHouse,1000)==32&&typeReads==7,"type policy, selection, immunity, footprint and strength read once for 32 buildings");
   typeReads=0;
-  expect(checkedRepairAdmission(repairOrders[0],lastHouse,true)==RepairAdmission::Issue&&typeReads==3,"live admission rereads current type metadata once");
+  expect(checkedRepairAdmission(repairOrders[0],lastHouse,true)==RepairAdmission::Issue&&typeReads==7,"live admission rereads current type metadata once");
   missingLiveRead=buildings[0].type+0x24;
   expect(checkedRepairAdmission(repairOrders[0],lastHouse,true)==RepairAdmission::Unknown,"unreadable filtered TypeID is unknown");
  });
