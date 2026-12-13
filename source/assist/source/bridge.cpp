@@ -1670,9 +1670,8 @@ static void consumePlanning(int channel){sharedPlanningBudget.consume(channel);}
 // click. Archive uses the same original constructor as PlanConnect, but its
 // receiver and the produced aircraft's exit behavior need real-game testing.
 static bool airportRallyCurrent(const intent::EventOrder&o){
- int session=-1;
  if(!sh||sh->stop||fault||!readonly::commands(sh)||privateOutActive()||
-    !read(0xA8B238,&session,4)||!techenhancement::airportExperiment(sh->techEnhance,session)||
+    !techenhancement::airportRallyEnabled(sh->techEnhance)||
     !simulationReady()||snap.chat||!sh->foreground||!commandRosterReady())return false;
  const auto&box=sh->pointer;const auto&i=box.intent;
  if(box.request==box.ack||i.operation!=pointerinput::FollowNative||
@@ -1691,8 +1690,7 @@ static bool airportRallyCurrent(const intent::EventOrder&o){
     readMapCell(int(pointerCell%1000),int(pointerCell/1000))!=0;
 }
 static int airportRallyClick(const pointerinput::Intent&i){
- int session=-1;
- if(!sh||!read(0xA8B238,&session,4)||!techenhancement::airportExperiment(sh->techEnhance,session)||
+ if(!sh||!techenhancement::airportRallyEnabled(sh->techEnhance)||
     i.operation!=pointerinput::FollowNative||!(i.bindings&pointerinput::LeftClick)||
     (i.bindings&(pointerinput::Shift|pointerinput::NativeForced|pointerinput::RightClick))||
     i.count!=1||pointerTarget||!pointerCell)return 0;
@@ -1715,8 +1713,7 @@ static int airportRallyClick(const pointerinput::Intent&i){
  return accepted?1:-6;
 }
 static void airportMissileCameos(uint32_t house,DWORD now){
- int session=-1;
- if(!sh||sh->stop||fault||!catalogueReady||!read(0xA8B238,&session,4)||!techenhancement::airportExperiment(sh->techEnhance,session)||
+ if(!sh||sh->stop||fault||!catalogueReady||!techenhancement::airportMissileEnabled(sh->techEnhance)||
     !nativeDependenciesReady(0x4F7870,0x5F7900,0x6ABC60,0x6A6300))return;
  static DWORD lastScan=0;static uint32_t lastEpoch=0;
  if(lastEpoch==match&&DWORD(now-lastScan)<500)return;lastEpoch=match;lastScan=now;
@@ -2452,7 +2449,7 @@ static void suspendedOptions(){
  if(sh->renderReveal==3)directMapRevealReady();
  else if(!directGroupRestore(directpatch::Group::Map))snap.renderRevealStatus=-2;
  if(!sh->renderReveal)renderRevealTick(false);
- if(!sh->techEnhance)restoreTechEnhancement();
+ if(!(sh->techEnhance&1u))restoreTechEnhancement();
  if(!(sh->flags&BuildAnywhere)){riskPlacementActive=false;restoreRiskSite(riskSites[0]);directGroupRestore(directpatch::Group::Placement);}
  if(!(sh->flags&NativeAirWaypoints)){riskAirActive=false;restoreRiskSite(riskSites[1]);restoreRiskSite(riskSites[2]);}
  if(!sh->lowDamageFilter||!sh->lowDamageNetwork)restoreRiskSite(riskSites[9]);
@@ -2766,8 +2763,8 @@ static void tick(){
  // The experiment flag is not part of the native Type hash. Invalidate the
  // projection on either edge even if actual TechLevel is unchanged.
  static bool airportExperimentPreviously=false;
- const bool airportExperimentNow=techenhancement::airportExperiment(sh->techEnhance,sessionMode);
- airportRallyPointer=airportExperimentNow?&airportRallyClick:nullptr;
+ const bool airportExperimentNow=techenhancement::airportMissileEnabled(sh->techEnhance);
+ airportRallyPointer=techenhancement::airportRallyEnabled(sh->techEnhance)?&airportRallyClick:nullptr;
  if(airportExperimentPreviously!=airportExperimentNow){
   airportExperimentPreviously=airportExperimentNow;requestTypeCatalogue();
   if(snap.techOpen)requestTechRefresh();
