@@ -60,7 +60,9 @@ part of the repository.
    rate alone changes. A dedicated interruptible one-shot timer samples
    native camera geometry at the requested rate; unchanged geometry
    collapses to its regular heartbeat. Child positions remain
-   world-space observations at ordinary cadence. The separate Host
+   world-space observations at ordinary cadence, including failed acquisitions
+   (failed samples clear rather than retain stale endpoints). Factory-progress
+   retry also remains at ordinary heartbeat cadence. The separate Host
    map lane follows that rate on retained and fallback HWND paths.
    Bitmap admission still uses the established 33 ms cadence. A
    stationary placement needs only a 16 ms window-health check;
@@ -94,7 +96,9 @@ part of the repository.
   stale completion, partial decode, focus/chat/pause and unknown or
   retained roster. Existing reveal/native-appearance fixture retained.
 - Viewport 60/120/144/170/240/360/500 Hz timer periods and rate-only
-  compatibility, no catch-up burst; camera geometry 1,000 motions /
+  compatibility, no catch-up burst; child failure 5,000 camera ticks / 625
+  acquisition attempts (new request bypasses, failed result revokes), camera
+  geometry 1,000 motions /
   one bitmap upload. At 500 stationary ticks/s, 5,000 checks reduce
   to 625 actual window-health checks in ten seconds.
 - Watch workload model: 500 Hz information clock, 25 Hz new Scene

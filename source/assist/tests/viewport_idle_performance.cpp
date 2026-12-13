@@ -16,6 +16,19 @@ int main(){
  }
  Options capped;capped.viewportRate(900);assert(capped.viewportRate()==500);capped.viewportRate(5);assert(capped.viewportRate()==60);
  std::printf("PASS viewport independent 60–500 Hz, 170 Hz period %.3f ms, 240 Hz %.3f ms; rate-only graph retained; no catch-up burst\n",period(170).count()/1e6,period(240).count()/1e6);
+ // A perpetually missing child read may not turn into 500 expensive
+ // object/target reads per second. Explicit request changes bypass the gate.
+ ChildSample child;external::childoverlay::Request request;request.match=1;request.house=9;request.revision=1;request.count=1;
+ unsigned attempts=0;
+ auto fails=[&](auto&v){++attempts;v.match=request.match;v.house=request.house;v.revision=request.revision;v.frame=0;return false;};
+ for(uint32_t t=0;t<10000;t+=2)assert(!child.observe(request,t,fails).valid(request));
+ assert(attempts==625);++request.revision;assert(!child.observe(request,10000,fails).valid(request));assert(attempts==626);
+ auto succeeds=[&](auto&v){++attempts;v.match=request.match;v.house=request.house;v.revision=request.revision;v.frame=1;return true;};
+ assert(child.observe(request,10016,succeeds).valid(request));
+ assert(child.observe(request,10018,fails).valid(request)); // repeated same source tick
+ assert(!child.observe(request,10032,fails).valid(request)); // failed due acquisition revokes
+ child.reset();assert(child.observe(request,10034,succeeds).valid(request));
+ std::puts("PASS child observation: 5,000 camera ticks -> 625 failing acquisitions; new request bypasses; no stale success after failed acquisition");
  watchhost::IdleProbe idle;unsigned noTarget=0,active=0,descriptorChecks=0;uint32_t observedScene=UINT32_MAX;
  // 500 Hz Host ticks, 25 Hz *new* scene publications. A known empty scene
  // must not resubmit per paint; a confirmed new world/control bypasses.

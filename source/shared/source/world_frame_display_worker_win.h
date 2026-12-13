@@ -38,7 +38,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
   }
  };
  template<class Current>static void sampleViewport(Server&writer,const Key&boundary,const external::presentation::Options&options,
-                                                   ViewportFrame&prior,external::presentation::Options&priorOptions,uint32_t&childAt,uint32_t&fullAt,Current current){
+                                                   ViewportFrame&prior,external::presentation::Options&priorOptions,viewportcadence::ChildSample&children,uint32_t&fullAt,Current current){
   using external::mainview::ReadStatus;
   ViewportFrame frame;frame.world=boundary;
   const uint32_t now=GetTickCount();
@@ -50,7 +50,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
    if(!(options.features&external::presentation::Options::ViewportReady))return;
    if(!external::mainview::sample(readLocal,frame.view,options.transform,&frame.display,&frame.status)){
     if(frame.status!=ReadStatus::DisplayHidden)return;
-    frame.display.tactical=0;
+    frame.display.tactical=0;children.reset();
    }else{
     if(frame.view.scenario!=boundary.scenario||frame.view.house!=boundary.house||frame.view.frame<boundary.frame)return;
     // High-rate samples are useful only when native geometry changes.
@@ -71,20 +71,17 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     // Child positions/line endpoints are world-space observations, not
     // camera offsets. Keep their established <=60 Hz acquisition while
     // the independent viewport is published at the display's higher rate.
-    if(options.children.count){
-     const auto at=GetTickCount();const bool compatible=prior.world.sameWorld(boundary)&&prior.children.valid(options.children);
-     if(compatible&&childAt&&uint32_t(at-childAt)<16)frame.children=prior.children;
-     else if(external::childoverlay::sample(readLocal,options.children,frame.view,boundary.match,frame.children))childAt=at;
-     else {frame.children={};childAt=0;}
-    }else childAt=0;
+    frame.children=children.observe(options.children,now,[&](auto&next){
+     return external::childoverlay::sample(readLocal,options.children,frame.view,boundary.match,next);
+    });
    }
-  }else frame.status=ReadStatus::DisplayHidden;
+  }else {frame.status=ReadStatus::DisplayHidden;children.reset();}
   if(options.flags&assist::UnsafeTech){
    const auto now=GetTickCount();
    if(prior.world.sameWorld(boundary)&&prior.productionProgress.valid(boundary.match,boundary.house)){
     frame.productionProgress=prior.productionProgress;
    }
-   if(!frame.productionProgress.tick||uint32_t(now-frame.productionProgress.tick)>=150)
+   if(fullDue&&(!frame.productionProgress.tick||uint32_t(now-frame.productionProgress.tick)>=150))
     external::production::sampleProgress(readLocal,boundary.match,boundary.house,now,frame.productionProgress);
   }
   external::presentation::Options verified;
@@ -223,7 +220,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
  }
  void publishViewports(){
   Server writer(Server::Role::ViewportPublicationOnly);
-  ViewportFrame prior{};external::presentation::Options priorOptions{};uint32_t childAt=0,fullAt=0;
+  ViewportFrame prior{};external::presentation::Options priorOptions{};viewportcadence::ChildSample children;Key viewportWorld{};uint32_t fullAt=0;
   // Runtime's small camera publication has its own high-resolution clock.
   // Do not accelerate the full Scene/Tactical graph, native rendering or
   // game logic; only this small checked read-only observation.
@@ -249,8 +246,8 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
       !writer.observedBoundary(boundary,now)||!writer.displayOptions(options)||!running(owner,epoch)){
     deadline=started+std::chrono::milliseconds(100);continue;
    }
-   if(!prior.world.sameWorld(boundary))childAt=fullAt=0;
-   sampleViewport(writer,boundary,options,prior,priorOptions,childAt,fullAt,[&]{return running(owner,epoch);});
+   if(!viewportWorld.sameWorld(boundary)){children.reset();fullAt=0;viewportWorld=boundary;}
+   sampleViewport(writer,boundary,options,prior,priorOptions,children,fullAt,[&]{return running(owner,epoch);});
    const int requested=prior.display.visible()?options.viewportRate():60;
    deadline=viewportcadence::next(started,ViewClock::now(),requested);
   }

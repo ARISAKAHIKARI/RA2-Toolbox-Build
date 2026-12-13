@@ -299,4 +299,5 @@ assert "publishedResourceProgress()" in monitor
 assert "publishedResourceInventory()" in monitor
 print("PASS special model scene lane and semantic monitor resource strings")
 
-assert "else {frame.children={};childAt=0;}" in worker, "failed due child sample must not renew stale endpoints"
+assert "frame.children=children.observe(options.children,now," in worker, "child sampling must have its own failure-aware cadence"
+assert "if(fullDue&&(!frame.productionProgress.tick" in worker
