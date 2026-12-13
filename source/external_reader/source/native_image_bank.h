@@ -6,6 +6,7 @@
 #include <tuple>
 #include <type_traits>
 #include <atomic>
+#include <array>
 #include "render_memory_budget.h"
 namespace external {namespace nativeimages {
 // Immutable native-pixel world materials, BEFORE viewport composition/scaling.
@@ -27,11 +28,16 @@ inline size_t bytes(const voxel::Image&i){size_t n=sizeof i+i.pixels.capacity()*
  if(i.blendSource)n+=sizeof(*i.blendSource)+i.blendSource->capacity()*sizeof(uint32_t);
  n+=(i.attachments.capacity()-i.attachments.size())*sizeof(voxel::Image);
  if(i.gpuRaster)n+=sizeof(gpuvoxel::Prepared)+i.gpuRaster->triangles.capacity()*sizeof(gpuvoxel::Triangle);for(const auto&a:i.attachments)n+=bytes(a);return n;}
+// 0 = unclassified, 1..9 = actor kind 0..8, 10 = voxel/mixed actor.
+constexpr unsigned MaterialClasses=11;
+inline unsigned materialClass(int kind,bool voxel){return voxel?10u:kind>=0&&kind<=8?unsigned(kind+1):0u;}
+struct MaterialStats{uint64_t hits=0,misses=0,insertions=0,evictions=0,evictedBytes=0,resident=0;};
 template<class KeyType>class BasicBank {
  using Recency=std::list<const KeyType*>;
- struct Entry {std::shared_ptr<const voxel::Image>image;size_t bytes;typename Recency::iterator recent;bool protectedEntry=false;};
+ struct Entry {std::shared_ptr<const voxel::Image>image;size_t bytes;typename Recency::iterator recent;bool protectedEntry=false;unsigned category=0;};
  std::mutex mutex_;std::map<KeyType,Entry>entries_;Recency probation_,protected_;
  size_t bytes_=0,protectedBytes_=0,budget_;
+ std::array<MaterialStats,MaterialClasses> materials_{};
  uint64_t hits_=0,misses_=0,insertions_=0,evictions_=0,evictedBytes_=0,trimmed_=0,trimmedBytes_=0,rejected_=0,promotions_=0,demotions_=0,protectedHits_=0,probationHits_=0;
  size_t protectedLimit()const{return budget_-budget_/4;}
  void demote(){
@@ -55,14 +61,15 @@ template<class KeyType>class BasicBank {
   auto old=entries_.find(*queue.front());auto&e=old->second;const size_t cost=e.bytes;
   retired.push_back(std::move(e.image));
   if(e.protectedEntry)protectedBytes_-=cost;
+  auto&material=materials_[e.category];material.resident-=cost;++material.evictions;material.evictedBytes+=cost;
   bytes_-=cost;queue.pop_front();entries_.erase(old);
   if(pressure){++trimmed_;trimmedBytes_+=cost;}else{++evictions_;evictedBytes_+=cost;}
   return cost;
  }
 public:
  explicit BasicBank(size_t budget=rendermemory::SharedImages):budget_(budget){}
- std::shared_ptr<const voxel::Image>get(const KeyType&key){std::lock_guard<std::mutex>lock(mutex_);auto at=entries_.find(key);if(at==entries_.end()){++misses_;return {};}touch(at->second);++hits_;return at->second.image;}
- std::shared_ptr<const voxel::Image>put(KeyType key,std::shared_ptr<const voxel::Image>image){
+ std::shared_ptr<const voxel::Image>get(const KeyType&key,unsigned category=0){std::lock_guard<std::mutex>lock(mutex_);auto at=entries_.find(key);if(at==entries_.end()){++misses_;++materials_[category<MaterialClasses?category:0].misses;return {};}touch(at->second);++hits_;++materials_[at->second.category].hits;return at->second.image;}
+ std::shared_ptr<const voxel::Image>put(KeyType key,std::shared_ptr<const voxel::Image>image,unsigned category=0){
   if(!image||image->incomplete)return image;size_t cost=bytes(*image)+sizeof(Entry)+sizeof(KeyType)+7*sizeof(void*);
   std::vector<std::shared_ptr<const voxel::Image>> retired;
   std::lock_guard<std::mutex>lock(mutex_);
@@ -73,10 +80,12 @@ public:
   // A one-time insert cannot displace protected material while eligible
   // probationary entries remain. Admit new material into probation only.
   while(!entries_.empty()&&cost>budget_-bytes_)retire(retired,false);
-  auto inserted=entries_.emplace(std::move(key),Entry{std::move(image),cost,{},false}).first;
+  if(category>=MaterialClasses)category=0;
+  auto inserted=entries_.emplace(std::move(key),Entry{std::move(image),cost,{},false,category}).first;
   try{probation_.push_back(&inserted->first);}catch(...){entries_.erase(inserted);throw;}
-  inserted->second.recent=std::prev(probation_.end());bytes_+=cost;++insertions_;return inserted->second.image;
+  inserted->second.recent=std::prev(probation_.end());bytes_+=cost;++insertions_;materials_[category].resident+=cost;++materials_[category].insertions;return inserted->second.image;
  }
+ std::array<MaterialStats,MaterialClasses> materialStats(){std::lock_guard<std::mutex>lock(mutex_);return materials_;}
  size_t limit(){std::lock_guard<std::mutex>lock(mutex_);return budget_;}
  size_t setBudget(size_t budget,size_t maxEntries=128,size_t maxBytes=32*1024*1024){
   std::vector<std::shared_ptr<const voxel::Image>> retired;size_t removed=0;
