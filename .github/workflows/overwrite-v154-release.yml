@@ -1,0 +1,130 @@
+name: Replace v1.0.54 Latest with verified 7f3f179 build
+on:
+  push:
+    branches: [release/overwrite-v154-7f3f179]
+    paths:
+      - '.github/workflows/overwrite-v154-release.yml'
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: overwrite-v154-latest
+  cancel-in-progress: false
+jobs:
+  replace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_SHA: 7f3f1795a7b8f1acfea6a93153e172cf9329e6c0
+      BUILD_RUN_ID: '49110414040'
+      UPDATE_ARTIFACT: RA2Toolbox-1.0.54-7f3f179-P0-x64-Update
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Confirm the source build and prepare release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git cat-file -e "$BUILD_SHA^{commit}"
+          cat > packages/v1.0.54/RELEASE_NOTES.md <<'NOTES'
+          # RA2 Toolbox 1.0.54
+
+          正式版，Windows x64 控制台 + x86 GameRuntime / Broker。
+
+          本次覆盖更新基于提交 `7f3f179`，Full 与 Update 使用同一组已验证的核心二进制。
+
+          ## 本次更新
+          - 清理设置界面：移除使用说明入口、已废弃的自动移动攻击开关及重复执行按钮；嘲讽/喝彩快捷键收纳折叠。
+          - 机场导弹生产与集结点功能不再附带“单机”限制。
+          - 自动维修增加硬性目标资格检查：无正常血条/不可正常选中的对象、Ares 虚拟建筑、`Immune=yes` 对象，以及没有有效 Foundation 占地尺寸的建筑均不会进入维修流程；实时下令前再次复核。允许维修通常不可维修建筑的选项不会绕过这些条件。
+          - 优化拖屏覆盖层的消息泵与刷新等待，降低窗口消息积压导致的输入/绘制迟滞。
+          - 修正磁盘 Cameo 目录的 Ready 判定，避免可选素材缺失造成整库反复重扫；改进素材缓存键与分项统计。
+          - 优化相机增量采样复用，并加入低帧率时低优先级等待链诊断及素材缓存统计。
+          - 保留独立显示诊断工具；诊断默认不启用，不增加游戏内 Hook。
+
+          ## 下载
+          - **Full**：首次安装或需要完整静态资源的用户。
+          - **Update**：已有安装用户。关闭游戏和工具箱后成套覆盖，可保留现有配置。
+          - **SHA256SUMS.txt**：Full / Update 的 SHA-256 校验值。
+
+          Full 沿用 v1.0.53.1 的静态资源；核心二进制与 Update 来自本次同一构建。需要 Windows 10/11 和 WebView2 Runtime。
+
+          已通过显示回归、Runtime 数据结构回归、Windows x64 Host + x86 Runtime 配套构建及 ABI/PE 检查。性能诊断提供等待链样本，不等同于完整游戏线程调用栈；仍需结合实际游戏局验证性能变化。所有游戏版本、长局及联机平台尚未完成全面实机验证。
+          NOTES
+          test -s packages/v1.0.54/RELEASE_NOTES.md
+      - name: Retrieve the already verified matched Update and pinned Full base
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/input dist/base dist/release
+          gh run download "$BUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$UPDATE_ARTIFACT" --dir dist/input
+          gh release download v1.0.53.1 --repo "$GITHUB_REPOSITORY" --pattern 'RA2Toolbox-1.0.53.1-x64-Full.zip' --dir dist/base
+          test -s dist/input/RA2Toolbox-1.0.54-7f3f179-x64-Update.zip
+          test -s dist/input/SHA256.txt
+          test -s dist/base/RA2Toolbox-1.0.53.1-x64-Full.zip
+      - name: Assemble and verify replacement Full and Update
+        shell: bash
+        run: |
+          set -euo pipefail
+          python source/tools/package_v154_release.py \
+            --input dist/input \
+            --base dist/base/RA2Toolbox-1.0.53.1-x64-Full.zip \
+            --out dist/release \
+            --commit "$BUILD_SHA"
+          (cd dist/release && sha256sum -c SHA256SUMS.txt)
+          test -s dist/release/RA2Toolbox-1.0.54-x64-Full.zip
+          test -s dist/release/RA2Toolbox-1.0.54-x64-Update.zip
+          test -s dist/release/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RA2Toolbox-1.0.54-7f3f179-release-packages
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Replace existing release assets and verify remote bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view v1.0.54 --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload v1.0.54 --repo "$GITHUB_REPOSITORY" --clobber \
+            dist/release/RA2Toolbox-1.0.54-x64-Full.zip \
+            dist/release/RA2Toolbox-1.0.54-x64-Update.zip \
+            dist/release/SHA256SUMS.txt
+          mkdir -p dist/remote
+          gh release download v1.0.54 --repo "$GITHUB_REPOSITORY" --pattern 'RA2Toolbox-1.0.54-x64-Full.zip' --dir dist/remote
+          gh release download v1.0.54 --repo "$GITHUB_REPOSITORY" --pattern 'RA2Toolbox-1.0.54-x64-Update.zip' --dir dist/remote
+          gh release download v1.0.54 --repo "$GITHUB_REPOSITORY" --pattern 'SHA256SUMS.txt' --dir dist/remote
+          cmp dist/release/SHA256SUMS.txt dist/remote/SHA256SUMS.txt
+          (cd dist/remote && sha256sum -c SHA256SUMS.txt)
+      - name: Move the existing v1.0.54 tag and keep it Latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method PATCH "/repos/$GITHUB_REPOSITORY/git/refs/tags/v1.0.54" \
+            -f sha="$BUILD_SHA" -F force=true
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/git/ref/tags/v1.0.54" --jq .object.sha)" = "$BUILD_SHA"
+          gh release edit v1.0.54 --repo "$GITHUB_REPOSITORY" \
+            --title 'RA2 Toolbox 1.0.54 · Latest' \
+            --notes-file packages/v1.0.54/RELEASE_NOTES.md --latest
+          gh api "/repos/$GITHUB_REPOSITORY/releases/latest" > dist/LATEST_RECEIPT.json
+          python3 - <<'PY'
+          import json
+          j=json.load(open('dist/LATEST_RECEIPT.json',encoding='utf-8'))
+          assert j['tag_name']=='v1.0.54' and not j['draft'] and not j['prerelease']
+          expected={'RA2Toolbox-1.0.54-x64-Full.zip','RA2Toolbox-1.0.54-x64-Update.zip','SHA256SUMS.txt'}
+          actual={a['name'] for a in j['assets']}
+          assert actual==expected, (actual,expected)
+          assert all(a['size']>0 for a in j['assets'])
+          print(j['html_url'])
+          for a in j['assets']: print(a['name'],a['size'])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v154-overwrite-release-receipt
+          path: dist/LATEST_RECEIPT.json
