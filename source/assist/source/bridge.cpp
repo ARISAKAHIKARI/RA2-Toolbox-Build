@@ -1801,6 +1801,51 @@ static bool readRepairTypeFilter(uint32_t type,bool&allowed){
  if(!read(type+0x24,id,23))return false;
  allowed=featuretypes::allowed(featureConfig,featuretypes::RepairBuilding,id);return true;
 }
+// Repair is a player-facing building action: the type must be selectable,
+// damageable, and occupy at least one real map cell. Foundation 0x7F is
+// Ares' custom foundation; its cell list ends with {0x7FFF,0x7FFF}.
+static bool readRepairFootprint(uint32_t type,bool&present){
+ int foundation=-1;
+ if(!read(type+0xEF0,&foundation,sizeof foundation))return false;
+ if(foundation>=0&&foundation<21){
+  int width=0,height=0;
+  if(!read(0x8192B8u+uint32_t(foundation)*4,&width,sizeof width)||
+     !read(0x819310u+uint32_t(foundation)*4,&height,sizeof height))return false;
+  present=width>0&&width<=32&&height>0&&height<=32;
+  return true;
+ }
+ if(foundation==0x7F){
+  uint32_t data=0,first=0;
+  if(!read(type+0xE20,&data,sizeof data))return false;
+  if(data<0x10000){present=false;return true;}
+  if(!read(data,&first,sizeof first))return false;
+  present=first!=0x7FFF7FFFu;
+  return true;
+ }
+ present=false;return true;
+}
+struct RepairTypeInfo {int maximum=0;bool allowed=false;};
+static bool readRepairTypeInfo(uint32_t type,bool allowUnrepairable,RepairTypeInfo&out){
+ out={};
+ bool allowed=false;
+ if(!readRepairTypeFilter(type,allowed))return false;
+ if(!allowed)return true;
+ // ObjectTypeClass flags: Selectable +0x230, Insignificant +0x232,
+ // Immune +0x233. The unrepairable override never bypasses these gates.
+ uint8_t selectable=0,insignificant=0,immune=0,repairable=1;
+ if(!read(type+0x230,&selectable,sizeof selectable)||
+    !read(type+0x232,&insignificant,sizeof insignificant)||
+    !read(type+0x233,&immune,sizeof immune))return false;
+ if(!selectable||insignificant||immune)return true;
+ bool footprint=false;
+ if(!readRepairFootprint(type,footprint))return false;
+ if(!footprint)return true;
+ if(!allowUnrepairable&&!read(type+0x157A,&repairable,sizeof repairable))return false;
+ if(!allowUnrepairable&&!repairable)return true;
+ if(!read(type+0xA0,&out.maximum,sizeof out.maximum))return false;
+ out.allowed=out.maximum>0;
+ return true;
+}
 static int collectRepairs(uint32_t house,DWORD now,bool refresh=false){
  if(repairCalculationPending&&!refresh)return -6;
  const bool internal=compute::inside(sh->computeApplied,compute::Repair);
@@ -1829,11 +1874,9 @@ static int collectRepairs(uint32_t house,DWORD now,bool refresh=false){
   if(!id||t<0x10000)continue;
   auto&metadata=types[((t>>4)^(t>>12)^(t>>20))&63];
   if(metadata.type!=t){
-   int maximum=0;uint8_t repairable=1;bool allowed=false;
-   if(!readRepairTypeFilter(t,allowed)||
-      (allowed&&!allowUnrepairable&&!read(t+0x157A,&repairable,1))||
-      (allowed&&repairable&&!read(t+0xA0,&maximum,4)))return false;
-   metadata={t,maximum,allowed&&repairable};
+   RepairTypeInfo info{};
+   if(!readRepairTypeInfo(t,allowUnrepairable,info))return false;
+   metadata={t,info.maximum,info.allowed};
   }
   if(!metadata.allowed)continue;
   const decisions::RepairView view{get<int>(p+0x6C),metadata.maximum,true,get<bool>(p+0x6E8),pendingRepairs.contains(id,p)};
@@ -2255,8 +2298,8 @@ static RepairAdmission checkedRepairAdmission(const repairdelivery::Source&sourc
  const uint32_t id=source.id,pointer=worldObjects.byId(id);
  if(!pointer)return exact?RepairAdmission::Skip:RepairAdmission::Unknown;
  if(pointer!=source.pointer||manualVersions.get(id)!=source.manual||!manualVersions.trackable(id))return RepairAdmission::Skip;
- uint32_t uid=0,vt=0,owner=0,type=0;int hp=0,maximum=0;
- uint8_t alive=0,onMap=0,limbo=1,repairing=0,repairable=0;
+ uint32_t uid=0,vt=0,owner=0,type=0;int hp=0;
+ uint8_t alive=0,onMap=0,limbo=1,repairing=0;
  if(!read(pointer+0x10,&uid,sizeof uid)||!read(pointer,&vt,sizeof vt)||
     !read(pointer+0x21C,&owner,sizeof owner)||!read(pointer+0x6C,&hp,sizeof hp)||
     !read(pointer+0x90,&alive,sizeof alive)||!read(pointer+0x74,&onMap,sizeof onMap)||
@@ -2264,13 +2307,12 @@ static RepairAdmission checkedRepairAdmission(const repairdelivery::Source&sourc
     !read(pointer+0x6E8,&repairing,sizeof repairing))return RepairAdmission::Unknown;
  if(uid!=id||vt!=0x7E3EBCu||owner!=house||hp<=0||!alive||!onMap||limbo)return RepairAdmission::Skip;
  if(type<0x10000)return RepairAdmission::Skip;
- if(!read(type+0xA0,&maximum,sizeof maximum)||!read(type+0x157A,&repairable,sizeof repairable))return RepairAdmission::Unknown;
  if(!refreshFeatureTypes())return RepairAdmission::Unknown;
- bool allowed=false;
- if(!readRepairTypeFilter(type,allowed))return RepairAdmission::Unknown;
- if(!allowed||(!(sh->flags&RepairUnrepairable)&&!repairable))return RepairAdmission::Skip;
+ RepairTypeInfo info{};
+ if(!readRepairTypeInfo(type,(sh->flags&RepairUnrepairable)!=0,info))return RepairAdmission::Unknown;
+ if(!info.allowed)return RepairAdmission::Skip;
  const bool recent=pendingRepairs.contains(id,pointer);
- return decisions::shouldRepair({hp,maximum,true,repairing!=0,recent})?
+ return decisions::shouldRepair({hp,info.maximum,true,repairing!=0,recent})?
    RepairAdmission::Issue:RepairAdmission::Skip;
 }
 static void repairTick(uint32_t house,DWORD now,bool localCandidate){
