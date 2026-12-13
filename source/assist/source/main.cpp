@@ -2273,7 +2273,7 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  if(extra.ownMarkers)options.features|=Options::Owned;
  if(unitPanelEnabled)options.features|=Options::Panel;
  if(!match)options.features|=Options::ReadSuperweapons;
- if(shared&&match&&!snap.chat&&(shared->techEnhance&3u)==3u&&(snap.session==0||snap.session==5))options.features|=Options::AirportRally;
+ if(shared&&match&&!snap.chat&&(shared->techEnhance&4u)!=0)options.features|=Options::AirportRally;
  if(enabled&&match&&extra.superweaponPanel)options.features|=Options::SuperweaponPanel;
  if(viewportKnown)options.features|=Options::ViewportReady;
  if(enabled&&shared&&match&&shared->offlineToolMask&&foregroundGame())options.features|=Options::OfflineToolCursor;
@@ -4433,7 +4433,7 @@ static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
 #ifdef RA2_CONSOLE_WEBVIEW2
  SetPropW(statusLabel,L"RA2.Console.Status",reinterpret_cast<HANDLE>(1));SetPropW(statusLabel,L"RA2.Console.StatusText",reinterpret_cast<HANDLE>(&statusText));
 #endif
- control(L"BUTTON",L"重新连接游戏",20,1420,200,28,431,BS_PUSHBUTTON|WS_TABSTOP);control(L"BUTTON",L"退出",435,1420,190,28,433,BS_PUSHBUTTON|WS_TABSTOP);EnableWindow(unloadKeyEdit,TRUE);EnableWindow(GetDlgItem(w,453),TRUE);EnableWindow(hookChecks[1],TRUE);SetWindowTextW(hookChecks[1],L"智能卸载");finalizeTacticalLayout();createDebugEntryControls();applyPanelDpi(panelDpi);ready=true;updateDebugEntries(true);syncSettingDependencies(true);fillTech(true);fillTypeBindings(true);SetTimer(w,1,250,nullptr);SetTimer(w,2,80,nullptr);registerKeys();return 0;}
+ control(L"BUTTON",L"重新连接游戏",20,1420,200,28,431,BS_PUSHBUTTON|WS_TABSTOP);control(L"BUTTON",L"退出",435,1420,190,28,433,BS_PUSHBUTTON|WS_TABSTOP);EnableWindow(unloadKeyEdit,TRUE);EnableWindow(hookChecks[1],TRUE);SetWindowTextW(hookChecks[1],L"智能卸载");finalizeTacticalLayout();createDebugEntryControls();applyPanelDpi(panelDpi);ready=true;updateDebugEntries(true);syncSettingDependencies(true);fillTech(true);fillTypeBindings(true);SetTimer(w,1,250,nullptr);SetTimer(w,2,80,nullptr);registerKeys();return 0;}
  case WM_DISPLAYCHANGE:informationMonitor.invalidate();secondaryDisplayMonitor.invalidate();minimap::invalidateDisplays();watchwindows::invalidateDisplays();syncInformationRate(true);if(enabled||secondaryDisplayRequested())paint();return 0;
  case WM_SIZE:layoutPanel();return 0;
  case WM_DPICHANGED:{applyPanelDpi(HIWORD(wp));if(!(GetWindowLongPtrW(w,GWL_STYLE)&WS_CHILD)&&!GetPropW(w,L"RA2.Suite.Managed")){auto r=(RECT*)lp;SetWindowPos(w,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);}return 0;}
@@ -4629,7 +4629,7 @@ if(id==991){wchar_t query[128]{};GetWindowTextW(featureSearch,query,128);std::ws
   save();registerKeys();diag(L"hook switches flags="+std::to_wstring(flags()));notify(L"功能开关已保存。");}
  else if(id==455){ejectMode=SendMessageW(ejectCheck,BM_GETCHECK,0,0)==BST_CHECKED;hookEject=ejectMode;if(ejectMode){hookEject=true;SendMessageW(hookChecks[2],BM_SETCHECK,BST_CHECKED,0);}save();notify(ejectMode?L"逃生助手已开启：跟踪选中的己方载具，为幸存乘员安排部署或其他后续任务。":L"逃生助手已关闭。");}
  else if(id==457){WORD next=WORD(SendMessageW(ejectKeyEdit,HKM_GETHOTKEY,0,0)),old=ejectKey;ejectKey=0;bool conflict=keyConflict(next,"",false);ejectKey=old;if(conflict){notify(L"快捷键冲突，请换一个组合。");return 0;}ejectKey=next;save();registerKeys();notify(L"幸存乘员开关快捷键已保存。");}
- else if(id==453)send(SmartUnload);
+
  else if(id==454)send(CancelAdvanced);
  else if(id==477){magnetronMode=SendMessageW(magnetronCheck,BM_GETCHECK,0,0)==BST_CHECKED;save();registerKeys();notify(magnetronMode?L"磁电轮换攻击已开启；按配置的增强鼠标键点地面；按住键可留空。":L"磁电轮换攻击已关闭。");}
  else if(id==479){WORD next=WORD(SendMessageW(magnetronKeyEdit,HKM_GETHOTKEY,0,0)),prior=magnetronKey;magnetronKey=0;bool conflict=keyConflict(next,"",false);magnetronKey=prior;if(conflict){notify(L"此按键与已有功能冲突。");return 0;}magnetronKey=next;save();registerKeys();notify(L"磁电轮换攻击按住键已保存。");}
