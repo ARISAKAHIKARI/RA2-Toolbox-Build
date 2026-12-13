@@ -21,6 +21,14 @@ struct Key {
  std::array<uint64_t,24> values{};std::array<uint32_t,256> palette{};
  bool operator<(const Key&o)const{return std::tie(values,palette)<std::tie(o.values,o.palette);}
 };
+// Only call for a fully captured, non-building pure SHP. Keep world,
+// type, exact palette, fingerprint, frame, variant and vehicle turret.
+inline void canonicalCapturedShp(Key&key,int kind){
+ if(kind==3)return;
+ key.values[2]=0;key.values[7]=0;key.values[8]=0;key.values[22]=0;
+ key.values[14]=0;key.values[15]=0;
+ if(kind!=2)key.values[16]=0;
+}
 inline size_t bytes(const voxel::Image&i){size_t n=sizeof i+i.pixels.capacity()*4+i.depth.capacity()*4+i.indices.capacity()+i.nativeShape.capacity()*sizeof(int32_t)+i.nativeShapeCoverage.capacity();
  // TMP second-shape/coverage and immutable packed-source/palette owners are
  // real storage too. Shared owners are conservatively charged per image.
