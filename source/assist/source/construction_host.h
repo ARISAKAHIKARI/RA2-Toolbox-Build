@@ -215,7 +215,7 @@ static um::LayeredCameos::Result preparePanelIcon(assist::Type&t,uint32_t pointe
  // immutable Resources publication instead of silently dropping its icon.
  if(published&&pointer>=0x10000&&pointer<0x80000000u-1780){
   std::string publishedID;
-  const bool verified=typeString(pointer+0x24,24,publishedID)&&!publishedID.empty();
+  const bool verified=typeString(pointer+0x24,24,publishedID)&&um::validCameoName(publishedID);
   if(verified&&external::assets::name(publishedID)!=external::assets::name(id)){
    id=external::assets::name(publishedID);
    std::memset(t.id,0,sizeof t.id);
