@@ -50,7 +50,7 @@ static bool restoreTechEnhancement(){
 }
 static void techEnhancementTick(DWORD now){
  if(!sh)return;
- if(sh->techEnhance&&sh->techEnhanceImplementation==1&&enhancementRequested&&enhancementWorld()==techenhancement::IdentityState::Current&&techLegacyEnhancementProductionPending(enhancementHouse)){
+ if((sh->techEnhance&1u)&&sh->techEnhanceImplementation==1&&enhancementRequested&&enhancementWorld()==techenhancement::IdentityState::Current&&techLegacyEnhancementProductionPending(enhancementHouse)){
   enhancementFrame=get<int>(0xA8ED84);deferTechEnhancementParameters();return;
  }
  if(techDataBlocksEnhancement()){
@@ -59,7 +59,7 @@ static void techEnhancementTick(DWORD now){
  }
  // Restoration owns the original world/values until it has really finished.
  if(enhancementRestoring&&!restoreTechEnhancement())return;
- if(!sh->techEnhance){if(enhancementRequested)restoreTechEnhancement();return;}
+ if(!(sh->techEnhance&1u)){if(enhancementRequested)restoreTechEnhancement();return;}
  // The explicit TechEnhance switch owns this opt-in in every supported
  // session. Keep field identity, original-value ownership and rollback.
  uint32_t scenario=0,house=0;int session=-1,frame=-1;
