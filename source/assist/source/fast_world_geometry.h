@@ -50,6 +50,12 @@ struct Displayed {
  const void* pixels=nullptr;Placement geometry{};int originX=0,originY=0;bool visible=false;
  bool upload(const void*next)const{return !pixels||pixels!=next;}
  bool recut(const Placement&next)const{return geometry.region!=next.region||geometry.hole!=next.hole;}
+ // The high-rate lane samples camera state regardless of content, but
+ // a truly stationary image only owes a periodic window-health check.
+ bool needsWindowCheck(const Placement&next,const void*nextPixels,uint32_t now,uint32_t checkedAt,bool repair)const{
+  return repair||!visible||!checkedAt||uint32_t(now-checkedAt)>=16||upload(nextPixels)||
+   geometry.image!=next.image||recut(next);
+ }
  bool move(const Placement&next,int x,int y)const{return !visible||geometry.image!=next.image||originX!=x||originY!=y;}
 };
 }

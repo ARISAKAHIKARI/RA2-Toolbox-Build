@@ -2,16 +2,30 @@
 #include "formation_engine.h"
 #include "special_unit_pose.h"
 #include "../../external_reader/source/enemy_markers.h"
+#include "../../external_reader/source/special_model_visibility.h"
 #include <unordered_map>
 namespace specialoverlay {
 inline bool enabled(bool special,int mode){return special&&mode==1;}
 inline uint64_t identity(const external::enemies::Marker&m){return (uint64_t(m.object)<<32)|m.id;}
-struct Identity {uint32_t object=0,id=0,type=0,owner=0;};
+struct Identity {uint32_t object=0,id=0,type=0,owner=0;
+ bool operator<(const Identity&b)const{return std::tie(object,id,type,owner)<std::tie(b.object,b.id,b.type,b.owner);}
+};
+inline bool containsIdentities(const std::vector<Identity>&current,const std::vector<Identity>&drawn){
+ return std::includes(current.begin(),current.end(),drawn.begin(),drawn.end());
+}
+class IdentityIndex {
+ std::vector<Identity> identities_;
+public:
+ void reset(){identities_.clear();}
+ void build(const external::enemies::Frame&current){
+  identities_.clear();const int count=std::clamp(current.count,0,external::enemies::Maximum);identities_.reserve(count);
+  for(int i=0;i<count;++i){const auto&m=current.items[i];identities_.push_back({m.object,m.id,m.type,m.owner});}
+  std::sort(identities_.begin(),identities_.end());
+ }
+ bool contains(const std::vector<Identity>&drawn)const{return containsIdentities(identities_,drawn);}
+};
 inline bool stillPresent(const std::vector<Identity>&drawn,const external::enemies::Frame&current){
- std::unordered_map<uint64_t,const external::enemies::Marker*> present;
- for(int i=0;i<current.count&&i<external::enemies::Maximum;++i)present.emplace(identity(current.items[i]),&current.items[i]);
- for(const auto&v:drawn){auto i=present.find((uint64_t(v.object)<<32)|v.id);if(i==present.end()||i->second->type!=v.type||i->second->owner!=v.owner)return false;}
- return true;
+ IdentityIndex index;index.build(current);return index.contains(drawn);
 }
 template<class Reader,class Assets>class Renderer {
  using Preview=formationengine::Renderer<Reader,Assets>;
@@ -78,11 +92,11 @@ public:
  Preview paint;std::vector<Identity> identities;uint64_t signature=0;
  Renderer(Reader&r,Assets&a):reader_(r),assets_(a),paint(r,a){}
  void reset(){paint.reset();identities.clear();retained_.clear();idle_.clear();alpha_.clear();alphaPixels_=0;alphaSerial_=0;signature=0;}
- void update(const std::vector<external::enemies::Marker>&targets,const external::Projection&projection,int logicFrame){
+ void update(const std::vector<external::enemies::Marker>&targets,const external::Projection&projection,int logicFrame,uint32_t observer=0){
   assets_.identity(paint.process,paint.epoch);
   if(paint.assetRevision!=assets_.revision()){paint.assetRevision=assets_.revision();reset();}
   paint.visuals.clear();paint.wanted.clear();identities.clear();paint.missing=0;
-  external::GameView game(paint.read);auto scene=external::lighting::sample(paint.read);
+  external::GameView game(paint.read);if(!observer)observer=game.template get<uint32_t>(0xA83D4C);
   external::lighting::ObjectLightContext lights;
   struct Candidate {formation::Unit unit;int sx,sy;typename Preview::ModelKey key;};std::vector<Candidate> candidates;
   candidates.reserve(targets.size());
@@ -90,12 +104,16 @@ public:
    const auto p=m.object;int kind=game.kind(p);
    if(kind!=m.kind||kind<0||kind>2||game.template get<uint32_t>(p+0x10)!=m.id||game.type(p,kind)!=m.type||game.template get<uint32_t>(p+0x21C)!=m.owner||
       game.template get<int>(p+0x6C)<=0||!game.template get<uint8_t>(p+0x74)||game.template get<uint8_t>(p+0x81)||!game.template get<uint8_t>(p+0x90)||
-      game.template get<uint32_t>(p+0x11C)||!external::enemies::special(paint.read,p,m.type,kind))continue;
+      game.template get<uint32_t>(p+0x11C)||!external::enemies::modelNeeded(paint.read,p,m.type,kind,observer,logicFrame))continue;
    const int x=game.template get<int>(p+0x9C,INT32_MIN),y=game.template get<int>(p+0xA0,INT32_MIN),z=game.template get<int>(p+0xA4,INT32_MIN);int sx,sy;
    if(x<0||y<0||x>=512*256||y>=512*256||!external::project(projection,x,y,z,sx,sy)||sx < -512||sy < -512||sx>projection.width+512||sy>projection.height+512)continue;
    formation::Unit u{m.id,p,m.type,0,m.color,x,y,z,kind};auto key=paint.modelKey(u);paint.wanted.push_back(key);candidates.push_back({u,sx,sy,key});
   }
-  for(auto&entry:paint.models){if(!entry.second.ready)continue;bool changed=false;if(!Preview::refresh(assets_,entry.second.art,changed,0)){entry.second.ready=false;entry.second.attempted=false;}else if(changed)entry.second.views.clear();}
+  // Candidates are checked in the actual Scene publication as well as the
+  // Tactical producer. A surfaced actor owes no palette/raster work.
+  if(candidates.empty()){retained_.clear();idle_.clear();if(signature){signature=0;++paint.paintRevision;}return;}
+  auto scene=external::lighting::sample(paint.read);
+  for(auto&entry:paint.models){if(!entry.second.ready||!paint.needed(entry.first))continue;bool changed=false;if(!Preview::refresh(assets_,entry.second.art,changed,0)){entry.second.ready=false;entry.second.attempted=false;}else if(changed)entry.second.views.clear();}
   std::unordered_map<uint64_t,Retained> retained;std::unordered_map<uint64_t,specialpose::IdleClock> idle;const auto now=GetTickCount();
   unsigned work=0;auto start=std::chrono::steady_clock::now();auto room=[&]{return !work||(work<512&&std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<paint.decodeBudgetMs);};
   const size_t first=candidates.empty()?0:paint.decodeCursor%candidates.size();
@@ -148,7 +166,7 @@ public:
    paint.visuals.push_back({v.sx,v.sy,visible,external::lighting::object(paint.read,u.type,std::get<1>(v.key),u.kind,u.x,u.y,u.z,scene,&lights),material});
    identities.push_back({u.pointer,u.id,u.type,owner});
   }
-  retained_.swap(retained);idle_.swap(idle);
+  retained_.swap(retained);idle_.swap(idle);std::sort(identities.begin(),identities.end());
   std::sort(paint.visuals.begin(),paint.visuals.end(),[](const auto&a,const auto&b){if(a.y!=b.y)return a.y<b.y;if(a.x!=b.x)return a.x<b.x;return std::less<const external::voxel::Image*>{}(a.image.get(),b.image.get());});
   uint64_t hash=1469598103934665603ull;auto mix=[&](uint64_t v){hash=(hash^v)*1099511628211ull;};
   for(const auto&v:paint.visuals){mix(uint32_t(v.x));mix(uint32_t(v.y));mix(uintptr_t(v.image.get()));mix(v.light.intensity);mix(uint32_t(int(v.material.clipBottom)));for(auto c:v.light.tint)mix(c);}

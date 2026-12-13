@@ -47,7 +47,8 @@ static BOOL testClient(HWND,RECT*r){*r={0,0,760,540};return TRUE;}
 #define GetClientRect testClient
 namespace modernui {static void tip(HWND,const std::wstring&){};}
 static std::wstring controlHelp(int,const std::wstring&){return L"help";}
-static void layoutPanel(){++layouts;}
+static void layoutPanel(bool=true){++layouts;}
+static void setDisplayCaption(HWND control,const wchar_t*text){if(control){captions[ids[control]]=text;texts[control]=text;}}
 static int logical(int n){return n;}static void scrollTo(int n){scrollY=n;layoutPanel();}static void notify(const wchar_t*){}
 // Actual production PageControl, applySettingsFolds, pageBottom, and category
 // packing. Win32 window IO alone is replaced; layout code is not duplicated.

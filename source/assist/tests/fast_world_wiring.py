@@ -7,6 +7,7 @@ fast=(root/'assist/source/fast_world_overlay.h').read_text()
 transport=(root/'shared/source/world_frame_transport.h').read_text()
 scene=(root/'shared/source/overlay_compositor.h').read_text()
 assert 'c.client->tryCamera(c.world,observed)' in fast
+assert 'shown.needsWindowCheck(p,r.pixels.get(),now,windowAt,repair)' in fast
 for forbidden in ('ReadProcessMemory(', 'beginWorldFrame(', 'acquireDisplay(', 'readFresh(', 'rasterize('):
     assert forbidden not in fast, forbidden
 camera=transport.split(' CameraRead tryCamera(',1)[1].split(' // Import into private storage',1)[0]
@@ -17,11 +18,14 @@ assert 'else if(reposition&&!upload)' in fast and 'SetWindowRgn' in fast
 assert 'SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE' in fast
 assert 'if(recut||!shown.visible)' in fast and 'if(recut||upload)' not in fast
 assert 'cadence.due(now)' in fast and 'r=active;' in fast
-assert 'epoch_!=epoch' in fast and 'std::chrono::milliseconds(compositionAllowed?17:33)' in fast
+assert 'epoch_!=epoch' in fast and 'worldframe::viewportcadence::period(c.refreshHz)' in fast
+assert 'config_.refreshHz!=scheduledRate' in fast and 'current.refreshHz=next.refreshHz' in main
+assert 'cadence.due(now)' in fast and 'fallbackStage' in fast
 assert 'worldmap::service(viewportReady?&viewport:nullptr,viewportTransform,r)' in main
 assert main.index('worldmap::service(viewportReady?&viewport:nullptr,viewportTransform,r)')<main.index('if(passive==overlaydisplay::State::Hold)')
 assert 'auto job=makeJob(map,std::move(draw))' in main and 'auto job=makeJob(other,std::move(draw))' in main
 assert 'specialoverlayhost::draw(g,specialDrawing,false)' in main and 'fastworld::covers(drawnCoverage' in main
+assert 'worldmap::clearContent();drawnSpecialIds.clear();' in main
 assert 'layer.cameraOffset=' in main and 'placeSource(source,context,placed)' in scene
 assert 'worldmap::shutdown();renderupgrade::shutdown()' in main
 # The preferred lane must never move or recut the HWND for camera-only motion.

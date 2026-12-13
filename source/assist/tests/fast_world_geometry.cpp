@@ -29,6 +29,15 @@ int main(){
   cached={pixels.get(),result,-1920,0,true};
  }
  assert(uploads==1&&moves>900&&recuts>0);
+ // Same stationary pixels/placement at 500Hz: window geometry at <=~60Hz,
+ // but every real move/new upload/clip/repair bypasses the heartbeat.
+ unsigned checks=0;uint32_t checkedAt=0;
+ for(uint32_t t=2;t<=10000;t+=2)if(cached.needsWindowCheck(cached.geometry,pixels.get(),t,checkedAt,false)){++checks;checkedAt=t;}
+ assert(checks==625);
+ auto moved=cached.geometry;++moved.image.x;assert(cached.needsWindowCheck(moved,pixels.get(),checkedAt+2,checkedAt,false));
+ auto clipped=cached.geometry;++clipped.hole.w;assert(cached.needsWindowCheck(clipped,pixels.get(),checkedAt+2,checkedAt,false));
+ assert(cached.needsWindowCheck(cached.geometry,nullptr,checkedAt+2,checkedAt,false));
+ assert(cached.needsWindowCheck(cached.geometry,pixels.get(),checkedAt+2,checkedAt,true));
  const auto start=place(bitmap,clip,{},scale,100,-50,100,-50);assert(start.image==bitmap);
  assert(!place(bitmap,clip,{},scale,100,-50,2000,-50).visible());
  assert(!place(bitmap,clip,clip,scale,100,-50,100,-50).visible());
@@ -51,5 +60,5 @@ int main(){
  Surface strict=map;strict.cameraOffset={};assert(!placeSource(strict,current,resolved));
  ++current.match;assert(!placeSource(map,current,resolved));--current.match;
  ++current.projection;assert(!placeSource(map,current,resolved));
- std::printf("PASS camera cache: %u uploads for %u moves, %u clip changes; overscan, content change and scene identity checks\n",uploads,moves,recuts);
+ std::printf("PASS camera cache: %u uploads for %u moves, %u clip changes; overscan, content change, scene identity; 5000 stationary ticks -> 625 window checks\n",uploads,moves,recuts);
 }

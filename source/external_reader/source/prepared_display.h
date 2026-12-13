@@ -11,23 +11,27 @@
 #include "unit_info_panel_model.h"
 #include "unit_status.h"
 #include <array>
+#include <algorithm>
 #include <type_traits>
 
 namespace external::presentation {
 // The Host requests presentation options. Both processes build this fixed
 // layout without addresses into local memory or architecture-sized fields.
 struct Options {
- enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,ReadSuperweapons=16,ViewportReady=32,InspectCargo=64,WarnCargo=128,OwnCargo=256,AllCargo=512,DangerousCargo=1024,AirportRally=2048,SuperweaponPanel=4096,OfflineToolCursor=8192};
+ enum : uint32_t {Enemies=1,Special=2,Owned=4,Panel=8,ReadSuperweapons=16,ViewportReady=32,InspectCargo=64,WarnCargo=128,OwnCargo=256,AllCargo=512,DangerousCargo=1024,AirportRally=2048,SuperweaponPanel=4096,OfflineToolCursor=8192,SpecialModels=16384};
+ static constexpr uint32_t ViewportRateMask=0x01FF0000u;
  uint32_t flags=0,status=0,features=0;
  nativeviewportprojection::Transform transform{};
  uint32_t stoppedCount=0;
  std::array<uint32_t,assist::MaxLabels> stopped{};
  childoverlay::Request children{}; // consumed only by the independent viewport producer
+ void viewportRate(int hz){features=(features&~ViewportRateMask)|(uint32_t(std::clamp(hz,60,500))<<16);}
+ int viewportRate()const{const unsigned hz=(features&ViewportRateMask)>>16;return hz?int(std::clamp(hz,60u,500u)):60;}
  bool compatible(const Options&b)const{
-  return flags==b.flags&&status==b.status&&features==b.features&&transform==b.transform;
+  return flags==b.flags&&status==b.status&&((features^b.features)&~ViewportRateMask)==0&&transform==b.transform;
  }
  bool operator==(const Options&b)const{
-  return compatible(b)&&stoppedCount==b.stoppedCount&&stoppedCount<=stopped.size()&&
+  return compatible(b)&&features==b.features&&stoppedCount==b.stoppedCount&&stoppedCount<=stopped.size()&&
    std::equal(stopped.begin(),stopped.begin()+stoppedCount,b.stopped.begin());
  }
 };

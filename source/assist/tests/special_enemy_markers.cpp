@@ -80,6 +80,31 @@ int main(){using namespace assist;Memory m;Read read{&m};constexpr uint32_t hous
  sampler.sample(104,0,false,0,32,false,true);assert(!sampler.enemyMarkers().count&&sampler.specialEnemyMarkers().count==1);
  m.put<uint8_t>(0xA8E378,0);sampler.sample(105,0,true,0,33,false,true);assert(!sampler.enemyMarkers().count&&!sampler.specialEnemyMarkers().count);
  m.put<uint8_t>(0xA8E378,1);sampler.sample(106,0,true,0,34,false,true);assert(sampler.enemyMarkers().count==2&&sampler.specialEnemyMarkers().count==1);
+ // Model mode is independent of the text classifier and shares the one
+ // production roster scan. New serials in the SAME logic frame must
+ // revoke models immediately when native appearance becomes real.
+ {
+  constexpr uint32_t cells=0x700000,cell=0x760000,tree=0x770000,items=0x110600;
+  m.put(0xB73550,0x123400u);m.put(0x87F7E8+0x13C,cells);m.put(0x87F7E8+0x140,512*512);
+  m.put(cells+(40*512+40)*4,cell);m.put(cell+0x24,int16_t(40));m.put(cell+0x26,int16_t(40));
+  m.put(tree,0x7F5180u);m.vec(0xA8E318,items,{tree});
+  std::memcpy(m.bytes.data()+type+0x24,"MGTK",5);m.put(spy+0x1D8,uint8_t(0));
+  sampler.specialModelMode(true);
+  auto model=[&](uint32_t serial,int expected){
+   m.worldScans=0;sampler.sample(200,0,true,0,serial,false,true);
+   assert(m.worldScans==1&&sampler.enemyMarkers().count==2&&sampler.specialEnemyMarkers().count==expected);
+  };
+  model(60,0);m.put(unit+0x1D8,uint8_t(1));m.put(unit+0x518,tree);m.put(unit+0x51C,enemy);model(61,1);
+  m.put(cell+0xAC,uint16_t(1));model(62,0);
+  m.put(unit+0x1D8,uint8_t(0));m.put(cell+0xAC,uint16_t(0));m.put(unit+0x220,2);model(63,1);
+  m.put(cell+0x7C,uint16_t(1));model(64,0);
+  m.put(cell+0x7C,uint16_t(0));m.put(unit+0x220,0);model(65,0);
+  // Same source serial, toggling back to text still rebuilds membership.
+  sampler.specialModelMode(false);model(65,2);
+  std::memcpy(m.bytes.data()+type+0x24,"HTNK",5);m.put(spy+0x1D8,uint8_t(1));
+  m.put(0x87F7E8+0x13C,0u);m.put(0x87F7E8+0x140,0);
+  std::cout<<"PASS Tactical native model roster: moving Mirage/surfaced/detected absent; tree/concealed present; same-frame transition and text mode independent\n";
+ }
  sampler.reset();assert(!sampler.enemyMarkers().count&&!sampler.specialEnemyMarkers().count);
  // Per-feature failure injection, still exactly one shared roster traversal.
  {

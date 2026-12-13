@@ -181,7 +181,10 @@ static void logCameraDiagnostics(DWORD now){
   L" coalesced="+std::to_wstring(fast.coalesced-priorFast.coalesced)+L" uploadLifetimeMaxUs="+std::to_wstring(fast.uploadMaxUs)+
   L" clipLifetimeMaxUs="+std::to_wstring(fast.clipMaxUs)+L" positionLifetimeMaxUs="+std::to_wstring(fast.positionMaxUs)+
   L" visualCommits="+std::to_wstring(fast.visualCommits-priorFast.visualCommits)+L" hwndMoves="+std::to_wstring(fast.hwndMoves-priorFast.hwndMoves)+
-  L" legacyFallbacks="+std::to_wstring(fast.legacyFallbacks-priorFast.legacyFallbacks));priorFast=fast;
+  L" legacyFallbacks="+std::to_wstring(fast.legacyFallbacks-priorFast.legacyFallbacks)+
+  L" requestedHz="+std::to_wstring(fast.refreshHz)+L" cameraPublications="+std::to_wstring(fast.cameraPublications-priorFast.cameraPublications)+
+  L" cameraChecks="+std::to_wstring(fast.cameraChecks-priorFast.cameraChecks)+L" windowChecks="+std::to_wstring(fast.windowChecks-priorFast.windowChecks)+L" windowMs="+std::to_wstring(elapsed)+
+  L" fallbackStage="+std::to_wstring(fast.fallbackStage));priorFast=fast;
  const auto&gpu=gpupresent::displayAdmission;
  static uint64_t prevDeferred=0,prevContextBusy=0,prevPresentBusy=0,prevPresented=0,prevCommits=0;
  const auto deferred=gpu.deferred.load(),contextBusy=gpu.contextBusy.load(),presentBusy=gpu.presentBusy.load(),presented=gpu.presented.load(),commits=gpu.commits.load();
@@ -2241,7 +2244,15 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
   uint32_t sceneDemand=0;
   if(watch||radar||(enabled&&(renderUpgradeEnabled||external::presentation::settings().get().profile.revealUnits!=0)))sceneDemand|=worldframe::Visual|worldframe::HostVisualPassengers;
   if(watch)sceneDemand|=worldframe::HostVisualCombat;
-  if(enabled&&extra.enemySpecialOnly&&extra.enemySpecialMode==1)sceneDemand|=worldframe::Visual|worldframe::Resources|worldframe::HostVisualCombat;
+  if(enabled&&extra.enemySpecialOnly&&extra.enemySpecialMode==1){
+   const auto*model=externalWorldSource?externalWorldSource->tacticalDisplay.get():nullptr;
+   const bool known=model&&externalSourceConfirmed&&model->state.match==commandMatch()&&
+    (model->options.features&Options::SpecialModels)&&(model->complete&external::presentation::Tactical::Special)&&
+    !(model->retained&external::presentation::Tactical::Special);
+   // Retain the old startup/recovery demand on unknown samples. A complete
+   // empty roster needs no independent full scene/art just for this feature.
+   if(!known||model->special.count>0)sceneDemand|=worldframe::Visual|worldframe::Resources|worldframe::HostVisualCombat;
+  }
   if(enabled&&extra.formationEnabled&&formationDisplayRequested())sceneDemand|=worldframe::Resources|worldframe::Visual;
   // A retained visible panel must renew artwork demand even if the next
   // tactical import or viewport gate temporarily prevents paint from running.
@@ -2257,7 +2268,8 @@ static void sampleExternal(DWORD now,const worldframe::ViewportFrame*viewport=nu
  const auto match=commandMatch();const auto displayFlags=flags();
  Options options{displayFlags,statusOptions(),0,transform};
  if(extra.enemyMarkers)options.features|=Options::Enemies;
- if(extra.enemySpecialOnly)options.features|=Options::Special;
+ if(extra.enemySpecialOnly){options.features|=Options::Special;if(extra.enemySpecialMode==1)options.features|=Options::SpecialModels;}
+ options.viewportRate(informationFPS());
  if(extra.ownMarkers)options.features|=Options::Owned;
  if(unitPanelEnabled)options.features|=Options::Panel;
  if(!match)options.features|=Options::ReadSuperweapons;
@@ -2791,10 +2803,11 @@ static asyncwork::Latest<worldrender::Job,worldrender::Frame> worker(worldrender
 static worldpresentation::Submission submission;
 static fastworld::Config current;
 static std::shared_ptr<const worldrender::Frame> handed;static DWORD submittedAt=0;
+static std::vector<specialoverlay::Identity> submittedModels;
 static bool retryDue(DWORD now){const auto complete=worker.get();return submittedAt&&DWORD(now-submittedAt)>=200&&(!complete||complete->tick!=submittedAt);}
 static void clearContent(){
  if(submission.invalidate())worker.invalidate();
- handed.reset();submittedAt=0;fastworld::host().hide();overlaycompositor::host().hide(overlaycompositor::WorldMap);
+ handed.reset();submittedAt=0;submittedModels.clear();fastworld::host().hide();overlaycompositor::host().hide(overlaycompositor::WorldMap);
 }
 static void invalidate(){clearContent();current={};}
 static bool sameSource(){return current.valid()&&externalWorldSource&&current.world.sameWorld(externalWorldSource->key)&&
@@ -2805,10 +2818,11 @@ static void service(const worldframe::ViewportFrame*viewport,const nativeviewhos
   if(viewport->status!=external::mainview::ReadStatus::Ready||!viewport->display.visible()||!viewport->view.valid()||
      viewport->view.transform!=transform||!viewport->world.sameWorld(externalWorldSource->key)){invalidate();return;}
   fastworld::Config next{game,viewport->world,viewport->view,int(client.right),int(client.bottom),shared&&shared->sidebarStatus==3,
-   worldframe::acquireClient(pid,externalReader.generation())};
-  if(!current.same(next)){invalidate();current=std::move(next);}
+   worldframe::acquireClient(pid,externalReader.generation()),informationFPS()};
+  if(!current.same(next)){invalidate();current=std::move(next);}else current.refreshHz=next.refreshHz;
  }else if(!sameSource()||current.view.transform!=transform||current.width!=client.right||current.height!=client.bottom){invalidate();return;}
  if(!sameSource())return;
+ if(!submittedModels.empty()&&!specialoverlayhost::confirmed(submittedModels))clearContent();
  const auto context=overlaycompositor::host().capture(uintptr_t(game),pid);
  // An opaque replacement scene (and its feedback) owns its own committed
  // camera. Keep the map pixels as a separate reprojectable compositor layer
@@ -3206,6 +3220,7 @@ static void paint(){
  static external::enemies::Marker drawnEnemies[external::enemies::Maximum];static visual::LabelView drawnEnemyViews[MaxLabels];static int drawnEnemyCount,drawnEnemyWidth,drawnEnemyHeight;
  static external::status::Marker drawnStatuses[external::status::Maximum];static visual::LabelView drawnStatusViews[MaxLabels];static int drawnStatusCount,drawnStatusWidth,drawnStatusHeight;
  static std::weak_ptr<const specialoverlayhost::Frame> drawnSpecial;
+ static std::vector<specialoverlay::Identity> drawnSpecialIds;
  static childdisplay::Drawing drawnChildren;static formationhost::Drawing drawnFormation;
  static bool drawnSpiderPhase=false;static moordershost::Drawing drawnMo;static placementdrawing::Drawing drawnPlacement;
  static uint32_t drawnIdleTabs=0,drawnShapeRevision=0;static bool drawnTabPhase=false,drawnOtherCameraBound=false;
@@ -3223,6 +3238,13 @@ static void paint(){
   return a.id==b.id&&a.color==b.color&&a.width==b.width&&a.height==b.height&&a.danger==b.danger&&a.lines==b.lines&&
    fastworld::withinTolerance(a.left+px,b.left,.13)&&fastworld::withinTolerance(a.top+py,b.top,.13)&&fastworld::withinTolerance(a.anchor+px,b.anchor,.13);
  };
+ // A cached combined map raster can outlive the special-model worker.
+ // Retire it before reprojecting a now-native-visible actor, not just mark
+ // it dirty for a later asynchronous redraw.
+ if(!drawnSpecialIds.empty()&&(!specialDrawing.frame||(drawnSpecial.lock()!=specialDrawing.frame&&
+    !specialoverlay::containsIdentities(specialDrawing.frame->identities,drawnSpecialIds)))){
+  worldmap::clearContent();drawnSpecialIds.clear();drawnSpecial.reset();drawnCoverage={};
+ }
  const bool covers=fastworld::covers(drawnCoverage,nativeClip,nativeScale,drawn.cameraX,drawn.cameraY,snap.cameraX,snap.cameraY);
  bool mapChanged=sizeChanged||!covers||drawnSpecial.lock()!=specialDrawing.frame||drawnLabelScale!=labelScalePercent||(statusCount&&drawnSpiderPhase!=spiderPhase)||
   drawnPassengers.size()!=passengerBubbles.size()||!fastworld::translatedArray(drawnPassengers.data(),passengerBubbles.data(),int(passengerBubbles.size()),bubbles)||
@@ -3277,7 +3299,7 @@ static void paint(){
    double(view.x)*(viewportTransform.active?double(viewportTransform.physical.w)/viewportTransform.logical.w:1.),
    double(view.y)*(viewportTransform.active?double(viewportTransform.physical.h)/viewportTransform.logical.h:1.)};
   if(worldmap::submit(std::move(job))){
-   drawn.cameraX=snap.cameraX;drawn.cameraY=snap.cameraY;drawnCoverage=drawCoverage;drawnSpecial=specialDrawing.frame;drawnLabelScale=labelScalePercent;
+   drawn.cameraX=snap.cameraX;drawn.cameraY=snap.cameraY;drawnCoverage=drawCoverage;drawnSpecial=specialDrawing.frame;drawnSpecialIds=specialDrawing.frame?specialDrawing.frame->identities:std::vector<specialoverlay::Identity>{};worldmap::submittedModels=drawnSpecialIds;drawnLabelScale=labelScalePercent;
    drawn.threatCount=snap.threatCount;drawn.crateCount=snap.crateCount;memcpy(drawn.threats,snap.threats,sizeof(Threat)*snap.threatCount);memcpy(drawn.crates,snap.crates,sizeof(CrateMark)*snap.crateCount);
    drawnCount=labelCount;memcpy(drawnViews,labelViews,sizeof(visual::LabelView)*labelCount);
    drawnEnemyCount=enemyCount;drawnEnemyWidth=enemyFrame.width;drawnEnemyHeight=enemyFrame.height;memcpy(drawnEnemyViews,enemyViews,sizeof(visual::LabelView)*enemyCount);memcpy(drawnEnemies,enemyFrame.items,sizeof(external::enemies::Marker)*enemyCount);
@@ -4144,12 +4166,12 @@ static void applySettingsFolds(){
  const auto placed=settingsfold::layout(items,visibleGroups);
  for(size_t n=0;n<pageControls.size();++n){auto&c=pageControls[n];c.rect=c.fullRect;c.rect.y=placed[n].y;c.foldHidden=placed[n].hidden;}
  std::set<int>groups;for(const auto&c:pageControls)if(c.fold)groups.insert(c.fold);
- for(int id:groups)SetDlgItemTextW(ui,id,failedSettingGroups.count(id)?L"错误 · 已展开":openedSettingGroups.count(id)?L"收起设置":L"展开设置");
+ for(int id:groups)setDisplayCaption(GetDlgItem(ui,id),failedSettingGroups.count(id)?L"错误 · 已展开":openedSettingGroups.count(id)?L"收起设置":L"展开设置");
 }
 static int pageBottom(){int bottom=uilayout::BodyTop;for(const auto&c:pageControls)if(c.page==activePage&&!c.foldHidden)bottom=std::max(bottom,c.rect.y+c.visibleHeight);return bottom+6;}
 static unsigned panelDpi=96;static int scrollX=0;static bool arrangingPanel=false;
 static int logical(int n){return MulDiv(n,96,int(panelDpi));}
-static void layoutPanel(){
+static void layoutPanel(bool repaintNow=true){
  if(!ui||arrangingPanel)return;arrangingPanel=true;
 #ifdef RA2_CONSOLE_WEBVIEW2
  // The visible MVVM view owns scrolling, folds and responsive layout. These
@@ -4177,7 +4199,7 @@ static void layoutPanel(){
  if(!batch||!EndDeferWindowPos(batch))for(const auto&c:pageControls){int cid=GetDlgCtrlID(c.hwnd);if(cid>=910&&cid<=915)ShowWindow(c.hwnd,activePage==0?SW_SHOWNA:SW_HIDE);auto r=uilayout::visible(c.rect,c.page,height,width,scrollY);r.x-=scrollX;SetWindowPos(c.hwnd,nullptr,px(r.x),px(r.y),px(r.w),px(r.h),SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS|SWP_NOREDRAW|(c.page<0?0:c.page==activePage&&!c.foldHidden?SWP_SHOWWINDOW:SWP_HIDEWINDOW));}
  int viewport=std::max(1,uilayout::bodyBottom(height)-uilayout::BodyTop);SCROLLINFO si{sizeof si,SIF_RANGE|SIF_PAGE|SIF_POS|SIF_DISABLENOSCROLL};si.nMin=0;si.nMax=maximum+viewport-1;si.nPage=viewport;si.nPos=scrollY;SetScrollInfo(ui,SB_VERT,&si,TRUE);
  si.nMax=uilayout::Width-1;si.nPage=std::max(1,width);si.nPos=scrollX;SetScrollInfo(ui,SB_HORZ,&si,TRUE);
- arrangingPanel=false;RedrawWindow(ui,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+ arrangingPanel=false;RedrawWindow(ui,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|(repaintNow?RDW_UPDATENOW:0));
 }
 static void setConsoleFeedback(HWND control,const std::wstring&text){
  if(!control)return;SetWindowTextW(control,text.c_str());
@@ -4191,7 +4213,7 @@ static void updateConsoleFoldErrors(){
  if(shared&&shared->networkHouseStatus<0)next.insert(9614);
  if(shared&&shared->playerControlStatus<0)next.insert(9612);
  if(snap.techError<0||(shared&&shared->techParameterStatus<0))next.insert(9607);
- if(next==failedSettingGroups)return;failedSettingGroups=std::move(next);applySettingsFolds();layoutPanel();
+ if(next==failedSettingGroups)return;failedSettingGroups=std::move(next);applySettingsFolds();layoutPanel(false);
 }
 static void setConsoleTooltip(HWND control,const std::wstring&text){
  if(!control)return;for(const auto&c:pageControls)if(c.hwnd==control){const auto next=c.help+(text.empty()?L"":L"\n"+text);const auto old=reinterpret_cast<const std::wstring*>(GetPropW(control,L"RA2.Tip.Text"));if(!old||*old!=next)modernui::tip(control,next);return;}

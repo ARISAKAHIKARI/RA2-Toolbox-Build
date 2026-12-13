@@ -1,20 +1,21 @@
 #include "../../shared/source/latest_worker.h"
 #include "watch_scene.h"
 #include "watch_world_lifetime.h"
+#include "watch_idle_probe.h"
 #include <cstdio>
 #include <cstring>
 namespace watchhost {
 static constexpr int Width=external::watch::NativeViewWidth,Height=external::watch::NativeViewHeight;
 struct View {external::watch::Frame frame;external::watch::Box box;bool shown=false;int pixelWidth=0,pixelHeight=0;std::shared_ptr<const std::vector<uint32_t>> pixels;std::shared_ptr<const gpupresent::Frame> gpu;};
 static View views[3];static external::watch::Track tracks[3];static bool autoSuppressed=false,shown=false,suspended=false;
-static uint32_t process=0,epoch=0,controls=0;static uint8_t trackingOptions=0xff;
+static IdleProbe idleProbe;static uint32_t process=0,epoch=0,controls=0;static uint8_t trackingOptions=0xff;
 static watchworld::Lifetime lifetime;
 static worldframe::Token lifetimeSource;
 static bool lifetimeReady=false;
 static std::array<int,2> panelDemand[2][3]{};
 static void demand(int slot,bool second,int width,int height){if(slot>=0&&slot<3)panelDemand[second][slot]={std::clamp(width,0,2048),std::clamp(height,0,2048)};}
 struct Request {uint32_t pid,match,tick,control;int width,height;bool reveal,danger,suppressed;std::array<external::watch::Track,3> tracks;external::presentation::Selection selection;std::array<std::array<int,2>,3> outputSizes;};
-struct Result {uint32_t pid,match,control,tick;std::array<external::watch::Track,3> tracks;bool suppressed=false;std::array<View,3> views;};
+struct Result {uint32_t pid,match,control,tick;std::array<external::watch::Track,3> tracks;bool suppressed=false;std::array<View,3> views;worldframe::Token idleSource;bool automaticTarget=false;};
 // A single hotkey press must survive a temporarily unavailable display epoch.
 // The captured pointer+UID is checked live when the pending press is admitted.
 // The input event is consumed exactly once. The display cache may take several
@@ -77,7 +78,7 @@ static asyncwork::Latest<Request,Result> worker([](const Request&r)->std::shared
   beginWindow(finished);
  }
  if(!updated)return {};
- auto result=std::make_shared<Result>();result->pid=r.pid;result->match=r.match;result->control=r.control;result->tick=r.tick;result->suppressed=renderer.autoSuppressed;std::copy(std::begin(renderer.tracks),std::end(renderer.tracks),result->tracks.begin());
+ auto result=std::make_shared<Result>();result->pid=r.pid;result->match=r.match;result->control=r.control;result->tick=r.tick;result->suppressed=renderer.autoSuppressed;result->idleSource=renderer.idleProbeSource();result->automaticTarget=bool(renderer.automatic);std::copy(std::begin(renderer.tracks),std::end(renderer.tracks),result->tracks.begin());
  for(int i=0;i<3;++i){auto&v=renderer.views[i];auto&out=result->views[i];out.shown=v.shown;out.box=v.box;out.frame.focus=v.frame.focus;out.frame.bounds=v.frame.bounds;out.frame.center=v.frame.center;out.frame.cameraX=v.frame.cameraX;out.frame.cameraY=v.frame.cameraY;out.frame.dangerous=v.frame.dangerous;
   if(v.shown&&v.scene){
    out.gpu=v.scene->gpu;
@@ -104,9 +105,9 @@ template<class Read,class Proof>static bool followTracks(Read read,Proof proof,i
  return changed;
 }
 template<class Read>static bool followTracks(Read read,int slot=-1){return followTracks(read,read,slot);}
-static void reset(){suspended=false;worker.invalidate();applied.reset();++controls;for(auto&t:tracks)t={};for(auto&v:views)v={};autoSuppressed=false;shown=false;lifetime.reset();lifetimeSource.reset();lifetimeReady=false;pendingPin={};}
+static void reset(){idleProbe.reset();suspended=false;worker.invalidate();applied.reset();++controls;for(auto&t:tracks)t={};for(auto&v:views)v={};autoSuppressed=false;shown=false;lifetime.reset();lifetimeSource.reset();lifetimeReady=false;pendingPin={};}
 static void retireSession(){reset();process=epoch=0;worker.retire([]{renderer.reset();renderReader.close();renderAssets.retire();renderer.process=renderer.epoch=renderer.sourceTick=0;});}
-static void suspend(){if(suspended)return;suspended=true;worker.invalidate();applied.reset();++controls;for(auto&v:views)v.shown=false;shown=false;}
+static void suspend(){if(suspended)return;idleProbe.reset();suspended=true;worker.invalidate();applied.reset();++controls;for(auto&v:views)v.shown=false;shown=false;}
 static bool synchronizeWorld(const worldframe::ViewportFrame*viewport=nullptr){
  const auto source=externalWorldSource;
  const bool published=source&&externalReader.acceptsDisplayFrame(source);
@@ -198,6 +199,13 @@ static void update(uint32_t now,const worldframe::ViewportFrame*viewport=nullptr
  // immutable result once rather than replaying its old tracking decisions.
  auto result=worker.get();if(result&&result!=applied&&result->pid==pid&&result->match==epoch&&result->control==controls){applied=result;std::copy(result->views.begin(),result->views.end(),views);std::copy(result->tracks.begin(),result->tracks.end(),tracks);autoSuppressed=result->suppressed;}
  arrange();
+ const bool idle=extra.watchDanger&&!autoSuppressed&&!shown&&(!applied||!applied->automaticTarget)&&
+  !std::any_of(std::begin(tracks),std::end(tracks),[](const auto&t){return bool(t);});
+ if(!idleProbe.due(epoch,controls,now,idle,[&]{
+  if(!applied||!applied->idleSource||applied->control!=controls)return false;
+  const auto client=worldframe::acquireClient(pid,externalReader.generation());
+  return client&&client->unchanged(applied->idleSource,now);
+ }))return;
  Request r{pid,epoch,now,controls,snap.width,snap.height,bool(extra.renderReveal||assist::shroudpolicy::fullPreview(extra.mapStrategy)),bool(extra.watchDanger),autoSuppressed,{}};std::copy(std::begin(tracks),std::end(tracks),r.tracks.begin());r.selection=selection;
  for(int i=0;i<3;++i){int w=std::max(primary?panelDemand[0][i][0]:0,secondary?panelDemand[1][i][0]:0),h=std::max(primary?panelDemand[0][i][1]:0,secondary?panelDemand[1][i][1]:0);r.outputSizes[i]={w>0?w:320,h>0?h:256};}worker.submit(std::move(r));
 }

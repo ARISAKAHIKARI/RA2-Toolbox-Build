@@ -289,11 +289,14 @@ special=(root/"special_unit_overlay_host.h").read_text()
 assert "worldframe::Visual|worldframe::Resources|worldframe::HostVisualCombat" in special
 assert "WorldFrameScope scope(reader,r.match);" in special
 assert "scene->key.sameWorld(r.source->key)" in special
-assert "engine.update(r.targets,projection,scene->key.frame)" in special
+assert "engine.update(r.targets,projection,scene->key.frame,scene->key.house)" in special
 assert "WorldFrameScope scope(reader,r.match,r.source)" not in special
-assert "extra.enemySpecialOnly&&extra.enemySpecialMode==1)sceneDemand|=worldframe::Visual|worldframe::Resources|worldframe::HostVisualCombat" in main
+assert "if(!known||model->special.count>0)sceneDemand|=worldframe::Visual|worldframe::Resources|worldframe::HostVisualCombat" in main
+assert "Options::SpecialModels" in special and "specialModelMode" in worker
 assert "RuntimeCameos<CameoReader>" in monitor
 assert "return reader.cstring(p,limit,out)" in monitor
 assert "publishedResourceProgress()" in monitor
 assert "publishedResourceInventory()" in monitor
 print("PASS special model scene lane and semantic monitor resource strings")
+
+assert "else {frame.children={};childAt=0;}" in worker, "failed due child sample must not renew stale endpoints"

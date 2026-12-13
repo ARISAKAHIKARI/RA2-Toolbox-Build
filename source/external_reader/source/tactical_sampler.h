@@ -12,6 +12,7 @@
 #include "catalogue_stamp.h"
 #include "display_state.h"
 #include "enemy_markers.h"
+#include "special_model_visibility.h"
 #include "unit_status.h"
 #include "projection.h"
 #include "owned_marker_projection.h"
@@ -54,7 +55,7 @@ template<class Read> class TacticalSampler {
  // Owned-only display data. Positions are camera-independent screen anchors.
  enemies::Frame owned_{},publishedOwned_{};bool sceneOwned_=false;
  std::unordered_map<uint32_t, std::array<uint16_t,40>> ownedNames_;
- bool sceneEnemies_=false,specialOnly_=false,sceneSpecialOnly_=false,collectGeneral_=false,collectSpecial_=false,sceneSpecialEnabled_=false;
+ bool sceneEnemies_=false,specialOnly_=false,sceneSpecialOnly_=false,collectGeneral_=false,collectSpecial_=false,sceneSpecialEnabled_=false,specialModels_=false,sceneSpecialModels_=false;
  uint32_t sceneSourceSerial_=0;int sceneEnemyWidth_=0,sceneEnemyHeight_=0;uint32_t enemyOwnerSignature_=0,sceneEnemyOwners_=0;
  struct EnemyOwner {uint32_t pointer=0,color=0;int index=-1;};
  EnemyOwner enemyOwners_[32]{};int enemyOwnerCount_=0;
@@ -202,30 +203,34 @@ template<class Read> class TacticalSampler {
   }
  }
  bool refreshEnemies(const Projection&proj){
-  auto refresh=[&](enemies::Frame&frame,bool special){
+  auto refresh=[&](enemies::Frame&frame,bool special,bool models){
    for(int i=0;i<frame.count;++i){auto&m=frame.items[i];const auto*owner=enemyOwner(m.owner);
     if(!owner||kind(m.object)!=m.kind||get<uint32_t>(m.object+0x10)!=m.id||type(m.object,m.kind)!=m.type||
        get<uint32_t>(m.object+0x21C)!=m.owner||get<int>(m.object+0x6C)<=0||!get<uint8_t>(m.object+0x74)||
        get<uint8_t>(m.object+0x81)||!get<uint8_t>(m.object+0x90)||(m.kind!=3&&get<uint32_t>(m.object+0x11C,0xffffffffu)))return false;
     int x=INT32_MIN,y=INT32_MIN;m.worldX=get<int>(m.object+0x9C,INT32_MIN);m.worldY=get<int>(m.object+0xA0,INT32_MIN);
     project(proj,m.worldX,m.worldY,get<int>(m.object+0xA4,INT32_MIN),x,y);
-    if(x==INT32_MIN||y==INT32_MIN||(special&&!specialEnemy(m.object,m.type,m.kind)))return false;
+    if(x==INT32_MIN||y==INT32_MIN||(special&&!specialEnemy(m.object,m.type,m.kind,models)))return false;
     m.x=x;m.y=y;m.color=owner->color;m.player=owner->index;
    }return true;
   };
-  return (!collectGeneral_||refresh(enemies_,specialOnly_))&&(!collectSpecial_||refresh(specialEnemies_,true));
+  return (!collectGeneral_||refresh(enemies_,specialOnly_,false))&&(!collectSpecial_||refresh(specialEnemies_,true,specialModels_));
  }
- bool specialEnemy(uint32_t p,uint32_t t,int k){return enemies::special(read_,p,t,k);}
+ bool specialEnemy(uint32_t p,uint32_t t,int k,bool models=false){return models?enemies::modelNeeded(read_,p,t,k,house_,state_.frame):enemies::special(read_,p,t,k);}
  void addEnemy(uint32_t p,uint32_t t,int k,uint32_t owner,const Projection&proj){
   const auto*enemy=enemyOwner(owner);if(!enemy||t<0x10000)return;
   bool common=true,carried=false;
   featureRead(common,[&]{carried=k!=3&&get<uint32_t>(p+0x11C,0xffffffffu);});
   if(!common){if(collectGeneral_)enemyComplete_=false;if(collectSpecial_)specialComplete_=false;return;}
   if(carried)return;
-  bool special=false,specialReady=true;
-  if(collectSpecial_||specialOnly_)featureRead(specialReady,[&]{special=specialEnemy(p,t,k);});
-  if(!specialReady){if(collectSpecial_)specialComplete_=false;if(collectGeneral_&&specialOnly_)enemyComplete_=false;special=false;}
-  const bool general=collectGeneral_&&(!specialOnly_||special),specific=collectSpecial_&&special;
+  bool special=false,specialReady=true,model=false,modelReady=true;
+  // Text filters keep their original type-classification semantics.
+  // Model mode publishes ONLY actually absent/disguised native actors.
+  if(specialOnly_||(collectSpecial_&&!specialModels_))featureRead(specialReady,[&]{special=specialEnemy(p,t,k);});
+  if(collectSpecial_&&specialModels_)featureRead(modelReady,[&]{model=specialEnemy(p,t,k,true);});
+  if(!specialReady){if(collectSpecial_&&!specialModels_)specialComplete_=false;if(collectGeneral_&&specialOnly_)enemyComplete_=false;special=false;}
+  if(!modelReady){specialComplete_=false;model=false;}
+  const bool general=collectGeneral_&&(!specialOnly_||special),specific=collectSpecial_&&(specialModels_?model:special);
   if(!general&&!specific)return;
   uint32_t id=0;int x=0,y=0,worldX=0,worldY=0;bool projected=false;
   featureRead(common,[&]{id=get<uint32_t>(p+0x10);if(!id)return;
@@ -509,6 +514,7 @@ public:
   for(int i=0;i<state_.threatCount;++i){auto&t=state_.threats[i];shiftCoordinate(t.x,dx);shiftCoordinate(t.y,dy);shiftCoordinate(t.tx,dx);shiftCoordinate(t.ty,dy);}
   shiftMarkers(dx,dy);
  }
+ void specialModelMode(bool enabled){specialModels_=enabled;}
  const assist::Snapshot&sample(uint32_t now,uint32_t flags,bool enemyMarkers=false,uint32_t statusOptions=0,uint32_t sourceSerial=0,bool specialOnly=false,bool specialMarkers=false,bool ownMarkers=false,bool sealedVisual=false,bool readSuperweapons=true,bool readCatalogue=true){
   sealedVisual_=sealedVisual;cratesComplete_=false;retainedCrateTick_=0;panelCurrent_=false;panelComplete_=enemyComplete_=specialComplete_=ownedComplete_=statusComplete_=true;specialOnly_=specialOnly;collectGeneral_=enemyMarkers;collectSpecial_=specialMarkers;
   if(!ownMarkers)owned_.count=0;
@@ -567,10 +573,10 @@ public:
   bool cameraChanged=proj.cameraX!=sceneX_||proj.cameraY!=sceneY_;
   const bool showOwned=ownMarkers&&state_.renderStatus==1;
   const bool enemyCompatible=!fresh&&showEnemies&&sceneEnemies_&&specialOnly_==sceneSpecialOnly_;
-  const bool specialCompatible=!fresh&&showSpecial&&sceneSpecialEnabled_;
+  const bool specialCompatible=!fresh&&showSpecial&&sceneSpecialEnabled_&&specialModels_==sceneSpecialModels_;
   const bool ownedCompatible=!fresh&&showOwned&&sceneOwned_;
   const bool statusCompatible=!fresh&&statusOptions_&&statusOptions_==sceneStatusOptions_;
-  bool scene=fresh||(sealedVisual_&&(!selectionReady||sourceSerial!=sceneSourceSerial_))||readSuperweapons!=sceneSuperweapons_||showOwned!=sceneOwned_||statusOptions_!=sceneStatusOptions_||showEnemies!=sceneEnemies_||showSpecial!=sceneSpecialEnabled_||specialOnly_!=sceneSpecialOnly_||((specialOnly_||showSpecial)&&sourceSerial!=sceneSourceSerial_)||frame!=sceneFrame_||flags!=sceneFlags_||selectedHash!=selectionHash_||proj.width!=sceneWidth_||proj.height!=sceneHeight_||(showEnemyData&&(enemyProj.width!=sceneEnemyWidth_||enemyProj.height!=sceneEnemyHeight_||enemyOwnerSignature_!=sceneEnemyOwners_))||(cameraChanged&&uint32_t(now-sceneAt_)>=16);
+  bool scene=fresh||(sealedVisual_&&(!selectionReady||sourceSerial!=sceneSourceSerial_))||readSuperweapons!=sceneSuperweapons_||showOwned!=sceneOwned_||statusOptions_!=sceneStatusOptions_||showEnemies!=sceneEnemies_||showSpecial!=sceneSpecialEnabled_||specialModels_!=sceneSpecialModels_||specialOnly_!=sceneSpecialOnly_||((specialOnly_||showSpecial)&&sourceSerial!=sceneSourceSerial_)||frame!=sceneFrame_||flags!=sceneFlags_||selectedHash!=selectionHash_||proj.width!=sceneWidth_||proj.height!=sceneHeight_||(showEnemyData&&(enemyProj.width!=sceneEnemyWidth_||enemyProj.height!=sceneEnemyHeight_||enemyOwnerSignature_!=sceneEnemyOwners_))||(cameraChanged&&uint32_t(now-sceneAt_)>=16);
   if(!scene&&enemyComplete_&&specialComplete_&&(!(specialOnly_||showSpecial)||sourceSerial)&&refreshLabels(proj)&&(!statusOptions_||refreshStatuses(proj))&&(!showEnemyData||refreshEnemies(enemyProj))){
    int dx=proj.cameraX-priorX,dy=proj.cameraY-priorY;
    for(int i=0;i<state_.crateCount;++i){state_.crates[i].x-=dx;state_.crates[i].y-=dy;}
@@ -581,7 +587,7 @@ public:
   owned_.match=state_.match;owned_.house=house;owned_.frame=frame;owned_.tick=now;owned_.width=statuses_.width;owned_.height=statuses_.height;
   sceneStatusOptions_=statusOptions_;statuses_.count=0;sceneAt_=now;
   sceneFrame_=frame;sceneFlags_=flags;selectionHash_=selectedHash;sceneX_=proj.cameraX;sceneY_=proj.cameraY;sceneWidth_=proj.width;sceneHeight_=proj.height;
-  sceneSourceSerial_=sourceSerial;sceneSpecialOnly_=specialOnly_;sceneEnemies_=showEnemies;sceneSpecialEnabled_=showSpecial;sceneEnemyWidth_=enemyProj.width;sceneEnemyHeight_=enemyProj.height;sceneEnemyOwners_=enemyOwnerSignature_;enemies_.count=enemies_.omitted=specialEnemies_.count=specialEnemies_.omitted=0;
+  sceneSourceSerial_=sourceSerial;sceneSpecialOnly_=specialOnly_;sceneEnemies_=showEnemies;sceneSpecialEnabled_=showSpecial;sceneSpecialModels_=specialModels_;sceneEnemyWidth_=enemyProj.width;sceneEnemyHeight_=enemyProj.height;sceneEnemyOwners_=enemyOwnerSignature_;enemies_.count=enemies_.omitted=specialEnemies_.count=specialEnemies_.omitted=0;
   state_.labels=state_.selected=state_.transports=state_.used=state_.capacity=state_.threatCount=state_.crateCount=0;
   if(unitPanelEnabled_)panel_.reset(state_.match,frame);else panel_={};
   GameView<Read> view(read_);auto&objects=technoScratch_;vecInto(0xA8EC78,objects);uint32_t allies=get<uint32_t>(house+0x5788);

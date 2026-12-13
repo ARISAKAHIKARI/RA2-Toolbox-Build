@@ -59,7 +59,7 @@ for group, children in ((9601, ('combo(9195', 'number(710', 'number(718', 'mouse
 assert controls.count('toggle(705,') == controls.count('number(710,') == controls.count('toggle(899,') == 1
 assert '磁电全局自动摔落（实验性）' not in controls
 assert 'if(c.foldHidden){openedSettingGroups.insert(c.fold);applySettingsFolds();' in main
-assert block(main, 'static void layoutPanel()').count('!c.foldHidden') == 3
+assert block(main, 'static void layoutPanel(bool repaintNow=true)').count('!c.foldHidden') == 3
 assert 'activeFoldGroup' in block(main, 'static HWND placedControl(')
 assert 'if(HIWORD(wp)==BN_CLICKED&&toggleSettingsFold(id))return 0;' in main
 assert controls.count('number(787,') == controls.count('number(818,') == controls.count('combo(802)') == 1
