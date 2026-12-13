@@ -30,7 +30,7 @@ struct DiskReader {
  bool imagePath(wchar_t*out,DWORD*n){if(!n||executable.size()>=*n)return false;std::copy(executable.begin(),executable.end(),out);out[executable.size()]=0;*n=DWORD(executable.size());return true;}
  bool readFresh(uint32_t,void*,size_t){++forbidden;return false;}
 };
-struct Request {std::wstring root;uint64_t serial=0;};
+struct Request {std::wstring root;uint64_t serial=0;std::shared_ptr<const Library> previous;};
 inline std::wstring widen(const std::string&s){return {s.begin(),s.end()};}
 inline bool sameRoot(const std::wstring&a,const std::wstring&b){return CompareStringOrdinal(a.c_str(),int(a.size()),b.c_str(),int(b.size()),TRUE)==CSTR_EQUAL;}
 inline std::wstring headerHex(const std::vector<uint8_t>&b){
@@ -68,7 +68,7 @@ struct DiskLayers {
   auto layer=std::make_unique<Files>();auto&disk=*layer;
   disk.update(reader,1,1,true);
   forbidden+=reader.forbidden;
-  autolog::write(L"disk-cameo-root-candidate path="+root+L" archives="+std::to_wstring(disk.count())+L" verified="+std::to_wstring(disk.verified()));
+  autolog::write(L"disk-cameo-root-candidate path="+root+L" archives="+std::to_wstring(disk.count())+L" verified="+std::to_wstring(disk.verified())+L" inventory="+disk.diagnosticArchiveInventory());
   if(!disk.verified())return false;
   layers.push_back(std::move(layer));return true;
  }
@@ -107,7 +107,11 @@ inline std::shared_ptr<const Library> build(const Request&r){
   // more distant, unrelated installations after a usable root is found.
   // A partial platform INI and a palette do not prove the full base art exists.
   // Keep bounded verified parent layers available for positive icon fallback.
-  if(catalog.ready()&&paletteReady&&GetFileAttributesW((root+L"RA2MD.MIX").c_str())!=INVALID_FILE_ATTRIBUTES)break;
+  std::vector<uint8_t> probe;
+  const bool baseIcon=disk.loadValidated("GIICON.SHP",probe,validCameoAsset)||disk.loadValidated("ADOGICON.SHP",probe,validCameoAsset);
+  const bool yrIcon=disk.loadValidated("INITICON.SHP",probe,validCameoAsset)||disk.loadValidated("BRUTICON.SHP",probe,validCameoAsset);
+  autolog::write(L"disk-cameo-coverage root="+root+L" base="+std::to_wstring(baseIcon)+L" yr="+std::to_wstring(yrIcon)+L" language="+disk.diagnosticLocations("CAMEO.MIX")+L" langmd="+disk.diagnosticLocations("CAMEOMD.MIX"));
+  if(catalog.ready()&&paletteReady&&baseIcon&&yrIcon)break;
  }
  std::set<std::string> ids;
  std::vector<CameoCatalog> localCatalogs;
@@ -169,7 +173,12 @@ inline std::shared_ptr<const Library> build(const Request&r){
   }
   result->palette=std::move(palette);
  }
- result->ready=(paletteReady||(result->mapped>0&&!result->missing))&&catalog.ready()&&!ids.empty()&&disk.verified();
+ result->ready=!result->types.empty()&&result->missing==0&&catalog.ready()&&!ids.empty()&&disk.verified();
+ // Preserve successful same-installation images when a later scan fails.
+ if(r.previous&&sameRoot(r.previous->root,r.root)){
+  for(const auto&kv:r.previous->types)result->types.emplace(kv.first,kv.second);
+  if(result->palette.empty())result->palette=r.previous->palette;
+ }
  autolog::write(L"disk-cameo-library root="+r.root+L" archives="+std::to_wstring(disk.count())+L" verified="+std::to_wstring(disk.verified())+L" catalog="+std::to_wstring(catalog.ready())+L" palette="+std::to_wstring(paletteReady)+L" paletteLocations="+disk.diagnosticLocations("CAMEO.PAL")+L" ids="+std::to_wstring(ids.size())+L" mapped="+std::to_wstring(result->mapped)+L" readyIcons="+std::to_wstring(result->types.size())+L" missing="+std::to_wstring(result->missing)+L" unmapped="+std::to_wstring(result->unmapped)+L" forbiddenReads="+std::to_wstring(disk.forbidden)+L" resourceRoot="+result->resourceRoot+L" layers="+std::to_wstring(disk.layers.size()));
  return result;
 }
@@ -190,7 +199,7 @@ public:
    root_=root;worker_.invalidate();current.reset();requestedAt_=0;
   }
   if(!requestedAt_||((!current||!current->ready)&&DWORD(now-requestedAt_)>=60000)){
-   requestedAt_=now;worker_.submit({root,++serial_});
+   requestedAt_=now;worker_.submit({root,++serial_,current});
   }
   return current&&sameRoot(current->root,root)?current:nullptr;
  }
