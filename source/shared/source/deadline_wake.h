@@ -40,6 +40,36 @@ public:
  template<class Predicate>bool wait_until(std::unique_lock<std::mutex>&lock,std::chrono::steady_clock::time_point deadline,Predicate predicate){
   while(!predicate()){if(std::chrono::steady_clock::now()>=deadline)return false;wait_until(lock,deadline);}return true;
  }
+#ifdef _WIN32
+ // An HWND owner must service sent/posted messages even when there is no
+ // frame to draw. Never dispatch window callbacks while holding the
+ // producer mutex. Messages do not advance the presentation deadline.
+ template<class Predicate,class Pump>void wait_window_until(std::unique_lock<std::mutex>&lock,
+  std::chrono::steady_clock::time_point deadline,Predicate predicate,Pump pump){
+  using Clock=std::chrono::steady_clock;
+  while(!predicate()){
+   const bool infinite=deadline==Clock::time_point::max();
+   if(!infinite&&Clock::now()>=deadline)return;
+   HANDLE handles[2]{};DWORD count=0;
+   if(changed_)handles[count++]=changed_;
+   DWORD timeout=changed_?INFINITE:16;
+   if(!infinite){
+    const auto remaining=std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-Clock::now()).count();
+    if(remaining<=0)return;
+    LARGE_INTEGER due{};due.QuadPart=-((remaining+99)/100);
+    if(timer_&&SetWaitableTimer(timer_,&due,0,nullptr,nullptr,FALSE))handles[count++]=timer_;
+    else{const auto ms=(remaining+999999)/1000000;
+     timeout=DWORD(ms>0x7fffffffll?0x7fffffffll:ms);if(!changed_&&timeout>16)timeout=16;}
+   }
+   lock.unlock();
+   const DWORD result=MsgWaitForMultipleObjectsEx(count,handles,timeout,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+   // PeekMessage also dispatches pending nonqueued (sent) messages.
+   pump();
+   if(result==WAIT_FAILED)Sleep(1);
+   lock.lock();
+  }
+ }
+#endif
  // An optional auto-reset publication event belongs to one observing worker.
  // Its owner must retain the handle across this wait. The return value only
  // reports a notification; callers still validate the latest publication.
