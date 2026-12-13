@@ -45,6 +45,15 @@ int main(){
  assert(pressure.setBudget(unit,1)==unit&&pressure.stats().entries==1);
  assert(pressure.stats().trimmed==2&&pressure.stats().trimmedBytes==2*unit&&pressure.stats().evictions==0);
  pressure.setBudget(unit*4);pressure.put(k3,tiny);assert(pressure.get(k3)==tiny);
+ // Material attribution must account for exactly the bytes evicted and
+ // leave the aggregate budget and canonical owner semantics unchanged.
+ Bank classified(unit*2);const auto sprite=materialClass(1,false),vox=materialClass(2,true);
+ assert(!classified.get(k1,sprite));classified.put(k1,tiny,sprite);classified.put(k2,tiny,vox);
+ assert(classified.get(k2,vox)==tiny);classified.put(k3,tiny,vox);
+ const auto classes=classified.materialStats();
+ assert(classes[sprite].misses==1&&classes[sprite].insertions==1&&classes[sprite].evictions==1&&classes[sprite].resident==0&&classes[sprite].evictedBytes==unit);
+ assert(classes[vox].hits==1&&classes[vox].insertions==2&&classes[vox].resident==unit*2);
+ assert(classified.stats().resident==classes[sprite].resident+classes[vox].resident);
  using namespace external::rendermemory;
  assert(imagePressure(false,true,4096*MiB,true,500*MiB));
  assert(imagePressure(true,true,4096*MiB,true,1500*MiB));
