@@ -862,11 +862,7 @@ bool renderSharedActor(const ActorArt&art,const external::visual::Pose&pose,std:
   // exact palette, frame and sprite flags. Its parent, live SHP pointer and
   // unrelated installation revision cannot affect those pixels. Preserve
   // instance identity for live/mixed art and the full building pose.
-  if(pureShapePose(art)&&art.kind!=3){
-   key.values[2]=0;key.values[7]=0;key.values[8]=0;key.values[22]=0;
-   key.values[14]=0;key.values[15]=0;
-   if(art.kind!=2)key.values[16]=0;
-  }
+  if(pureShapePose(art))nativeimages::canonicalCapturedShp(key,art.kind);
   if(auto image=nativeimages::bank().get(key,materialClass)){out=std::move(image);return true;}
  }
  external::voxel::Image image;if(!renderActor(art,pose,image))return false;external::camera::opaque(image);out=std::make_shared<const external::voxel::Image>(std::move(image));if(cacheable)out=nativeimages::bank().put(std::move(key),out,materialClass);return true;
