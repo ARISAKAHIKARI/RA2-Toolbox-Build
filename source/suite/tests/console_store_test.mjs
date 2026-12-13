@@ -23,6 +23,18 @@ function setup(controls = []) {
 }
 const textControl = {id:1,type:'text',label:'自定义类型',text:'HARV',enabled:true,visible:true};
 
+test('social shortcut rows form one searchable fold with all nine bindings', () => {
+  const group='喝彩与嘲讽快捷键';
+  const controls=[{id:90,type:'label',group,label:group,groupHeader:true},
+    ...Array.from({length:9},(_,i)=>({id:100+i,nativeId:870+i,type:'hotkey',group,label:'快捷键',row:i+1,column:2,options:[],optionDescriptions:[],collapsible:true,collapsedDefault:true}))];
+  const {store}=setup(controls);
+  const blocks=featureBlocks(groupControls(store.state.controls).get(group));
+  assert.equal(blocks.length,1);assert.equal(blocks[0].title,group);
+  assert.equal(blocks[0].headers.length,0);assert.equal(blocks[0].details.length,9);
+  assert.equal(hasFeatureConfig(blocks[0]),true);
+  assert.equal(blocks[0].details[0].label,'喝彩');assert.equal(blocks[0].details[8].label,'嘲讽 8');
+  assert.equal(groupControls(store.state.controls,'嘲讽 8').get(group).length,9);
+});
 test('ready does not overwrite saved navigation before services initialize', () => {
   const messages = [], store = new ConsoleStore(message => messages.push(message), () => {}, {initialSeq:0});
   store.ready(); assert.equal(messages.length,1); assert.equal(messages[0].kind,'ready');
