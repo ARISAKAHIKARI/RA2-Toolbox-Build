@@ -100,7 +100,7 @@ class SamplingTask {
    if(direct!=names.end())file=*direct;
    else if(file.empty()&&!names.empty())file=names.front();
   }
-  memset(t.cameo,0,sizeof t.cameo);if(file.size()<sizeof t.cameo)memcpy(t.cameo,file.data(),file.size());
+  if(validCameoName(file)&&file.size()<sizeof t.cameo){memset(t.cameo,0,sizeof t.cameo);memcpy(t.cameo,file.data(),file.size());}
  }
  void reset(){diskLibrary_.reset();sampler_.reset();files_.clear();cameos_.clear();diskCameos_.clear();reader_.reset();lastWorld_={};sharedWorld_=false;match_=0;filesChecked_=false;}
 public:
