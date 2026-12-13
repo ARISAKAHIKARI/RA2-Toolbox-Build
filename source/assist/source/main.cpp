@@ -963,6 +963,9 @@ static void logSamplingHealth(DWORD now){
 // Optional OS wait-chain observation on a dedicated Host worker. No
 // debugger, thread suspension or synchronous wait on the game/UI thread.
 // WCT describes currently observed waits, not a full call stack.
+// Windows WCT ABI constants; older MinGW/Zig wct.h omits these macros.
+static constexpr DWORD GameWaitMaxNodes=16;
+static constexpr DWORD GameWaitOutOfProc=0x1;
 struct GameWaitRequest{DWORD pid,tid;uint32_t match;uint64_t birth;};
 struct GameWaitResult{};
 static std::shared_ptr<const GameWaitResult> sampleGameWait(const GameWaitRequest&r){
@@ -981,13 +984,13 @@ static std::shared_ptr<const GameWaitResult> sampleGameWait(const GameWaitReques
  HWCT session=open(0,nullptr);
  if(!session){const DWORD error=GetLastError();CloseHandle(t);autolog::write(L"game-thread-wait openError="+std::to_wstring(error));return {};}
  for(unsigned i=0;i<5&&WaitForSingleObject(t,0)==WAIT_TIMEOUT;++i){
-  WAITCHAIN_NODE_INFO nodes[WCT_MAX_NODE_COUNT]{};DWORD count=WCT_MAX_NODE_COUNT;BOOL cycle=FALSE;
-  const BOOL ok=query(session,0,WCT_OUT_OF_PROC_FLAG,r.tid,&count,nodes,&cycle);
+  WAITCHAIN_NODE_INFO nodes[GameWaitMaxNodes]{};DWORD count=GameWaitMaxNodes;BOOL cycle=FALSE;
+  const BOOL ok=query(session,0,GameWaitOutOfProc,r.tid,&count,nodes,&cycle);
   const DWORD error=ok?0:GetLastError();
   std::wstring line=L"game-thread-wait pid="+std::to_wstring(r.pid)+L" tid="+std::to_wstring(r.tid)+
    L" match="+std::to_wstring(r.match)+L" sample="+std::to_wstring(i)+L" ok="+std::to_wstring(ok)+
    L" error="+std::to_wstring(error)+L" cycle="+std::to_wstring(cycle)+L" format=objectType/status[/pid/tid/waitMs/contextSwitches]";
-  if(ok)for(DWORD n=0;n<count&&n<WCT_MAX_NODE_COUNT;++n){
+  if(ok)for(DWORD n=0;n<count&&n<GameWaitMaxNodes;++n){
    const auto&node=nodes[n];line+=L" node"+std::to_wstring(n)+L"="+std::to_wstring(unsigned(node.ObjectType))+L"/"+std::to_wstring(unsigned(node.ObjectStatus));
    if(node.ObjectType==WctThreadType)line+=L"/"+std::to_wstring(node.ThreadObject.ProcessId)+L"/"+std::to_wstring(node.ThreadObject.ThreadId)+
     L"/"+std::to_wstring(node.ThreadObject.WaitTime)+L"/"+std::to_wstring(node.ThreadObject.ContextSwitches);
