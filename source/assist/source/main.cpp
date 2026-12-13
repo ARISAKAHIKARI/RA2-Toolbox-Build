@@ -22,6 +22,7 @@
 #include <gdiplus.h>
 #include <shellapi.h>
 #include <psapi.h>
+#include <wct.h>
 #include <algorithm>
 #include <atomic>
 #include <future>
@@ -947,7 +948,54 @@ static void logSamplingHealth(DWORD now){
    L" imageBankProtectedBytes="+std::to_wstring(imageStats.protectedBytes)+L" imageBankProtectedEntries="+std::to_wstring(imageStats.protectedEntries)+
    L" imageBankPromotions="+std::to_wstring(imageStats.promotions)+L" imageBankDemotions="+std::to_wstring(imageStats.demotions)+
    L" imageBankProtectedHits="+std::to_wstring(imageStats.protectedHits)+L" imageBankProbationHits="+std::to_wstring(imageStats.probationHits));
+  const auto materials=imageBank.materialStats();
+  static std::array<external::nativeimages::MaterialStats,external::nativeimages::MaterialClasses> previousMaterials{};
+  std::wstring detail=L"image-bank-material format=hits/misses/inserts/evictions/evictedBytes/residentBytes";
+  for(unsigned i=0;i<materials.size();++i){
+   const auto&v=materials[i];const auto&p=previousMaterials[i];
+   if(!v.hits&&!v.misses&&!v.insertions&&!v.evictions&&!v.resident)continue;
+   detail+=L" "+(i==10?std::wstring(L"voxel"):i==0?std::wstring(L"other"):L"kind"+std::to_wstring(i-1))+L"="+
+    std::to_wstring(v.hits-p.hits)+L"/"+std::to_wstring(v.misses-p.misses)+L"/"+std::to_wstring(v.insertions-p.insertions)+L"/"+
+    std::to_wstring(v.evictions-p.evictions)+L"/"+std::to_wstring(v.evictedBytes-p.evictedBytes)+L"/"+std::to_wstring(v.resident);
+  }
+  previousMaterials=materials;autolog::write(detail);
  }
+// Optional OS wait-chain observation on a dedicated Host worker. No
+// debugger, thread suspension or synchronous wait on the game/UI thread.
+// WCT describes currently observed waits, not a full call stack.
+struct GameWaitRequest{DWORD pid,tid;uint32_t match;uint64_t birth;};
+struct GameWaitResult{};
+static std::shared_ptr<const GameWaitResult> sampleGameWait(const GameWaitRequest&r){
+ SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+ const HMODULE adv=GetModuleHandleW(L"advapi32.dll");
+ const auto open=adv?reinterpret_cast<decltype(&OpenThreadWaitChainSession)>(GetProcAddress(adv,"OpenThreadWaitChainSession")):nullptr;
+ const auto query=adv?reinterpret_cast<decltype(&GetThreadWaitChain)>(GetProcAddress(adv,"GetThreadWaitChain")):nullptr;
+ const auto close=adv?reinterpret_cast<decltype(&CloseThreadWaitChainSession)>(GetProcAddress(adv,"CloseThreadWaitChainSession")):nullptr;
+ if(!open||!query||!close){autolog::write(L"game-thread-wait unavailable api");return {};}
+ HANDLE t=OpenThread(THREAD_QUERY_INFORMATION|SYNCHRONIZE,FALSE,r.tid);
+ if(!t)return {};
+ FILETIME birth{},exit{},kernel{},user{};
+ const bool identity=GetProcessIdOfThread(t)==r.pid&&GetThreadTimes(t,&birth,&exit,&kernel,&user)&&
+  ((uint64_t(birth.dwHighDateTime)<<32)|birth.dwLowDateTime)==r.birth;
+ if(!identity){CloseHandle(t);return {};}
+ HWCT session=open(0,nullptr);
+ if(!session){const DWORD error=GetLastError();CloseHandle(t);autolog::write(L"game-thread-wait openError="+std::to_wstring(error));return {};}
+ for(unsigned i=0;i<5&&WaitForSingleObject(t,0)==WAIT_TIMEOUT;++i){
+  WAITCHAIN_NODE_INFO nodes[WCT_MAX_NODE_COUNT]{};DWORD count=WCT_MAX_NODE_COUNT;BOOL cycle=FALSE;
+  const BOOL ok=query(session,0,WCT_OUT_OF_PROC_FLAG,r.tid,&count,nodes,&cycle);
+  const DWORD error=ok?0:GetLastError();
+  std::wstring line=L"game-thread-wait pid="+std::to_wstring(r.pid)+L" tid="+std::to_wstring(r.tid)+
+   L" match="+std::to_wstring(r.match)+L" sample="+std::to_wstring(i)+L" ok="+std::to_wstring(ok)+
+   L" error="+std::to_wstring(error)+L" cycle="+std::to_wstring(cycle)+L" format=objectType/status[/pid/tid/waitMs/contextSwitches]";
+  if(ok)for(DWORD n=0;n<count&&n<WCT_MAX_NODE_COUNT;++n){
+   const auto&node=nodes[n];line+=L" node"+std::to_wstring(n)+L"="+std::to_wstring(unsigned(node.ObjectType))+L"/"+std::to_wstring(unsigned(node.ObjectStatus));
+   if(node.ObjectType==WctThreadType)line+=L"/"+std::to_wstring(node.ThreadObject.ProcessId)+L"/"+std::to_wstring(node.ThreadObject.ThreadId)+
+    L"/"+std::to_wstring(node.ThreadObject.WaitTime)+L"/"+std::to_wstring(node.ThreadObject.ContextSwitches);
+  }
+  autolog::write(line);if(i<4)Sleep(50);
+ }
+ close(session);CloseHandle(t);return std::make_shared<const GameWaitResult>();
+}
 // Sample the game thread from Host only, on the existing bridge-health cadence.
 // CPU time includes original game + Runtime, not just the instrumented callbacks.
 // The remaining wall time is NOT necessarily lock waiting (idle/ready/waiting
@@ -976,6 +1024,14 @@ static void logGameThreadCpu(DWORD now){
     L" cpuUs="+std::to_wstring(userUs+kernelUs)+L" logicFrames="+std::to_wstring(int64_t(current.frame)-prior.frame)+
     L" affinity="+(affinityValid?std::to_wstring(uint64_t(affinity.Mask)):L"unknown")+
     L" scope=whole-game-thread");
+   const int64_t frames=int64_t(current.frame)-prior.frame;
+   static DWORD waitAt=0;
+   // Observe a brief burst only on sustained low logic rate, at most once
+   // per five seconds. Never change the game's timing or synchronization.
+   if(wall>=1000&&frames>=5&&frames*1000<45ll*wall&&(!waitAt||DWORD(now-waitAt)>=5000)){
+    waitAt=now;static asyncwork::Latest<GameWaitRequest,GameWaitResult> worker(sampleGameWait);
+    worker.submit({current.pid,current.tid,current.match,current.birth});
+   }
   }
  }
  prior=current;
