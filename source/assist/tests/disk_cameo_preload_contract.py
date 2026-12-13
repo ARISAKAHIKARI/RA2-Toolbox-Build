@@ -42,7 +42,8 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['g++','-std=c++17','-UNDEBUG',str(src),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
 assert 'for(const auto&root:candidateRoots(r.root))' in bank
-assert 'if(catalog.ready()&&paletteReady)break' in bank
+assert 'if(catalog.ready()&&paletteReady&&GetFileAttributesW' in bank
+assert 'layer->pinMetadataCopies(n)' in bank and 'local.addPresentationMetadata(rules,bytes)' in bank
 assert 'if(!disk.verified())return false' in bank
 assert 'for(auto&disk:layers)if(disk->loadValidated(nm,out,valid))return true' in bank
 assert 'for(auto&layer:disk.layers)' in bank
