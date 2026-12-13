@@ -106,15 +106,19 @@ class Host {
     try{if(auto sink=diagnosticsSink_.load(std::memory_order_relaxed))sink(std::wstring(L"compositor-exception type=")+kind+L" stage="+stage+L" count="+std::to_wstring(exceptionCount)+L" retryMs=100 code="+std::to_wstring(code));}catch(...){}
    }
   };
+  auto pump=[&]{MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){
+   if(message.message==WM_DISPLAYCHANGE){displayRate.invalidate();cpu.lost();submission.failed();}
+   TranslateMessage(&message);DispatchMessageW(&message);
+  }};
   for(;;){
    const wchar_t*stage=L"wait";
    try{
     {std::unique_lock<std::mutex>lock(mutex);if(stop)break;
      // New frames/heartbeats cannot bypass exception backoff. Stop can.
-     if(exceptionRetryAt>std::chrono::steady_clock::now())cv.wait_until(lock,exceptionRetryAt,[&]{return stop;});if(stop)break;
+     if(exceptionRetryAt>std::chrono::steady_clock::now())cv.wait_window_until(lock,exceptionRetryAt,[&]{return stop;},pump);if(stop)break;
     }
    timings.report(diagnosticsSink_.load(std::memory_order_relaxed));
-   MSG message{};while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(message.message==WM_DISPLAYCHANGE){displayRate.invalidate();cpu.lost();submission.failed();}TranslateMessage(&message);DispatchMessageW(&message);}
+   pump();
    Context current;uint64_t version;bool active,highest,retire=false;int hz;
    {
     std::unique_lock<std::mutex>lock(mutex);if(stop)break;
@@ -122,8 +126,8 @@ class Host {
     // No periodic work when disabled/empty. New content, activation and stop
     // carry revisions; live layers retain the existing focus/TTL poll bound.
     auto ready=[&]{return stop||retirePending||submission.changed(revision);};
-    if(!enabled||nodes.empty())cv.wait(lock,ready);
-    else cv.wait_until(lock,std::chrono::steady_clock::now()+wait,ready);
+    if(!enabled||nodes.empty())cv.wait_window_until(lock,std::chrono::steady_clock::time_point::max(),ready,pump);
+    else cv.wait_window_until(lock,std::chrono::steady_clock::now()+wait,ready,pump);
     wakeScheduled=false;if(stop)break;
     retire=retirePending;retirePending=false;
     const auto now=GetTickCount64();
