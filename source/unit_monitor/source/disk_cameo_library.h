@@ -105,21 +105,26 @@ inline std::shared_ptr<const Library> build(const Request&r){
   paletteReady=disk.loadValidated("CAMEO.PAL",palette,validCameoAsset);
   // Stop at the nearest complete resource installation. Do not import
   // more distant, unrelated installations after a usable root is found.
-  if(catalog.ready()&&paletteReady)break;
+  // A partial platform INI and a palette do not prove the full base art exists.
+  // Keep bounded verified parent layers available for positive icon fallback.
+  if(catalog.ready()&&paletteReady&&GetFileAttributesW((root+L"RA2MD.MIX").c_str())!=INVALID_FILE_ATTRIBUTES)break;
  }
  std::set<std::string> ids;
  std::vector<CameoCatalog> localCatalogs;
  for(auto&layer:disk.layers){
   CameoCatalog local;local.updatePinned([&](const char*n){return layer->pin(n);},layer->revision());
-  localCatalogs.push_back(std::move(local));
-  // Union type declarations across the selected roots. A launcher INI
-  // must not hide parent type IDs merely because its own list is partial.
-  for(const char*n:{"RULES.INI","RULESMD.INI"}){
-   auto bytes=layer->pin(n);if(!bytes)continue;ArtINI ini;
-   if(!ini.parsePinned(bytes))continue;
-   for(const char*section:{"BuildingTypes","InfantryTypes","VehicleTypes","AircraftTypes"})
-    for(const auto&id:ini.sectionValues(section))if(safe(id))ids.insert(name(id));
+  // Include every distinct verified INI copy, including lower-priority
+  // Yuri's Revenge metadata shadowed by a platform's partial override.
+  for(const char*n:{"RULESMD.INI","RULES.INI","ARTMD.INI","ART.INI"}){
+   const bool rules=std::string(n).find("RULES")==0;
+   for(const auto&bytes:layer->pinMetadataCopies(n)){
+    local.addPresentationMetadata(rules,bytes);
+    if(!rules)continue;ArtINI ini;ini.parse(*bytes);
+    for(const char*section:{"BuildingTypes","InfantryTypes","VehicleTypes","AircraftTypes"})
+     for(const auto&id:ini.sectionValues(section))if(safe(id))ids.insert(name(id));
+   }
   }
+  localCatalogs.push_back(std::move(local));
  }
  unsigned reported=0;
  if(!ids.empty()){
