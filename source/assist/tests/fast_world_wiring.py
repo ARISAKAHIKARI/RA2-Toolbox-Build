@@ -41,3 +41,18 @@ assert 'SetOffsetX(float(x))' in retained and 'SetOffsetY(float(y))' in retained
 assert 'WaitForCommitCompletion' not in retained and 'BeginDraw' in retained and 'EndDraw' in retained
 assert 'compositionAllowed=false' in fast and 'WS_EX_LAYERED' in fast
 print('PASS independent cached map path; existing shared viewport only; fixed/scene layers separate; no new wire or RPM')
+
+# HWND threads must dispatch sent/posted messages even while idle, and
+# message delivery must not hold the shared publication mutex.
+wake=(root/'shared/source/deadline_wake.h').read_text()
+wait=wake.split('void wait_window_until(',1)[1].split('#endif',1)[0]
+assert 'MsgWaitForMultipleObjectsEx(count,handles,timeout,QS_ALLINPUT,MWMO_INPUTAVAILABLE)' in wait
+assert wait.index('lock.unlock()')<wait.index('MsgWaitForMultipleObjectsEx')<wait.index('pump();')<wait.index('lock.lock()')
+assert 'while(!predicate())' in wait and 'Clock::now()>=deadline' in wait
+assert 'wake_.wait_window_until(lock,Clock::time_point::max()' in fast
+assert 'wake_.wait_window_until(lock,next,' in fast
+assert 'cv.wait_window_until(lock,std::chrono::steady_clock::time_point::max()' in scene
+assert 'cv.wait_window_until(lock,std::chrono::steady_clock::now()+wait' in scene
+assert 'cv.wait_window_until(lock,exceptionRetryAt' in scene
+assert 'wake_.wait(lock,' not in fast and 'cv.wait(lock,' not in scene
+print('PASS HWND message-aware idle and deadline waits; callbacks outside producer locks; no Windows latency claim')
