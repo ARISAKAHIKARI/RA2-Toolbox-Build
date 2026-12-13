@@ -94,7 +94,11 @@ part of the repository.
 - Actual special-model renderer and lifecycle: current native
   appearance, old image revocation, profile/world/identity switches,
   stale completion, partial decode, focus/chat/pause and unknown or
-  retained roster. Existing reveal/native-appearance fixture retained.
+  retained roster. Existing reveal/native-appearance fixture retained. Shared-scene regression
+  distinguishes irrelevant missing cloak-policy signatures (ordinary visible
+  actor) from missing signatures that are actually read (fully cloaked,
+  non-owned, unsensed actor with a native HWND); known observed optional
+  failures still fall back, unobserved needed bytes still reject the scene.
 - Viewport 60/120/144/170/240/360/500 Hz timer periods and rate-only
   compatibility, no catch-up burst; child failure 5,000 camera ticks / 625
   acquisition attempts (new request bypasses, failed result revokes), camera
