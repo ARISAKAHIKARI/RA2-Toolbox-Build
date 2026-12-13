@@ -144,6 +144,27 @@ void verify(){
  assert(f.load("BRUTICON.SHP",bytes));
  const auto inventory=f.directory.mountedNames();
  assert(std::any_of(inventory.begin(),inventory.end(),[](const auto&n){return n.find("RECOVERED-CAMEO-")!=std::string::npos;}));
+ // Actual defective XCC exports keep the 52-byte metadata header but
+ // truncate the filename list. Real payloads remain completely intact.
+ Bytes db(97,0);
+ const uint8_t signature[]={0x58,0x43,0x43,0x20,0x62,0x79,0x20,0x4f,0x6c,0x61,0x66,0x20,0x76,0x61,0x6e,0x20,0x64,0x65,0x72,0x20,0x53,0x70,0x65,0x6b,0x1a,0x04,0x17,0x27,0x10,0x19,0x80,0};
+ std::memcpy(db.data(),signature,sizeof signature);put32(db,32,97);put32(db,48,3);
+ auto child=mix({{"GIICON.SHP",shp(7)},{"ADOGICON.SHP",shp(9)}});
+ auto damaged=mix({{"CAMEO.MIX",child},{"LOCAL MIX DATABASE.DAT",db}});
+ damaged.resize(damaged.size()-45);
+ f.physical.clear();f.physical["LANGUAGE.MIX"]=damaged;f.build();
+ assert(f.directory.count()==2&&f.load("GIICON.SHP",bytes)&&bytes==shp(7));
+ assert(!f.load("LOCAL MIX DATABASE.DAT",bytes));
+ auto recovered=f.directory.mountedNames();
+ assert(std::any_of(recovered.begin(),recovered.end(),[](const auto&n){return n.find("XCC-DB-TRUNCATED")!=std::string::npos;}));
+ // Non-XCC payloads, falsified metadata signatures, and overlapping
+ // extents must still fail; do not generalize this to arbitrary truncation.
+ auto bad=mix({{"CAMEO.MIX",child},{"REAL.SHP",db}});bad.resize(bad.size()-45);
+ f.physical["LANGUAGE.MIX"]=bad;f.build();assert(f.directory.count()==0);
+ bad=damaged;bad[bad.size()-52]=0;
+ f.physical["LANGUAGE.MIX"]=bad;f.build();assert(f.directory.count()==0);
+ bad=damaged;put32(bad,6+8,uint32_t(child.size()+1));
+ f.physical["LANGUAGE.MIX"]=bad;f.build();assert(f.directory.count()==0);
  std::puts("PASS production/owned Cameo MIX: nested MOD priority, palette, bad file/native fallback and missing native pointer");
 }
 }
