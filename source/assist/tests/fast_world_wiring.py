@@ -56,3 +56,13 @@ assert 'cv.wait_window_until(lock,std::chrono::steady_clock::now()+wait' in scen
 assert 'cv.wait_window_until(lock,exceptionRetryAt' in scene
 assert 'wake_.wait(lock,' not in fast and 'cv.wait(lock,' not in scene
 print('PASS HWND message-aware idle and deadline waits; callbacks outside producer locks; no Windows latency claim')
+
+# A high-refresh camera delta may publish without resampling map/child/cursor data.
+viewport=(root/'shared/source/world_frame_display_worker_win.h').read_text()
+sample=viewport.split('static void sampleViewport',1)[1].split('struct TacticalReads',1)[0]
+assert 'if(!fullDue&&!geometryChanged)' in sample
+assert 'frame=prior;frame.world=boundary;frame.view=view;frame.display=display' in sample
+assert sample.index('if(!fullDue&&!geometryChanged)')<sample.index('frame.bounds=external::mapbounds::sample')
+assert 'children.observe(options.children' in sample
+assert 'writer.publishViewport(frame)' in sample
+print('PASS fast camera deltas reuse ancillary fields; full cadence and world validation preserved')
