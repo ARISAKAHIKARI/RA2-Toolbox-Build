@@ -18,6 +18,17 @@ int main(){
  // of a minimap or a second rasterization. Profile/world/color keys separate.
  for(int field:{0,1,2,10,15,20}){auto changed=one;++changed.values[field];assert(!bank.get(changed));}
  auto color=one;++color.palette[3];assert(!bank.get(color));
+ // Identical captured infantry bytes/palette/pose stay identical after a
+ // global archive revision, parent change or native SHP pointer relocation.
+ Key captured;captured.values.fill(9);captured.palette[8]=0xff345678;
+ auto relocated=captured;for(unsigned f:{2,7,8,14,15,16,22})++relocated.values[f];
+ canonicalCapturedShp(captured,1);canonicalCapturedShp(relocated,1);
+ assert(!(captured<relocated)&&!(relocated<captured));
+ auto changedFrame=captured;++changedFrame.values[12];assert(captured<changedFrame||changedFrame<captured);
+ auto changedPalette=captured;++changedPalette.palette[8];assert(captured<changedPalette||changedPalette<captured);
+ Key vehicle;vehicle.values[16]=5;canonicalCapturedShp(vehicle,2);assert(vehicle.values[16]==5);
+ Key building;building.values.fill(7);auto originalBuilding=building;canonicalCapturedShp(building,3);
+ assert(!(building<originalBuilding)&&!(originalBuilding<building));
  std::thread a([&]{for(int i=0;i<5000;++i)assert(bank.get(one)==held);});std::thread b([&]{for(int i=0;i<5000;++i)assert(bank.get(one)==held);});a.join();b.join();
  for(int i=0;i<10;++i){auto key=one;key.values[2]=i+1;bank.put(key,image);assert(bank.stats().resident<=12000);}assert(held->pixels[0]==0xffaabbcc); // eviction never invalidates a live reader
  auto incomplete=std::make_shared<external::voxel::Image>(*image);incomplete->incomplete=true;Key missing;bank.put(missing,incomplete);assert(!bank.get(missing));
