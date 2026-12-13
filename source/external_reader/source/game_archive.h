@@ -149,6 +149,7 @@ template<class Read>std::vector<LiveIndex> indices(Read read){
 inline int priority(const std::string&n){int serial=0;if(n.size()>8)for(size_t i=8;i<n.size()&&i<11&&n[i]>='0'&&n[i]<='9';++i)serial=serial*10+n[i]-'0';if(n.rfind("EXPANDMD",0)==0)return 50000+serial;if(n.rfind("ECACHEMD",0)==0)return 40000+serial;if(n=="RA2MD.MIX")return 30000;if(n=="RA2.MIX")return 10000;return 20000;}
 class Directory {
  std::vector<Archive> archives;std::vector<LiveIndex> live;
+ std::vector<std::string> mountFailures_;
  static bool locateIn(const Archive&a,const std::string&nm,Slice&out){
   uint32_t id=hash(nm);auto it=std::lower_bound(a.entries.begin(),a.entries.end(),id,[](auto&e,uint32_t n){return e.id<n;});
   if(it==a.entries.end()||it->id!=id)return false;out={a.slice.file,a.slice.offset+a.start+it->offset,it->size};return true;
@@ -174,7 +175,7 @@ class Directory {
   names.insert(names.end(),found.begin(),found.end());
  }
 public:
- void clear(){archives.clear();live.clear();}
+ void clear(){archives.clear();live.clear();mountFailures_.clear();}
  template<class Read>bool mount(const std::string&nm,Slice file,int rank,Read read){
   uint8_t header[10]{};if(!safe(nm)||file.size<10||!read(file.file,file.offset,header,10))return false;
   unsigned flags=word(header);bool classic=(flags&65535)!=0,encrypted=!classic&&(flags&0x20000);Archive a;a.name=name(nm);a.slice=file;a.priority=rank;
@@ -210,10 +211,10 @@ public:
    if(read(s.file,s.offset,bytes.data(),bytes.size())&&valid(nm,bytes)){out=std::move(bytes);return true;}
   }return false;
  }
- template<class Read>void build(std::vector<Slice> files,std::vector<LiveIndex> decoded,Read read){
+ template<class Read>void build(std::vector<Slice> files,std::vector<LiveIndex> decoded,Read read,bool recoverDiskCameos=false){
   clear();archives.reserve(512);live=std::move(decoded);std::sort(files.begin(),files.end(),[](auto&a,auto&b){int x=priority(name(a.file)),y=priority(name(b.file));return x==y?name(a.file)>name(b.file):x>y;});
   using Identity=std::tuple<std::string,uint64_t,uint64_t>;std::set<Identity> mounted;
-  auto attach=[&](const std::string&nm,const Slice&s,int rank){auto id=Identity{name(s.file),s.offset,s.size};if(archives.size()>=512||!mounted.insert(id).second)return false;return mount(nm,s,rank,read);};
+  auto attach=[&](const std::string&nm,const Slice&s,int rank){auto id=Identity{name(s.file),s.offset,s.size};if(archives.size()>=512||!mounted.insert(id).second)return false;if(mount(nm,s,rank,read))return true;if(mountFailures_.size()<128)mountFailures_.push_back(s.file+"/"+nm);return false;};
   for(const auto&f:files)attach(name(f.file),f,priority(name(f.file)));
   auto standard=standardArchives();for(const auto&i:live)standard.push_back(i.name);
   size_t first=0,end=archives.size();
@@ -224,6 +225,47 @@ public:
    }
    first=end;end=archives.size();
   }
+  // Some localized/repacked language archives omit the XCC name database
+  // or rename the cameo subarchive. Recover only candidates whose actual
+  // index contains a known RA2/YR cameo. Never use this discovery on the
+  // native/render path or interpret arbitrary payloads as resources.
+  if(recoverDiskCameos){
+   auto evidence=[&](const Archive&a){
+    Slice hit;unsigned count=0;
+    for(const char*n:{"GIICON.SHP","ADOGICON.SHP","NWEPICON.SHP","INITICON.SHP","BRUTICON.SHP","YCLNICON.SHP"})
+     if(locateIn(a,n,hit)&&hit.size>=32&&hit.size<=1024*1024)++count;
+    return count>=2;
+   };
+   bool base=false,yr=false;Slice hit;
+   for(const auto&a:archives){base|=locateIn(a,"GIICON.SHP",hit)||locateIn(a,"ADOGICON.SHP",hit);yr|=locateIn(a,"INITICON.SHP",hit)||locateIn(a,"BRUTICON.SHP",hit);}
+   if(!base||!yr){
+    const size_t parents=archives.size();unsigned probes=0,attempts=0;
+    for(size_t i=0;i<parents&&probes<4096&&attempts<64;++i){
+     const auto&a=archives[i];
+     if(a.name.rfind("LANG",0)!=0)continue;
+     for(const auto&e:a.entries){
+      if(probes>=4096||attempts>=64||archives.size()>=512)break;
+      if(e.size<128||e.size>32u*1024u*1024u)continue;
+      Slice candidate{a.slice.file,a.slice.offset+a.start+e.offset,e.size};
+      Identity key{name(candidate.file),candidate.offset,candidate.size};
+      if(mounted.count(key))continue;
+      uint8_t h[10]{};++probes;if(!read(candidate.file,candidate.offset,h,sizeof h))continue;
+      const auto flags=word(h);const bool classic=(flags&65535)!=0;
+      if(!classic&&flags!=0&&flags!=0x10000&&flags!=0x20000&&flags!=0x30000)continue;
+      if(classic||!(flags&0x20000)){
+       const unsigned at=classic?0:4,count=unsigned(h[at])|(unsigned(h[at+1])<<8);
+       const uint64_t start=at+6ull+12ull*count,body=word(h+at+2);
+       if(count<2||start+body>candidate.size||candidate.size-start-body>20)continue;
+      }
+      ++attempts;
+      const std::string label="RECOVERED-CAMEO-"+std::to_string(e.id)+".MIX";
+      if(!mount(label,candidate,a.priority,read))continue;
+      if(!evidence(archives.back())){archives.pop_back();continue;}
+      mounted.insert(std::move(key));
+     }
+    }
+   }
+  }
   // A child is identified by its file extent, not its basename. An expansion's
   // LOCALMD.MIX must override individual files without hiding base-only files
   // in RA2MD.MIX's different LOCALMD.MIX.
@@ -233,6 +275,8 @@ public:
   out.clear();if(!safe(nm))return false;Slice s;if(looseSize)s={nm,0,looseSize};else if(!locate(nm,s))return false;
   if(!s.size||s.size>8*1024*1024)return false;std::vector<uint8_t> bytes(size_t(s.size),0);if(!read(s.file,s.offset,bytes.data(),bytes.size()))return false;out=std::move(bytes);return true;
  }
+ std::vector<std::string> mountedNames()const{std::vector<std::string> out;for(const auto&a:archives)out.push_back(a.slice.file+"/"+a.name+"("+std::to_string(a.entries.size())+")");return out;}
+ const std::vector<std::string>& mountFailures()const{return mountFailures_;}
  size_t count()const{return archives.size();}
  size_t storageBytes()const{
   size_t bytes=sizeof(Directory)+archives.capacity()*sizeof(Archive)+live.capacity()*sizeof(LiveIndex);
