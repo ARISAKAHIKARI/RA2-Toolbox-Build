@@ -855,6 +855,7 @@ bool renderSharedActor(const ActorArt&art,const external::visual::Pose&pose,std:
  const bool capturedSprite=!art.voxel&&!art.hasGuns()&&!art.shape.empty()&&art.kind>=5&&art.kind!=voxelanims::Kind;
  const bool instanceKey=art.kind>=5&&art.kind!=voxelanims::Kind&&!capturedSprite;
  const auto materialPose=visual::materialPoseKey(pose,pureShapePose(art));
+ const unsigned materialClass=nativeimages::materialClass(art.kind,art.voxel||art.hasGuns());
  nativeimages::Key key;if(cacheable){key.palette=art.colors;key.values={process_,match_,files.revision(),instanceKey?art.object:0,instanceKey?art.id:0,art.type,art.owner,art.parent,art.parentId,art.sourceSignature.a,art.sourceSignature.b,(art.voxel||art.hasGuns())?voxelLight.signature():0,
   uint32_t(materialPose.body)|(uint64_t(materialPose.turret)<<8)|(uint64_t(uint32_t(pose.frame))<<16),uint32_t(pose.variant),uint32_t(pose.buildingFlags),uint32_t(pose.doorFrame),uint32_t(pose.turretFrame),uint32_t(materialPose.bodyFine),uint32_t(materialPose.turretFine),materialPose.posture,(art.voxel||art.hasGuns())?uint32_t(presentationRasterScale()):1,(art.voxel||art.hasGuns())?uint64_t(gpuPresentation_):0,uint64_t(art.pointer),uint32_t(materialPose.hvaBody)|(uint64_t(uint32_t(materialPose.hvaTurret))<<32)};
   // A non-building captured SHP is rendered solely from the captured bytes,
@@ -866,9 +867,9 @@ bool renderSharedActor(const ActorArt&art,const external::visual::Pose&pose,std:
    key.values[14]=0;key.values[15]=0;
    if(art.kind!=2)key.values[16]=0;
   }
-  if(auto image=nativeimages::bank().get(key)){out=std::move(image);return true;}
+  if(auto image=nativeimages::bank().get(key,materialClass)){out=std::move(image);return true;}
  }
- external::voxel::Image image;if(!renderActor(art,pose,image))return false;external::camera::opaque(image);out=std::make_shared<const external::voxel::Image>(std::move(image));if(cacheable)out=nativeimages::bank().put(std::move(key),out);return true;
+ external::voxel::Image image;if(!renderActor(art,pose,image))return false;external::camera::opaque(image);out=std::make_shared<const external::voxel::Image>(std::move(image));if(cacheable)out=nativeimages::bank().put(std::move(key),out,materialClass);return true;
 }
 bool renderPreviewActor(const ActorArt&art,const external::visual::Pose&pose,std::shared_ptr<const external::voxel::Image>&out){
  if(art.voxel)return renderSharedActor(art,pose,out);
