@@ -286,8 +286,14 @@
   }
   function groupControls(controls, query = '') {
     const groups=new Map(),needle=query.trim().toLocaleLowerCase();let heading='常用设置';
-    for(const control of controls) {
+    for(const original of controls) {
+      let control=original;
       if(control.visible===false)continue;
+      // Social bindings are one named, collapsed feature, not nine loose rows.
+      if(control.type==='hotkey'&&control.nativeId>=870&&control.nativeId<=878&&control.group==='喝彩与嘲讽快捷键'){
+        control={...control,featureId:9604,groupHeader:false,
+          label:control.nativeId===870?'喝彩':'嘲讽 '+(control.nativeId-870)};
+      }else if(control.group==='喝彩与嘲讽快捷键'&&control.type==='label')continue;
       if(control.type==='heading'){heading=control.label || control.text || heading;continue;}
       if(control.type==='label' && !control.label && !control.text)continue;
       const name=control.group || heading;
@@ -727,7 +733,7 @@
         }
         row.control=control;
         if(control===hotkeyControl)row.pairedMouse=mouseControl||null;
-        row.commandAction=commandRow&&index===0;
+        row.commandAction=commandRow&&index===0&&Boolean(hotkeyControl);
         // An unowned choice, number or hotkey is a full feature row, not
         // a subordinate field simply because it is not a switch.
         row.element.dataset.settingLevel=control.type==='label'?'status':subsettings || (compound && index>0)?'secondary':'primary';
@@ -884,7 +890,7 @@
     row.element.classList.toggle('is-disabled',disabled);
     row.input.disabled = disabled; row.input.setAttribute('aria-label',row.inlineLabel?`${control.label} · ${row.inlineLabel}`:control.label || control.text || '设置');
     if (control.type === 'toggle') { row.input.checked = Boolean(store.value(control,'toggle'));row.toggleState.textContent=row.input.checked?'已开启':'已关闭'; }
-    else if (control.type === 'button') { row.input.textContent = row.commandAction?'执行':control.text || control.label || '执行'; row.input.disabled = disabled || store.isPending(control.id); row.input.className=`setting-button action-${control.actionRole}`; }
+    else if (control.type === 'button') { row.input.textContent = control.text || control.label || '操作'; row.input.hidden=row.commandAction; row.input.style.display=row.commandAction?'none':''; row.input.disabled = disabled || store.isPending(control.id); row.input.className=`setting-button action-${control.actionRole}`; }
     else if (control.type === 'choice') { const optionSignature = JSON.stringify([control.options,control.optionEnabled,control.optionDescriptions]); if (row.optionSignature !== optionSignature) { row.optionSignature = optionSignature; row.input.replaceChildren(...control.options.map((text,index) => { const option = document.createElement('option'); option.value = String(index); option.textContent = text; option.title = control.optionDescriptions[index] || ''; option.disabled = control.optionEnabled[index] === false; return option; })); } const index = Number(store.value(control,'select')); if (row.input.selectedIndex !== index) row.input.selectedIndex = index; patchChoiceHelp(row,index); if (row.textInput) { row.textInput.disabled = disabled; if (document.activeElement !== row.textInput) row.textInput.value = String(store.value(control,'text')); } }
     else if (control.type === 'text' || control.type === 'number') { row.input.readOnly = control.readonly; if (document.activeElement !== row.input || control.readonly) row.input.value = String(store.value(control,'text')); }
     else if (control.type === 'range') { row.input.min = control.min; row.input.max = control.max; row.input.step = control.step; const value = store.value(control,'range'); if (document.activeElement !== row.input) row.input.value = value; row.output.textContent = String(value); }
