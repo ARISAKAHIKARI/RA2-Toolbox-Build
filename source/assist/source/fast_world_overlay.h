@@ -75,18 +75,24 @@ class Host {
   auto reset=[&]{hide();uploaded.reset();active={};cadence={};shown={};camera={};cameraAt=0;cameraValid=false;windowAt=0;dib.clear();visual.reset();fixedClip={};};
   auto fallback=[&](uint32_t stage){fallbackStage_.store(stage,std::memory_order_relaxed);++legacyFallbacks_;reset();compositionAllowed=false;compositionActive=false;
    auto style=GetWindowLongPtrW(window,GWL_EXSTYLE);SetWindowLongPtrW(window,GWL_EXSTYLE,(style&~WS_EX_NOREDIRECTIONBITMAP)|WS_EX_LAYERED);repair=true;};
+  auto pump=[&]{
+   MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
+    if(msg.message==WM_DISPLAYCHANGE||msg.message==WM_DPICHANGED)repair=true;
+    TranslateMessage(&msg);DispatchMessageW(&msg);
+   }
+  };
   auto next=Clock::now();
   for(;;){
    Config c;Raster r;uint64_t e;
    {std::unique_lock<std::mutex> lock(mutex_);
     if(!stop_){
      if(!config_.valid()||!raster_.pixels){
-      if(revision_==seen)wake_.wait(lock,[&]{return stop_||revision_!=seen;});
+      if(revision_==seen)wake_.wait_window_until(lock,Clock::time_point::max(),[&]{return stop_||revision_!=seen;},pump);
      }else if(epoch_==epoch){
       const int scheduledRate=config_.refreshHz;
       // New raster publications are coalesced until the presentation deadline.
       // Only a world/config retirement or shutdown may wake this lane early.
-      wake_.wait_until(lock,next,[&]{return stop_||epoch_!=epoch||config_.refreshHz!=scheduledRate;});
+      wake_.wait_window_until(lock,next,[&]{return stop_||epoch_!=epoch||config_.refreshHz!=scheduledRate;},pump);
      }
     }
     if(stop_)break;seen=revision_;e=epoch_;c=config_;r=raster_;
@@ -103,10 +109,7 @@ class Host {
     ~Schedule(){deadline=std::max(deadline,worldframe::viewportcadence::next(started,Clock::now(),rate));}
    } schedule{next,started,c.refreshHz};
    if(e!=epoch){reset();epoch=e;}
-   MSG msg{};while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){
-    if(msg.message==WM_DISPLAYCHANGE||msg.message==WM_DPICHANGED)repair=true;
-    TranslateMessage(&msg);DispatchMessageW(&msg);
-   }
+   pump();
    if(!c.valid()||!r.matches(c)){hide();continue;}
    try{
     // A confirmed world or UI transition revokes the old raster immediately.
