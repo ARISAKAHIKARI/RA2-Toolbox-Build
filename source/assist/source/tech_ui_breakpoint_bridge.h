@@ -118,7 +118,7 @@ static bool controlCompatible(bool publishRevision=true){
  const bool admitted=debugentries::allow(debugentries::Kind::Breakpoint,controlparams::Entry,readable,matched);
  if(publishRevision)controlPolicyRevision=admitted?debugentries::policyRevision:0;return admitted;
 }
-static bool enhancedRequested(){return sh&&sh->techEnhance&&sh->techEnhanceImplementation==techenhanceparams::Exact&&!sh->stop&&!fault;}
+static bool enhancedRequested(){return sh&&(sh->techEnhance&1u)&&sh->techEnhanceImplementation==techenhanceparams::Exact&&!sh->stop&&!fault;}
 static bool healthy(){return service.state!=techbp::System&&service.state!=techbp::Foreign&&service.state!=techbp::Thread;}
 static bool ready(uint32_t group){return healthy()&&(service.activeTags()&group)==group;}
 static uint32_t enhancementTags(){return techenhanceparams::breakpointTags(enhancementCompareRequested);}
@@ -350,7 +350,7 @@ extern "C" int __cdecl AssistTechUiParameter(void*raw,unsigned tag){
   if(!nativeCompatibleHot()){InterlockedExchange(&policy.enabled,0);return 0;}
   args[2]=1;if(extended)++sh->techProductionFullPasses;return 1;
  }
- if(!policy.enhanced||!sh||sh->stop||fault||!sh->techEnhance||(tag==3&&!policy.compareLevel))return 0;
+ if(!policy.enhanced||!sh||sh->stop||fault||!(sh->techEnhance&1u)||(tag==3&&!policy.compareLevel))return 0;
  const uint32_t stack=context.Esp;if(stack<0x10000||stack>UINT32_MAX-0x5C)return 0;
  const uint32_t returnAddress=get<uint32_t>(stack+0x4C),pointer=get<uint32_t>(stack+0x50);
  if(context.Ebp!=policy.house||get<uint32_t>(stack+0x10)!=policy.house||get<uint32_t>(stack+0x54)||
@@ -450,7 +450,7 @@ static bool techEnhancementCatalogueIncludesInsignificant(uint32_t type,uint32_t
  // PRES and BUS are deliberate enhancement targets even when their rules
  // mark them Insignificant. Admit only the active, identity-checked target
  // to our catalogue; never change that game flag or bypass native production.
- if(!sh||!sh->techEnhance||sh->stop||fault||type<0x10000||index<0)return false;
+ if(!sh||!(sh->techEnhance&1u)||sh->stop||fault||type<0x10000||index<0)return false;
  uint32_t table=0;char id[24]{};
  if(!read(type,&table,4)||!read(type+0x24,id,sizeof id)||!memchr(id,0,sizeof id))return false;
  for(unsigned i=0;i<techenhancement::Count;++i){const auto&rule=techenhancement::Rules[i];
@@ -494,7 +494,7 @@ static void techEnhanceParametersTick(uint32_t house,DWORD now){
   if(snap.techOpen)requestTechRefresh();
  }
  if(!requested){
-  if(enhancementDesired&&sh&&sh->techEnhance&&techEnhancementProductionPending(house)){enhancementFailure=-7;publish();return;}
+  if(enhancementDesired&&sh&&(sh->techEnhance&1u)&&techEnhancementProductionPending(house)){enhancementFailure=-7;publish();return;}
   restoreTechEnhanceParameters();return;
  }
  if(techLegacyEnhancementProductionPending(house)){deferTechEnhancementParameters();return;}
