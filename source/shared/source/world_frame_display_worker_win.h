@@ -58,6 +58,17 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     // or display identity. Do not republish 500 identical rectangles/sec.
     if(!fullDue&&prior.display.visible()&&prior.status==ReadStatus::Ready&&
        external::mainview::sameViewport(prior.view,frame.view))return;
+    // Camera-only publications reuse the last full viewport's ancillary
+    // facts. High-rate movement must not multiply the map/child/cursor
+    // sampling cadence. A geometry change requires a fresh full sample.
+    const bool geometryChanged=prior.status!=ReadStatus::Ready||
+     prior.view.screenW!=frame.view.screenW||prior.view.screenH!=frame.view.screenH||
+     prior.view.x!=frame.view.x||prior.view.y!=frame.view.y||
+     prior.view.width!=frame.view.width||prior.view.height!=frame.view.height;
+    if(!fullDue&&!geometryChanged){
+     const auto view=frame.view;const auto display=frame.display;
+     frame=prior;frame.world=boundary;frame.view=view;frame.display=display;frame.status=ReadStatus::Ready;
+    }else{
     if(options.features&external::presentation::Options::OfflineToolCursor){
      frame.offlineToolsReadable=readLocal(0x880998,frame.offlineTools,sizeof frame.offlineTools);
      if(frame.offlineToolsReadable&&(frame.offlineTools[0]||frame.offlineTools[1]))
@@ -74,6 +85,7 @@ template<bool ViewportOnly=false,bool TacticalOnly=false> class DisplayWorker {
     frame.children=children.observe(options.children,now,[&](auto&next){
      return external::childoverlay::sample(readLocal,options.children,frame.view,boundary.match,next);
     });
+    }
    }
   }else {frame.status=ReadStatus::DisplayHidden;children.reset();}
   if(options.flags&assist::UnsafeTech){
