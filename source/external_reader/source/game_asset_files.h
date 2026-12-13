@@ -130,7 +130,7 @@ public:
    bool complete=observedAll;
    target.build(std::move(files),std::move(decoded),[&](auto&nm,uint64_t at,void*out,size_t n){
     const bool ok=read(nm,at,out,n);complete=complete&&ok;return ok;
-   });return complete;
+   },diskOnly);return complete;
   });
   return {result.directory,next,metadata,now,observedAll&&result.complete,result.pending};
   };
@@ -158,6 +158,13 @@ public:
    result+=std::wstring(hit.second.file.begin(),hit.second.file.end())+L"/"+std::wstring(hit.first.begin(),hit.first.end())+L"@"+std::to_wstring(hit.second.offset)+L"+"+std::to_wstring(hit.second.size);
   }
   return result.empty()?L"not-indexed":result;
+ }
+ std::wstring diagnosticArchiveInventory()const{
+  if(!directory)return L"no-directory";std::wstring out;
+  auto append=[&](const std::string&s){if(out.size()<6000){if(!out.empty())out+=L",";out+=std::wstring(s.begin(),s.end());}};
+  for(const auto&n:directory->mountedNames())append(n);
+  for(const auto&n:directory->mountFailures())append("FAILED:"+n);
+  return out;
  }
  size_t count()const{return directory?directory->count():0;}
  bool verified()const{return complete_;}
