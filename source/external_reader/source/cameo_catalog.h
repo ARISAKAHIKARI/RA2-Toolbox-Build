@@ -4,12 +4,12 @@
 #include <functional>
 namespace external { namespace assets {
 class CameoCatalog {
- ArtINI rules_,art_,baseRules_,baseArt_;std::function<bool(bool,const std::string&,const std::string&,std::string&)> live_;uint64_t revision_=0;bool loaded_=false;
+ ArtINI rules_,art_,baseRules_,baseArt_;std::vector<ArtINI> extraRules_,extraArt_;std::function<bool(bool,const std::string&,const std::string&,std::string&)> live_;uint64_t revision_=0;bool loaded_=false;
  static bool usable(const std::string&s){auto n=name(s);return !n.empty()&&n!="NONE"&&n!="<NONE>"&&n!="NONE.SHP"&&n!="<NONE>.SHP"&&n!="NONE.PCX"&&n!="<NONE>.PCX"&&safe(n);}
 public:
  bool ready()const{return loaded_;}
  void live(std::function<bool(bool,const std::string&,const std::string&,std::string&)> read){live_=std::move(read);}
- void clear(){rules_.clear();art_.clear();baseRules_.clear();baseArt_.clear();revision_=0;loaded_=false;}
+ void clear(){rules_.clear();art_.clear();baseRules_.clear();baseArt_.clear();extraRules_.clear();extraArt_.clear();revision_=0;loaded_=false;}
  template<class Load>void update(Load load,uint64_t revision){
   if(loaded_&&revision_==revision)return;clear();revision_=revision;std::vector<uint8_t> bytes;
   const bool rulesReady=(load("RULESMD.INI",bytes)||load("RULES.INI",bytes))&&!bytes.empty();
@@ -33,6 +33,12 @@ public:
   baseRules_.parsePinned(pin("RULES.INI"));baseArt_.parsePinned(pin("ART.INI"));
   loaded_=rulesReady&&artReady;
  }
+ // Independent lower-priority INIs only supply positive presentation candidates.
+ void addPresentationMetadata(bool rules,ArchiveByteBank::Bytes bytes){
+  if(!bytes||bytes->empty())return;ArtINI ini;
+  // This method runs on the installation worker, not a paint/game thread.
+  ini.parse(*bytes);(rules?extraRules_:extraArt_).push_back(std::move(ini));
+ }
  // UI presentation is deliberately positive-only. A missing/None field is
  // not a tombstone: keep searching independent roots and the base INI.
  std::vector<std::string> presentationCandidates(const std::string&id,const std::string&nativeImage="",const std::string&nativeCameo="",bool forecast=false,bool elite=false)const{
@@ -44,6 +50,7 @@ public:
    if(live_&&live_(rules,section,key,v)&&usable(v))result.push_back(v);
    if((rules?rules_:art_).find(section,key,v)&&usable(v))result.push_back(v);
    if((rules?baseRules_:baseArt_).find(section,key,v)&&usable(v))result.push_back(v);
+   for(const auto&ini:rules?extraRules_:extraArt_)if(ini.find(section,key,v)&&usable(v))result.push_back(v);
    return result;
   };
   if(!forecast)add(nativeCameo);
