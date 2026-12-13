@@ -857,6 +857,15 @@ bool renderSharedActor(const ActorArt&art,const external::visual::Pose&pose,std:
  const auto materialPose=visual::materialPoseKey(pose,pureShapePose(art));
  nativeimages::Key key;if(cacheable){key.palette=art.colors;key.values={process_,match_,files.revision(),instanceKey?art.object:0,instanceKey?art.id:0,art.type,art.owner,art.parent,art.parentId,art.sourceSignature.a,art.sourceSignature.b,(art.voxel||art.hasGuns())?voxelLight.signature():0,
   uint32_t(materialPose.body)|(uint64_t(materialPose.turret)<<8)|(uint64_t(uint32_t(pose.frame))<<16),uint32_t(pose.variant),uint32_t(pose.buildingFlags),uint32_t(pose.doorFrame),uint32_t(pose.turretFrame),uint32_t(materialPose.bodyFine),uint32_t(materialPose.turretFine),materialPose.posture,(art.voxel||art.hasGuns())?uint32_t(presentationRasterScale()):1,(art.voxel||art.hasGuns())?uint64_t(gpuPresentation_):0,uint64_t(art.pointer),uint32_t(materialPose.hvaBody)|(uint64_t(uint32_t(materialPose.hvaTurret))<<32)};
+  // A non-building captured SHP is rendered solely from the captured bytes,
+  // exact palette, frame and sprite flags. Its parent, live SHP pointer and
+  // unrelated installation revision cannot affect those pixels. Preserve
+  // instance identity for live/mixed art and the full building pose.
+  if(pureShapePose(art)&&art.kind!=3){
+   key.values[2]=0;key.values[7]=0;key.values[8]=0;key.values[22]=0;
+   key.values[14]=0;key.values[15]=0;
+   if(art.kind!=2)key.values[16]=0;
+  }
   if(auto image=nativeimages::bank().get(key)){out=std::move(image);return true;}
  }
  external::voxel::Image image;if(!renderActor(art,pose,image))return false;external::camera::opaque(image);out=std::make_shared<const external::voxel::Image>(std::move(image));if(cacheable)out=nativeimages::bank().put(std::move(key),out);return true;
