@@ -173,11 +173,12 @@ inline std::shared_ptr<const Library> build(const Request&r){
   }
   result->palette=std::move(palette);
  }
- // Do not certify a partial faction catalogue simply because its mapped
- // subset decoded. Standard types that exist in Rules must have coverage.
- bool expectedCoverage=true;
- for(const char*id:{"GI","ADOG","INIT","BRUTE"})if(ids.count(id)&&!result->get(id))expectedCoverage=false;
- result->ready=!result->types.empty()&&result->missing==0&&expectedCoverage&&catalog.ready()&&!ids.empty()&&disk.verified();
+ // A completed installation scan is not an assertion that every unit has
+ // art. Missing/unmapped entries are negative results for this installation,
+ // not a reason to discard the catalogue or rescan all MIX files every minute.
+ // Retry only when the directory/catalogue itself could not be acquired.
+ result->ready=catalog.ready()&&!ids.empty()&&disk.verified();
+
  // Preserve successful same-installation images when a later scan fails.
  if(r.previous&&sameRoot(r.previous->root,r.root)){
   for(const auto&kv:r.previous->types)result->types.emplace(kv.first,kv.second);
