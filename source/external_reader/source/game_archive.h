@@ -134,7 +134,7 @@ inline uint32_t hash(std::string s){s=name(s);size_t n=s.size(),r=n%4;if(r){s.pu
 struct Entry {uint32_t id=0,offset=0,size=0;};
 struct LiveIndex {std::string name;std::vector<Entry> entries;};
 struct Slice {std::string file;uint64_t offset=0,size=0;};
-struct Archive {std::string name;Slice slice;uint32_t start=0;int priority=0;std::vector<Entry> entries;};
+struct Archive {std::string name;Slice slice;uint32_t start=0;int priority=0;std::vector<Entry> entries;bool truncatedNameDatabase=false;};
 // The encrypted MIX directory is already decoded by the game. Only that
 // bounded index is sampled; resource bytes always come from the original file.
 // No call into the game loader and no dependency on loaded SHP/VXL/TMP data.
@@ -189,7 +189,27 @@ public:
    }
   }
   else{unsigned at=classic?0:4,count=header[at]|unsigned(header[at+1])<<8;if(!count||count>65535)return false;a.start=at+6+count*12;if(a.start>file.size)return false;a.entries.resize(count);if(!read(file.file,file.offset+at+6,a.entries.data(),count*12))return false;}
-  if(a.start>file.size)return false;for(auto&e:a.entries)if(uint64_t(a.start)+e.offset+e.size>file.size)return false;
+  if(a.start>file.size)return false;
+  // XCC's optional filename database may be truncated at EOF while all
+  // actual game payloads are intact (observed in real LANGUAGE/LANGMD).
+  // Accept only that exact metadata record, never arbitrary short assets.
+  const uint64_t body=file.size-a.start;
+  for(auto it=a.entries.begin();it!=a.entries.end();){
+   const uint64_t end=uint64_t(it->offset)+it->size;
+   if(end<=body){++it;continue;}
+   if(a.truncatedNameDatabase||it->id!=hash("LOCAL MIX DATABASE.DAT")||
+      it->offset>body||body-it->offset<52||it->size>1024*1024)return false;
+   // Must be the final non-overlapping resource, with a real XCC header.
+   for(auto other=a.entries.begin();other!=a.entries.end();++other)
+    if(other!=it&&uint64_t(other->offset)+other->size>it->offset)return false;
+   uint8_t db[52]{};
+   const uint8_t signature[]={0x58,0x43,0x43,0x20,0x62,0x79,0x20,0x4f,0x6c,0x61,0x66,0x20,0x76,0x61,0x6e,0x20,0x64,0x65,0x72,0x20,0x53,0x70,0x65,0x6b,0x1a,0x04,0x17,0x27,0x10,0x19,0x80,0};
+   if(!read(file.file,file.offset+a.start+it->offset,db,sizeof db)||
+      memcmp(db,signature,sizeof signature)||word(db+32)!=it->size)return false;
+   a.truncatedNameDatabase=true;
+   it=a.entries.erase(it); // no consumer may read the invalid extent
+  }
+  if(a.entries.empty())return false;
   std::sort(a.entries.begin(),a.entries.end(),[](auto&a,auto&b){return a.id<b.id;});archives.push_back(std::move(a));return true;
  }
  bool locate(std::string nm,Slice&out)const{for(const auto&a:archives)if(locateIn(a,nm,out))return true;return false;}
@@ -275,7 +295,7 @@ public:
   out.clear();if(!safe(nm))return false;Slice s;if(looseSize)s={nm,0,looseSize};else if(!locate(nm,s))return false;
   if(!s.size||s.size>8*1024*1024)return false;std::vector<uint8_t> bytes(size_t(s.size),0);if(!read(s.file,s.offset,bytes.data(),bytes.size()))return false;out=std::move(bytes);return true;
  }
- std::vector<std::string> mountedNames()const{std::vector<std::string> out;for(const auto&a:archives)out.push_back(a.slice.file+"/"+a.name+"("+std::to_string(a.entries.size())+")");return out;}
+ std::vector<std::string> mountedNames()const{std::vector<std::string> out;for(const auto&a:archives)out.push_back(a.slice.file+"/"+a.name+"("+std::to_string(a.entries.size())+")"+(a.truncatedNameDatabase?"[XCC-DB-TRUNCATED]":""));return out;}
  const std::vector<std::string>& mountFailures()const{return mountFailures_;}
  size_t count()const{return archives.size();}
  size_t storageBytes()const{
